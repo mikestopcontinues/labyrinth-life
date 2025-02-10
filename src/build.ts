@@ -13,5 +13,5 @@
 run().catch(console.error);
 
 async function run() {
-  
+  console.log('😆');
 }
