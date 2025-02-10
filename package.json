@@ -1,0 +1,28 @@
+{
+  "name": "labyrinth-life",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "packageManager": "pnpm@10.2.1+sha512.398035c7bd696d0ba0b10a688ed558285329d27ea994804a52bad9167d8e3a72bcb993f9699585d3ca25779ac64949ef422757a6c31102c12ab932e5cbe5cc92",
+  "scripts": {
+    "dev": "run-p build:watch",
+    "build": "tsx src/build.ts",
+    "build:watch": "tsx --watch src/build.ts",
+    "clean": "rm -rf pnpm-lock.yaml '**/node_modules' '**/.out' '**/.test' '**/.astro' '*/**/.turbo'",
+    "deps": "run-s 'deps:*' && pnpm install",
+    "deps:pnpm": "corepack enable && corepack use pnpm@latest",
+    "deps:latest": "ncu",
+    "deps:greatest": "ncu -t greatest --filterVersion '/-/'",
+    "deps:dedupe": "pnpm dedupe"
+  },
+  "devDependencies": {
+    "@types/node": "22.13.1",
+    "eslint": "9.20.0",
+    "npm-check-updates": "17.1.14",
+    "npm-run-all2": "7.0.2",
+    "tsx": "4.19.2",
+    "typescript": "5.7.3",
+    "vite": "6.1.0",
+    "vitest": "3.0.5"
+  }
+}

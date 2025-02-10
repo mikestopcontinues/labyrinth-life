@@ -1,0 +1,86 @@
+{
+	"vars": {},
+	"powers": [
+		{
+			"name": "deviance",
+			"body": "swap maze cards",
+			"color": ""
+		},
+		{
+			"name": "luck",
+			"body": "replace hand",
+			"color": ""
+		},
+		{
+			"name": "creativity",
+			"body": "replace maze card",
+			"color": ""
+		},
+		{
+			"name": "curiosity",
+			"body": "reorient self",
+			"color": ""
+		},
+		{
+			"name": "philosophy",
+			"body": "choose goal",
+			"color": ""
+		},
+		{
+			"name": "wit",
+			"body": "use maze power",
+			"color": ""
+		},
+		{
+			"name": "know-how",
+			"body": "remove maze card",
+			"color": ""
+		},
+		{
+			"name": "faith",
+			"body": "use goal power",
+			"color": ""
+		},
+		{
+			"name": "brawn",
+			"body": "move maze card",
+			"color": ""
+		},
+		{
+			"name": "greed",
+			"body": "play again",
+			"color": ""
+		},
+		{
+			"name": "command",
+			"body": "move other",
+			"color": ""
+		},
+		{
+			"name": "lust",
+			"body": "use hand power",
+			"color": ""
+		},
+		{
+			"name": "logic",
+			"body": "rotate maze card",
+			"color": ""
+		},
+		{
+			"name": "gusto",
+			"body": "move again",
+			"color": ""
+		},
+		{
+			"name": "stealth",
+			"body": "take shortcut",
+			"color": ""
+		},
+		{
+			"name": "charm",
+			"body": "reorient other",
+			"color": ""
+		}
+	],
+	"roles": []
+}
