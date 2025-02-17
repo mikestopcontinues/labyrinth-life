@@ -1,6 +1,6 @@
 // import
 
-import { relations, sql } from 'drizzle-orm';
+import { relations } from 'drizzle-orm';
 import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 // fns
@@ -72,6 +72,8 @@ export const rolePower = sqliteTable('role_power', {
 export const rolePowerRel = relations(rolePower, ({ many }) => ({
   // roles: many(role, { relationName: 'powers' }),
 }));
+export type RolePower = typeof rolePower.$inferSelect;
+export type RolePowerIns = typeof rolePower.$inferInsert;
 
 // game maps
 
@@ -292,15 +294,19 @@ export const mazeCardRel = relations(mazeCard, ({ one, many }) => ({
   pack_cards: many(packCard),
 }));
 
+export const mazeChipShapes = ['circle', 'triangle', 'square', 'hexagon'] as const;
+export const mazeChipStyles = ['solid', 'outline'] as const;
 export const mazeChip = sqliteTable('maze_chip', {
   id: int().primaryKey(),
-  shape: text({ enum: ['circle', 'triangle', 'square', 'hexagon'] }).notNull(),
-  style: text({ enum: ['pinch', 'outline'] }).notNull(),
+  shape: text({ enum: mazeChipShapes }).notNull(),
+  style: text({ enum: mazeChipStyles }).notNull(),
   hue: int().notNull(),
 });
 export const mazeChipRel = relations(mazeChip, ({ many }) => ({
   // maze_cards: many(mazeCard, { relationName: 'chips' }),
 }));
+export type MazeChip = typeof mazeChip.$inferSelect;
+export type MazeChipIns = typeof mazeChip.$inferInsert;
 
 const mazeTileEdges = ['tile_nn', 'tile_ne', 'tile_se', 'tile_ss', 'tile_sw', 'tile_nw'] as const;
 export const mazeTile = sqliteTable('maze_tile', {

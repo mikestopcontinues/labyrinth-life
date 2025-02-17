@@ -1,3 +1,5 @@
 archive
 node_modules
 .*/
+drizzle
+sqlite.db

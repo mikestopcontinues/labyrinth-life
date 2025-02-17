@@ -2,7 +2,8 @@
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
 import type { gameCard, GameCardIns, GameTile } from './schema';
-import c from 'ansi-colors';
+import { ansi } from './colors';
+import cli from 'ansi-styles';
 
 // types
 
@@ -24,7 +25,9 @@ const printLoop = (loop: GameTileLoop, repeat = false) => {
 
   const base = loop.map(t => chars[t.name]).join('');
 
-  return repeat ? c.gray(base) + base + c.gray(base) : base;
+  return repeat
+    ? ansi(cli.gray)(base) + base + ansi(cli.gray)(base)
+    : base;
 };
 
 const indexBy = <T, U extends string>(
@@ -127,8 +130,9 @@ const createGameCards = (gameTiles: Array<GameTile>): Array<GameCardIns> => {
 
   return Array.from(loopFreqMap.values()).flat(1)
     .sort((a, b) => getLoopFreq(a) - getLoopFreq(b))
-    .map((card) => {
-      console.log(printLoop(card, true), getLoopFreq(card));
+    .map((card, i) => {
+      console.info(i.toString().padStart(2, ' '), printLoop(card, true));
+
       return {
         allowed: isAllowedTileLoop(card),
         tile_nn_id: card[0].id,
