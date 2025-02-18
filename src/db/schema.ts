@@ -2,21 +2,9 @@
 
 import { relations } from 'drizzle-orm';
 import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { mapToObj } from '../utils/rambo';
 
 // fns
-
-const mapToObj = <T extends string, U>(
-  list: T[] | readonly T[],
-  fn: (item: T) => U
-): Record<T, U> => {
-  const acc = {} as Record<T, U>;
-
-  for (const item of list) {
-    acc[item] = fn(item);
-  }
-
-  return acc;
-};
 
 // shared
 
@@ -31,6 +19,20 @@ export const cardSpinRel = relations(cardSpin, ({ many }) => ({
   // game_cards: many(packCard, { relationName: 'game_spin' }),
   // maze_cards: many(packCard, { relationName: 'maze_spin' }),
 }));
+
+export const cardColor = sqliteTable('card_color', {
+  id: int().primaryKey(),
+  name: text().notNull(),
+  oklch_l: int().notNull(),
+  oklch_c: int().notNull(),
+  oklch_h: int().notNull(),
+});
+export const cardColorRel = relations(cardColor, ({ many }) => ({
+  maze_chips: many(mazeChip),
+  role_powers: many(rolePower),
+}));
+export type CardColor = typeof cardColor.$inferSelect;
+export type CardColorIns = typeof cardColor.$inferInsert;
 
 // game roles
 
@@ -67,9 +69,13 @@ export const rolePower = sqliteTable('role_power', {
   id: int().primaryKey(),
   name: text().notNull(),
   blurb: text().notNull(),
-  hue: int().notNull(),
+  color_id: int().notNull().references(() => cardColor.id),
 });
-export const rolePowerRel = relations(rolePower, ({ many }) => ({
+export const rolePowerRel = relations(rolePower, ({ one, many }) => ({
+  color: one(cardColor, {
+    references: [cardColor.id],
+    fields: [rolePower.color_id],
+  }),
   // roles: many(role, { relationName: 'powers' }),
 }));
 export type RolePower = typeof rolePower.$inferSelect;
@@ -300,9 +306,13 @@ export const mazeChip = sqliteTable('maze_chip', {
   id: int().primaryKey(),
   shape: text({ enum: mazeChipShapes }).notNull(),
   style: text({ enum: mazeChipStyles }).notNull(),
-  hue: int().notNull(),
+  color_id: int().notNull().references(() => cardColor.id),
 });
-export const mazeChipRel = relations(mazeChip, ({ many }) => ({
+export const mazeChipRel = relations(mazeChip, ({ one, many }) => ({
+  color: one(cardColor, {
+    references: [cardColor.id],
+    fields: [mazeChip.color_id],
+  }),
   // maze_cards: many(mazeCard, { relationName: 'chips' }),
 }));
 export type MazeChip = typeof mazeChip.$inferSelect;

@@ -1,44 +1,48 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { rolePower, RolePowerIns } from './schema';
-import { ansiHue, colors } from './colors';
+import type { CardColor, rolePower, RolePowerIns } from './schema';
+import { cli } from '../utils/cli';
 
 // fns
 
-const printRolePower = (power: RolePowerIns) => {
+const printRolePower = (power: RolePowerIns, color: CardColor) => {
   return [
     power.name.padStart(10),
-    ansiHue(power.hue)('■'),
+    cli.color(color, '■'),
     power.blurb,
   ].join(' ');
 };
 
-const createRolePowers = (): RolePowerIns[] => {
+const createRolePowers = (colors: CardColor[]): RolePowerIns[] => {
   const powers: RolePowerIns[] = [
-    { hue: 0, name: 'charm', blurb: 'reorient other' },
-    { hue: 0, name: 'deviance', blurb: 'swap maze cards' },
-    { hue: 0, name: 'philosophy', blurb: 'choose goal' },
-    { hue: 0, name: 'brawn', blurb: 'move maze card' },
-    { hue: 0, name: 'logic', blurb: 'rotate maze card' },
-    { hue: 0, name: 'luck', blurb: 'replace hand' },
-    { hue: 0, name: 'wit', blurb: 'use maze power' },
-    { hue: 0, name: 'greed', blurb: 'play again' },
-    { hue: 0, name: 'gusto', blurb: 'move again' },
-    { hue: 0, name: 'creativity', blurb: 'replace maze card' },
-    { hue: 0, name: 'know-how', blurb: 'remove maze card' },
-    { hue: 0, name: 'command', blurb: 'move other' },
-    { hue: 0, name: 'stealth', blurb: 'take shortcut' },
-    { hue: 0, name: 'curiosity', blurb: 'reorient self' },
-    { hue: 0, name: 'faith', blurb: 'use goal power' },
-    { hue: 0, name: 'lust', blurb: 'use hand power' },
-  ];
+    { name: 'charm', blurb: 'reorient other' },
+    { name: 'deviance', blurb: 'swap maze cards' },
+    { name: 'philosophy', blurb: 'choose goal' },
+    { name: 'brawn', blurb: 'move maze card' },
+    { name: 'logic', blurb: 'rotate maze card' },
+    { name: 'luck', blurb: 'replace hand' },
+    { name: 'wit', blurb: 'use maze power' },
+    { name: 'greed', blurb: 'play again' },
+    { name: 'gusto', blurb: 'move again' },
+    { name: 'creativity', blurb: 'replace maze card' },
+    { name: 'know-how', blurb: 'remove maze card' },
+    { name: 'command', blurb: 'move other' },
+    { name: 'stealth', blurb: 'take shortcut' },
+    { name: 'curiosity', blurb: 'reorient self' },
+    { name: 'faith', blurb: 'use goal power' },
+    { name: 'lust', blurb: 'use hand power' },
+  ].map((raw, i): RolePowerIns => {
+    const color = colors[i]!;
+    const power = {
+      ...raw,
+      color_id: color.id,
+    };
 
-  powers.forEach((power, i) => {
-    power.hue = colors[i]!;
+    console.info(printRolePower(power, color));
+
+    return power;
   });
-
-  console.info(powers.map(printRolePower).join('\n'));
 
   return powers;
 };
@@ -48,8 +52,9 @@ const createRolePowers = (): RolePowerIns[] => {
 export const seedRolePowers = async (
   db: LibSQLDatabase,
   table: typeof rolePower,
+  colors: CardColor[],
 ) => {
   return db.insert(table)
-    .values(createRolePowers())
+    .values(createRolePowers(colors))
     .returning();
 };

@@ -2,8 +2,8 @@
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
 import type { gameCard, GameCardIns, GameTile } from './schema';
-import { ansi } from './colors';
-import cli from 'ansi-styles';
+import { indexBy } from '../utils/rambo';
+import { cli } from '../utils/cli';
 
 // types
 
@@ -26,22 +26,8 @@ const printLoop = (loop: GameTileLoop, repeat = false) => {
   const base = loop.map(t => chars[t.name]).join('');
 
   return repeat
-    ? ansi(cli.gray)(base) + base + ansi(cli.gray)(base)
+    ? cli.gray(base) + base + cli.gray(base)
     : base;
-};
-
-const indexBy = <T, U extends string>(
-  list: T[],
-  fn: (item: T) => U,
-): Record<U, T> => {
-  const obj = {} as Record<U, T>;
-
-  for (const item of list) {
-    const key = fn(item);
-    obj[key] = item;
-  }
-
-  return obj;
 };
 
 const loopEqual = (a: GameTile[], b: GameTile[]): boolean => {
