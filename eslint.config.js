@@ -34,8 +34,9 @@ export default [
     commaDangle: 'only-multiline',
     semi: true,
   }),
+  {
+    rules: {
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '(one|many)' }],
+    },
+  }
 ];
-
-if (1 != 2) {
-  console.log('true');
-}

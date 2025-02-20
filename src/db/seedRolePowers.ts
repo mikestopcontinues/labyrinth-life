@@ -1,12 +1,12 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { CardColor, rolePower, RolePowerIns } from './schema';
+import type { CardColorSelect, rolePower, RolePowerInsert } from './schema';
 import { cli } from '../utils/cli';
 
 // fns
 
-const printRolePower = (power: RolePowerIns, color: CardColor) => {
+const printRolePower = (power: RolePowerInsert, color: CardColorSelect) => {
   return [
     power.name.padStart(10),
     cli.color(color, '■'),
@@ -14,8 +14,8 @@ const printRolePower = (power: RolePowerIns, color: CardColor) => {
   ].join(' ');
 };
 
-const createRolePowers = (colors: CardColor[]): RolePowerIns[] => {
-  const powers: RolePowerIns[] = [
+const createRolePowers = (colors: CardColorSelect[]): RolePowerInsert[] => {
+  const powers: RolePowerInsert[] = [
     { name: 'charm', blurb: 'reorient other' },
     { name: 'deviance', blurb: 'swap maze cards' },
     { name: 'philosophy', blurb: 'choose goal' },
@@ -32,7 +32,7 @@ const createRolePowers = (colors: CardColor[]): RolePowerIns[] => {
     { name: 'curiosity', blurb: 'reorient self' },
     { name: 'faith', blurb: 'use goal power' },
     { name: 'lust', blurb: 'use hand power' },
-  ].map((raw, i): RolePowerIns => {
+  ].map((raw, i): RolePowerInsert => {
     const color = colors[i]!;
     const power = {
       ...raw,
@@ -52,7 +52,7 @@ const createRolePowers = (colors: CardColor[]): RolePowerIns[] => {
 export const seedRolePowers = async (
   db: LibSQLDatabase,
   table: typeof rolePower,
-  colors: CardColor[],
+  colors: CardColorSelect[],
 ) => {
   return db.insert(table)
     .values(createRolePowers(colors))

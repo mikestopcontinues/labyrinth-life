@@ -19,6 +19,9 @@ export const cardSpinRel = relations(cardSpin, ({ many }) => ({
   // game_cards: many(packCard, { relationName: 'game_spin' }),
   // maze_cards: many(packCard, { relationName: 'maze_spin' }),
 }));
+export type CardSpinTable = typeof cardSpin;
+export type CardSpinSelect = typeof cardSpin.$inferSelect;
+export type CardSpinInsert = typeof cardSpin.$inferInsert;
 
 export const cardColor = sqliteTable('card_color', {
   id: int().primaryKey(),
@@ -31,8 +34,9 @@ export const cardColorRel = relations(cardColor, ({ many }) => ({
   maze_chips: many(mazeChip),
   role_powers: many(rolePower),
 }));
-export type CardColor = typeof cardColor.$inferSelect;
-export type CardColorIns = typeof cardColor.$inferInsert;
+export type CardColorTable = typeof cardColor;
+export type CardColorSelect = typeof cardColor.$inferSelect;
+export type CardColorInsert = typeof cardColor.$inferInsert;
 
 // game roles
 
@@ -64,6 +68,9 @@ export const roleRel = relations(role, ({ one, many }) => ({
   }),
   pack_cards: many(packCard),
 }));
+export type RoleTable = typeof role;
+export type RoleSelect = typeof role.$inferSelect;
+export type RoleInsert = typeof role.$inferInsert;
 
 export const rolePower = sqliteTable('role_power', {
   id: int().primaryKey(),
@@ -78,8 +85,9 @@ export const rolePowerRel = relations(rolePower, ({ one, many }) => ({
   }),
   // roles: many(role, { relationName: 'powers' }),
 }));
-export type RolePower = typeof rolePower.$inferSelect;
-export type RolePowerIns = typeof rolePower.$inferInsert;
+export type RolePowerTable = typeof rolePower;
+export type RolePowerSelect = typeof rolePower.$inferSelect;
+export type RolePowerInsert = typeof rolePower.$inferInsert;
 
 // game maps
 
@@ -95,8 +103,9 @@ export const gameTile = sqliteTable('game_tile', {
 export const gameTileRel = relations(gameTile, ({ many }) => ({
   // game_cards: many(gameCard, { relationName: 'tiles' }),
 }));
-export type GameTile = typeof gameTile.$inferSelect;
-export type GameTileIns = typeof gameTile.$inferInsert;
+export type GameTileTable = typeof gameTile;
+export type GameTileSelect = typeof gameTile.$inferSelect;
+export type GameTileInsert = typeof gameTile.$inferInsert;
 
 const gameTileEdges = ['tile_nn', 'tile_ne', 'tile_se', 'tile_ss', 'tile_sw', 'tile_nw'] as const;
 export const gameCard = sqliteTable('game_card', {
@@ -135,8 +144,9 @@ export const gameCardRel = relations(gameCard, ({ one, many }) => ({
   }),
   pack_cards: many(packCard),
 }));
-export type GameCard = typeof gameCard.$inferSelect;
-export type GameCardIns = typeof gameCard.$inferInsert;
+export type GameCardTable = typeof gameCard;
+export type GameCardSelect = typeof gameCard.$inferSelect;
+export type GameCardInsert = typeof gameCard.$inferInsert;
 
 // puzzle layouts
 
@@ -149,6 +159,9 @@ export const layoutRel = relations(layout, ({ many }) => ({
   layout_cards: many(layoutCard),
   mazes: many(maze),
 }));
+export type LayoutTable = typeof layout;
+export type LayoutSelect = typeof layout.$inferSelect;
+export type LayoutInsert = typeof layout.$inferInsert;
 
 export const layoutEdges = ['card_nn', 'card_ne', 'card_se', 'card_ss', 'card_sw', 'card_nw'] as const;
 export const layoutCard = sqliteTable('layout_card', {
@@ -168,7 +181,6 @@ export const layoutCardRel = relations(layoutCard, ({ one, many }) => ({
     references: [layout.id],
     fields: [layoutCard.layout_id],
   }),
-  layout_tiles: many(layoutTile),
   ...mapToObj(layoutEdges, item => one(layoutCard, {
     references: [layoutCard.id],
     fields: [layoutCard[`${item}_id`]],
@@ -193,49 +205,9 @@ export const layoutCardRel = relations(layoutCard, ({ one, many }) => ({
   }),
   maze_cards: many(mazeCard),
 }));
-
-const layoutTileEdges = ['tile_nn', 'tile_ne', 'tile_se', 'tile_ss', 'tile_sw', 'tile_nw'] as const;
-export const layoutTile = sqliteTable('layout_tile', {
-  id: int().primaryKey(),
-  card_id: int().notNull().references(() => layoutCard.id),
-  entry: int({ mode: 'boolean' }).notNull().default(false),
-  exit: int({ mode: 'boolean' }).notNull().default(false),
-  tile_nn_id: int(),
-  tile_ne_id: int(),
-  tile_se_id: int(),
-  tile_ss_id: int(),
-  tile_sw_id: int(),
-  tile_nw_id: int(),
-});
-export const layoutTileRel = relations(layoutTile, ({ one, many }) => ({
-  card: one(layoutCard, {
-    references: [layoutCard.id],
-    fields: [layoutTile.card_id],
-  }),
-  ...mapToObj(layoutTileEdges, item => one(layoutTile, {
-    references: [layoutTile.id],
-    fields: [layoutTile[`${item}_id`]],
-  })),
-  tiles: one(layoutTile, {
-    references: [
-      layoutTile.id,
-      layoutTile.id,
-      layoutTile.id,
-      layoutTile.id,
-      layoutTile.id,
-      layoutTile.id,
-    ],
-    fields: [
-      layoutTile.tile_nn_id,
-      layoutTile.tile_ne_id,
-      layoutTile.tile_se_id,
-      layoutTile.tile_ss_id,
-      layoutTile.tile_sw_id,
-      layoutTile.tile_nw_id,
-    ],
-  }),
-  maze_tiles: many(mazeTile),
-}));
+export type LayoutCardTable = typeof layoutCard;
+export type LayoutCardSelect = typeof layoutCard.$inferSelect;
+export type LayoutCardInsert = typeof layoutCard.$inferInsert;
 
 // instance
 
@@ -251,6 +223,9 @@ export const mazeRel = relations(maze, ({ one, many }) => ({
   }),
   maze_cards: many(mazeCard),
 }));
+export type MazeTable = typeof maze;
+export type MazeSelect = typeof maze.$inferSelect;
+export type MazeInsert = typeof maze.$inferInsert;
 
 const chipEdges = ['chip_nw_nn', 'chip_nn_ne', 'chip_ne_se', 'chip_se_ss', 'chip_ss_sw', 'chip_sw_nw'] as const;
 export const mazeCard = sqliteTable('maze_card', {
@@ -299,6 +274,9 @@ export const mazeCardRel = relations(mazeCard, ({ one, many }) => ({
   maze_tiles: many(mazeTile),
   pack_cards: many(packCard),
 }));
+export type MazeCardTable = typeof mazeCard;
+export type MazeCardSelect = typeof mazeCard.$inferSelect;
+export type MazeCardInsert = typeof mazeCard.$inferInsert;
 
 export const mazeChipShapes = ['circle', 'triangle', 'square', 'hexagon'] as const;
 export const mazeChipStyles = ['solid', 'outline'] as const;
@@ -315,14 +293,14 @@ export const mazeChipRel = relations(mazeChip, ({ one, many }) => ({
   }),
   // maze_cards: many(mazeCard, { relationName: 'chips' }),
 }));
-export type MazeChip = typeof mazeChip.$inferSelect;
-export type MazeChipIns = typeof mazeChip.$inferInsert;
+export type MazeChipTable = typeof mazeChip;
+export type MazeChipSelect = typeof mazeChip.$inferSelect;
+export type MazeChipInsert = typeof mazeChip.$inferInsert;
 
 const mazeTileEdges = ['tile_nn', 'tile_ne', 'tile_se', 'tile_ss', 'tile_sw', 'tile_nw'] as const;
 export const mazeTile = sqliteTable('maze_tile', {
   id: int().primaryKey(),
   maze_card_id: int().notNull().references(() => mazeCard.id),
-  layout_tile_id: int().notNull().references(() => layoutTile.id),
   entry: int({ mode: 'boolean' }).notNull().default(false),
   exit: int({ mode: 'boolean' }).notNull().default(false),
   tile_nn_id: int(),
@@ -336,10 +314,6 @@ export const mazeTileRel = relations(mazeTile, ({ one }) => ({
   maze_card: one(mazeCard, {
     references: [mazeCard.id],
     fields: [mazeTile.maze_card_id],
-  }),
-  layout_tile: one(layoutTile, {
-    references: [layoutTile.id],
-    fields: [mazeTile.layout_tile_id],
   }),
   ...mapToObj(mazeTileEdges, item => one(mazeTile, {
     references: [mazeTile.id],
@@ -364,6 +338,9 @@ export const mazeTileRel = relations(mazeTile, ({ one }) => ({
     ],
   }),
 }));
+export type MazeTileTable = typeof mazeTile;
+export type MazeTileSelect = typeof mazeTile.$inferSelect;
+export type MazeTileInsert = typeof mazeTile.$inferInsert;
 
 // packs
 
@@ -375,6 +352,9 @@ export const pack = sqliteTable('pack', {
 export const packRel = relations(pack, ({ many }) => ({
   pack_cards: many(packCard),
 }));
+export type PackTable = typeof pack;
+export type PackSelect = typeof pack.$inferSelect;
+export type PackInsert = typeof pack.$inferInsert;
 
 export const packCard = sqliteTable('pack_card', {
   id: int().primaryKey(),
@@ -412,3 +392,6 @@ export const packCardRel = relations(packCard, ({ one }) => ({
     fields: [packCard.maze_spin_id],
   }),
 }));
+export type PackCardTable = typeof packCard;
+export type PackCardSelect = typeof packCard.$inferSelect;
+export type PackCardInsert = typeof packCard.$inferInsert;

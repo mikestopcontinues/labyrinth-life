@@ -1,7 +1,7 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { cardColor, CardColorIns } from './schema';
+import type { cardColor, CardColorInsert } from './schema';
 
 // vars
 
@@ -14,7 +14,7 @@ import type { cardColor, CardColorIns } from './schema';
 
 // fns
 
-const createCardColors = (): CardColorIns[] => {
+const createCardColors = (): CardColorInsert[] => {
   return [
     { color: 'red' },
     { color: 'peach' },
@@ -32,11 +32,11 @@ const createCardColors = (): CardColorIns[] => {
     { color: 'purple' },
     { color: 'fuchsia' },
     { color: 'pink' },
-  ].map((color, i): CardColorIns => {
+  ].map((color, i): CardColorInsert => {
     return {
       ...color,
       name: color.color,
-      oklch_l: 0.65,
+      oklch_l: 0.625,
       oklch_c: 0.1,
       oklch_h: i * 360 / 16,
     };

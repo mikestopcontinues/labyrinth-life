@@ -1,12 +1,13 @@
 // import
 
 import { db } from './client';
-import { gameTile, gameCard, rolePower, mazeChip, cardSpin, cardColor } from './schema';
+import { gameTile, gameCard, rolePower, mazeChip, cardSpin, cardColor, layout, layoutCard } from './schema';
 import { seedCardColors } from './seedCardColors';
 import { seedCardSpins } from './seedCardSpins';
 import { seedGameCards } from './seedGameCards';
 import { seedGameTiles } from './seedGameTiles';
 import { seedMazeChips } from './seedMazeChips';
+import { seedMazeLayouts } from './seedMazeLayouts';
 import { seedRolePowers } from './seedRolePowers';
 // fns
 
@@ -21,4 +22,5 @@ async function seed() {
   await seedRolePowers(db, rolePower, colors);
   await seedGameCards(db, gameCard, gameTiles);
   await seedMazeChips(db, mazeChip, colors);
+  await seedMazeLayouts(db, layout, layoutCard);
 }

@@ -1,12 +1,12 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import { mazeChipShapes, mazeChipStyles, type CardColor, type mazeChip, type MazeChipIns } from './schema';
+import { mazeChipShapes, mazeChipStyles, type CardColorSelect, type mazeChip, type MazeChipInsert } from './schema';
 import { cli } from '../utils/cli';
 
 // fns
 
-const printMazeChip = (chip: MazeChipIns, color: CardColor) => {
+const printMazeChip = (chip: MazeChipInsert, color: CardColorSelect) => {
   return [
     chip.shape.padStart(10),
     cli.color(color, '■'),
@@ -14,8 +14,8 @@ const printMazeChip = (chip: MazeChipIns, color: CardColor) => {
   ].join(' ');
 };
 
-const createMazeChips = (colors: CardColor[]): MazeChipIns[] => {
-  const chips: MazeChipIns[] = [];
+const createMazeChips = (colors: CardColorSelect[]): MazeChipInsert[] => {
+  const chips: MazeChipInsert[] = [];
   let i = 0;
 
   for (const shape of mazeChipShapes) {
@@ -39,7 +39,7 @@ const createMazeChips = (colors: CardColor[]): MazeChipIns[] => {
 export const seedMazeChips = async (
   db: LibSQLDatabase,
   table: typeof mazeChip,
-  colors: CardColor[],
+  colors: CardColorSelect[],
 ) => {
   return db.insert(table)
     .values(createMazeChips(colors))

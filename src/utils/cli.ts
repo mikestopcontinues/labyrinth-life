@@ -3,12 +3,12 @@
 import raw, { backgroundColorNames, colorNames, foregroundColorNames, modifierNames } from 'ansi-styles';
 import { mapToObj } from './rambo';
 import chroma from 'chroma-js';
-import type { CardColorIns } from '../db/schema';
+import type { CardColorInsert } from '../db/schema';
 
 // vars
 
 type Stringable = string | { toString: () => string };
-type ColorInput = chroma.ChromaInput | CardColorIns;
+type ColorInput = chroma.ChromaInput | CardColorInsert;
 
 // fns
 

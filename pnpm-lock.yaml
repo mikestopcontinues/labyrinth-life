@@ -17,6 +17,9 @@ importers:
       drizzle-orm:
         specifier: 0.39.3
         version: 0.39.3(@libsql/client@0.14.0)(sqlite3@5.1.7)
+      honeycomb-grid:
+        specifier: 4.1.5
+        version: 4.1.5
     devDependencies:
       '@eslint/js':
         specifier: 9.20.0
@@ -1507,6 +1510,10 @@ packages:
 
   has-unicode@2.0.1:
     resolution: {integrity: sha512-8Rf9Y83NBReMnx0gFzA8JImQACstCYWUplepDa9xprwwtmgEZUF0h/i5xSA625zB/I37EtrswSST6OXxwaaIJQ==}
+
+  honeycomb-grid@4.1.5:
+    resolution: {integrity: sha512-VrnQwu5dHuzqK3wFhLD9EURmLSyEWb0teiHhDJq6WdK0MrFsEtKNYT1HLzXOLe2X1acU8Y9hhK7wWfIiGK1G5w==}
+    engines: {node: '>=16'}
 
   http-cache-semantics@4.1.1:
     resolution: {integrity: sha512-er295DKPVsV82j5kw1Gjt+ADA/XYHsajl82cGNQG2eyoPkvgUhX+nDIyelzhIWbbsXP39EHcI6l5tYs2FYqYXQ==}
@@ -3447,6 +3454,8 @@ snapshots:
 
   has-unicode@2.0.1:
     optional: true
+
+  honeycomb-grid@4.1.5: {}
 
   http-cache-semantics@4.1.1:
     optional: true

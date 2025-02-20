@@ -1,21 +1,21 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { gameCard, GameCardIns, GameTile } from './schema';
+import type { gameCard, GameCardInsert, GameTileSelect } from './schema';
 import { indexBy } from '../utils/rambo';
 import { cli } from '../utils/cli';
 
 // types
 
 type GameTileLoop = [
-  GameTile, GameTile, GameTile,
-  GameTile, GameTile, GameTile,
+  GameTileSelect, GameTileSelect, GameTileSelect,
+  GameTileSelect, GameTileSelect, GameTileSelect,
 ];
 
 // fns
 
 const printLoop = (loop: GameTileLoop, repeat = false) => {
-  const chars: Record<GameTile['name'], string> = {
+  const chars: Record<GameTileSelect['name'], string> = {
     wall: '   ',
     loop: '━━━',
     fork: '━┻━',
@@ -30,18 +30,18 @@ const printLoop = (loop: GameTileLoop, repeat = false) => {
     : base;
 };
 
-const loopEqual = (a: GameTile[], b: GameTile[]): boolean => {
+const loopEqual = (a: GameTileSelect[], b: GameTileSelect[]): boolean => {
   if (a.length !== b.length) return false;
 
   return a.concat(a).map(t => t.name).join('-')
     .includes(b.map(t => t.name).join('-'));
 };
 
-const isFullLoop = (arr: Array<GameTile>): arr is GameTileLoop => {
+const isFullLoop = (arr: Array<GameTileSelect>): arr is GameTileLoop => {
   return arr.length === 6;
 };
 
-const isAllowedTileLoop = (loop: GameTile[]): boolean => {
+const isAllowedTileLoop = (loop: GameTileSelect[]): boolean => {
   let allWall = true;
   let allSpan = true;
 
@@ -56,7 +56,7 @@ const isAllowedTileLoop = (loop: GameTile[]): boolean => {
 
 const getLoopFreq = (loop: GameTileLoop): number => {
   let freq = 0;
-  const value: Record<GameTile['name'], number> = {
+  const value: Record<GameTileSelect['name'], number> = {
     wall: 1,
     loop: 10,
     fork: 100,
@@ -71,12 +71,12 @@ const getLoopFreq = (loop: GameTileLoop): number => {
   return freq;
 };
 
-const createGameCards = (gameTiles: Array<GameTile>): Array<GameCardIns> => {
-  const loopStack: Array<GameTile[]> = gameTiles.map(t => [t]);
+const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert> => {
+  const loopStack: Array<GameTileSelect[]> = gameTiles.map(t => [t]);
   const loopFreqMap = new Map<number, GameTileLoop[]>();
 
   const tileByName = indexBy(gameTiles, t => t.name);
-  const validPairs: Record<GameTile['name'], GameTile[]> = {
+  const validPairs: Record<GameTileSelect['name'], GameTileSelect[]> = {
     wall: [tileByName.wall, tileByName.east],
     loop: [tileByName.loop, tileByName.west, tileByName.fork],
     east: [tileByName.loop, tileByName.west, tileByName.fork],
@@ -117,10 +117,11 @@ const createGameCards = (gameTiles: Array<GameTile>): Array<GameCardIns> => {
   return Array.from(loopFreqMap.values()).flat(1)
     .sort((a, b) => getLoopFreq(a) - getLoopFreq(b))
     .map((card, i) => {
-      console.info(i.toString().padStart(2, ' '), printLoop(card, true));
+      const allowed = isAllowedTileLoop(card);
+      console.info(cli[allowed ? 'white' : 'yellow'](i.toString().padStart(2, ' ')), printLoop(card, true));
 
       return {
-        allowed: isAllowedTileLoop(card),
+        allowed,
         tile_nn_id: card[0].id,
         tile_ne_id: card[1].id,
         tile_se_id: card[2].id,
@@ -136,7 +137,7 @@ const createGameCards = (gameTiles: Array<GameTile>): Array<GameCardIns> => {
 export const seedGameCards = async (
   db: LibSQLDatabase,
   table: typeof gameCard,
-  gameTiles: GameTile[],
+  gameTiles: GameTileSelect[],
 ) => {
   return db.insert(table)
     .values(createGameCards(gameTiles))
