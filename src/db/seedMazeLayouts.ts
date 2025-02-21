@@ -2,15 +2,13 @@
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
 import type { LayoutSelect, layout, layoutCard, LayoutCardInsert } from './schema';
-import { defineHex, Direction, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
-import { desc } from 'drizzle-orm';
+import { defineHex, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
 import { cli } from '../utils/cli';
 
 // fns
 
 const createLayoutCards = (
   layoutId: number,
-  firstCardId = 0,
 ): LayoutCardInsert[] => {
   const BaseHex = defineHex({
     orientation: Orientation.FLAT,
@@ -37,10 +35,8 @@ const createLayoutCards = (
     return true;
   });
 
-  // set card ids and entry/exit points
-  let id = firstCardId;
+  // set entry/exit points
   grid.forEach((hex) => {
-    hex.card.id = id++;
     const loc = [hex.q, hex.r, hex.s].sort();
 
     if (loc[0] === -1 && loc[1] === 0 && loc[2] === 1) {
@@ -56,12 +52,9 @@ const createLayoutCards = (
     return {
       ...hex.card,
       layout_id: layoutId,
-      card_nn_id: grid.neighborOf(hex, Direction.N).card?.id,
-      card_ne_id: grid.neighborOf(hex, Direction.NE).card?.id,
-      card_se_id: grid.neighborOf(hex, Direction.SE).card?.id,
-      card_ss_id: grid.neighborOf(hex, Direction.S).card?.id,
-      card_sw_id: grid.neighborOf(hex, Direction.SW).card?.id,
-      card_nw_id: grid.neighborOf(hex, Direction.NW).card?.id,
+      qrs_q: hex.q,
+      qrs_r: hex.r,
+      qrs_s: hex.s,
     };
   });
 
@@ -77,11 +70,9 @@ const createLayoutCards = (
   })).forEach((hex) => {
     const r = (hex.row + radPad) * 2 + (hex.col % 2 ? 1 : 0);
     const c = hex.col + radPad;
+    const key = hex.card.entry ? 'E' : hex.card.exit ? 'X' : ' ';
 
-    readout[r]![c]
-      = cli.gray('◀︎')
-        + cli.bgGray(cli.bold(hex.card.id!.toString().padStart(3, ' ')))
-        + cli.gray('▶');
+    readout[r]![c] = cli.gray('◀︎') + cli.bgGray(` ${key} `) + cli.gray('▶');
   });
   readout.forEach((row) => {
     console.info(row.join(''));
@@ -101,15 +92,9 @@ export const seedMazeLayouts = async (
     .values([{ name: 'honeycomb', canon: true }])
     .returning()
     .get();
-  const latestCard = await db
-    .select({ id: layoutCardTable.id })
-    .from(layoutCardTable)
-    .orderBy(desc(layoutCardTable.id))
-    .limit(1)
-    .get();
 
   await db.insert(layoutCardTable)
-    .values(createLayoutCards(layout.id, latestCard?.id));
+    .values(createLayoutCards(layout.id));
 
   return layout;
 };

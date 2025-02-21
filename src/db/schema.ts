@@ -169,39 +169,14 @@ export const layoutCard = sqliteTable('layout_card', {
   layout_id: int().notNull().references(() => layout.id),
   entry: int({ mode: 'boolean' }).notNull().default(false),
   exit: int({ mode: 'boolean' }).notNull().default(false),
-  card_nn_id: int(),
-  card_ne_id: int(),
-  card_se_id: int(),
-  card_ss_id: int(),
-  card_sw_id: int(),
-  card_nw_id: int(),
+  qrs_q: int().notNull(),
+  qrs_r: int().notNull(),
+  qrs_s: int().notNull(),
 });
 export const layoutCardRel = relations(layoutCard, ({ one, many }) => ({
   layout: one(layout, {
     references: [layout.id],
     fields: [layoutCard.layout_id],
-  }),
-  ...mapToObj(layoutEdges, item => one(layoutCard, {
-    references: [layoutCard.id],
-    fields: [layoutCard[`${item}_id`]],
-  })),
-  cards: one(layoutCard, {
-    references: [
-      layoutCard.id,
-      layoutCard.id,
-      layoutCard.id,
-      layoutCard.id,
-      layoutCard.id,
-      layoutCard.id,
-    ],
-    fields: [
-      layoutCard.card_nn_id,
-      layoutCard.card_ne_id,
-      layoutCard.card_se_id,
-      layoutCard.card_ss_id,
-      layoutCard.card_sw_id,
-      layoutCard.card_nw_id,
-    ],
   }),
   maze_cards: many(mazeCard),
 }));

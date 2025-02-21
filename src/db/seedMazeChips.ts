@@ -7,9 +7,15 @@ import { cli } from '../utils/cli';
 // fns
 
 const printMazeChip = (chip: MazeChipInsert, color: CardColorSelect) => {
+  const shapes: Record<MazeChipInsert['shape'], string> = {
+    circle: '●',
+    square: '◆',
+    triangle: '▲',
+    hexagon: '⬢',
+  };
   return [
     chip.shape.padStart(10),
-    cli.color(color, '■'),
+    cli.color(color, shapes[chip.shape]),
     chip.style,
   ].join(' ');
 };
