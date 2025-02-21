@@ -184,14 +184,14 @@ export const layoutTable = sqliteTable('layout', {
   canon: int({ mode: 'boolean' }).notNull().default(false),
 });
 export const layoutRel = relations(layoutTable, ({ many }) => ({
-  layout_cards: many(layoutCard),
+  layout_cards: many(layoutCardTable),
   mazes: many(mazeTable),
 }));
 export type LayoutTable = typeof layoutTable;
 export type LayoutSelect = typeof layoutTable.$inferSelect;
 export type LayoutInsert = typeof layoutTable.$inferInsert;
 
-export const layoutCard = sqliteTable('layout_card', {
+export const layoutCardTable = sqliteTable('layout_card', {
   id: int().primaryKey(),
   layout_id: int().notNull().references(() => layoutTable.id),
   qrs_q: int().notNull(),
@@ -204,16 +204,16 @@ export const layoutCard = sqliteTable('layout_card', {
   edge_sw: text({ enum: ['entry', 'exit'] }),
   edge_nw: text({ enum: ['entry', 'exit'] }),
 });
-export const layoutCardRel = relations(layoutCard, ({ one, many }) => ({
+export const layoutCardRel = relations(layoutCardTable, ({ one, many }) => ({
   layoutTable: one(layoutTable, {
     references: [layoutTable.id],
-    fields: [layoutCard.layout_id],
+    fields: [layoutCardTable.layout_id],
   }),
   maze_cards: many(mazeCardTable),
 }));
-export type LayoutCardTable = typeof layoutCard;
-export type LayoutCardSelect = typeof layoutCard.$inferSelect;
-export type LayoutCardInsert = typeof layoutCard.$inferInsert;
+export type LayoutCardTable = typeof layoutCardTable;
+export type LayoutCardSelect = typeof layoutCardTable.$inferSelect;
+export type LayoutCardInsert = typeof layoutCardTable.$inferInsert;
 
 // instance
 
@@ -237,7 +237,7 @@ const chipEdges = joints.map(joint => `chip_${joint}` as const);
 export const mazeCardTable = sqliteTable('maze_card', {
   id: int().primaryKey(),
   maze_id: int().notNull().references(() => mazeTable.id),
-  layout_card_id: int().notNull().references(() => layoutCard.id),
+  layout_card_id: int().notNull().references(() => layoutCardTable.id),
   chip_nw_nn_id: int().notNull().references(() => mazeChipTable.id),
   chip_nn_ne_id: int().notNull().references(() => mazeChipTable.id),
   chip_ne_se_id: int().notNull().references(() => mazeChipTable.id),
@@ -250,8 +250,8 @@ export const mazeCardRel = relations(mazeCardTable, ({ one, many }) => ({
     references: [mazeTable.id],
     fields: [mazeCardTable.maze_id],
   }),
-  layout_card: one(layoutCard, {
-    references: [layoutCard.id],
+  layout_card: one(layoutCardTable, {
+    references: [layoutCardTable.id],
     fields: [mazeCardTable.layout_card_id],
   }),
   ...mapToObj(chipEdges, item => one(mazeChipTable, {

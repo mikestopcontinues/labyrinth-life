@@ -1,7 +1,7 @@
 // import
 
 import { db } from './client';
-import { gameTileTable, gameCardTable, rolePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCard, roleTable } from './schema';
+import { gameTileTable, gameCardTable, rolePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCardTable, roleTable, mazeTable, mazeCardTable } from './schema';
 import { seedCardColors } from './seedCardColors';
 import { seedCardSpins } from './seedCardSpins';
 import { seedGameCards } from './seedGameCards';
@@ -11,6 +11,7 @@ import { seedMazeChips } from './seedMazeChips';
 import { seedLayouts } from './seedLayouts';
 import { seedRolePowers } from './seedRolePowers';
 import { seedRoles } from './seedRoles';
+import { seedMazes } from './seedMazes';
 
 // run
 
@@ -26,7 +27,9 @@ async function seed() {
   const gameTiles = await seedGameTiles(db, gameTileTable);
   await seedGameCards(db, gameCardTable, gameTiles);
 
-  await seedMazeChips(db, mazeChipTable, colors);
-  const honeycomb = await seedLayouts(db, layoutTable);
-  await seedLayoutCards(db, layoutCard, honeycomb);
+  const layout = await seedLayouts(db, layoutTable);
+  const layoutCards = await seedLayoutCards(db, layoutCardTable, layout);
+
+  const maze = await seedMazes(db, mazeTable, layout);
+  const mazeChips = await seedMazeChips(db, mazeChipTable, colors);
 }

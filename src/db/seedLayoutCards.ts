@@ -10,11 +10,7 @@ import { cli } from '../utils/cli';
 const createLayoutCards = (
   layoutId: number,
 ): LayoutCardInsert[] => {
-  const BaseHex = defineHex({
-    orientation: Orientation.FLAT,
-  });
-
-  class Hex extends BaseHex {
+  class Hex extends defineHex({ orientation: Orientation.FLAT }) {
     card: Partial<LayoutCardInsert> = {};
 
     get entry() {

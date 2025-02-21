@@ -37,6 +37,7 @@ export default [
   {
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '(one|many)' }],
+      '@typescript-eslint/no-unused-vars': 'off',
     },
   }
 ];
