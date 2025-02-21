@@ -1,7 +1,7 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { LayoutSelect, layout, layoutCard, LayoutCardInsert } from './schema';
+import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, edgeDir, type LayoutCardTable } from './schema';
 import { defineHex, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
 import { cli } from '../utils/cli';
 
@@ -16,6 +16,18 @@ const createLayoutCards = (
 
   class Hex extends BaseHex {
     card: Partial<LayoutCardInsert> = {};
+
+    get entry() {
+      return edges.some((edge) => {
+        return this.card[`edge_${edge}`] === 'entry';
+      });
+    }
+
+    get exit() {
+      return edges.some((edge) => {
+        return this.card[`edge_${edge}`] === 'exit';
+      });
+    }
   }
 
   const radius = 6;
@@ -40,11 +52,17 @@ const createLayoutCards = (
     const loc = [hex.q, hex.r, hex.s].sort();
 
     if (loc[0] === -1 && loc[1] === 0 && loc[2] === 1) {
-      hex.card.entry = true;
+      const edge = edges.find((edge) => {
+        return !grid.neighborOf(hex, edgeDir[edge], { allowOutside: false });
+      })!;
+      hex.card[`edge_${edge}`] = 'entry';
     }
 
     if (loc[0] === -5 && loc[1] === 0 && loc[2] === 5) {
-      hex.card.exit = true;
+      const edge = edges.find((edge) => {
+        return !grid.neighborOf(hex, edgeDir[edge], { allowOutside: false });
+      })!;
+      hex.card[`edge_${edge}`] = 'exit';
     }
   });
 
@@ -70,7 +88,7 @@ const createLayoutCards = (
   })).forEach((hex) => {
     const r = (hex.row + radPad) * 2 + (hex.col % 2 ? 1 : 0);
     const c = hex.col + radPad;
-    const key = hex.card.entry ? 'E' : hex.card.exit ? 'X' : ' ';
+    const key = hex.entry ? 'E' : hex.exit ? 'X' : ' ';
 
     readout[r]![c] = cli.gray('◀︎') + cli.bgGray(` ${key} `) + cli.gray('▶');
   });
@@ -83,18 +101,13 @@ const createLayoutCards = (
 
 // export
 
-export const seedMazeLayouts = async (
+export const seedLayoutCards = async (
   db: LibSQLDatabase,
-  layoutTable: typeof layout,
-  layoutCardTable: typeof layoutCard,
-): Promise<LayoutSelect> => {
-  const layout = await db.insert(layoutTable)
-    .values([{ name: 'honeycomb', canon: true }])
+  layoutCardTable: LayoutCardTable,
+  layout: LayoutSelect,
+): Promise<LayoutCardSelect[]> => {
+  return db.insert(layoutCardTable)
+    .values(createLayoutCards(layout.id))
     .returning()
-    .get();
-
-  await db.insert(layoutCardTable)
-    .values(createLayoutCards(layout.id));
-
-  return layout;
+    .all();
 };

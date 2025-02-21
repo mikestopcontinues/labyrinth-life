@@ -1,7 +1,7 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { cardColor, CardColorInsert } from './schema';
+import type { CardColorInsert, CardColorTable } from './schema';
 
 // vars
 
@@ -47,7 +47,7 @@ const createCardColors = (): CardColorInsert[] => {
 
 export const seedCardColors = async (
   db: LibSQLDatabase,
-  table: typeof cardColor,
+  table: CardColorTable,
 ) => {
   return db.insert(table)
     .values(createCardColors())

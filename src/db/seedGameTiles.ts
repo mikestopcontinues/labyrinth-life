@@ -1,13 +1,13 @@
 // import
 
 import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { gameTile } from './schema';
+import type { GameTileTable } from './schema';
 
 // export
 
 export const seedGameTiles = async (
   db: LibSQLDatabase,
-  table: typeof gameTile,
+  table: GameTileTable,
 ) => {
   return db.insert(table).values([
     { name: 'wall', path_nn: false, path_se: false, path_sw: false },
