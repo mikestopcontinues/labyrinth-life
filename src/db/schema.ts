@@ -2,39 +2,8 @@
 
 import { relations } from 'drizzle-orm';
 import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { mapToObj } from '../utils/rambo';
-import { Direction } from 'honeycomb-grid';
-
-// vars
-
-export const edges = [
-  'nn', 'ne', 'se',
-  'ss', 'sw', 'nw',
-] as const;
-export type Edge = typeof edges[number];
-
-export const joints = [
-  'nw_nn', 'nn_ne', 'ne_se',
-  'se_ss', 'ss_sw', 'sw_nw',
-] as const;
-export type Joint = typeof joints[number];
-
-export const edgeDir: Record<Edge, Direction> = {
-  nn: Direction.N,
-  ne: Direction.NE,
-  se: Direction.SE,
-  ss: Direction.S,
-  sw: Direction.SW,
-  nw: Direction.NW,
-};
-export const jointDirs: Record<Joint, [Direction, Direction]> = {
-  nw_nn: [Direction.NW, Direction.N],
-  nn_ne: [Direction.N, Direction.NE],
-  ne_se: [Direction.NE, Direction.SE],
-  se_ss: [Direction.SE, Direction.S],
-  ss_sw: [Direction.S, Direction.SW],
-  sw_nw: [Direction.SW, Direction.NW],
-};
+import { mapToObj } from 'utils/rambo';
+import { edges, joints } from './utils';
 
 // shared
 
@@ -330,6 +299,9 @@ export type MazeTileInsert = typeof mazeTileTable.$inferInsert;
 
 // packs
 
+/**
+ * A pack is a single instance of Labyrinth Life. There is one "canon" pack, which is the default set of cards. The rest are custom packs.
+ */
 export const packTable = sqliteTable('pack', {
   id: int().primaryKey(),
   name: text().notNull(),
@@ -342,9 +314,11 @@ export type PackTable = typeof packTable;
 export type PackSelect = typeof packTable.$inferSelect;
 export type PackInsert = typeof packTable.$inferInsert;
 
+/**
+ * A pack card is a single card in a pack. It has a game-side and a maze-side. The maze- and game-side cards are spun.
+ */
 export const packCardTable = sqliteTable('pack_card', {
   id: int().primaryKey(),
-  canon: int({ mode: 'boolean' }).notNull().default(false),
   pack_id: int().notNull().references(() => packTable.id),
   role_id: int().notNull().references(() => roleTable.id),
   game_card_id: int().notNull().references(() => gameCardTable.id),

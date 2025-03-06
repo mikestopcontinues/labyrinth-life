@@ -1,8 +1,8 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { CardColorSelect, RolePowerTable, RolePowerInsert } from './schema';
-import { cli } from '../utils/cli';
+import type { DbClient } from 'db';
+import type { CardColorSelect, RolePowerTable, RolePowerInsert } from 'db';
+import { cli } from 'utils/cli';
 
 // fns
 
@@ -50,7 +50,7 @@ const createRolePowers = (colors: CardColorSelect[]): RolePowerInsert[] => {
 // export
 
 export const seedRolePowers = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   table: RolePowerTable,
   colors: CardColorSelect[],
 ) => {

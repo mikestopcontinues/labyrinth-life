@@ -1,8 +1,8 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import { mazeChipShapes, mazeChipStyles, type CardColorSelect, type MazeChipTable, type MazeChipInsert } from './schema';
-import { cli } from '../utils/cli';
+import type { DbClient } from 'db';
+import { mazeChipShapes, mazeChipStyles, type CardColorSelect, type MazeChipTable, type MazeChipInsert } from 'db';
+import { cli } from 'utils/cli';
 
 // fns
 
@@ -43,7 +43,7 @@ const createMazeChips = (colors: CardColorSelect[]): MazeChipInsert[] => {
 // export
 
 export const seedMazeChips = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   table: MazeChipTable,
   colors: CardColorSelect[],
 ) => {

@@ -1,8 +1,8 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { RoleTable, RoleInsert, RolePowerSelect } from './schema';
-import { indexBy } from '../utils/rambo';
+import type { DbClient } from 'db';
+import type { RoleTable, RoleInsert, RolePowerSelect } from 'db';
+import { indexBy } from 'utils/rambo';
 
 // fns
 
@@ -615,7 +615,7 @@ const createRoles = (rolePowers: RolePowerSelect[]): RoleInsert[] => {
 // export
 
 export const seedRoles = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   table: RoleTable,
   rolePowers: RolePowerSelect[],
 ) => {

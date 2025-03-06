@@ -3,7 +3,7 @@
 import raw, { backgroundColorNames, colorNames, foregroundColorNames, modifierNames } from 'ansi-styles';
 import { mapToObj } from './rambo';
 import chroma from 'chroma-js';
-import type { CardColorInsert } from '../db/schema';
+import type { CardColorInsert } from 'db';
 
 // vars
 

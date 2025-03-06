@@ -1,9 +1,9 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, edgeDir, type LayoutCardTable } from './schema';
+import type { DbClient } from 'db';
+import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, type LayoutCardTable, edgeToDir } from 'db';
 import { defineHex, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
-import { cli } from '../utils/cli';
+import { cli } from 'utils/cli';
 
 // fns
 
@@ -49,14 +49,14 @@ const createLayoutCards = (
 
     if (loc[0] === -1 && loc[1] === 0 && loc[2] === 1) {
       const edge = edges.find((edge) => {
-        return !grid.neighborOf(hex, edgeDir[edge], { allowOutside: false });
+        return !grid.neighborOf(hex, edgeToDir(edge), { allowOutside: false });
       })!;
       hex.card[`edge_${edge}`] = 'entry';
     }
 
     if (loc[0] === -5 && loc[1] === 0 && loc[2] === 5) {
       const edge = edges.find((edge) => {
-        return !grid.neighborOf(hex, edgeDir[edge], { allowOutside: false });
+        return !grid.neighborOf(hex, edgeToDir(edge), { allowOutside: false });
       })!;
       hex.card[`edge_${edge}`] = 'exit';
     }
@@ -98,7 +98,7 @@ const createLayoutCards = (
 // export
 
 export const seedLayoutCards = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   layoutCardTable: LayoutCardTable,
   layout: LayoutSelect,
 ): Promise<LayoutCardSelect[]> => {

@@ -1,12 +1,12 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { LayoutSelect, LayoutTable } from './schema';
+import type { DbClient } from 'db';
+import type { LayoutSelect, LayoutTable } from 'db';
 
 // export
 
 export const seedLayouts = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   layoutTable: LayoutTable,
 ): Promise<LayoutSelect> => {
   return db.insert(layoutTable)

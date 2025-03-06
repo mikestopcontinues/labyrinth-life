@@ -1,9 +1,9 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { GameCardInsert, GameCardTable, GameTileSelect } from './schema';
-import { indexBy } from '../utils/rambo';
-import { cli } from '../utils/cli';
+import type { DbClient } from 'db';
+import type { GameCardInsert, GameCardTable, GameTileSelect } from 'db';
+import { indexBy } from 'utils/rambo';
+import { cli } from 'utils/cli';
 
 // types
 
@@ -135,7 +135,7 @@ const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert
 // export
 
 export const seedGameCards = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   table: GameCardTable,
   gameTiles: GameTileSelect[],
 ) => {

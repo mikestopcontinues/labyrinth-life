@@ -1,12 +1,12 @@
 // import
 
-import type { LibSQLDatabase } from 'drizzle-orm/libsql';
-import type { CardSpinTable } from './schema';
+import type { DbClient } from 'db';
+import type { CardSpinTable } from 'db';
 
 // export
 
 export const seedCardSpins = async (
-  db: LibSQLDatabase,
+  db: DbClient,
   table: CardSpinTable,
 ) => {
   return db.insert(table).values([
