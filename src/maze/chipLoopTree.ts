@@ -7,6 +7,7 @@ import { type MazeChipSelect } from 'db';
 export type Chip = MazeChipSelect;
 export type ChipPattern = [Chip, Chip, Chip, Chip, Chip, Chip];
 export type ChipPatternInc = Array<Chip | undefined>;
+export type Spin = 0 | 1 | 2 | 3 | 4 | 5;
 
 // fns
 
@@ -94,6 +95,12 @@ export class ChipLoop {
     return this.pattern.slice(spin)
       .concat(this.pattern.slice(0, spin)) as ChipPattern;
   }
+
+  getSpin(chip: Chip): Spin | undefined {
+    const ix = this.pattern.indexOf(chip);
+
+    return ix === -1 ? undefined : ix as Spin;
+  }
 }
 
 export class ChipTreeRoot {
@@ -131,13 +138,16 @@ export class ChipTreeRoot {
     return nodes;
   }
 
-  matchLoops(pattern: ChipPatternInc, onlyAvailable = true): ChipLoop[] {
+  matchLoops(pattern: ChipPatternInc, available?: boolean): ChipLoop[] {
     const nodes = this.matchNodes(pattern);
     const loops = [];
 
     for (const node of nodes) {
       for (const l of node.loops.values()) {
-        if (!onlyAvailable || l.available) {
+        if (
+          !(typeof available === 'undefined')
+          || available === l.available
+        ) {
           loops.push(l);
         }
       }

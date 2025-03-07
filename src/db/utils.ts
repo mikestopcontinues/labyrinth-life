@@ -10,6 +10,9 @@ export type Joint = typeof joints[number];
 
 // vars
 
+export const HEX_EDGES = 6;
+export const HEX_JOINTS = 6;
+
 export const edges = [
   'nn', 'ne', 'se',
   'ss', 'sw', 'nw',
@@ -101,13 +104,31 @@ export const dirToEdge = <T extends EdgeDir>(dir: T): DirEdges[T] => {
 };
 
 const jointDirs = {
-  nw_nn: [Direction.NW, Direction.N],
-  nn_ne: [Direction.N, Direction.NE],
-  ne_se: [Direction.NE, Direction.SE],
-  se_ss: [Direction.SE, Direction.S],
-  ss_sw: [Direction.S, Direction.SW],
-  sw_nw: [Direction.SW, Direction.NW],
-} satisfies Record<Joint, [EdgeDir, EdgeDir]>;
+  nw_nn: [
+    [Direction.NW, 'ne_se'],
+    [Direction.N, 'ss_sw'],
+  ],
+  nn_ne: [
+    [Direction.N, 'se_ss'],
+    [Direction.NE, 'sw_nw'],
+  ],
+  ne_se: [
+    [Direction.NE, 'ss_sw'],
+    [Direction.SE, 'nw_nn'],
+  ],
+  se_ss: [
+    [Direction.SE, 'sw_nw'],
+    [Direction.S, 'nn_ne'],
+  ],
+  ss_sw: [
+    [Direction.S, 'nw_nn'],
+    [Direction.SW, 'ne_se'],
+  ],
+  sw_nw: [
+    [Direction.SW, 'nn_ne'],
+    [Direction.NW, 'se_ss'],
+  ],
+} satisfies Record<Joint, [[EdgeDir, Joint], [EdgeDir, Joint]]>;
 type JointDirs = typeof jointDirs;
 
 export const jointToDirs = <T extends Joint>(
