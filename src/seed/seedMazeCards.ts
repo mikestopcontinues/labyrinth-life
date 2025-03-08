@@ -3,7 +3,7 @@
 import type { DbClient, Joint } from 'db';
 import { type MazeSelect, type MazeCardTable, type LayoutCardSelect, type MazeCardSelect, type MazeCardInsert, joints, jointToDirs, HEX_JOINTS } from 'db';
 import { defineHex, Grid, Orientation } from 'honeycomb-grid';
-import { createChipTree, type Chip, type ChipLoop, type ChipPatternInc, type Spin } from 'maze/chipLoopTree';
+import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc, type Spin } from 'maze/chipLoopRegistry';
 
 // classes
 
@@ -41,18 +41,18 @@ class MazeHex extends defineHex({ orientation: Orientation.FLAT }) {
   }
 
   getJoint(joint: Joint): Chip | undefined {
-    if (this.loop && this.spin) {
-      return this.loop.asSpin(this.spin).at(joints.indexOf(joint));
+    if (this.loop && this.spin !== undefined) {
+      return spinChipLoop(this.loop, this.spin).at(joints.indexOf(joint));
     }
 
     return this.joints.get(joint);
   }
 
-  getChipPattern(): ChipPatternInc {
-    const pattern: ChipPatternInc = Array.from(
+  getChipPattern(): ChipLoopInc {
+    const pattern = Array.from(
       { length: HEX_JOINTS },
       () => undefined,
-    );
+    ) as ChipLoopInc;
 
     for (const [i, joint] of joints.entries()) {
       if (this.getJoint(joint)) {
@@ -90,13 +90,24 @@ class MazeGrid extends Grid<MazeHex> {
 
 // fns
 
+const spinChipLoop = (loop: ChipLoop, spin: Spin): ChipLoop => {
+  return loop.slice(spin).concat(loop.slice(0, spin)) as ChipLoop;
+};
+
+const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
+  const spin = loop.indexOf(chip);
+
+  return spin === -1 ? undefined : spin as Spin;
+};
+
 const createMazeCards = (
   maze: MazeSelect,
   layoutCards: LayoutCardSelect[],
   mazeChips: Chip[],
 ): MazeCardInsert[] => {
-  const chipTree = createChipTree(mazeChips);
-  const grid = new MazeGrid(MazeHex).setHexes(
+  const chipRegistry = createChipLoopRegistry(mazeChips);
+  const grid = new MazeGrid(MazeHex);
+  grid.setHexes(
     layoutCards.map(lay => MazeHex.create(grid, maze, lay)),
   );
 
@@ -105,13 +116,12 @@ const createMazeCards = (
     for (const hex of grid) {
       // pick a loop
       const hexPattern = hex.getChipPattern();
-      const loops = chipTree.matchLoops(hexPattern, true);
-      const loop = loops.at(Math.floor(Math.random() * loops.length));
+      const loop = chipRegistry.generate(hexPattern);
 
       if (!loop) {
         console.warn(`Attempt ${attempt++} Error: No matching loop found!`);
         grid.reset();
-        chipTree.reset();
+        chipRegistry.reset();
         continue attempt;
       }
 
@@ -121,7 +131,7 @@ const createMazeCards = (
 
       for (const [i, chip] of hexPattern.entries()) {
         if (!chip) continue;
-        spinAt = loop.getSpin(chip);
+        spinAt = getChipSpin(loop, chip);
 
         if (spinAt === undefined) {
           throw new Error('Chip not found in "matching" pattern!');
@@ -134,7 +144,6 @@ const createMazeCards = (
       let spin = spinAt ?? Math.floor(Math.random() * HEX_JOINTS) as Spin;
       spin = (HEX_JOINTS + chipAt - spin) % 6 as Spin;
       hex.setChipLoop(loop, spin);
-      loop.available = false;
     }
 
     break attempt;
@@ -145,6 +154,7 @@ const createMazeCards = (
       maze_id: hex.maze.id,
       layout_card_id: hex.layout.id,
       ...joints.reduce((acc, joint) => {
+        if (!hex.getJoint(joint)) console.log(hex);
         acc[`chip_${joint}_id`] = hex.getJoint(joint)!.id;
 
         return acc;

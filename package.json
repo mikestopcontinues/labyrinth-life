@@ -17,7 +17,7 @@
     "deps:greatest": "ncu -t greatest --filterVersion '/-/'",
     "deps:dedupe": "pnpm dedupe",
     "dk": "drizzle-kit",
-    "reset": "rm -f sqlite.db && drizzle-kit push && dotenv -c -- tsx src/db/seed.ts"
+    "reset": "rm -f sqlite.db && drizzle-kit push && dotenv -c -- tsx src/seed/seed.ts"
   },
   "dependencies": {
     "@libsql/client": "0.14.0",
