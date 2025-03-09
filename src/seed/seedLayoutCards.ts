@@ -4,6 +4,7 @@ import type { DbClient } from 'db';
 import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, type LayoutCardTable, edgeToDir } from 'db';
 import { defineHex, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
 import { cli } from 'utils/cli';
+import { readoutWithIdent } from 'utils/grid';
 
 // fns
 
@@ -72,24 +73,8 @@ const createLayoutCards = (
     };
   });
 
-  const radPad = radius;
-  const cirPad = radPad * 2 + 1;
-  const readout = Array.from({ length: cirPad * 2 }, () => {
-    return Array.from({ length: cirPad }, () => ' '.repeat(5));
-  });
-  grid.traverse(rectangle({
-    start: { row: -radPad, col: -radPad },
-    width: cirPad,
-    height: cirPad,
-  })).forEach((hex) => {
-    const r = (hex.row + radPad) * 2 + (hex.col % 2 ? 1 : 0);
-    const c = hex.col + radPad;
-    const key = hex.entry ? 'E' : hex.exit ? 'X' : ' ';
-
-    readout[r]![c] = cli.gray('◀︎') + cli.bgGray(` ${key} `) + cli.gray('▶');
-  });
-  readout.forEach((row) => {
-    console.info(row.join(''));
+  readoutWithIdent(grid, (hex) => {
+    return hex.entry ? 'E' : hex.exit ? 'X' : ' ';
   });
 
   return cards;

@@ -3,3 +3,4 @@ node_modules
 .*/
 drizzle
 sqlite.db
+.DS_Store
