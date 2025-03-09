@@ -1,44 +1,15 @@
 // import
 
-import type { DbClient, LayoutCardSelect, LayoutTileInsert, LayoutTileSelect, LayoutTileTable } from 'db';
-import { defineHex, Direction, Grid, line, Orientation, rectangle, ring, hexToOffset } from 'honeycomb-grid';
-import { readout, readoutWithIdent } from 'utils/grid';
-
-// class
-
-class TileHex extends defineHex({
-  orientation: Orientation.FLAT,
-}) {
-  getDir(): Direction.N | Direction.S | null {
-    const { col: x, row: y } = hexToOffset(this);
-    const xMod = (x + 222_222_222) % 2;
-    const yMod = (y + 333_333_333) % 3;
-
-    if (xMod === 0) {
-      switch (yMod) {
-        case 0: return null;
-        case 1: return Direction.S;
-        case 2: return Direction.N;
-      }
-    } else {
-      switch (yMod) {
-        case 0: return Direction.N;
-        case 1: return null;
-        case 2: return Direction.S;
-      }
-    }
-
-    throw new Error();
-  }
-}
-
-class TileGrid extends Grid<TileHex> {}
+import type { DbClient, LayoutTileInsert, LayoutTileSelect, LayoutTileTable } from 'db';
+import { Direction, rectangle, ring } from 'honeycomb-grid';
+import { LayoutTileGrid, LayoutTileHex } from '../maze/layoutLayoutTileGrid';
+import { readoutWithIdent } from 'utils/grid';
 
 // fns
 
 const createLayoutTilesForCard = (): LayoutTileInsert[] => {
-  let grid = new TileGrid(TileHex, [
-    ring<TileHex>({
+  let grid = new LayoutTileGrid(LayoutTileHex, [
+    ring<LayoutTileHex>({
       center: { q: 0, r: 0 },
       start: { q: 1, r: 0, s: 0 },
     }),
@@ -53,8 +24,8 @@ const createLayoutTilesForCard = (): LayoutTileInsert[] => {
     const { q, r, s } = hex;
 
     grid.setHexes([
-      new TileHex({ q: -r, r: -s, s: -q }),
-      new TileHex({ q: -s, r: -q, s: -r }),
+      new LayoutTileHex({ q: -r, r: -s, s: -q }),
+      new LayoutTileHex({ q: -s, r: -q, s: -r }),
     ]);
   });
 

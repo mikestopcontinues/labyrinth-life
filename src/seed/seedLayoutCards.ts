@@ -2,8 +2,8 @@
 
 import type { DbClient } from 'db';
 import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, type LayoutCardTable, edgeToDir } from 'db';
-import { defineHex, Grid, Orientation, rectangle, spiral } from 'honeycomb-grid';
-import { cli } from 'utils/cli';
+import { spiral } from 'honeycomb-grid';
+import { LayoutCardGrid, LayoutCardHex } from 'maze/layoutCardGrid';
 import { readoutWithIdent } from 'utils/grid';
 
 // fns
@@ -11,26 +11,10 @@ import { readoutWithIdent } from 'utils/grid';
 const createLayoutCards = (
   layoutId: number,
 ): LayoutCardInsert[] => {
-  class Hex extends defineHex({ orientation: Orientation.FLAT }) {
-    card: Partial<LayoutCardInsert> = {};
-
-    get entry() {
-      return edges.some((edge) => {
-        return this.card[`edge_${edge}`] === 'entry';
-      });
-    }
-
-    get exit() {
-      return edges.some((edge) => {
-        return this.card[`edge_${edge}`] === 'exit';
-      });
-    }
-  }
-
   const radius = 6;
 
   // create hex grid, punching holes as needed
-  const grid = new Grid(Hex, spiral({ radius })).filter((hex) => {
+  const grid = new LayoutCardGrid(LayoutCardHex, spiral({ radius })).filter((hex) => {
     const loc = [hex.q, hex.r, hex.s].sort();
 
     if (loc[0] === 0 && loc[1] === 0 && loc[2] === 0) {
