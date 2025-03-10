@@ -1,6 +1,6 @@
 // import
 
-import type { MazeChipSelect } from 'db';
+import { HEX_JOINTS, type MazeChipSelect } from 'db';
 
 // types
 
@@ -78,7 +78,7 @@ class ChipLoopRegistry {
     }
 
     const missingIxs: number[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < HEX_JOINTS; i++) {
       if (!loop[i]) {
         missingIxs.push(i);
       }

@@ -3,7 +3,7 @@
 import type { DbClient } from 'db';
 import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, type LayoutCardTable, edgeToDir } from 'db';
 import { spiral } from 'honeycomb-grid';
-import { LayoutCardGrid, LayoutCardHex } from 'maze/layoutCardGrid';
+import { LayoutCardGrid, LayoutCardHex } from 'maze/layoutGrid';
 import { readoutWithIdent } from 'utils/grid';
 
 // fns

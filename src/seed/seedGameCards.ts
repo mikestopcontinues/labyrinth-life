@@ -1,6 +1,6 @@
 // import
 
-import type { DbClient } from 'db';
+import { HEX_EDGES, type DbClient } from 'db';
 import type { GameCardInsert, GameCardTable, GameTileSelect } from 'db';
 import { indexBy } from 'utils/rambo';
 import { cli } from 'utils/cli';
@@ -38,14 +38,14 @@ const loopEqual = (a: GameTileSelect[], b: GameTileSelect[]): boolean => {
 };
 
 const isFullLoop = (arr: Array<GameTileSelect>): arr is GameTileLoop => {
-  return arr.length === 6;
+  return arr.length === HEX_EDGES;
 };
 
 const isAllowedTileLoop = (loop: GameTileSelect[]): boolean => {
   let allWall = true;
   let allSpan = true;
 
-  for (let x = 0; x < 6; x++) {
+  for (let x = 0; x < HEX_EDGES; x++) {
     const curr = loop[x]!;
     if (curr.name !== 'wall') allWall = false;
     if (curr.name !== 'loop') allSpan = false;

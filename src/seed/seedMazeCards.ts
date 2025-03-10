@@ -3,7 +3,7 @@
 import type { DbClient, Joint } from 'db';
 import { type MazeSelect, type MazeCardTable, type LayoutCardSelect, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
-import { MazeCardGrid, MazeCardHex } from 'maze/MazeCardGrid';
+import { MazeCardGrid, MazeCardHex } from 'maze/mazeCardGrid';
 
 // fns
 
@@ -55,7 +55,7 @@ const createMazeCards = (
       }
 
       let spin = spinAt ?? Math.floor(Math.random() * HEX_JOINTS) as Spin;
-      spin = (HEX_JOINTS + chipAt - spin) % 6 as Spin;
+      spin = (HEX_JOINTS + chipAt - spin) % HEX_JOINTS as Spin;
       hex.setChipLoop(loop, spin);
     }
 

@@ -1,6 +1,6 @@
 // import
 
-import type { DbClient } from 'db';
+import { EDGE, type DbClient } from 'db';
 import type { CardSpinTable } from 'db';
 
 // export
@@ -9,12 +9,14 @@ export const seedCardSpins = async (
   db: DbClient,
   table: CardSpinTable,
 ) => {
-  return db.insert(table).values([
-    { name: 'nn', spin: 0 },
-    { name: 'ne', spin: 1 },
-    { name: 'se', spin: 2 },
-    { name: 'ss', spin: 3 },
-    { name: 'sw', spin: 4 },
-    { name: 'nw', spin: 5 },
-  ]).returning();
+  return db.insert(table)
+    .values([
+      { name: EDGE.N, spin: 0 },
+      { name: EDGE.NE, spin: 1 },
+      { name: EDGE.SE, spin: 2 },
+      { name: EDGE.S, spin: 3 },
+      { name: EDGE.SW, spin: 4 },
+      { name: EDGE.NW, spin: 5 },
+    ])
+    .returning();
 };

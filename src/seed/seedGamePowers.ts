@@ -15,24 +15,24 @@ const printGamePower = (power: GamePowerInsert, color: CardColorSelect) => {
 };
 
 const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] => {
-  const powers: GamePowerInsert[] = [
-    { name: 'charm', blurb: 'reorient other' },
-    { name: 'deviance', blurb: 'swap maze cards' },
-    { name: 'philosophy', blurb: 'choose goal' },
+  const powers: GamePowerInsert[] = ([
     { name: 'brawn', blurb: 'move maze card' },
-    { name: 'logic', blurb: 'rotate maze card' },
-    { name: 'luck', blurb: 'replace hand' },
-    { name: 'wit', blurb: 'use maze power' },
+    { name: 'charm', blurb: 'reorient other' },
+    { name: 'command', blurb: 'move other' },
+    { name: 'creativity', blurb: 'replace maze card' },
+    { name: 'curiosity', blurb: 'reorient self' },
+    { name: 'deviance', blurb: 'swap maze cards' },
+    { name: 'faith', blurb: 'use goal power' },
     { name: 'greed', blurb: 'play again' },
     { name: 'gusto', blurb: 'move again' },
-    { name: 'creativity', blurb: 'replace maze card' },
     { name: 'know-how', blurb: 'remove maze card' },
-    { name: 'command', blurb: 'move other' },
-    { name: 'stealth', blurb: 'take shortcut' },
-    { name: 'curiosity', blurb: 'reorient self' },
-    { name: 'faith', blurb: 'use goal power' },
+    { name: 'logic', blurb: 'rotate maze card' },
+    { name: 'luck', blurb: 'replace hand' },
     { name: 'lust', blurb: 'use hand power' },
-  ].map((raw, i): GamePowerInsert => {
+    { name: 'philosophy', blurb: 'choose goal' },
+    { name: 'stealth', blurb: 'take shortcut' },
+    { name: 'wit', blurb: 'use maze power' },
+  ] as const).map((raw, i): GamePowerInsert => {
     const color = colors[i]!;
     const power = {
       ...raw,

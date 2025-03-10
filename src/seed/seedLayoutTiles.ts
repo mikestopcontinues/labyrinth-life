@@ -2,7 +2,7 @@
 
 import type { DbClient, LayoutTileInsert, LayoutTileSelect, LayoutTileTable } from 'db';
 import { Direction, rectangle, ring } from 'honeycomb-grid';
-import { LayoutTileGrid, LayoutTileHex } from 'maze/layoutTileGrid';
+import { LayoutTileGrid, LayoutTileHex } from 'maze/layoutGrid';
 import { readoutWithIdent } from 'utils/grid';
 
 // fns

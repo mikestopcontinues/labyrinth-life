@@ -1,5 +1,6 @@
 // export
 
-export * from './client';
+export * from './compass';
+export * from './constants';
 export * from './schema';
-export * from './utils';
+export * from './client';
