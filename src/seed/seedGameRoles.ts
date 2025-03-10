@@ -1,12 +1,12 @@
 // import
 
 import type { DbClient } from 'db';
-import type { RoleTable, RoleInsert, RolePowerSelect } from 'db';
+import type { GameRoleTable, GameRoleInsert, GamePowerSelect } from 'db';
 import { indexBy } from 'utils/rambo';
 
 // fns
 
-const createRoles = (rolePowers: RolePowerSelect[]): RoleInsert[] => {
+const createGameRoles = (rolePowers: GamePowerSelect[]): GameRoleInsert[] => {
   const powers = indexBy(rolePowers, p => p.name);
 
   return [{
@@ -614,12 +614,12 @@ const createRoles = (rolePowers: RolePowerSelect[]): RoleInsert[] => {
 
 // export
 
-export const seedRoles = async (
+export const seedGameRoles = async (
   db: DbClient,
-  table: RoleTable,
-  rolePowers: RolePowerSelect[],
+  table: GameRoleTable,
+  rolePowers: GamePowerSelect[],
 ) => {
   return db.insert(table)
-    .values(createRoles(rolePowers))
+    .values(createGameRoles(rolePowers))
     .returning();
 };

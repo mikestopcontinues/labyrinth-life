@@ -29,64 +29,62 @@ export const cardColorTable = sqliteTable('card_color', {
 });
 export const cardColorRel = relations(cardColorTable, ({ many }) => ({
   maze_chips: many(mazeChipTable),
-  role_powers: many(rolePowerTable),
+  game_powers: many(gamePowerTable),
 }));
 export type CardColorTable = typeof cardColorTable;
 export type CardColorSelect = typeof cardColorTable.$inferSelect;
 export type CardColorInsert = typeof cardColorTable.$inferInsert;
 
-// game roles
+// game side
 
-export const roleTable = sqliteTable('role', {
+export const gameRoleTable = sqliteTable('game_role', {
   id: int().primaryKey(),
   name: text().notNull(),
   canon: int({ mode: 'boolean' }).notNull().default(false),
-  power_1_id: int().notNull().references(() => rolePowerTable.id),
-  power_2_id: int().notNull().references(() => rolePowerTable.id),
+  power_1_id: int().notNull().references(() => gamePowerTable.id),
+  power_2_id: int().notNull().references(() => gamePowerTable.id),
 });
-export const roleRel = relations(roleTable, ({ one, many }) => ({
-  power_1: one(rolePowerTable, {
-    references: [rolePowerTable.id],
-    fields: [roleTable.power_1_id],
+export const roleRel = relations(gameRoleTable, ({ one, many }) => ({
+  game_power_1: one(gamePowerTable, {
+    references: [gamePowerTable.id],
+    fields: [gameRoleTable.power_1_id],
   }),
-  power_2: one(rolePowerTable, {
-    references: [rolePowerTable.id],
-    fields: [roleTable.power_2_id],
+  game_power_2: one(gamePowerTable, {
+    references: [gamePowerTable.id],
+    fields: [gameRoleTable.power_2_id],
   }),
-  powers: one(rolePowerTable, {
+  game_powers: one(gamePowerTable, {
     references: [
-      rolePowerTable.id,
-      rolePowerTable.id,
+      gamePowerTable.id,
+      gamePowerTable.id,
     ],
     fields: [
-      roleTable.power_1_id,
-      roleTable.power_2_id,
+      gameRoleTable.power_1_id,
+      gameRoleTable.power_2_id,
     ],
   }),
   pack_cards: many(packCardTable),
 }));
-export type RoleTable = typeof roleTable;
-export type RoleSelect = typeof roleTable.$inferSelect;
-export type RoleInsert = typeof roleTable.$inferInsert;
+export type GameRoleTable = typeof gameRoleTable;
+export type GameRoleSelect = typeof gameRoleTable.$inferSelect;
+export type GameRoleInsert = typeof gameRoleTable.$inferInsert;
 
-export const rolePowerTable = sqliteTable('role_power', {
+export const gamePowerTable = sqliteTable('game_power', {
   id: int().primaryKey(),
   name: text().notNull(),
   blurb: text().notNull(),
   color_id: int().notNull().references(() => cardColorTable.id),
 });
-export const rolePowerRel = relations(rolePowerTable, ({ one, many }) => ({
+export const gamePowerRel = relations(gamePowerTable, ({ one, many }) => ({
   color: one(cardColorTable, {
     references: [cardColorTable.id],
-    fields: [rolePowerTable.color_id],
+    fields: [gamePowerTable.color_id],
   }),
-  // roles: many(roleTable, { relationName: 'powers' }),
+  // roles: many(gameRoleTable, { relationName: 'powers' }),
 }));
-export type RolePowerTable = typeof rolePowerTable;
-export type RolePowerSelect = typeof rolePowerTable.$inferSelect;
-export type RolePowerInsert = typeof rolePowerTable.$inferInsert;
-
-// game maps
+export type GamePowerTable = typeof gamePowerTable;
+export type GamePowerSelect = typeof gamePowerTable.$inferSelect;
+export type GamePowerInsert = typeof gamePowerTable.$inferInsert;
 
 export const gameTileTable = sqliteTable('game_tile', {
   id: int().primaryKey(),
@@ -205,7 +203,7 @@ export const mazeTable = sqliteTable('maze', {
   canon: int({ mode: 'boolean' }).notNull().default(false),
 });
 export const mazeRel = relations(mazeTable, ({ one, many }) => ({
-  layoutTable: one(layoutTable, {
+  layout: one(layoutTable, {
     references: [layoutTable.id],
     fields: [mazeTable.layout_id],
   }),
@@ -228,7 +226,7 @@ export const mazeCardTable = sqliteTable('maze_card', {
   chip_sw_nw_id: int().notNull().references(() => mazeChipTable.id),
 });
 export const mazeCardRel = relations(mazeCardTable, ({ one, many }) => ({
-  mazeTable: one(mazeTable, {
+  maze: one(mazeTable, {
     references: [mazeTable.id],
     fields: [mazeCardTable.maze_id],
   }),
@@ -269,7 +267,6 @@ export type MazeCardInsert = typeof mazeCardTable.$inferInsert;
 export const mazeTileTable = sqliteTable('maze_tile', {
   id: int().primaryKey(),
   maze_card_id: int().notNull().references(() => mazeCardTable.id),
-  edge: text({ enum: ['entry', 'exit'] }),
   qrs_q: int().notNull(),
   qrs_r: int().notNull(),
   qrs_s: int().notNull(),
@@ -287,7 +284,7 @@ export type MazeTileInsert = typeof mazeTileTable.$inferInsert;
 export const mazePathTable = sqliteTable('maze_path', {
   id: int().primaryKey(),
   tile_1_id: int().notNull().references(() => mazeTileTable.id),
-  tile_2_id: int().notNull().references(() => mazeTileTable.id),
+  tile_2_id: int().references(() => mazeTileTable.id),
 });
 export const mazePathRel = relations(mazePathTable, ({ one }) => ({
   tile_1: one(mazeTileTable, {
@@ -355,7 +352,7 @@ export type PackInsert = typeof packTable.$inferInsert;
 export const packCardTable = sqliteTable('pack_card', {
   id: int().primaryKey(),
   pack_id: int().notNull().references(() => packTable.id),
-  role_id: int().notNull().references(() => roleTable.id),
+  game_role_id: int().notNull().references(() => gameRoleTable.id),
   game_card_id: int().notNull().references(() => gameCardTable.id),
   maze_card_id: int().notNull().references(() => mazeCardTable.id),
   game_spin_id: int().notNull().references(() => cardSpinTable.id),
@@ -366,9 +363,9 @@ export const packCardRel = relations(packCardTable, ({ one }) => ({
     references: [packTable.id],
     fields: [packCardTable.pack_id],
   }),
-  roleTable: one(roleTable, {
-    references: [roleTable.id],
-    fields: [packCardTable.role_id],
+  game_role: one(gameRoleTable, {
+    references: [gameRoleTable.id],
+    fields: [packCardTable.game_role_id],
   }),
   game_card: one(gameCardTable, {
     references: [gameCardTable.id],

@@ -49,9 +49,9 @@ export const seedMazeTiles = async (
   mazeCards: MazeCardSelect[],
   layoutTiles: LayoutTileSelect[],
 ) => {
-  const grid = createMazeTileGrid(layoutCards, mazeCards, layoutTiles);
+  const tileGrid = createMazeTileGrid(layoutCards, mazeCards, layoutTiles);
 
-  const inserts = createMazeTiles(grid);
+  const inserts = createMazeTiles(tileGrid);
   const tiles: MazeTileSelect[] = [];
   while (inserts.length) {
     tiles.push(

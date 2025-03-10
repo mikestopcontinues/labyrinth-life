@@ -2,6 +2,7 @@
 
 import type { LayoutCardSelect, LayoutTileSelect, MazeCardSelect } from 'db';
 import { defineHex, Grid, Orientation } from 'honeycomb-grid';
+import { randomItem } from 'utils/rambo';
 
 // class
 
@@ -66,3 +67,48 @@ export class MazeTileHex extends defineHex({
 }
 
 export class MazeTileGrid extends Grid<MazeTileHex> {}
+
+export class MazeMazer {
+  grid: MazeTileGrid;
+  trace: MazeTileHex[] = [];
+  exits = new Map<MazeTileHex, number>();
+
+  readonly entryTiles: MazeTileHex[] = [];
+  readonly exitTiles: MazeTileHex[] = [];
+
+  constructor(grid: MazeTileGrid) {
+    this.grid = grid;
+
+    for (const tile of grid) {
+      // TODO entry & exit tiles
+    }
+  }
+
+  get current() {
+    return this.trace.at(-1);
+  }
+
+  get previous() {
+    return this.trace.at(-2);
+  }
+
+  make() {
+    this.start();
+    while (this.walk()) {
+      continue;
+    }
+    this.end();
+  }
+
+  private start() {
+    this.trace.push(randomItem(this.entryTiles));
+
+    // mark the path
+  }
+
+  private walk(): boolean {
+    return false;
+  }
+
+  private end() {}
+}

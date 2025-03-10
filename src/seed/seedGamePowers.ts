@@ -1,12 +1,12 @@
 // import
 
 import type { DbClient } from 'db';
-import type { CardColorSelect, RolePowerTable, RolePowerInsert } from 'db';
+import type { CardColorSelect, GamePowerTable, GamePowerInsert } from 'db';
 import { cli } from 'utils/cli';
 
 // fns
 
-const printRolePower = (power: RolePowerInsert, color: CardColorSelect) => {
+const printGamePower = (power: GamePowerInsert, color: CardColorSelect) => {
   return [
     power.name.padStart(10),
     cli.color(color, '■'),
@@ -14,8 +14,8 @@ const printRolePower = (power: RolePowerInsert, color: CardColorSelect) => {
   ].join(' ');
 };
 
-const createRolePowers = (colors: CardColorSelect[]): RolePowerInsert[] => {
-  const powers: RolePowerInsert[] = [
+const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] => {
+  const powers: GamePowerInsert[] = [
     { name: 'charm', blurb: 'reorient other' },
     { name: 'deviance', blurb: 'swap maze cards' },
     { name: 'philosophy', blurb: 'choose goal' },
@@ -32,14 +32,14 @@ const createRolePowers = (colors: CardColorSelect[]): RolePowerInsert[] => {
     { name: 'curiosity', blurb: 'reorient self' },
     { name: 'faith', blurb: 'use goal power' },
     { name: 'lust', blurb: 'use hand power' },
-  ].map((raw, i): RolePowerInsert => {
+  ].map((raw, i): GamePowerInsert => {
     const color = colors[i]!;
     const power = {
       ...raw,
       color_id: color.id,
     };
 
-    console.info(printRolePower(power, color));
+    console.info(printGamePower(power, color));
 
     return power;
   });
@@ -49,12 +49,12 @@ const createRolePowers = (colors: CardColorSelect[]): RolePowerInsert[] => {
 
 // export
 
-export const seedRolePowers = async (
+export const seedGamePowers = async (
   db: DbClient,
-  table: RolePowerTable,
+  table: GamePowerTable,
   colors: CardColorSelect[],
 ) => {
   return db.insert(table)
-    .values(createRolePowers(colors))
+    .values(createGamePowers(colors))
     .returning();
 };

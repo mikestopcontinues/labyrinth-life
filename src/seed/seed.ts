@@ -1,6 +1,6 @@
 // import
 
-import { db, gameTileTable, gameCardTable, rolePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCardTable, roleTable, mazeTable, mazeCardTable, layoutTileTable, mazeTileTable, mazePathTable } from 'db';
+import { db, gameTileTable, gameCardTable, gamePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCardTable, gameRoleTable, mazeTable, mazeCardTable, layoutTileTable, mazeTileTable, mazePathTable } from 'db';
 import { seedCardColors } from './seedCardColors';
 import { seedCardSpins } from './seedCardSpins';
 import { seedGameCards } from './seedGameCards';
@@ -8,8 +8,8 @@ import { seedGameTiles } from './seedGameTiles';
 import { seedLayoutCards } from './seedLayoutCards';
 import { seedMazeChips } from './seedMazeChips';
 import { seedLayouts } from './seedLayouts';
-import { seedRolePowers } from './seedRolePowers';
-import { seedRoles } from './seedRoles';
+import { seedGamePowers } from './seedGamePowers';
+import { seedGameRoles } from './seedGameRoles';
 import { seedMazes } from './seedMazes';
 import { seedMazeCards } from './seedMazeCards';
 import { seedLayoutTiles } from './seedLayoutTiles';
@@ -23,8 +23,8 @@ async function seed() {
   await seedCardSpins(db, cardSpinTable);
   const colors = await seedCardColors(db, cardColorTable);
 
-  const rolePowers = await seedRolePowers(db, rolePowerTable, colors);
-  await seedRoles(db, roleTable, rolePowers);
+  const gamePowers = await seedGamePowers(db, gamePowerTable, colors);
+  await seedGameRoles(db, gameRoleTable, gamePowers);
 
   const gameTiles = await seedGameTiles(db, gameTileTable);
   await seedGameCards(db, gameCardTable, gameTiles);

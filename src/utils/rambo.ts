@@ -26,3 +26,9 @@ export const indexBy = <T, U extends string | number>(
 
   return obj;
 };
+
+export const randomItem = <T extends unknown[]>(
+  list: T,
+): T[number] => {
+  return list[Math.floor(Math.random() * list.length)];
+};
