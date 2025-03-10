@@ -25,8 +25,6 @@ export class LayoutCardHex extends defineHex({
 
 export class LayoutCardGrid extends Grid<LayoutCardHex> {}
 
-// class
-
 export class LayoutTileHex extends defineHex({
   orientation: Orientation.FLAT,
 }) {

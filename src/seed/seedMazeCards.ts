@@ -3,7 +3,7 @@
 import type { DbClient, Joint } from 'db';
 import { type MazeSelect, type MazeCardTable, type LayoutCardSelect, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
-import { MazeCardGrid, MazeCardHex } from 'maze/mazeCardGrid';
+import { MazeCardGrid, MazeCardHex } from 'maze/mazeGrid';
 
 // fns
 
@@ -19,21 +19,21 @@ const createMazeCards = (
   mazeChips: Chip[],
 ): MazeCardInsert[] => {
   const chipRegistry = createChipLoopRegistry(mazeChips);
-  const grid = new MazeCardGrid(MazeCardHex);
+  const grid = new MazeCardGrid(maze);
   grid.setHexes(
-    layoutCards.map(lay => MazeCardHex.create(grid, maze, lay)),
+    layoutCards.map(lc => MazeCardHex.create(grid, lc)),
   );
 
   let attempt = 1;
   attempt: while (true) {
     for (const hex of grid) {
       // pick a loop
-      const hexPattern = hex.getChipPattern();
+      const hexPattern = hex.getChipLoop();
       const loop = chipRegistry.generate(hexPattern);
 
       if (!loop) {
         console.warn(`Attempt ${attempt++} Error: No matching loop found!`);
-        grid.reset();
+        grid.resetChips();
         chipRegistry.reset();
         continue attempt;
       }
@@ -64,11 +64,11 @@ const createMazeCards = (
 
   return grid.toArray().map((hex): MazeCardInsert => {
     return {
-      maze_id: hex.maze.id,
-      layout_card_id: hex.layout.id,
+      maze_id: grid.maze.id,
+      layout_card_id: hex.layoutCard.id,
       ...joints.reduce((acc, joint) => {
-        if (!hex.getJoint(joint)) console.log(hex);
-        acc[`chip_${joint}_id`] = hex.getJoint(joint)!.id;
+        if (!hex.getChipAt(joint)) console.log(hex);
+        acc[`chip_${joint}_id`] = hex.getChipAt(joint)!.id;
 
         return acc;
       }, {} as Record<`chip_${Joint}_id`, number>),
