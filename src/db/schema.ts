@@ -266,68 +266,13 @@ export type MazeCardTable = typeof mazeCardTable;
 export type MazeCardSelect = typeof mazeCardTable.$inferSelect;
 export type MazeCardInsert = typeof mazeCardTable.$inferInsert;
 
-// export const mazeCardTileTable = sqliteTable('maze_card_tile', {
-//   id: int().primaryKey(),
-//   maze_card_id: int().notNull().references(() => mazeCardTable.id),
-//   edge: text({ enum: ['entry', 'exit'] }),
-//   qrs_q: int().notNull(),
-//   qrs_r: int().notNull(),
-//   qrs_s: int().notNull(),
-// });
-// export const mazeCardTileRel = relations(mazeCardTileTable, ({ one, many }) => ({
-//   maze_card: one(mazeCardTable, {
-//     references: [mazeCardTable.id],
-//     fields: [mazeCardTileTable.maze_card_id],
-//   }),
-//   maze_edges: many(mazeCardEdgeTable, { relationName: 'tiles' }),
-// }));
-// export type MazeCardTileTable = typeof mazeCardTileTable;
-// export type MazeCardTileSelect = typeof mazeCardTileTable.$inferSelect;
-// export type MazeCardTileInsert = typeof mazeCardTileTable.$inferInsert;
-
-// export const mazeCardEdgeTable = sqliteTable('maze_card_edge', {
-//   id: int().primaryKey(),
-//   tile_1_id: int().notNull().references(() => mazeCardTileTable.id),
-//   tile_2_id: int().notNull().references(() => mazeCardTileTable.id),
-// });
-// export const mazeCardEdgeRel = relations(mazeCardEdgeTable, ({ one }) => ({
-//   tile_1: one(mazeCardTileTable, {
-//     references: [mazeCardTileTable.id],
-//     fields: [mazeCardEdgeTable.tile_1_id],
-//   }),
-//   tile_2: one(mazeCardTileTable, {
-//     references: [mazeCardTileTable.id],
-//     fields: [mazeCardEdgeTable.tile_2_id],
-//   }),
-//   tiles: one(mazeCardTileTable, {
-//     references: [
-//       mazeCardTileTable.id,
-//       mazeCardTileTable.id,
-//     ],
-//     fields: [
-//       mazeCardEdgeTable.tile_1_id,
-//       mazeCardEdgeTable.tile_2_id,
-//     ],
-//   }),
-// }));
-// export type MazeCardEdgeTable = typeof mazeCardEdgeTable;
-// export type MazeCardEdgeSelect = typeof mazeCardEdgeTable.$inferSelect;
-// export type MazeCardEdgeInsert = typeof mazeCardEdgeTable.$inferInsert;
-
 export const mazeTileTable = sqliteTable('maze_tile', {
   id: int().primaryKey(),
   maze_card_id: int().notNull().references(() => mazeCardTable.id),
-  entry: int({ mode: 'boolean' }).notNull().default(false),
-  exit: int({ mode: 'boolean' }).notNull().default(false),
+  edge: text({ enum: ['entry', 'exit'] }),
   qrs_q: int().notNull(),
   qrs_r: int().notNull(),
   qrs_s: int().notNull(),
-  path_nn: int({ mode: 'boolean' }),
-  path_ne: int({ mode: 'boolean' }),
-  path_se: int({ mode: 'boolean' }),
-  path_ss: int({ mode: 'boolean' }),
-  path_sw: int({ mode: 'boolean' }),
-  path_nw: int({ mode: 'boolean' }),
 });
 export const mazeTileRel = relations(mazeTileTable, ({ one }) => ({
   maze_card: one(mazeCardTable, {
@@ -338,6 +283,35 @@ export const mazeTileRel = relations(mazeTileTable, ({ one }) => ({
 export type MazeTileTable = typeof mazeTileTable;
 export type MazeTileSelect = typeof mazeTileTable.$inferSelect;
 export type MazeTileInsert = typeof mazeTileTable.$inferInsert;
+
+export const mazePathTable = sqliteTable('maze_path', {
+  id: int().primaryKey(),
+  tile_1_id: int().notNull().references(() => mazeTileTable.id),
+  tile_2_id: int().notNull().references(() => mazeTileTable.id),
+});
+export const mazePathRel = relations(mazePathTable, ({ one }) => ({
+  tile_1: one(mazeTileTable, {
+    references: [mazeTileTable.id],
+    fields: [mazePathTable.tile_1_id],
+  }),
+  tile_2: one(mazeTileTable, {
+    references: [mazeTileTable.id],
+    fields: [mazePathTable.tile_2_id],
+  }),
+  tiles: one(mazeTileTable, {
+    references: [
+      mazeTileTable.id,
+      mazeTileTable.id,
+    ],
+    fields: [
+      mazePathTable.tile_1_id,
+      mazePathTable.tile_2_id,
+    ],
+  }),
+}));
+export type MazePathTable = typeof mazePathTable;
+export type MazePathSelect = typeof mazePathTable.$inferSelect;
+export type MazePathInsert = typeof mazePathTable.$inferInsert;
 
 export const mazeChipShapes = ['circle', 'triangle', 'square', 'hexagon'] as const;
 export const mazeChipStyles = ['solid', 'outline'] as const;

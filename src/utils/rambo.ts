@@ -13,7 +13,7 @@ export const mapToObj = <T extends string, U>(
   return acc;
 };
 
-export const indexBy = <T, U extends string>(
+export const indexBy = <T, U extends string | number>(
   list: T[],
   fn: (item: T) => U,
 ): Record<U, T> => {

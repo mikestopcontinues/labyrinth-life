@@ -13,7 +13,9 @@ const spinChipLoop = (loop: ChipLoop, spin: Spin): ChipLoop => {
 
 // classes
 
-export class MazeCardHex extends defineHex({ orientation: Orientation.FLAT }) {
+export class MazeCardHex extends defineHex({
+  orientation: Orientation.FLAT,
+}) {
   grid!: MazeCardGrid;
   maze!: MazeSelect;
   layout!: LayoutCardSelect;
