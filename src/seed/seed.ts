@@ -33,6 +33,7 @@ async function seed() {
   const layoutCards = await seedLayoutCards(db, layoutCardTable, layout);
   const layoutTiles = await seedLayoutTiles(db, layoutTileTable);
 
+  // FIXME: merge into one
   const maze = await seedMazes(db, mazeTable, layout);
   const mazeChips = await seedMazeChips(db, mazeChipTable, colors);
   const mazeCards = await seedMazeCards(db, mazeCardTable, maze, layoutCards, mazeChips);

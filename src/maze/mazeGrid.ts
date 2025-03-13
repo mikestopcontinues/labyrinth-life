@@ -1,9 +1,36 @@
 // import
 
-import { defineHex, Grid, Orientation } from 'honeycomb-grid';
+import { defineHex, Direction, Grid, hexToOffset, Orientation } from 'honeycomb-grid';
 import type { Chip, ChipLoop, ChipLoopInc, Spin } from './chipLoopRegistry';
-import { HEX_JOINTS, joints, jointToDirs, type Joint, type LayoutCardSelect, type LayoutTileSelect, type MazeSelect } from 'db';
+import { edges, edgeToDir, HEX_JOINTS, joints, jointToDirs, type Edge, type EdgeType, type Joint, type LayoutCardSelect, type LayoutTileSelect, type MazeSelect } from 'db';
 import { randomItem } from 'utils/rambo';
+
+// fns
+
+const getMazeTileDir = (hex: MazeTileHex): Direction.N | Direction.S => {
+  const { col: x, row: y } = hexToOffset({
+    offset: hex.offset,
+    isPointy: hex.isPointy,
+    q: hex.layoutTile.qrs_q,
+    r: hex.layoutTile.qrs_r,
+  });
+  const xMod = (x + 222_222_222) % 2;
+  const yMod = (y + 333_333_333) % 3;
+
+  if (xMod === 0) {
+    switch (yMod) {
+      case 1: return Direction.S;
+      case 2: return Direction.N;
+      default: throw new Error('Impossible tile');
+    }
+  } else {
+    switch (yMod) {
+      case 0: return Direction.N;
+      case 2: return Direction.S;
+      default: throw new Error('Impossible tile');
+    }
+  }
+}
 
 // classes
 
@@ -97,6 +124,10 @@ export class MazeTileHex extends defineHex({
   card!: MazeCardHex;
   layoutTile!: LayoutTileSelect;
 
+  edges = new Map<Edge, EdgeType | null>();
+  edgeDir!: Direction.N | Direction.S;
+  edgeType?: EdgeType;
+
   static create(
     grid: MazeTileGrid,
     card: MazeCardHex,
@@ -112,6 +143,23 @@ export class MazeTileHex extends defineHex({
     hex.card = card;
     hex.layoutTile = layoutTile;
 
+    hex.edgeDir = getMazeTileDir(hex);
+    const edgeMod = hex.edgeDir === Direction.N ? 0 : 1;
+
+    for (const [i, edge] of edges.entries()) {
+      if (i % 2 !== edgeMod) continue;
+
+      const edgeType = card.layoutCard[`edge_${edge}`];
+      const neighbor = grid.neighborOf(hex, edgeToDir(edge), {allowOutside: false});
+
+      if (edgeType && !neighbor) {
+        hex.edges.set(edge, edgeType);
+        hex.edgeType = edgeType;
+      } else {
+        hex.edges.set(edge, null);
+      }
+    }
+
     card.tiles.add(hex);
 
     return hex;
@@ -122,14 +170,18 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
   trace: MazeTileHex[] = [];
   exits = new Map<MazeTileHex, number>();
 
-  readonly entryTiles: MazeTileHex[] = [];
-  readonly exitTiles: MazeTileHex[] = [];
+  readonly entryTiles = new Set<MazeTileHex>();
+  readonly exitTiles = new Set<MazeTileHex>();
 
   constructor() {
     super(MazeTileHex);
 
     for (const tile of this) {
-      // TODO entry & exit tiles
+      if (tile.edgeType === 'entry') {
+        this.entryTiles.add(tile);
+      } else if (tile.edgeType === 'exit') {
+        this.exitTiles.add(tile);
+      }
     }
   }
 
@@ -150,7 +202,18 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
   }
 
   private start() {
-    this.trace.push(randomItem(this.entryTiles));
+    this.trace.push(randomItem([...this.entryTiles]));
+    const curr = this.current;
+
+    for (const entry of this.entryTiles) {
+      for (const [edge, type] of entry.edges.entries()) {
+        if (entry === curr && type === 'entry') {
+          // set active
+        } else {
+          // set inactive
+        }
+      }
+    }
 
     // mark the path
   }

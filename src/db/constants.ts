@@ -8,6 +8,12 @@ export type Edge = typeof edges[number];
 export type EdgeDir = Exclude<Direction, Direction.E | Direction.W>;
 export type Joint = typeof joints[number];
 
+export type EdgeKey = `edge_${Edge}`;
+export type TileKey = `tile_${Edge}`;
+export type ChipKey = `chip_${Joint}`;
+
+export type EdgeType = typeof edgeTypes[number];
+
 // vars
 
 export const HEX_EDGES = 6;
@@ -52,8 +58,9 @@ export const gamePowerNames = [
 
 export const gameTileNames = ['wall', 'loop', 'east', 'west', 'fork'] as const;
 
-export const gameTileEdges = edges.map(edge => `tile_${edge}` as const);
-export const mazeChipJoints = joints.map(joint => `chip_${joint}` as const);
+export const edgeKeys: EdgeKey[] = edges.map(edge => `edge_${edge}` as const);
+export const tileKeys: TileKey[] = edges.map(edge => `tile_${edge}` as const);
+export const chipKeys: ChipKey[] = joints.map(joint => `chip_${joint}` as const);
 
 export const mazeChipShapes = [
   'circle', 'triangle',

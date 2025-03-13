@@ -3,7 +3,7 @@
 import { relations } from 'drizzle-orm';
 import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { mapToObj } from 'utils/rambo';
-import { mazeChipJoints, edgeTypes, gamePowerNames, gameTileEdges, gameTileNames, mazeChipShapes, mazeChipStyles, edges } from './constants';
+import { chipKeys, edgeTypes, gamePowerNames, edgeKeys, gameTileNames, mazeChipShapes, mazeChipStyles, edges, type EdgeKey, tileKeys } from './constants';
 
 // shared
 
@@ -104,15 +104,12 @@ export const gameCardTable = sqliteTable('game_card', {
   id: int().primaryKey(),
   // name: text().generatedAlwaysAs(() => sql``, { mode: 'stored' }),
   allowed: int({ mode: 'boolean' }).notNull(),
-  tile_nn_id: int().notNull().references(() => gameTileTable.id),
-  tile_ne_id: int().notNull().references(() => gameTileTable.id),
-  tile_se_id: int().notNull().references(() => gameTileTable.id),
-  tile_ss_id: int().notNull().references(() => gameTileTable.id),
-  tile_sw_id: int().notNull().references(() => gameTileTable.id),
-  tile_nw_id: int().notNull().references(() => gameTileTable.id),
+  ...mapToObj(tileKeys.map((tileKey) => `${tileKey}_id` as const), () => {
+    return int().notNull().references(() => gameTileTable.id);
+  }),
 });
 export const gameCardRel = relations(gameCardTable, ({ one, many }) => ({
-  ...mapToObj(gameTileEdges, item => one(gameTileTable, {
+  ...mapToObj(tileKeys, item => one(gameTileTable, {
     references: [gameTileTable.id],
     fields: [gameCardTable[`${item}_id`]],
   })),
@@ -161,12 +158,9 @@ export const layoutCardTable = sqliteTable('layout_card', {
   qrs_q: int().notNull(),
   qrs_r: int().notNull(),
   qrs_s: int().notNull(),
-  edge_nn: text({ enum: edgeTypes }),
-  edge_ne: text({ enum: edgeTypes }),
-  edge_se: text({ enum: edgeTypes }),
-  edge_ss: text({ enum: edgeTypes }),
-  edge_sw: text({ enum: edgeTypes }),
-  edge_nw: text({ enum: edgeTypes }),
+  ...mapToObj(edgeKeys, () => {
+    return text({ enum: edgeTypes });
+  }),
 });
 export const layoutCardRel = relations(layoutCardTable, ({ one, many }) => ({
   layout: one(layoutTable, {
@@ -230,7 +224,7 @@ export const mazeCardRel = relations(mazeCardTable, ({ one, many }) => ({
     references: [layoutCardTable.id],
     fields: [mazeCardTable.layout_card_id],
   }),
-  ...mapToObj(mazeChipJoints, item => one(mazeChipTable, {
+  ...mapToObj(chipKeys, item => one(mazeChipTable, {
     references: [mazeChipTable.id],
     fields: [mazeCardTable[`${item}_id`]],
   })),

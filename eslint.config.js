@@ -5,11 +5,12 @@ import js from '@eslint/js';
 import ts from 'typescript-eslint';
 import tsParser from '@typescript-eslint/parser';
 import stylistic from '@stylistic/eslint-plugin';
+import { defineConfig, Config } from 'eslint/config';
 
 // export
 
-/** @type {import('eslint').Linter.Config[]} */
-export default [
+/** @type {import('eslint').Linter.Config} */
+export default defineConfig([
   {
     plugins: {
       '@stylistic': stylistic,
@@ -40,4 +41,4 @@ export default [
       '@typescript-eslint/no-unused-vars': 'off',
     },
   }
-];
+]);
