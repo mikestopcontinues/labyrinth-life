@@ -1,24 +1,9 @@
 // import
 
-import type { DbClient, LayoutTileSelect, MazeCardSelect, MazePathTable, MazeTileInsert, MazeTileSelect, MazeTileTable } from 'db';
-import { MazeTileGrid, MazeTileHex, type MazeCardHex } from 'maze/mazeGrid';
+import type { DbClient, MazePathTable, MazeTileInsert, MazeTileSelect, MazeTileTable } from 'db';
+import { MazeTileGrid } from 'maze/mazeGrid';
 
 // fns
-
-const createMazeTileGrid = (
-  mazeCards: MazeCardHex[],
-  layoutTiles: LayoutTileSelect[],
-): MazeTileGrid => {
-  const grid = new MazeTileGrid();
-
-  grid.setHexes(mazeCards.flatMap((card) => {
-    return layoutTiles.map((tile) => {
-      return MazeTileHex.create(grid, card, tile);
-    });
-  }));
-
-  return grid;
-};
 
 const createMazeTiles = (
   grid: MazeTileGrid,
@@ -39,12 +24,9 @@ export const seedMazeTiles = async (
   db: DbClient,
   mazeTileTable: MazeTileTable,
   mazePathTable: MazePathTable,
-  mazeCards: MazeCardSelect[],
-  layoutTiles: LayoutTileSelect[],
+  grid: MazeTileGrid,
 ) => {
-  const tileGrid = createMazeTileGrid(mazeCards as unknown as MazeCardHex[], layoutTiles);
-
-  const inserts = createMazeTiles(tileGrid);
+  const inserts = createMazeTiles(grid);
   const tiles: MazeTileSelect[] = [];
   while (inserts.length) {
     tiles.push(

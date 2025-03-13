@@ -14,6 +14,7 @@ import { seedMazes } from './seedMazes';
 import { seedMazeCards } from './seedMazeCards';
 import { seedLayoutTiles } from './seedLayoutTiles';
 import { seedMazeTiles } from './seedMazeTiles';
+import { createMazeCardGrid, createMazeTileGrid } from 'maze/mazeGrid';
 
 // run
 
@@ -33,9 +34,10 @@ async function seed() {
   const layoutCards = await seedLayoutCards(db, layoutCardTable, layout);
   const layoutTiles = await seedLayoutTiles(db, layoutTileTable);
 
-  // FIXME: merge into one
   const maze = await seedMazes(db, mazeTable, layout);
   const mazeChips = await seedMazeChips(db, mazeChipTable, colors);
-  const mazeCards = await seedMazeCards(db, mazeCardTable, maze, layoutCards, mazeChips);
-  const mazeTiles = await seedMazeTiles(db, mazeTileTable, mazePathTable, mazeCards, layoutTiles);
+  const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
+  const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
+  const mazeCards = await seedMazeCards(db, mazeCardTable, mazeCardGrid, mazeChips);
+  const mazeTiles = await seedMazeTiles(db, mazeTileTable, mazePathTable, mazeTileGrid);
 }

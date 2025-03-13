@@ -107,6 +107,19 @@ export class MazeCardHex extends defineHex({
 export class MazeCardGrid extends Grid<MazeCardHex> {
   maze: MazeSelect;
 
+  static create(
+    maze: MazeSelect,
+    layoutCards: LayoutCardSelect[],
+  ): MazeCardGrid {
+    const cardGrid = new MazeCardGrid(maze);
+  
+    cardGrid.setHexes(
+      layoutCards.map(layoutCard => MazeCardHex.create(cardGrid, layoutCard)),
+    );
+  
+    return cardGrid;
+  }
+
   constructor(maze: MazeSelect) {
     super(MazeCardHex);
     this.maze = maze;
@@ -166,23 +179,64 @@ export class MazeTileHex extends defineHex({
   }
 }
 
-export class MazeTileGrid extends Grid<MazeTileHex> {
-  trace: MazeTileHex[] = [];
-  exits = new Map<MazeTileHex, number>();
+export class MazePath {
+  tile1: MazeTileHex;
+  tile2: MazeTileHex | null;
+  status: 'path' | 'wall' | undefined;
 
-  readonly entryTiles = new Set<MazeTileHex>();
-  readonly exitTiles = new Set<MazeTileHex>();
+  constructor(tile1: MazeTileHex, tile2: MazeTileHex | null) {
+    if (!tile1 && !tile2) {
+      throw new Error('At least one tile must be defined');
+    }
+    if (tile1 && tile2 && tile1 === tile2) {
+      throw new Error('Tiles must be different');
+    }
+
+    this.tile1 = tile1;
+    this.tile2 = tile2;
+  }
+
+  get tiles() {
+    return [this.tile1, this.tile2];
+  }
+}
+
+export class MazeTileGrid extends Grid<MazeTileHex> {
+  static create(
+    cardGrid: MazeCardGrid,
+    layoutTiles: LayoutTileSelect[],
+  ): MazeTileGrid {
+    const tileGrid = new MazeTileGrid();
+
+    tileGrid.setHexes(cardGrid.toArray().flatMap((cardHex) => {
+      return layoutTiles.map((layoutTile) => {
+        return MazeTileHex.create(tileGrid, cardHex, layoutTile);
+      });
+    }));
+  
+    return tileGrid;
+  }
 
   constructor() {
     super(MazeTileHex);
+  }
 
-    for (const tile of this) {
-      if (tile.edgeType === 'entry') {
-        this.entryTiles.add(tile);
-      } else if (tile.edgeType === 'exit') {
-        this.exitTiles.add(tile);
-      }
-    }
+  get entryTiles() {
+    return this.filter(tile => tile.edgeType === 'entry');
+  }
+
+  get exitTiles() {
+    return this.filter(tile => tile.edgeType === 'exit');
+  }
+}
+
+export class MazeWalker {
+  readonly grid: MazeTileGrid;
+  trace: MazeTileHex[] = [];
+  exits = new Map<MazeTileHex, number>();
+
+  constructor(grid: MazeTileGrid) {
+    this.grid = grid;
   }
 
   get current() {
@@ -202,10 +256,11 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
   }
 
   private start() {
-    this.trace.push(randomItem([...this.entryTiles]));
+    const entryTiles = this.grid.entryTiles;
+    this.trace.push(randomItem([...entryTiles]));
     const curr = this.current;
 
-    for (const entry of this.entryTiles) {
+    for (const entry of entryTiles) {
       for (const [edge, type] of entry.edges.entries()) {
         if (entry === curr && type === 'entry') {
           // set active
@@ -223,4 +278,20 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
   }
 
   private end() {}
+}
+
+// export
+
+export const createMazeCardGrid = (
+  maze: MazeSelect,
+  layoutCards: LayoutCardSelect[],
+) => {
+  return MazeCardGrid.create(maze, layoutCards);
+}
+
+export const createMazeTileGrid = (
+  cardGrid: MazeCardGrid,
+  layoutTiles: LayoutTileSelect[],
+) => {
+  return MazeTileGrid.create(cardGrid, layoutTiles);
 }

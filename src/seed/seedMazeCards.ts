@@ -1,9 +1,9 @@
 // import
 
 import type { DbClient, Joint } from 'db';
-import { type MazeSelect, type MazeCardTable, type LayoutCardSelect, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
+import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
-import { MazeCardGrid, MazeCardHex } from 'maze/mazeGrid';
+import { MazeCardGrid } from 'maze/mazeGrid';
 
 // fns
 
@@ -14,15 +14,10 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
 };
 
 const createMazeCards = (
-  maze: MazeSelect,
-  layoutCards: LayoutCardSelect[],
+  grid: MazeCardGrid,
   mazeChips: Chip[],
 ): MazeCardInsert[] => {
   const chipRegistry = createChipLoopRegistry(mazeChips);
-  const grid = new MazeCardGrid(maze);
-  grid.setHexes(
-    layoutCards.map(lc => MazeCardHex.create(grid, lc)),
-  );
 
   let attempt = 1;
   attempt: while (true) {
@@ -81,12 +76,11 @@ const createMazeCards = (
 export const seedMazeCards = async (
   db: DbClient,
   table: MazeCardTable,
-  maze: MazeSelect,
-  layoutCards: LayoutCardSelect[],
+  grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Promise<MazeCardSelect[]> => {
   return db.insert(table)
-    .values(createMazeCards(maze, layoutCards, mazeChips))
+    .values(createMazeCards(grid, mazeChips))
     .returning()
     .all();
 };
