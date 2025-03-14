@@ -38,6 +38,6 @@ async function seed() {
   const mazeChips = await seedMazeChips(db, mazeChipTable, colors);
   const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
   const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
-  const mazeCards = await seedMazeCards(db, mazeCardTable, mazeCardGrid, mazeChips);
-  const mazeTiles = await seedMazeTiles(db, mazeTileTable, mazePathTable, mazeTileGrid);
+  await seedMazeCards(db, mazeCardTable, mazeCardGrid, mazeChips);
+  await seedMazeTiles(db, mazeTileTable, mazePathTable, mazeTileGrid);
 }

@@ -29,6 +29,6 @@ export const indexBy = <T, U extends string | number>(
 
 export const randomItem = <T extends unknown[]>(
   list: T,
-): T[number] => {
+): T[number] | undefined => {
   return list[Math.floor(Math.random() * list.length)];
 };

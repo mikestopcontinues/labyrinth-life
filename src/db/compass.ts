@@ -83,6 +83,20 @@ export const dirToEdge = <T extends EdgeDir>(dir: T): DirEdges[T] => {
   return dirEdges[dir];
 };
 
+const flipEdges = {
+  [EDGE.N]: EDGE.S,
+  [EDGE.NE]: EDGE.SW,
+  [EDGE.SE]: EDGE.NW,
+  [EDGE.S]: EDGE.N,
+  [EDGE.SW]: EDGE.NE,
+  [EDGE.NW]: EDGE.SE,
+} satisfies Record<Edge, Edge>;
+type FlipEdges = typeof flipEdges;
+
+export const flipEdge = <T extends Edge>(edge: T): FlipEdges[T] => {
+  return flipEdges[edge];
+};
+
 const jointDirs = {
   nw_nn: [[Direction.NW, JOINT.E], [Direction.N, JOINT.SW]],
   nn_ne: [[Direction.N, JOINT.SE], [Direction.NE, JOINT.W]],

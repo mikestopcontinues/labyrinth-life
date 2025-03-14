@@ -3,7 +3,7 @@
 import type { DbClient, Joint } from 'db';
 import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
-import { MazeCardGrid } from 'maze/mazeGrid';
+import { MazeCardGrid, type MazeCardHex } from 'maze/mazeGrid';
 
 // fns
 
@@ -16,7 +16,7 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
 const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
-): MazeCardInsert[] => {
+): Array<{hex: MazeCardHex, insert: MazeCardInsert}> => {
   const chipRegistry = createChipLoopRegistry(mazeChips);
 
   let attempt = 1;
@@ -57,16 +57,19 @@ const createMazeCards = (
     break attempt;
   }
 
-  return grid.toArray().map((hex): MazeCardInsert => {
+  return grid.toArray().map((hex) => {
     return {
-      maze_id: grid.maze.id,
-      layout_card_id: hex.layoutCard.id,
-      ...joints.reduce((acc, joint) => {
-        if (!hex.getChipAt(joint)) console.log(hex);
-        acc[`chip_${joint}_id`] = hex.getChipAt(joint)!.id;
-
-        return acc;
-      }, {} as Record<`chip_${Joint}_id`, number>),
+      hex,
+      insert: {
+        maze_id: grid.maze.id,
+        layout_card_id: hex.layoutCard.id,
+        ...joints.reduce((acc, joint) => {
+          if (!hex.getChipAt(joint)) console.log(hex);
+          acc[`chip_${joint}_id`] = hex.getChipAt(joint)!.id;
+  
+          return acc;
+        }, {} as Record<`chip_${Joint}_id`, number>),
+      },
     };
   });
 };
@@ -79,8 +82,15 @@ export const seedMazeCards = async (
   grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Promise<MazeCardSelect[]> => {
-  return db.insert(table)
-    .values(createMazeCards(grid, mazeChips))
+  const inserts =createMazeCards(grid, mazeChips);
+  const selects = await db.insert(table)
+    .values(inserts.map(({insert}) => insert))
     .returning()
     .all();
+
+  for (const [i, insert] of inserts.entries()) {
+    insert.hex.id = selects[i]!.id;
+  }
+
+  return selects;
 };
