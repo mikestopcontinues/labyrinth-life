@@ -94,10 +94,14 @@ const createCardFront = (radius: number) => {
   return hex;
 };
 
-const drawGameHexes = (draw: Svg, radius: number) => {
+const createCardMask = (radius: number) => {
+  const hex = createHex(radius).fill('#fff');
+
+  return new Mask().id('card_mask').add(hex);
+};
+
+const drawGameHexes = (draw: Svg, radius: number, mask: Mask) => {
   const powerHexes = draw.group();
-  const mask = draw.mask().id('card_mask')
-    .add(createHex(radius)).fill('#fff');
   powerHexes.maskWith(mask);
 
   const roleHex = createHex(radius * 0.45, true);
@@ -131,8 +135,10 @@ const drawGameHexes = (draw: Svg, radius: number) => {
 export const drawGameCard = async () => {
   const radius = 720_720;
   const card = drawCard(radius);
+  const cardMask = createCardMask(radius);
+  card.add(cardMask);
   card.add(createCardBack(radius));
-  card.add(drawGameHexes(card, radius));
+  card.add(drawGameHexes(card, radius, cardMask));
   card.add(createCardFront(radius));
 
   await writeSvg('./temp.svg', card);
