@@ -30,7 +30,7 @@ const getMazeTileDir = (hex: MazeTileHex): Direction.N | Direction.S => {
       default: throw new Error('Impossible tile');
     }
   }
-}
+};
 
 // classes
 
@@ -120,11 +120,11 @@ export class MazeCardGrid extends Grid<MazeCardHex> {
     layoutCards: LayoutCardSelect[],
   ): MazeCardGrid {
     const cardGrid = new MazeCardGrid(maze);
-  
+
     cardGrid.setHexes(
       layoutCards.map(layoutCard => MazeCardHex.create(cardGrid, layoutCard)),
     );
-  
+
     return cardGrid;
   }
 
@@ -166,7 +166,7 @@ export class MazeTileHex extends defineHex({
     hex.grid = grid;
     hex.card = card;
     hex.layoutTile = layoutTile;
-    
+
     card.tiles.add(hex);
 
     return hex;
@@ -178,7 +178,7 @@ export class MazeTileHex extends defineHex({
     for (const [i, edge] of edges.entries()) {
       if (i % 2 !== edgeMod) continue;
 
-      const neighbor = this.grid.neighborOf(this, edgeToDir(edge), {allowOutside: false});
+      const neighbor = this.grid.neighborOf(this, edgeToDir(edge), { allowOutside: false });
       const edgeType = this.card.layoutCard[`edge_${edge}`];
       if (!neighbor && !edgeType) continue;
 
@@ -197,8 +197,12 @@ export class MazeTileHex extends defineHex({
       // store special edge and path
       this.edgeType ??= neighbor ? undefined : edgeType ?? undefined;
       switch (edgeType) {
-        case 'entry': this.entryPath = path; break;
-        case 'exit': this.exitPath = path; break;
+        case 'entry':
+          this.entryPath = path;
+          break;
+        case 'exit':
+          this.exitPath = path;
+          break;
       }
     }
   }
@@ -221,13 +225,13 @@ export class MazePath {
   id?: number;
 
   constructor(
-    tile1: MazeTileHex, 
+    tile1: MazeTileHex,
     edge1: Edge,
     tile2OrType: MazeTileHex | EdgeType,
   ) {
-    const [tile2, type] = tile2OrType instanceof MazeTileHex ?
-      [tile2OrType, undefined] :
-      [undefined, tile2OrType];
+    const [tile2, type] = tile2OrType instanceof MazeTileHex
+      ? [tile2OrType, undefined]
+      : [undefined, tile2OrType];
 
     if (tile1 && tile2 && tile1 === tile2) {
       throw new Error('Tiles must be different');
@@ -262,10 +266,10 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
       });
     }));
 
-    tileGrid.forEach(tile => {
+    tileGrid.forEach((tile) => {
       tile.initialize();
     });
-  
+
     return tileGrid;
   }
 
@@ -287,7 +291,6 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
     for (const tile of this.toArray()) {
       for (const path of tile.paths.values()) {
         if (path.status !== 'path') continue;
-        if (path.type) console.log(path);
         visited.add(path);
       }
     }
@@ -318,8 +321,8 @@ export class MazeWalker {
   }
 
   resetMaze() {
-    this.grid.forEach(tile => {
-      tile.paths.forEach(path => {
+    this.grid.forEach((tile) => {
+      tile.paths.forEach((path) => {
         path.status = undefined;
       });
     });
@@ -345,7 +348,6 @@ export class MazeWalker {
       this.markExit();
     }
 
-
     return this.stepForward() || this.stepBack();
   }
 
@@ -355,7 +357,7 @@ export class MazeWalker {
     if (!paths) return false;
     const path = randomItem(paths);
     if (!path) return false;
-    
+
     // advance to the next tile
     path.status = 'path';
     this.trace.push(path.getOther(this.current));
@@ -389,7 +391,7 @@ export class MazeWalker {
     const exitPath = curr.exitPath!;
     for (const exitTile of curr.card.exitTiles) {
       const otherExitPath = exitTile.exitPath!;
-      
+
       if (exitPath !== otherExitPath) {
         otherExitPath.status = 'wall';
       }
@@ -416,11 +418,11 @@ export const createMazeCardGrid = (
   layoutCards: LayoutCardSelect[],
 ) => {
   return MazeCardGrid.create(maze, layoutCards);
-}
+};
 
 export const createMazeTileGrid = (
   cardGrid: MazeCardGrid,
   layoutTiles: LayoutTileSelect[],
 ) => {
   return MazeTileGrid.create(cardGrid, layoutTiles);
-}
+};

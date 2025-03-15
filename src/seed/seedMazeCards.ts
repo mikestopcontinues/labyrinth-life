@@ -16,7 +16,7 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
 const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
-): Array<{hex: MazeCardHex, insert: MazeCardInsert}> => {
+): Array<{ hex: MazeCardHex; insert: MazeCardInsert }> => {
   const chipRegistry = createChipLoopRegistry(mazeChips);
 
   let attempt = 1;
@@ -66,7 +66,7 @@ const createMazeCards = (
         ...joints.reduce((acc, joint) => {
           if (!hex.getChipAt(joint)) console.log(hex);
           acc[`chip_${joint}_id`] = hex.getChipAt(joint)!.id;
-  
+
           return acc;
         }, {} as Record<`chip_${Joint}_id`, number>),
       },
@@ -82,9 +82,9 @@ export const seedMazeCards = async (
   grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Promise<MazeCardSelect[]> => {
-  const inserts =createMazeCards(grid, mazeChips);
+  const inserts = createMazeCards(grid, mazeChips);
   const selects = await db.insert(table)
-    .values(inserts.map(({insert}) => insert))
+    .values(inserts.map(({ insert }) => insert))
     .returning()
     .all();
 

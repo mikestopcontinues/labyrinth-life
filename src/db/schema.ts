@@ -1,9 +1,9 @@
 // import
 
 import { relations } from 'drizzle-orm';
-import { int, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, int, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { mapToObj } from 'utils/rambo';
-import { chipKeys, edgeTypes, gamePowerNames, edgeKeys, gameTileNames, mazeChipShapes, mazeChipStyles, edges, type EdgeKey, tileKeys } from './constants';
+import { chipKeys, edgeTypes, gamePowerNames, edgeKeys, gameTileNames, mazeChipShapes, mazeChipStyles, edges, tileKeys } from './constants';
 
 // shared
 
@@ -43,6 +43,11 @@ export const gameRoleTable = sqliteTable('game_role', {
   canon: int({ mode: 'boolean' }).notNull().default(false),
   power_1_id: int().notNull().references(() => gamePowerTable.id),
   power_2_id: int().notNull().references(() => gamePowerTable.id),
+}, (t) => {
+  return [
+    index('game_role_power_1_id_idx').on(t.power_1_id),
+    index('game_role_power_2_id_idx').on(t.power_2_id),
+  ];
 });
 export const roleRel = relations(gameRoleTable, ({ one, many }) => ({
   game_power_1: one(gamePowerTable, {
@@ -74,6 +79,11 @@ export const gamePowerTable = sqliteTable('game_power', {
   name: text({ enum: gamePowerNames }).notNull(),
   blurb: text().notNull(),
   color_id: int().notNull().references(() => cardColorTable.id),
+}, (t) => {
+  return [
+    uniqueIndex('game_power_name_idx').on(t.name),
+    index('game_power_color_id_idx').on(t.color_id),
+  ];
 });
 export const gamePowerRel = relations(gamePowerTable, ({ one, many }) => ({
   color: one(cardColorTable, {
@@ -104,9 +114,13 @@ export const gameCardTable = sqliteTable('game_card', {
   id: int().primaryKey(),
   // name: text().generatedAlwaysAs(() => sql``, { mode: 'stored' }),
   allowed: int({ mode: 'boolean' }).notNull(),
-  ...mapToObj(tileKeys.map((tileKey) => `${tileKey}_id` as const), () => {
+  ...mapToObj(tileKeys.map(tileKey => `${tileKey}_id` as const), () => {
     return int().notNull().references(() => gameTileTable.id);
   }),
+}, (t) => {
+  return tileKeys.map((tileKey) => {
+    return index(`game_card_${tileKey}_id_idx`).on(t[`${tileKey}_id`]);
+  });
 });
 export const gameCardRel = relations(gameCardTable, ({ one, many }) => ({
   ...mapToObj(tileKeys, item => one(gameTileTable, {
@@ -161,6 +175,10 @@ export const layoutCardTable = sqliteTable('layout_card', {
   ...mapToObj(edgeKeys, () => {
     return text({ enum: edgeTypes });
   }),
+}, (t) => {
+  return [
+    index('layout_card_layout_id_idx').on(t.layout_id),
+  ];
 });
 export const layoutCardRel = relations(layoutCardTable, ({ one, many }) => ({
   layout: one(layoutTable, {
@@ -192,6 +210,10 @@ export const mazeTable = sqliteTable('maze', {
   id: int().primaryKey(),
   layout_id: int().notNull().references(() => layoutTable.id),
   canon: int({ mode: 'boolean' }).notNull().default(false),
+}, (t) => {
+  return [
+    index('maze_layout_id_idx').on(t.layout_id),
+  ];
 });
 export const mazeRel = relations(mazeTable, ({ one, many }) => ({
   layout: one(layoutTable, {
@@ -214,6 +236,14 @@ export const mazeCardTable = sqliteTable('maze_card', {
   chip_se_ss_id: int().notNull().references(() => mazeChipTable.id),
   chip_ss_sw_id: int().notNull().references(() => mazeChipTable.id),
   chip_sw_nw_id: int().notNull().references(() => mazeChipTable.id),
+}, (t) => {
+  return [
+    index('maze_card_maze_id_idx').on(t.maze_id),
+    index('maze_card_layout_card_id_idx').on(t.layout_card_id),
+    ...chipKeys.map((chipKey) => {
+      return index(`maze_card_${chipKey}_id_idx`).on(t[`${chipKey}_id`]);
+    }),
+  ];
 });
 export const mazeCardRel = relations(mazeCardTable, ({ one, many }) => ({
   maze: one(mazeTable, {
@@ -260,6 +290,10 @@ export const mazeTileTable = sqliteTable('maze_tile', {
   qrs_q: int().notNull(),
   qrs_r: int().notNull(),
   qrs_s: int().notNull(),
+}, (t) => {
+  return [
+    index('maze_tile_maze_card_id_idx').on(t.maze_card_id),
+  ];
 });
 export const mazeTileRel = relations(mazeTileTable, ({ one }) => ({
   maze_card: one(mazeCardTable, {
@@ -275,6 +309,11 @@ export const mazePathTable = sqliteTable('maze_path', {
   id: int().primaryKey(),
   tile_1_id: int().notNull().references(() => mazeTileTable.id),
   tile_2_id: int().references(() => mazeTileTable.id),
+}, (t) => {
+  return [
+    index('maze_path_tile_1_id_idx').on(t.tile_1_id),
+    index('maze_path_tile_2_id_idx').on(t.tile_2_id),
+  ];
 });
 export const mazePathRel = relations(mazePathTable, ({ one }) => ({
   tile_1: one(mazeTileTable, {
@@ -305,6 +344,12 @@ export const mazeChipTable = sqliteTable('maze_chip', {
   shape: text({ enum: mazeChipShapes }).notNull(),
   style: text({ enum: mazeChipStyles }).notNull(),
   color_id: int().notNull().references(() => cardColorTable.id),
+}, (t) => {
+  return [
+    uniqueIndex('maze_chip_shape_style_color_id_idx')
+      .on(t.shape, t.style, t.color_id),
+    index('maze_chip_color_id_idx').on(t.color_id),
+  ];
 });
 export const mazeChipRel = relations(mazeChipTable, ({ one, many }) => ({
   color: one(cardColorTable, {
@@ -346,6 +391,16 @@ export const packCardTable = sqliteTable('pack_card', {
   game_role_spin_id: int().notNull().references(() => cardSpinTable.id),
   game_card_spin_id: int().notNull().references(() => cardSpinTable.id),
   maze_card_spin_id: int().notNull().references(() => cardSpinTable.id),
+}, (t) => {
+  return [
+    index('pack_card_pack_id_idx').on(t.pack_id),
+    index('pack_card_game_role_id_idx').on(t.game_role_id),
+    index('pack_card_game_card_id_idx').on(t.game_card_id),
+    index('pack_card_maze_card_id_idx').on(t.maze_card_id),
+    index('pack_card_game_role_spin_id_idx').on(t.game_role_spin_id),
+    index('pack_card_game_card_spin_id_idx').on(t.game_card_spin_id),
+    index('pack_card_maze_card_spin_id_idx').on(t.maze_card_spin_id),
+  ];
 });
 export const packCardRel = relations(packCardTable, ({ one }) => ({
   pack: one(packTable, {
