@@ -33,16 +33,6 @@ export const randomItem = <T extends unknown[]>(
   return list[Math.floor(Math.random() * list.length)];
 };
 
-export const removeItems = <T>(
-  index: number,
-  count: number,
-  items: T[],
-): T[] => {
-  const result = items.slice();
-  result.splice(index, count);
-  return result;
-};
-
 export const isNull = (value: unknown): value is null => {
   return value === null;
 };

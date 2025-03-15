@@ -4,7 +4,7 @@ import type { Options } from 'seed-random';
 
 import createRandom from 'seed-random';
 
-import { removeItems, isNull } from './rambo';
+import { isNull } from './rambo';
 
 // types
 
@@ -125,7 +125,7 @@ export class Random {
   }
 
   uniqueItem<T>(items: T[]): UniqueItem<T> {
-    let remaining = items;
+    const remaining = items;
 
     const randomItem = () => {
       if (!remaining.length) {
@@ -133,7 +133,7 @@ export class Random {
       }
 
       const res = this.item(remaining);
-      remaining = removeItems(remaining.indexOf(res as T), 1, remaining);
+      remaining.splice(remaining.indexOf(res as T), 1);
       randomItem.remaining = remaining.length;
 
       return res;
