@@ -13,6 +13,7 @@ export type TileKey = `tile_${Edge}`;
 export type ChipKey = `chip_${Joint}`;
 
 export type EdgeType = typeof edgeTypes[number];
+export type GameTileName = typeof gameTileNames[number];
 
 // vars
 
