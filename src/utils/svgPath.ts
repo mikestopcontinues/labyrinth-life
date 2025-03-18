@@ -1,5 +1,7 @@
 // import
 
+import { degToRad } from './geometry';
+
 // types
 
 export type PathCommands = {
@@ -66,8 +68,8 @@ export class SvgPath {
   }
 
   moveByAngle(angle: number, distance: number): this {
-    const x = Math.cos(angle) * distance;
-    const y = Math.sin(angle) * distance;
+    const x = Math.cos(degToRad(angle)) * distance;
+    const y = Math.sin(degToRad(angle)) * distance;
     this.path.push(['m', x, y]);
     return this;
   }
@@ -85,8 +87,8 @@ export class SvgPath {
 
   moveByToward(x: number, y: number, distance: number): this {
     const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(angle) * distance;
-    const yOffset = Math.sin(angle) * distance;
+    const xOffset = Math.cos(degToRad(angle)) * distance;
+    const yOffset = Math.sin(degToRad(angle)) * distance;
     this.path.push(['m', xOffset, yOffset]);
     return this;
   }
@@ -102,8 +104,8 @@ export class SvgPath {
   }
 
   lineByAngle(angle: number, distance: number): this {
-    const x = Math.cos(angle) * distance;
-    const y = Math.sin(angle) * distance;
+    const x = Math.cos(degToRad(angle)) * distance;
+    const y = Math.sin(degToRad(angle)) * distance;
     this.path.push(['l', x, y]);
     return this;
   }
@@ -121,8 +123,8 @@ export class SvgPath {
 
   lineByToward(x: number, y: number, distance: number): this {
     const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(angle) * distance;
-    const yOffset = Math.sin(angle) * distance;
+    const xOffset = Math.cos(degToRad(angle)) * distance;
+    const yOffset = Math.sin(degToRad(angle)) * distance;
     this.path.push(['l', xOffset, yOffset]);
     return this;
   }

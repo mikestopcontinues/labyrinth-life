@@ -47,3 +47,7 @@ export const repeatTimes = <T>(
 ): T[] => {
   return Array.from({ length: times }, (_, i) => fn(i));
 };
+
+export const isDefined = <T>(value: T | undefined): value is T => {
+  return value !== undefined;
+};

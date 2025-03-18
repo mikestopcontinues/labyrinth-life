@@ -1,14 +1,14 @@
 // import
 
 import { createSVGWindow } from 'svgdom';
-import { G, Line, Mask, Path, Polygon, registerWindow, Svg, type FillData, type PointArrayAlias, type StrokeData } from '@svgdotjs/svg.js';
+import { G, Line, Mask, Path, Polygon, registerWindow, Svg, type FillData, type StrokeData } from '@svgdotjs/svg.js';
 import fs from 'node:fs/promises';
 import { optimize } from 'svgo';
 import { format } from 'prettier';
 import { edges, gameTileNames, joints } from 'db';
 import { mapToObj, randomItem } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
-import { degToRad, getUnknownSide, pointDistance, pointInterpolate, pointMean, pointsExtendTo, type Point } from 'utils/geometry';
+import { degToRad, getPythagorean, pointDistance, pointInterpolate, pointMean, lineExtendBy, type Point } from 'utils/geometry';
 
 // fns
 
@@ -118,16 +118,16 @@ const createGameTiles = (radius: number): G => {
     // add fork lines
     const adj = 1 / Math.sqrt(3);
     const buffer = 1.0625;
-    const middle = pointMean(triangle);
+    const middle = pointMean(...triangle);
     const triangleEdge = pointDistance(origin, point);
     const triangleHalf = triangleEdge / 2;
-    const triangleLeg = getUnknownSide(triangleHalf, undefined, triangleEdge);
-    const triangleMidLeg = getUnknownSide(triangleHalf, undefined, pointDistance(origin, middle));
+    const triangleLeg = getPythagorean(triangleHalf, undefined, triangleEdge);
+    const triangleMidLeg = getPythagorean(triangleHalf, undefined, pointDistance(origin, middle));
     const hexToPoint = radius * adj * 0.75;
 
     for (const [p1, p2] of [[origin, point], [point, nextPoint], [nextPoint, origin]] as const) {
-      const rightP1 = pointsExtendTo(p1, middle, triangleMidLeg);
-      const rightP2 = pointsExtendTo(p2, middle, triangleMidLeg);
+      const rightP1 = lineExtendBy(p1, middle, triangleMidLeg);
+      const rightP2 = lineExtendBy(p2, middle, triangleMidLeg);
 
       const buffer = 1.0625;
       const widthPoints = getPathWidthPoints(p1, p2, radius);
@@ -153,24 +153,16 @@ const createGameTiles = (radius: number): G => {
     for (const [i, type] of (['loop', 'west', 'east'] as const).entries()) {
       const [p, pr, pl] = triangle.slice(i)
         .concat(triangle.slice(0, i)) as [Point, Point, Point];
-      const e = pointMean([pr, pl]);
+      const e = pointMean(pr, pl);
       const widthPointsR = getPathWidthPoints(p, pr, radius);
       const widthPointsL = getPathWidthPoints(p, pl, radius);
 
-      const edgePoint = pointsExtendTo(p, middle, triangleMidLeg);
+      const edgePoint = lineExtendBy(p, middle, triangleMidLeg);
       const distance = pointDistance(p, widthPointsR[1]) / Math.sin(degToRad(60));
 
-      const rightP1 = pointsExtendTo(pl, middle, triangleMidLeg);
-      const rightP2 = pointsExtendTo(pr, middle, triangleMidLeg);
+      const rightP1 = lineExtendBy(pl, middle, triangleMidLeg);
+      const rightP2 = lineExtendBy(pr, middle, triangleMidLeg);
 
-      // const path = new SvgPath()
-      //   .moveTo(...widthPointsR[0])
-      //   .lineTo(...widthPointsR[1])
-      //   .lineTo(...pointInterpolate(p, edgePoint, distance / triangleLeg))
-      //   .lineTo(...widthPointsL[1])
-      //   .lineTo(...widthPointsL[0])
-      //   .lineTo(...pointInterpolate(p, edgePoint, (hexToPoint * buffer) / triangleLeg))
-      //   .closePath();
       const path = new SvgPath()
         .moveTo(...widthPointsR[0])
         .lineTo(...widthPointsR[1])

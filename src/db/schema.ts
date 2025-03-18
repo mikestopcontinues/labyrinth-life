@@ -185,7 +185,6 @@ export const layoutCardRel = relations(layoutCardTable, ({ one, many }) => ({
     references: [layoutTable.id],
     fields: [layoutCardTable.layout_id],
   }),
-  layout_tiles: many(layoutTileTable),
   maze_cards: many(mazeCardTable),
 }));
 export type LayoutCardTable = typeof layoutCardTable;
