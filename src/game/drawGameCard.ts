@@ -1,12 +1,14 @@
 // import
 
 import { createSVGWindow } from 'svgdom';
-import { G, Line, Mask, Polygon, registerWindow, Svg, type FillData, type PointArrayAlias, type StrokeData } from '@svgdotjs/svg.js';
+import { G, Line, Mask, Path, Polygon, registerWindow, Svg, type FillData, type PointArrayAlias, type StrokeData } from '@svgdotjs/svg.js';
 import fs from 'node:fs/promises';
 import { optimize } from 'svgo';
 import { format } from 'prettier';
 import { edges, gameTileNames, joints } from 'db';
-import { mapToObj } from 'utils/rambo';
+import { mapToObj, randomItem } from 'utils/rambo';
+import { SvgPath } from 'utils/svgPath';
+import { degToRad, getUnknownSide, pointDistance, pointInterpolate, pointMean, pointsExtendTo, type Point } from 'utils/geometry';
 
 // fns
 
@@ -63,22 +65,6 @@ const createHex = (radius: number, pointyTop = false): Polygon => {
   return new Polygon().plot(getHexPoints(radius, pointyTop));
 };
 
-function meanPoints(
-  points: Array<[number, number]>,
-): [number, number] {
-  const result: [number, number] = [0, 0];
-
-  for (const point of points) {
-    result[0] += point[0];
-    result[1] += point[1];
-  }
-
-  result[0] /= points.length;
-  result[1] /= points.length;
-
-  return result;
-}
-
 const getFill = (color: string = 'transparent', opacity?: number): FillData => {
   return {
     color,
@@ -109,13 +95,12 @@ const createGameTiles = (radius: number): G => {
 
   const origin: [number, number] = [0, 0];
   const points = getHexPoints(radius);
-  const adj = 1 / Math.sqrt(3);
 
   // add paths
   for (const [i, point] of points.entries()) {
     const nextPoint = points.at((i + 1) % points.length)!;
-    const triangle = [origin, point, nextPoint] satisfies PointArrayAlias;
-    const stroke = getStroke('#ccc', radius * 0.01875);
+    const triangle = [origin, point, nextPoint] satisfies Point[];
+    const stroke = getStroke('#fff', radius * 0.01875);
 
     const line = new Line().plot([origin, point]).stroke(stroke)
       .id(`line_${joints.at(i)}`);
@@ -131,21 +116,107 @@ const createGameTiles = (radius: number): G => {
     });
 
     // add fork lines
-    const middle = meanPoints(triangle);
+    const adj = 1 / Math.sqrt(3);
+    const buffer = 1.0625;
+    const middle = pointMean(triangle);
+    const triangleEdge = pointDistance(origin, point);
+    const triangleHalf = triangleEdge / 2;
+    const triangleLeg = getUnknownSide(triangleHalf, undefined, triangleEdge);
+    const triangleMidLeg = getUnknownSide(triangleHalf, undefined, pointDistance(origin, middle));
+    const hexToPoint = radius * adj * 0.75;
+
+    for (const [p1, p2] of [[origin, point], [point, nextPoint], [nextPoint, origin]] as const) {
+      const rightP1 = pointsExtendTo(p1, middle, triangleMidLeg);
+      const rightP2 = pointsExtendTo(p2, middle, triangleMidLeg);
+
+      const buffer = 1.0625;
+      const widthPoints = getPathWidthPoints(p1, p2, radius);
+
+      const path = new SvgPath()
+        .moveTo(...widthPoints[0])
+        .lineTo(...widthPoints[1])
+        .lineTo(...pointInterpolate(p2, rightP2, (hexToPoint * buffer) / triangleLeg))
+        .lineTo(...middle)
+        .lineTo(...pointInterpolate(p1, rightP1, (hexToPoint * buffer) / triangleLeg))
+        .closePath();
+      const poly = new Path()
+        .plot(path.toString())
+        .fill(getFill('#ccc'));
+      tiles.fork.add(poly);
+    }
+
     for (const p of triangle) {
       tiles.fork.add(new Line().plot([p, middle]).stroke(stroke));
     }
 
     // add loop, west, and east lines
     for (const [i, type] of (['loop', 'west', 'east'] as const).entries()) {
-      const [p, ...rest] = triangle.slice(i).concat(triangle.slice(0, i));
-      const e = meanPoints(rest);
+      const [p, pr, pl] = triangle.slice(i)
+        .concat(triangle.slice(0, i)) as [Point, Point, Point];
+      const e = pointMean([pr, pl]);
+      const widthPointsR = getPathWidthPoints(p, pr, radius);
+      const widthPointsL = getPathWidthPoints(p, pl, radius);
 
-      tiles[type].add(new Line().plot([p!, e]).stroke(stroke));
+      const edgePoint = pointsExtendTo(p, middle, triangleMidLeg);
+      const distance = pointDistance(p, widthPointsR[1]) / Math.sin(degToRad(60));
+
+      const rightP1 = pointsExtendTo(pl, middle, triangleMidLeg);
+      const rightP2 = pointsExtendTo(pr, middle, triangleMidLeg);
+
+      // const path = new SvgPath()
+      //   .moveTo(...widthPointsR[0])
+      //   .lineTo(...widthPointsR[1])
+      //   .lineTo(...pointInterpolate(p, edgePoint, distance / triangleLeg))
+      //   .lineTo(...widthPointsL[1])
+      //   .lineTo(...widthPointsL[0])
+      //   .lineTo(...pointInterpolate(p, edgePoint, (hexToPoint * buffer) / triangleLeg))
+      //   .closePath();
+      const path = new SvgPath()
+        .moveTo(...widthPointsR[0])
+        .lineTo(...widthPointsR[1])
+        .lineTo(...pointInterpolate(pr, rightP2, (hexToPoint * buffer) / triangleLeg))
+        .quadraticBezierCurveTo(
+          ...pointInterpolate(p, edgePoint, distance / triangleLeg),
+          ...pointInterpolate(pl, rightP1, (hexToPoint * buffer) / triangleLeg),
+        )
+        .lineTo(...widthPointsL[1])
+        .lineTo(...widthPointsL[0])
+        .lineTo(...pointInterpolate(p, edgePoint, (hexToPoint * buffer) / triangleLeg))
+        .closePath();
+      const poly = new Path()
+        .plot(path.toString())
+        .fill(getFill('#ccc'));
+      tiles[type].add(poly);
+
+      tiles[type].add(new Line().plot([p, e]).stroke(stroke));
+    }
+
+    const pick = randomItem(Object.values(tiles));
+    for (const tile of Object.values(tiles)) {
+      if (tile !== pick) {
+        tile.attr('style', 'display: none');
+      }
     }
   }
 
   return pathGroup;
+};
+
+const getPathWidthPoints = (
+  p1: Point,
+  p2: Point,
+  radius: number,
+) => {
+  const buffer = 1.0625;
+  const adj = 1 / Math.sqrt(3);
+  const hexToPoint = radius * adj * 0.75;
+  const hexToEdge = hexToPoint * (Math.sqrt(3) / 2);
+  const triangleEdge = pointDistance(p1, p2);
+
+  return [
+    pointInterpolate(p1, p2, (hexToEdge * buffer) / triangleEdge),
+    pointInterpolate(p2, p1, (hexToEdge * buffer) / triangleEdge),
+  ] as const;
 };
 
 const drawCard = (radius: number) => {
