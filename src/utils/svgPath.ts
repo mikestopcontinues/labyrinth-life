@@ -45,10 +45,6 @@ export class SvgPath {
     this.path = path;
   }
 
-  clone(): SvgPath {
-    return new SvgPath([...this.path]);
-  }
-
   toString(): string {
     return this.path.map(cmd => cmd.join(' ')).join(' ');
   }
@@ -56,6 +52,16 @@ export class SvgPath {
   toJson(): string {
     return JSON.stringify(this.path.map(cmd => cmd.join(' ')));
   }
+
+  toArray(): PathCommand[] {
+    return this.path.slice();
+  }
+
+  clone(): SvgPath {
+    return new SvgPath(this.toArray());
+  }
+
+  /* basic methods */
 
   moveTo(x: number, y: number): this {
     this.path.push(['M', x, y]);
@@ -67,32 +73,6 @@ export class SvgPath {
     return this;
   }
 
-  moveByAngle(angle: number, distance: number): this {
-    const x = Math.cos(degToRad(angle)) * distance;
-    const y = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['m', x, y]);
-    return this;
-  }
-
-  moveByTurn(angle: number, distance: number): this {
-    const lastCommand = this.path[this.path.length - 1];
-
-    if (!lastCommand || lastCommand.length !== 3) {
-      throw new Error('Invalid last command for moveByTurn');
-    }
-
-    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
-    return this.moveByAngle(lastAngle + angle, distance);
-  }
-
-  moveByToward(x: number, y: number, distance: number): this {
-    const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(degToRad(angle)) * distance;
-    const yOffset = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['m', xOffset, yOffset]);
-    return this;
-  }
-
   lineTo(x: number, y: number): this {
     this.path.push(['L', x, y]);
     return this;
@@ -100,32 +80,6 @@ export class SvgPath {
 
   lineBy(x: number, y: number): this {
     this.path.push(['l', x, y]);
-    return this;
-  }
-
-  lineByAngle(angle: number, distance: number): this {
-    const x = Math.cos(degToRad(angle)) * distance;
-    const y = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['l', x, y]);
-    return this;
-  }
-
-  lineByTurn(angle: number, distance: number): this {
-    const lastCommand = this.path[this.path.length - 1];
-
-    if (!lastCommand || lastCommand.length !== 3) {
-      throw new Error('Invalid last command for lineByTurn');
-    }
-
-    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
-    return this.lineByAngle(lastAngle + angle, distance);
-  }
-
-  lineByToward(x: number, y: number, distance: number): this {
-    const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(degToRad(angle)) * distance;
-    const yOffset = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['l', xOffset, yOffset]);
     return this;
   }
 
@@ -233,6 +187,60 @@ export class SvgPath {
 
   closePath(): this {
     this.path.push(['Z']);
+    return this;
+  }
+
+  /* advanced methods */
+
+  moveByAngle(angle: number, distance: number): this {
+    return this.moveBy(
+      Math.cos(degToRad(angle)) * distance,
+      Math.sin(degToRad(angle)) * distance,
+    );
+  }
+
+  lineByAngle(angle: number, distance: number): this {
+    return this.lineBy(
+      Math.cos(degToRad(angle)) * distance,
+      Math.sin(degToRad(angle)) * distance,
+    );
+  }
+
+  moveByTurn(angle: number, distance: number): this {
+    const lastCommand = this.path[this.path.length - 1];
+
+    if (!lastCommand || lastCommand.length !== 3) {
+      throw new Error('Invalid last command for moveByTurn');
+    }
+
+    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
+    return this.moveByAngle(lastAngle + angle, distance);
+  }
+
+  lineByTurn(angle: number, distance: number): this {
+    const lastCommand = this.path[this.path.length - 1];
+
+    if (!lastCommand || lastCommand.length !== 3) {
+      throw new Error('Invalid last command for lineByTurn');
+    }
+
+    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
+    return this.lineByAngle(lastAngle + angle, distance);
+  }
+
+  moveByToward(x: number, y: number, distance: number): this {
+    const angle = Math.atan2(y, x);
+    const xOffset = Math.cos(degToRad(angle)) * distance;
+    const yOffset = Math.sin(degToRad(angle)) * distance;
+    this.path.push(['m', xOffset, yOffset]);
+    return this;
+  }
+
+  lineByToward(x: number, y: number, distance: number): this {
+    const angle = Math.atan2(y, x);
+    const xOffset = Math.cos(degToRad(angle)) * distance;
+    const yOffset = Math.sin(degToRad(angle)) * distance;
+    this.path.push(['l', xOffset, yOffset]);
     return this;
   }
 }
