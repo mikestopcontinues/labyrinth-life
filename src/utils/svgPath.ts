@@ -1,12 +1,13 @@
 // import
 
-import { degToRad } from './geometry';
+import { degToRad, pointAngle, type Point } from './geometry';
 
 // types
 
 export type PathCommands = {
   moveTo: ['M', number, number];
   moveBy: ['m', number, number];
+
   lineTo: ['L', number, number];
   lineBy: ['l', number, number];
 
@@ -32,6 +33,7 @@ export type PathCommands = {
   ellipticalArcCurveBy: ['a', number, number, number, number, number, number, number];
 
   closePath: ['Z'];
+  closePathAlias: ['z'];
 };
 
 export type PathCommand = PathCommands[keyof PathCommands];
@@ -40,9 +42,12 @@ export type PathCommand = PathCommands[keyof PathCommands];
 
 export class SvgPath {
   private path: PathCommand[];
+  private angle: number = 0;
+  private point: Point = [0, 0];
 
   constructor(path: PathCommand[] = []) {
     this.path = path;
+    this.update();
   }
 
   toString(): string {
@@ -54,52 +59,86 @@ export class SvgPath {
   }
 
   toArray(): PathCommand[] {
-    return this.path.slice();
+    return this.path.slice().map(cmd => cmd.slice() as PathCommand);
   }
 
   clone(): SvgPath {
     return new SvgPath(this.toArray());
   }
 
+  /* manage angle */
+
+  private update(): void {
+    const cmd = this.path[this.path.length - 1];
+    const prev = this.path[this.path.length - 2];
+    if (!cmd) return;
+
+    if (!prev) {
+      if (cmd[0] !== 'M' && cmd[0] !== 'm')
+        throw new Error('Must start with move command');
+
+      this.angle = 0;
+      this.point = [cmd[1], cmd[2]];
+
+      return;
+    }
+
+    // FIXME: Advanced methods are not implemented
+    // Must track the angle and point after each command
+    // Guaranteed to have at least two commands
+    // And to start path with a move command
+
+    // 1. absolute commands reset point
+    // 2. relative commands update point
+  }
+
   /* basic methods */
 
   moveTo(x: number, y: number): this {
     this.path.push(['M', x, y]);
+    this.update();
     return this;
   }
 
   moveBy(x: number, y: number): this {
     this.path.push(['m', x, y]);
+    this.update();
     return this;
   }
 
   lineTo(x: number, y: number): this {
     this.path.push(['L', x, y]);
+    this.update();
     return this;
   }
 
   lineBy(x: number, y: number): this {
     this.path.push(['l', x, y]);
+    this.update();
     return this;
   }
 
   horizontalLineTo(x: number): this {
     this.path.push(['H', x]);
+    this.update();
     return this;
   }
 
   horizontalLineBy(x: number): this {
     this.path.push(['h', x]);
+    this.update();
     return this;
   }
 
   verticalLineTo(y: number): this {
     this.path.push(['V', y]);
+    this.update();
     return this;
   }
 
   verticalLineBy(y: number): this {
     this.path.push(['v', y]);
+    this.update();
     return this;
   }
 
@@ -109,6 +148,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['C', x1, y1, x2, y2, x, y]);
+    this.update();
     return this;
   }
 
@@ -118,6 +158,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['c', x1, y1, x2, y2, x, y]);
+    this.update();
     return this;
   }
 
@@ -126,6 +167,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['S', x2, y2, x, y]);
+    this.update();
     return this;
   }
 
@@ -134,6 +176,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['s', x2, y2, x, y]);
+    this.update();
     return this;
   }
 
@@ -142,6 +185,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['Q', x1, y1, x, y]);
+    this.update();
     return this;
   }
 
@@ -150,16 +194,19 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['q', x1, y1, x, y]);
+    this.update();
     return this;
   }
 
   smoothQuadraticBezierCurveTo(x: number, y: number): this {
     this.path.push(['T', x, y]);
+    this.update();
     return this;
   }
 
   smoothQuadraticBezierCurveBy(x: number, y: number): this {
     this.path.push(['t', x, y]);
+    this.update();
     return this;
   }
 
@@ -171,6 +218,7 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['A', rx, ry, xAxisRotation, largeArcFlag, sweepFlag, x, y]);
+    this.update();
     return this;
   }
 
@@ -182,11 +230,13 @@ export class SvgPath {
     x: number, y: number,
   ): this {
     this.path.push(['a', rx, ry, xAxisRotation, largeArcFlag, sweepFlag, x, y]);
+    this.update();
     return this;
   }
 
   closePath(): this {
     this.path.push(['Z']);
+    this.update();
     return this;
   }
 
@@ -207,41 +257,19 @@ export class SvgPath {
   }
 
   moveByTurn(angle: number, distance: number): this {
-    const lastCommand = this.path[this.path.length - 1];
-
-    if (!lastCommand || lastCommand.length !== 3) {
-      throw new Error('Invalid last command for moveByTurn');
-    }
-
-    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
-    return this.moveByAngle(lastAngle + angle, distance);
+    return this.moveByAngle(this.angle + angle % 360, distance);
   }
 
   lineByTurn(angle: number, distance: number): this {
-    const lastCommand = this.path[this.path.length - 1];
-
-    if (!lastCommand || lastCommand.length !== 3) {
-      throw new Error('Invalid last command for lineByTurn');
-    }
-
-    const lastAngle = Math.atan2(lastCommand[2], lastCommand[1]);
-    return this.lineByAngle(lastAngle + angle, distance);
+    return this.lineByAngle(this.angle + angle % 360, distance);
   }
 
   moveByToward(x: number, y: number, distance: number): this {
-    const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(degToRad(angle)) * distance;
-    const yOffset = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['m', xOffset, yOffset]);
-    return this;
+    return this.moveByAngle(pointAngle(this.point, [x, y]), distance);
   }
 
   lineByToward(x: number, y: number, distance: number): this {
-    const angle = Math.atan2(y, x);
-    const xOffset = Math.cos(degToRad(angle)) * distance;
-    const yOffset = Math.sin(degToRad(angle)) * distance;
-    this.path.push(['l', xOffset, yOffset]);
-    return this;
+    return this.lineByAngle(pointAngle(this.point, [x, y]), distance);
   }
 }
 
