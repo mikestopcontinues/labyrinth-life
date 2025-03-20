@@ -1,6 +1,6 @@
 // import
 
-import { degToRad, pointAngle, type Point } from './geometry';
+import { degToRad, pointAngle, roundPoint, type Point } from './geometry';
 
 // types
 
@@ -38,16 +38,24 @@ export type PathCommands = {
 
 export type PathCommand = PathCommands[keyof PathCommands];
 
+type CloseCommands = Pick<PathCommands, 'closePath' | 'closePathAlias'>;
+type CloseCommand = CloseCommands[keyof CloseCommands];
+
+type OpenCommands = Omit<PathCommands, 'closePath' | 'closePathAlias'>;
+type OpenCommand = OpenCommands[keyof OpenCommands];
+
 // class
 
 export class SvgPath {
-  private path: PathCommand[];
-  private angle: number = 0;
+  private path: PathCommand[] = [];
   private point: Point = [0, 0];
+  private angle: number = 0;
 
   constructor(path: PathCommand[] = []) {
-    this.path = path;
-    this.update();
+    for (const cmd of path) {
+      this.path.push(cmd.slice() as PathCommand);
+      this.update();
+    }
   }
 
   toString(): string {
@@ -69,9 +77,8 @@ export class SvgPath {
   /* manage angle */
 
   private update(): void {
-    const cmd = this.path[this.path.length - 1];
+    const cmd = this.path[this.path.length - 1]!;
     const prev = this.path[this.path.length - 2];
-    if (!cmd) return;
 
     if (!prev) {
       if (cmd[0] !== 'M' && cmd[0] !== 'm')
@@ -79,17 +86,68 @@ export class SvgPath {
 
       this.angle = 0;
       this.point = [cmd[1], cmd[2]];
-
       return;
     }
 
-    // FIXME: Advanced methods are not implemented
-    // Must track the angle and point after each command
-    // Guaranteed to have at least two commands
-    // And to start path with a move command
+    const prevP = this.point;
+    const cmdP = this.getCommandPoint(cmd);
+    let addP: Point = [0, 0];
 
-    // 1. absolute commands reset point
-    // 2. relative commands update point
+    if (cmd[0] !== 'z' && (cmd[0] <= 'A' || cmd[0] >= 'Z')) {
+      addP = prevP;
+    }
+
+    this.point = [addP[0] + cmdP[0], addP[1] + cmdP[1]];
+    this.angle = pointAngle(prevP, this.point);
+  }
+
+  private getCommandPoint(cmd: PathCommand): Point {
+    const flat = this.isCloseCommand(cmd)
+      ? this.matchClosePoint(cmd)
+      : cmd;
+
+    switch (flat[0]) {
+      case 'M': case 'm':
+      case 'L': case 'l':
+      case 'T': case 't':
+        return [flat[1], flat[2]];
+
+      case 'S': case 's':
+      case 'Q': case 'q':
+        return [flat[3], flat[4]];
+
+      case 'C': case 'c':
+        return [flat[5], flat[6]];
+
+      case 'A': case 'a':
+        return [flat[6], flat[7]];
+
+      case 'H': return [flat[1], this.point[1]];
+      case 'h': return [0, this.point[1]];
+
+      case 'V': return [this.point[0], flat[1]];
+      case 'v': return [this.point[0], 0];
+    }
+  }
+
+  private isCloseCommand(cmd: PathCommand): cmd is CloseCommand {
+    return cmd[0] === 'Z' || cmd[0] === 'z';
+  }
+
+  private matchClosePoint(cmd: CloseCommand): OpenCommand {
+    const start = this.path.indexOf(cmd) - 1;
+
+    for (let i = start; i >= 0; i--) {
+      const cmd = this.path[i]!;
+      if (cmd[0] === 'Z' || cmd[0] === 'z') continue;
+
+      const prev = this.path[i - 1];
+      if (prev && prev[0] !== 'Z' && prev[0] !== 'z') continue;
+
+      return cmd;
+    }
+
+    throw new Error('No matching point found');
   }
 
   /* basic methods */
@@ -272,9 +330,3 @@ export class SvgPath {
     return this.lineByAngle(pointAngle(this.point, [x, y]), distance);
   }
 }
-
-// export
-
-export const createSvgPath = () => {
-  return new SvgPath();
-};

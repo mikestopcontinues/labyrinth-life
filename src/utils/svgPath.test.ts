@@ -52,18 +52,82 @@ describe('new SvgPath()', () => {
     { angle: 270, distance: 1, res: [0, -1] },
     { angle: 315, distance: 1, res: [0.7071, -0.7071] },
     { angle: 360, distance: 1, res: [1, 0] },
-  ] satisfies ByAngleTest[])('*ByAngle() methods work', ({ angle, distance, res }) => {
-    const path = new SvgPath()
-      .moveTo(0, 0)
-      .moveByAngle(angle, distance)
-      .lineByAngle(angle, distance);
+  ] satisfies ByAngleTest[])('*ByAngle($angle) => $res', ({ angle, distance, res }) => {
+    const meth = Math.random() > 0.5 ? 'moveByAngle' : 'lineByAngle';
+    const path = new SvgPath().moveTo(0, 0)[meth](angle, distance);
+    const cmd = path.toArray().at(-1)!;
 
-    for (const cmd of path.toArray().slice(1)) {
-      for (const [v, val] of cmd.entries()) {
-        if (typeof val === 'number') {
-          expect(val).toBeCloseTo(res[v - 1] as number);
-        }
+    for (const [v, val] of cmd.entries()) {
+      if (typeof val === 'number') {
+        expect(val).toBeCloseTo(res[v - 1] as number);
       }
     }
+  });
+
+  type ByTurnTest = { angle: number; distance: number; res: [number, number] };
+  test.each([
+    { angle: 0, distance: 1, res: [0, 1] },
+    { angle: 45, distance: 1, res: [-0.7071, 0.7071] },
+    { angle: 90, distance: 1, res: [-1, 0] },
+    { angle: 135, distance: 1, res: [-0.7071, -0.7071] },
+    { angle: 180, distance: 1, res: [0, -1] },
+    { angle: 225, distance: 1, res: [0.7071, -0.7071] },
+    { angle: 270, distance: 1, res: [1, 0] },
+    { angle: 315, distance: 1, res: [0.7071, 0.7071] },
+    { angle: 360, distance: 1, res: [0, 1] },
+  ] satisfies ByTurnTest[])('*ByTurn($angle) => $res', ({ angle, distance, res }) => {
+    const meth = Math.random() > 0.5 ? 'moveByTurn' : 'lineByTurn';
+    const path = new SvgPath().moveTo(0, 0).moveTo(0, 1)[meth](angle, distance);
+    const cmd = path.toArray().at(-1)!;
+
+    for (const [v, val] of cmd.entries()) {
+      if (typeof val === 'number') {
+        expect(val).toBeCloseTo(res[v - 1] as number);
+      }
+    }
+  });
+
+  type ByTowardTest = { x: number; y: number; distance: number; res: [number, number] };
+  test.each([
+    { x: 0, y: 100, distance: 1, res: [0, 1] },
+    { x: -100, y: 101, distance: 1, res: [-0.7071, 0.7071] },
+    { x: -100, y: 1, distance: 1, res: [-1, 0] },
+    { x: -100, y: -99, distance: 1, res: [-0.7071, -0.7071] },
+    { x: 0, y: -100, distance: 1, res: [0, -1] },
+    { x: 100, y: -99, distance: 1, res: [0.7071, -0.7071] },
+    { x: 100, y: 1, distance: 1, res: [1, 0] },
+    { x: 100, y: 101, distance: 1, res: [0.7071, 0.7071] },
+    { x: 0, y: 100, distance: 1, res: [0, 1] },
+  ] satisfies ByTowardTest[])('*ByToward($x, $y) => $res', ({ x, y, distance, res }) => {
+    const meth = Math.random() > 0.5 ? 'moveByToward' : 'lineByToward';
+    const path = new SvgPath().moveTo(0, 0).moveTo(0, 1)[meth](x, y, distance);
+    const cmd = path.toArray().at(-1)!;
+
+    for (const [v, val] of cmd.entries()) {
+      if (typeof val === 'number') {
+        expect(val).toBeCloseTo(res[v - 1] as number);
+      }
+    }
+  });
+
+  test('throws error on invalid start command', () => {
+    expect(() => new SvgPath().lineTo(0, 0)).toThrow();
+    expect(() => new SvgPath([['l', 0, 0]])).toThrow();
+  });
+
+  test('always matching close commands properly', () => {
+    const path = new SvgPath()
+      .moveTo(0, 0).closePath().closePath()
+      .lineByAngle(0, 5).closePath().closePath()
+      .moveByAngle(180, 10).closePath().closePath()
+      .lineByAngle(0, 15).closePath().closePath();
+    const clone = new SvgPath(
+      path.toArray().map((cmd) => {
+        return [cmd[0] === 'Z' ? 'z' : cmd[0], ...cmd.slice(1)] as PathCommand;
+      }),
+    );
+
+    expect(path.toString()).toMatchInlineSnapshot(`"M 0 0 Z Z l 5 0 Z Z m -10 1.2246467991473533e-15 Z Z l 15 0 Z Z"`);
+    expect(clone.toString()).toMatchInlineSnapshot(`"M 0 0 z z l 5 0 z z m -10 1.2246467991473533e-15 z z l 15 0 z z"`);
   });
 });

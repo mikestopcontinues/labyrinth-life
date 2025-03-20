@@ -16,6 +16,13 @@ export const radToDeg = (rad: number): number => {
   return rad * (180 / Math.PI);
 };
 
+export const roundPoint = (p: Point, digits = 1): Point => {
+  return [
+    parseFloat(p[0].toFixed(digits)),
+    parseFloat(p[1].toFixed(digits)),
+  ];
+};
+
 export const pointAngle = (
   p1: Point,
   p2: Point,

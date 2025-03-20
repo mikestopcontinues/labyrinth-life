@@ -115,13 +115,11 @@ export class Random {
   }
 
   ensureItem<T>(items: T[] | readonly T[]): T {
-    const item = items[this.int(0, items.length)];
-
-    if (!item) {
+    if (!items.length) {
       throw new Error('No items to choose from.');
     }
 
-    return item;
+    return this.item(items) as T;
   }
 
   uniqueItem<T>(items: T[]): UniqueItem<T> {

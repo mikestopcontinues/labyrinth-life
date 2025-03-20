@@ -6,7 +6,7 @@ import { describe, test, expect, beforeAll } from 'vitest';
 
 import { uniqueItems, repeatTimes } from './rambo';
 
-import { seedRandom } from './random';
+import { seedRandom, unseeded } from './random';
 
 // test
 
@@ -133,6 +133,13 @@ describe('seedRandom(seed)', () => {
 
       values.forEach(i => expect(res).toContain(i));
     });
+
+    test('returns null if no values', () => {
+      const items = {};
+      const res = repeatTimes(3, () => unseeded.value(items));
+
+      expect(res).toStrictEqual([null, null, null]);
+    });
   });
 
   describe('.uniqueItem(items)', () => {
@@ -149,6 +156,94 @@ describe('seedRandom(seed)', () => {
       expect(randItem.remaining).toBe(0);
 
       items.forEach(i => expect(res).toContain(i));
+    });
+  });
+
+  describe('.chance(probability)', () => {
+    test('returns success given probability', () => {
+      const result = repeatTimes(10, n => seeded.chance(n / 10));
+
+      expect(result).toStrictEqual([
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+      ]);
+    });
+  });
+
+  describe('.chancePerc(perc)', () => {
+    test('returns success given percentage chance', () => {
+      const result = repeatTimes(10, n => seeded.chancePerc(n * 10));
+
+      expect(result).toStrictEqual([
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+      ]);
+    });
+  });
+
+  describe('.roll(count, sides)', () => {
+    test('returns sum of dice rolls', () => {
+      const result = repeatTimes(10, () => seeded.roll(2, 6));
+
+      expect(result).toStrictEqual([7, 7, 8, 10, 6, 11, 7, 4, 10, 6]);
+    });
+  });
+
+  describe('.rollFor(count, sides, target)', () => {
+    test('returns success if sum beats target', () => {
+      const result = repeatTimes(10, () => seeded.rollFor(2, 6, 7));
+
+      expect(result).toStrictEqual([true, false, true, true, false, true, true, false, true, false]);
+    });
+  });
+
+  describe('.shuffle(array)', () => {
+    test('returns shuffled array', () => {
+      const items = ['a', 'b', 'c', 'd', 'e'];
+      const res = seeded.shuffle(items);
+
+      expect(res).toStrictEqual(['a', 'c', 'b', 'd', 'e']);
+    });
+  });
+
+  describe('.ruffle(obj)', () => {
+    test('returns shuffled object keys', () => {
+      const items = { a: 1, b: 2, c: 3, d: 4, e: 5 };
+      const res = seeded.ruffle(items);
+
+      expect(Object.keys(res)).toStrictEqual(['d', 'a', 'c', 'b', 'e']);
+    });
+  });
+
+  describe('.ensureItem(arr)', () => {
+    test('returns random array element', () => {
+      const items = ['a', 'b', 'c'];
+      const res = repeatTimes(10, () => seeded.ensureItem(items));
+      const uniq = uniqueItems(res);
+
+      expect(uniq).toHaveLength(items.length);
+
+      items.forEach(i => expect(res).toContain(i));
+    });
+
+    test('throws if no items', () => {
+      expect(() => seeded.ensureItem([])).toThrow();
     });
   });
 });

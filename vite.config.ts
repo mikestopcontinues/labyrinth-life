@@ -78,15 +78,16 @@ export default defineConfig({
     clearMocks: true,
     passWithNoTests: true,
     testTimeout: 10_000,
+    hideSkippedTests: true,
     // setupFiles: [],
 
     coverage: {
+      enabled: !isWatch,
       all: true,
       clean: true,
-      cleanOnRerun: false,
+      cleanOnRerun: true,
       reporter: [
         'text-summary',
-        'hanging-process',
         process.env.GITHUB_ACTIONS
           ? 'github-actions'
           : 'html',
