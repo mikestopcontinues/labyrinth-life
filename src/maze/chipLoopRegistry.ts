@@ -12,11 +12,11 @@ export type Spin = 0 | 1 | 2 | 3 | 4 | 5;
 
 // fns
 
-const getChipBit = (chip: Chip): number => {
+function getChipBit(chip: Chip): number {
   return chip.id + 1;
-};
+}
 
-const getChipLoopKey = (loop: ChipLoop): ChipLoopKey => {
+function getChipLoopKey(loop: ChipLoop): ChipLoopKey {
   let key = 0;
 
   for (const chip of loop) {
@@ -24,17 +24,13 @@ const getChipLoopKey = (loop: ChipLoop): ChipLoopKey => {
   }
 
   return key as ChipLoopKey;
-};
+}
 
-const normalizeChipLoop = (loop: ChipLoop): ChipLoop => {
+function normalizeChipLoop(loop: ChipLoop): ChipLoop {
   let leastId = Infinity;
   let leastIx = Infinity;
 
   for (const [i, chip] of loop.entries()) {
-    if (!chip) {
-      continue;
-    }
-
     if (chip.id < leastId) {
       leastId = chip.id;
       leastIx = i;
@@ -43,7 +39,11 @@ const normalizeChipLoop = (loop: ChipLoop): ChipLoop => {
 
   return loop.slice(leastIx)
     .concat(loop.slice(0, leastIx)) as ChipLoop;
-};
+}
+
+function isFullChipLoop(loop: ChipLoopInc): loop is ChipLoop {
+  return loop.length === HEX_JOINTS && loop.every(chip => chip !== undefined);
+}
 
 // class
 
@@ -63,6 +63,12 @@ class ChipLoopRegistry {
     this.registry.add(key);
   }
 
+  has(loop: ChipLoop): boolean {
+    loop = normalizeChipLoop(loop);
+    const key = getChipLoopKey(loop);
+    return this.registry.has(key);
+  }
+
   reset() {
     this.registry.clear();
   }
@@ -70,10 +76,19 @@ class ChipLoopRegistry {
   generate(loop: ChipLoopInc): ChipLoop {
     loop = loop.slice() as ChipLoopInc;
 
-    let usedIds = 0;
+    if (isFullChipLoop(loop)) {
+      if (this.has(loop)) {
+        throw new Error('Loop already exists.');
+      }
+
+      this.add(loop);
+      return loop;
+    }
+
+    let mask = 0;
     for (const chip of loop) {
       if (chip) {
-        usedIds |= 1 << getChipBit(chip);
+        mask |= 1 << getChipBit(chip);
       }
     }
 
@@ -102,13 +117,13 @@ class ChipLoopRegistry {
         loop[missingIxs[idx] as number] = chip;
 
         const res = fillChipLoop(idx + 1, mask | chipBit);
-        if (res) return res;
+        if (res && !this.has(res)) return res;
 
         loop[missingIxs[idx] as number] = undefined;
       }
     };
 
-    const result = fillChipLoop(0, usedIds);
+    const result = fillChipLoop(0, mask);
 
     if (!result) {
       throw new Error('No valid loop found.');
