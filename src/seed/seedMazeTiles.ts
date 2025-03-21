@@ -26,7 +26,7 @@ const createMazePaths = (
 ): Array<{ path: MazePath; insert: MazePathInsert }> => {
   const inserts: Array<{ path: MazePath; insert: MazePathInsert }> = [];
 
-  for (const path of grid.paths) {
+  for (const path of grid.getPaths()) {
     if (path.status !== 'path') continue;
 
     inserts.push({

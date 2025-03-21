@@ -2,6 +2,7 @@
 
 import { edges, type LayoutCardInsert } from 'db';
 import { defineHex, Direction, Grid, hexToOffset, Orientation } from 'honeycomb-grid';
+import type { GridInput } from 'utils/grid';
 
 // classes
 
@@ -23,7 +24,11 @@ export class LayoutCardHex extends defineHex({
   }
 }
 
-export class LayoutCardGrid extends Grid<LayoutCardHex> {}
+export class LayoutCardGrid extends Grid<LayoutCardHex> {
+  constructor(input?: GridInput<LayoutCardHex>) {
+    super(LayoutCardHex, input as []);
+  }
+}
 
 export class LayoutTileHex extends defineHex({
   orientation: Orientation.FLAT,
@@ -51,4 +56,8 @@ export class LayoutTileHex extends defineHex({
   }
 }
 
-export class LayoutTileGrid extends Grid<LayoutTileHex> {}
+export class LayoutTileGrid extends Grid<LayoutTileHex> {
+  constructor(input?: GridInput<LayoutTileHex>) {
+    super(LayoutTileHex, input as []);
+  }
+}

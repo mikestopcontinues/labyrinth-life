@@ -7,8 +7,8 @@ import { readoutGrid } from 'utils/grid';
 
 // fns
 
-const createLayoutTilesForCard = (): LayoutTileInsert[] => {
-  let grid = new LayoutTileGrid(LayoutTileHex, [
+export const createLayoutTileGrid = (): LayoutTileGrid => {
+  let grid = new LayoutTileGrid([
     ring<LayoutTileHex>({
       center: { q: 0, r: 0 },
       start: { q: 1, r: 0, s: 0 },
@@ -32,6 +32,12 @@ const createLayoutTilesForCard = (): LayoutTileInsert[] => {
   grid = grid.filter((hex) => {
     return typeof hex.getDir() === 'number';
   });
+
+  return grid;
+};
+
+const createLayoutTilesForCard = (): LayoutTileInsert[] => {
+  const grid = createLayoutTileGrid();
 
   readoutGrid(grid, (hex) => {
     switch (hex.getDir()) {

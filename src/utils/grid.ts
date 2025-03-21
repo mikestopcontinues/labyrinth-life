@@ -1,12 +1,14 @@
 // import
 
-import { rectangle, type Grid, type Hex } from 'honeycomb-grid';
+import { rectangle, type Grid, type Hex, type HexCoordinates, type Traverser } from 'honeycomb-grid';
 import { cli } from './cli';
 
 // types
 
 type Stringable = string | { toString: () => string };
-type IdentFn = (hex: Hex) => Stringable;
+type IdentFn<H extends Hex = Hex> = (hex: H) => Stringable;
+
+export type GridInput<H extends Hex = Hex> = Traverser<H> | Traverser<H>[] | Iterable<H | HexCoordinates>;
 
 // fns
 
@@ -14,7 +16,7 @@ const emptyFn: IdentFn = () => ' ';
 
 export function stringifyGrid<H extends Hex>(
   grid: Grid<H>,
-  identFn?: IdentFn,
+  identFn?: IdentFn<H>,
 ): string {
   identFn ??= emptyFn;
   let radius = 0;
@@ -48,7 +50,7 @@ export function stringifyGrid<H extends Hex>(
 
 export function readoutGrid<H extends Hex>(
   grid: Grid<H>,
-  identFn?: IdentFn,
+  identFn?: IdentFn<H>,
 ) {
   console.info(stringifyGrid(grid, identFn));
 }

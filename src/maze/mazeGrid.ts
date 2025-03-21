@@ -103,11 +103,11 @@ export class MazeCardHex extends defineHex({
     this.joints.clear();
   }
 
-  get entryTiles() {
+  getEntryTiles() {
     return [...this.tiles].filter(tile => tile.edgeType === 'entry');
   }
 
-  get exitTiles() {
+  getExitTiles() {
     return [...this.tiles].filter(tile => tile.edgeType === 'exit');
   }
 }
@@ -207,7 +207,7 @@ export class MazeTileHex extends defineHex({
     }
   }
 
-  get unvisitedPaths() {
+  getUnvisitedPaths() {
     return [...this.paths.values()].filter(path => path.status === undefined);
   }
 }
@@ -244,12 +244,14 @@ export class MazePath {
     this.type = type;
   }
 
-  get tiles() {
+  getTiles() {
     return [this.tile1, this.tile2];
   }
 
   getOther(tile?: MazeTileHex): MazeTileHex | undefined {
-    return tile === this.tile1 ? this.tile2 : this.tile1;
+    if (tile === this.tile1) return this.tile2;
+    if (tile === this.tile2) return this.tile1;
+    throw new Error('Tile not part of this path');
   }
 }
 
@@ -277,15 +279,15 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
     super(MazeTileHex);
   }
 
-  get entryTiles() {
+  getEntryTiles() {
     return this.toArray().filter(tile => tile.edgeType === 'entry');
   }
 
-  get exitTiles() {
+  getExitTiles() {
     return this.toArray().filter(tile => tile.edgeType === 'exit');
   }
 
-  get paths() {
+  getPaths() {
     const visited: Set<MazePath> = new Set();
 
     for (const tile of this.toArray()) {
@@ -308,7 +310,7 @@ export class MazeWalker {
     this.grid = grid;
   }
 
-  get current() {
+  getCurrent() {
     return this.trace.at(-1);
   }
 
@@ -332,9 +334,9 @@ export class MazeWalker {
   }
 
   private start(): void {
-    const entryTiles = this.grid.entryTiles;
+    const entryTiles = this.grid.getEntryTiles();
     this.trace.push(unseeded.ensureItem([...entryTiles]));
-    const curr = this.current;
+    const curr = this.getCurrent();
 
     // mark selected entry and block others
     for (const entry of entryTiles) {
@@ -344,7 +346,7 @@ export class MazeWalker {
   }
 
   private walk(): boolean {
-    if (!this.current) {
+    if (!this.getCurrent()) {
       this.markExit();
     }
 
@@ -353,14 +355,14 @@ export class MazeWalker {
 
   private stepForward(): boolean {
     // pick a random possible path
-    const paths = this.current?.unvisitedPaths;
+    const paths = this.getCurrent()?.getUnvisitedPaths();
     if (!paths) return false;
-    const path = unseeded.ensureItem(paths);
+    const path = unseeded.item(paths);
     if (!path) return false;
 
     // advance to the next tile
     path.status = 'path';
-    this.trace.push(path.getOther(this.current));
+    this.trace.push(path.getOther(this.getCurrent()));
 
     return true;
   }
@@ -371,7 +373,7 @@ export class MazeWalker {
       const tile = this.trace[i];
       if (!tile) continue;
 
-      if (tile.unvisitedPaths.length > 0) {
+      if (tile.getUnvisitedPaths().length > 0) {
         this.trace.splice(i + 1);
         return true;
       }
@@ -384,12 +386,12 @@ export class MazeWalker {
   private markExit(): void {
     // record this exit
     this.trace.pop();
-    const curr = this.current!;
+    const curr = this.getCurrent()!;
     this.exits.set(curr, this.trace.length);
 
     // block other exits on this card
     const exitPath = curr.exitPath!;
-    for (const exitTile of curr.card.exitTiles) {
+    for (const exitTile of curr.card.getExitTiles()) {
       const otherExitPath = exitTile.exitPath!;
 
       if (exitPath !== otherExitPath) {
