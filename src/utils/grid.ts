@@ -5,41 +5,18 @@ import { cli } from './cli';
 
 // types
 
+type Stringable = string | { toString: () => string };
+type IdentFn = (hex: Hex) => Stringable;
+
 // fns
 
-export function readout<H extends Hex>(
+const emptyFn: IdentFn = () => ' ';
+
+export function stringifyGrid<H extends Hex>(
   grid: Grid<H>,
-) {
-  let radius = 0;
-  let circum = 0;
-  for (const hex of grid) {
-    radius = Math.max(radius, Math.abs(hex.q), Math.abs(hex.r));
-    circum = radius * 2 + 1;
-  }
-
-  const readout = Array.from({ length: circum * 2 }, () => {
-    return Array.from({ length: circum }, () => ' '.repeat(1));
-  });
-
-  grid.traverse(rectangle({
-    start: { row: -radius, col: -radius },
-    width: circum, height: circum,
-  })).forEach((hex) => {
-    const r = (hex.row + radius) * 2 + (hex.col % 2 ? 1 : 0);
-    const c = hex.col + radius;
-
-    readout[r]![c] = cli.gray('■');
-  });
-
-  readout.forEach((row) => {
-    console.info(row.join(''));
-  });
-}
-
-export function readoutWithIdent<H extends Hex>(
-  grid: Grid<H>,
-  identFn: (hex: H) => string = () => ' ',
-) {
+  identFn?: IdentFn,
+): string {
+  identFn ??= emptyFn;
   let radius = 0;
   let circum = 0;
   for (const hex of grid) {
@@ -57,7 +34,7 @@ export function readoutWithIdent<H extends Hex>(
   })).forEach((hex) => {
     const r = (hex.row + radius) * 2 + (hex.col % 2 ? 1 : 0);
     const c = hex.col + radius;
-    const key = identFn(hex).slice(0, 1);
+    const key = identFn(hex).toString().slice(0, 1);
 
     readout[r]![c] = [
       cli.gray('◀︎'),
@@ -66,7 +43,12 @@ export function readoutWithIdent<H extends Hex>(
     ].join('');
   });
 
-  readout.forEach((row) => {
-    console.info(row.join(''));
-  });
+  return readout.map(row => row.join('')).join('\n');
+}
+
+export function readoutGrid<H extends Hex>(
+  grid: Grid<H>,
+  identFn?: IdentFn,
+) {
+  console.info(stringifyGrid(grid, identFn));
 }

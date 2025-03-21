@@ -3,6 +3,7 @@
 import { describe, test, expect } from 'vitest';
 import { SvgPath } from './svgPath';
 import type { PathCommand } from '@svgdotjs/svg.js';
+import { unseeded } from './random';
 
 // test
 
@@ -53,7 +54,7 @@ describe('new SvgPath()', () => {
     { angle: 315, distance: 1, res: [0.7071, -0.7071] },
     { angle: 360, distance: 1, res: [1, 0] },
   ] satisfies ByAngleTest[])('*ByAngle($angle) => $res', ({ angle, distance, res }) => {
-    const meth = Math.random() > 0.5 ? 'moveByAngle' : 'lineByAngle';
+    const meth = unseeded.flip() ? 'moveByAngle' : 'lineByAngle';
     const path = new SvgPath().moveTo(0, 0)[meth](angle, distance);
     const cmd = path.toArray().at(-1)!;
 
@@ -76,7 +77,7 @@ describe('new SvgPath()', () => {
     { angle: 315, distance: 1, res: [0.7071, 0.7071] },
     { angle: 360, distance: 1, res: [0, 1] },
   ] satisfies ByTurnTest[])('*ByTurn($angle) => $res', ({ angle, distance, res }) => {
-    const meth = Math.random() > 0.5 ? 'moveByTurn' : 'lineByTurn';
+    const meth = unseeded.flip() ? 'moveByTurn' : 'lineByTurn';
     const path = new SvgPath().moveTo(0, 0).moveTo(0, 1)[meth](angle, distance);
     const cmd = path.toArray().at(-1)!;
 
@@ -99,7 +100,7 @@ describe('new SvgPath()', () => {
     { x: 100, y: 101, distance: 1, res: [0.7071, 0.7071] },
     { x: 0, y: 100, distance: 1, res: [0, 1] },
   ] satisfies ByTowardTest[])('*ByToward($x, $y) => $res', ({ x, y, distance, res }) => {
-    const meth = Math.random() > 0.5 ? 'moveByToward' : 'lineByToward';
+    const meth = unseeded.flip() ? 'moveByToward' : 'lineByToward';
     const path = new SvgPath().moveTo(0, 0).moveTo(0, 1)[meth](x, y, distance);
     const cmd = path.toArray().at(-1)!;
 

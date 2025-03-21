@@ -36,7 +36,7 @@ export class Random {
     return (this.random() * (max - min)) + min;
   }
 
-  int(min: number, max: number, inc?: boolean): number {
+  int(min: number, max: number, inc = false): number {
     min = Math.ceil(min);
     max = Math.floor(max) + (inc ? 1 : 0);
 

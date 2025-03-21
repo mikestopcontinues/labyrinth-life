@@ -87,6 +87,9 @@ importers:
       npm-run-all2:
         specifier: 7.0.2
         version: 7.0.2
+      strip-ansi:
+        specifier: 7.1.0
+        version: 7.1.0
       tsx:
         specifier: 4.19.3
         version: 4.19.3

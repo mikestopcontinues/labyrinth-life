@@ -27,12 +27,6 @@ export const indexBy = <T, U extends string | number>(
   return obj;
 };
 
-export const randomItem = <T extends unknown[]>(
-  list: T,
-): T[number] | undefined => {
-  return list[Math.floor(Math.random() * list.length)];
-};
-
 export const isNull = (value: unknown): value is null => {
   return value === null;
 };

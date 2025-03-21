@@ -24,17 +24,13 @@ const parseColor = (color: ColorInput): chroma.ChromaInput => {
 
 export const cli = {
   color(color: ColorInput, val: Stringable) {
-    const str = typeof val === 'string' ? val : val.toString();
     const ansi = raw.color.ansi16m(...chroma(parseColor(color)).rgb());
-
-    return ansi + str + raw.color.close;
+    return ansi + val.toString() + raw.color.close;
   },
 
   bgColor(color: ColorInput, val: Stringable) {
-    const str = typeof val === 'string' ? val : val.toString();
     const ansi = raw.bgColor.ansi16m(...chroma(parseColor(color)).rgb());
-
-    return ansi + str + raw.bgColor.close;
+    return ansi + val.toString() + raw.bgColor.close;
   },
 
   ...mapToObj([
@@ -44,9 +40,7 @@ export const cli = {
     ...modifierNames,
   ], (key) => {
     return (val: Stringable) => {
-      const str = typeof val === 'string' ? val : val.toString();
-
-      return raw[key].open + str + raw[key].close;
+      return raw[key].open + val.toString() + raw[key].close;
     };
   })
 };

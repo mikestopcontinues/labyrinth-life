@@ -3,7 +3,7 @@
 import { defineHex, Direction, Grid, hexToOffset, Orientation } from 'honeycomb-grid';
 import type { Chip, ChipLoop, ChipLoopInc, Spin } from './chipLoopRegistry';
 import { edges, edgeToDir, flipEdge, HEX_JOINTS, joints, jointToDirs, type Edge, type EdgeType, type Joint, type LayoutCardSelect, type LayoutTileSelect, type MazeSelect } from 'db';
-import { randomItem } from 'utils/rambo';
+import { unseeded } from 'utils/random';
 
 // fns
 
@@ -333,7 +333,7 @@ export class MazeWalker {
 
   private start(): void {
     const entryTiles = this.grid.entryTiles;
-    this.trace.push(randomItem([...entryTiles]));
+    this.trace.push(unseeded.ensureItem([...entryTiles]));
     const curr = this.current;
 
     // mark selected entry and block others
@@ -355,7 +355,7 @@ export class MazeWalker {
     // pick a random possible path
     const paths = this.current?.unvisitedPaths;
     if (!paths) return false;
-    const path = randomItem(paths);
+    const path = unseeded.ensureItem(paths);
     if (!path) return false;
 
     // advance to the next tile

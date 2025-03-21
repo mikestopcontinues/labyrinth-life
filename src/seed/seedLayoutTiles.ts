@@ -3,7 +3,7 @@
 import type { DbClient, LayoutTileInsert, LayoutTileSelect, LayoutTileTable } from 'db';
 import { Direction, rectangle, ring } from 'honeycomb-grid';
 import { LayoutTileGrid, LayoutTileHex } from 'maze/layoutGrid';
-import { readoutWithIdent } from 'utils/grid';
+import { readoutGrid } from 'utils/grid';
 
 // fns
 
@@ -33,7 +33,7 @@ const createLayoutTilesForCard = (): LayoutTileInsert[] => {
     return typeof hex.getDir() === 'number';
   });
 
-  readoutWithIdent(grid, (hex) => {
+  readoutGrid(grid, (hex) => {
     switch (hex.getDir()) {
       case Direction.N: return '▲';
       case Direction.S: return '▼';

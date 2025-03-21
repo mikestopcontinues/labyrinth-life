@@ -55,6 +55,7 @@
     "globals": "16.0.0",
     "npm-check-updates": "17.1.15",
     "npm-run-all2": "7.0.2",
+    "strip-ansi": "7.1.0",
     "tsx": "4.19.3",
     "turbo": "2.4.4",
     "typescript": "5.8.2",

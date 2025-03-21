@@ -6,9 +6,10 @@ import fs from 'node:fs/promises';
 import { optimize } from 'svgo';
 import { format } from 'prettier';
 import { edges, gameTileNames, joints } from 'db';
-import { mapToObj, randomItem } from 'utils/rambo';
+import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
 import { degToRad, getPythagorean, pointDistance, pointInterpolate, pointMean, lineExtendBy, type Point } from 'utils/geometry';
+import { unseeded } from 'utils/random';
 
 // fns
 
@@ -183,7 +184,7 @@ const createGameTiles = (radius: number): G => {
       tiles[type].add(new Line().plot([p, e]).stroke(stroke));
     }
 
-    const pick = randomItem(Object.values(tiles));
+    const pick = unseeded.ensureItem(Object.values(tiles));
     for (const tile of Object.values(tiles)) {
       if (tile !== pick) {
         tile.attr('style', 'display: none');
