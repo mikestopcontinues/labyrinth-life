@@ -51,7 +51,7 @@ export const pointDistance = (
   );
 };
 
-export const pointInterpolate = (
+export const pointTravel = (
   p1: Point,
   p2: Point,
   weight: number,

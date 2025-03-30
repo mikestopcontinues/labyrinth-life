@@ -1,7 +1,7 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { degToRad, lineExtendBy, pointAngle, pointDistance, pointInterpolate, pointMean, radToDeg, getPythagorean, type Point, getSineEdge, getCosineEdge, getTangentEdge, roundPoint } from './geometry';
+import { degToRad, lineExtendBy, pointAngle, pointDistance, pointTravel, pointMean, radToDeg, getPythagorean, type Point, getSineEdge, getCosineEdge, getTangentEdge, roundPoint } from './geometry';
 
 // test
 
@@ -120,7 +120,7 @@ describe('pointMean()', () => {
   });
 });
 
-describe('pointInterpolate()', () => {
+describe('pointTravel()', () => {
   type Test = { p1: Point; p2: Point; weight: number; res: Point };
 
   test.each([
@@ -137,7 +137,7 @@ describe('pointInterpolate()', () => {
     { p1: [0, 0], p2: [1, 1], weight: 1.5, res: [1.5, 1.5] },
     { p1: [0, 0], p2: [1, 1], weight: -0.5, res: [-0.5, -0.5] },
   ] satisfies Test[])('$p1, $p2, $weight => $res', ({ p1, p2, weight, res }) => {
-    const [x, y] = pointInterpolate(p1, p2, weight);
+    const [x, y] = pointTravel(p1, p2, weight);
 
     expect(x).toBeCloseTo(res[0]);
     expect(y).toBeCloseTo(res[1]);

@@ -80,6 +80,7 @@ export default defineConfig({
     testTimeout: 10_000,
     hideSkippedTests: true,
     // setupFiles: [],
+    mockReset: true,
 
     coverage: {
       enabled: !isWatch,

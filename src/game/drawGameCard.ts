@@ -1,46 +1,15 @@
 // import
 
-import { createSVGWindow } from 'svgdom';
-import { G, Line, Mask, Path, Polygon, registerWindow, Svg, type FillData, type StrokeData } from '@svgdotjs/svg.js';
-import fs from 'node:fs/promises';
-import { optimize } from 'svgo';
-import { format } from 'prettier';
+import { G, Line, Mask, Path, Polygon, Svg } from '@svgdotjs/svg.js';
 import { edges, gameTileNames, joints } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
-import { degToRad, getPythagorean, pointDistance, pointInterpolate, pointMean, lineExtendBy, type Point } from 'utils/geometry';
+import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from 'utils/geometry';
 import { unseeded } from 'utils/random';
+import { createSvg, writeSvg } from 'utils/svg';
+import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
 
 // fns
-
-const writeSvg = async (
-  file: string,
-  svg: Svg,
-  opts?: { optimize?: boolean; format?: boolean },
-): Promise<void> => {
-  opts = {
-    optimize: true,
-    format: true,
-    ...opts,
-  };
-  let flat = svg.svg();
-
-  if (opts.optimize) {
-    flat = optimize(flat, {
-      floatPrecision: 0,
-      multipass: true,
-    }).data;
-  }
-
-  if (opts.format) {
-    flat = await format(flat, {
-      parser: 'html',
-      htmlWhitespaceSensitivity: 'ignore',
-    });
-  }
-
-  await fs.writeFile(file, flat);
-};
 
 const getHexPoints = (
   radius: number,
@@ -66,27 +35,6 @@ const createHex = (radius: number, pointyTop = false): Polygon => {
   return new Polygon().plot(getHexPoints(radius, pointyTop));
 };
 
-const getFill = (color: string = 'transparent', opacity?: number): FillData => {
-  return {
-    color,
-    opacity,
-  };
-};
-
-const getStroke = (
-  color: string = 'transparent',
-  width?: number,
-  opacity?: number,
-): StrokeData => {
-  return {
-    color,
-    width,
-    opacity,
-    linecap: 'round',
-    linejoin: 'round',
-  };
-};
-
 const createGameTiles = (radius: number): G => {
   const pathGroup = new G().id('paths');
   const tileGroup = new G().id('tiles');
@@ -101,7 +49,7 @@ const createGameTiles = (radius: number): G => {
   for (const [i, point] of points.entries()) {
     const nextPoint = points.at((i + 1) % points.length)!;
     const triangle = [origin, point, nextPoint] satisfies Point[];
-    const stroke = getStroke('#fff', radius * 0.01875);
+    const stroke = getStroke(WHITE, radius * 0.01875);
 
     const line = new Line().plot([origin, point]).stroke(stroke)
       .id(`line_${joints.at(i)}`);
@@ -136,13 +84,13 @@ const createGameTiles = (radius: number): G => {
       const path = new SvgPath()
         .moveTo(...widthPoints[0])
         .lineTo(...widthPoints[1])
-        .lineTo(...pointInterpolate(p2, rightP2, (hexToPoint * buffer) / triangleLeg))
+        .lineTo(...pointTravel(p2, rightP2, (hexToPoint * buffer) / triangleLeg))
         .lineTo(...middle)
-        .lineTo(...pointInterpolate(p1, rightP1, (hexToPoint * buffer) / triangleLeg))
+        .lineTo(...pointTravel(p1, rightP1, (hexToPoint * buffer) / triangleLeg))
         .closePath();
       const poly = new Path()
         .plot(path.toString())
-        .fill(getFill('#ccc'));
+        .fill(getFill(PATH_COLOR));
       tiles.fork.add(poly);
     }
 
@@ -167,18 +115,18 @@ const createGameTiles = (radius: number): G => {
       const path = new SvgPath()
         .moveTo(...widthPointsR[0])
         .lineTo(...widthPointsR[1])
-        .lineTo(...pointInterpolate(pr, rightP2, (hexToPoint * buffer) / triangleLeg))
+        .lineTo(...pointTravel(pr, rightP2, (hexToPoint * buffer) / triangleLeg))
         .quadraticBezierCurveTo(
-          ...pointInterpolate(p, edgePoint, distance / triangleLeg),
-          ...pointInterpolate(pl, rightP1, (hexToPoint * buffer) / triangleLeg),
+          ...pointTravel(p, edgePoint, distance / triangleLeg),
+          ...pointTravel(pl, rightP1, (hexToPoint * buffer) / triangleLeg),
         )
         .lineTo(...widthPointsL[1])
         .lineTo(...widthPointsL[0])
-        .lineTo(...pointInterpolate(p, edgePoint, (hexToPoint * buffer) / triangleLeg))
+        .lineTo(...pointTravel(p, edgePoint, (hexToPoint * buffer) / triangleLeg))
         .closePath();
       const poly = new Path()
         .plot(path.toString())
-        .fill(getFill('#ccc'));
+        .fill(getFill(PATH_COLOR));
       tiles[type].add(poly);
 
       tiles[type].add(new Line().plot([p, e]).stroke(stroke));
@@ -207,30 +155,24 @@ const getPathWidthPoints = (
   const triangleEdge = pointDistance(p1, p2);
 
   return [
-    pointInterpolate(p1, p2, (hexToEdge * buffer) / triangleEdge),
-    pointInterpolate(p2, p1, (hexToEdge * buffer) / triangleEdge),
+    pointTravel(p1, p2, (hexToEdge * buffer) / triangleEdge),
+    pointTravel(p2, p1, (hexToEdge * buffer) / triangleEdge),
   ] as const;
 };
 
 const drawCard = (radius: number) => {
-  const window = createSVGWindow();
-  const document = window.document;
-
   const width = radius * 1.125 * 2;
   const height = radius * 1.125 * Math.sqrt(3);
 
-  registerWindow(window, document);
-  const card = new Svg(document.documentElement)
+  return createSvg()
     .attr('overflow', 'visible')
     .size(width, height)
     .viewbox(width / -2, height / -2, width, height);
-
-  return card;
 };
 
 const createCardBack = (radius: number) => {
   const hex = createHex(radius);
-  hex.fill(getFill('#fff'));
+  hex.fill(getFill(WHITE));
 
   return hex;
 };
@@ -240,13 +182,13 @@ const createCardFront = (radius: number) => {
   const borderSize = radius * borderRatio;
   const hex = createHex(radius + (borderSize / 2));
   hex.fill(getFill());
-  hex.stroke(getStroke('#000', borderSize));
+  hex.stroke(getStroke(BLACK, borderSize));
 
   return hex;
 };
 
 const createCardMask = (radius: number) => {
-  const hex = createHex(radius).fill(getFill('#fff'));
+  const hex = createHex(radius).fill(getFill(WHITE));
 
   return new Mask().id('card_mask').add(hex);
 };
@@ -257,8 +199,8 @@ const drawGameHexes = (draw: Svg, radius: number, mask: Mask) => {
 
   const adj = 1 / Math.sqrt(3);
   const innerRadius = radius * adj * 0.75;
-  const fill = getFill('#fff');
-  const stroke = getStroke('#000', innerRadius * 0.025);
+  const fill = getFill(WHITE);
+  const stroke = getStroke(BLACK, innerRadius * 0.025);
 
   const roleHex = createHex(innerRadius, true);
   roleHex.fill(fill);
