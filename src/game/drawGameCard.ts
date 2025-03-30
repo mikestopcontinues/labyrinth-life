@@ -1,6 +1,6 @@
 // import
 
-import { G, Line, Mask, Path, Polygon, Svg } from '@svgdotjs/svg.js';
+import { G, Line, Mask, Path, Svg } from '@svgdotjs/svg.js';
 import { edges, gameTileNames, joints } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
@@ -8,32 +8,9 @@ import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineEx
 import { unseeded } from 'utils/random';
 import { createSvg, writeSvg } from 'utils/svg';
 import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
+import { getHexPoints, createHex } from 'utils/svgShapes';
 
 // fns
-
-const getHexPoints = (
-  radius: number,
-  pointyTop = false,
-): Array<[number, number]> => {
-  const points: Array<[number, number]> = [];
-  // not sure about pointyTop
-  const start = pointyTop
-    ? Math.PI / 6
-    : Math.PI * 4 / 3;
-
-  for (let i = 0; i < 6; i++) {
-    const angle = start + (i * Math.PI) / 3;
-    const x = radius * Math.cos(angle);
-    const y = radius * Math.sin(angle);
-    points.push([x, y]);
-  }
-
-  return points;
-};
-
-const createHex = (radius: number, pointyTop = false): Polygon => {
-  return new Polygon().plot(getHexPoints(radius, pointyTop));
-};
 
 const createGameTiles = (radius: number): G => {
   const pathGroup = new G().id('paths');

@@ -1,0 +1,43 @@
+// import
+
+import { describe, test, expect } from 'vitest';
+import { createHex, getHexPoints, type HexPoints } from './svgShapes';
+import { createSvg } from './svg';
+
+// test
+
+describe('getHexPoints()', () => {
+  type Test = { r: number; p: boolean; res: HexPoints };
+
+  test.each([
+    {
+      r: 1200, p: false,
+      res: [
+        [-600, -1039], [600, -1039], [1200, 0],
+        [600, 1039], [-600, 1039], [-1200, 0],
+      ],
+    },
+    {
+      r: 1200, p: true,
+      res: [
+        [0, -1200], [1039, -600], [1039, 600],
+        [0, 1200], [-1039, 600], [-1039, -600],
+      ],
+    },
+  ] satisfies Test[])('$r, $p => $res', ({ r, p, res }) => {
+    getHexPoints(r, p).forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(res[i]![0], 0);
+      expect(y).toBeCloseTo(res[i]![1], 0);
+    });
+  });
+});
+
+describe('createHex()', () => {
+  test('basic test', () => {
+    createSvg();
+
+    expect(createHex(1200).attr('points')).toMatchInlineSnapshot(`"-600.0000000000006,-1039.2304845413262 600.0000000000001,-1039.2304845413264 1200,-2.9391523179536476e-13 599.9999999999997,1039.2304845413266 -599.9999999999991,1039.230484541327 -1200,4.4087284769304714e-13"`);
+
+    expect(createHex(1200, true).attr('points')).toMatchInlineSnapshot(`"7.347880794884119e-14,-1200 1039.2304845413264,-599.9999999999999 1039.2304845413264,599.9999999999999 7.347880794884119e-14,1200 -1039.2304845413264,599.9999999999999 -1039.2304845413264,-600.0000000000001"`);
+  });
+});
