@@ -27,6 +27,23 @@ export const indexBy = <T, U extends string | number>(
   return obj;
 };
 
+export const groupBy = <T, U extends string | number>(
+  list: T[],
+  fn: (item: T) => U,
+): Record<U, T[]> => {
+  const obj = {} as Record<U, T[]>;
+
+  for (const item of list) {
+    const key = fn(item);
+    if (!obj[key]) {
+      obj[key] = [];
+    }
+    obj[key].push(item);
+  }
+
+  return obj;
+};
+
 export const isNull = (value: unknown): value is null => {
   return value === null;
 };

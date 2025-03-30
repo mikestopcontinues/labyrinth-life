@@ -28,5 +28,17 @@
 		},
 		"peacock.color": "#6d1238",
 		"svg.preview.background": "transparent"
+	},
+	"launch": {
+		"version": "0.2.0",
+		"configurations": [
+			{
+				"command": "npm reset",
+				"name": "Run npm reset",
+				"request": "launch",
+				"type": "node-terminal"
+			}
+
+		]
 	}
 }

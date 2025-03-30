@@ -37,14 +37,14 @@ const getMazeTileDir = (hex: MazeTileHex): Direction.N | Direction.S => {
 export class MazeCardHex extends defineHex({
   orientation: Orientation.FLAT,
 }) {
-  grid!: MazeCardGrid;
-  layoutCard!: LayoutCardSelect;
-  id?: number;
+  readonly grid!: MazeCardGrid;
+  readonly layoutCard!: LayoutCardSelect;
 
-  joints = new Map<Joint, Chip>();
+  readonly tiles = new Set<MazeTileHex>();
+  readonly joints = new Map<Joint, Chip>();
   chips?: { loop: ChipLoop; spin: Spin };
 
-  tiles = new Set<MazeTileHex>();
+  id?: number;
 
   static create(
     grid: MazeCardGrid,
@@ -56,7 +56,9 @@ export class MazeCardHex extends defineHex({
       s: layoutCard.qrs_s,
     });
 
+    // @ts-expect-error read-only
     hex.grid = grid;
+    // @ts-expect-error read-only
     hex.layoutCard = layoutCard;
 
     return hex;
@@ -141,14 +143,15 @@ export class MazeCardGrid extends Grid<MazeCardHex> {
 export class MazeTileHex extends defineHex({
   orientation: Orientation.FLAT,
 }) {
-  grid!: MazeTileGrid;
-  card!: MazeCardHex;
-  layoutTile!: LayoutTileSelect;
+  readonly grid!: MazeTileGrid;
+  readonly card!: MazeCardHex;
+  readonly layoutTile!: LayoutTileSelect;
+  readonly direction!: Direction.N | Direction.S;
 
-  edgeType?: EdgeType;
-  paths = new Map<Edge, MazePath>();
-  entryPath?: MazePath;
-  exitPath?: MazePath;
+  readonly edgeType?: EdgeType;
+  readonly paths = new Map<Edge, MazePath>();
+  readonly entryPath?: MazePath;
+  readonly exitPath?: MazePath;
 
   id?: number;
 
@@ -163,9 +166,15 @@ export class MazeTileHex extends defineHex({
       r: layoutTile.qrs_r + (card.r * mult),
       s: layoutTile.qrs_s + (card.s * mult),
     });
+
+    // @ts-expect-error read-only
     hex.grid = grid;
+    // @ts-expect-error read-only
     hex.card = card;
+    // @ts-expect-error read-only
     hex.layoutTile = layoutTile;
+    // @ts-expect-error read-only
+    hex.direction = getMazeTileDir(hex);
 
     card.tiles.add(hex);
 
@@ -173,13 +182,17 @@ export class MazeTileHex extends defineHex({
   }
 
   initialize() {
-    const edgeMod = getMazeTileDir(this) === Direction.N ? 0 : 1;
+    const edgeMod = this.direction === Direction.N ? 0 : 1;
 
     for (const [i, edge] of edges.entries()) {
+      // skip disabled edges based on tile direction
       if (i % 2 !== edgeMod) continue;
 
-      const neighbor = this.grid.neighborOf(this, edgeToDir(edge), { allowOutside: false });
-      const edgeType = this.card.layoutCard[`edge_${edge}`];
+      // only draw paths to neighbors or to entry/exits
+      const neighbor = this.getNeighbor(edgeToDir(edge));
+      const maybeEdge = this.card.layoutCard[`edge_${edge}`] ?? undefined;
+      const isCardEdge = !neighbor || this.card !== neighbor.card;
+      const edgeType = isCardEdge ? maybeEdge : undefined;
       if (!neighbor && !edgeType) continue;
 
       // reuse the path if it exists on neighbor tile
@@ -195,32 +208,35 @@ export class MazeTileHex extends defineHex({
       this.paths.set(edge, path);
 
       // store special edge and path
-      this.edgeType ??= neighbor ? undefined : edgeType ?? undefined;
+      // @ts-expect-error read-only
+      this.edgeType ??= neighbor ? undefined : edgeType;
       switch (edgeType) {
         case 'entry':
+          // @ts-expect-error read-only
           this.entryPath = path;
           break;
         case 'exit':
+          // @ts-expect-error read-only
           this.exitPath = path;
           break;
       }
     }
   }
 
-  getUnvisitedPaths() {
-    return [...this.paths.values()].filter(path => path.status === undefined);
+  getNeighbor(dir: Direction): MazeTileHex | undefined {
+    return this.grid.neighborOf(this, dir, { allowOutside: false });
   }
 }
 
 export class MazePath {
-  tile1: MazeTileHex;
-  edge1: Edge;
+  readonly tile1: MazeTileHex;
+  readonly edge1: Edge;
 
-  tile2?: MazeTileHex;
-  edge2?: Edge;
+  readonly tile2?: MazeTileHex;
+  readonly edge2?: Edge;
 
+  readonly type: EdgeType | undefined;
   status: 'path' | 'wall' | undefined;
-  type: EdgeType | undefined;
 
   id?: number;
 
@@ -256,6 +272,8 @@ export class MazePath {
 }
 
 export class MazeTileGrid extends Grid<MazeTileHex> {
+  readonly cardGrid!: MazeCardGrid;
+
   static create(
     cardGrid: MazeCardGrid,
     layoutTiles: LayoutTileSelect[],
@@ -287,13 +305,14 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
     return this.toArray().filter(tile => tile.edgeType === 'exit');
   }
 
-  getPaths() {
+  getPaths(status: 'path' | 'wall' | undefined): MazePath[] {
     const visited: Set<MazePath> = new Set();
 
     for (const tile of this.toArray()) {
       for (const path of tile.paths.values()) {
-        if (path.status !== 'path') continue;
-        visited.add(path);
+        if (path.status === status) {
+          visited.add(path);
+        }
       }
     }
 
@@ -303,8 +322,9 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
 
 export class MazeWalker {
   readonly grid: MazeTileGrid;
-  trace: Array<MazeTileHex | undefined> = [];
-  exits = new Map<MazeTileHex, number>();
+  private readonly trace: Array<MazeTileHex | undefined> = [];
+  private readonly visited = new Set<MazeTileHex>();
+  private readonly exits = new Map<MazeTileHex, number>();
 
   constructor(grid: MazeTileGrid) {
     this.grid = grid;
@@ -316,37 +336,39 @@ export class MazeWalker {
 
   make() {
     this.start();
-    while (this.walk()) {
-      continue;
-    }
+    while (this.walk()) continue;
     this.end();
   }
 
   resetMaze() {
-    this.grid.forEach((tile) => {
-      tile.paths.forEach((path) => {
+    for (const tile of this.grid) {
+      for (const path of tile.paths.values()) {
         path.status = undefined;
-      });
-    });
+      }
+    }
 
     this.exits.clear();
-    this.trace = [];
+    this.visited.clear();
+    this.trace.splice(0, Infinity);
   }
 
   private start(): void {
     const entryTiles = this.grid.getEntryTiles();
-    this.trace.push(unseeded.ensureItem([...entryTiles]));
-    const curr = this.getCurrent();
+    const curr = unseeded.ensureItem([...entryTiles]);
+    this.trace.push(curr);
 
     // mark selected entry and block others
     for (const entry of entryTiles) {
-      const entryPath = entry.entryPath!;
-      entryPath.status = entry === curr ? 'path' : 'wall';
+      entry.entryPath!.status = entry === curr ? 'path' : 'wall';
     }
   }
 
   private walk(): boolean {
-    if (!this.getCurrent()) {
+    const curr = this.getCurrent();
+
+    if (curr) {
+      this.visited.add(curr);
+    } else {
       this.markExit();
     }
 
@@ -355,8 +377,7 @@ export class MazeWalker {
 
   private stepForward(): boolean {
     // pick a random possible path
-    const paths = this.getCurrent()?.getUnvisitedPaths();
-    if (!paths) return false;
+    const paths = this.getUnvisitedPathsOf(this.getCurrent()!);
     const path = unseeded.item(paths);
     if (!path) return false;
 
@@ -370,10 +391,15 @@ export class MazeWalker {
   private stepBack(): boolean {
     // backtrack until we find a tile with unvisited paths...
     for (let i = this.trace.length - 1; i >= 0; i--) {
-      const tile = this.trace[i];
-      if (!tile) continue;
+      const tile = this.trace[i]!;
 
-      if (tile.getUnvisitedPaths().length > 0) {
+      for (const path of tile.paths.values()) {
+        if (!path.status && this.visited.has(path.getOther(tile)!)) {
+          path.status = 'wall';
+        }
+      }
+
+      if (this.getUnvisitedPathsOf(tile).length > 0) {
         this.trace.splice(i + 1);
         return true;
       }
@@ -381,6 +407,13 @@ export class MazeWalker {
 
     // or until we reach the start tile
     return false;
+  }
+
+  getUnvisitedPathsOf(tile: MazeTileHex): MazePath[] {
+    return [...tile.paths.values()]
+      .filter((path) => {
+        return !path.status && !this.visited.has(path.getOther(tile)!);
+      });
   }
 
   private markExit(): void {
@@ -407,8 +440,8 @@ export class MazeWalker {
 
     // closes shorter exit paths
     for (const [other] of others) {
-      const otherPath = other.exitPath!;
-      otherPath.status = 'wall';
+      other.exitPath!.status = 'wall';
+      this.exits.delete(other);
     }
   }
 }
