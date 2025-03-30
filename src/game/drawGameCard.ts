@@ -1,14 +1,15 @@
 // import
 
-import { G, Line, Mask, Path, Svg } from '@svgdotjs/svg.js';
+import { G, Line, Path } from '@svgdotjs/svg.js';
 import { edges, gameTileNames, joints } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
 import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from 'utils/geometry';
 import { unseeded } from 'utils/random';
-import { createSvg, writeSvg } from 'utils/svg';
+import { writeSvg } from 'utils/svg';
 import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
 import { getHexPoints, createHex } from 'utils/svgShapes';
+import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup, drawCardOpts } from './drawBaseCard';
 
 // fns
 
@@ -137,75 +138,60 @@ const getPathWidthPoints = (
   ] as const;
 };
 
-const drawCard = (radius: number) => {
-  const width = radius * 1.125 * 2;
-  const height = radius * 1.125 * Math.sqrt(3);
-
-  return createSvg()
-    .attr('overflow', 'visible')
-    .size(width, height)
-    .viewbox(width / -2, height / -2, width, height);
-};
-
-const createCardBack = (radius: number) => {
-  const hex = createHex(radius);
-  hex.fill(getFill(WHITE));
-
-  return hex;
-};
-
-const createCardFront = (radius: number) => {
-  const borderRatio = 0.05;
-  const borderSize = radius * borderRatio;
-  const hex = createHex(radius + (borderSize / 2));
-  hex.fill(getFill());
-  hex.stroke(getStroke(BLACK, borderSize));
-
-  return hex;
-};
-
-const createCardMask = (radius: number) => {
-  const hex = createHex(radius).fill(getFill(WHITE));
-
-  return new Mask().id('card_mask').add(hex);
-};
-
-const drawGameHexes = (draw: Svg, radius: number, mask: Mask) => {
-  const powerHexes = draw.group();
-  powerHexes.maskWith(mask);
+const createGameRole = (opts: DrawCardOpts) => {
+  const group = new G().id('game_role');
 
   const adj = 1 / Math.sqrt(3);
-  const innerRadius = radius * adj * 0.75;
+  const innerRadius = opts.card.radius * adj * opts.game.hexSizeRatio;
   const fill = getFill(WHITE);
-  const stroke = getStroke(BLACK, innerRadius * 0.025);
+  const stroke = getStroke(BLACK, innerRadius * opts.game.hexBorderRatio);
 
-  const roleHex = createHex(innerRadius, true);
-  roleHex.fill(fill);
-  roleHex.stroke(stroke);
-  powerHexes.add(roleHex);
+  const roleHex = createHex(innerRadius, true)
+    .fill(fill).stroke(stroke);
+  group.add(roleHex);
 
-  for (const [x, y] of getHexPoints(radius)) {
-    const powerHex = createHex(innerRadius, true);
-    powerHex.fill(fill);
-    powerHex.stroke(stroke);
-    powerHex.center(x, y);
-    powerHexes.add(powerHex);
+  return group;
+};
+
+const createGamePowers = (opts: DrawCardOpts) => {
+  const group = createGroup('game_powers');
+
+  const adj = 1 / Math.sqrt(3);
+  const innerRadius = opts.card.radius * adj * opts.game.hexSizeRatio;
+  const fill = getFill(WHITE);
+  const stroke = getStroke(BLACK, innerRadius * opts.game.hexBorderRatio);
+
+  for (const [x, y] of getHexPoints(opts.card.radius)) {
+    group.add(
+      createHex(innerRadius, true)
+        .fill(fill)
+        .stroke(stroke)
+        .center(x, y)
+    );
   }
 
-  return powerHexes;
+  return group;
 };
 
 // export
 
 export const drawGameCard = async () => {
-  const radius = 720_720;
-  const card = drawCard(radius);
-  const cardMask = createCardMask(radius);
-  card.add(cardMask);
-  card.add(createCardBack(radius));
-  card.add(createGameTiles(radius));
-  card.add(drawGameHexes(card, radius, cardMask));
-  card.add(createCardFront(radius));
+  const opts = drawCardOpts;
+
+  const card = createCardSvg(opts);
+  const cardMask = createCardMask(opts);
+
+  card
+    .add(cardMask)
+    .add(createCardBack(opts))
+    .add(
+      createGroup('game')
+        .maskWith(cardMask)
+        .add(createGameTiles(CARD_RADIUS))
+        .add(createGameRole(opts))
+        .add(createGamePowers(opts))
+    )
+    .add(createCardFront(opts));
 
   await writeSvg('./temp.svg', card, { optimize: false });
 };
