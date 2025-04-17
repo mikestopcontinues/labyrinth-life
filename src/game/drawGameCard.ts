@@ -1,15 +1,18 @@
 // import
 
 import { G, Line, Path } from '@svgdotjs/svg.js';
-import { edges, gameTileNames, joints } from 'db';
+import { db, edges, gameTileNames, joints, type GamePowerSelect, type GameRoleSelect } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
 import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from 'utils/geometry';
 import { unseeded } from 'utils/random';
 import { writeSvg } from 'utils/svg';
-import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
+import { getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
 import { getHexPoints, createHex } from 'utils/svgShapes';
 import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup, drawCardOpts } from './drawBaseCard';
+import { PackData } from './packData';
+
+// types
 
 // fns
 
@@ -138,36 +141,48 @@ const getPathWidthPoints = (
   ] as const;
 };
 
-const createGameRole = (opts: DrawCardOpts) => {
-  const group = new G().id('game_role');
-
+const getGameHexSizes = (opts: DrawCardOpts) => {
   const adj = 1 / Math.sqrt(3);
-  const innerRadius = opts.card.radius * adj * opts.game.hexSizeRatio;
-  const fill = getFill(WHITE);
-  const stroke = getStroke(BLACK, innerRadius * opts.game.hexBorderRatio);
+  const radius = opts.card.radius * adj * opts.game.hexSizeRatio;
+  const border = radius * opts.game.hexBorderRatio;
 
-  const roleHex = createHex(innerRadius, true)
-    .fill(fill).stroke(stroke);
+  return { radius, border };
+};
+
+const createGameRole = (
+  opts: DrawCardOpts,
+  role: GameRoleSelect,
+) => {
+  const hexSizes = getGameHexSizes(opts);
+  const fill = getFill(opts.gameRole.fill);
+  const stroke = getStroke(opts.gameRole.border, hexSizes.border);
+  const roleHex = createHex(hexSizes.radius, true).fill(fill).stroke(stroke);
+
+  const group = new G().id('game_role');
   group.add(roleHex);
 
   return group;
 };
 
-const createGamePowers = (opts: DrawCardOpts) => {
+const createGamePowers = (
+  opts: DrawCardOpts,
+  power1: GamePowerSelect,
+  power2: GamePowerSelect,
+) => {
   const group = createGroup('game_powers');
+  const p1_group = createGroup('game_power_1');
+  const p2_group = createGroup('game_power_2');
+  group.add(p1_group).add(p2_group);
 
-  const adj = 1 / Math.sqrt(3);
-  const innerRadius = opts.card.radius * adj * opts.game.hexSizeRatio;
-  const fill = getFill(WHITE);
-  const stroke = getStroke(BLACK, innerRadius * opts.game.hexBorderRatio);
+  const hexSizes = getGameHexSizes(opts);
+  const fill = getFill('yellow');
+  const stroke = getStroke(opts.gamePower.border, hexSizes.border);
 
-  for (const [x, y] of getHexPoints(opts.card.radius)) {
-    group.add(
-      createHex(innerRadius, true)
-        .fill(fill)
-        .stroke(stroke)
-        .center(x, y)
-    );
+  for (const [i, [x, y]] of getHexPoints(opts.card.radius).entries()) {
+    const powerGroup = i % 2 === 0 ? p1_group : p2_group;
+    const powerHex = createHex(hexSizes.radius, true)
+      .fill(fill).stroke(stroke);
+    powerGroup.add(powerHex.center(x, y));
   }
 
   return group;
@@ -175,8 +190,15 @@ const createGamePowers = (opts: DrawCardOpts) => {
 
 // export
 
-export const drawGameCard = async () => {
+export const drawGameCard = async (roleId: number, data: PackData) => {
   const opts = drawCardOpts;
+
+  const role = data.gameRoleById.get(roleId);
+  if (!role) throw new Error(`Role ${roleId} not found`);
+  const power1 = data.gamePowerById.get(role.power_1_id);
+  if (!power1) throw new Error(`Power 1 ${role.power_1_id} not found`);
+  const power2 = data.gamePowerById.get(role.power_2_id);
+  if (!power2) throw new Error(`Power 2 ${role.power_2_id} not found`);
 
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
@@ -188,12 +210,18 @@ export const drawGameCard = async () => {
       createGroup('game')
         .maskWith(cardMask)
         .add(createGameTiles(CARD_RADIUS))
-        .add(createGameRole(opts))
-        .add(createGamePowers(opts))
+        .add(createGameRole(opts, role))
+        .add(createGamePowers(opts, power1, power2))
     )
     .add(createCardFront(opts));
 
   await writeSvg('./temp.svg', card, { optimize: false });
 };
 
-await drawGameCard();
+await main();
+async function main() {
+  const data = await PackData.fromPackId(0, db);
+  const role = data.gameRoles[0]!;
+
+  await drawGameCard(role.id, data);
+}

@@ -7,7 +7,9 @@ import * as schema from './schema';
 // types
 
 type Schema = typeof schema;
-export type DbClient = ReturnType<typeof drizzle<Schema, Client>>;
+export type DbClient = ReturnType<typeof drizzle<Schema, Client>> & {
+  tables: Tables;
+};
 
 type Tables = {
   [
@@ -20,10 +22,11 @@ type Tables = {
 // config
 
 export const db = drizzle<Schema, Client>({
+  schema,
   client: createClient({
     url: process.env.DB_URL!,
   }),
-});
+}) as DbClient;
 
 export const table: Tables = {
   pack: schema.packTable,
@@ -47,3 +50,4 @@ export const table: Tables = {
   cardColor: schema.cardColorTable,
   cardSpin: schema.cardSpinTable,
 };
+db.tables = table;
