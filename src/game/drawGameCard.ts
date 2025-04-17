@@ -10,7 +10,8 @@ import { writeSvg } from 'utils/svg';
 import { getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
 import { getHexPoints, createHex } from 'utils/svgShapes';
 import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup, drawCardOpts } from './drawBaseCard';
-import { PackData } from './packData';
+import { getPackData, PackData } from './packData';
+import type { PackCardData } from './packCardData';
 
 // types
 
@@ -190,15 +191,9 @@ const createGamePowers = (
 
 // export
 
-export const drawGameCard = async (roleId: number, data: PackData) => {
-  const opts = drawCardOpts;
-
-  const role = data.gameRoleById.get(roleId);
-  if (!role) throw new Error(`Role ${roleId} not found`);
-  const power1 = data.gamePowerById.get(role.power_1_id);
-  if (!power1) throw new Error(`Power 1 ${role.power_1_id} not found`);
-  const power2 = data.gamePowerById.get(role.power_2_id);
-  if (!power2) throw new Error(`Power 2 ${role.power_2_id} not found`);
+export const drawGameCard = async (opts: DrawCardOpts, data: PackCardData) => {
+  const role = data.gameRole;
+  const [power1, power2] = data.gamePowers;
 
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
@@ -220,8 +215,9 @@ export const drawGameCard = async (roleId: number, data: PackData) => {
 
 await main();
 async function main() {
-  const data = await PackData.fromPackId(0, db);
-  const role = data.gameRoles[0]!;
+  const opts = drawCardOpts;
+  const packData = await getPackData(0, db);
+  const cardData = packData.getPackCardData(0);
 
-  await drawGameCard(role.id, data);
+  await drawGameCard(opts, cardData);
 }

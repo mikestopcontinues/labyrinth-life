@@ -294,10 +294,13 @@ export const mazeTileTable = sqliteTable('maze_tile', {
     index('maze_tile_maze_card_id_idx').on(t.maze_card_id),
   ];
 });
-export const mazeTileRel = relations(mazeTileTable, ({ one }) => ({
+export const mazeTileRel = relations(mazeTileTable, ({ one, many }) => ({
   maze_card: one(mazeCardTable, {
     references: [mazeCardTable.id],
     fields: [mazeTileTable.maze_card_id],
+  }),
+  maze_paths: many(mazePathTable, {
+    relationName: 'tiles',
   }),
 }));
 export type MazeTileTable = typeof mazeTileTable;

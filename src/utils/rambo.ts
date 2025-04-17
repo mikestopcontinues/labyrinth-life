@@ -62,3 +62,13 @@ export const repeatTimes = <T>(
 export const isDefined = <T>(value: T | undefined): value is T => {
   return value !== undefined;
 };
+
+export const ensure = <T>(
+  value: T | undefined,
+  message: string = 'Value is undefined',
+): T => {
+  if (value === undefined) {
+    throw new Error(message);
+  }
+  return value;
+};
