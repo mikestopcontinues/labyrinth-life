@@ -1,6 +1,6 @@
 // import
 
-import { db, gameTileTable, gameCardTable, gamePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCardTable, gameRoleTable, mazeTable, mazeCardTable, layoutTileTable, mazeTileTable, mazePathTable } from 'db';
+import { db, gameTileTable, gameCardTable, gamePowerTable, mazeChipTable, cardSpinTable, cardColorTable, layoutTable, layoutCardTable, gameRoleTable, mazeTable, mazeCardTable, layoutTileTable, mazeTileTable, mazePathTable, packTable, packCardTable } from 'db';
 import { seedCardColors } from './seedCardColors';
 import { seedCardSpins } from './seedCardSpins';
 import { seedGameCards } from './seedGameCards';
@@ -15,20 +15,22 @@ import { seedMazeCards } from './seedMazeCards';
 import { seedLayoutTiles } from './seedLayoutTiles';
 import { seedMazeTiles } from './seedMazeTiles';
 import { createMazeCardGrid, createMazeTileGrid } from 'maze/mazeGrid';
+import { seedPacks } from './seedPacks';
+import { seedPackCards } from './seedPackCards';
 
 // run
 
 await seed();
 
 async function seed() {
-  await seedCardSpins(db, cardSpinTable);
+  const spins = await seedCardSpins(db, cardSpinTable);
   const colors = await seedCardColors(db, cardColorTable);
 
   const gamePowers = await seedGamePowers(db, gamePowerTable, colors);
-  await seedGameRoles(db, gameRoleTable, gamePowers);
+  const gameRoles = await seedGameRoles(db, gameRoleTable, gamePowers);
 
   const gameTiles = await seedGameTiles(db, gameTileTable);
-  await seedGameCards(db, gameCardTable, gameTiles);
+  const gameCards = await seedGameCards(db, gameCardTable, gameTiles);
 
   const layout = await seedLayouts(db, layoutTable);
   const layoutCards = await seedLayoutCards(db, layoutCardTable, layout);
@@ -38,6 +40,9 @@ async function seed() {
   const mazeChips = await seedMazeChips(db, mazeChipTable, colors);
   const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
   const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
-  await seedMazeCards(db, mazeCardTable, mazeCardGrid, mazeChips);
+  const mazeCards = await seedMazeCards(db, mazeCardTable, mazeCardGrid, mazeChips);
   await seedMazeTiles(db, mazeTileTable, mazePathTable, mazeTileGrid);
+
+  const pack = await seedPacks(db, packTable);
+  await seedPackCards(db, packCardTable, pack, gameCards, mazeCards, gameRoles, spins, gameTiles, gamePowers);
 }

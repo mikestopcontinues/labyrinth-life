@@ -143,19 +143,14 @@ export class Random {
   }
 
   shuffle<T>(items: T[]): T[] {
-    const result = items.slice();
-    let count = result.length;
-    let pick: number;
-    let swap: T;
+    const res = items.slice();
 
-    while (count) {
-      pick = Math.floor(this.random() * count--);
-      swap = result[count] as T;
-      result[count] = result[pick] as T;
-      result[pick] = swap;
+    for (let i = res.length - 1; i > 0; i--) {
+      const j = this.int(0, i, true);
+      [res[i], res[j]] = [res[j]!, res[i]!];
     }
 
-    return result;
+    return res;
   }
 
   // objects

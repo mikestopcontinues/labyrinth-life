@@ -1,7 +1,7 @@
 // import
 
 import { G, Line, Path } from '@svgdotjs/svg.js';
-import { db, edges, gameTileNames, joints, type GamePowerSelect, type GameRoleSelect } from 'db';
+import { db, edges, gameTileNames, joints, type GameRoleSelect } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from 'utils/svgPath';
 import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from 'utils/geometry';
@@ -10,8 +10,8 @@ import { writeSvg } from 'utils/svg';
 import { getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
 import { getHexPoints, createHex } from 'utils/svgShapes';
 import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup, drawCardOpts } from './drawBaseCard';
-import { getPackData, PackData } from './packData';
-import type { PackCardData } from './packCardData';
+import type { GamePower, PackCardData } from 'model/packCardData';
+import { readPackData } from 'model/readPackData';
 
 // types
 
@@ -167,8 +167,8 @@ const createGameRole = (
 
 const createGamePowers = (
   opts: DrawCardOpts,
-  power1: GamePowerSelect,
-  power2: GamePowerSelect,
+  power1: GamePower,
+  power2: GamePower,
 ) => {
   const group = createGroup('game_powers');
   const p1_group = createGroup('game_power_1');
@@ -216,7 +216,8 @@ export const drawGameCard = async (opts: DrawCardOpts, data: PackCardData) => {
 await main();
 async function main() {
   const opts = drawCardOpts;
-  const packData = await getPackData(0, db);
+  console.log(await db.query.packTable.findMany());
+  const packData = await readPackData(0, db);
   const cardData = packData.getPackCardData(0);
 
   await drawGameCard(opts, cardData);

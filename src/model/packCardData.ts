@@ -1,7 +1,7 @@
 // import
 
-import type { PackSelect, PackCardSelect, GameCardSelect, GameRoleSelect, GamePowerSelect, GameTileSelect, MazeCardSelect, MazeTileSelect, MazePathSelect, MazeChipSelect, CardSpinSelect } from 'db';
-import type { PackData } from './packData';
+import type { PackSelect, PackCardSelect, GameCardSelect, GameRoleSelect, GamePowerSelect, GameTileSelect, MazeCardSelect, MazeTileSelect, MazePathSelect, MazeChipSelect, CardSpinSelect, CardColorSelect } from 'db';
+import type { PackData } from '../model/packData';
 import { ensure } from 'utils/rambo';
 
 // types
@@ -15,6 +15,9 @@ export type MazeChipLoop = [
   MazeChipSelect, MazeChipSelect, MazeChipSelect,
   MazeChipSelect, MazeChipSelect, MazeChipSelect,
 ];
+
+export type GamePower = GamePowerSelect & { color: CardColorSelect };
+export type GamePowers = [GamePower, GamePower];
 
 // class
 
@@ -55,15 +58,23 @@ export class PackCardData {
     return ensure(this.data.cardSpinById.get(this.packCard.game_role_spin_id));
   }
 
-  get gamePower1(): GamePowerSelect {
-    return ensure(this.data.gamePowerById.get(this.gameRole.power_1_id));
+  get gamePower1(): GamePower {
+    const power = ensure(this.data.gamePowerById.get(this.gameRole.power_1_id));
+    return {
+      ...power,
+      color: ensure(this.data.cardColorById.get(power.color_id)),
+    };
   }
 
-  get gamePower2(): GamePowerSelect {
-    return ensure(this.data.gamePowerById.get(this.gameRole.power_2_id));
+  get gamePower2(): GamePower {
+    const power = ensure(this.data.gamePowerById.get(this.gameRole.power_2_id));
+    return {
+      ...power,
+      color: ensure(this.data.cardColorById.get(power.color_id)),
+    };
   }
 
-  get gamePowers(): [GamePowerSelect, GamePowerSelect] {
+  get gamePowers(): GamePowers {
     return [this.gamePower1, this.gamePower2];
   }
 

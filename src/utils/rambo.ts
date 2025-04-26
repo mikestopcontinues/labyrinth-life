@@ -13,31 +13,37 @@ export const mapToObj = <T extends string, U>(
   return acc;
 };
 
-export const indexBy = <T, U extends string | number>(
+export type ObjIndex<T, U extends string | number | symbol = string> = Record<U, T>;
+export const indexBy = <T, U extends string | number | symbol = string>(
   list: T[],
-  fn: (item: T) => U,
-): Record<U, T> => {
+  keyFn: keyof T | ((item: T) => U),
+): ObjIndex<T, U> => {
   const obj = {} as Record<U, T>;
+  const isFn = typeof keyFn === 'function';
 
   for (const item of list) {
-    const key = fn(item);
+    const key = isFn ? keyFn(item) : item[keyFn] as U;
     obj[key] = item;
   }
 
   return obj;
 };
 
-export const groupBy = <T, U extends string | number>(
+export type ObjGroup<T, U extends string | number | symbol = string> = Record<U, T[]>;
+export const groupBy = <T, U extends string | number | symbol = string>(
   list: T[],
-  fn: (item: T) => U,
-): Record<U, T[]> => {
+  keyFn: keyof T | ((item: T) => U),
+): ObjGroup<T, U> => {
   const obj = {} as Record<U, T[]>;
+  const isFn = typeof keyFn === 'function';
 
   for (const item of list) {
-    const key = fn(item);
+    const key = isFn ? keyFn(item) : item[keyFn] as U;
+
     if (!obj[key]) {
       obj[key] = [];
     }
+
     obj[key].push(item);
   }
 
@@ -71,4 +77,41 @@ export const ensure = <T>(
     throw new Error(message);
   }
   return value;
+};
+
+export const sumItems = (arr: number[]): number => {
+  let acc = 0;
+
+  for (const n of arr) {
+    acc += n;
+  }
+
+  return acc;
+};
+
+type UnknownObj = Record<string, unknown>;
+export const objKeys = <T extends UnknownObj>(obj: T): Array<keyof T> => {
+  return Object.keys(obj);
+};
+
+export const descendSort = <T>(sortFn: (v: T) => number) => {
+  return (a: T, b: T) => {
+    const aa = sortFn(a);
+    const bb = sortFn(b);
+
+    return aa > bb ? -1 : aa < bb ? 1 : 0;
+  };
+};
+
+export const ascendSort = <T>(sortFn: (v: T) => number) => {
+  return (a: T, b: T) => {
+    const aa = sortFn(a);
+    const bb = sortFn(b);
+
+    return aa > bb ? 1 : aa < bb ? -1 : 0;
+  };
+};
+
+export const isNum = (x: unknown): x is number => {
+  return typeof x === 'number';
 };
