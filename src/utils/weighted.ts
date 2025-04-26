@@ -32,7 +32,7 @@ export function weightedSort<T>(
   return items
     .map(item => [weightFn(item), item] as [number, T])
     .filter(([w]) => typeof w === 'number')
-    .sort(dirFn(([w, item]) => w))
+    .sort(dirFn(([w]) => w))
     .map(([, item]) => item);
 }
 
@@ -73,13 +73,8 @@ export function weightedPick<T>(
       weights[i] = 0;
     }
 
-    if (values[i]) {
-      pick.values -= 1;
-
-      return values[i] as number;
-    }
-
-    return null;
+    pick.values -= 1;
+    return values[i]! as number;
   };
 
   const pick = () => {
