@@ -18,6 +18,11 @@ type Role = GameRoleSelect & {
 type Power = GamePowerSelect;
 type Tile = GameTileSelect;
 
+export type TileValueOpts = {
+  span?: number;
+  exit?: number;
+};
+
 // vars
 
 const PATH_VALUE = 1;
@@ -25,15 +30,18 @@ const EXIT_VALUE = 1.5;
 
 // fns
 
-const getTileValue = (tile: GameTileSelect) => {
-  return (tile.path_nn ? EXIT_VALUE : 0)
-    + (tile.path_se ? PATH_VALUE : 0)
-    + (tile.path_sw ? PATH_VALUE : 0);
+const getTileValue = (tile: GameTileSelect, opts: TileValueOpts = {}) => {
+  const { span = PATH_VALUE, exit = EXIT_VALUE } = opts;
+
+  return (tile.path_nn ? exit : 0)
+    + (tile.path_se ? span : 0)
+    + (tile.path_sw ? span : 0);
 };
 
-const getCardValue = (
+export const getCardValue = (
   loop: GameCardSelect,
   tilesById: ObjIndex<GameTileSelect>,
+  opts: TileValueOpts = {},
 ) => {
   return [
     tilesById[loop.tile_nn_id]!,
@@ -42,7 +50,9 @@ const getCardValue = (
     tilesById[loop.tile_ss_id]!,
     tilesById[loop.tile_sw_id]!,
     tilesById[loop.tile_nw_id]!,
-  ].map(getTileValue).reduce((a, b) => a + b, 0);
+  ]
+    .map(tile => getTileValue(tile, opts))
+    .reduce((a, b) => a + b, 0);
 };
 
 const generateCardWeights = (
@@ -60,7 +70,7 @@ const generateCardWeights = (
   });
 };
 
-const pickExtraCards = (
+export const pickExtraCards = (
   loops: Loop[],
   count = 4,
 ): Loop[] => {
@@ -264,7 +274,7 @@ export function tryFirstPass(
 
 // export
 
-export function matchRoleTiles(
+export function pairGameCardRoles(
   gameCards: GameCardSelect[],
   gameRoles: GameRoleSelect[],
   powers: Power[],

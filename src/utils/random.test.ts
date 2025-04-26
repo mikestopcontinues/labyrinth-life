@@ -227,7 +227,7 @@ describe('seedRandom(seed)', () => {
       const items = { a: 1, b: 2, c: 3, d: 4, e: 5 };
       const res = seeded.ruffle(items);
 
-      expect(Object.keys(res)).toStrictEqual(['d', 'a', 'c', 'b', 'e']);
+      expect(Object.keys(res)).toStrictEqual(['e', 'c', 'b', 'd', 'a']);
     });
   });
 

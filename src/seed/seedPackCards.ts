@@ -1,7 +1,7 @@
 // import
 
 import { type DbClient, type PackSelect, type PackCardSelect, type PackCardTable, type GameCardSelect, type GameRoleSelect, type MazeCardSelect, type CardSpinSelect, PACK_CARDS, type PackCardInsert, type GameTileSelect, type GamePowerSelect } from 'db';
-import { matchRoleTiles } from 'game/matchRoleTiles';
+import { pairGameCardRoles } from 'game/pairGameCardRoles';
 import { unseeded } from 'utils/random';
 
 // fns
@@ -16,7 +16,7 @@ const createPackCards = (
   gamePowers: GamePowerSelect[],
 ): PackCardInsert[] => {
   const packCards: PackCardInsert[] = [];
-  const roleCards = matchRoleTiles(gameCards, gameRoles, gamePowers, gameTiles);
+  const roleCards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles);
 
   let mazeCardSpins = unseeded.uniqueItem(spins);
   let gameCardSpins = unseeded.uniqueItem(spins);
