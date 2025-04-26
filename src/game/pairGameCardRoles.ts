@@ -73,20 +73,69 @@ const generateCardWeights = (
 export const pickExtraCards = (
   loops: Loop[],
   count = 4,
+  random = unseeded.random,
 ): Loop[] => {
   const weights = generateCardWeights(loops);
-  const pick = weightedPick(loops, weights, { unique: true });
+  const pick = weightedPick(loops, weights, { unique: true, random });
   const res: Loop[] = [];
 
   while (res.length < count) {
     const loop = pick();
 
-    if (loop) {
-      res.push(loop);
+    if (!loop) {
+      break;
     }
+
+    res.push(loop);
   }
 
   return res;
+};
+
+const createPackLoops = (loops: Loop[]): Loop[] => {
+  loops = unseeded.shuffle(loops);
+
+  const packLoops: Loop[] = loops
+    .flatMap(c => [c, c])
+    .concat(...pickExtraCards(loops, 4))
+    .sort((a, b) => b.value - a.value);
+
+  return packLoops;
+};
+
+export function tryFirstPass(
+  rolePowerHeap: RolePowerHeap,
+  packLoops: Loop[],
+  powerLoopMap: PowerLoopMap,
+): Card[] {
+  const cards: Card[] = [];
+  let unmatchedCards = 0;
+
+  for (const loop of packLoops) {
+    const roles = rolePowerHeap.toArray();
+
+    for (const role of roles) {
+      if (!powerLoopMap.hasRoleLoop(role, loop)) {
+        powerLoopMap.setRoleLoop(role, loop);
+        cards.push({ role, loop });
+        rolePowerHeap.update(role, loop.value);
+        rolePowerHeap.remove(role);
+        break;
+      }
+    }
+
+    if (cards.at(-1)!.loop !== loop) {
+      unmatchedCards++;
+    }
+  }
+
+  // TODO: Use backtracking to always find a solution
+  assert(
+    unmatchedCards === 0,
+    `Couldn't match all loops with roles`,
+  );
+
+  return cards;
 };
 
 class RolePowerHeap {
@@ -126,11 +175,12 @@ class RolePowerHeap {
     return this.roleHeap.get(role);
   }
 
-  peek(n = 0): Role | undefined {
-    const min = this.roleHeap.peek(n);
-    if (!min) return undefined;
+  toArray(): Role[] {
+    return this.roleHeap.toArray().map(n => n.item);
+  }
 
-    return min.item;
+  peek(): Role | undefined {
+    return this.roleHeap.peek()?.item;
   }
 
   insert(role: Role) {
@@ -226,52 +276,6 @@ class PowerCardsMap extends Map<Power, Set<Card>> {
   }
 }
 
-const createPackLoops = (loops: Loop[]): Loop[] => {
-  loops = unseeded.shuffle(loops);
-
-  const packLoops: Loop[] = loops
-    .flatMap(c => [c, c])
-    .concat(...pickExtraCards(loops, 4))
-    .sort((a, b) => b.value - a.value);
-
-  return packLoops;
-};
-
-export function tryFirstPass(
-  rolePowerHeap: RolePowerHeap,
-  packLoops: Loop[],
-  powerLoopMap: PowerLoopMap,
-): Card[] {
-  const cards: Card[] = [];
-  let unmatchedCards = 0;
-
-  for (const loop of packLoops) {
-    for (let i = 0; i < rolePowerHeap.size; i++) {
-      const role = rolePowerHeap.peek(i)!;
-
-      if (!powerLoopMap.hasRoleLoop(role, loop)) {
-        powerLoopMap.setRoleLoop(role, loop);
-        cards.push({ role, loop });
-        rolePowerHeap.update(role, loop.value);
-        rolePowerHeap.remove(role);
-        break;
-      }
-    }
-
-    if (cards.at(-1)!.loop !== loop) {
-      unmatchedCards++;
-    }
-  }
-
-  // TODO: Use backtracking to always find a solution
-  assert(
-    unmatchedCards === 0,
-    `Couldn't match all loops with roles`,
-  );
-
-  return cards;
-};
-
 // export
 
 export function pairGameCardRoles(
@@ -310,7 +314,7 @@ export function pairGameCardRoles(
 
   // balance the powers by looking for role/loop swaps
   const powerCardsMap = new PowerCardsMap(cards);
-  let powerValues = rolePowerHeap.powerHeap.getOrdered();
+  let powerValues = rolePowerHeap.powerHeap.toArray();
   let currentDelta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
 
   while (currentDelta >= 1) {
@@ -388,7 +392,7 @@ export function pairGameCardRoles(
     }
 
     // refresh
-    powerValues = rolePowerHeap.powerHeap.getOrdered();
+    powerValues = rolePowerHeap.powerHeap.toArray();
     currentDelta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
   }
 

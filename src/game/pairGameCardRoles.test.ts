@@ -2,8 +2,9 @@
 
 import type { GameCardSelect, GameTileSelect } from 'db';
 import { describe, test, expect } from 'vitest';
-import { getCardValue, type TileValueOpts } from './pairGameCardRoles';
+import { getCardValue, pickExtraCards, type TileValueOpts } from './pairGameCardRoles';
 import { indexBy } from 'utils/rambo';
+import { createRandom, Random } from 'utils/random';
 
 // vars
 
@@ -74,6 +75,10 @@ const cards = [
   },
 ] satisfies GameCardSelect[];
 
+const loops = cards.map((card) => {
+  return { ...card, value: getCardValue(card, tilesById, tileValueOpts) };
+});
+
 // test
 
 describe('getCardValue()', () => {
@@ -87,5 +92,23 @@ describe('getCardValue()', () => {
     { card: cards[4], value: cards[4]!.id },
   ] as Test[])('$card => $value', ({ card, value }) => {
     expect(getCardValue(card, tilesById, tileValueOpts)).toEqual(value);
+  });
+});
+
+describe('pickExtraCards()', () => {
+  type Test = { seed: string; res: number[] };
+
+  test.each([
+    { seed: 'a', res: [15, 15, 12] },
+    { seed: 'b', res: [15, 12, 21] },
+    { seed: 'c', res: [15, 12, 15] },
+  ] as Test[])('seed "$seed" => $res', ({ seed, res }) => {
+    const random = createRandom(seed);
+    const extraCards = pickExtraCards(loops, 3, random);
+    expect(extraCards.map(card => card.id)).toEqual(res);
+  });
+
+  test('returns max all loops when count too high', () => {
+    expect(pickExtraCards(loops, 100)).toHaveLength(loops.length);
   });
 });
