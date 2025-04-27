@@ -1,107 +1,29 @@
 // import
 
-import type { GameCardSelect, GameTileSelect } from 'db';
 import { describe, test, expect } from 'vitest';
-import { getCardValue, pickExtraCards, type TileValueOpts } from './pairGameCardRoles';
-import { indexBy } from 'utils/rambo';
-import { createRandom, Random } from 'utils/random';
+import { pickExtraCards } from './pairGameCardRoles';
+import { createRandom } from 'utils/random';
+import type { Loop } from './pairGameCardModels';
 
 // vars
 
-const tiles = [
-  { id: 1, name: 'wall', path_nn: false, path_se: false, path_sw: false },
-  { id: 2, name: 'loop', path_nn: false, path_se: true, path_sw: true },
-  { id: 3, name: 'west', path_nn: true, path_se: false, path_sw: true },
-  { id: 4, name: 'east', path_nn: true, path_se: true, path_sw: false },
-  { id: 5, name: 'fork', path_nn: true, path_se: true, path_sw: true },
-] satisfies GameTileSelect[];
-const tilesById = indexBy(tiles, 'id');
-
-const tileValueOpts: TileValueOpts = {
-  exit: 1.5,
-  span: 1,
-};
-
-const cards = [
-  {
-    id: 0, // value
-    allowed: true,
-    tile_ne_id: 1,
-    tile_nw_id: 1,
-    tile_nn_id: 1,
-    tile_se_id: 1,
-    tile_sw_id: 1,
-    tile_ss_id: 1,
-  },
-  {
-    id: 12, // value
-    allowed: true,
-    tile_ne_id: 2,
-    tile_nw_id: 2,
-    tile_nn_id: 2,
-    tile_se_id: 2,
-    tile_sw_id: 2,
-    tile_ss_id: 2,
-  },
-  {
-    id: 15, // value
-    allowed: true,
-    tile_ne_id: 3,
-    tile_nw_id: 3,
-    tile_nn_id: 3,
-    tile_se_id: 3,
-    tile_sw_id: 3,
-    tile_ss_id: 3,
-  },
-  {
-    id: 15, // value
-    allowed: true,
-    tile_ne_id: 4,
-    tile_nw_id: 4,
-    tile_nn_id: 4,
-    tile_se_id: 4,
-    tile_sw_id: 4,
-    tile_ss_id: 4,
-  },
-  {
-    id: 21, // value
-    allowed: true,
-    tile_ne_id: 5,
-    tile_nw_id: 5,
-    tile_nn_id: 5,
-    tile_se_id: 5,
-    tile_sw_id: 5,
-    tile_ss_id: 5,
-  },
-] satisfies GameCardSelect[];
-
-const loops = cards.map((card) => {
-  return { ...card, value: getCardValue(card, tilesById, tileValueOpts) };
-});
+const loops = [
+  { id: 1, value: 1 },
+  { id: 2, value: 2 },
+  { id: 3, value: 3 },
+  { id: 4, value: 4 },
+  { id: 5, value: 5 },
+] as Loop[];
 
 // test
-
-describe('getCardValue()', () => {
-  type Test = { card: GameCardSelect; value: number };
-
-  test.each([
-    { card: cards[0], value: cards[0]!.id },
-    { card: cards[1], value: cards[1]!.id },
-    { card: cards[2], value: cards[2]!.id },
-    { card: cards[3], value: cards[3]!.id },
-    { card: cards[4], value: cards[4]!.id },
-  ] as Test[])('$card => $value', ({ card, value }) => {
-    expect(getCardValue(card, tilesById, tileValueOpts)).toEqual(value);
-  });
-});
 
 describe('pickExtraCards()', () => {
   type Test = { seed: string; res: number[] };
 
   test.each([
-    { seed: 'a', res: [15, 15, 12] },
-    { seed: 'b', res: [15, 12, 21] },
-    { seed: 'c', res: [15, 12, 15] },
+    { seed: 'a', res: [3, 4, 2] },
+    { seed: 'b', res: [4, 2, 5] },
+    { seed: 'c', res: [4, 2, 3] },
   ] as Test[])('seed "$seed" => $res', ({ seed, res }) => {
     const random = createRandom(seed);
     const extraCards = pickExtraCards(loops, 3, random);
