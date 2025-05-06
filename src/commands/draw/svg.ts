@@ -5,6 +5,7 @@ import { registerWindow, Svg } from '@svgdotjs/svg.js';
 import fs from 'node:fs/promises';
 import { optimize } from 'svgo';
 import { format } from 'prettier';
+import path from 'node:path';
 
 // types
 
@@ -56,5 +57,7 @@ export const writeSvg = async (
   svg: Svg,
   opts?: SvgOpts,
 ): Promise<void> => {
+  const parsed = path.parse(path.resolve(process.cwd(), file));
+  await fs.mkdir(parsed.dir, { recursive: true });
   await fs.writeFile(file, await stringifySvg(svg, opts));
 };

@@ -32,13 +32,47 @@
 	"launch": {
 		"version": "0.2.0",
 		"configurations": [
-			{
-				"command": "npm reset",
-				"name": "Run npm reset",
-				"request": "launch",
-				"type": "node-terminal"
-			}
 
+
+
+			{
+				"name": "Vitest",
+				"type": "node",
+				"request": "launch",
+				"program": "${workspaceRoot}/node_modules/vitest/vitest.mjs",
+				"args": ["run", "${relativeFile}"],
+				"skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+				"console": "integratedTerminal",
+				"autoAttachChildProcesses": true,
+				"smartStep": true,
+			},
+			{
+				"name": "TSX",
+				"type": "node",
+				"request": "launch",
+				"program": "${file}",
+				"runtimeExecutable": "tsx",
+				"envFile": "${workspaceFolder}/.env",
+				"skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+				"console": "integratedTerminal",
+				"internalConsoleOptions": "neverOpen",
+				"autoAttachChildProcesses": true,
+				"smartStep": true,
+			},
+			{
+				"name": "TSX --watch",
+				"type": "node",
+				"request": "launch",
+				"program": "${file}",
+				"runtimeExecutable": "tsx",
+				"runtimeArgs": ["--watch"],
+				"envFile": "${workspaceFolder}/.env",
+				"skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+				"console": "integratedTerminal",
+				"internalConsoleOptions": "neverOpen",
+				"autoAttachChildProcesses": true,
+				"smartStep": true,
+			}
 		]
 	}
 }

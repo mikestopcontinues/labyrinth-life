@@ -131,4 +131,10 @@ export class PackData implements PackDataOpts {
   getPackCardData(packCardId: number): PackCardData {
     return new PackCardData(packCardId, this);
   }
+
+  * packCardData(): Generator<PackCardData> {
+    for (const packCard of this.packCards) {
+      yield this.getPackCardData(packCard.id);
+    }
+  }
 }

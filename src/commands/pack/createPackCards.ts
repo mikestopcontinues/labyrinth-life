@@ -1,8 +1,8 @@
 // import
 
-import { type PackSelect, type GameCardSelect, type GameRoleSelect, type MazeCardSelect, type CardSpinSelect, PACK_CARDS, type PackCardInsert, type GameTileSelect, type GamePowerSelect } from 'db';
+import { type PackSelect, type GameCardSelect, type GameRoleSelect, type MazeCardSelect, type CardSpinSelect, type PackCardInsert, type GameTileSelect, type GamePowerSelect } from 'db';
 import { pairGameCardRoles } from 'game/pairGameCardRoles';
-import { unseeded } from 'utils/random';
+import { unseeded, type UniqueItem } from 'utils/random';
 
 // fns
 
@@ -18,11 +18,17 @@ export const createPackCards = (
   const packCards: PackCardInsert[] = [];
   const roleCards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles);
 
-  let mazeCardSpins = unseeded.uniqueItem(cardSpins);
-  let gameCardSpins = unseeded.uniqueItem(cardSpins);
-  let gameRoleSpins = unseeded.uniqueItem(cardSpins);
+  let mazeCardSpins!: UniqueItem<CardSpinSelect>;
+  let gameCardSpins!: UniqueItem<CardSpinSelect>;
+  let gameRoleSpins!: UniqueItem<CardSpinSelect>;
 
   for (const [i, { role, card }] of roleCards.entries()) {
+    if (i % 6 === 0) {
+      mazeCardSpins = unseeded.uniqueItem(cardSpins);
+      gameCardSpins = unseeded.uniqueItem(cardSpins);
+      gameRoleSpins = unseeded.uniqueItem(cardSpins);
+    }
+
     packCards.push({
       pack_id: pack.id,
 
@@ -34,12 +40,6 @@ export const createPackCards = (
       game_card_spin_id: gameCardSpins()!.id,
       game_role_spin_id: gameRoleSpins()!.id,
     });
-
-    if (i !== PACK_CARDS - 1 && i % 6 === 5) {
-      mazeCardSpins = unseeded.uniqueItem(cardSpins);
-      gameCardSpins = unseeded.uniqueItem(cardSpins);
-      gameRoleSpins = unseeded.uniqueItem(cardSpins);
-    }
   }
 
   return packCards;

@@ -1,9 +1,9 @@
 // import
 
 import { G, Mask } from '@svgdotjs/svg.js';
-import { createSvg } from 'utils/svg';
-import { createHex } from 'utils/svgShapes';
-import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
+import { createSvg } from './svg';
+import { createHex } from './svgShapes';
+import { BLACK, getFill, getStroke, PATH_COLOR, WHITE } from './svgStyles';
 
 // types
 

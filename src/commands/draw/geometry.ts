@@ -1,6 +1,6 @@
 // import
 
-import { isDefined } from './rambo';
+import { isDefined } from 'utils/rambo';
 
 // types
 

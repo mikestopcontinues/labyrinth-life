@@ -2,7 +2,7 @@
 
 import { Polygon } from '@svgdotjs/svg.js';
 import { HEX_JOINTS } from 'db';
-import { degToRad, type Point } from 'utils/geometry';
+import { degToRad, type Point } from './geometry';
 
 // types
 

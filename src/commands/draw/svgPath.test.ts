@@ -3,7 +3,7 @@
 import { describe, test, expect } from 'vitest';
 import { SvgPath } from './svgPath';
 import type { PathCommand } from '@svgdotjs/svg.js';
-import { unseeded } from './random';
+import { unseeded } from 'utils/random';
 
 // test
 

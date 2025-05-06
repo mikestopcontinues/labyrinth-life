@@ -1,6 +1,7 @@
 // import
 
-import { GAME_POWERS, GAME_TILES, HEX_EDGES, MAZE_CHIPS, PACK_CARDS, type DbClient } from 'db';
+import { GAME_LOOPS, GAME_POWERS, GAME_TILES, HEX_EDGES, MAZE_CHIPS, PACK_CARDS, table, type DbClient, type MazePathSelect } from 'db';
+import { inArray, sql } from 'drizzle-orm';
 import { PackData } from 'model/packData';
 
 // run
@@ -27,8 +28,8 @@ export async function readPackData(
   const gameCards = await db.query.gameCardTable.findMany({
     where: (gameCards, { inArray }) => inArray(gameCards.id, gameCardIds),
   });
-  if (gameCards.length !== PACK_CARDS) {
-    throw new Error(`Pack ${packId} should have ${PACK_CARDS} game cards`);
+  if (gameCards.length !== GAME_LOOPS) {
+    throw new Error(`Pack ${packId} should have ${GAME_LOOPS} game cards`);
   }
 
   const gameRoles = await db.query.gameRoleTable.findMany({
@@ -74,16 +75,6 @@ export async function readPackData(
   });
   const mazeTileIds = mazeTiles.map(tile => tile.id);
 
-  const mazePaths = await db.query.mazePathTable.findMany({
-    where: (mazePaths, { inArray, or, and, isNotNull }) => or(
-      inArray(mazePaths.tile_1_id, mazeTileIds),
-      and(
-        isNotNull(mazePaths.tile_2_id),
-        inArray(mazePaths.tile_2_id, mazeTileIds)
-      )
-    ),
-  });
-
   const layoutCards = await db.query.layoutCardTable.findMany({
     where: (layoutCards, { inArray }) => inArray(layoutCards.id, layoutCardIds),
   });
@@ -108,6 +99,23 @@ export async function readPackData(
   const cardSpins = await db.query.cardSpinTable.findMany();
   if (cardSpins.length !== HEX_EDGES) {
     throw new Error(`Pack ${packId} should have ${HEX_EDGES} card spins`);
+  }
+
+  const mazePaths: MazePathSelect[] = [];
+
+  for (let i = 0; i < mazeTiles.length; i += 1000) {
+    const mazeTileIdsChunk = mazeTileIds.slice(i, i + 1000);
+    const mazePathsChunk = await db.query.mazePathTable.findMany({
+      where: (mazePaths, { inArray, or, and, isNotNull }) => or(
+        inArray(mazePaths.tile_1_id, mazeTileIdsChunk),
+        and(
+          isNotNull(mazePaths.tile_2_id),
+          inArray(mazePaths.tile_2_id, mazeTileIdsChunk)
+        )
+      ),
+    });
+
+    mazePaths.push(...mazePathsChunk);
   }
 
   return new PackData({

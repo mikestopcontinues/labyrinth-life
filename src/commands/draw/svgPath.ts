@@ -1,6 +1,6 @@
 // import
 
-import { degToRad, pointAngle, roundPoint, type Point } from './geometry';
+import { degToRad, pointAngle, type Point } from './geometry';
 
 // types
 

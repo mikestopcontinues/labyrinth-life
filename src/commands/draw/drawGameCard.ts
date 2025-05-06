@@ -1,17 +1,16 @@
 // import
 
-import { G, Line, Path } from '@svgdotjs/svg.js';
-import { db, edges, gameTileNames, joints, type GameRoleSelect } from 'db';
+import { G, Line, Path, type Svg } from '@svgdotjs/svg.js';
+import { edges, gameTileNames, joints, type GameRoleSelect } from 'db';
 import { mapToObj } from 'utils/rambo';
-import { SvgPath } from 'utils/svgPath';
-import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from 'utils/geometry';
+import { SvgPath } from './svgPath';
+import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from './geometry';
 import { unseeded } from 'utils/random';
-import { writeSvg } from 'utils/svg';
-import { getFill, getStroke, PATH_COLOR, WHITE } from 'utils/svgStyles';
-import { getHexPoints, createHex } from 'utils/svgShapes';
-import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup, drawCardOpts } from './drawBaseCard';
+import { writeSvg } from './svg';
+import { getFill, getStroke, PATH_COLOR, WHITE } from './svgStyles';
+import { getHexPoints, createHex } from './svgShapes';
+import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup } from './drawBaseCard';
 import type { GamePower, PackCardData } from 'model/packCardData';
-import { readPackData } from 'model/readPackData';
 
 // types
 
@@ -191,14 +190,14 @@ const createGamePowers = (
 
 // export
 
-export const drawGameCard = async (opts: DrawCardOpts, data: PackCardData) => {
+export const drawGameCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
   const role = data.gameRole;
   const [power1, power2] = data.gamePowers;
 
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
 
-  card
+  return card
     .add(cardMask)
     .add(createCardBack(opts))
     .add(
@@ -209,16 +208,4 @@ export const drawGameCard = async (opts: DrawCardOpts, data: PackCardData) => {
         .add(createGamePowers(opts, power1, power2))
     )
     .add(createCardFront(opts));
-
-  await writeSvg('./temp.svg', card, { optimize: false });
 };
-
-await main();
-async function main() {
-  const opts = drawCardOpts;
-  console.log(await db.query.packTable.findMany());
-  const packData = await readPackData(0, db);
-  const cardData = packData.getPackCardData(0);
-
-  await drawGameCard(opts, cardData);
-}

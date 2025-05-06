@@ -8,7 +8,7 @@ import { isNull } from './rambo';
 
 // types
 
-interface UniqueItem<T> {
+export interface UniqueItem<T> {
   (): T | null;
   remaining: number;
 }
@@ -123,18 +123,11 @@ export class Random {
   }
 
   uniqueItem<T>(items: T[]): UniqueItem<T> {
-    const remaining = items;
+    const remaining = this.shuffle(items);
 
     const randomItem = () => {
-      if (!remaining.length) {
-        return null;
-      }
-
-      const res = this.item(remaining);
-      remaining.splice(remaining.indexOf(res as T), 1);
-      randomItem.remaining = remaining.length;
-
-      return res;
+      randomItem.remaining = Math.max(0, remaining.length - 1);
+      return remaining.pop() ?? null;
     };
 
     randomItem.remaining = remaining.length;
