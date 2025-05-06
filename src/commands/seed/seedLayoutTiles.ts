@@ -1,9 +1,8 @@
 // import
 
-import type { DbClient, LayoutTileInsert, LayoutTileSelect, LayoutTileTable } from 'db';
+import type { LayoutTileInsert } from 'db';
 import { Direction, rectangle, ring } from 'honeycomb-grid';
 import { LayoutTileGrid, LayoutTileHex } from 'maze/layoutGrid';
-import { readoutGrid } from 'utils/grid';
 
 // fns
 
@@ -36,16 +35,8 @@ export const createLayoutTileGrid = (): LayoutTileGrid => {
   return grid;
 };
 
-const createLayoutTilesForCard = (): LayoutTileInsert[] => {
+export const createLayoutTiles = (): LayoutTileInsert[] => {
   const grid = createLayoutTileGrid();
-
-  readoutGrid(grid, (hex) => {
-    switch (hex.getDir()) {
-      case Direction.N: return '▲';
-      case Direction.S: return '▼';
-      case null: return ' ';
-    }
-  });
 
   return grid.toArray().map((hex) => {
     return {
@@ -55,15 +46,4 @@ const createLayoutTilesForCard = (): LayoutTileInsert[] => {
       qrs_s: hex.s,
     };
   });
-};
-
-// export
-
-export const seedLayoutTiles = async (
-  db: DbClient,
-  table: LayoutTileTable,
-): Promise<LayoutTileSelect[]> => {
-  return db.insert(table)
-    .values(createLayoutTilesForCard())
-    .returning();
 };

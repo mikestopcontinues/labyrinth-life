@@ -21,6 +21,7 @@ export const HEX_EDGES = 6;
 export const HEX_JOINTS = 6;
 export const PACK_CARDS = 120;
 
+export const GAME_LOOPS = 58;
 export const GAME_POWERS = 16;
 export const GAME_TILES = 5;
 export const MAZE_CHIPS = 8;

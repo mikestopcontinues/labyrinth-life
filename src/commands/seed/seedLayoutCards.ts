@@ -1,15 +1,13 @@
 // import
 
-import type { DbClient } from 'db';
-import { type LayoutSelect, type LayoutCardInsert, type LayoutCardSelect, edges, type LayoutCardTable, edgeToDir } from 'db';
+import { type LayoutCardInsert, type LayoutSelect, edges, edgeToDir } from 'db';
 import { spiral } from 'honeycomb-grid';
 import { LayoutCardGrid } from 'maze/layoutGrid';
-import { readoutGrid } from 'utils/grid';
 
 // fns
 
-const createLayoutCards = (
-  layoutId: number,
+export const createLayoutCards = (
+  layout: LayoutSelect,
 ): LayoutCardInsert[] => {
   const radius = 6;
 
@@ -50,29 +48,12 @@ const createLayoutCards = (
   const cards = Array.from(grid).map((hex): LayoutCardInsert => {
     return {
       ...hex.card,
-      layout_id: layoutId,
+      layout_id: layout.id,
       qrs_q: hex.q,
       qrs_r: hex.r,
       qrs_s: hex.s,
     };
   });
 
-  readoutGrid(grid, (hex) => {
-    return hex.entry ? 'E' : hex.exit ? 'X' : ' ';
-  });
-
   return cards;
-};
-
-// export
-
-export const seedLayoutCards = async (
-  db: DbClient,
-  layoutCardTable: LayoutCardTable,
-  layout: LayoutSelect,
-): Promise<LayoutCardSelect[]> => {
-  return db.insert(layoutCardTable)
-    .values(createLayoutCards(layout.id))
-    .returning()
-    .all();
 };

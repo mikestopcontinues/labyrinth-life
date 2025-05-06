@@ -18,10 +18,13 @@ export type Role = GameRoleSelect & {
 // class
 
 export class PowerLoopMap extends Map<Power, Set<Loop>> {
+  private powers: Power[];
+
   constructor(powers: Power[]) {
     super();
+    this.powers = powers;
 
-    for (const power of powers) {
+    for (const power of this.powers) {
       this.set(power, new Set());
     }
   }
@@ -34,6 +37,10 @@ export class PowerLoopMap extends Map<Power, Set<Loop>> {
   setRoleLoop(role: Role, loop: Loop): void {
     this.get(role.power1)!.add(loop);
     this.get(role.power2)!.add(loop);
+  }
+
+  hasPowerLoop(power: Power, loop: Loop): boolean {
+    return this.get(power)!.has(loop);
   }
 }
 
@@ -71,18 +78,15 @@ export class RolePowerHeap {
   roleHeap: IndexedMinHeap<Role>;
   powerHeap: IndexedMinHeap<Power>;
   private powerRoleMap = new Map<Power, Set<Role>>();
+  private roles: Role[];
 
-  constructor(
-    roles: Role[],
-    powers: Power[],
-  ) {
-    roles = unseeded.shuffle(roles);
-    powers = unseeded.shuffle(powers);
+  constructor(roles: Role[]) {
+    this.roles = unseeded.shuffle(roles);
 
     this.roleHeap = new IndexedMinHeap();
     this.powerHeap = new IndexedMinHeap();
 
-    for (const role of roles) {
+    for (const role of this.roles) {
       this.insert(role);
     }
   }
@@ -133,7 +137,7 @@ export class RolePowerHeap {
     ).add(role));
   }
 
-  update(role: Role, value: number) {
+  adjust(role: Role, value: number) {
     if (!this.roleHeap.has(role)) throw new Error('Key does not exist');
 
     for (const power of [role.power1, role.power2]) {

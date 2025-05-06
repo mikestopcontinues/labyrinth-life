@@ -1,9 +1,16 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { pickExtraCards } from './pairGameCardRoles';
+import { pickExtraCards, pairGameCardRoles, createCleanLoops, createCleanRoles, tryFirstPass } from './pairGameCardRoles';
 import { createRandom } from 'utils/random';
-import type { Loop } from './pairGameCardModels';
+import { PowerCardsMap, PowerLoopMap, RolePowerHeap, type Loop } from './pairGameCardModels';
+import { createGameTiles } from 'commands/seed/seedGameTiles';
+import { createGameCards } from 'commands/seed/seedGameCards';
+import { GAME_LOOPS, PACK_CARDS } from 'db';
+import { groupBy, repeatTimes } from 'utils/rambo';
+import { createGamePowers } from 'commands/seed/seedGamePowers';
+import { createGameRoles } from 'commands/seed/seedGameRoles';
+import { createCardColors } from 'commands/seed/seedCardColors';
 
 // vars
 
@@ -14,6 +21,17 @@ const loops = [
   { id: 4, value: 4 },
   { id: 5, value: 5 },
 ] as Loop[];
+
+const gameTiles = createGameTiles()
+  .map((tile, id) => ({ ...tile, id }));
+const gameCards = createGameCards(gameTiles)
+  .map((card, id) => ({ ...card, id }));
+const cardColors = createCardColors()
+  .map((color, id) => ({ ...color, id }));
+const gamePowers = createGamePowers(cardColors)
+  .map((power, id) => ({ ...power, id }));
+const gameRoles = createGameRoles(gamePowers)
+  .map((role, id) => ({ ...role, canon: true, id }));
 
 // test
 
@@ -32,5 +50,75 @@ describe('pickExtraCards()', () => {
 
   test('returns max all loops when count too high', () => {
     expect(pickExtraCards(loops, 100)).toHaveLength(loops.length);
+  });
+});
+
+describe('createCleanLoops()', () => {
+  test('basic test', () => {
+    const loops = createCleanLoops(gameCards, gameTiles);
+    const loops2 = createCleanLoops(gameCards, gameTiles);
+
+    expect(loops).toHaveLength(PACK_CARDS);
+    expect(loops.some((loop, i) => loop.id !== loops2[i]!.id)).toBe(true);
+
+    const byId = Object.values(groupBy(loops, 'id'));
+    byId.forEach(group => group.length >= 2 && group.length <= 3);
+  });
+});
+
+describe('createCleanRoles()', () => {
+  test('basic test', () => {
+    const roles = createCleanRoles(gameRoles, gamePowers);
+
+    expect(roles).toHaveLength(PACK_CARDS);
+    roles.forEach((role) => {
+      expect(role.power1.id).toBe(role.power_1_id);
+      expect(role.power2.id).toBe(role.power_2_id);
+    });
+  });
+});
+
+describe('tryFirstPass()', () => {
+  test('basic test', () => {
+    const loops = createCleanLoops(gameCards, gameTiles);
+    const powerLoopMap = new PowerLoopMap(gamePowers);
+    const roles = createCleanRoles(gameRoles, gamePowers);
+    const rolePowerHeap = new RolePowerHeap(roles);
+
+    const cards = tryFirstPass(loops, powerLoopMap, rolePowerHeap);
+    expect(cards).toHaveLength(PACK_CARDS);
+    expect(Object.values(groupBy(cards.map(card => card.role), 'id')))
+      .toHaveLength(PACK_CARDS);
+
+    const byId = Object.values(groupBy(cards.map(card => card.loop), 'id'));
+    expect(byId).toHaveLength(GAME_LOOPS);
+    byId.forEach(group => group.length >= 2 && group.length <= 3);
+
+    const powerValues = rolePowerHeap.powerHeap.toArray();
+    const delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+    expect(delta).toBeLessThan(10);
+
+    expect(() => {
+      for (let i = 0; i < 100; i++) {
+        powerLoopMap.clear();
+        rolePowerHeap.clear();
+        tryFirstPass(loops, powerLoopMap, rolePowerHeap);
+      }
+    }).not.toThrowError();
+  });
+});
+
+describe.only('pairGameCardRoles()', () => {
+  test('basic test', () => {
+    for (let i = 0; i < 10; i++) {
+      const cards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles);
+      expect(cards).toHaveLength(PACK_CARDS);
+
+      const roles = createCleanRoles(cards.map(card => card.role), gamePowers);
+      const rolePowerHeap = new RolePowerHeap(roles);
+      const powerValues = rolePowerHeap.powerHeap.toArray();
+      const delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+      expect(delta).toBeLessThanOrEqual(1);
+    }
   });
 });

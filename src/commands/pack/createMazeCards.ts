@@ -1,7 +1,7 @@
 // import
 
 import type { DbClient, Joint } from 'db';
-import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS } from 'db';
+import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS, table } from 'db';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
 import { MazeCardGrid, type MazeCardHex } from 'maze/mazeGrid';
 import { unseeded } from 'utils/random';
@@ -14,7 +14,7 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
   return spin === -1 ? undefined : spin as Spin;
 };
 
-const createMazeCards = (
+export const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Array<{ hex: MazeCardHex; insert: MazeCardInsert }> => {
@@ -79,12 +79,11 @@ const createMazeCards = (
 
 export const seedMazeCards = async (
   db: DbClient,
-  table: MazeCardTable,
   grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Promise<MazeCardSelect[]> => {
   const inserts = createMazeCards(grid, mazeChips);
-  const selects = await db.insert(table)
+  const selects = await db.insert(table.mazeCard)
     .values(inserts.map(({ insert }) => insert))
     .returning()
     .all();

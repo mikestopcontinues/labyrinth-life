@@ -60,19 +60,19 @@ describe('PowerCardsMap', () => {
 
 describe('RolePowerHeap', () => {
   test('basic test', () => {
-    const heap = new RolePowerHeap([role01, role02, role12], powers);
+    const heap = new RolePowerHeap([role01, role02, role12]);
     expect(heap.size).toBe(3);
     expect(heap.has(role01)).toBe(true);
     expect(heap.get(role01)).toBe(0);
 
     heap.remove(role01);
     expect(heap.size).toBe(2);
-    expect(() => heap.update(role01, 1)).toThrowError();
+    expect(() => heap.adjust(role01, 1)).toThrowError();
     expect(() => heap.remove(role01)).toThrowError();
 
     heap.insert(role01);
-    heap.update(role01, 1);
-    heap.update(role02, 2);
+    heap.adjust(role01, 1);
+    heap.adjust(role02, 2);
     expect(heap.peek()).toBe(role12);
     expect(() => heap.insert(role01)).toThrowError();
 

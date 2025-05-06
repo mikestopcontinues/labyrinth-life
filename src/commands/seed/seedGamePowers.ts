@@ -1,20 +1,14 @@
 // import
 
-import type { DbClient } from 'db';
-import type { CardColorSelect, GamePowerTable, GamePowerInsert } from 'db';
+import type { GamePowerSelect } from 'db';
+import type { CardColorSelect, GamePowerInsert } from 'db';
 import { cli } from 'utils/cli';
 
 // fns
 
-const printGamePower = (power: GamePowerInsert, color: CardColorSelect) => {
-  return [
-    power.name.padStart(10),
-    cli.color(color, '■'),
-    power.blurb,
-  ].join(' ');
-};
-
-const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] => {
+export const createGamePowers = (
+  colors: CardColorSelect[]
+): GamePowerInsert[] => {
   const powers: GamePowerInsert[] = ([
     { name: 'brawn', blurb: 'move maze card' },
     { name: 'charm', blurb: 'reorient other' },
@@ -39,22 +33,19 @@ const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] => {
       color_id: color.id,
     };
 
-    console.info(printGamePower(power, color));
-
     return power;
   });
 
   return powers;
 };
 
-// export
-
-export const seedGamePowers = async (
-  db: DbClient,
-  table: GamePowerTable,
-  colors: CardColorSelect[],
+export const printGamePower = (
+  power: GamePowerSelect,
+  color: CardColorSelect,
 ) => {
-  return db.insert(table)
-    .values(createGamePowers(colors))
-    .returning();
+  return [
+    power.name.padStart(10),
+    cli.color(color, '■'),
+    power.blurb,
+  ].join(' ');
 };

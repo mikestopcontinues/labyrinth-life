@@ -4,7 +4,7 @@ import { describe, test, expect } from 'vitest';
 import { createMazeCardGrid, createMazeTileGrid, MazePath, MazeTileHex, MazeWalker } from './mazeGrid';
 import type { LayoutCardSelect, LayoutTileSelect, MazeSelect } from 'db';
 import type { Chip } from './chipLoopRegistry';
-import { createLayoutTileGrid } from 'seed/seedLayoutTiles';
+import { createLayoutTileGrid } from 'commands/seed/seedLayoutTiles';
 
 // vars
 

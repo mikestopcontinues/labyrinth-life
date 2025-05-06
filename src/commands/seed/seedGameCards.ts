@@ -1,7 +1,7 @@
 // import
 
-import { HEX_EDGES, type DbClient } from 'db';
-import type { GameCardInsert, GameCardTable, GameTileSelect } from 'db';
+import { HEX_EDGES } from 'db';
+import type { GameCardInsert, GameTileSelect } from 'db';
 import { indexBy } from 'utils/rambo';
 import { cli } from 'utils/cli';
 
@@ -13,22 +13,6 @@ type GameTileLoop = [
 ];
 
 // fns
-
-const printLoop = (loop: GameTileLoop, repeat = false) => {
-  const chars: Record<GameTileSelect['name'], string> = {
-    wall: '   ',
-    loop: '━━━',
-    fork: '━┻━',
-    east: ' ┗━',
-    west: '━┛ ',
-  };
-
-  const base = loop.map(t => chars[t.name]).join('');
-
-  return repeat
-    ? cli.gray(base) + base + cli.gray(base)
-    : base;
-};
 
 const loopEqual = (a: GameTileSelect[], b: GameTileSelect[]): boolean => {
   if (a.length !== b.length) return false;
@@ -71,7 +55,7 @@ const getLoopFreq = (loop: GameTileLoop): number => {
   return freq;
 };
 
-const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert> => {
+export const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert> => {
   const loopStack: Array<GameTileSelect[]> = gameTiles.map(t => [t]);
   const loopFreqMap = new Map<number, GameTileLoop[]>();
 
@@ -118,7 +102,6 @@ const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert
     .sort((a, b) => getLoopFreq(a) - getLoopFreq(b))
     .map((card, i) => {
       const allowed = isAllowedTileLoop(card);
-      console.info(cli[allowed ? 'white' : 'yellow'](i.toString().padStart(2, ' ')), printLoop(card, true));
 
       return {
         allowed,
@@ -132,14 +115,18 @@ const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert
     });
 };
 
-// export
+export const printGameTileLoop = (loop: GameTileLoop, repeat = false) => {
+  const chars: Record<GameTileSelect['name'], string> = {
+    wall: '   ',
+    loop: '━━━',
+    fork: '━┻━',
+    east: ' ┗━',
+    west: '━┛ ',
+  };
 
-export const seedGameCards = async (
-  db: DbClient,
-  table: GameCardTable,
-  gameTiles: GameTileSelect[],
-) => {
-  return db.insert(table)
-    .values(createGameCards(gameTiles))
-    .returning();
+  const base = loop.map(t => chars[t.name]).join('');
+
+  return repeat
+    ? cli.gray(base) + base + cli.gray(base)
+    : base;
 };

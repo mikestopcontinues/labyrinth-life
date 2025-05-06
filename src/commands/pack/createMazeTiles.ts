@@ -1,11 +1,11 @@
 // import
 
-import type { DbClient, MazePathInsert, MazePathSelect, MazePathTable, MazeTileInsert, MazeTileSelect, MazeTileTable } from 'db';
+import { table, type DbClient, type MazePathInsert, type MazePathSelect, type MazePathTable, type MazeTileInsert, type MazeTileSelect, type MazeTileTable } from 'db';
 import { MazeTileGrid, MazeWalker, type MazePath, type MazeTileHex } from 'maze/mazeGrid';
 
 // fns
 
-const createMazeTiles = (
+export const createMazeTiles = (
   grid: MazeTileGrid,
 ): Array<{ hex: MazeTileHex; insert: MazeTileInsert }> => {
   return grid.toArray().map((hex) => {
@@ -21,14 +21,12 @@ const createMazeTiles = (
   });
 };
 
-const createMazePaths = (
+export const createMazePaths = (
   grid: MazeTileGrid,
 ): Array<{ path: MazePath; insert: MazePathInsert }> => {
   const inserts: Array<{ path: MazePath; insert: MazePathInsert }> = [];
 
-  for (const path of grid.getPaths()) {
-    if (path.status !== 'path') continue;
-
+  for (const path of grid.getPaths('path')) {
     inserts.push({
       path,
       insert: {
@@ -45,8 +43,6 @@ const createMazePaths = (
 
 export const seedMazeTiles = async (
   db: DbClient,
-  mazeTileTable: MazeTileTable,
-  mazePathTable: MazePathTable,
   grid: MazeTileGrid,
 ) => {
   const walker = new MazeWalker(grid);
@@ -57,7 +53,7 @@ export const seedMazeTiles = async (
   const tiles: MazeTileSelect[] = [];
   while (insertTiles.length) {
     const theseInserts = insertTiles.splice(0, 100);
-    const results = await db.insert(mazeTileTable)
+    const results = await db.insert(table.mazeTile)
       .values(theseInserts.map(({ insert }) => insert))
       .returning();
 
@@ -72,7 +68,7 @@ export const seedMazeTiles = async (
   const paths: MazePathSelect[] = [];
   while (insertPaths.length) {
     const theseInserts = insertPaths.splice(0, 100);
-    const results = await db.insert(mazePathTable)
+    const results = await db.insert(table.mazePath)
       .values(theseInserts.map(({ insert }) => insert))
       .returning();
 

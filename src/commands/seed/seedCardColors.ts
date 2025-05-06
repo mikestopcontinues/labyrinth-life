@@ -1,20 +1,10 @@
 // import
 
-import type { DbClient } from 'db';
-import type { CardColorInsert, CardColorTable } from 'db';
-
-// vars
-
-// export const old_hsl_hues = [
-//   25, 45, 59, 69,
-//   92, 125, 128, 173,
-//   210, 217, 260, 279,
-//   315, 327, 340, 357,
-// ];
+import type { CardColorInsert } from 'db';
 
 // fns
 
-const createCardColors = (): CardColorInsert[] => {
+export const createCardColors = (): CardColorInsert[] => {
   return [
     { color: 'red' },
     { color: 'peach' },
@@ -41,15 +31,4 @@ const createCardColors = (): CardColorInsert[] => {
       oklch_h: i * 360 / 16,
     };
   });
-};
-
-// export
-
-export const seedCardColors = async (
-  db: DbClient,
-  table: CardColorTable,
-) => {
-  return db.insert(table)
-    .values(createCardColors())
-    .returning();
 };

@@ -4,9 +4,16 @@ import assert from 'assert';
 import type { GameRoleSelect, GameCardSelect } from 'db';
 import { unseeded } from 'utils/random';
 import { weightedPick } from 'utils/weighted';
-import { indexBy } from 'utils/rambo';
+import { ascendSort, indexBy } from 'utils/rambo';
 import { getCardValue } from './getCardValue';
 import { type Loop, type Card, type Power, type Tile, type Role, PowerCardsMap, PowerLoopMap, RolePowerHeap } from './pairGameCardModels';
+
+// types
+
+type PairGameCardOpts = {
+  maxDelta: number;
+  maxTries: number;
+};
 
 // fns
 
@@ -35,36 +42,50 @@ export const pickExtraCards = (
   const res: Loop[] = [];
 
   while (res.length < count) {
-    const loop = pick();
-
-    if (!loop) {
-      break;
-    }
-
-    res.push(loop);
+    res.push(pick()!);
   }
 
   return res;
 };
 
-const createPackLoops = (loops: Loop[]): Loop[] => {
-  loops = unseeded.shuffle(loops);
+export const createCleanLoops = (
+  gameCards: GameCardSelect[],
+  tiles: Tile[],
+): Loop[] => {
+  const tilesById = indexBy(tiles, 'id');
+  const loops: Loop[] = gameCards
+    .filter(c => c.allowed)
+    .map((loop) => {
+      return { ...loop, value: getCardValue(loop, tilesById) };
+    });
 
-  const packLoops: Loop[] = loops
+  return unseeded.shuffle(loops)
     .flatMap(c => [c, c])
     .concat(...pickExtraCards(loops, 4))
     .sort((a, b) => b.value - a.value);
-
-  return packLoops;
 };
 
-export function tryFirstPass(
-  rolePowerHeap: RolePowerHeap,
+export const createCleanRoles = (
+  gameRoles: GameRoleSelect[],
+  powers: Power[],
+): Role[] => {
+  const powersById = indexBy(powers, 'id');
+
+  return gameRoles.map((role): Role => {
+    return {
+      ...role,
+      power1: powersById[role.power_1_id]!,
+      power2: powersById[role.power_2_id]!,
+    };
+  });
+};
+
+export const tryFirstPass = (
   packLoops: Loop[],
   powerLoopMap: PowerLoopMap,
-): Card[] {
+  rolePowerHeap: RolePowerHeap,
+): Card[] => {
   const cards: Card[] = [];
-  let unmatchedCards = 0;
 
   for (const loop of packLoops) {
     const roles = rolePowerHeap.toArray();
@@ -73,75 +94,68 @@ export function tryFirstPass(
       if (!powerLoopMap.hasRoleLoop(role, loop)) {
         powerLoopMap.setRoleLoop(role, loop);
         cards.push({ role, loop });
-        rolePowerHeap.update(role, loop.value);
+        rolePowerHeap.adjust(role, loop.value);
         rolePowerHeap.remove(role);
         break;
       }
     }
 
-    if (cards.at(-1)!.loop !== loop) {
-      unmatchedCards++;
-    }
+    // never actually happens, but it could
+    assert(
+      cards.at(-1)!.loop === loop,
+      `Couldn't match all loops with roles`,
+    );
   }
-
-  // TODO: Use backtracking to always find a solution
-  assert(
-    unmatchedCards === 0,
-    `Couldn't match all loops with roles`,
-  );
 
   return cards;
 };
 
+const getOtherPower = ({ role }: Card, power: Power): Power => {
+  return role.power1 === power ? role.power2 : role.power1;
+};
+
 // export
 
-export function pairGameCardRoles(
+export const pairGameCardRoles = (
   gameCards: GameCardSelect[],
   gameRoles: GameRoleSelect[],
-  powers: Power[],
-  tiles: Tile[],
-): Array<{ card: GameCardSelect; role: GameRoleSelect }> {
-  const tilesById = indexBy(tiles, 'id');
-  const powersById = indexBy(powers, 'id');
-
-  const loops: Loop[] = gameCards.map((loop) => {
-    return { ...loop, value: getCardValue(loop, tilesById) };
-  });
-  const roles: Role[] = gameRoles.map((role) => {
-    return {
-      ...role,
-      power1: powersById[role.power_1_id]!,
-      power2: powersById[role.power_2_id]!,
-    };
-  });
-
-  const rolePowerHeap = new RolePowerHeap(roles, powers);
-  const powerLoopMap = new PowerLoopMap(powers);
-  const packLoops = createPackLoops(loops);
+  gamePowers: Power[],
+  gameTiles: Tile[],
+  opts: PairGameCardOpts = { maxDelta: 1, maxTries: 10 },
+): Array<{ card: GameCardSelect; role: GameRoleSelect }> => {
+  const loops = createCleanLoops(gameCards, gameTiles);
+  const powerLoopMap = new PowerLoopMap(gamePowers);
+  const roles = createCleanRoles(gameRoles, gamePowers);
+  const rolePowerHeap = new RolePowerHeap(roles);
 
   // from large to small, assign loops to the lowest value role
   let cards: Card[] = [];
   while (cards.length === 0) {
     try {
-      cards = tryFirstPass(rolePowerHeap, packLoops, powerLoopMap);
-    } catch (err) {
-      console.log(err);
+      cards = tryFirstPass(loops, powerLoopMap, rolePowerHeap);
+    } catch {
+      powerLoopMap.clear();
+      rolePowerHeap.clear();
     }
   }
 
   // balance the powers by looking for role/loop swaps
   const powerCardsMap = new PowerCardsMap(cards);
+  roles.forEach(role => rolePowerHeap.insert(role));
   let powerValues = rolePowerHeap.powerHeap.toArray();
-  let currentDelta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+  let delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+  let last: { lowPower?: Power; highPower?: Power; delta?: number } = {};
 
-  while (currentDelta >= 1) {
-    console.log(`Current delta: ${currentDelta}`);
+  while (delta !== 0) {
+    const lowPower = powerValues.at(0)!.item;
+    const highPower = powerValues.at(-1)!.item;
 
-    // get the lowest and the highest
-    const low = powerValues.at(0)!;
-    const high = powerValues.at(-1)!;
-    const lowPower = low.item;
-    const highPower = high.item;
+    if (
+      last.lowPower === lowPower
+      && last.highPower === highPower
+      && last.delta === delta
+    ) break;
+    last = { lowPower, highPower, delta };
 
     // compare each loop associated with high power
     // with the loops associated with low power
@@ -151,41 +165,28 @@ export function pairGameCardRoles(
     const highPowerCardsByPower = new Map<Power, Card>();
 
     for (const highPowerCard of highPowerCards) {
-      const otherPower = highPowerCard.role.power1 === highPower
-        ? highPowerCard.role.power2
-        : highPowerCard.role.power1;
-
-      if (otherPower === lowPower) continue;
+      const otherPower = getOtherPower(highPowerCard, highPower);
       highPowerCardsByPower.set(otherPower, highPowerCard);
     }
 
     for (const lowPowerCard of lowPowerCards) {
-      const otherPower = lowPowerCard.role.power1 === lowPower
-        ? lowPowerCard.role.power2
-        : lowPowerCard.role.power1;
+      const otherPower = getOtherPower(lowPowerCard, lowPower);
       const highPowerCard = highPowerCardsByPower.get(otherPower);
-      if (!highPowerCard) continue;
+      if (!highPowerCard) continue; // when otherPower === highPower
 
-      const lowPowerLoop = lowPowerCard.loop;
-      const highPowerLoop = highPowerCard.loop;
-      const lowPowerRole = lowPowerCard.role;
-      const highPowerRole = highPowerCard.role;
+      const { role: lowPowerRole, loop: lowPowerLoop } = lowPowerCard;
+      const { role: highPowerRole, loop: highPowerLoop } = highPowerCard;
 
       // check if the swap violates the unique-combo rule
       if (
-        powerLoopMap.hasRoleLoop(lowPowerRole, highPowerLoop)
-        || powerLoopMap.hasRoleLoop(highPowerRole, lowPowerLoop)
-      ) {
-        continue;
-      }
+        powerLoopMap.hasPowerLoop(lowPower, highPowerLoop)
+        || powerLoopMap.hasPowerLoop(highPower, lowPowerLoop)
+      ) continue;
 
       // check if swapping the two cards makes the powers more balanced
-      const lowHighDelta = lowPowerLoop.value - highPowerLoop.value;
-      const newDelta = currentDelta - lowHighDelta; // CHECK ME!
-
-      if (newDelta > currentDelta) {
-        continue;
-      }
+      const loopDelta = lowPowerLoop.value - highPowerLoop.value;
+      const newDelta = delta + loopDelta;
+      if (newDelta >= delta || newDelta <= 0) continue;
 
       // swap the loops between the two cards
       lowPowerCard.loop = highPowerLoop;
@@ -198,8 +199,8 @@ export function pairGameCardRoles(
       powerCardsMap.addCard(highPower, lowPowerCard);
 
       // update power values for next loop
-      rolePowerHeap.update(lowPowerCard.role, lowHighDelta);
-      rolePowerHeap.update(highPowerCard.role, -lowHighDelta);
+      rolePowerHeap.adjust(lowPowerCard.role, -loopDelta);
+      rolePowerHeap.adjust(highPowerCard.role, +loopDelta);
 
       // ensure unique-combo rule is still valid
       powerLoopMap.setRoleLoop(lowPowerRole, highPowerLoop);
@@ -210,7 +211,14 @@ export function pairGameCardRoles(
 
     // refresh
     powerValues = rolePowerHeap.powerHeap.toArray();
-    currentDelta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+    delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
+  }
+
+  if (delta > opts.maxDelta && opts.maxTries > 0) {
+    return pairGameCardRoles(
+      gameCards, gameRoles, gamePowers, gameTiles,
+      { ...opts, maxTries: opts.maxTries - 1 },
+    );
   }
 
   return cards.map((card) => {
@@ -219,4 +227,4 @@ export function pairGameCardRoles(
       role: card.role,
     };
   });
-}
+};
