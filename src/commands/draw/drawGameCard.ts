@@ -1,22 +1,22 @@
 // import
 
-import { G, Line, Path, type Svg } from '@svgdotjs/svg.js';
-import { edges, gameTileNames, joints, type GameRoleSelect } from 'db';
+import { G, Line, Path, Text, type Svg } from '@svgdotjs/svg.js';
+import { edges, gameTileNames, joints } from 'db';
 import { mapToObj } from 'utils/rambo';
 import { SvgPath } from './svgPath';
 import { degToRad, getPythagorean, pointDistance, pointTravel, pointMean, lineExtendBy, type Point } from './geometry';
 import { unseeded } from 'utils/random';
-import { writeSvg } from './svg';
 import { getFill, getStroke, PATH_COLOR, WHITE } from './svgStyles';
 import { getHexPoints, createHex } from './svgShapes';
-import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, CARD_RADIUS, createGroup } from './drawBaseCard';
-import type { GamePower, PackCardData } from 'model/packCardData';
+import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, createGroup } from './drawBaseCard';
+import type { PackCardData } from 'model/packCardData';
 
 // types
 
 // fns
 
-const createGameTiles = (radius: number): G => {
+const createGameTiles = (opts: DrawCardOpts, data: PackCardData): G => {
+  const radius = opts.card.radius;
   const pathGroup = new G().id('paths');
   const tileGroup = new G().id('tiles');
   const linesGroup = new G().id('lines');
@@ -149,26 +149,38 @@ const getGameHexSizes = (opts: DrawCardOpts) => {
   return { radius, border };
 };
 
-const createGameRole = (
-  opts: DrawCardOpts,
-  role: GameRoleSelect,
-) => {
+const createGameRole = (opts: DrawCardOpts, data: PackCardData) => {
+  const group = new G().id('game_role');
+
   const hexSizes = getGameHexSizes(opts);
   const fill = getFill(opts.gameRole.fill);
   const stroke = getStroke(opts.gameRole.border, hexSizes.border);
   const roleHex = createHex(hexSizes.radius, true).fill(fill).stroke(stroke);
-
-  const group = new G().id('game_role');
   group.add(roleHex);
+
+  const fontSize = hexSizes.radius * 0.25;
+  const lines = data.gameRole.name.split('\n');
+  const roleText = new Text()
+    .ax('0').y((lines.length) * fontSize / -2)
+    .fill(getFill(opts.gameRole.text))
+    .font({
+      'align': 'center',
+      'text-anchor': 'middle',
+      'dominant-baseline': 'text-before-edge',
+      'font-size': fontSize,
+      'font-family': 'Avenir',
+    })
+    .text((add) => {
+      lines.forEach((line, i) => {
+        add.tspan(line.trim()).ax('0').dy(i ? fontSize : 0);
+      });
+    });
+  group.add(roleText);
 
   return group;
 };
 
-const createGamePowers = (
-  opts: DrawCardOpts,
-  power1: GamePower,
-  power2: GamePower,
-) => {
+const createGamePowers = (opts: DrawCardOpts, data: PackCardData) => {
   const group = createGroup('game_powers');
   const p1_group = createGroup('game_power_1');
   const p2_group = createGroup('game_power_2');
@@ -191,9 +203,6 @@ const createGamePowers = (
 // export
 
 export const drawGameCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
-  const role = data.gameRole;
-  const [power1, power2] = data.gamePowers;
-
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
 
@@ -203,9 +212,9 @@ export const drawGameCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
     .add(
       createGroup('game')
         .maskWith(cardMask)
-        .add(createGameTiles(CARD_RADIUS))
-        .add(createGameRole(opts, role))
-        .add(createGamePowers(opts, power1, power2))
+        .add(createGameTiles(opts, data))
+        .add(createGameRole(opts, data))
+        .add(createGamePowers(opts, data))
     )
     .add(createCardFront(opts));
 };

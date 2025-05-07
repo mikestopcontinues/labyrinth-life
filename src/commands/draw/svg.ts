@@ -30,7 +30,7 @@ export const stringifySvg = async (
 ): Promise<string> => {
   opts = {
     optimize: true,
-    format: true,
+    format: false,
     ...opts,
   };
   let flat = svg.svg();
@@ -45,7 +45,7 @@ export const stringifySvg = async (
   if (opts.format) {
     flat = await format(flat, {
       parser: 'html',
-      htmlWhitespaceSensitivity: 'ignore',
+      htmlWhitespaceSensitivity: 'strict',
     });
   }
 

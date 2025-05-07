@@ -62,7 +62,7 @@ export type DrawCardOpts = {
 
 // vars
 
-export const CARD_RADIUS = 720_720;
+export const CARD_RADIUS = 90_090;
 export const CARD_SVG_BUFFER = 1.125;
 export const CARD_BORDER_RATIO = 0.05;
 export const GAME_HEX_SIZE_RATIO = 0.75;
@@ -125,6 +125,7 @@ export const createCardSvg = (opts: DrawCardOpts) => {
   const height = opts.card.radius * opts.card.bufferRatio * Math.sqrt(3);
 
   return createSvg()
+    .attr('xml:space', 'preserve')
     .attr('overflow', 'visible')
     .size(width, height)
     .viewbox(width / -2, height / -2, width, height);
