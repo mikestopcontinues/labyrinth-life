@@ -23,7 +23,10 @@ export async function draw(
     const id = (i++).toString().padStart(3, '0');
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/game-${id}.svg`, gameCard, { optimize: false });
+    await writeSvg(`./.out/game-${id}.svg`, gameCard, {
+      optimize: false,
+      // format: true,
+    });
   }
 }
 

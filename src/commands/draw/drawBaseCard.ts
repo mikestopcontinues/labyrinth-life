@@ -125,9 +125,6 @@ export const createCardSvg = (opts: DrawCardOpts) => {
   const height = opts.card.radius * opts.card.bufferRatio * Math.sqrt(3);
 
   return createSvg()
-    .attr('xml:space', 'preserve')
-    .attr('overflow', 'visible')
-    .size(width, height)
     .viewbox(width / -2, height / -2, width, height);
 };
 
