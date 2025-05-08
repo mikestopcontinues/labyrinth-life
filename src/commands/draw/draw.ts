@@ -18,14 +18,15 @@ export async function draw(
 ): Promise<void> {
   const packData = await readPackData(packId, db);
 
-  let i = 1;
   for (const cardData of packData.packCardData()) {
-    const id = (i++).toString().padStart(3, '0');
+    const id = cardData.gamePowers
+      .map(p => p.name)
+      .sort().join('-');
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
     await writeSvg(`./.out/game-${id}.svg`, gameCard, {
       optimize: false,
-      // format: true,
+      format: true,
     });
   }
 }

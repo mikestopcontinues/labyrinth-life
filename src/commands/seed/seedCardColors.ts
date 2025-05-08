@@ -2,10 +2,20 @@
 
 import type { CardColorInsert } from 'db';
 
+// vars
+
+// export const old_hsl_hues = [
+//   25, 45, 59, 69,
+//   92, 125, 128, 173,
+//   210, 217, 260, 279,
+//   315, 327, 340, 357,
+// ];
+
 // fns
 
 export const createCardColors = (): CardColorInsert[] => {
   return [
+    // do not sort
     { color: 'red' },
     { color: 'peach' },
     { color: 'orange' },

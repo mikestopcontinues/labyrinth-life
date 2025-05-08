@@ -8,6 +8,7 @@ import { getFill, getStroke } from './svgStyles';
 import { getHexPoints, createHex } from './svgShapes';
 import { createCardSvg, createCardMask, createCardBack, createCardFront, type DrawCardOpts, createGroup } from './drawBaseCard';
 import type { GameTileLoop, PackCardData } from 'model/packCardData';
+import chroma from 'chroma-js';
 
 // vars
 
@@ -194,21 +195,79 @@ const createGameRole = (opts: DrawCardOpts, data: PackCardData) => {
 };
 
 const createGamePowers = (opts: DrawCardOpts, data: PackCardData) => {
-  // TODO: Alternate powers based on gameRoleSpin
+  const powers = data.gameRoleSpin.spin % 2 === 0
+    ? data.gamePowers
+    : data.gamePowers.reverse();
   const group = createGroup('game_powers');
-  const p1_group = createGroup('game_power_1');
-  const p2_group = createGroup('game_power_2');
+  const p1_group = createGroup('game_power_a');
+  const p2_group = createGroup('game_power_b');
   group.add(p1_group).add(p2_group);
 
   const hexSizes = getGameHexSizes(opts);
-  const fill = getFill('yellow');
   const stroke = getStroke(opts.gamePower.border, hexSizes.border);
+  const fontSize = hexSizes.radius * 0.21875 * 0.75;
+  const lineHeight = fontSize * 1.125;
+  const powerOffset = lineHeight * -3.5;
+  const blurbFontSize = fontSize * 0.875;
+  const blurbLineHeight = blurbFontSize * 1.125;
+  const blurbOffset1 = lineHeight * -2.5;
+  const blurbOffset2 = blurbOffset1 + blurbLineHeight;
 
   for (const [i, [x, y]] of getHexPoints(opts.card.radius).entries()) {
+    const { color, ...power } = powers[i % 2]!;
+    const l = power.color_id % 2 === 0 ? 0.875 : 0.925;
+    const col = chroma.oklch(l, color.oklch_c, color.oklch_h);
+    const fill = getFill(col.css('oklch'));
+
+    const blurbLines = power.blurb.trim().toLocaleLowerCase()
+      .replace(/( )([^ ]+)$/i, '\n$2').split('\n');
+
+    const group = createGroup(`game_power_${i}`)
+      .add(
+        createHex(hexSizes.radius, false)
+          .fill(fill).stroke(stroke)
+      )
+      .add(
+        new Text()
+          .cy(powerOffset)
+          .fill(getFill(opts.gamePower.text))
+          .font({
+            'text-anchor': 'middle',
+            'dominant-baseline': 'middle',
+            'font-family': 'Avenir, Century Gothic, sans-serif',
+            'font-size': Math.round(fontSize),
+            'font-weight': '600',
+          })
+          .text(power.name.trim().toLocaleUpperCase())
+      )
+      .add(
+        new Text()
+          .cy(blurbOffset1)
+          .fill(getFill(opts.gamePower.text))
+          .font({
+            'text-anchor': 'middle',
+            'dominant-baseline': 'middle',
+            'font-family': 'Avenir, Century Gothic, sans-serif',
+            'font-size': Math.round(blurbFontSize),
+          })
+          .text(blurbLines[0]!)
+      )
+      .add(
+        new Text()
+          .cy(blurbOffset2)
+          .fill(getFill(opts.gamePower.text))
+          .font({
+            'text-anchor': 'middle',
+            'dominant-baseline': 'middle',
+            'font-family': 'Avenir, Century Gothic, sans-serif',
+            'font-size': Math.round(blurbFontSize),
+          })
+          .text(blurbLines[1]!)
+      )
+      .rotate(30 + 120 + (i * 60), x, y);
+
     const powerGroup = i % 2 === 0 ? p1_group : p2_group;
-    const powerHex = createHex(hexSizes.radius, true)
-      .fill(fill).stroke(stroke);
-    powerGroup.add(powerHex.center(x, y));
+    powerGroup.add(group.center(x, y));
   }
 
   return group;

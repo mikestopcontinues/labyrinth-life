@@ -229,7 +229,7 @@ export const createGameRoles = (
     canon: true,
     power_1_id: powers['charm'].id,
     power_2_id: powers['command'].id,
-    name: `the charming, \nyoung host of \n"whose maze is \nthis anyway?`,
+    name: `the charming, \nyoung host of \n"whose maze is \nthis anyway?"`,
   }, {
     canon: true,
     power_1_id: powers['creativity'].id,
