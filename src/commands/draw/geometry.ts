@@ -156,41 +156,70 @@ export const getTangentEdge = (
 };
 
 export const getPolygonPoints = (
+  center: Point,
+  sides: number,
   radius: number,
-  sides: number
-): { center: Point; points: Point[] } => {
+): Point[] => {
   if (sides < 3) throw new Error('Polygon must have at least 3 sides.');
 
   const angleStep = (2 * Math.PI) / sides;
   const startAngle = -Math.PI / 2;
   const points: Point[] = [];
 
-  // Generate points
+  const [cx, cy] = center;
+
   for (let i = 0; i < sides; i++) {
     const angle = startAngle + i * angleStep;
-    const x = radius * Math.cos(angle);
-    const y = radius * Math.sin(angle);
+    const x = cx + radius * Math.cos(angle);
+    const y = cy + radius * Math.sin(angle);
     points.push([x, y]);
   }
 
-  // Initialize bounding box with the first point
-  let xMin = points[0]![0];
-  let xMax = points[0]![0];
-  let yMin = points[0]![1];
-  let yMax = points[0]![1];
+  return points;
+};
 
-  // Single loop to compute bounding box
-  for (const p of points) {
-    if (p[0] < xMin) xMin = p[0];
-    if (p[0] > xMax) xMax = p[0];
-    if (p[1] < yMin) yMin = p[1];
-    if (p[1] > yMax) yMax = p[1];
+export const getStarPoints = (
+  center: Point = [0, 0],
+  sides: number,
+  innerRadius: number,
+  outerRadius: number,
+): Point[] => {
+  if (sides < 3)
+    throw new Error('Star must have at least three sides.');
+
+  const points: Point[] = [];
+  const angleStep = Math.PI / sides;
+  const startAngle = -Math.PI / 2;
+
+  const [cx, cy] = center;
+
+  for (let i = 0; i < sides * 2; i++) {
+    const isOuter = i % 2 === 0;
+    const radius = isOuter ? outerRadius : innerRadius;
+    const angle = startAngle + i * angleStep;
+    const x = cx + radius * Math.cos(angle);
+    const y = cy + radius * Math.sin(angle);
+    points.push([x, y]);
   }
 
-  const center: Point = [
+  return points;
+};
+
+export const getBoundingBoxCenter = (points: Point[]): Point => {
+  let xMin = Infinity;
+  let xMax = -Infinity;
+  let yMin = Infinity;
+  let yMax = -Infinity;
+
+  for (const [x, y] of points) {
+    if (x < xMin) xMin = x;
+    if (x > xMax) xMax = x;
+    if (y < yMin) yMin = y;
+    if (y > yMax) yMax = y;
+  }
+
+  return [
     (xMin + xMax) / 2,
     (yMin + yMax) / 2,
   ];
-
-  return { center, points };
 };

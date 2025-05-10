@@ -2,10 +2,10 @@
 
 import type { PackCardData } from 'model/packCardData';
 import { createCardBack, createCardFront, createCardMask, createCardSvg, createGroup, type DrawCardOpts } from './drawBaseCard';
-import { Circle, Path, type G, type Svg } from '@svgdotjs/svg.js';
+import { Circle, Path, Polygon, type G, type Svg } from '@svgdotjs/svg.js';
 import { loadMazeDrawGrid, type MazeDrawGrid, type MazeDrawPath } from './drawMazeCardGrid';
 import { getFill, getStroke } from './svgStyles';
-import { type Point } from './geometry';
+import { getPolygonPoints, getStarPoints, type Point } from './geometry';
 import { SvgPath } from './svgPath';
 import { edgeToDir, joints, jointToSlope, type CardColorSelect } from 'db';
 import chroma from 'chroma-js';
@@ -79,14 +79,14 @@ const createMazeChips = (
       color.oklch_c - 0.005,
       color.oklch_h,
     ).css('oklch');
-    const fill = getFill(lch);
 
-    const shape = new Circle()
+    const circle = new Circle()
+      .id(`maze-chip-${i}`)
       .center(...point)
-      .fill(fill)
+      .fill(getFill(lch))
       .radius(radius);
 
-    group.add(shape);
+    group.add(circle);
   }
 
   return group;
