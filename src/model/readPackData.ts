@@ -89,6 +89,8 @@ export async function readPackData(
   });
   if (!layout) throw new Error(`Layout ${layoutId} not found`);
 
+  const layoutTiles = await db.query.layoutTileTable.findMany();
+
   const cardColors = await db.query.cardColorTable.findMany({
     where: (cardColors, { inArray }) => inArray(cardColors.id, cardColorIds),
   });
@@ -129,6 +131,7 @@ export async function readPackData(
 
     layout,
     layoutCards,
+    layoutTiles,
 
     maze,
     mazeCards,

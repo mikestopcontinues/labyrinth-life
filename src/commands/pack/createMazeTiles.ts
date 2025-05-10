@@ -13,6 +13,7 @@ export const createMazeTiles = (
       hex,
       insert: {
         maze_card_id: hex.card.id!,
+        layout_tile_id: hex.layoutTile.id,
         qrs_q: hex.q,
         qrs_r: hex.r,
         qrs_s: hex.s,

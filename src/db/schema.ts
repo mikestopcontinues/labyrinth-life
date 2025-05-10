@@ -286,6 +286,7 @@ export type MazeCardInsert = typeof mazeCardTable.$inferInsert;
 export const mazeTileTable = sqliteTable('maze_tile', {
   id: int().primaryKey(),
   maze_card_id: int().notNull().references(() => mazeCardTable.id),
+  layout_tile_id: int().notNull().references(() => layoutTileTable.id),
   qrs_q: int().notNull(),
   qrs_r: int().notNull(),
   qrs_s: int().notNull(),
@@ -298,6 +299,10 @@ export const mazeTileRel = relations(mazeTileTable, ({ one, many }) => ({
   maze_card: one(mazeCardTable, {
     references: [mazeCardTable.id],
     fields: [mazeTileTable.maze_card_id],
+  }),
+  layout_tile: one(layoutTileTable, {
+    references: [layoutTileTable.id],
+    fields: [mazeTileTable.layout_tile_id],
   }),
   maze_paths: many(mazePathTable, {
     relationName: 'tiles',

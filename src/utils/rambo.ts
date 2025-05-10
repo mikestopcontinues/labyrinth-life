@@ -58,6 +58,24 @@ export const uniqueItems = <T>(items: T[]): T[] => {
   return Array.from(new Set(items));
 };
 
+export const uniqueItemsBy = <T, U>(
+  items: T[],
+  keyFn: (item: T) => U,
+): T[] => {
+  const seen = new Set<U>();
+  const unique: T[] = [];
+
+  for (const item of items) {
+    const key = keyFn(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(item);
+    }
+  }
+
+  return unique;
+};
+
 export const repeatTimes = <T>(
   times: number,
   fn: (i: number) => T,
@@ -114,4 +132,20 @@ export const ascendSort = <T>(sortFn: (v: T) => number) => {
 
 export const isNum = (x: unknown): x is number => {
   return typeof x === 'number';
+};
+
+export const once = <
+  T extends (...args: never[]) => R,
+  R,
+>(fn: T): T => {
+  const cache: { value?: R } = {};
+
+  return (() => {
+    if (cache?.value) {
+      return cache.value;
+    }
+
+    cache.value = fn();
+    return cache.value;
+  }) as T;
 };

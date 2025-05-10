@@ -5,6 +5,7 @@ import { readPackData } from 'model/readPackData';
 import { drawGameCard } from './drawGameCard';
 import { drawCardOpts } from './drawBaseCard';
 import { writeSvg } from './svg';
+import { drawMazeCard } from './drawMazeCard';
 
 // fns
 
@@ -18,13 +19,17 @@ export async function draw(
 ): Promise<void> {
   const packData = await readPackData(packId, db);
 
+  let i = 1;
   for (const cardData of packData.packCardData()) {
-    const id = cardData.gamePowers
-      .map(p => p.name)
-      .sort().join('-');
+    const id = `${i++}`.padStart(3, '0');
+    const powers = cardData.gamePowers
+      .map(p => p.name).sort().join('-');
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/game-${id}.svg`, gameCard, {
+    await writeSvg(`./.out/game/${id}-${powers}.svg`, gameCard);
+
+    const mazeCard = drawMazeCard(drawCardOpts, cardData);
+    await writeSvg(`./.out/maze/${id}.svg`, mazeCard, {
       optimize: false,
       format: true,
     });

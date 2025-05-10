@@ -160,4 +160,14 @@ export class RolePowerHeap {
 
     this.roleHeap.remove(role);
   }
+
+  clear() {
+    this.roleHeap = new IndexedMinHeap();
+    this.powerHeap = new IndexedMinHeap();
+    this.powerRoleMap.clear();
+
+    for (const role of this.roles) {
+      this.insert(role);
+    }
+  }
 }

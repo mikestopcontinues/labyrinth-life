@@ -126,3 +126,20 @@ type DirJoints = typeof dirJoints;
 export const dirToJoint = <T extends EdgeDir>(dir: T): DirJoints[T] => {
   return dirJoints[dir];
 };
+
+export const jointToSlope = (joint: Joint): number => {
+  switch (joint) {
+    case JOINT.NW: // 330 degrees
+      return Math.tan((11 * Math.PI) / 6);
+    case JOINT.NE: // 30 degrees
+      return Math.tan(Math.PI / 6);
+    case JOINT.E: // 90 degrees
+      return Math.tan(Math.PI / 2);
+    case JOINT.SE: // 150 degrees
+      return Math.tan((5 * Math.PI) / 6);
+    case JOINT.SW: // 210 degrees
+      return Math.tan((7 * Math.PI) / 6);
+    case JOINT.W: // 270 degrees
+      return Math.tan((3 * Math.PI) / 2);
+  }
+};

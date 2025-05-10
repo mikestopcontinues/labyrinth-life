@@ -7,7 +7,7 @@ import { unseeded } from 'utils/random';
 
 // fns
 
-const getMazeTileDir = (hex: MazeTileHex): Direction.N | Direction.S => {
+export const getMazeTileDir = (hex: MazeTileHex): Direction.N | Direction.S => {
   const { col: x, row: y } = hexToOffset({
     offset: hex.offset,
     isPointy: hex.isPointy,

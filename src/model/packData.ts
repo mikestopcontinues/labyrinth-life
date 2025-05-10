@@ -1,7 +1,8 @@
 // import
 
-import { type CardColorSelect, type CardSpinSelect, type GameCardSelect, type GamePowerSelect, type GameRoleSelect, type GameTileSelect, type LayoutCardSelect, type LayoutSelect, type MazeCardSelect, type MazeChipSelect, type MazePathSelect, type MazeSelect, type MazeTileSelect, type PackCardSelect, type PackSelect } from 'db';
+import { type CardColorSelect, type CardSpinSelect, type GameCardSelect, type GamePowerSelect, type GameRoleSelect, type GameTileSelect, type LayoutCardSelect, type LayoutSelect, type LayoutTileSelect, type MazeCardSelect, type MazeChipSelect, type MazePathSelect, type MazeSelect, type MazeTileSelect, type PackCardSelect, type PackSelect } from 'db';
 import { PackCardData } from './packCardData';
+import { uniqueItemsBy } from 'utils/rambo';
 
 // types
 
@@ -16,6 +17,7 @@ export type PackDataOpts = {
 
   layout: LayoutSelect;
   layoutCards: LayoutCardSelect[];
+  layoutTiles: LayoutTileSelect[];
 
   maze: MazeSelect;
   mazeCards: MazeCardSelect[];
@@ -44,6 +46,9 @@ export class PackData implements PackDataOpts {
   readonly layout: LayoutSelect;
   readonly layoutCards: LayoutCardSelect[];
   readonly layoutCardById = new Map<number, LayoutCardSelect>();
+
+  readonly layoutTiles: LayoutTileSelect[];
+  readonly layoutTileById = new Map<number, LayoutTileSelect>();
 
   readonly maze: MazeSelect;
   readonly mazeCards: MazeCardSelect[];
@@ -95,6 +100,11 @@ export class PackData implements PackDataOpts {
       this.layoutCardById.set(card.id, card);
     });
 
+    this.layoutTiles = opts.layoutTiles;
+    this.layoutTiles.forEach((tile) => {
+      this.layoutTileById.set(tile.id, tile);
+    });
+
     this.maze = opts.maze;
 
     this.mazeCards = opts.mazeCards;
@@ -112,7 +122,7 @@ export class PackData implements PackDataOpts {
       this.mazeTileById.set(tile.id, tile);
     });
 
-    this.mazePaths = opts.mazePaths;
+    this.mazePaths = uniqueItemsBy(opts.mazePaths, p => p.id);
     this.mazePaths.forEach((path) => {
       this.mazePathById.set(path.id, path);
     });

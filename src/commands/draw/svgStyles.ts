@@ -7,7 +7,7 @@ import type { FillData, StrokeData } from '@svgdotjs/svg.js';
 export const WHITE = '#ffffff';
 export const BLACK = '#000000';
 export const TRANSPARENT = 'transparent';
-export const PATH_COLOR = '#cccccc';
+export const PATH_COLOR = '#bbbbbb';
 
 // fns
 
