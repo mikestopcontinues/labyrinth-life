@@ -1,13 +1,14 @@
 // import
 
 import type { FillData, StrokeData } from '@svgdotjs/svg.js';
+import chroma from 'chroma-js';
 
 // vars
 
+export const TRANSPARENT = 'transparent';
 export const WHITE = '#ffffff';
 export const BLACK = '#000000';
-export const TRANSPARENT = 'transparent';
-export const PATH_COLOR = '#bbbbbb';
+export const PATH_COLOR = chroma.oklch(0.7675, 0.005, 360 * 8 / 16).css('oklch');
 
 // fns
 

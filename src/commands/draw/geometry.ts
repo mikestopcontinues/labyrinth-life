@@ -154,3 +154,43 @@ export const getTangentEdge = (
 
   throw new Error('Exactly one side must be defined');
 };
+
+export const getPolygonPoints = (
+  radius: number,
+  sides: number
+): { center: Point; points: Point[] } => {
+  if (sides < 3) throw new Error('Polygon must have at least 3 sides.');
+
+  const angleStep = (2 * Math.PI) / sides;
+  const startAngle = -Math.PI / 2;
+  const points: Point[] = [];
+
+  // Generate points
+  for (let i = 0; i < sides; i++) {
+    const angle = startAngle + i * angleStep;
+    const x = radius * Math.cos(angle);
+    const y = radius * Math.sin(angle);
+    points.push([x, y]);
+  }
+
+  // Initialize bounding box with the first point
+  let xMin = points[0]![0];
+  let xMax = points[0]![0];
+  let yMin = points[0]![1];
+  let yMax = points[0]![1];
+
+  // Single loop to compute bounding box
+  for (const p of points) {
+    if (p[0] < xMin) xMin = p[0];
+    if (p[0] > xMax) xMax = p[0];
+    if (p[1] < yMin) yMin = p[1];
+    if (p[1] > yMax) yMax = p[1];
+  }
+
+  const center: Point = [
+    (xMin + xMax) / 2,
+    (yMin + yMax) / 2,
+  ];
+
+  return { center, points };
+};
