@@ -29,7 +29,7 @@ export async function draw(
     await writeSvg(`./.out/game/${id}-${powers}.svg`, gameCard);
 
     const mazeCard = drawMazeCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/maze/${id}.svg`, mazeCard, {
+    await writeSvg(`./.out/maze/${id}-${powers}.svg`, mazeCard, {
       optimize: false,
       format: true,
     });

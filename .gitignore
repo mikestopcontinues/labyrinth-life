@@ -5,3 +5,4 @@ drizzle
 sqlite.db
 .DS_Store
 temp.svg
+*.tsbuildinfo

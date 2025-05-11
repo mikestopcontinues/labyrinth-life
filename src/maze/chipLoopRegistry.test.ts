@@ -55,9 +55,9 @@ describe('new ChipLoopRegistry()', () => {
     ] satisfies ChipLoopInc;
 
     const results = [
-      registry.generate(loop)[5],
-      registry.generate(loop)[5],
-      registry.generate(loop)[5],
+      registry.generate(loop)![5],
+      registry.generate(loop)![5],
+      registry.generate(loop)![5],
     ];
     expect(() => registry.generate(loop)).toThrowError();
 

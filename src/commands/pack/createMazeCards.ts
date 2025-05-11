@@ -1,8 +1,8 @@
 // import
 
 import type { DbClient, Joint } from 'db';
-import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS, table } from 'db';
-import { createChipLoopRegistry, type Chip, type ChipLoop, type Spin } from 'maze/chipLoopRegistry';
+import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS, table, edges, edgeToDir } from 'db';
+import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc, type Spin } from 'maze/chipLoopRegistry';
 import { MazeCardGrid, type MazeCardHex } from 'maze/mazeGrid';
 import { unseeded } from 'utils/random';
 
@@ -14,6 +14,72 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
   return spin === -1 ? undefined : spin as Spin;
 };
 
+const findMatchingSpin = (
+  loopInc: ChipLoopInc,
+  loop: ChipLoop,
+) => {
+  // add loop using the correct spin
+  let spinAt: Spin | undefined;
+  let chipAt: Spin = 0;
+
+  for (const [i, chip] of loopInc.entries()) {
+    if (!chip) continue;
+    spinAt = getChipSpin(loop, chip);
+
+    if (spinAt === undefined) {
+      throw new Error('Chip not found in "matching" pattern!');
+    }
+
+    chipAt = i as Spin;
+    break;
+  }
+
+  let spin = spinAt ?? unseeded.int(0, 6) as Spin;
+  spin = (HEX_JOINTS + chipAt - spin) % HEX_JOINTS as Spin;
+
+  return spin;
+};
+
+const hasDuplicates = (loop: ChipLoopInc): boolean => {
+  const seenInc = new Set<number>();
+
+  for (const chip of loop) {
+    if (!chip) continue;
+    if (seenInc.has(chip.id)) {
+      return true;
+    }
+    seenInc.add(chip.id);
+  }
+
+  return false;
+};
+
+const hasValidNeighbors = (
+  grid: MazeCardGrid,
+  hex: MazeCardHex,
+  loop: ChipLoop,
+  loopInc: ChipLoopInc,
+): boolean => {
+  const spin = findMatchingSpin(loopInc, loop);
+  hex.setChipLoop(loop, spin);
+
+  for (const edge of edges) {
+    const neighbor = grid.neighborOf(hex, edgeToDir(edge), {
+      allowOutside: false,
+    });
+    if (!neighbor) continue;
+
+    const loop = neighbor.getChipLoop(false);
+    if (hasDuplicates(loop)) {
+      hex.resetChipLoop();
+      return false;
+    }
+  }
+
+  hex.resetChipLoop();
+  return true;
+};
+
 export const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
@@ -22,36 +88,25 @@ export const createMazeCards = (
 
   let attempt = 1;
   attempt: while (true) {
+    let i = 0;
     for (const hex of grid) {
+      i++;
       // pick a loop
-      const hexPattern = hex.getChipLoop();
-      const loop = chipRegistry.generate(hexPattern);
+      const chipLoopInc = hex.getChipLoop();
+      const loop = chipRegistry.generate(chipLoopInc, (loop, loopInc) => {
+        return hasValidNeighbors(grid, hex, loop, loopInc);
+      });
 
+      // retry attempt if we can find a good loop
       if (!loop) {
-        console.warn(`Attempt ${attempt++} Error: No matching loop found!`);
+        console.warn(`Attempt ${attempt++} Error: No matching loop found!`, i);
         grid.resetChips();
         chipRegistry.reset();
         continue attempt;
       }
 
       // add loop using the correct spin
-      let spinAt: Spin | undefined;
-      let chipAt: Spin = 0;
-
-      for (const [i, chip] of hexPattern.entries()) {
-        if (!chip) continue;
-        spinAt = getChipSpin(loop, chip);
-
-        if (spinAt === undefined) {
-          throw new Error('Chip not found in "matching" pattern!');
-        }
-
-        chipAt = i as Spin;
-        break;
-      }
-
-      let spin = spinAt ?? unseeded.int(0, 6) as Spin;
-      spin = (HEX_JOINTS + chipAt - spin) % HEX_JOINTS as Spin;
+      const spin = findMatchingSpin(chipLoopInc, loop);
       hex.setChipLoop(loop, spin);
     }
 

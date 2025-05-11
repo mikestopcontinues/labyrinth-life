@@ -1,6 +1,7 @@
 // import
 
 import { HEX_JOINTS, type MazeChipSelect } from 'db';
+import { unseeded } from 'utils/random';
 
 // types
 
@@ -13,7 +14,7 @@ export type Spin = 0 | 1 | 2 | 3 | 4 | 5;
 // fns
 
 function getChipBit(chip: Chip): number {
-  return chip.id + 1;
+  return chip.id;
 }
 
 function getChipLoopKey(loop: ChipLoop): ChipLoopKey {
@@ -57,7 +58,7 @@ class ChipLoopRegistry {
     }
   }
 
-  private add(loop: ChipLoop) {
+  add(loop: ChipLoop) {
     loop = normalizeChipLoop(loop);
     const key = getChipLoopKey(loop);
     this.registry.add(key);
@@ -73,20 +74,27 @@ class ChipLoopRegistry {
     this.registry.clear();
   }
 
-  generate(loop: ChipLoopInc): ChipLoop {
-    loop = loop.slice() as ChipLoopInc;
+  generate(
+    loopInc: ChipLoopInc,
+    checkLoop: (loop: ChipLoop, loopInc: ChipLoopInc) => boolean = () => true,
+  ): ChipLoop | undefined {
+    loopInc = loopInc.slice() as ChipLoopInc;
 
-    if (isFullChipLoop(loop)) {
-      if (this.has(loop)) {
+    if (isFullChipLoop(loopInc)) {
+      if (this.has(loopInc)) {
         throw new Error('Loop already exists.');
       }
 
-      this.add(loop);
-      return loop;
+      if (!checkLoop(loopInc, loopInc)) {
+        throw new Error('Loop is invalid.');
+      }
+
+      this.add(loopInc);
+      return loopInc;
     }
 
     let mask = 0;
-    for (const chip of loop) {
+    for (const chip of loopInc) {
       if (chip) {
         mask |= 1 << getChipBit(chip);
       }
@@ -94,7 +102,7 @@ class ChipLoopRegistry {
 
     const missingIxs: number[] = [];
     for (let i = 0; i < HEX_JOINTS; i++) {
-      if (!loop[i]) {
+      if (!loopInc[i]) {
         missingIxs.push(i);
       }
     }
@@ -103,30 +111,31 @@ class ChipLoopRegistry {
       idx: number,
       mask: number,
     ): ChipLoop | undefined => {
+      console.log(loopInc.map(c => c?.id ?? null));
       if (idx === missingIxs.length) {
-        return normalizeChipLoop(loop as ChipLoop);
+        return normalizeChipLoop(loopInc as ChipLoop);
       }
 
-      for (const chip of this.chips.values()) {
+      for (const chip of unseeded.shuffle([...this.chips.values()])) {
         const chipBit = 1 << getChipBit(chip);
 
         if (mask & chipBit) {
           continue;
         }
 
-        loop[missingIxs[idx] as number] = chip;
+        loopInc[missingIxs[idx] as number] = chip;
 
         const res = fillChipLoop(idx + 1, mask | chipBit);
-        if (res && !this.has(res)) return res;
+        if (res && !this.has(res) && checkLoop(res, loopInc)) return res;
 
-        loop[missingIxs[idx] as number] = undefined;
+        loopInc[missingIxs[idx] as number] = undefined;
       }
     };
 
     const result = fillChipLoop(0, mask);
 
     if (!result) {
-      throw new Error('No valid loop found.');
+      return undefined;
     }
 
     this.add(result);

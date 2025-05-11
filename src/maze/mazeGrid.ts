@@ -4,6 +4,7 @@ import { defineHex, Direction, Grid, hexToOffset, Orientation } from 'honeycomb-
 import type { Chip, ChipLoop, ChipLoopInc, Spin } from './chipLoopRegistry';
 import { edges, edgeToDir, flipEdge, HEX_JOINTS, joints, jointToDirs, type Edge, type EdgeType, type Joint, type LayoutCardSelect, type LayoutTileSelect, type MazeSelect } from 'db';
 import { unseeded } from 'utils/random';
+import { weightedPick } from 'utils/weighted';
 
 // fns
 
@@ -80,7 +81,11 @@ export class MazeCardHex extends defineHex({
     this.chips = { loop, spin };
   }
 
-  getChipLoop(): ChipLoopInc {
+  resetChipLoop(): void {
+    this.chips = undefined;
+  }
+
+  getChipLoop(save = true): ChipLoopInc {
     return joints.map((joint): Chip | undefined => {
       if (this.getChipAt(joint)) {
         return this.getChipAt(joint);
@@ -92,7 +97,7 @@ export class MazeCardHex extends defineHex({
           ?.getChipAt(j);
         if (!found) continue;
 
-        this.joints.set(joint, found);
+        if (save) this.joints.set(joint, found);
         break;
       }
 
@@ -377,9 +382,12 @@ export class MazeWalker {
 
   private stepForward(): boolean {
     // pick a random possible path
-    const paths = this.getUnvisitedPathsOf(this.getCurrent()!);
-    const path = unseeded.item(paths);
-    if (!path) return false;
+    const current = this.getCurrent()!;
+    const paths = this.getUnvisitedPathsOf(current);
+    if (!paths.length) return false;
+    const path = weightedPick(paths, (path) => {
+      return path.getOther(current)?.card === current.card ? 2 : 1;
+    }, { random: unseeded.random })()!;
 
     // advance to the next tile
     path.status = 'path';
