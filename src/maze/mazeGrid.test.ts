@@ -107,7 +107,7 @@ describe('new MazeCardGrid()', () => {
     ]);
 
     expect(hex1.getChipLoop()).toEqual([
-      chips[0], undefined, chips[1], undefined, undefined, chips[0]
+      chips[0], undefined, chips[1], undefined, undefined, undefined
     ]);
 
     mazeGrid.resetChips();
@@ -132,12 +132,6 @@ describe('new MazeCardGrid()', () => {
       expect(hex.getEntryTiles()).lengthOf(entryHex ? 8 : 0);
       expect(hex.getExitTiles()).lengthOf(entryHex ? 0 : 8);
     });
-  });
-});
-
-describe('new MazeTileHex()', () => {
-  test('', () => {
-
   });
 });
 

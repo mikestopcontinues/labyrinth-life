@@ -2,7 +2,7 @@
 
 import type { Random } from './random';
 
-import { describe, test, expect, beforeAll } from 'vitest';
+import { describe, test, expect, beforeEach } from 'vitest';
 
 import { uniqueItems, repeatTimes } from './rambo';
 
@@ -13,7 +13,7 @@ import { seedRandom, unseeded } from './random';
 describe('seedRandom(seed)', () => {
   let seeded: Random;
 
-  beforeAll(() => {
+  beforeEach(() => {
     seeded = seedRandom('seed');
   });
 
@@ -30,15 +30,15 @@ describe('seedRandom(seed)', () => {
 
       expect(result).toStrictEqual([
         true,
-        false,
-        true,
-        true,
-        false,
         true,
         false,
         true,
         true,
         false,
+        true,
+        false,
+        true,
+        true,
       ]);
     });
   });
@@ -166,9 +166,9 @@ describe('seedRandom(seed)', () => {
       expect(result).toStrictEqual([
         false,
         false,
-        false,
-        false,
         true,
+        false,
+        false,
         true,
         true,
         true,
@@ -185,11 +185,11 @@ describe('seedRandom(seed)', () => {
       expect(result).toStrictEqual([
         false,
         false,
+        true,
         false,
         false,
         true,
         true,
-        false,
         true,
         true,
         true,
@@ -201,7 +201,7 @@ describe('seedRandom(seed)', () => {
     test('returns sum of dice rolls', () => {
       const result = repeatTimes(10, () => seeded.roll(2, 6));
 
-      expect(result).toStrictEqual([7, 7, 8, 10, 6, 11, 7, 4, 10, 6]);
+      expect(result).toStrictEqual([10, 5, 8, 5, 11, 3, 6, 8, 4, 7]);
     });
   });
 
@@ -209,7 +209,7 @@ describe('seedRandom(seed)', () => {
     test('returns success if sum beats target', () => {
       const result = repeatTimes(10, () => seeded.rollFor(2, 6, 7));
 
-      expect(result).toStrictEqual([true, false, true, true, false, true, true, false, true, false]);
+      expect(result).toStrictEqual([true, false, true, false, true, false, false, true, false, false]);
     });
   });
 
@@ -218,7 +218,7 @@ describe('seedRandom(seed)', () => {
       const items = ['a', 'b', 'c', 'd', 'e'];
       const res = seeded.shuffle(items);
 
-      expect(res).toStrictEqual(['a', 'c', 'b', 'd', 'e']);
+      expect(res).toStrictEqual(['e', 'b', 'a', 'd', 'c']);
     });
   });
 
@@ -227,7 +227,7 @@ describe('seedRandom(seed)', () => {
       const items = { a: 1, b: 2, c: 3, d: 4, e: 5 };
       const res = seeded.ruffle(items);
 
-      expect(Object.keys(res)).toStrictEqual(['e', 'c', 'b', 'd', 'a']);
+      expect(Object.keys(res)).toStrictEqual(['e', 'b', 'a', 'd', 'c']);
     });
   });
 

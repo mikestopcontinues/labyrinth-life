@@ -8,7 +8,12 @@ import fs from 'node:fs/promises';
 // test
 
 vi.mock('node:fs/promises', () => {
-  return { default: { writeFile: vi.fn() } };
+  return {
+    default: {
+      writeFile: vi.fn(),
+      mkdir: vi.fn(),
+    },
+  };
 });
 
 describe('createSvg()', () => {
@@ -52,10 +57,7 @@ describe('stringifySvg()', () => {
 
     await expect(stringifySvg(svg))
       .resolves.toMatchInlineSnapshot(`
-      "<svg xmlns="http://www.w3.org/2000/svg">
-        <path fill="red" d="M0 0h100v100H0z" />
-      </svg>
-      "
+      "<svg xmlns="http://www.w3.org/2000/svg"><path fill="red" d="M0 0h100v100H0z"/></svg>"
     `);
   });
 });
@@ -67,7 +69,7 @@ describe('writeSvg()', () => {
 
     expect(spy).toBeCalledWith(
       './test.svg',
-      `<svg xmlns="http://www.w3.org/2000/svg" />\n`,
+      `<svg xmlns="http://www.w3.org/2000/svg"/>`,
     );
   });
 });

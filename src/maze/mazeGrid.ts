@@ -43,7 +43,7 @@ export class MazeCardHex extends defineHex({
 
   readonly tiles = new Set<MazeTileHex>();
   readonly joints = new Map<Joint, Chip>();
-  chips?: { loop: ChipLoop; spin: Spin };
+  private chips?: { loop: ChipLoop; spin: Spin };
 
   id?: number;
 
@@ -65,6 +65,14 @@ export class MazeCardHex extends defineHex({
     return hex;
   }
 
+  setChipLoop(loop: ChipLoop, spin: Spin): void {
+    this.chips = { loop, spin };
+  }
+
+  resetChipLoop(): void {
+    this.chips = undefined;
+  }
+
   getChipAt(joint: Joint): Chip | undefined {
     if (this.chips) {
       const chipAt = joints.indexOf(joint) as Spin;
@@ -77,15 +85,7 @@ export class MazeCardHex extends defineHex({
     return this.joints.get(joint);
   }
 
-  setChipLoop(loop: ChipLoop, spin: Spin): void {
-    this.chips = { loop, spin };
-  }
-
-  resetChipLoop(): void {
-    this.chips = undefined;
-  }
-
-  getChipLoop(save = true): ChipLoopInc {
+  getChipLoop(): ChipLoopInc {
     return joints.map((joint): Chip | undefined => {
       if (this.getChipAt(joint)) {
         return this.getChipAt(joint);
@@ -97,7 +97,6 @@ export class MazeCardHex extends defineHex({
           ?.getChipAt(j);
         if (!found) continue;
 
-        if (save) this.joints.set(joint, found);
         break;
       }
 

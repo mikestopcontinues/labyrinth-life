@@ -69,7 +69,7 @@ const hasValidNeighbors = (
     });
     if (!neighbor) continue;
 
-    const loop = neighbor.getChipLoop(false);
+    const loop = neighbor.getChipLoop();
     if (hasDuplicates(loop)) {
       hex.resetChipLoop();
       return false;
@@ -85,6 +85,11 @@ export const createMazeCards = (
   mazeChips: Chip[],
 ): Array<{ hex: MazeCardHex; insert: MazeCardInsert }> => {
   const chipRegistry = createChipLoopRegistry(mazeChips);
+  const steps: Array<{
+    hex: MazeCardHex;
+    loopInc: ChipLoopInc;
+    loop: ChipLoop;
+  }> = [];
 
   let attempt = 1;
   attempt: while (true) {

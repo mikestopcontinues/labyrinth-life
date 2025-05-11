@@ -1,6 +1,7 @@
 // import
 
 import { HEX_JOINTS, type MazeChipSelect } from 'db';
+import { Bitmask } from 'utils/bitmask';
 import { unseeded } from 'utils/random';
 
 // types
@@ -93,10 +94,10 @@ class ChipLoopRegistry {
       return loopInc;
     }
 
-    let mask = 0;
+    const mask = new Bitmask(getChipBit);
     for (const chip of loopInc) {
       if (chip) {
-        mask |= 1 << getChipBit(chip);
+        mask.add(chip);
       }
     }
 
@@ -109,26 +110,27 @@ class ChipLoopRegistry {
 
     const fillChipLoop = (
       idx: number,
-      mask: number,
+      mask: Bitmask<Chip>,
     ): ChipLoop | undefined => {
       console.log(loopInc.map(c => c?.id ?? null));
       if (idx === missingIxs.length) {
         return normalizeChipLoop(loopInc as ChipLoop);
       }
 
-      for (const chip of unseeded.shuffle([...this.chips.values()])) {
-        const chipBit = 1 << getChipBit(chip);
-
-        if (mask & chipBit) {
+      const shuffled = unseeded.shuffle([...this.chips.values()]);
+      for (const chip of shuffled) {
+        if (mask.has(chip)) {
           continue;
         }
 
         loopInc[missingIxs[idx] as number] = chip;
+        mask.add(chip);
 
-        const res = fillChipLoop(idx + 1, mask | chipBit);
+        const res = fillChipLoop(idx + 1, mask);
         if (res && !this.has(res) && checkLoop(res, loopInc)) return res;
 
         loopInc[missingIxs[idx] as number] = undefined;
+        mask.remove(chip);
       }
     };
 

@@ -1,7 +1,7 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc } from './chipLoopRegistry';
+import { createChipLoopRegistry, type Chip, type ChipLoopInc } from './chipLoopRegistry';
 
 // vars
 
@@ -42,10 +42,10 @@ describe('new ChipLoopRegistry()', () => {
     ] satisfies ChipLoopInc;
 
     expect(registry.generate(loop)).toEqual(expected);
-    expect(() => registry.generate(loop)).toThrowError();
+    expect(registry.generate(loop)).toBeUndefined();
     registry.reset();
     expect(registry.generate(loop)).toEqual(expected);
-    expect(() => registry.generate(loop)).toThrowError();
+    expect(registry.generate(loop)).toBeUndefined();
   });
 
   test('it works with multiple options', () => {
@@ -59,7 +59,7 @@ describe('new ChipLoopRegistry()', () => {
       registry.generate(loop)![5],
       registry.generate(loop)![5],
     ];
-    expect(() => registry.generate(loop)).toThrowError();
+    expect(registry.generate(loop)).toBeUndefined();
 
     expect(results).toContain(chips[5]);
     expect(results).toContain(chips[6]);
@@ -83,7 +83,7 @@ describe('new ChipLoopRegistry()', () => {
     ] satisfies ChipLoopInc;
 
     expect(registry.generate(loop1)).toEqual(expected);
-    expect(() => registry.generate(loop2)).toThrowError();
-    expect(() => registry.generate(loop3)).toThrowError();
+    expect(registry.generate(loop2)).toBeUndefined();
+    expect(registry.generate(loop3)).toBeUndefined();
   });
 });
