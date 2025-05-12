@@ -41,7 +41,7 @@ export const pickExtraCards = (
   const pick = weightedPick(loops, weights, { unique: true, random });
   const res: Loop[] = [];
 
-  while (res.length < count) {
+  while (res.length < count && pick.values) {
     res.push(pick()!);
   }
 

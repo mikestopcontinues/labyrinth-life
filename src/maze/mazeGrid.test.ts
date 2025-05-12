@@ -107,7 +107,7 @@ describe('new MazeCardGrid()', () => {
     ]);
 
     expect(hex1.getChipLoop()).toEqual([
-      chips[0], undefined, chips[1], undefined, undefined, undefined
+      chips[0], undefined, chips[1], undefined, undefined, chips[0],
     ]);
 
     mazeGrid.resetChips();

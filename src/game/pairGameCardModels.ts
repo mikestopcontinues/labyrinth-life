@@ -42,6 +42,12 @@ export class PowerLoopMap extends Map<Power, Set<Loop>> {
   hasPowerLoop(power: Power, loop: Loop): boolean {
     return this.get(power)!.has(loop);
   }
+
+  override clear(): void {
+    for (const power of this.powers) {
+      this.get(power)!.clear();
+    }
+  }
 }
 
 export class PowerCardsMap extends Map<Power, Set<Card>> {
@@ -162,6 +168,8 @@ export class RolePowerHeap {
   }
 
   clear() {
+    this.roles = unseeded.shuffle(this.roles);
+
     this.roleHeap = new IndexedMinHeap();
     this.powerHeap = new IndexedMinHeap();
     this.powerRoleMap.clear();

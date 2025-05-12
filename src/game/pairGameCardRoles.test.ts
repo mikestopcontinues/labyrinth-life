@@ -3,11 +3,11 @@
 import { describe, test, expect } from 'vitest';
 import { pickExtraCards, pairGameCardRoles, createCleanLoops, createCleanRoles, tryFirstPass } from './pairGameCardRoles';
 import { createRandom } from 'utils/random';
-import { PowerCardsMap, PowerLoopMap, RolePowerHeap, type Loop } from './pairGameCardModels';
+import { PowerLoopMap, RolePowerHeap, type Loop } from './pairGameCardModels';
 import { createGameTiles } from 'commands/seed/seedGameTiles';
 import { createGameCards } from 'commands/seed/seedGameCards';
 import { GAME_LOOPS, PACK_CARDS } from 'db';
-import { groupBy, repeatTimes } from 'utils/rambo';
+import { groupBy } from 'utils/rambo';
 import { createGamePowers } from 'commands/seed/seedGamePowers';
 import { createGameRoles } from 'commands/seed/seedGameRoles';
 import { createCardColors } from 'commands/seed/seedCardColors';
@@ -108,7 +108,7 @@ describe('tryFirstPass()', () => {
   });
 });
 
-describe.only('pairGameCardRoles()', () => {
+describe('pairGameCardRoles()', () => {
   test('basic test', () => {
     for (let i = 0; i < 10; i++) {
       const cards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles);
