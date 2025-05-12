@@ -59,16 +59,21 @@ class ChipLoopRegistry {
     }
   }
 
-  add(loop: ChipLoop) {
+  asKey(loop: ChipLoop): ChipLoopKey {
     loop = normalizeChipLoop(loop);
-    const key = getChipLoopKey(loop);
-    this.registry.add(key);
+    return getChipLoopKey(loop);
+  }
+
+  add(loop: ChipLoop) {
+    this.registry.add(this.asKey(loop));
+  }
+
+  remove(loop: ChipLoop) {
+    this.registry.delete(this.asKey(loop));
   }
 
   has(loop: ChipLoop): boolean {
-    loop = normalizeChipLoop(loop);
-    const key = getChipLoopKey(loop);
-    return this.registry.has(key);
+    return this.registry.has(this.asKey(loop));
   }
 
   reset() {
@@ -112,7 +117,6 @@ class ChipLoopRegistry {
       idx: number,
       mask: Bitmask<Chip>,
     ): ChipLoop | undefined => {
-      console.log(loopInc.map(c => c?.id ?? null));
       if (idx === missingIxs.length) {
         return normalizeChipLoop(loopInc as ChipLoop);
       }

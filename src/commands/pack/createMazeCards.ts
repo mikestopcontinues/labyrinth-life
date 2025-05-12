@@ -1,8 +1,9 @@
 // import
 
 import type { DbClient, Joint } from 'db';
-import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS, table, edges, edgeToDir } from 'db';
-import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc, type Spin } from 'maze/chipLoopRegistry';
+import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, HEX_JOINTS, table, edges, edgeToDir, PACK_CARDS } from 'db';
+import { IndexedMinHeap } from 'game/indexedMinHeap';
+import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc, type ChipLoopKey, type Spin } from 'maze/chipLoopRegistry';
 import { MazeCardGrid, type MazeCardHex } from 'maze/mazeGrid';
 import { unseeded } from 'utils/random';
 
@@ -84,38 +85,68 @@ export const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
 ): Array<{ hex: MazeCardHex; insert: MazeCardInsert }> => {
-  const chipRegistry = createChipLoopRegistry(mazeChips);
-  const steps: Array<{
+  const registry = createChipLoopRegistry(mazeChips);
+
+  const hexQ = new IndexedMinHeap<MazeCardHex>();
+  for (const hex of unseeded.shuffle(grid.toArray())) {
+    hexQ.insert(hex, 6);
+  }
+
+  type State = {
     hex: MazeCardHex;
-    loopInc: ChipLoopInc;
-    loop: ChipLoop;
-  }> = [];
+    heapVal: number;
+    tried: Set<ChipLoopKey>;
+    loop?: ChipLoop;
+  };
+  const stack: State[] = [];
+  let current: Omit<State, 'loop'> = {
+    hex: hexQ.peek()!.item,
+    heapVal: hexQ.pop()!.value,
+    tried: new Set<ChipLoopKey>(),
+  };
 
-  let attempt = 1;
-  attempt: while (true) {
-    let i = 0;
-    for (const hex of grid) {
-      i++;
-      // pick a loop
-      const chipLoopInc = hex.getChipLoop();
-      const loop = chipRegistry.generate(chipLoopInc, (loop, loopInc) => {
-        return hasValidNeighbors(grid, hex, loop, loopInc);
-      });
+  while (stack.length < PACK_CARDS) {
+    const { hex, heapVal, tried } = current;
+    const chipLoopInc = hex.getChipLoop();
+    const loop = registry.generate(chipLoopInc, (loop, loopInc) => {
+      return !tried.has(registry.asKey(loop))
+        && hasValidNeighbors(grid, hex, loop, loopInc);
+    });
 
-      // retry attempt if we can find a good loop
-      if (!loop) {
-        console.warn(`Attempt ${attempt++} Error: No matching loop found!`, i);
-        grid.resetChips();
-        chipRegistry.reset();
-        continue attempt;
+    // found a match, safe to advance
+    if (loop) {
+      tried.add(registry.asKey(loop));
+      stack.push({ hex, heapVal, loop, tried });
+      hex.setChipLoop(loop, findMatchingSpin(chipLoopInc, loop));
+
+      for (const otherHex of hex.genNeighbors()) {
+        if (hexQ.has(otherHex)) hexQ.adjust(otherHex, -1);
       }
 
-      // add loop using the correct spin
-      const spin = findMatchingSpin(chipLoopInc, loop);
-      hex.setChipLoop(loop, spin);
+      if (hexQ.size) current = {
+        hex: hexQ.peek()!.item,
+        heapVal: hexQ.pop()!.value,
+        tried: new Set<ChipLoopKey>(),
+      };
+
+      continue;
     }
 
-    break attempt;
+    // if no match, try to backtrack
+    if (stack.length === 0) {
+      throw new Error('No matching loop found!');
+    }
+
+    const { loop: lastLoop, ...last } = stack.pop()!;
+    last.hex.resetChipLoop();
+    registry.remove(lastLoop!);
+    hexQ.insert(last.hex, last.heapVal);
+
+    for (const otherHex of last.hex.genNeighbors()) {
+      if (hexQ.has(otherHex)) hexQ.adjust(otherHex, 1);
+    }
+
+    current = last;
   }
 
   return grid.toArray().map((hex) => {
@@ -125,7 +156,6 @@ export const createMazeCards = (
         maze_id: grid.maze.id,
         layout_card_id: hex.layoutCard.id,
         ...joints.reduce((acc, joint) => {
-          if (!hex.getChipAt(joint)) console.log(hex);
           acc[`chip_${joint}_id`] = hex.getChipAt(joint)!.id;
 
           return acc;

@@ -65,6 +65,16 @@ export class MazeCardHex extends defineHex({
     return hex;
   }
 
+  * genNeighbors(): Generator<MazeCardHex> {
+    const found = new Set<MazeCardHex>();
+
+    for (const edge of edges) {
+      const dir = edgeToDir(edge);
+      const neighbor = this.grid.neighborOf(this, dir, { allowOutside: false });
+      if (neighbor) yield neighbor;
+    }
+  }
+
   setChipLoop(loop: ChipLoop, spin: Spin): void {
     this.chips = { loop, spin };
   }
@@ -95,9 +105,7 @@ export class MazeCardHex extends defineHex({
         const found = this.grid
           .neighborOf(this, dir, { allowOutside: false })
           ?.getChipAt(j);
-        if (!found) continue;
-
-        break;
+        if (found) return found;
       }
 
       return this.getChipAt(joint);
