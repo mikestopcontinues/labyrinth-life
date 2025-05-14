@@ -21,7 +21,7 @@ export async function draw(
   const packData = await readPackData(packId, db);
 
   if (await fs.stat('./.out').catch(() => false)) {
-    await fs.rmdir('./.out', { recursive: true });
+    await fs.rm('./.out', { recursive: true });
   }
 
   let i = 1;
@@ -29,12 +29,13 @@ export async function draw(
     const id = `${i++}`.padStart(3, '0');
     const powers = cardData.gamePowers
       .map(p => p.name).sort().join('-');
+    const filename = `${id}-${powers}`;
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/game/${id}-${powers}.svg`, gameCard);
+    await writeSvg(`./.out/game/${filename}.svg`, gameCard);
 
     const mazeCard = drawMazeCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/maze/${id}-${powers}.svg`, mazeCard);
+    await writeSvg(`./.out/maze/${filename}.svg`, mazeCard);
   }
 }
 

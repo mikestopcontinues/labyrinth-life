@@ -12,7 +12,7 @@ vi.mock('node:fs/promises', () => {
     default: {
       writeFile: vi.fn(),
       mkdir: vi.fn(),
-      rmdir: vi.fn(),
+      rm: vi.fn(),
     },
   };
 });
