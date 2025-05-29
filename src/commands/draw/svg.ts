@@ -29,7 +29,7 @@ export const stringifySvg = async (
   opts?: SvgOpts,
 ): Promise<string> => {
   opts = {
-    optimize: true,
+    optimize: false,
     format: false,
     ...opts,
   };

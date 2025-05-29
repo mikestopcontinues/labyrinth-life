@@ -7,6 +7,7 @@ import { drawCardOpts } from './drawBaseCard';
 import { writeSvg } from './svg';
 import { drawMazeCard } from './drawMazeCard';
 import fs from 'node:fs/promises';
+import { drawStyleGuide } from './drawStyleGuide';
 
 // fns
 
@@ -24,12 +25,16 @@ export async function draw(
     await fs.rm('./.out', { recursive: true });
   }
 
+  const guide = drawStyleGuide(drawCardOpts, packData);
+  await writeSvg('./.out/style-guide.svg', guide);
+
   let i = 1;
   for (const cardData of packData.packCardData()) {
     const id = `${i++}`.padStart(3, '0');
     const powers = cardData.gamePowers
       .map(p => p.name).sort().join('-');
-    const filename = `${id}-${powers}`;
+    // const filename = `${powers}`;
+    const filename = `${id}`;
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
     await writeSvg(`./.out/game/${filename}.svg`, gameCard);

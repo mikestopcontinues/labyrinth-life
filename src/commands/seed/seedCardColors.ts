@@ -1,6 +1,8 @@
 // import
 
 import type { CardColorInsert } from 'db';
+import chroma from 'chroma-js';
+import { repeatTimes } from 'utils/rambo';
 
 // vars
 
@@ -37,7 +39,7 @@ export const createCardColors = (): CardColorInsert[] => {
       ...color,
       name: color.color,
       oklch_l: 0.625,
-      oklch_c: 0.1,
+      oklch_c: 0.09,
       oklch_h: i * 360 / 16,
     };
   });

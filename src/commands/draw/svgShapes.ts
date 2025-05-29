@@ -2,7 +2,7 @@
 
 import { Polygon } from '@svgdotjs/svg.js';
 import { HEX_JOINTS } from 'db';
-import { degToRad, type Point } from './geometry';
+import { degToRad, pointMean, type Point } from './geometry';
 
 // types
 
@@ -38,6 +38,17 @@ export const getHexPoints = (
 
 export const createHex = (radius: number, pointyTop = false): Polygon => {
   return new Polygon().plot(getHexPoints(radius, pointyTop));
+};
+
+export const createHexBadge = (radius: number): Polygon => {
+  const [p1, p2, p3,,, p0] = getHexPoints(radius);
+  return new Polygon().plot([
+    [0, 0],
+    pointMean(p0, p1),
+    p1,
+    p2,
+    pointMean(p2, p3),
+  ]);
 };
 
 export const getTrianglePoints = (radius: number): TrianglePoints => {

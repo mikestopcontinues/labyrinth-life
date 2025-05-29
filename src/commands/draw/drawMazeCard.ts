@@ -75,8 +75,8 @@ const createMazeChips = (
     const chip = grid.mazeChipLoop[i]!;
     const color = cardColorById.get(chip.color_id)!;
     const lch = chroma.oklch(
-      color.oklch_l + 0.15,
-      color.oklch_c - 0.005,
+      0.75,
+      color.oklch_c,
       color.oklch_h,
     ).css('oklch');
 
