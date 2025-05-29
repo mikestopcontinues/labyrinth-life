@@ -206,16 +206,18 @@ export const createGamePower = (
 
   const hexSizes = getGameHexSizes(opts);
   const stroke = getStroke(opts.gamePower.border, hexSizes.border);
-  const fontSize = hexSizes.radius * 0.21875 * 0.75;
-  const lineHeight = fontSize * 1.125;
-  const powerOffset = lineHeight * -3.5;
-  const blurbFontSize = fontSize * 0.875;
+
+  const powerFontSize = hexSizes.radius * 0.21875 * 0.71875;
+  const powerLineHeight = powerFontSize * 1.125;
+  const powerOffset = powerLineHeight * -3.625;
+
+  const blurbFontSize = hexSizes.radius * 0.21875 * 0.75 * 0.875;
   const blurbLineHeight = blurbFontSize * 1.125;
-  const blurbOffset1 = lineHeight * -2.5;
+  const blurbOffset1 = blurbLineHeight * -2.875;
   const blurbOffset2 = blurbOffset1 + blurbLineHeight;
 
   const blurbLines = power.blurb.trim().toLocaleLowerCase()
-    .replace(/( )([^ ]+)$/i, '\n$2').split('\n');
+    .replace(/( +)([^ ]+)$/i, '\n$2').split('\n');
 
   return createGroup(`game_power_${power.name}`)
     .add(
@@ -233,7 +235,7 @@ export const createGamePower = (
           'text-anchor': 'middle',
           'dominant-baseline': 'middle',
           'font-family': 'Avenir, Century Gothic, sans-serif',
-          'font-size': Math.round(fontSize),
+          'font-size': Math.round(powerFontSize),
           'font-weight': '600',
         })
         .text(power.name.trim().toLocaleUpperCase())
