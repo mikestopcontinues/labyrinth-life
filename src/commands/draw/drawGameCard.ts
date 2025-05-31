@@ -202,7 +202,7 @@ export const createGamePower = (
 ): G => {
   const l = power.color_id % 2 === 0 ? 0.8125 : 0.9375;
   const col = chroma.oklch(l, 0.095, color.oklch_h);
-  const fill = getFill(col.css('oklch'));
+  const fill = getFill(col.hex());
 
   const hexSizes = getGameHexSizes(opts);
   const stroke = getStroke(opts.gamePower.border, hexSizes.border);

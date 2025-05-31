@@ -9,7 +9,9 @@ import { drawMazeCard } from './drawMazeCard';
 import fs from 'node:fs/promises';
 import { drawStyleGuide } from './drawStyleGuide';
 
-// fns
+// vars
+
+const outDir = './build';
 
 // export
 
@@ -21,26 +23,23 @@ export async function draw(
 ): Promise<void> {
   const packData = await readPackData(packId, db);
 
-  if (await fs.stat('./.out').catch(() => false)) {
-    await fs.rm('./.out', { recursive: true });
+  if (await fs.stat(outDir).catch(() => false)) {
+    await fs.rm(outDir, { recursive: true });
   }
 
   const guide = drawStyleGuide(drawCardOpts, packData);
-  await writeSvg('./.out/style-guide.svg', guide);
+  await writeSvg(`${outDir}/style-guide.svg`, guide);
 
   let i = 1;
   for (const cardData of packData.packCardData()) {
     const id = `${i++}`.padStart(3, '0');
-    const powers = cardData.gamePowers
-      .map(p => p.name).sort().join('-');
-    // const filename = `${powers}`;
     const filename = `${id}`;
 
     const gameCard = drawGameCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/game/${filename}.svg`, gameCard);
+    await writeSvg(`${outDir}/game/game-${filename}.svg`, gameCard);
 
     const mazeCard = drawMazeCard(drawCardOpts, cardData);
-    await writeSvg(`./.out/maze/${filename}.svg`, mazeCard);
+    await writeSvg(`${outDir}/maze/maze-${filename}.svg`, mazeCard);
   }
 }
 

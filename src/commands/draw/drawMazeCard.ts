@@ -1,7 +1,7 @@
 // import
 
 import type { PackCardData } from 'model/packCardData';
-import { createCardBack, createCardFront, createCardMask, createCardSvg, createGroup, type DrawCardOpts } from './drawBaseCard';
+import { createCardBack, createCardBleed, createCardFront, createCardMask, createCardSvg, createGroup, type DrawCardOpts } from './drawBaseCard';
 import { Circle, Path, Polygon, type G, type Svg } from '@svgdotjs/svg.js';
 import { loadMazeDrawGrid, type MazeDrawGrid, type MazeDrawPath } from './drawMazeCardGrid';
 import { getFill, getStroke } from './svgStyles';
@@ -23,7 +23,7 @@ const getPathPoints = (
   opts: DrawCardOpts,
   path: MazeDrawPath,
 ): [Point, Point] => {
-  const mult = opts.card.radius / 24;
+  const mult = opts.card.innerRadius / 24;
   const tile1 = path.tile1;
   const grid = tile1.grid;
   const tile2 = grid.neighborOf(tile1, edgeToDir(path.edge1));
@@ -42,7 +42,7 @@ const getPathPoints = (
 
 const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid): G => {
   const group = createGroup('maze-paths');
-  const strokeWidth = opts.card.radius * strokeX * 1.5;
+  const strokeWidth = opts.card.innerRadius * strokeX * 1.5;
   const stroke = getStroke(opts.mazePath.fill, strokeWidth);
 
   for (const path of grid.genPaths()) {
@@ -67,7 +67,7 @@ const createMazeChips = (
   cardColorById: Map<number, CardColorSelect>,
 ): G => {
   const group = createGroup('maze-chips');
-  const hexGap = opts.card.radius / 24;
+  const hexGap = opts.card.innerRadius / 24;
   const radius = hexGap * 2 / 3;
   const points = getHexPoints(hexGap * 21);
 
@@ -78,7 +78,7 @@ const createMazeChips = (
       0.75,
       color.oklch_c,
       color.oklch_h,
-    ).css('oklch');
+    ).hex();
 
     const circle = new Circle()
       .id(`maze-chip-${i}`)
@@ -114,5 +114,8 @@ export const drawMazeCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
         .add(createMazePaths(opts, grid))
         .add(createMazeChips(opts, grid, data.cardColorById))
     )
-    .add(createCardFront(opts));
+    .add(createCardFront(opts))
+    .add(createCardBleed(opts));
+
+  // insertCardTemplate(card, opts);
 };

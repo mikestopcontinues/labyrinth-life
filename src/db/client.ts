@@ -3,6 +3,7 @@
 import { drizzle } from 'drizzle-orm/libsql';
 import { createClient, type Client } from '@libsql/client';
 import * as schema from './schema';
+import assert from 'assert';
 
 // types
 
@@ -19,13 +20,16 @@ type Tables = {
   ]: Schema[K]
 };
 
+// vars
+
+const dbUrl = process.env.DB_URL!;
+assert(dbUrl, 'DB_URL is required');
+
 // config
 
 export const db = drizzle<Schema, Client>({
   schema,
-  client: createClient({
-    url: process.env.DB_URL!,
-  }),
+  client: createClient({ url: dbUrl }),
 }) as DbClient;
 
 export const table: Tables = {
