@@ -2,14 +2,12 @@
 
 Labyrinth Life is a thoroughly over-engineered board game. Each copy of the game is entirely unique, featuring different procedurally-generated elements and personalization.
 
-## MVP Tasks
+## To Do
 
-- [ ] Convert colors for printing
-- [ ] Output cards to printer templates
+- [ ] Use ICC profile for better color printing
 - [ ] Generate the rules booklet
-- [ ] Generate the box (prototype & stout)
+- [ ] Generate the box art
 - [ ] Generate a scoreboard
-- [ ] Use TGC API to update the game files
 
 ## Future Ideas
 
@@ -24,6 +22,7 @@ Labyrinth Life is a thoroughly over-engineered board game. Each copy of the game
 - [Drizzle](https://orm.drizzle.team/docs/overview)
 - [Honeycomb](https://abbekeultjes.nl/honeycomb/guide/getting-started.html)
 - [Chroma.js](https://gka.github.io/chroma.js/)
+- [Valibot](https://valibot.dev/api/)
 - [SVG.js](https://svgjs.dev/docs/3.2/)
 - [Vite](https://vite.dev/config/)
 - [Vitest](https://vitest.dev/config/)
