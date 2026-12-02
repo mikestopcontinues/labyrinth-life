@@ -57,24 +57,14 @@ describe('resolveShipConfig()', () => {
   });
 
   test('throws when required credentials are missing', () => {
-    const prevUser = process.env.TGC_USERNAME;
-    const prevSess = process.env.TGC_SESSION_ID;
-    const prevDeck = process.env.TGC_DECK_ID;
-    delete process.env.TGC_USERNAME;
-    delete process.env.TGC_SESSION_ID;
-    delete process.env.TGC_DECK_ID;
-
-    try {
-      expect(() => resolveShipConfig({})).toThrow('TGC_USERNAME is required');
-      expect(() => resolveShipConfig({ username: 'mike' })).toThrow('TGC_SESSION_ID is required');
-      expect(() => resolveShipConfig({ username: 'mike', sessionId: 's' })).toThrow(
-        'TGC_DECK_ID is required',
-      );
-    } finally {
-      if (prevUser !== undefined) process.env.TGC_USERNAME = prevUser;
-      if (prevSess !== undefined) process.env.TGC_SESSION_ID = prevSess;
-      if (prevDeck !== undefined) process.env.TGC_DECK_ID = prevDeck;
-    }
+    const emptyEnv = {};
+    expect(() => resolveShipConfig({}, emptyEnv)).toThrow('TGC_USERNAME is required');
+    expect(() => resolveShipConfig({ username: 'mike' }, emptyEnv)).toThrow(
+      'TGC_SESSION_ID is required',
+    );
+    expect(() => resolveShipConfig({ username: 'mike', sessionId: 's' }, emptyEnv)).toThrow(
+      'TGC_DECK_ID is required',
+    );
   });
 });
 

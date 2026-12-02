@@ -67,10 +67,13 @@ const runWithConcurrency = async <T>(
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 };
 
-export const resolveShipConfig = (opts: ShipOpts = {}): Required<ShipConfig> => {
-  const username = opts.username ?? process.env.TGC_USERNAME!;
-  const sessionId = opts.sessionId ?? process.env.TGC_SESSION_ID!;
-  const deckId = opts.deckId ?? process.env.TGC_DECK_ID!;
+export const resolveShipConfig = (
+  opts: ShipOpts = {},
+  env: Record<string, string | undefined> = process.env,
+): Required<ShipConfig> => {
+  const username = opts.username ?? env['TGC_USERNAME'];
+  const sessionId = opts.sessionId ?? env['TGC_SESSION_ID'];
+  const deckId = opts.deckId ?? env['TGC_DECK_ID'];
 
   assert(username, 'TGC_USERNAME is required');
   assert(sessionId, 'TGC_SESSION_ID is required');
