@@ -30,10 +30,7 @@
         "ready"
       ]
     },
-    "lint:watch": {
-      "cache": false,
-      "interactive": true,
-      "persistent": false,
+    "format:check": {
       "dependsOn": [
         "ready"
       ]
@@ -53,26 +50,12 @@
       ]
     },
 
-    "build": {
-      "dependsOn": [
-        "ready"
-      ]
-    },
-    "build:watch": {
-      "cache": false,
-      "interactive": true,
-      "persistent": false,
-      "dependsOn": [
-        "ready"
-      ]
-    },
-
-    "deploy": {
+    "check": {
       "dependsOn": [
         "type",
         "lint",
-        "test",
-        "build"
+        "format:check",
+        "test"
       ]
     },
 
@@ -97,8 +80,7 @@
       "dependsOn": [
         "dk:studio",
         "type:watch",
-        "test:watch",
-        "build:watch"
+        "test:watch"
       ]
     }
   }

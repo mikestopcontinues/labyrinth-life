@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "semi": true,
+  "tabWidth": 2,
+  "trailingComma": "all",
+  "printWidth": 100,
+  "ignorePatterns": [
+    "node_modules",
+    "archive",
+    "build",
+    "drizzle",
+    ".test",
+    ".turbo",
+    "pnpm-lock.yaml"
+  ]
+}
