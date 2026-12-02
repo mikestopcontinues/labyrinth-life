@@ -1,6 +1,15 @@
 // import
 
-import { type PackSelect, type GameCardSelect, type GameRoleSelect, type MazeCardSelect, type CardSpinSelect, type PackCardInsert, type GameTileSelect, type GamePowerSelect } from 'db';
+import {
+  type PackSelect,
+  type GameCardSelect,
+  type GameRoleSelect,
+  type MazeCardSelect,
+  type CardSpinSelect,
+  type PackCardInsert,
+  type GameTileSelect,
+  type GamePowerSelect,
+} from 'db';
 import { pairGameCardRoles } from 'game/pairGameCardRoles';
 import { unseeded, type Random, type UniqueItem } from 'utils/random';
 

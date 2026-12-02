@@ -20,7 +20,7 @@ import {
 describe('mapToObj()', () => {
   test('maps array to object using fn', () => {
     const arr = ['a', 'b', 'c'] as const;
-    const result = mapToObj(arr, x => x.charCodeAt(0));
+    const result = mapToObj(arr, (x) => x.charCodeAt(0));
     expect(result).toEqual({ a: 97, b: 98, c: 99 });
   });
 });
@@ -28,7 +28,7 @@ describe('mapToObj()', () => {
 describe('indexBy()', () => {
   test('indexes by function', () => {
     const arr = [{ id: 1 }, { id: 2 }];
-    const result = indexBy(arr, x => x.id);
+    const result = indexBy(arr, (x) => x.id);
     expect(result).toEqual({ 1: { id: 1 }, 2: { id: 2 } });
   });
 
@@ -42,7 +42,7 @@ describe('indexBy()', () => {
 describe('groupBy()', () => {
   test('groups by function', () => {
     const arr = [1, 2, 3, 4];
-    const result = groupBy(arr, x => (x % 2 === 0 ? 'even' : 'odd'));
+    const result = groupBy(arr, (x) => (x % 2 === 0 ? 'even' : 'odd'));
     expect(result).toEqual({ odd: [1, 3], even: [2, 4] });
   });
 
@@ -75,7 +75,7 @@ describe('uniqueItems()', () => {
 
 describe('repeatTimes()', () => {
   test('repeats function n times', () => {
-    expect(repeatTimes(3, i => i * 2)).toEqual([0, 2, 4]);
+    expect(repeatTimes(3, (i) => i * 2)).toEqual([0, 2, 4]);
   });
   test('returns empty array for 0', () => {
     expect(repeatTimes(0, () => 1)).toEqual([]);
@@ -116,14 +116,14 @@ describe('sumItems()', () => {
 
 describe('objKeys()', () => {
   test('returns keys of object', () => {
-    expect(objKeys({ a: 1, b: 2 }).sort()).toEqual(['a', 'b']);
+    expect(objKeys({ a: 1, b: 2 }).toSorted()).toEqual(['a', 'b']);
   });
 });
 
 describe('descendSort()', () => {
   test('sorts descending', () => {
     const arr = [2, 1, 3, 2];
-    arr.sort(descendSort(x => x));
+    arr.sort(descendSort((x) => x));
     expect(arr).toEqual([3, 2, 2, 1]);
   });
 });
@@ -131,7 +131,7 @@ describe('descendSort()', () => {
 describe('ascendSort()', () => {
   test('sorts ascending', () => {
     const arr = [3, 2, 1, 2];
-    arr.sort(ascendSort(x => x));
+    arr.sort(ascendSort((x) => x));
     expect(arr).toEqual([1, 2, 2, 3]);
   });
 });
@@ -158,7 +158,7 @@ describe('uniqueItemsBy()', () => {
       { id: 2, label: 'second' },
       { id: 1, label: 'dup' },
     ];
-    expect(uniqueItemsBy(items, i => i.id)).toEqual([
+    expect(uniqueItemsBy(items, (i) => i.id)).toEqual([
       { id: 1, label: 'first' },
       { id: 2, label: 'second' },
     ]);
@@ -175,5 +175,19 @@ describe('once()', () => {
 
     expect(first).toBe(second);
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  test('memoizes falsy results without re-invoking fn', () => {
+    const zeroFn = vi.fn(() => 0);
+    const memoZero = once(zeroFn);
+    expect(memoZero()).toBe(0);
+    expect(memoZero()).toBe(0);
+    expect(zeroFn).toHaveBeenCalledTimes(1);
+
+    const falseFn = vi.fn(() => false);
+    const memoFalse = once(falseFn);
+    expect(memoFalse()).toBe(false);
+    expect(memoFalse()).toBe(false);
+    expect(falseFn).toHaveBeenCalledTimes(1);
   });
 });

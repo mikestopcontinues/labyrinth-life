@@ -1,19 +1,43 @@
 // import
 
-import type { PackSelect, PackCardSelect, GameCardSelect, GameRoleSelect, GamePowerSelect, GameTileSelect, MazeCardSelect, MazeTileSelect, MazePathSelect, MazeChipSelect, CardSpinSelect, CardColorSelect, MazeSelect, LayoutCardSelect, LayoutTileSelect } from 'db';
-import type { PackData } from '../model/packData';
+import type {
+  PackSelect,
+  PackCardSelect,
+  GameCardSelect,
+  GameRoleSelect,
+  GamePowerSelect,
+  GameTileSelect,
+  MazeCardSelect,
+  MazeTileSelect,
+  MazePathSelect,
+  MazeChipSelect,
+  CardSpinSelect,
+  CardColorSelect,
+  MazeSelect,
+  LayoutCardSelect,
+  LayoutTileSelect,
+} from 'db';
+import type { PackData } from './packData';
 import { ensure, once } from 'utils/rambo';
 
 // types
 
 export type GameTileLoop = [
-  GameTileSelect, GameTileSelect, GameTileSelect,
-  GameTileSelect, GameTileSelect, GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
 ];
 
 export type MazeChipLoop = [
-  MazeChipSelect, MazeChipSelect, MazeChipSelect,
-  MazeChipSelect, MazeChipSelect, MazeChipSelect,
+  MazeChipSelect,
+  MazeChipSelect,
+  MazeChipSelect,
+  MazeChipSelect,
+  MazeChipSelect,
+  MazeChipSelect,
 ];
 
 export type GamePower = GamePowerSelect & { color: CardColorSelect };
@@ -80,17 +104,16 @@ export class PackCardData {
 
   get gameTiles(): GameTileLoop {
     const gameCard = this.gameCard;
+    const byId = this.data.gameTileById;
 
     return [
-      gameCard.tile_nn_id,
-      gameCard.tile_ne_id,
-      gameCard.tile_se_id,
-      gameCard.tile_ss_id,
-      gameCard.tile_sw_id,
-      gameCard.tile_nw_id,
-    ].map((tileId) => {
-      return ensure(this.data.gameTileById.get(tileId));
-    }) as GameTileLoop;
+      ensure(byId.get(gameCard.tile_nn_id)),
+      ensure(byId.get(gameCard.tile_ne_id)),
+      ensure(byId.get(gameCard.tile_se_id)),
+      ensure(byId.get(gameCard.tile_ss_id)),
+      ensure(byId.get(gameCard.tile_sw_id)),
+      ensure(byId.get(gameCard.tile_nw_id)),
+    ];
   }
 
   get maze(): MazeSelect {
@@ -115,52 +138,47 @@ export class PackCardData {
 
   get mazeCardChips(): MazeChipLoop {
     const mazeCard = this.mazeCard;
+    const byId = this.data.mazeChipById;
 
     return [
-      mazeCard.chip_nw_nn_id,
-      mazeCard.chip_nn_ne_id,
-      mazeCard.chip_ne_se_id,
-      mazeCard.chip_se_ss_id,
-      mazeCard.chip_ss_sw_id,
-      mazeCard.chip_sw_nw_id,
-    ].map((chipId) => {
-      return ensure(this.data.mazeChipById.get(chipId));
-    }) as MazeChipLoop;
+      ensure(byId.get(mazeCard.chip_nw_nn_id)),
+      ensure(byId.get(mazeCard.chip_nn_ne_id)),
+      ensure(byId.get(mazeCard.chip_ne_se_id)),
+      ensure(byId.get(mazeCard.chip_se_ss_id)),
+      ensure(byId.get(mazeCard.chip_ss_sw_id)),
+      ensure(byId.get(mazeCard.chip_sw_nw_id)),
+    ];
   }
 
   get cardColorById(): Map<number, CardColorSelect> {
     return this.data.cardColorById;
-  };
+  }
 
   mazeCardTiles = once((): MazeTileSelect[] => {
-    const mazeCard = this.mazeCard;
-
-    return this.data.mazeTiles.filter((tile) => {
-      return tile.maze_card_id === mazeCard.id;
-    });
+    return this.data.mazeTilesByCardId.get(this.mazeCard.id) ?? [];
   });
 
   mazeCardPaths = once((): MazePathSelect[] => {
-    const mazeTileIds = new Set(this.mazeCardTiles().map(tile => tile.id));
+    const paths = new Set<MazePathSelect>();
 
-    return this.data.mazePaths.filter((path) => {
-      return mazeTileIds.has(path.tile_1_id)
-        || mazeTileIds.has(path.tile_2_id!);
-    });
+    for (const tile of this.mazeCardTiles()) {
+      const tilePaths = this.data.mazePathsByTileId.get(tile.id);
+      if (!tilePaths) continue;
+      for (const path of tilePaths) {
+        paths.add(path);
+      }
+    }
+
+    return [...paths];
   });
 
-  mazeCardPathsByTileId = once(() => {
+  mazeCardPathsByTileId = once((): Map<number, Set<MazePathSelect>> => {
     const map = new Map<number, Set<MazePathSelect>>();
 
-    for (const path of this.mazeCardPaths()) {
-      for (const tile of [path.tile_1_id, path.tile_2_id]) {
-        if (!tile) continue;
-
-        if (!map.has(tile)) {
-          map.set(tile, new Set());
-        }
-
-        map.get(tile)!.add(path);
+    for (const tile of this.mazeCardTiles()) {
+      const tilePaths = this.data.mazePathsByTileId.get(tile.id);
+      if (tilePaths) {
+        map.set(tile.id, tilePaths);
       }
     }
 

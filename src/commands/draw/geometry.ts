@@ -17,45 +17,26 @@ export const radToDeg = (rad: number): number => {
 };
 
 export const roundPoint = (p: Point, digits = 1): Point => {
-  return [
-    parseFloat(p[0].toFixed(digits)),
-    parseFloat(p[1].toFixed(digits)),
-  ];
+  return [parseFloat(p[0].toFixed(digits)), parseFloat(p[1].toFixed(digits))];
 };
 
-export const pointAngle = (
-  p1: Point,
-  p2: Point,
-  result: 'rad' | 'deg' = 'deg',
-): number => {
+export const pointAngle = (p1: Point, p2: Point, result: 'rad' | 'deg' = 'deg'): number => {
   const rad = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
   return result === 'rad' ? rad : radToDeg(rad);
 };
 
-export const pointMean = (
-  ...points: Point[]
-): Point => {
+export const pointMean = (...points: Point[]): Point => {
   return [
     points.reduce((sum, p) => sum + p[0], 0) / points.length,
-    points.reduce((sum, p) => sum + p[1], 0) / points.length
+    points.reduce((sum, p) => sum + p[1], 0) / points.length,
   ];
 };
 
-export const pointDistance = (
-  p1: Point,
-  p2: Point,
-): number => {
-  return Math.sqrt(
-    Math.pow(p2[0] - p1[0], 2)
-    + Math.pow(p2[1] - p1[1], 2),
-  );
+export const pointDistance = (p1: Point, p2: Point): number => {
+  return Math.sqrt(Math.pow(p2[0] - p1[0], 2) + Math.pow(p2[1] - p1[1], 2));
 };
 
-export const pointTravel = (
-  p1: Point,
-  p2: Point,
-  weight: number,
-): Point => {
+export const pointTravel = (p1: Point, p2: Point, weight: number): Point => {
   if (p1[0] === p2[0] && p1[1] === p2[1]) {
     return p1;
   }
@@ -63,55 +44,34 @@ export const pointTravel = (
   if (weight === 0) return p1;
   if (weight === 1) return p2;
 
-  return [
-    p1[0] + weight * (p2[0] - p1[0]),
-    p1[1] + weight * (p2[1] - p1[1]),
-  ];
+  return [p1[0] + weight * (p2[0] - p1[0]), p1[1] + weight * (p2[1] - p1[1])];
 };
 
-export const lineExtendBy = (
-  p1: Point,
-  p2: Point,
-  distance: number,
-): Point => {
+export const lineExtendBy = (p1: Point, p2: Point, distance: number): Point => {
   const angle = pointAngle(p1, p2, 'rad');
-  return [
-    p2[0] + (Math.cos(angle) * distance),
-    p2[1] + (Math.sin(angle) * distance),
-  ];
+  return [p2[0] + Math.cos(angle) * distance, p2[1] + Math.sin(angle) * distance];
 };
 
-export const getPythagorean = (
-  a?: number,
-  b?: number,
-  c?: number,
-): number => {
-  const defined = [a, b, c].filter(isDefined) as [number, number];
+export const getPythagorean = (a?: number, b?: number, c?: number): number => {
+  const count = Number(isDefined(a)) + Number(isDefined(b)) + Number(isDefined(c));
 
-  if (defined.length !== 2) {
+  if (count !== 2) {
     throw new Error('Exactly two sides must be defined');
   }
 
-  if (defined[0] >= defined[1]) {
-    throw new Error('Leg must be less than hypotenuse');
+  if (isDefined(c)) {
+    const leg = a ?? b!;
+    if (leg >= c) {
+      throw new Error('Leg must be less than hypotenuse');
+    }
+
+    return Math.sqrt(c ** 2 - leg ** 2);
   }
 
-  if (isDefined(b) && isDefined(c)) {
-    return Math.sqrt((c ** 2) - (b ** 2));
-  }
-
-  if (isDefined(a) && isDefined(c)) {
-    return Math.sqrt((c ** 2) - (a ** 2));
-  }
-
-  return Math.sqrt((a! ** 2) + (b! ** 2));
+  return Math.sqrt(a! ** 2 + b! ** 2);
 };
 
-export const getSineEdge = (
-  angle: number,
-  opposite?: number,
-  hypotenuse?: number,
-): number => {
+export const getSineEdge = (angle: number, opposite?: number, hypotenuse?: number): number => {
   if (isDefined(opposite) && !isDefined(hypotenuse)) {
     return opposite / Math.sin(degToRad(angle));
   }
@@ -123,11 +83,7 @@ export const getSineEdge = (
   throw new Error('Exactly one side must be defined');
 };
 
-export const getCosineEdge = (
-  angle: number,
-  adjacent?: number,
-  hypotenuse?: number,
-): number => {
+export const getCosineEdge = (angle: number, adjacent?: number, hypotenuse?: number): number => {
   if (isDefined(adjacent) && !isDefined(hypotenuse)) {
     return adjacent / Math.cos(degToRad(angle));
   }
@@ -139,11 +95,7 @@ export const getCosineEdge = (
   throw new Error('Exactly one side must be defined');
 };
 
-export const getTangentEdge = (
-  angle: number,
-  opposite?: number,
-  adjacent?: number,
-): number => {
+export const getTangentEdge = (angle: number, opposite?: number, adjacent?: number): number => {
   if (isDefined(opposite) && !isDefined(adjacent)) {
     return opposite / Math.tan(degToRad(angle));
   }
@@ -155,11 +107,7 @@ export const getTangentEdge = (
   throw new Error('Exactly one side must be defined');
 };
 
-export const getPolygonPoints = (
-  center: Point,
-  sides: number,
-  radius: number,
-): Point[] => {
+export const getPolygonPoints = (center: Point, sides: number, radius: number): Point[] => {
   if (sides < 3) throw new Error('Polygon must have at least 3 sides.');
 
   const angleStep = (2 * Math.PI) / sides;
@@ -184,8 +132,7 @@ export const getStarPoints = (
   innerRadius: number,
   outerRadius: number,
 ): Point[] => {
-  if (sides < 3)
-    throw new Error('Star must have at least three sides.');
+  if (sides < 3) throw new Error('Star must have at least three sides.');
 
   const points: Point[] = [];
   const angleStep = Math.PI / sides;
@@ -218,8 +165,5 @@ export const getBoundingBoxCenter = (points: Point[]): Point => {
     if (y > yMax) yMax = y;
   }
 
-  return [
-    (xMin + xMax) / 2,
-    (yMin + yMax) / 2,
-  ];
+  return [(xMin + xMax) / 2, (yMin + yMax) / 2];
 };

@@ -1,9 +1,7 @@
 // import
 
 import type { Options } from 'seed-random';
-
 import createRandom from 'seed-random';
-
 import { isNull } from './rambo';
 
 // types
@@ -33,14 +31,14 @@ export class Random {
   // numbers
 
   float(min = 0, max = 1): number {
-    return (this.random() * (max - min)) + min;
+    return this.random() * (max - min) + min;
   }
 
   int(min: number, max: number, inc = false): number {
-    min = Math.ceil(min);
-    max = Math.floor(max) + (inc ? 1 : 0);
+    const low = Math.ceil(min);
+    const high = Math.floor(max) + (inc ? 1 : 0);
 
-    return Math.floor(this.random() * (max - min)) + min;
+    return Math.floor(this.random() * (high - low)) + low;
   }
 
   // booleans
@@ -70,7 +68,7 @@ export class Random {
    * @returns Boolean indicating whether the event occurred.
    */
   odds(favorable: number, unfavorable: number): boolean {
-    return this.float() < (favorable / (favorable + unfavorable));
+    return this.float() < favorable / (favorable + unfavorable);
   }
 
   /**
@@ -78,7 +76,7 @@ export class Random {
    * @returns Boolean indicating heads (true) or tails (false).
    */
   flip(): boolean {
-    return !!this.int(0, 1, true);
+    return Boolean(this.int(0, 1, true));
   }
 
   /**
@@ -110,22 +108,22 @@ export class Random {
 
   // arrays
 
-  item<T>(items: T[] | readonly T[]): T | null {
+  item<T>(items: readonly T[]): T | null {
     return items[this.int(0, items.length)] ?? null;
   }
 
-  ensureItem<T>(items: T[] | readonly T[]): T {
+  ensureItem<T>(items: readonly T[]): T {
     if (!items.length) {
       throw new Error('No items to choose from.');
     }
 
-    return this.item(items) as T;
+    return items[this.int(0, items.length)]!;
   }
 
-  uniqueItem<T>(items: T[]): UniqueItem<T> {
+  uniqueItem<T>(items: readonly T[]): UniqueItem<T> {
     const remaining = this.shuffle(items);
 
-    const randomItem = () => {
+    const randomItem = (): T | null => {
       randomItem.remaining = Math.max(0, remaining.length - 1);
       return remaining.pop() ?? null;
     };
@@ -135,7 +133,7 @@ export class Random {
     return randomItem;
   }
 
-  shuffle<T>(items: T[]): T[] {
+  shuffle<T>(items: readonly T[]): T[] {
     const res = items.slice();
 
     for (let i = res.length - 1; i > 0; i--) {
@@ -149,13 +147,17 @@ export class Random {
   // objects
 
   key<T extends ObjKey>(obj: Obj<T>): T | null {
-    return this.item(Object.keys(obj) as T[]);
+    const keys = Object.keys(obj);
+    const chosen = this.item(keys);
+    // Object.keys() always yields string keys of `obj`.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    return chosen === null ? null : (chosen as unknown as T);
   }
 
   value<T>(obj: ValueObj<T>): T | null {
     const key = this.key(obj);
 
-    return isNull(key) ? null : obj[key] as T;
+    return isNull(key) ? null : (obj[key] ?? null);
   }
 
   ruffle<T>(obj: ValueObj<T>): ValueObj<T> {
@@ -163,7 +165,7 @@ export class Random {
     const keys = this.shuffle(Object.keys(obj));
 
     for (const key of keys) {
-      result[key] = obj[key] as T;
+      result[key] = obj[key];
     }
 
     return result;
@@ -172,10 +174,7 @@ export class Random {
 
 // export
 
-export const seedRandom = (
-  seed?: string,
-  opts?: Options,
-): Random => {
+export const seedRandom = (seed?: string, opts?: Options): Random => {
   return new Random(seed, opts);
 };
 

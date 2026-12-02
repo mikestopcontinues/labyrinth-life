@@ -44,11 +44,24 @@ export const createSmallPackDataOpts = (seed = 'fixture-seed'): PackDataOpts => 
 
   const cardSpins: CardSpinSelect[] = createCardSpins().map((s, i) => ({ ...s, id: i + 1 }));
   const cardColors: CardColorSelect[] = createCardColors().map((c, i) => ({ ...c, id: i + 1 }));
-  const gamePowers: GamePowerSelect[] = createGamePowers(cardColors).map((p, i) => ({ ...p, id: i + 1 }));
-  const gameRoles: GameRoleSelect[] = createGameRoles(gamePowers).map((r, i) => ({ ...r, canon: true, id: i + 1 }));
+  const gamePowers: GamePowerSelect[] = createGamePowers(cardColors).map((p, i) => ({
+    ...p,
+    id: i + 1,
+  }));
+  const gameRoles: GameRoleSelect[] = createGameRoles(gamePowers).map((r, i) => ({
+    ...r,
+    canon: true,
+    id: i + 1,
+  }));
   const gameTiles: GameTileSelect[] = createGameTiles().map((t, i) => ({ ...t, id: i + 1 }));
-  const gameCards: GameCardSelect[] = createGameCards(gameTiles).map((c, i) => ({ ...c, id: i + 1 }));
-  const mazeChips: MazeChipSelect[] = createMazeChips(cardColors).map((c, i) => ({ ...c, id: i + 1 }));
+  const gameCards: GameCardSelect[] = createGameCards(gameTiles).map((c, i) => ({
+    ...c,
+    id: i + 1,
+  }));
+  const mazeChips: MazeChipSelect[] = createMazeChips(cardColors).map((c, i) => ({
+    ...c,
+    id: i + 1,
+  }));
   const layout: LayoutSelect = { ...createLayouts()[0]!, canon: true, id: 1 };
   const layoutTiles: LayoutTileSelect[] = createLayoutTiles().map((t, i) => ({ ...t, id: i + 1 }));
 
@@ -111,7 +124,7 @@ export const createSmallPackDataOpts = (seed = 'fixture-seed'): PackDataOpts => 
     id: i + 1,
     pack_id: pack.id,
     game_role_id: gameRoles[i]!.id,
-    game_card_id: gameCards.filter(c => c.allowed)[i]!.id,
+    game_card_id: gameCards.filter((c) => c.allowed)[i]!.id,
     maze_card_id: mc.id,
     game_role_spin_id: cardSpins[i % cardSpins.length]!.id,
     game_card_spin_id: cardSpins[(i + 1) % cardSpins.length]!.id,
@@ -145,11 +158,24 @@ export const createSmallPackData = (seed = 'fixture-seed'): PackData => {
 export const createFullSeedData = () => {
   const cardSpins: CardSpinSelect[] = createCardSpins().map((s, i) => ({ ...s, id: i + 1 }));
   const cardColors: CardColorSelect[] = createCardColors().map((c, i) => ({ ...c, id: i + 1 }));
-  const gamePowers: GamePowerSelect[] = createGamePowers(cardColors).map((p, i) => ({ ...p, id: i + 1 }));
-  const gameRoles: GameRoleSelect[] = createGameRoles(gamePowers).map((r, i) => ({ ...r, canon: true, id: i + 1 }));
+  const gamePowers: GamePowerSelect[] = createGamePowers(cardColors).map((p, i) => ({
+    ...p,
+    id: i + 1,
+  }));
+  const gameRoles: GameRoleSelect[] = createGameRoles(gamePowers).map((r, i) => ({
+    ...r,
+    canon: true,
+    id: i + 1,
+  }));
   const gameTiles: GameTileSelect[] = createGameTiles().map((t, i) => ({ ...t, id: i + 1 }));
-  const gameCards: GameCardSelect[] = createGameCards(gameTiles).map((c, i) => ({ ...c, id: i + 1 }));
-  const mazeChips: MazeChipSelect[] = createMazeChips(cardColors).map((c, i) => ({ ...c, id: i + 1 }));
+  const gameCards: GameCardSelect[] = createGameCards(gameTiles).map((c, i) => ({
+    ...c,
+    id: i + 1,
+  }));
+  const mazeChips: MazeChipSelect[] = createMazeChips(cardColors).map((c, i) => ({
+    ...c,
+    id: i + 1,
+  }));
   const layout: LayoutSelect = { ...createLayouts()[0]!, canon: true, id: 1 };
   const layoutCards: LayoutCardSelect[] = createLayoutCards(layout).map((c, i) => ({
     edge_nn: null,

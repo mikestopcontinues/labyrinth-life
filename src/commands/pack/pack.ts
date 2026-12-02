@@ -1,12 +1,19 @@
 // import
 
-import { db, mazeTable, packTable, packCardTable, type DbClient, type MazeSelect, type PackSelect } from 'db';
+import assert from 'node:assert';
+import {
+  mazeTable,
+  packTable,
+  packCardTable,
+  type DbClient,
+  type MazeSelect,
+  type PackSelect,
+} from 'db';
 import { seedMazeCards, createMazeCards } from './createMazeCards';
 import { seedMazeTiles, createMazePaths, createMazeTiles } from './createMazeTiles';
 import { createMazeCardGrid, createMazeTileGrid } from 'maze/mazeGrid';
 import { createPackCards } from './createPackCards';
 import { unseeded, type Random } from 'utils/random';
-import assert from 'node:assert';
 
 // fns
 
@@ -18,11 +25,7 @@ export const createMazeInstance = async (
   const layout = await db.query.layoutTable.findFirst();
   assert(layout, 'Layout not found');
 
-  const [
-    layoutCards,
-    layoutTiles,
-    mazeChips,
-  ] = await Promise.all([
+  const [layoutCards, layoutTiles, mazeChips] = await Promise.all([
     db.query.layoutCardTable.findMany({
       where: (fields, { eq }) => eq(fields.layout_id, layout.id),
     }),
@@ -30,8 +33,11 @@ export const createMazeInstance = async (
     db.query.mazeChipTable.findMany(),
   ]);
 
-  const [maze] = await db.insert(mazeTable)
-    .values({ layout_id: layout.id, canon }).returning().all();
+  const [maze] = await db
+    .insert(mazeTable)
+    .values({ layout_id: layout.id, canon })
+    .returning()
+    .all();
   assert(maze, 'Maze not created');
 
   const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
@@ -60,15 +66,16 @@ export const createPackInstance = async (
     }),
   ]);
 
-  const [pack] = await db.insert(packTable)
-    .values({ name, canon }).returning().all();
-  assert(pack, 'Pack not created');
+  const [createdPack] = await db.insert(packTable).values({ name, canon }).returning().all();
+  assert(createdPack, 'Pack not created');
 
-  const packCards = await db.insert(packCardTable)
-    .values(createPackCards(pack, ...deps, rng))
-    .returning().all();
+  await db
+    .insert(packCardTable)
+    .values(createPackCards(createdPack, ...deps, rng))
+    .returning()
+    .all();
 
-  return pack;
+  return createdPack;
 };
 
 // export

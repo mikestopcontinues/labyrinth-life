@@ -1,12 +1,21 @@
 // import
 
-import assert from 'assert';
+import assert from 'node:assert';
 import type { GameRoleSelect, GameCardSelect } from 'db';
 import { unseeded, type Random } from 'utils/random';
 import { weightedPick } from 'utils/weighted';
-import { ascendSort, indexBy } from 'utils/rambo';
+import { indexBy } from 'utils/rambo';
 import { getCardValue } from './getCardValue';
-import { type Loop, type Card, type Power, type Tile, type Role, PowerCardsMap, PowerLoopMap, RolePowerHeap } from './pairGameCardModels';
+import {
+  type Loop,
+  type Card,
+  type Power,
+  type Tile,
+  type Role,
+  PowerCardsMap,
+  PowerLoopMap,
+  RolePowerHeap,
+} from './pairGameCardModels';
 
 // types
 
@@ -18,23 +27,18 @@ type PairGameCardOpts = {
 
 // fns
 
-const generateCardWeights = (
-  loops: Loop[],
-): number[] => {
-  const values = loops.map(obj => obj.value);
+const generateCardWeights = (loops: readonly Loop[]): number[] => {
+  const values = loops.map((obj) => obj.value);
   const mu = values.reduce((a, b) => a + b, 0) / values.length;
-  const sigma = Math.sqrt(values.reduce((a, b) => {
-    return a + (b - mu) ** 2;
-  }, 0) / values.length);
+  const sigma = Math.sqrt(values.reduce((a, b) => a + (b - mu) ** 2, 0) / values.length);
 
-  return values.map((value) => {
-    return Math.exp(-0.5 * ((value - mu) / sigma) ** 2)
-      / (sigma * Math.sqrt(2 * Math.PI));
-  });
+  return values.map(
+    (value) => Math.exp(-0.5 * ((value - mu) / sigma) ** 2) / (sigma * Math.sqrt(2 * Math.PI)),
+  );
 };
 
 export const pickExtraCards = (
-  loops: Loop[],
+  loops: readonly Loop[],
   count = 4,
   random = unseeded.random,
 ): Loop[] => {
@@ -50,40 +54,37 @@ export const pickExtraCards = (
 };
 
 export const createCleanLoops = (
-  gameCards: GameCardSelect[],
-  tiles: Tile[],
+  gameCards: readonly GameCardSelect[],
+  tiles: readonly Tile[],
   rng: Random = unseeded,
 ): Loop[] => {
   const tilesById = indexBy(tiles, 'id');
   const loops: Loop[] = gameCards
-    .filter(c => c.allowed)
-    .map((loop) => {
-      return { ...loop, value: getCardValue(loop, tilesById) };
-    });
+    .filter((c) => c.allowed)
+    .map((loop) => ({ ...loop, value: getCardValue(loop, tilesById) }));
 
-  return rng.shuffle(loops)
-    .flatMap(c => [c, c])
-    .concat(...pickExtraCards(loops, 4, rng.random))
-    .sort((a, b) => b.value - a.value);
+  return rng
+    .shuffle(loops)
+    .flatMap((c) => [c, c])
+    .concat(pickExtraCards(loops, 4, rng.random))
+    .toSorted((a, b) => b.value - a.value);
 };
 
 export const createCleanRoles = (
-  gameRoles: GameRoleSelect[],
-  powers: Power[],
+  gameRoles: readonly GameRoleSelect[],
+  powers: readonly Power[],
 ): Role[] => {
   const powersById = indexBy(powers, 'id');
 
-  return gameRoles.map((role): Role => {
-    return {
-      ...role,
-      power1: powersById[role.power_1_id]!,
-      power2: powersById[role.power_2_id]!,
-    };
-  });
+  return gameRoles.map((role): Role => ({
+    ...role,
+    power1: powersById[role.power_1_id]!,
+    power2: powersById[role.power_2_id]!,
+  }));
 };
 
 export const tryFirstPass = (
-  packLoops: Loop[],
+  packLoops: readonly Loop[],
   powerLoopMap: PowerLoopMap,
   rolePowerHeap: RolePowerHeap,
 ): Card[] => {
@@ -102,11 +103,7 @@ export const tryFirstPass = (
       }
     }
 
-    // never actually happens, but it could
-    assert(
-      cards.at(-1)!.loop === loop,
-      `Couldn't match all loops with roles`,
-    );
+    assert(cards.at(-1)?.loop === loop, `Couldn't match all loops with roles`);
   }
 
   return cards;
@@ -119,10 +116,10 @@ const getOtherPower = ({ role }: Card, power: Power): Power => {
 // export
 
 export const pairGameCardRoles = (
-  gameCards: GameCardSelect[],
-  gameRoles: GameRoleSelect[],
-  gamePowers: Power[],
-  gameTiles: Tile[],
+  gameCards: readonly GameCardSelect[],
+  gameRoles: readonly GameRoleSelect[],
+  gamePowers: readonly Power[],
+  gameTiles: readonly Tile[],
   opts: PairGameCardOpts = { maxDelta: 1, maxTries: 10 },
 ): Array<{ card: GameCardSelect; role: GameRoleSelect }> => {
   const rng = opts.rng ?? unseeded;
@@ -144,7 +141,7 @@ export const pairGameCardRoles = (
 
   // balance the powers by looking for role/loop swaps
   const powerCardsMap = new PowerCardsMap(cards);
-  roles.forEach(role => rolePowerHeap.insert(role));
+  roles.forEach((role) => rolePowerHeap.insert(role));
   let powerValues = rolePowerHeap.powerHeap.toArray();
   let delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;
   let last: { lowPower?: Power; highPower?: Power; delta?: number } = {};
@@ -153,16 +150,13 @@ export const pairGameCardRoles = (
     const lowPower = powerValues.at(0)!.item;
     const highPower = powerValues.at(-1)!.item;
 
-    if (
-      last.lowPower === lowPower
-      && last.highPower === highPower
-      && last.delta === delta
-    ) break;
+    if (last.lowPower === lowPower && last.highPower === highPower && last.delta === delta) {
+      break;
+    }
     last = { lowPower, highPower, delta };
 
-    // compare each loop associated with high power
-    // with the loops associated with low power
-    // where the two loops share a common power
+    // compare each loop associated with high power with the loops associated
+    // with low power where the two roles share a common third power
     const lowPowerCards = powerCardsMap.get(lowPower)!;
     const highPowerCards = powerCardsMap.get(highPower)!;
     const highPowerCardsByPower = new Map<Power, Card>();
@@ -182,32 +176,29 @@ export const pairGameCardRoles = (
 
       // check if the swap violates the unique-combo rule
       if (
-        powerLoopMap.hasPowerLoop(lowPower, highPowerLoop)
-        || powerLoopMap.hasPowerLoop(highPower, lowPowerLoop)
-      ) continue;
+        powerLoopMap.hasPowerLoop(lowPower, highPowerLoop) ||
+        powerLoopMap.hasPowerLoop(highPower, lowPowerLoop)
+      ) {
+        continue;
+      }
 
-      // check if swapping the two cards makes the powers more balanced
-      const loopDelta = lowPowerLoop.value - highPowerLoop.value;
-      const newDelta = delta + loopDelta;
-      if (newDelta >= delta || newDelta <= 0) continue;
+      // swapping raises lowPower by gain and lowers highPower by gain (gap shrinks by 2 * gain)
+      const gain = highPowerLoop.value - lowPowerLoop.value;
+      if (gain <= 0 || gain >= delta) continue;
 
-      // swap the loops between the two cards
+      // swap the loops between the two cards (roles stay bound to their powers)
       lowPowerCard.loop = highPowerLoop;
       highPowerCard.loop = lowPowerLoop;
 
-      // ensure we can grab the right powers next loop
-      powerCardsMap.removeCard(lowPower, lowPowerCard);
-      powerCardsMap.addCard(lowPower, highPowerCard);
-      powerCardsMap.removeCard(highPower, highPowerCard);
-      powerCardsMap.addCard(highPower, lowPowerCard);
+      // update power values for next iteration (otherPower nets +gain - gain = 0)
+      rolePowerHeap.adjust(lowPowerRole, gain);
+      rolePowerHeap.adjust(highPowerRole, -gain);
 
-      // update power values for next loop
-      rolePowerHeap.adjust(lowPowerCard.role, -loopDelta);
-      rolePowerHeap.adjust(highPowerCard.role, +loopDelta);
-
-      // ensure unique-combo rule is still valid
-      powerLoopMap.setRoleLoop(lowPowerRole, highPowerLoop);
-      powerLoopMap.setRoleLoop(highPowerRole, lowPowerLoop);
+      // maintain exact (power, loop) uniqueness map
+      powerLoopMap.deletePowerLoop(lowPower, lowPowerLoop);
+      powerLoopMap.setPowerLoop(lowPower, highPowerLoop);
+      powerLoopMap.deletePowerLoop(highPower, highPowerLoop);
+      powerLoopMap.setPowerLoop(highPower, lowPowerLoop);
 
       break;
     }
@@ -218,16 +209,14 @@ export const pairGameCardRoles = (
   }
 
   if (delta > opts.maxDelta && opts.maxTries > 0) {
-    return pairGameCardRoles(
-      gameCards, gameRoles, gamePowers, gameTiles,
-      { ...opts, maxTries: opts.maxTries - 1 },
-    );
+    return pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles, {
+      ...opts,
+      maxTries: opts.maxTries - 1,
+    });
   }
 
-  return cards.map((card) => {
-    return {
-      card: card.loop,
-      role: card.role,
-    };
-  });
+  return cards.map((card) => ({
+    card: card.loop,
+    role: card.role,
+  }));
 };

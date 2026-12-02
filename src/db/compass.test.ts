@@ -91,12 +91,30 @@ describe('compass edge helpers', () => {
 
 describe('compass joint helpers', () => {
   test('jointToDirs() maps each joint to its two neighboring hex directions and shared joints', () => {
-    expect(jointToDirs(JOINT.NW)).toEqual([[Direction.NW, JOINT.E], [Direction.N, JOINT.SW]]);
-    expect(jointToDirs(JOINT.NE)).toEqual([[Direction.N, JOINT.SE], [Direction.NE, JOINT.W]]);
-    expect(jointToDirs(JOINT.E)).toEqual([[Direction.NE, JOINT.SW], [Direction.SE, JOINT.NW]]);
-    expect(jointToDirs(JOINT.SE)).toEqual([[Direction.SE, JOINT.W], [Direction.S, JOINT.NE]]);
-    expect(jointToDirs(JOINT.SW)).toEqual([[Direction.S, JOINT.NW], [Direction.SW, JOINT.E]]);
-    expect(jointToDirs(JOINT.W)).toEqual([[Direction.SW, JOINT.NE], [Direction.NW, JOINT.SE]]);
+    expect(jointToDirs(JOINT.NW)).toEqual([
+      [Direction.NW, JOINT.E],
+      [Direction.N, JOINT.SW],
+    ]);
+    expect(jointToDirs(JOINT.NE)).toEqual([
+      [Direction.N, JOINT.SE],
+      [Direction.NE, JOINT.W],
+    ]);
+    expect(jointToDirs(JOINT.E)).toEqual([
+      [Direction.NE, JOINT.SW],
+      [Direction.SE, JOINT.NW],
+    ]);
+    expect(jointToDirs(JOINT.SE)).toEqual([
+      [Direction.SE, JOINT.W],
+      [Direction.S, JOINT.NE],
+    ]);
+    expect(jointToDirs(JOINT.SW)).toEqual([
+      [Direction.S, JOINT.NW],
+      [Direction.SW, JOINT.E],
+    ]);
+    expect(jointToDirs(JOINT.W)).toEqual([
+      [Direction.SW, JOINT.NE],
+      [Direction.NW, JOINT.SE],
+    ]);
   });
 
   test('dirToJoint() returns the two joints flanking each edge direction', () => {
@@ -109,7 +127,7 @@ describe('compass joint helpers', () => {
   });
 
   test('jointToSlope() computes tangent slope for every joint', () => {
-    const expected: Record<typeof joints[number], number> = {
+    const expected: Record<(typeof joints)[number], number> = {
       nw_nn: Math.tan((11 * Math.PI) / 6),
       nn_ne: Math.tan(Math.PI / 6),
       ne_se: Math.tan(Math.PI / 2),

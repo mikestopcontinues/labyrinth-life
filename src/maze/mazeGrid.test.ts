@@ -1,7 +1,13 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { createMazeCardGrid, createMazeTileGrid, MazePath, MazeTileHex, MazeWalker } from './mazeGrid';
+import {
+  createMazeCardGrid,
+  createMazeTileGrid,
+  MazePath,
+  MazeWalker,
+  type MazeTileHex,
+} from './mazeGrid';
 import type { LayoutCardSelect, LayoutTileSelect, MazeSelect } from 'db';
 import type { Chip } from './chipLoopRegistry';
 import { createLayoutTileGrid } from 'commands/seed/seedLayoutTiles';
@@ -68,7 +74,8 @@ const chips = [
 ] satisfies Chip[];
 
 const layoutTiles: LayoutTileSelect[] = createLayoutTileGrid()
-  .toArray().map((hex, id) => {
+  .toArray()
+  .map((hex, id) => {
     return {
       id,
       design: 'full',
@@ -84,30 +91,46 @@ describe('new MazeCardGrid()', () => {
   test('manages chips correctly', () => {
     const mazeGrid = createMazeCardGrid(maze, layoutCards);
 
-    mazeGrid.toArray().slice(0, 2).forEach((hex) => {
-      hex.joints.set('nw_nn', chips[0]!);
-      hex.joints.set('ne_se', chips[1]!);
-      expect(hex.getChipAt('nw_nn')).toEqual(chips[0]);
-      expect(hex.getChipAt('ne_se')).toEqual(chips[1]);
-      expect(hex.getChipAt('ss_sw')).toBeUndefined();
-      expect(hex.getChipLoop()).toEqual([
-        chips[0], undefined, chips[1], undefined, undefined, undefined
-      ]);
-    });
+    mazeGrid
+      .toArray()
+      .slice(0, 2)
+      .forEach((hex) => {
+        hex.joints.set('nw_nn', chips[0]!);
+        hex.joints.set('ne_se', chips[1]!);
+        expect(hex.getChipAt('nw_nn')).toEqual(chips[0]);
+        expect(hex.getChipAt('ne_se')).toEqual(chips[1]);
+        expect(hex.getChipAt('ss_sw')).toBeUndefined();
+        expect(hex.getChipLoop()).toEqual([
+          chips[0],
+          undefined,
+          chips[1],
+          undefined,
+          undefined,
+          undefined,
+        ]);
+      });
 
     const hex0 = mazeGrid.getHex({ q: -1, r: 1, s: 0 })!;
     const hex1 = mazeGrid.getHex({ q: 0, r: 1, s: -1 })!;
-    hex0.setChipLoop([
-      chips[0]!, chips[1]!, chips[2]!, chips[3]!, chips[4]!, chips[5]!
-    ], 3);
+    hex0.setChipLoop([chips[0]!, chips[1]!, chips[2]!, chips[3]!, chips[4]!, chips[5]!], 3);
     expect(hex0.getChipAt('nw_nn')).toEqual(chips[3]);
     expect(hex0.getChipAt('ne_se')).toEqual(chips[5]);
     expect(hex0.getChipLoop()).toEqual([
-      chips[3], chips[4], chips[5], chips[0], chips[1], chips[2]
+      chips[3],
+      chips[4],
+      chips[5],
+      chips[0],
+      chips[1],
+      chips[2],
     ]);
 
     expect(hex1.getChipLoop()).toEqual([
-      chips[0], undefined, chips[1], undefined, undefined, chips[0],
+      chips[0],
+      undefined,
+      chips[1],
+      undefined,
+      undefined,
+      chips[0],
     ]);
 
     expect([...hex0.genNeighbors()]).toContain(hex1);
@@ -122,14 +145,19 @@ describe('new MazeCardGrid()', () => {
       expect(hex.getChipAt('ne_se')).toBeUndefined();
       expect(hex.getChipAt('ss_sw')).toBeUndefined();
       expect(hex.getChipLoop()).toEqual([
-        undefined, undefined, undefined, undefined, undefined, undefined
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
       ]);
     });
   });
 
   test('finds entry tiles', () => {
     const mazeGrid = createMazeCardGrid(maze, layoutCards);
-    const tileGrid = createMazeTileGrid(mazeGrid, layoutTiles);
+    createMazeTileGrid(mazeGrid, layoutTiles);
 
     mazeGrid.forEach((hex) => {
       expect(hex.tiles.size).toBe(384);
@@ -202,17 +230,14 @@ describe('new MazeWalker()', () => {
       expect(tileGrid.getPaths('wall')).lengthOf(543);
       expect(paths.length).toBe(1153);
 
-      const entries = paths.filter(p => p.type === 'entry');
-      const exits = paths.filter(p => p.type === 'exit');
+      const entries = paths.filter((p) => p.type === 'entry');
+      const exits = paths.filter((p) => p.type === 'exit');
       expect(entries).lengthOf(1);
       expect(exits).lengthOf(1);
 
       const entry = entries[0]!;
       const exit = exits[0]!;
-      expect(
-        entry.tile1 !== prevEntry
-        || exit.tile1 !== prevExit
-      ).toBe(true);
+      expect(entry.tile1 !== prevEntry || exit.tile1 !== prevExit).toBe(true);
 
       prevEntry = entry?.tile1;
       prevExit = exit?.tile1;

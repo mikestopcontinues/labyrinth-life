@@ -8,8 +8,12 @@ import { cli } from 'utils/cli';
 // types
 
 type GameTileLoop = [
-  GameTileSelect, GameTileSelect, GameTileSelect,
-  GameTileSelect, GameTileSelect, GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
+  GameTileSelect,
 ];
 
 // fns
@@ -17,8 +21,11 @@ type GameTileLoop = [
 const loopEqual = (a: GameTileSelect[], b: GameTileSelect[]): boolean => {
   if (a.length !== b.length) return false;
 
-  return a.concat(a).map(t => t.name).join('-')
-    .includes(b.map(t => t.name).join('-'));
+  return a
+    .concat(a)
+    .map((t) => t.name)
+    .join('-')
+    .includes(b.map((t) => t.name).join('-'));
 };
 
 const isFullLoop = (arr: Array<GameTileSelect>): arr is GameTileLoop => {
@@ -56,10 +63,10 @@ const getLoopFreq = (loop: GameTileLoop): number => {
 };
 
 export const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCardInsert> => {
-  const loopStack: Array<GameTileSelect[]> = gameTiles.map(t => [t]);
+  const loopStack: Array<GameTileSelect[]> = gameTiles.map((t) => [t]);
   const loopFreqMap = new Map<number, GameTileLoop[]>();
 
-  const tileByName = indexBy(gameTiles, t => t.name);
+  const tileByName = indexBy(gameTiles, (t) => t.name);
   const validPairs: Record<GameTileSelect['name'], GameTileSelect[]> = {
     wall: [tileByName.wall, tileByName.east],
     loop: [tileByName.loop, tileByName.west, tileByName.fork],
@@ -98,9 +105,10 @@ export const createGameCards = (gameTiles: Array<GameTileSelect>): Array<GameCar
     loopFreqMap.set(freq, foundLoops);
   }
 
-  return Array.from(loopFreqMap.values()).flat(1)
-    .sort((a, b) => getLoopFreq(a) - getLoopFreq(b))
-    .map((card, i) => {
+  return Array.from(loopFreqMap.values())
+    .flat(1)
+    .toSorted((a, b) => getLoopFreq(a) - getLoopFreq(b))
+    .map((card) => {
       const allowed = isAllowedTileLoop(card);
 
       return {
@@ -124,9 +132,7 @@ export const printGameTileLoop = (loop: GameTileLoop, repeat = false) => {
     west: '━┛ ',
   };
 
-  const base = loop.map(t => chars[t.name]).join('');
+  const base = loop.map((t) => chars[t.name]).join('');
 
-  return repeat
-    ? cli.gray(base) + base + cli.gray(base)
-    : base;
+  return repeat ? cli.gray(base) + base + cli.gray(base) : base;
 };

@@ -34,10 +34,7 @@ export class Bitmask<T = number | bigint> {
   private value: bigint;
   private parseBit: BitmaskFn<T>;
 
-  constructor(
-    parseBit: BitmaskFn<T> = asBigInt,
-    initial: number | bigint = 0n,
-  ) {
+  constructor(parseBit: BitmaskFn<T> = asBigInt, initial: number | bigint = 0n) {
     this.parseBit = parseBit;
     this.value = BigInt(initial);
   }

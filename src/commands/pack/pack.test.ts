@@ -32,14 +32,18 @@ describe('createMazeCards()', () => {
       expect(insert.maze_id).toBe(maze.id);
       expect(insert.layout_card_id).toBe(hex.layoutCard.id);
 
-      const loop = joints.map(j => hex.getChipAt(j)!);
+      const loop = joints.map((j) => hex.getChipAt(j)!);
       expect(loop).toHaveLength(HEX_JOINTS);
-      expect(new Set(loop.map(c => c.id)).size).toBe(HEX_JOINTS);
+      expect(new Set(loop.map((c) => c.id)).size).toBe(HEX_JOINTS);
 
       // Unique up to rotation
       const typedLoop = loop as [
-        typeof loop[0], typeof loop[1], typeof loop[2],
-        typeof loop[3], typeof loop[4], typeof loop[5],
+        (typeof loop)[0],
+        (typeof loop)[1],
+        (typeof loop)[2],
+        (typeof loop)[3],
+        (typeof loop)[4],
+        (typeof loop)[5],
       ];
       expect(registry.has(typedLoop)).toBe(false);
       registry.add(typedLoop);
@@ -61,8 +65,9 @@ describe('createMazeCards()', () => {
     const { layout, layoutCards, mazeChips } = createFullSeedData();
     const maze = { id: 1, layout_id: layout.id, canon: true };
     const smallGrid = createMazeCardGrid(maze, layoutCards.slice(0, 2));
-    expect(() => createMazeCards(smallGrid, mazeChips.slice(0, 4), seedRandom('fail')))
-      .toThrow('No matching loop found!');
+    expect(() => createMazeCards(smallGrid, mazeChips.slice(0, 4), seedRandom('fail'))).toThrow(
+      'No matching loop found!',
+    );
   });
 });
 
@@ -125,11 +130,15 @@ describe('createPackCards()', () => {
     );
 
     expect(inserts).toHaveLength(PACK_CARDS);
-    expect(new Set(inserts.map(c => c.game_role_id)).size).toBe(PACK_CARDS);
-    expect(new Set(inserts.map(c => c.maze_card_id)).size).toBe(PACK_CARDS);
+    expect(new Set(inserts.map((c) => c.game_role_id)).size).toBe(PACK_CARDS);
+    expect(new Set(inserts.map((c) => c.maze_card_id)).size).toBe(PACK_CARDS);
 
     // Every spin appears exactly 120 / 6 = 20 times in each spin slot
-    for (const spinField of ['maze_card_spin_id', 'game_card_spin_id', 'game_role_spin_id'] as const) {
+    for (const spinField of [
+      'maze_card_spin_id',
+      'game_card_spin_id',
+      'game_role_spin_id',
+    ] as const) {
       const counts = new Map<number, number>();
       for (const c of inserts) {
         counts.set(c[spinField], (counts.get(c[spinField]) ?? 0) + 1);

@@ -14,20 +14,26 @@ type SvgOpts = {
   format?: boolean;
 };
 
+// vars
+
+let svgWindowRegistered = false;
+
+const ensureSvgWindow = (): void => {
+  if (!svgWindowRegistered) {
+    const window = createSVGWindow();
+    registerWindow(window, window.document);
+    svgWindowRegistered = true;
+  }
+};
+
 // fns
 
 export const createSvg = (): Svg => {
-  const window = createSVGWindow();
-  const document = window.document;
-  registerWindow(window, document);
-
-  return new Svg(document.documentElement);
+  ensureSvgWindow();
+  return new Svg();
 };
 
-export const stringifySvg = async (
-  svg: Svg,
-  opts?: SvgOpts,
-): Promise<string> => {
+export const stringifySvg = async (svg: Svg, opts?: SvgOpts): Promise<string> => {
   opts = {
     optimize: false,
     format: false,
@@ -52,11 +58,7 @@ export const stringifySvg = async (
   return flat;
 };
 
-export const writeSvg = async (
-  file: string,
-  svg: Svg,
-  opts?: SvgOpts,
-): Promise<void> => {
+export const writeSvg = async (file: string, svg: Svg, opts?: SvgOpts): Promise<void> => {
   const parsed = path.parse(path.resolve(process.cwd(), file));
   await fs.mkdir(parsed.dir, { recursive: true });
   await fs.writeFile(file, await stringifySvg(svg, opts));

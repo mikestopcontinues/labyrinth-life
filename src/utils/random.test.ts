@@ -28,24 +28,13 @@ describe('seedRandom(seed)', () => {
     test('returns random boolean', () => {
       const result = repeatTimes(10, () => seeded.flip());
 
-      expect(result).toStrictEqual([
-        true,
-        true,
-        false,
-        true,
-        true,
-        false,
-        true,
-        false,
-        true,
-        true,
-      ]);
+      expect(result).toStrictEqual([true, true, false, true, true, false, true, false, true, true]);
     });
   });
 
   describe('.odds(p, q)', () => {
     test('returns success given odds', () => {
-      const result = repeatTimes(10, n => seeded.odds(n, 10));
+      const result = repeatTimes(10, (n) => seeded.odds(n, 10));
 
       expect(result).toStrictEqual([
         false,
@@ -65,15 +54,12 @@ describe('seedRandom(seed)', () => {
   describe('.float(min, max)', () => {
     test('returns random float, inclusive', () => {
       const res = repeatTimes(50, () => seeded.float());
-      const round = res.reduce(
-        (set, n) => set.add(parseFloat(n.toFixed(1))),
-        new Set(),
-      );
+      const round = res.reduce((set, n) => set.add(parseFloat(n.toFixed(1))), new Set());
       const uniq = Array.from(round);
 
       expect(uniq).toHaveLength(11);
 
-      repeatTimes(11, i => expect(uniq).toContain(i / 10));
+      repeatTimes(11, (i) => expect(uniq).toContain(i / 10));
     });
   });
 
@@ -84,7 +70,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(5);
 
-      repeatTimes(5, i => expect(res).toContain(i));
+      repeatTimes(5, (i) => expect(res).toContain(i));
     });
 
     test('returns inclusively with `inc` = true', () => {
@@ -93,7 +79,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(6);
 
-      repeatTimes(6, i => expect(res).toContain(i));
+      repeatTimes(6, (i) => expect(res).toContain(i));
     });
   });
 
@@ -105,7 +91,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(items.length);
 
-      items.forEach(i => expect(res).toContain(i));
+      items.forEach((i) => expect(res).toContain(i));
     });
   });
 
@@ -118,7 +104,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(keys.length);
 
-      keys.forEach(i => expect(res).toContain(i));
+      keys.forEach((i) => expect(res).toContain(i));
     });
   });
 
@@ -131,7 +117,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(values.length);
 
-      values.forEach(i => expect(res).toContain(i));
+      values.forEach((i) => expect(res).toContain(i));
     });
 
     test('returns null if no values', () => {
@@ -155,13 +141,13 @@ describe('seedRandom(seed)', () => {
       expect(uniq).toHaveLength(4);
       expect(randItem.remaining).toBe(0);
 
-      items.forEach(i => expect(res).toContain(i));
+      items.forEach((i) => expect(res).toContain(i));
     });
   });
 
   describe('.chance(probability)', () => {
     test('returns success given probability', () => {
-      const result = repeatTimes(10, n => seeded.chance(n / 10));
+      const result = repeatTimes(10, (n) => seeded.chance(n / 10));
 
       expect(result).toStrictEqual([
         false,
@@ -180,7 +166,7 @@ describe('seedRandom(seed)', () => {
 
   describe('.chancePerc(perc)', () => {
     test('returns success given percentage chance', () => {
-      const result = repeatTimes(10, n => seeded.chancePerc(n * 10));
+      const result = repeatTimes(10, (n) => seeded.chancePerc(n * 10));
 
       expect(result).toStrictEqual([
         false,
@@ -209,7 +195,18 @@ describe('seedRandom(seed)', () => {
     test('returns success if sum beats target', () => {
       const result = repeatTimes(10, () => seeded.rollFor(2, 6, 7));
 
-      expect(result).toStrictEqual([true, false, true, false, true, false, false, true, false, false]);
+      expect(result).toStrictEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+      ]);
     });
   });
 
@@ -239,7 +236,7 @@ describe('seedRandom(seed)', () => {
 
       expect(uniq).toHaveLength(items.length);
 
-      items.forEach(i => expect(res).toContain(i));
+      items.forEach((i) => expect(res).toContain(i));
     });
 
     test('throws if no items', () => {

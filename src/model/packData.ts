@@ -1,6 +1,23 @@
 // import
 
-import { type CardColorSelect, type CardSpinSelect, type GameCardSelect, type GamePowerSelect, type GameRoleSelect, type GameTileSelect, type LayoutCardSelect, type LayoutSelect, type LayoutTileSelect, type MazeCardSelect, type MazeChipSelect, type MazePathSelect, type MazeSelect, type MazeTileSelect, type PackCardSelect, type PackSelect } from 'db';
+import type {
+  CardColorSelect,
+  CardSpinSelect,
+  GameCardSelect,
+  GamePowerSelect,
+  GameRoleSelect,
+  GameTileSelect,
+  LayoutCardSelect,
+  LayoutSelect,
+  LayoutTileSelect,
+  MazeCardSelect,
+  MazeChipSelect,
+  MazePathSelect,
+  MazeSelect,
+  MazeTileSelect,
+  PackCardSelect,
+  PackSelect,
+} from 'db';
 import { PackCardData } from './packCardData';
 import { uniqueItemsBy } from 'utils/rambo';
 
@@ -55,8 +72,10 @@ export class PackData implements PackDataOpts {
   readonly mazeCardById = new Map<number, MazeCardSelect>();
   readonly mazeTiles: MazeTileSelect[];
   readonly mazeTileById = new Map<number, MazeTileSelect>();
+  readonly mazeTilesByCardId = new Map<number, MazeTileSelect[]>();
   readonly mazePaths: MazePathSelect[];
   readonly mazePathById = new Map<number, MazePathSelect>();
+  readonly mazePathsByTileId = new Map<number, Set<MazePathSelect>>();
   readonly mazeChips: MazeChipSelect[];
   readonly mazeChipById = new Map<number, MazeChipSelect>();
 
@@ -69,80 +88,99 @@ export class PackData implements PackDataOpts {
     this.pack = opts.pack;
 
     this.packCards = opts.packCards;
-    this.packCards.forEach((card) => {
+    for (const card of this.packCards) {
       this.packCardById.set(card.id, card);
-    });
+    }
 
     this.gameCards = opts.gameCards;
-    this.gameCards.forEach((card) => {
+    for (const card of this.gameCards) {
       this.gameCardById.set(card.id, card);
-    });
+    }
 
     this.gameRoles = opts.gameRoles;
-    this.gameRoles.forEach((role) => {
+    for (const role of this.gameRoles) {
       this.gameRoleById.set(role.id, role);
-    });
+    }
 
     this.gamePowers = opts.gamePowers;
-    this.gamePowers.forEach((power) => {
+    for (const power of this.gamePowers) {
       this.gamePowerById.set(power.id, power);
-    });
+    }
 
     this.gameTiles = opts.gameTiles;
-    this.gameTiles.forEach((tile) => {
+    for (const tile of this.gameTiles) {
       this.gameTileById.set(tile.id, tile);
-    });
+    }
 
     this.layout = opts.layout;
 
     this.layoutCards = opts.layoutCards;
-    this.layoutCards.forEach((card) => {
+    for (const card of this.layoutCards) {
       this.layoutCardById.set(card.id, card);
-    });
+    }
 
     this.layoutTiles = opts.layoutTiles;
-    this.layoutTiles.forEach((tile) => {
+    for (const tile of this.layoutTiles) {
       this.layoutTileById.set(tile.id, tile);
-    });
+    }
 
     this.maze = opts.maze;
 
     this.mazeCards = opts.mazeCards;
-    this.mazeCards.forEach((card) => {
+    for (const card of this.mazeCards) {
       this.mazeCardById.set(card.id, card);
-    });
+    }
 
     this.mazeChips = opts.mazeChips;
-    this.mazeChips.forEach((chip) => {
+    for (const chip of this.mazeChips) {
       this.mazeChipById.set(chip.id, chip);
-    });
+    }
 
     this.mazeTiles = opts.mazeTiles;
-    this.mazeTiles.forEach((tile) => {
+    for (const tile of this.mazeTiles) {
       this.mazeTileById.set(tile.id, tile);
-    });
+      let cardTiles = this.mazeTilesByCardId.get(tile.maze_card_id);
+      if (!cardTiles) {
+        cardTiles = [];
+        this.mazeTilesByCardId.set(tile.maze_card_id, cardTiles);
+      }
+      cardTiles.push(tile);
+    }
 
-    this.mazePaths = uniqueItemsBy(opts.mazePaths, p => p.id);
-    this.mazePaths.forEach((path) => {
+    this.mazePaths = uniqueItemsBy(opts.mazePaths, (p) => p.id);
+    for (const path of this.mazePaths) {
       this.mazePathById.set(path.id, path);
-    });
+      this.indexMazePathTile(path.tile_1_id, path);
+      if (path.tile_2_id !== null) {
+        this.indexMazePathTile(path.tile_2_id, path);
+      }
+    }
 
     this.cardColors = opts.cardColors;
-    this.cardColors.forEach((color) => {
+    for (const color of this.cardColors) {
       this.cardColorById.set(color.id, color);
-    });
+    }
 
     this.cardSpins = opts.cardSpins;
-    this.cardSpins.forEach((spin) => {
+    for (const spin of this.cardSpins) {
       this.cardSpinById.set(spin.id, spin);
-    });
+    }
+  }
+
+  private indexMazePathTile(tileId: number, path: MazePathSelect): void {
+    let paths = this.mazePathsByTileId.get(tileId);
+    if (!paths) {
+      paths = new Set();
+      this.mazePathsByTileId.set(tileId, paths);
+    }
+    paths.add(path);
   }
 
   getPackCardData(packCardId: number): PackCardData {
     return new PackCardData(packCardId, this);
   }
 
-  * packCardData(): Generator<PackCardData> {
+  *packCardData(): Generator<PackCardData> {
     for (const packCard of this.packCards) {
       yield this.getPackCardData(packCard.id);
     }

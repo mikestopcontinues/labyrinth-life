@@ -2,7 +2,17 @@
 
 import { describe, test, expect } from 'vitest';
 import stripAnsi from 'strip-ansi';
-import { GAME_LOOPS, GAME_POWERS, GAME_TILES, HEX_EDGES, MAZE_CHIPS, PACK_CARDS, type CardColorSelect, type GamePowerSelect, type GameTileSelect } from 'db';
+import {
+  GAME_LOOPS,
+  GAME_POWERS,
+  GAME_TILES,
+  HEX_EDGES,
+  MAZE_CHIPS,
+  PACK_CARDS,
+  type CardColorSelect,
+  type GamePowerSelect,
+  type GameTileSelect,
+} from 'db';
 import { createTestDb } from 'db/testDb.mock';
 import {
   seed,
@@ -27,8 +37,8 @@ describe('seed data creators', () => {
   test('createCardSpins() creates 6 unique edge spins 0..5', () => {
     const spins = createCardSpins();
     expect(spins).toHaveLength(HEX_EDGES);
-    expect(spins.map(s => s.spin)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(new Set(spins.map(s => s.name)).size).toBe(HEX_EDGES);
+    expect(spins.map((s) => s.spin)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(new Set(spins.map((s) => s.name)).size).toBe(HEX_EDGES);
   });
 
   test('createCardColors() creates 16 evenly spaced OKLCH colors', () => {
@@ -36,28 +46,32 @@ describe('seed data creators', () => {
     expect(colors).toHaveLength(GAME_POWERS);
     expect(colors[0]!.oklch_h).toBe(0);
     expect(colors[1]!.oklch_h).toBe(22.5);
-    expect(new Set(colors.map(c => c.name)).size).toBe(GAME_POWERS);
+    expect(new Set(colors.map((c) => c.name)).size).toBe(GAME_POWERS);
   });
 
   test('createGameTiles() creates the 5 canonical tile types', () => {
     const tiles = createGameTiles();
     expect(tiles).toHaveLength(GAME_TILES);
-    expect(tiles.map(t => t.name)).toEqual(['wall', 'loop', 'east', 'west', 'fork']);
+    expect(tiles.map((t) => t.name)).toEqual(['wall', 'loop', 'east', 'west', 'fork']);
   });
 
   test('createGameCards() produces 60 unique rotational loops with 58 allowed', () => {
     const tiles: GameTileSelect[] = createGameTiles().map((t, i) => ({ ...t, id: i + 1 }));
     const cards = createGameCards(tiles);
     expect(cards).toHaveLength(60);
-    expect(cards.filter(c => c.allowed)).toHaveLength(GAME_LOOPS);
-    expect(cards.filter(c => !c.allowed)).toHaveLength(2);
+    expect(cards.filter((c) => c.allowed)).toHaveLength(GAME_LOOPS);
+    expect(cards.filter((c) => !c.allowed)).toHaveLength(2);
   });
 
   test('printGameTileLoop() formats single and repeated loop strings', () => {
     const tiles: GameTileSelect[] = createGameTiles().map((t, i) => ({ ...t, id: i + 1 }));
     const loop = [tiles[0]!, tiles[1]!, tiles[2]!, tiles[3]!, tiles[4]!, tiles[0]!] as [
-      GameTileSelect, GameTileSelect, GameTileSelect,
-      GameTileSelect, GameTileSelect, GameTileSelect,
+      GameTileSelect,
+      GameTileSelect,
+      GameTileSelect,
+      GameTileSelect,
+      GameTileSelect,
+      GameTileSelect,
     ];
     const single = printGameTileLoop(loop);
     expect(single).toBe('   ━━━ ┗━━┛ ━┻━   ');
@@ -68,7 +82,7 @@ describe('seed data creators', () => {
     const colors: CardColorSelect[] = createCardColors().map((c, i) => ({ ...c, id: i + 1 }));
     const powers = createGamePowers(colors);
     expect(powers).toHaveLength(GAME_POWERS);
-    expect(powers.map(p => p.color_id)).toEqual(colors.map(c => c.id));
+    expect(powers.map((p) => p.color_id)).toEqual(colors.map((c) => c.id));
 
     const power: GamePowerSelect = { ...powers[0]!, id: 1 };
     const printed = stripAnsi(printGamePower(power, colors[0]!));
@@ -82,7 +96,9 @@ describe('seed data creators', () => {
     const roles = createGameRoles(powers);
 
     expect(roles).toHaveLength(PACK_CARDS);
-    const pairKeys = new Set(roles.map(r => [r.power_1_id, r.power_2_id].sort((a, b) => a - b).join('-')));
+    const pairKeys = new Set(
+      roles.map((r) => [r.power_1_id, r.power_2_id].toSorted((a, b) => a - b).join('-')),
+    );
     expect(pairKeys.size).toBe(PACK_CARDS);
   });
 
@@ -94,12 +110,12 @@ describe('seed data creators', () => {
     expect(cards).toHaveLength(PACK_CARDS);
 
     // center (0,0,0) and 6 outer corners (-6,0,6 permutations) are removed
-    expect(cards.some(c => c.qrs_q === 0 && c.qrs_r === 0 && c.qrs_s === 0)).toBe(false);
+    expect(cards.some((c) => c.qrs_q === 0 && c.qrs_r === 0 && c.qrs_s === 0)).toBe(false);
 
-    const entryCount = cards.filter(c =>
+    const entryCount = cards.filter((c) =>
       [c.edge_nn, c.edge_ne, c.edge_se, c.edge_ss, c.edge_sw, c.edge_nw].includes('entry'),
     ).length;
-    const exitCount = cards.filter(c =>
+    const exitCount = cards.filter((c) =>
       [c.edge_nn, c.edge_ne, c.edge_se, c.edge_ss, c.edge_sw, c.edge_nw].includes('exit'),
     ).length;
     expect(entryCount).toBe(6);
@@ -109,22 +125,27 @@ describe('seed data creators', () => {
   test('createLayoutTiles() builds 384 full tiles per card', () => {
     const tiles = createLayoutTiles();
     expect(tiles).toHaveLength(384);
-    expect(tiles.every(t => t.design === 'full')).toBe(true);
-    expect(tiles.every(t => t.qrs_q + t.qrs_r + t.qrs_s === 0)).toBe(true);
+    expect(tiles.every((t) => t.design === 'full')).toBe(true);
+    expect(tiles.every((t) => t.qrs_q + t.qrs_r + t.qrs_s === 0)).toBe(true);
   });
 
   test('createMazeChips() and printMazeChip() create 8 distinct shape/style chips', () => {
     const colors: CardColorSelect[] = createCardColors().map((c, i) => ({ ...c, id: i + 1 }));
     const chips = createMazeChips(colors);
     expect(chips).toHaveLength(MAZE_CHIPS);
-    expect(new Set(chips.map(c => `${c.shape}:${c.style}`)).size).toBe(MAZE_CHIPS);
+    expect(new Set(chips.map((c) => `${c.shape}:${c.style}`)).size).toBe(MAZE_CHIPS);
 
     for (const chip of chips) {
-      const color = colors.find(c => c.id === chip.color_id)!;
+      const color = colors.find((c) => c.id === chip.color_id)!;
       const printed = stripAnsi(printMazeChip(chip, color));
       expect(printed).toContain(chip.shape);
       expect(printed).toContain(chip.style);
     }
+
+    // Wraps safely when fewer than 16 colors are provided
+    const wrapped = createMazeChips(colors.slice(0, 4));
+    expect(wrapped).toHaveLength(MAZE_CHIPS);
+    expect(wrapped.every((c) => c.color_id >= 1 && c.color_id <= 4)).toBe(true);
   });
 });
 

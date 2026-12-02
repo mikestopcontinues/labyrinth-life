@@ -8,14 +8,11 @@ import chroma from 'chroma-js';
 export const TRANSPARENT = 'transparent';
 export const WHITE = '#ffffff';
 export const BLACK = '#000000';
-export const PATH_COLOR = chroma.oklch(0.7675, 0.005, 360 * 8 / 16).hex();
+export const PATH_COLOR = chroma.oklch(0.7675, 0.005, (360 * 8) / 16).hex();
 
 // fns
 
-export const getFill = (
-  color: string = TRANSPARENT,
-  opacity?: number,
-): FillData => {
+export const getFill = (color: string = TRANSPARENT, opacity?: number): FillData => {
   return {
     color,
     opacity,

@@ -1,7 +1,15 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { PowerCardsMap, PowerLoopMap, RolePowerHeap, type Card, type Loop, type Power, type Role } from './pairGameCardModels';
+import {
+  PowerCardsMap,
+  PowerLoopMap,
+  RolePowerHeap,
+  type Card,
+  type Loop,
+  type Power,
+  type Role,
+} from './pairGameCardModels';
 
 // vars
 
@@ -76,7 +84,7 @@ describe('RolePowerHeap', () => {
     expect(heap.peek()).toBe(role12);
     expect(() => heap.insert(role01)).toThrowError();
 
-    const ids = heap.toArray().map(role => role.id);
+    const ids = heap.toArray().map((role) => role.id);
     expect(ids).toEqual([role12.id, role01.id, role02.id]);
   });
 });

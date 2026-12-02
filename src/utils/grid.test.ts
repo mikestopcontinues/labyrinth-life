@@ -10,7 +10,7 @@ import stripAnsi from 'strip-ansi';
 describe('stringifyGrid(grid)', () => {
   test('it should print a grid', () => {
     const grid = new Grid(Hex, spiral({ radius: 2 }));
-    const readout = stringifyGrid(grid, hex => hex.col + hex.row % 10);
+    const readout = stringifyGrid(grid, (hex) => hex.col + (hex.row % 10));
 
     expect(stripAnsi(readout)).toMatchInlineSnapshot(`
       "          ◀︎ - ▶          

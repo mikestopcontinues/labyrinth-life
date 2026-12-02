@@ -1,12 +1,12 @@
 // import
 
-import { type DbClient } from 'db';
+import fs from 'node:fs/promises';
+import type { DbClient } from 'db';
 import { readPackData } from 'model/readPackData';
 import { drawGameCard } from './drawGameCard';
 import { drawCardOpts, type DrawCardOpts } from './drawBaseCard';
-import { writeSvg } from './svg';
+import { stringifySvg } from './svg';
 import { drawMazeCard } from './drawMazeCard';
-import fs from 'node:fs/promises';
 import { drawStyleGuide } from './drawStyleGuide';
 
 // types
@@ -22,30 +22,38 @@ const defaultOutDir = './build';
 
 // export
 
-export async function draw(
-  db: DbClient,
-  packId: number,
-  opts: DrawOpts = {},
-): Promise<void> {
+export async function draw(db: DbClient, packId: number, opts: DrawOpts = {}): Promise<void> {
   const { outDir = defaultOutDir, cardOpts = drawCardOpts } = opts;
   const packData = await readPackData(packId, db);
 
-  if (await fs.stat(outDir).catch(() => false)) {
-    await fs.rm(outDir, { recursive: true });
-  }
+  await fs.rm(outDir, { recursive: true, force: true });
+  await Promise.all([
+    fs.mkdir(`${outDir}/game`, { recursive: true }),
+    fs.mkdir(`${outDir}/maze`, { recursive: true }),
+  ]);
+
+  const writes: Array<Promise<void>> = [];
 
   const guide = drawStyleGuide(cardOpts, packData);
-  await writeSvg(`${outDir}/style-guide.svg`, guide);
+  writes.push(
+    stringifySvg(guide).then((markup) => fs.writeFile(`${outDir}/style-guide.svg`, markup)),
+  );
 
   let i = 1;
   for (const cardData of packData.packCardData()) {
-    const id = `${i++}`.padStart(3, '0');
-    const filename = `${id}`;
-
+    const filename = String(i++).padStart(3, '0');
     const gameCard = drawGameCard(cardOpts, cardData);
-    await writeSvg(`${outDir}/game/game-${filename}.svg`, gameCard);
-
     const mazeCard = drawMazeCard(cardOpts, cardData);
-    await writeSvg(`${outDir}/maze/maze-${filename}.svg`, mazeCard);
+
+    writes.push(
+      stringifySvg(gameCard).then((markup) =>
+        fs.writeFile(`${outDir}/game/game-${filename}.svg`, markup),
+      ),
+      stringifySvg(mazeCard).then((markup) =>
+        fs.writeFile(`${outDir}/maze/maze-${filename}.svg`, markup),
+      ),
+    );
   }
+
+  await Promise.all(writes);
 }

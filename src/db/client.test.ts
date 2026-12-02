@@ -15,7 +15,8 @@ describe('createDbClient()', () => {
     const testDb = await createTestDb();
     expect(testDb.tables).toBe(table);
 
-    const inserted = await testDb.insert(table.layout)
+    const inserted = await testDb
+      .insert(table.layout)
       .values({ name: 'test-layout', canon: true })
       .returning()
       .all();

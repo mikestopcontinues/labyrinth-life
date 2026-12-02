@@ -18,9 +18,9 @@ export type Role = GameRoleSelect & {
 // class
 
 export class PowerLoopMap extends Map<Power, Set<Loop>> {
-  private powers: Power[];
+  private powers: readonly Power[];
 
-  constructor(powers: Power[]) {
+  constructor(powers: readonly Power[]) {
     super();
     this.powers = powers;
 
@@ -30,13 +30,20 @@ export class PowerLoopMap extends Map<Power, Set<Loop>> {
   }
 
   hasRoleLoop(role: Role, loop: Loop): boolean {
-    return this.get(role.power1)!.has(loop)
-      || this.get(role.power2)!.has(loop);
+    return this.get(role.power1)!.has(loop) || this.get(role.power2)!.has(loop);
   }
 
   setRoleLoop(role: Role, loop: Loop): void {
     this.get(role.power1)!.add(loop);
     this.get(role.power2)!.add(loop);
+  }
+
+  deletePowerLoop(power: Power, loop: Loop): void {
+    this.get(power)!.delete(loop);
+  }
+
+  setPowerLoop(power: Power, loop: Loop): void {
+    this.get(power)!.add(loop);
   }
 
   hasPowerLoop(power: Power, loop: Loop): boolean {
@@ -112,7 +119,7 @@ export class RolePowerHeap {
   }
 
   toArray(): Role[] {
-    return this.roleHeap.toArray().map(n => n.item);
+    return this.roleHeap.toArray().map((n) => n.item);
   }
 
   peek(): Role | undefined {
@@ -130,19 +137,11 @@ export class RolePowerHeap {
       this.powerHeap.insert(role.power2, 0);
     }
 
-    this.roleHeap.insert(
-      role,
-      this.powerHeap.get(role.power1)!
-      + this.powerHeap.get(role.power2)!,
-    );
+    this.roleHeap.insert(role, this.powerHeap.get(role.power1)! + this.powerHeap.get(role.power2)!);
 
-    this.powerRoleMap.set(role.power1, (
-      this.powerRoleMap.get(role.power1) ?? new Set()
-    ).add(role));
+    this.powerRoleMap.set(role.power1, (this.powerRoleMap.get(role.power1) ?? new Set()).add(role));
 
-    this.powerRoleMap.set(role.power2, (
-      this.powerRoleMap.get(role.power2) ?? new Set()
-    ).add(role));
+    this.powerRoleMap.set(role.power2, (this.powerRoleMap.get(role.power2) ?? new Set()).add(role));
   }
 
   adjust(role: Role, value: number) {
@@ -151,12 +150,11 @@ export class RolePowerHeap {
     for (const power of [role.power1, role.power2]) {
       this.powerHeap.adjust(power, value);
 
-      for (const role of this.powerRoleMap.get(power)!) {
-        if (this.roleHeap.has(role)) {
+      for (const linkedRole of this.powerRoleMap.get(power)!) {
+        if (this.roleHeap.has(linkedRole)) {
           this.roleHeap.update(
-            role,
-            this.powerHeap.get(role.power1)!
-            + this.powerHeap.get(role.power2)!,
+            linkedRole,
+            this.powerHeap.get(linkedRole.power1)! + this.powerHeap.get(linkedRole.power2)!,
           );
         }
       }

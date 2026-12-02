@@ -8,11 +8,26 @@ import { unseeded, type Random } from 'utils/random';
 
 export type Chip = MazeChipSelect;
 export type ChipLoop = [Chip, Chip, Chip, Chip, Chip, Chip];
-export type ChipLoopInc = Partial<ChipLoop>;
+export type ChipLoopInc = [
+  Chip | undefined,
+  Chip | undefined,
+  Chip | undefined,
+  Chip | undefined,
+  Chip | undefined,
+  Chip | undefined,
+];
 export type ChipLoopKey = number & { readonly _brand: unique symbol };
 export type Spin = 0 | 1 | 2 | 3 | 4 | 5;
 
+// vars
+
+const SPINS: readonly Spin[] = [0, 1, 2, 3, 4, 5];
+
 // fns
+
+export const toSpin = (value: number): Spin => {
+  return SPINS[((value % HEX_JOINTS) + HEX_JOINTS) % HEX_JOINTS]!;
+};
 
 function getChipBit(chip: Chip): number {
   return chip.id;
@@ -25,52 +40,58 @@ function getChipLoopKey(loop: ChipLoop): ChipLoopKey {
     key = (key << 4) | (getChipBit(chip) & 0xf);
   }
 
-  return key as ChipLoopKey;
+  // Nominal brand for packed 24-bit canonical loop key.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return key as unknown as ChipLoopKey;
 }
 
 function normalizeChipLoop(loop: ChipLoop): ChipLoop {
   let leastId = Infinity;
-  let leastIx = Infinity;
+  let leastIx = 0;
 
-  for (const [i, chip] of loop.entries()) {
+  for (let i = 0; i < HEX_JOINTS; i++) {
+    const chip = loop[i]!;
     if (chip.id < leastId) {
       leastId = chip.id;
       leastIx = i;
     }
   }
 
-  return loop.slice(leastIx)
-    .concat(loop.slice(0, leastIx)) as ChipLoop;
+  return [
+    loop[leastIx % HEX_JOINTS]!,
+    loop[(leastIx + 1) % HEX_JOINTS]!,
+    loop[(leastIx + 2) % HEX_JOINTS]!,
+    loop[(leastIx + 3) % HEX_JOINTS]!,
+    loop[(leastIx + 4) % HEX_JOINTS]!,
+    loop[(leastIx + 5) % HEX_JOINTS]!,
+  ];
 }
 
-function isFullChipLoop(loop: ChipLoopInc): loop is ChipLoop {
-  return loop.length === HEX_JOINTS && loop.every(chip => chip !== undefined);
+function isFullChipLoop(loop: readonly (Chip | undefined)[]): loop is ChipLoop {
+  return loop.length === HEX_JOINTS && loop.every((chip) => chip !== undefined);
 }
 
 // class
 
 class ChipLoopRegistry {
-  private chips = new Map<number, Chip>();
-  private registry = new Set<ChipLoopKey>();
-  private rng: Random;
+  private readonly chipList: readonly Chip[];
+  private readonly registry = new Set<ChipLoopKey>();
+  private readonly rng: Random;
 
-  constructor(chips: Chip[], rng: Random = unseeded) {
+  constructor(chips: readonly Chip[], rng: Random = unseeded) {
     this.rng = rng;
-    for (const chip of chips) {
-      this.chips.set(chip.id, chip);
-    }
+    this.chipList = [...chips];
   }
 
   asKey(loop: ChipLoop): ChipLoopKey {
-    loop = normalizeChipLoop(loop);
-    return getChipLoopKey(loop);
+    return getChipLoopKey(normalizeChipLoop(loop));
   }
 
-  add(loop: ChipLoop) {
+  add(loop: ChipLoop): void {
     this.registry.add(this.asKey(loop));
   }
 
-  remove(loop: ChipLoop) {
+  remove(loop: ChipLoop): void {
     this.registry.delete(this.asKey(loop));
   }
 
@@ -78,7 +99,7 @@ class ChipLoopRegistry {
     return this.registry.has(this.asKey(loop));
   }
 
-  reset() {
+  reset(): void {
     this.registry.clear();
   }
 
@@ -86,73 +107,90 @@ class ChipLoopRegistry {
     loopInc: ChipLoopInc,
     checkLoop: (loop: ChipLoop, loopInc: ChipLoopInc) => boolean = () => true,
   ): ChipLoop | undefined {
-    loopInc = loopInc.slice() as ChipLoopInc;
+    const working: ChipLoopInc = [
+      loopInc[0],
+      loopInc[1],
+      loopInc[2],
+      loopInc[3],
+      loopInc[4],
+      loopInc[5],
+    ];
 
-    if (isFullChipLoop(loopInc)) {
-      if (this.has(loopInc)) {
+    if (isFullChipLoop(working)) {
+      const key = this.asKey(working);
+      if (this.registry.has(key)) {
         throw new Error('Loop already exists.');
       }
 
-      if (!checkLoop(loopInc, loopInc)) {
+      if (!checkLoop(working, working)) {
         throw new Error('Loop is invalid.');
       }
 
-      this.add(loopInc);
-      return loopInc;
+      this.registry.add(key);
+      return working;
     }
 
-    const mask = new Bitmask(getChipBit);
-    for (const chip of loopInc) {
+    const usedMask = new Bitmask(getChipBit);
+    const missingIxs: Spin[] = [];
+
+    for (const i of SPINS) {
+      const chip = working[i];
       if (chip) {
-        mask.add(chip);
-      }
-    }
-
-    const missingIxs: number[] = [];
-    for (let i = 0; i < HEX_JOINTS; i++) {
-      if (!loopInc[i]) {
+        usedMask.add(chip);
+      } else {
         missingIxs.push(i);
       }
     }
 
-    const fillChipLoop = (
-      idx: number,
-      mask: Bitmask<Chip>,
-    ): ChipLoop | undefined => {
+    const fillChipLoop = (idx: number): ChipLoop | undefined => {
       if (idx === missingIxs.length) {
-        return normalizeChipLoop(loopInc as ChipLoop);
+        if (!isFullChipLoop(working)) {
+          return undefined;
+        }
+        const normalized = normalizeChipLoop(working);
+        const key = getChipLoopKey(normalized);
+        if (!this.registry.has(key) && checkLoop(normalized, working)) {
+          return normalized;
+        }
+        return undefined;
       }
 
-      const shuffled = this.rng.shuffle([...this.chips.values()]);
+      const slot = missingIxs[idx]!;
+      const shuffled = this.rng.shuffle(this.chipList);
+
       for (const chip of shuffled) {
-        if (mask.has(chip)) {
+        if (usedMask.has(chip)) {
           continue;
         }
 
-        loopInc[missingIxs[idx] as number] = chip;
-        mask.add(chip);
+        working[slot] = chip;
+        usedMask.add(chip);
 
-        const res = fillChipLoop(idx + 1, mask);
-        if (res && !this.has(res) && checkLoop(res, loopInc)) return res;
+        const res = fillChipLoop(idx + 1);
+        if (res) return res;
 
-        loopInc[missingIxs[idx] as number] = undefined;
-        mask.remove(chip);
+        working[slot] = undefined;
+        usedMask.remove(chip);
       }
+
+      return undefined;
     };
 
-    const result = fillChipLoop(0, mask);
-
+    const result = fillChipLoop(0);
     if (!result) {
       return undefined;
     }
 
-    this.add(result);
+    this.registry.add(getChipLoopKey(result));
     return result;
   }
 }
 
 // export
 
-export const createChipLoopRegistry = (chips: Chip[], rng: Random = unseeded) => {
+export const createChipLoopRegistry = (
+  chips: readonly Chip[],
+  rng: Random = unseeded,
+): ChipLoopRegistry => {
   return new ChipLoopRegistry(chips, rng);
 };

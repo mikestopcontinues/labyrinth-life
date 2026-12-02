@@ -97,7 +97,11 @@ describe('readPackData()', () => {
   test('throws when pack has wrong number of pack cards', async () => {
     const db = await createTestDb();
     await seed(db);
-    const [inserted] = await db.insert(table.pack).values({ name: 'Empty', canon: false }).returning().all();
+    const [inserted] = await db
+      .insert(table.pack)
+      .values({ name: 'Empty', canon: false })
+      .returning()
+      .all();
     await expect(readPackData(inserted!.id, db)).rejects.toThrow(`should have ${PACK_CARDS} cards`);
   });
 
@@ -129,11 +133,14 @@ describe('readPackData()', () => {
     // Verify validation error when game cards count is short (e.g. reassigning one packCard)
     const firstPackCard = packData.packCards[0]!;
     const differentGameCardId = packData.packCards.find(
-      c => c.game_card_id !== firstPackCard.game_card_id,
+      (c) => c.game_card_id !== firstPackCard.game_card_id,
     )!.game_card_id;
-    await db.update(table.packCard)
+    await db
+      .update(table.packCard)
       .set({ game_card_id: differentGameCardId })
       .where(eq(table.packCard.game_card_id, firstPackCard.game_card_id));
-    await expect(readPackData(createdPack.id, db)).rejects.toThrow(`should have ${GAME_LOOPS} game cards`);
+    await expect(readPackData(createdPack.id, db)).rejects.toThrow(
+      `should have ${GAME_LOOPS} game cards`,
+    );
   }, 30_000);
 });

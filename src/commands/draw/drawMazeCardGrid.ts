@@ -1,8 +1,17 @@
 // import
 
-import { edges, edgeToDir, flipEdge, type Edge, type LayoutTileSelect, type MazeCardSelect, type MazePathSelect, type MazeTileSelect } from 'db';
+import {
+  edges,
+  edgeToDir,
+  flipEdge,
+  type Edge,
+  type LayoutTileSelect,
+  type MazeCardSelect,
+  type MazePathSelect,
+  type MazeTileSelect,
+} from 'db';
 import { defineHex, Direction, Grid, Orientation } from 'honeycomb-grid';
-import { getMazeTileDir } from '../../maze/mazeGrid';
+import { requireTileDirection } from 'maze/tileDirection';
 import type { MazeChipLoop } from 'model/packCardData';
 
 // class
@@ -10,40 +19,56 @@ import type { MazeChipLoop } from 'model/packCardData';
 export class MazeDrawHex extends defineHex({
   orientation: Orientation.FLAT,
 }) {
-  readonly grid!: MazeDrawGrid;
-  readonly mazeTile!: MazeTileSelect;
-  readonly layoutTile!: LayoutTileSelect;
-  readonly direction!: Direction.N | Direction.S;
+  #grid!: MazeDrawGrid;
+  #mazeTile!: MazeTileSelect;
+  #layoutTile!: LayoutTileSelect;
+  #direction!: Direction.N | Direction.S;
+
   readonly paths = new Map<Edge, MazeDrawPath>();
+
+  get grid(): MazeDrawGrid {
+    return this.#grid;
+  }
+
+  get mazeTile(): MazeTileSelect {
+    return this.#mazeTile;
+  }
+
+  get layoutTile(): LayoutTileSelect {
+    return this.#layoutTile;
+  }
+
+  get direction(): Direction.N | Direction.S {
+    return this.#direction;
+  }
 
   static load(
     grid: MazeDrawGrid,
     mazeTile: MazeTileSelect,
     layoutTile: LayoutTileSelect,
-  ) {
+  ): MazeDrawHex {
     const hex = new MazeDrawHex({
       q: layoutTile.qrs_q,
       r: layoutTile.qrs_r,
       s: layoutTile.qrs_s,
     });
 
-    // @ts-expect-error read-only
-    hex.grid = grid;
-    // @ts-expect-error read-only
-    hex.mazeTile = mazeTile;
-    // @ts-expect-error read-only
-    hex.layoutTile = layoutTile;
-    // @ts-expect-error read-only
-    hex.direction = getMazeTileDir(hex);
+    hex.#grid = grid;
+    hex.#mazeTile = mazeTile;
+    hex.#layoutTile = layoutTile;
+    hex.#direction = requireTileDirection({
+      offset: hex.offset,
+      isPointy: hex.isPointy,
+      q: layoutTile.qrs_q,
+      r: layoutTile.qrs_r,
+    });
 
     return hex;
   }
 
-  initialize(
-    mazePaths: Set<MazePathSelect>,
-  ): void {
-    mazePaths = new Set(mazePaths);
-    const edgeMod = this.direction === Direction.N ? 0 : 1;
+  initialize(mazePaths: Set<MazePathSelect>): void {
+    const remainingPaths = new Set(mazePaths);
+    const edgeMod = this.#direction === Direction.N ? 0 : 1;
     // skip disabled edges based on tile direction
     const theseEdges = new Set(edges.filter((_, i) => i % 2 === edgeMod));
 
@@ -57,51 +82,49 @@ export class MazeDrawHex extends defineHex({
       if (flipPath) {
         this.paths.set(edge, flipPath);
         theseEdges.delete(edge);
-        mazePaths.delete(flipPath.mazePath);
+        remainingPaths.delete(flipPath.mazePath);
         continue;
       }
 
       // otherwise, create a new path
-      for (const path of mazePaths) {
-        if (
-          neighbor.mazeTile.id === path.tile_1_id
-          || neighbor.mazeTile.id === path.tile_2_id
-        ) {
+      for (const path of remainingPaths) {
+        if (neighbor.#mazeTile.id === path.tile_1_id || neighbor.#mazeTile.id === path.tile_2_id) {
           const newPath = new MazeDrawPath(path, this, edge, neighbor);
           this.paths.set(edge, newPath);
           theseEdges.delete(edge);
-          mazePaths.delete(path);
+          remainingPaths.delete(path);
           break;
         }
       }
     }
 
     // if all paths accounted for, exit
-    if (!mazePaths.size) return;
+    if (!remainingPaths.size) return;
 
     // finally, match the path off-card, if any
-    const edge = [...theseEdges].find((edge) => {
-      return !this.grid.neighborOf(this, edgeToDir(edge), {
-        allowOutside: true,
-      })?.mazeTile;
-    })!;
+    const offCardEdge = [...theseEdges].find(
+      (candidate) =>
+        !this.#grid.neighborOf(this, edgeToDir(candidate), {
+          allowOutside: true,
+        })?.mazeTile,
+    )!;
 
     const newPath = new MazeDrawPath(
-      mazePaths.values().next().value!,
+      remainingPaths.values().next().value!,
       this,
-      edge,
+      offCardEdge,
       undefined,
     );
-    this.paths.set(edge, newPath);
+    this.paths.set(offCardEdge, newPath);
   }
 
   getNeighbor(dir: Direction): MazeDrawHex | undefined {
-    return this.grid.neighborOf(this, dir, { allowOutside: false });
+    return this.#grid.neighborOf(this, dir, { allowOutside: false });
   }
 }
 
 export class MazeDrawPath {
-  readonly mazePath!: MazePathSelect;
+  readonly mazePath: MazePathSelect;
 
   readonly tile1: MazeDrawHex;
   readonly edge1: Edge;
@@ -127,7 +150,7 @@ export class MazeDrawPath {
     this.edge2 = tile2 ? flipEdge(edge1) : undefined;
   }
 
-  getTiles() {
+  getTiles(): [MazeDrawHex, MazeDrawHex | undefined] {
     return [this.tile1, this.tile2];
   }
 
@@ -139,34 +162,38 @@ export class MazeDrawPath {
 }
 
 export class MazeDrawGrid extends Grid<MazeDrawHex> {
-  readonly mazeCard!: MazeCardSelect;
-  readonly mazeChipLoop!: MazeChipLoop;
+  #mazeCard!: MazeCardSelect;
+  #mazeChipLoop!: MazeChipLoop;
+
+  get mazeCard(): MazeCardSelect {
+    return this.#mazeCard;
+  }
+
+  get mazeChipLoop(): MazeChipLoop {
+    return this.#mazeChipLoop;
+  }
 
   static load(
     mazeCard: MazeCardSelect,
     mazeChipLoop: MazeChipLoop,
     layoutTileById: Map<number, LayoutTileSelect>,
-    mazeTiles: MazeTileSelect[],
+    mazeTiles: readonly MazeTileSelect[],
     mazePathsByTileId: Map<number, Set<MazePathSelect>>,
   ): MazeDrawGrid {
     const grid = new MazeDrawGrid();
 
-    // @ts-expect-error read-only
-    grid.mazeCard = mazeCard;
-    // @ts-expect-error read-only
-    grid.mazeChipLoop = mazeChipLoop;
+    grid.#mazeCard = mazeCard;
+    grid.#mazeChipLoop = mazeChipLoop;
 
-    grid.setHexes(mazeTiles.map((mazeTile) => {
-      return MazeDrawHex.load(
-        grid,
-        mazeTile,
-        layoutTileById.get(mazeTile.layout_tile_id)!,
-      );
-    }));
+    grid.setHexes(
+      mazeTiles.map((mazeTile) =>
+        MazeDrawHex.load(grid, mazeTile, layoutTileById.get(mazeTile.layout_tile_id)!),
+      ),
+    );
 
-    grid.forEach((hex) => {
+    for (const hex of grid) {
       hex.initialize(mazePathsByTileId.get(hex.mazeTile.id)!);
-    });
+    }
 
     return grid;
   }
@@ -175,10 +202,14 @@ export class MazeDrawGrid extends Grid<MazeDrawHex> {
     super(MazeDrawHex);
   }
 
-  * genPaths(): Generator<MazeDrawPath> {
+  *genPaths(): Generator<MazeDrawPath> {
+    const seen = new Set<MazeDrawPath>();
     for (const tile of this) {
       for (const path of tile.paths.values()) {
-        yield path;
+        if (!seen.has(path)) {
+          seen.add(path);
+          yield path;
+        }
       }
     }
   }
@@ -190,14 +221,8 @@ export const loadMazeDrawGrid = (
   mazeCard: MazeCardSelect,
   mazeChipLoop: MazeChipLoop,
   layoutTileById: Map<number, LayoutTileSelect>,
-  mazeTiles: MazeTileSelect[],
+  mazeTiles: readonly MazeTileSelect[],
   mazePathsByTileId: Map<number, Set<MazePathSelect>>,
 ): MazeDrawGrid => {
-  return MazeDrawGrid.load(
-    mazeCard,
-    mazeChipLoop,
-    layoutTileById,
-    mazeTiles,
-    mazePathsByTileId,
-  );
+  return MazeDrawGrid.load(mazeCard, mazeChipLoop, layoutTileById, mazeTiles, mazePathsByTileId);
 };

@@ -1,7 +1,6 @@
 // import
 
 import { createRequire } from 'node:module';
-import { sql } from 'drizzle-orm';
 import { createDbClient, type DbClient } from './client';
 import * as schema from './schema';
 
@@ -30,9 +29,7 @@ export const createTestDb = async (): Promise<DbClient> => {
     cachedDdl = pushed.statementsToExecute;
   }
 
-  for (const statement of cachedDdl) {
-    await db.run(sql.raw(statement));
-  }
+  await db.$client.batch(cachedDdl, 'write');
 
   return db;
 };

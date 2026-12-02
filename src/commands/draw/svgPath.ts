@@ -44,30 +44,71 @@ type CloseCommand = CloseCommands[keyof CloseCommands];
 type OpenCommands = Omit<PathCommands, 'closePath' | 'closePathAlias'>;
 type OpenCommand = OpenCommands[keyof OpenCommands];
 
+// fns
+
+const cloneCommand = (cmd: PathCommand): PathCommand => {
+  switch (cmd[0]) {
+    case 'Z':
+    case 'z':
+      return [cmd[0]];
+    case 'H':
+    case 'h':
+    case 'V':
+    case 'v':
+      return [cmd[0], cmd[1]];
+    case 'M':
+    case 'm':
+    case 'L':
+    case 'l':
+    case 'T':
+    case 't':
+      return [cmd[0], cmd[1], cmd[2]];
+    case 'S':
+    case 's':
+    case 'Q':
+    case 'q':
+      return [cmd[0], cmd[1], cmd[2], cmd[3], cmd[4]];
+    case 'C':
+    case 'c':
+      return [cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], cmd[6]];
+    case 'A':
+    case 'a':
+      return [cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], cmd[6], cmd[7]];
+    default: {
+      const exhaustive: never = cmd;
+      throw new Error(`Unsupported path command: ${String(exhaustive)}`);
+    }
+  }
+};
+
+const isRelativeCommand = (letter: PathCommand[0]): boolean => {
+  return letter >= 'a' && letter <= 'z' && letter !== 'z';
+};
+
 // class
 
 export class SvgPath {
   private path: PathCommand[] = [];
   private point: Point = [0, 0];
-  private angle: number = 0;
+  private angle = 0;
 
-  constructor(path: PathCommand[] = []) {
+  constructor(path: readonly PathCommand[] = []) {
     for (const cmd of path) {
-      this.path.push(cmd.slice() as PathCommand);
+      this.path.push(cloneCommand(cmd));
       this.update();
     }
   }
 
   toString(): string {
-    return this.path.map(cmd => cmd.join(' ')).join(' ');
+    return this.path.map((cmd) => cmd.join(' ')).join(' ');
   }
 
   toJson(): string {
-    return JSON.stringify(this.path.map(cmd => cmd.join(' ')));
+    return JSON.stringify(this.path.map((cmd) => cmd.join(' ')));
   }
 
   toArray(): PathCommand[] {
-    return this.path.slice().map(cmd => cmd.slice() as PathCommand);
+    return this.path.map(cloneCommand);
   }
 
   clone(): SvgPath {
@@ -81,8 +122,9 @@ export class SvgPath {
     const prev = this.path[this.path.length - 2];
 
     if (!prev) {
-      if (cmd[0] !== 'M' && cmd[0] !== 'm')
+      if (cmd[0] !== 'M' && cmd[0] !== 'm') {
         throw new Error('Must start with move command');
+      }
 
       this.angle = 0;
       this.point = [cmd[1], cmd[2]];
@@ -91,42 +133,51 @@ export class SvgPath {
 
     const prevP = this.point;
     const cmdP = this.getCommandPoint(cmd);
-    let addP: Point = [0, 0];
-
-    if (cmd[0] !== 'z' && (cmd[0] <= 'A' || cmd[0] >= 'Z')) {
-      addP = prevP;
-    }
+    const addP: Point = isRelativeCommand(cmd[0]) ? prevP : [0, 0];
 
     this.point = [addP[0] + cmdP[0], addP[1] + cmdP[1]];
     this.angle = pointAngle(prevP, this.point);
   }
 
   private getCommandPoint(cmd: PathCommand): Point {
-    const flat = this.isCloseCommand(cmd)
-      ? this.matchClosePoint(cmd)
-      : cmd;
+    const flat = this.isCloseCommand(cmd) ? this.matchClosePoint(cmd) : cmd;
 
     switch (flat[0]) {
-      case 'M': case 'm':
-      case 'L': case 'l':
-      case 'T': case 't':
+      case 'M':
+      case 'm':
+      case 'L':
+      case 'l':
+      case 'T':
+      case 't':
         return [flat[1], flat[2]];
 
-      case 'S': case 's':
-      case 'Q': case 'q':
+      case 'S':
+      case 's':
+      case 'Q':
+      case 'q':
         return [flat[3], flat[4]];
 
-      case 'C': case 'c':
+      case 'C':
+      case 'c':
         return [flat[5], flat[6]];
 
-      case 'A': case 'a':
+      case 'A':
+      case 'a':
         return [flat[6], flat[7]];
 
-      case 'H': return [flat[1], this.point[1]];
-      case 'h': return [0, this.point[1]];
+      case 'H':
+        return [flat[1], this.point[1]];
+      case 'h':
+        return [flat[1], 0];
 
-      case 'V': return [this.point[0], flat[1]];
-      case 'v': return [this.point[0], 0];
+      case 'V':
+        return [this.point[0], flat[1]];
+      case 'v':
+        return [0, flat[1]];
+      default: {
+        const exhaustive: never = flat;
+        throw new Error(`Unsupported path command: ${String(exhaustive)}`);
+      }
     }
   }
 
@@ -134,17 +185,17 @@ export class SvgPath {
     return cmd[0] === 'Z' || cmd[0] === 'z';
   }
 
-  private matchClosePoint(cmd: CloseCommand): OpenCommand {
-    const start = this.path.indexOf(cmd) - 1;
+  private matchClosePoint(closeCmd: CloseCommand): OpenCommand {
+    const start = this.path.indexOf(closeCmd) - 1;
 
     for (let i = start; i >= 0; i--) {
-      const cmd = this.path[i]!;
-      if (cmd[0] === 'Z' || cmd[0] === 'z') continue;
+      const candidate = this.path[i]!;
+      if (candidate[0] === 'Z' || candidate[0] === 'z') continue;
 
       const prev = this.path[i - 1];
       if (prev && prev[0] !== 'Z' && prev[0] !== 'z') continue;
 
-      return cmd;
+      return candidate;
     }
 
     throw new Error('No matching point found');
@@ -200,57 +251,37 @@ export class SvgPath {
     return this;
   }
 
-  cubicBezierCurveTo(
-    x1: number, y1: number,
-    x2: number, y2: number,
-    x: number, y: number,
-  ): this {
+  cubicBezierCurveTo(x1: number, y1: number, x2: number, y2: number, x: number, y: number): this {
     this.path.push(['C', x1, y1, x2, y2, x, y]);
     this.update();
     return this;
   }
 
-  cubicBezierCurveBy(
-    x1: number, y1: number,
-    x2: number, y2: number,
-    x: number, y: number,
-  ): this {
+  cubicBezierCurveBy(x1: number, y1: number, x2: number, y2: number, x: number, y: number): this {
     this.path.push(['c', x1, y1, x2, y2, x, y]);
     this.update();
     return this;
   }
 
-  smoothCubicBezierCurveTo(
-    x2: number, y2: number,
-    x: number, y: number,
-  ): this {
+  smoothCubicBezierCurveTo(x2: number, y2: number, x: number, y: number): this {
     this.path.push(['S', x2, y2, x, y]);
     this.update();
     return this;
   }
 
-  smoothCubicBezierCurveBy(
-    x2: number, y2: number,
-    x: number, y: number,
-  ): this {
+  smoothCubicBezierCurveBy(x2: number, y2: number, x: number, y: number): this {
     this.path.push(['s', x2, y2, x, y]);
     this.update();
     return this;
   }
 
-  quadraticBezierCurveTo(
-    x1: number, y1: number,
-    x: number, y: number,
-  ): this {
+  quadraticBezierCurveTo(x1: number, y1: number, x: number, y: number): this {
     this.path.push(['Q', x1, y1, x, y]);
     this.update();
     return this;
   }
 
-  quadraticBezierCurveBy(
-    x1: number, y1: number,
-    x: number, y: number,
-  ): this {
+  quadraticBezierCurveBy(x1: number, y1: number, x: number, y: number): this {
     this.path.push(['q', x1, y1, x, y]);
     this.update();
     return this;
@@ -269,11 +300,13 @@ export class SvgPath {
   }
 
   ellipticalArcCurveTo(
-    rx: number, ry: number,
+    rx: number,
+    ry: number,
     xAxisRotation: number,
     largeArcFlag: number,
     sweepFlag: number,
-    x: number, y: number,
+    x: number,
+    y: number,
   ): this {
     this.path.push(['A', rx, ry, xAxisRotation, largeArcFlag, sweepFlag, x, y]);
     this.update();
@@ -281,11 +314,13 @@ export class SvgPath {
   }
 
   ellipticalArcCurveBy(
-    rx: number, ry: number,
+    rx: number,
+    ry: number,
     xAxisRotation: number,
     largeArcFlag: number,
     sweepFlag: number,
-    x: number, y: number,
+    x: number,
+    y: number,
   ): this {
     this.path.push(['a', rx, ry, xAxisRotation, largeArcFlag, sweepFlag, x, y]);
     this.update();
@@ -301,25 +336,19 @@ export class SvgPath {
   /* advanced methods */
 
   moveByAngle(angle: number, distance: number): this {
-    return this.moveBy(
-      Math.cos(degToRad(angle)) * distance,
-      Math.sin(degToRad(angle)) * distance,
-    );
+    return this.moveBy(Math.cos(degToRad(angle)) * distance, Math.sin(degToRad(angle)) * distance);
   }
 
   lineByAngle(angle: number, distance: number): this {
-    return this.lineBy(
-      Math.cos(degToRad(angle)) * distance,
-      Math.sin(degToRad(angle)) * distance,
-    );
+    return this.lineBy(Math.cos(degToRad(angle)) * distance, Math.sin(degToRad(angle)) * distance);
   }
 
   moveByTurn(angle: number, distance: number): this {
-    return this.moveByAngle(this.angle + angle % 360, distance);
+    return this.moveByAngle(this.angle + (angle % 360), distance);
   }
 
   lineByTurn(angle: number, distance: number): this {
-    return this.lineByAngle(this.angle + angle % 360, distance);
+    return this.lineByAngle(this.angle + (angle % 360), distance);
   }
 
   moveByToward(x: number, y: number, distance: number): this {

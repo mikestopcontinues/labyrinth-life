@@ -116,9 +116,9 @@ describe('IndexedMinHeap', () => {
     heap.insert('d', 1);
 
     const ordered = heap.toArray();
-    const values = ordered.map(n => n.value);
+    const values = ordered.map((n) => n.value);
     expect(values).toEqual([1, 2, 5, 8]);
-    const items = ordered.map(n => n.item);
+    const items = ordered.map((n) => n.item);
     expect(items).toContain('a');
     expect(items).toContain('b');
     expect(items).toContain('c');

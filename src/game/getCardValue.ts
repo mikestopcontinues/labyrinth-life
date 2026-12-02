@@ -20,9 +20,7 @@ const EXIT_VALUE = 1.5;
 const getTileValue = (tile: GameTileSelect, opts: TileValueOpts = {}) => {
   const { span = PATH_VALUE, exit = EXIT_VALUE } = opts;
 
-  return (tile.path_nn ? exit : 0)
-    + (tile.path_se ? span : 0)
-    + (tile.path_sw ? span : 0);
+  return (tile.path_nn ? exit : 0) + (tile.path_se ? span : 0) + (tile.path_sw ? span : 0);
 };
 
 export const getCardValue = (
@@ -38,6 +36,6 @@ export const getCardValue = (
     tilesById[loop.tile_sw_id]!,
     tilesById[loop.tile_nw_id]!,
   ]
-    .map(tile => getTileValue(tile, opts))
+    .map((tile) => getTileValue(tile, opts))
     .reduce((a, b) => a + b, 0);
 };

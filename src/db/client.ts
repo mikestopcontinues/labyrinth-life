@@ -1,9 +1,9 @@
 // import
 
+import assert from 'node:assert';
 import { drizzle } from 'drizzle-orm/libsql';
 import { createClient, type Client } from '@libsql/client';
 import * as schema from './schema';
-import assert from 'assert';
 
 // types
 
@@ -13,11 +13,7 @@ export type DbClient = ReturnType<typeof drizzle<Schema, Client>> & {
 };
 
 type Tables = {
-  [
-  K in keyof Schema as K extends string ?
-    K extends `${infer K}Table` ? K : never :
-    never
-  ]: Schema[K]
+  [K in keyof Schema as K extends `${infer Name}Table` ? Name : never]: Schema[K];
 };
 
 // fns
@@ -48,13 +44,12 @@ export const table: Tables = {
 export const createDbClient = (url: string): DbClient => {
   assert(url, 'DB_URL is required');
 
-  const client = drizzle<Schema, Client>({
+  const client = drizzle({
     schema,
     client: createClient({ url }),
-  }) as DbClient;
-  client.tables = table;
+  });
 
-  return client;
+  return Object.assign(client, { tables: table });
 };
 
 // config
@@ -66,10 +61,14 @@ export const getDb = (): DbClient => {
   return defaultDb;
 };
 
-export const db: DbClient = new Proxy({} as DbClient, {
-  get(_target, prop, receiver) {
-    const target = getDb();
-    const value: unknown = Reflect.get(target, prop, receiver);
-    return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+export const db: DbClient = new Proxy<DbClient>(
+  // Empty proxy target; all property reads delegate lazily to `getDb()`.
+  Object.create(null),
+  {
+    get(_target, prop, receiver) {
+      const target = getDb();
+      const value: unknown = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+    },
   },
-});
+);

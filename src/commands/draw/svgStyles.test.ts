@@ -34,32 +34,39 @@ describe('getStroke()', () => {
     {
       res: {
         color: TRANSPARENT,
-        linecap: 'round', linejoin: 'round'
-      }
+        linecap: 'round',
+        linejoin: 'round',
+      },
     },
     {
       color: WHITE,
       res: {
         color: WHITE,
-        linecap: 'round', linejoin: 'round'
-      }
+        linecap: 'round',
+        linejoin: 'round',
+      },
     },
     {
       color: WHITE,
       width: 2,
       res: {
-        color: WHITE, width: 2,
-        linecap: 'round', linejoin: 'round'
-      }
+        color: WHITE,
+        width: 2,
+        linecap: 'round',
+        linejoin: 'round',
+      },
     },
     {
       color: WHITE,
       width: 2,
       opacity: 1,
       res: {
-        color: WHITE, width: 2, opacity: 1,
-        linecap: 'round', linejoin: 'round'
-      }
+        color: WHITE,
+        width: 2,
+        opacity: 1,
+        linecap: 'round',
+        linejoin: 'round',
+      },
     },
   ] satisfies Test[])('$res', ({ color, width, opacity, res }) => {
     expect(getStroke(color, width, opacity)).toEqual(res);

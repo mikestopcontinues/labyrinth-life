@@ -15,7 +15,8 @@ export const createLayoutTileGrid = (): LayoutTileGrid => {
     rectangle({
       direction: Direction.E,
       start: { q: -8, r: -8 },
-      width: 17, height: 24,
+      width: 17,
+      height: 24,
     }),
   ]);
 

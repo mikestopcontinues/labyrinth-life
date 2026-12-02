@@ -19,7 +19,7 @@ export class IndexedMinHeap<T> {
 
   constructor(items: T[] = [], rng: Random = unseeded) {
     this.rng = rng;
-    items.forEach(item => this.insert(item, 0));
+    items.forEach((item) => this.insert(item, 0));
   }
 
   get size(): number {
@@ -36,8 +36,7 @@ export class IndexedMinHeap<T> {
   }
 
   toArray(): HeapNode<T>[] {
-    return this.rng.shuffle(this.heap.slice())
-      .sort((a, b) => a.value - b.value);
+    return this.rng.shuffle(this.heap.slice()).toSorted((a, b) => a.value - b.value);
   }
 
   peek(): HeapNode<T> | undefined {

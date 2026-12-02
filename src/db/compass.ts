@@ -49,9 +49,7 @@ export const westwardDir = <T extends EdgeDir>(dir: T): WestDirs[T] => {
   return westDirs[dir];
 };
 
-export const adjacentDirs = <T extends EdgeDir>(
-  dir: T,
-): [EastDirs[T], WestDirs[T]] => {
+export const adjacentDirs = <T extends EdgeDir>(dir: T): [EastDirs[T], WestDirs[T]] => {
   return [eastwardDir(dir), westwardDir(dir)];
 };
 
@@ -98,18 +96,34 @@ export const flipEdge = <T extends Edge>(edge: T): FlipEdges[T] => {
 };
 
 const jointDirs = {
-  nw_nn: [[Direction.NW, JOINT.E], [Direction.N, JOINT.SW]],
-  nn_ne: [[Direction.N, JOINT.SE], [Direction.NE, JOINT.W]],
-  ne_se: [[Direction.NE, JOINT.SW], [Direction.SE, JOINT.NW]],
-  se_ss: [[Direction.SE, JOINT.W], [Direction.S, JOINT.NE]],
-  ss_sw: [[Direction.S, JOINT.NW], [Direction.SW, JOINT.E]],
-  sw_nw: [[Direction.SW, JOINT.NE], [Direction.NW, JOINT.SE]],
+  nw_nn: [
+    [Direction.NW, JOINT.E],
+    [Direction.N, JOINT.SW],
+  ],
+  nn_ne: [
+    [Direction.N, JOINT.SE],
+    [Direction.NE, JOINT.W],
+  ],
+  ne_se: [
+    [Direction.NE, JOINT.SW],
+    [Direction.SE, JOINT.NW],
+  ],
+  se_ss: [
+    [Direction.SE, JOINT.W],
+    [Direction.S, JOINT.NE],
+  ],
+  ss_sw: [
+    [Direction.S, JOINT.NW],
+    [Direction.SW, JOINT.E],
+  ],
+  sw_nw: [
+    [Direction.SW, JOINT.NE],
+    [Direction.NW, JOINT.SE],
+  ],
 } satisfies Record<Joint, [[EdgeDir, Joint], [EdgeDir, Joint]]>;
 type JointDirs = typeof jointDirs;
 
-export const jointToDirs = <T extends Joint>(
-  joint: T,
-): JointDirs[T] => {
+export const jointToDirs = <T extends Joint>(joint: T): JointDirs[T] => {
   return jointDirs[joint];
 };
 
@@ -127,19 +141,15 @@ export const dirToJoint = <T extends EdgeDir>(dir: T): DirJoints[T] => {
   return dirJoints[dir];
 };
 
+const jointSlopes = {
+  [JOINT.NW]: Math.tan((11 * Math.PI) / 6), // 330 degrees
+  [JOINT.NE]: Math.tan(Math.PI / 6), // 30 degrees
+  [JOINT.E]: Math.tan(Math.PI / 2), // 90 degrees
+  [JOINT.SE]: Math.tan((5 * Math.PI) / 6), // 150 degrees
+  [JOINT.SW]: Math.tan((7 * Math.PI) / 6), // 210 degrees
+  [JOINT.W]: Math.tan((3 * Math.PI) / 2), // 270 degrees
+} satisfies Record<Joint, number>;
+
 export const jointToSlope = (joint: Joint): number => {
-  switch (joint) {
-    case JOINT.NW: // 330 degrees
-      return Math.tan((11 * Math.PI) / 6);
-    case JOINT.NE: // 30 degrees
-      return Math.tan(Math.PI / 6);
-    case JOINT.E: // 90 degrees
-      return Math.tan(Math.PI / 2);
-    case JOINT.SE: // 150 degrees
-      return Math.tan((5 * Math.PI) / 6);
-    case JOINT.SW: // 210 degrees
-      return Math.tan((7 * Math.PI) / 6);
-    case JOINT.W: // 270 degrees
-      return Math.tan((3 * Math.PI) / 2);
-  }
+  return jointSlopes[joint];
 };

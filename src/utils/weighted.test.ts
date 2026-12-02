@@ -18,18 +18,18 @@ describe('weightedSort()', () => {
   ];
 
   test('sorts by weight ascending by default', () => {
-    const sorted = weightedSort(items, item => item.weight);
-    expect(sorted.map(i => i.id)).toEqual([2, 1, 3]);
+    const sorted = weightedSort(items, (item) => item.weight);
+    expect(sorted.map((i) => i.id)).toEqual([2, 1, 3]);
   });
 
   test('sorts by weight descending', () => {
-    const sorted = weightedSort(items, item => item.weight, { descend: true });
-    expect(sorted.map(i => i.id)).toEqual([3, 1, 2]);
+    const sorted = weightedSort(items, (item) => item.weight, { descend: true });
+    expect(sorted.map((i) => i.id)).toEqual([3, 1, 2]);
   });
 
   test('filters out items with non-number weights', () => {
-    const sorted = weightedSort(items, item => item.weight);
-    expect(sorted.some(i => i.id === 4)).toBe(false);
+    const sorted = weightedSort(items, (item) => item.weight);
+    expect(sorted.some((i) => i.id === 4)).toBe(false);
   });
 });
 
@@ -42,26 +42,21 @@ describe('multiWeightedSort()', () => {
   const weights = { a: 2, b: 1 };
 
   test('sorts by weighted sum ascending by default', () => {
-    const sorted = multiWeightedSort(
-      items,
-      weights,
-      item => ({ a: item.a, b: item.b })
-    );
+    const sorted = multiWeightedSort(items, weights, (item) => ({ a: item.a, b: item.b }));
     // weighted sums: [2*2+3*1=7, 1*2+5*1=7, 3*2+1*1=7]
     // All equal, so original order preserved
-    expect(sorted.map(i => i.id)).toEqual([1, 2, 3]);
+    expect(sorted.map((i) => i.id)).toEqual([1, 2, 3]);
   });
 
-  test('sorts by weighted sum descending', () => {
+  test('sorts by weighted sum descending without mutating input array', () => {
+    const originalOrder = items.map((i) => i.id);
     const customWeights = { a: 1, b: 3 };
-    const sorted = multiWeightedSort(
-      items,
-      customWeights,
-      item => ({ a: item.a, b: item.b }),
-      { descend: true }
-    );
+    const sorted = multiWeightedSort(items, customWeights, (item) => ({ a: item.a, b: item.b }), {
+      descend: true,
+    });
     // weighted sums: [2*1+3*3=11, 1*1+5*3=16, 3*1+1*3=6]
-    expect(sorted.map(i => i.id)).toEqual([2, 1, 3]);
+    expect(sorted.map((i) => i.id)).toEqual([2, 1, 3]);
+    expect(items.map((i) => i.id)).toEqual(originalOrder);
   });
 });
 
@@ -75,11 +70,15 @@ describe('weightedPick()', () => {
   });
 
   test('picks items using weightFn', () => {
-    const pick = weightedPick(items, (item) => {
-      if (item === 'a') return 1;
-      if (item === 'b') return 2;
-      return 7;
-    }, { random });
+    const pick = weightedPick(
+      items,
+      (item) => {
+        if (item === 'a') return 1;
+        if (item === 'b') return 2;
+        return 7;
+      },
+      { random },
+    );
 
     const result = pick();
     expect(['a', 'b', 'c']).toContain(result);
@@ -99,11 +98,21 @@ describe('weightedPick()', () => {
   });
 
   test('unique option with weightFn', () => {
-    const pick = weightedPick(items, item => 1, { unique: true, random });
+    const pick = weightedPick(items, (_item) => 1, { unique: true, random });
     expect(pick()).toBe('a');
     expect(pick()).toBe('b');
     expect(pick()).toBe('c');
     expect(pick()).toBeNull();
+  });
+
+  test('supports numeric values and does not mutate caller weights array', () => {
+    const callerWeights = [1, 2, 3];
+    const pick = weightedPick([10, 20, 30], callerWeights, { unique: true, random });
+    expect(pick()).toBe(10);
+    expect(pick()).toBe(20);
+    expect(pick()).toBe(30);
+    expect(pick()).toBeNull();
+    expect(callerWeights).toEqual([1, 2, 3]);
   });
 
   test('pick.values reflects remaining picks', () => {

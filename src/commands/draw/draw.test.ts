@@ -50,7 +50,7 @@ describe('drawBaseCard helpers', () => {
 
     const raw = createRawTemplate();
     expect(raw.id()).toBe('raw');
-    expect(insertRawTemplate(card, drawCardOpts)).toBe(card);
+    expect(insertRawTemplate(card)).toBe(card);
 
     const markup = card.svg();
     expect(markup).toContain('id="template"');
@@ -79,7 +79,7 @@ describe('drawGameCard()', () => {
     expect(svg2.svg()).toContain('id="game_role"');
 
     // Render all 58 allowed game cards so every tile type (wall, loop, east, west, fork) is covered
-    const allowedCards = data.gameCards.filter(c => c.allowed);
+    const allowedCards = data.gameCards.filter((c) => c.allowed);
     for (const gc of allowedCards.slice(0, 15)) {
       cardData.packCard.game_card_id = gc.id;
       expect(drawGameCard(drawCardOpts, cardData).svg()).toContain('id="tiles"');
@@ -117,13 +117,17 @@ describe('drawMazeCard() and MazeDrawGrid', () => {
     expect(grid.size).toBe(384);
     const paths = [...grid.genPaths()];
     expect(paths.length).toBeGreaterThan(0);
+    // Each MazeDrawPath is yielded once (no duplicates for internal tile-to-tile edges)
+    expect(new Set(paths).size).toBe(paths.length);
 
-    const samplePath = paths.find(p => p.tile2 !== undefined)!;
+    const samplePath = paths.find((p) => p.tile2 !== undefined)!;
     const [t1, t2] = samplePath.getTiles();
     expect(samplePath.getOther(t1)).toBe(t2);
     expect(samplePath.getOther(t2)).toBe(t1);
     expect(() => samplePath.getOther()).toThrow('Tile not part of this path');
-    expect(() => new MazeDrawPath(samplePath.mazePath, t1!, 'nn', t1)).toThrow('Tiles must be different');
+    expect(() => new MazeDrawPath(samplePath.mazePath, t1, 'nn', t1)).toThrow(
+      'Tiles must be different',
+    );
 
     const svg = drawMazeCard(drawCardOpts, cardData);
     const markup = svg.svg();

@@ -11,10 +11,7 @@ import { createGamePower } from './drawGameCard';
 
 // export
 
-export const drawStyleGuide = (
-  opts: DrawCardOpts,
-  data: PackData,
-): Svg => {
+export const drawStyleGuide = (opts: DrawCardOpts, data: PackData): Svg => {
   const svg = createCardSvg(opts);
   const colors = data.cardColorById;
 

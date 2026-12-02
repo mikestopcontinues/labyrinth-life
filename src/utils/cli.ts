@@ -1,6 +1,11 @@
 // import
 
-import raw, { backgroundColorNames, colorNames, foregroundColorNames, modifierNames } from 'ansi-styles';
+import raw, {
+  backgroundColorNames,
+  colorNames,
+  foregroundColorNames,
+  modifierNames,
+} from 'ansi-styles';
 import { mapToObj } from './rambo';
 import chroma from 'chroma-js';
 import type { CardColorInsert } from 'db';
@@ -33,16 +38,14 @@ export const cli = {
     return ansi + val.toString() + raw.bgColor.close;
   },
 
-  ...mapToObj([
-    ...backgroundColorNames,
-    ...colorNames,
-    ...foregroundColorNames,
-    ...modifierNames,
-  ], (key) => {
-    return (val: Stringable) => {
-      return raw[key].open + val.toString() + raw[key].close;
-    };
-  })
+  ...mapToObj(
+    [...backgroundColorNames, ...colorNames, ...foregroundColorNames, ...modifierNames],
+    (key) => {
+      return (val: Stringable) => {
+        return raw[key].open + val.toString() + raw[key].close;
+      };
+    },
+  ),
 };
 
 // export

@@ -1,7 +1,24 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { degToRad, lineExtendBy, pointAngle, pointDistance, pointTravel, pointMean, radToDeg, getPythagorean, type Point, getSineEdge, getCosineEdge, getTangentEdge, roundPoint, getPolygonPoints, getStarPoints, getBoundingBoxCenter } from './geometry';
+import {
+  degToRad,
+  lineExtendBy,
+  pointAngle,
+  pointDistance,
+  pointTravel,
+  pointMean,
+  radToDeg,
+  getPythagorean,
+  type Point,
+  getSineEdge,
+  getCosineEdge,
+  getTangentEdge,
+  roundPoint,
+  getPolygonPoints,
+  getStarPoints,
+  getBoundingBoxCenter,
+} from './geometry';
 
 // test
 
@@ -13,7 +30,7 @@ describe('degToRad()', () => {
     { val: 0, res: 0 },
     { val: 90, res: Math.PI / 2 },
     { val: 180, res: Math.PI },
-    { val: 270, res: Math.PI * 3 / 2 },
+    { val: 270, res: (Math.PI * 3) / 2 },
     { val: 360, res: Math.PI * 2 },
     { val: 720, res: Math.PI * 4 },
   ] satisfies Test[])('$val => $res', ({ val, res }) => {
@@ -29,7 +46,7 @@ describe('radToDeg()', () => {
     { val: 0, res: 0 },
     { val: Math.PI / 2, res: 90 },
     { val: Math.PI, res: 180 },
-    { val: Math.PI * 3 / 2, res: 270 },
+    { val: (Math.PI * 3) / 2, res: 270 },
     { val: Math.PI * 2, res: 360 },
     { val: Math.PI * 4, res: 720 },
   ] satisfies Test[])('$val => $res', ({ val, res }) => {
@@ -63,7 +80,7 @@ describe('pointAngle()', () => {
     { p1: [1, 1], p2: [1, 1], res: 0 },
     { p1: [0, 0], p2: [-1, 0], res: Math.PI },
     { p1: [0, 0], p2: [0, -1], res: -Math.PI / 2 },
-    { p1: [0, 0], p2: [-1, -1], res: -Math.PI * 3 / 4 },
+    { p1: [0, 0], p2: [-1, -1], res: (-Math.PI * 3) / 4 },
   ] satisfies Test[])('$p1, $p2 => $res', ({ p1, p2, res }) => {
     expect(pointAngle(p1, p2, 'rad')).toBeCloseTo(res);
   });
@@ -78,9 +95,7 @@ describe('pointAngle()', () => {
     { p1: [0, 0], p2: [0, -1], res: -90 },
     { p1: [0, 0], p2: [-1, -1], res: -135 },
   ] satisfies Test[])('$p1, $p2 => $res', ({ p1, p2, res }) => {
-    expect(
-      pointAngle(p1, p2, Math.random() > 0.5 ? 'deg' : undefined),
-    ).toBeCloseTo(res);
+    expect(pointAngle(p1, p2, Math.random() > 0.5 ? 'deg' : undefined)).toBeCloseTo(res);
   });
 });
 
@@ -103,15 +118,66 @@ describe('pointMean()', () => {
   type Test = { points: Point[]; res: Point };
 
   test.each([
-    { points: [[0, 0], [0, 0]], res: [0, 0] },
-    { points: [[0, 0], [1, 0]], res: [0.5, 0] },
-    { points: [[0, 0], [0, 1]], res: [0, 0.5] },
-    { points: [[0, 0], [1, 1]], res: [0.5, 0.5] },
-    { points: [[1, 1], [4, 5]], res: [2.5, 3] },
-    { points: [[1, 1], [1, 1]], res: [1, 1] },
+    {
+      points: [
+        [0, 0],
+        [0, 0],
+      ],
+      res: [0, 0],
+    },
+    {
+      points: [
+        [0, 0],
+        [1, 0],
+      ],
+      res: [0.5, 0],
+    },
+    {
+      points: [
+        [0, 0],
+        [0, 1],
+      ],
+      res: [0, 0.5],
+    },
+    {
+      points: [
+        [0, 0],
+        [1, 1],
+      ],
+      res: [0.5, 0.5],
+    },
+    {
+      points: [
+        [1, 1],
+        [4, 5],
+      ],
+      res: [2.5, 3],
+    },
+    {
+      points: [
+        [1, 1],
+        [1, 1],
+      ],
+      res: [1, 1],
+    },
 
-    { points: [[0, 0], [1, 0], [0, 1]], res: [1 / 3, 1 / 3] },
-    { points: [[0, 0], [1, 0], [0, 1], [1, 1]], res: [0.5, 0.5] },
+    {
+      points: [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+      ],
+      res: [1 / 3, 1 / 3],
+    },
+    {
+      points: [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ],
+      res: [0.5, 0.5],
+    },
   ] satisfies Test[])('$points => $res', ({ points, res }) => {
     const [x, y] = pointMean(...points);
 
@@ -175,6 +241,8 @@ describe('getPythagorean()', () => {
 
   test.each([
     { a: 3, b: 4, c: undefined, res: 5 },
+    { a: 4, b: 3, c: undefined, res: 5 },
+    { a: 3, b: 3, c: undefined, res: Math.hypot(3, 3) },
     { a: 5, b: undefined, c: 13, res: 12 },
     { a: undefined, b: 12, c: 13, res: 5 },
   ] satisfies Test[])('$a, $b, $c => $res', ({ a, b, c, res }) => {
@@ -277,6 +345,12 @@ describe('getStarPoints()', () => {
 
 describe('getBoundingBoxCenter()', () => {
   test('returns midpoint of min/max bounds', () => {
-    expect(getBoundingBoxCenter([[0, 0], [10, 0], [4, 20]])).toEqual([5, 10]);
+    expect(
+      getBoundingBoxCenter([
+        [0, 0],
+        [10, 0],
+        [4, 20],
+      ]),
+    ).toEqual([5, 10]);
   });
 });

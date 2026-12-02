@@ -21,9 +21,7 @@ const chips = [
 describe('new ChipLoopRegistry()', () => {
   test('it works on full chip loop', () => {
     const registry = createChipLoopRegistry(chips.slice(0, 6));
-    const loop = [
-      chips[0], chips[1], chips[2], chips[3], chips[4], chips[5]
-    ] satisfies ChipLoopInc;
+    const loop = [chips[0], chips[1], chips[2], chips[3], chips[4], chips[5]] satisfies ChipLoopInc;
 
     expect(registry.generate(loop)).toEqual(loop);
     expect(() => registry.generate(loop)).toThrowError();
@@ -35,10 +33,20 @@ describe('new ChipLoopRegistry()', () => {
   test('it works on incomplete chip loop', () => {
     const registry = createChipLoopRegistry(chips.slice(0, 6));
     const loop = [
-      chips[0], chips[1], chips[2], chips[3], chips[4], undefined
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
+      undefined,
     ] satisfies ChipLoopInc;
     const expected = [
-      chips[0], chips[1], chips[2], chips[3], chips[4], chips[5]
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
+      chips[5],
     ] satisfies ChipLoopInc;
 
     expect(registry.generate(loop)).toEqual(expected);
@@ -51,7 +59,12 @@ describe('new ChipLoopRegistry()', () => {
   test('it works with multiple options', () => {
     const registry = createChipLoopRegistry(chips);
     const loop = [
-      undefined, chips[0], chips[1], chips[2], chips[3], chips[4]
+      undefined,
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
     ] satisfies ChipLoopInc;
 
     const results = [
@@ -69,17 +82,37 @@ describe('new ChipLoopRegistry()', () => {
   test('it normalizes correctly', () => {
     const registry = createChipLoopRegistry(chips.slice(0, 6));
     const loop1 = [
-      chips[4], undefined, chips[0], chips[1], chips[2], chips[3],
+      chips[4],
+      undefined,
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
     ] satisfies ChipLoopInc;
     const loop2 = [
-      undefined, chips[0], chips[1], chips[2], chips[3], chips[4]
+      undefined,
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
     ] satisfies ChipLoopInc;
     const loop3 = [
-      chips[2], chips[3], chips[4], undefined, chips[0], chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
+      undefined,
+      chips[0],
+      chips[1],
     ] satisfies ChipLoopInc;
 
     const expected = [
-      chips[0], chips[1], chips[2], chips[3], chips[4], chips[5]
+      chips[0],
+      chips[1],
+      chips[2],
+      chips[3],
+      chips[4],
+      chips[5],
     ] satisfies ChipLoopInc;
 
     expect(registry.generate(loop1)).toEqual(expected);
@@ -89,9 +122,14 @@ describe('new ChipLoopRegistry()', () => {
 
   test('supports remove() and rejects full loops failing checkLoop', () => {
     const registry = createChipLoopRegistry(chips.slice(0, 6));
-    const loop = [
-      chips[0], chips[1], chips[2], chips[3], chips[4], chips[5],
-    ] as [Chip, Chip, Chip, Chip, Chip, Chip];
+    const loop = [chips[0], chips[1], chips[2], chips[3], chips[4], chips[5]] as [
+      Chip,
+      Chip,
+      Chip,
+      Chip,
+      Chip,
+      Chip,
+    ];
 
     expect(() => registry.generate(loop, () => false)).toThrow('Loop is invalid.');
     expect(registry.has(loop)).toBe(false);
