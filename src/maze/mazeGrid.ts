@@ -3,7 +3,7 @@
 import { defineHex, Direction, Grid, hexToOffset, Orientation } from 'honeycomb-grid';
 import type { Chip, ChipLoop, ChipLoopInc, Spin } from './chipLoopRegistry';
 import { edges, edgeToDir, flipEdge, HEX_JOINTS, joints, jointToDirs, type Edge, type EdgeType, type Joint, type LayoutCardSelect, type LayoutTileSelect, type MazeSelect } from 'db';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 import { weightedPick } from 'utils/weighted';
 
 // fns
@@ -334,12 +334,14 @@ export class MazeTileGrid extends Grid<MazeTileHex> {
 
 export class MazeWalker {
   readonly grid: MazeTileGrid;
+  private readonly rng: Random;
   private readonly trace: Array<MazeTileHex | undefined> = [];
   private readonly visited = new Set<MazeTileHex>();
   private readonly exits = new Map<MazeTileHex, number>();
 
-  constructor(grid: MazeTileGrid) {
+  constructor(grid: MazeTileGrid, rng: Random = unseeded) {
     this.grid = grid;
+    this.rng = rng;
   }
 
   getCurrent() {
@@ -366,7 +368,7 @@ export class MazeWalker {
 
   private start(): void {
     const entryTiles = this.grid.getEntryTiles();
-    const curr = unseeded.ensureItem([...entryTiles]);
+    const curr = this.rng.ensureItem([...entryTiles]);
     this.trace.push(curr);
 
     // mark selected entry and block others
@@ -394,7 +396,7 @@ export class MazeWalker {
     if (!paths.length) return false;
     const path = weightedPick(paths, (path) => {
       return path.getOther(current)?.card === current.card ? 2 : 1;
-    }, { random: unseeded.random })()!;
+    }, { random: this.rng.random })()!;
 
     // advance to the next tile
     path.status = 'path';

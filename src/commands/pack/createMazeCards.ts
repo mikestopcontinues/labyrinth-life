@@ -5,7 +5,7 @@ import { type MazeCardTable, type MazeCardSelect, type MazeCardInsert, joints, H
 import { IndexedMinHeap } from 'game/indexedMinHeap';
 import { createChipLoopRegistry, type Chip, type ChipLoop, type ChipLoopInc, type ChipLoopKey, type Spin } from 'maze/chipLoopRegistry';
 import { MazeCardGrid, type MazeCardHex } from 'maze/mazeGrid';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 
 // fns
 
@@ -18,6 +18,7 @@ const getChipSpin = (loop: ChipLoop, chip: Chip): Spin | undefined => {
 const findMatchingSpin = (
   loopInc: ChipLoopInc,
   loop: ChipLoop,
+  rng: Random = unseeded,
 ) => {
   // add loop using the correct spin
   let spinAt: Spin | undefined;
@@ -35,7 +36,7 @@ const findMatchingSpin = (
     break;
   }
 
-  let spin = spinAt ?? unseeded.int(0, 6) as Spin;
+  let spin = spinAt ?? rng.int(0, 6) as Spin;
   spin = (HEX_JOINTS + chipAt - spin) % HEX_JOINTS as Spin;
 
   return spin;
@@ -84,11 +85,12 @@ const hasValidNeighbors = (
 export const createMazeCards = (
   grid: MazeCardGrid,
   mazeChips: Chip[],
+  rng: Random = unseeded,
 ): Array<{ hex: MazeCardHex; insert: MazeCardInsert }> => {
-  const registry = createChipLoopRegistry(mazeChips);
+  const registry = createChipLoopRegistry(mazeChips, rng);
 
-  const hexQ = new IndexedMinHeap<MazeCardHex>();
-  for (const hex of unseeded.shuffle(grid.toArray())) {
+  const hexQ = new IndexedMinHeap<MazeCardHex>([], rng);
+  for (const hex of rng.shuffle(grid.toArray())) {
     hexQ.insert(hex, 6);
   }
 
@@ -105,7 +107,7 @@ export const createMazeCards = (
     tried: new Set<ChipLoopKey>(),
   };
 
-  while (stack.length < PACK_CARDS) {
+  while (stack.length < grid.size) {
     const { hex, heapVal, tried } = current;
     const chipLoopInc = hex.getChipLoop();
     const loop = registry.generate(chipLoopInc, (loop, loopInc) => {
@@ -117,7 +119,7 @@ export const createMazeCards = (
     if (loop) {
       tried.add(registry.asKey(loop));
       stack.push({ hex, heapVal, loop, tried });
-      hex.setChipLoop(loop, findMatchingSpin(chipLoopInc, loop));
+      hex.setChipLoop(loop, findMatchingSpin(chipLoopInc, loop, rng));
 
       for (const otherHex of hex.genNeighbors()) {
         if (hexQ.has(otherHex)) hexQ.adjust(otherHex, -1);
@@ -171,8 +173,9 @@ export const seedMazeCards = async (
   db: DbClient,
   grid: MazeCardGrid,
   mazeChips: Chip[],
+  rng: Random = unseeded,
 ): Promise<MazeCardSelect[]> => {
-  const inserts = createMazeCards(grid, mazeChips);
+  const inserts = createMazeCards(grid, mazeChips, rng);
   const selects = await db.insert(table.mazeCard)
     .values(inserts.map(({ insert }) => insert))
     .returning()

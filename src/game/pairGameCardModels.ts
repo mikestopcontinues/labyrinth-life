@@ -1,7 +1,7 @@
 // import
 
 import type { GamePowerSelect, GameRoleSelect, GameCardSelect, GameTileSelect } from 'db';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 import { IndexedMinHeap } from './indexedMinHeap';
 
 // types
@@ -85,12 +85,14 @@ export class RolePowerHeap {
   powerHeap: IndexedMinHeap<Power>;
   private powerRoleMap = new Map<Power, Set<Role>>();
   private roles: Role[];
+  private rng: Random;
 
-  constructor(roles: Role[]) {
-    this.roles = unseeded.shuffle(roles);
+  constructor(roles: Role[], rng: Random = unseeded) {
+    this.rng = rng;
+    this.roles = this.rng.shuffle(roles);
 
-    this.roleHeap = new IndexedMinHeap();
-    this.powerHeap = new IndexedMinHeap();
+    this.roleHeap = new IndexedMinHeap([], this.rng);
+    this.powerHeap = new IndexedMinHeap([], this.rng);
 
     for (const role of this.roles) {
       this.insert(role);
@@ -168,10 +170,10 @@ export class RolePowerHeap {
   }
 
   clear() {
-    this.roles = unseeded.shuffle(this.roles);
+    this.roles = this.rng.shuffle(this.roles);
 
-    this.roleHeap = new IndexedMinHeap();
-    this.powerHeap = new IndexedMinHeap();
+    this.roleHeap = new IndexedMinHeap([], this.rng);
+    this.powerHeap = new IndexedMinHeap([], this.rng);
     this.powerRoleMap.clear();
 
     for (const role of this.roles) {

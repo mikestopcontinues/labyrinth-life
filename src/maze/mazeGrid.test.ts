@@ -110,6 +110,11 @@ describe('new MazeCardGrid()', () => {
       chips[0], undefined, chips[1], undefined, undefined, chips[0],
     ]);
 
+    expect([...hex0.genNeighbors()]).toContain(hex1);
+
+    hex0.resetChipLoop();
+    expect(hex0.getChipAt('nw_nn')).toEqual(chips[0]);
+
     mazeGrid.resetChips();
 
     mazeGrid.forEach((hex) => {

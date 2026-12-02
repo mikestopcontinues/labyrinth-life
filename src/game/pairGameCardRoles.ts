@@ -2,7 +2,7 @@
 
 import assert from 'assert';
 import type { GameRoleSelect, GameCardSelect } from 'db';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 import { weightedPick } from 'utils/weighted';
 import { ascendSort, indexBy } from 'utils/rambo';
 import { getCardValue } from './getCardValue';
@@ -13,6 +13,7 @@ import { type Loop, type Card, type Power, type Tile, type Role, PowerCardsMap, 
 type PairGameCardOpts = {
   maxDelta: number;
   maxTries: number;
+  rng?: Random;
 };
 
 // fns
@@ -51,6 +52,7 @@ export const pickExtraCards = (
 export const createCleanLoops = (
   gameCards: GameCardSelect[],
   tiles: Tile[],
+  rng: Random = unseeded,
 ): Loop[] => {
   const tilesById = indexBy(tiles, 'id');
   const loops: Loop[] = gameCards
@@ -59,9 +61,9 @@ export const createCleanLoops = (
       return { ...loop, value: getCardValue(loop, tilesById) };
     });
 
-  return unseeded.shuffle(loops)
+  return rng.shuffle(loops)
     .flatMap(c => [c, c])
-    .concat(...pickExtraCards(loops, 4))
+    .concat(...pickExtraCards(loops, 4, rng.random))
     .sort((a, b) => b.value - a.value);
 };
 
@@ -123,10 +125,11 @@ export const pairGameCardRoles = (
   gameTiles: Tile[],
   opts: PairGameCardOpts = { maxDelta: 1, maxTries: 10 },
 ): Array<{ card: GameCardSelect; role: GameRoleSelect }> => {
-  const loops = createCleanLoops(gameCards, gameTiles);
+  const rng = opts.rng ?? unseeded;
+  const loops = createCleanLoops(gameCards, gameTiles, rng);
   const powerLoopMap = new PowerLoopMap(gamePowers);
   const roles = createCleanRoles(gameRoles, gamePowers);
-  const rolePowerHeap = new RolePowerHeap(roles);
+  const rolePowerHeap = new RolePowerHeap(roles, rng);
 
   // from large to small, assign loops to the lowest value role
   let cards: Card[] = [];

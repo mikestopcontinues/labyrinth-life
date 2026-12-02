@@ -1,7 +1,7 @@
 // import
 
 import { isNum } from 'utils/rambo';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 
 // types
 
@@ -15,8 +15,10 @@ type HeapNode<T> = {
 export class IndexedMinHeap<T> {
   private heap: Array<HeapNode<T>> = [];
   private map: Map<T, number> = new Map();
+  private rng: Random;
 
-  constructor(items: T[] = []) {
+  constructor(items: T[] = [], rng: Random = unseeded) {
+    this.rng = rng;
     items.forEach(item => this.insert(item, 0));
   }
 
@@ -34,7 +36,7 @@ export class IndexedMinHeap<T> {
   }
 
   toArray(): HeapNode<T>[] {
-    return unseeded.shuffle(this.heap.slice())
+    return this.rng.shuffle(this.heap.slice())
       .sort((a, b) => a.value - b.value);
   }
 

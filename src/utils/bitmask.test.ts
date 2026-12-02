@@ -77,4 +77,22 @@ describe('new Bitmask()', () => {
     expect(mask.has(chips[2])).toBe(true);
     expect(mask2.has(chips[2])).toBe(false);
   });
+
+  test('default bit parser handles numbers, bigints, strings, booleans, numeric objects, and rejects invalid objects', () => {
+    const numMask = new Bitmask<unknown>();
+    numMask.add(2);
+    numMask.add(3n);
+    numMask.add('4');
+    numMask.add(true);
+    numMask.add({ toString: () => '5' });
+
+    expect(numMask.has(1)).toBe(true);
+    expect(numMask.has(2)).toBe(true);
+    expect(numMask.has(3n)).toBe(true);
+    expect(numMask.has('4')).toBe(true);
+    expect(numMask.has({ toString: () => '5' })).toBe(true);
+    expect(numMask.has(6)).toBe(false);
+
+    expect(() => numMask.add({ toString: () => 'not-a-number' })).toThrow(TypeError);
+  });
 });

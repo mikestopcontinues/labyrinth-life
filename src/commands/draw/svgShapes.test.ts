@@ -1,7 +1,7 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { createHex, getHexPoints, type HexPoints } from './svgShapes';
+import { createHex, createHexBadge, createTriangle, getHexPoints, getTrianglePoints, type HexPoints } from './svgShapes';
 import { createSvg } from './svg';
 
 // test
@@ -39,5 +39,21 @@ describe('createHex()', () => {
     expect(createHex(1200).attr('points')).toMatchInlineSnapshot(`"-600.0000000000006,-1039.2304845413262 600.0000000000001,-1039.2304845413264 1200,-2.9391523179536476e-13 599.9999999999997,1039.2304845413266 -599.9999999999991,1039.230484541327 -1200,4.4087284769304714e-13"`);
 
     expect(createHex(1200, true).attr('points')).toMatchInlineSnapshot(`"7.347880794884119e-14,-1200 1039.2304845413264,-599.9999999999999 1039.2304845413264,599.9999999999999 7.347880794884119e-14,1200 -1039.2304845413264,599.9999999999999 -1039.2304845413264,-600.0000000000001"`);
+  });
+});
+
+describe('createHexBadge() and createTriangle()', () => {
+  test('creates badge polygon and triangle points/polygon', () => {
+    createSvg();
+
+    const badge = createHexBadge(100);
+    expect(String(badge.attr('points')).split(' ')).toHaveLength(5);
+
+    const triPts = getTrianglePoints(100);
+    expect(triPts).toHaveLength(3);
+    expect(triPts[0]).toEqual([0, 0]);
+
+    const tri = createTriangle(100);
+    expect(String(tri.attr('points')).split(' ')).toHaveLength(3);
   });
 });

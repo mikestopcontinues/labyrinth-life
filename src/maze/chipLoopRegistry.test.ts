@@ -86,4 +86,19 @@ describe('new ChipLoopRegistry()', () => {
     expect(registry.generate(loop2)).toBeUndefined();
     expect(registry.generate(loop3)).toBeUndefined();
   });
+
+  test('supports remove() and rejects full loops failing checkLoop', () => {
+    const registry = createChipLoopRegistry(chips.slice(0, 6));
+    const loop = [
+      chips[0], chips[1], chips[2], chips[3], chips[4], chips[5],
+    ] as [Chip, Chip, Chip, Chip, Chip, Chip];
+
+    expect(() => registry.generate(loop, () => false)).toThrow('Loop is invalid.');
+    expect(registry.has(loop)).toBe(false);
+
+    registry.add(loop);
+    expect(registry.has(loop)).toBe(true);
+    registry.remove(loop);
+    expect(registry.has(loop)).toBe(false);
+  });
 });

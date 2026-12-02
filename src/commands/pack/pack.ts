@@ -5,6 +5,7 @@ import { seedMazeCards, createMazeCards } from './createMazeCards';
 import { seedMazeTiles, createMazePaths, createMazeTiles } from './createMazeTiles';
 import { createMazeCardGrid, createMazeTileGrid } from 'maze/mazeGrid';
 import { createPackCards } from './createPackCards';
+import { unseeded, type Random } from 'utils/random';
 import assert from 'node:assert';
 
 // fns
@@ -12,6 +13,7 @@ import assert from 'node:assert';
 export const createMazeInstance = async (
   db: DbClient,
   canon = false,
+  rng: Random = unseeded,
 ): Promise<MazeSelect> => {
   const layout = await db.query.layoutTable.findFirst();
   assert(layout, 'Layout not found');
@@ -34,8 +36,8 @@ export const createMazeInstance = async (
 
   const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
   const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
-  await seedMazeCards(db, mazeCardGrid, mazeChips);
-  await seedMazeTiles(db, mazeTileGrid);
+  await seedMazeCards(db, mazeCardGrid, mazeChips, rng);
+  await seedMazeTiles(db, mazeTileGrid, rng);
 
   return maze;
 };
@@ -45,6 +47,7 @@ export const createPackInstance = async (
   maze: MazeSelect,
   name: string,
   canon = false,
+  rng: Random = unseeded,
 ): Promise<PackSelect> => {
   const deps = await Promise.all([
     db.query.cardSpinTable.findMany(),
@@ -62,7 +65,7 @@ export const createPackInstance = async (
   assert(pack, 'Pack not created');
 
   const packCards = await db.insert(packCardTable)
-    .values(createPackCards(pack, ...deps))
+    .values(createPackCards(pack, ...deps, rng))
     .returning().all();
 
   return pack;
@@ -74,9 +77,10 @@ export async function pack(
   db: DbClient,
   name: string,
   canon = false,
+  rng: Random = unseeded,
 ): Promise<PackSelect> {
-  const maze = await createMazeInstance(db, canon);
-  return await createPackInstance(db, maze, name, canon);
+  const maze = await createMazeInstance(db, canon, rng);
+  return await createPackInstance(db, maze, name, canon, rng);
 }
 
 export {

@@ -2,7 +2,7 @@
 
 import { type PackSelect, type GameCardSelect, type GameRoleSelect, type MazeCardSelect, type CardSpinSelect, type PackCardInsert, type GameTileSelect, type GamePowerSelect } from 'db';
 import { pairGameCardRoles } from 'game/pairGameCardRoles';
-import { unseeded, type UniqueItem } from 'utils/random';
+import { unseeded, type Random, type UniqueItem } from 'utils/random';
 
 // fns
 
@@ -14,9 +14,14 @@ export const createPackCards = (
   gameTiles: GameTileSelect[],
   gameCards: GameCardSelect[],
   mazeCards: MazeCardSelect[],
+  rng: Random = unseeded,
 ): PackCardInsert[] => {
   const packCards: PackCardInsert[] = [];
-  const roleCards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles);
+  const roleCards = pairGameCardRoles(gameCards, gameRoles, gamePowers, gameTiles, {
+    maxDelta: 1,
+    maxTries: 10,
+    rng,
+  });
 
   let mazeCardSpins!: UniqueItem<CardSpinSelect>;
   let gameCardSpins!: UniqueItem<CardSpinSelect>;
@@ -24,9 +29,9 @@ export const createPackCards = (
 
   for (const [i, { role, card }] of roleCards.entries()) {
     if (i % 6 === 0) {
-      mazeCardSpins = unseeded.uniqueItem(cardSpins);
-      gameCardSpins = unseeded.uniqueItem(cardSpins);
-      gameRoleSpins = unseeded.uniqueItem(cardSpins);
+      mazeCardSpins = rng.uniqueItem(cardSpins);
+      gameCardSpins = rng.uniqueItem(cardSpins);
+      gameRoleSpins = rng.uniqueItem(cardSpins);
     }
 
     packCards.push({

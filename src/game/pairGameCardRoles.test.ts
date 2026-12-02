@@ -62,7 +62,10 @@ describe('createCleanLoops()', () => {
     expect(loops.some((loop, i) => loop.id !== loops2[i]!.id)).toBe(true);
 
     const byId = Object.values(groupBy(loops, 'id'));
-    byId.forEach(group => group.length >= 2 && group.length <= 3);
+    byId.forEach((group) => {
+      expect(group.length).toBeGreaterThanOrEqual(2);
+      expect(group.length).toBeLessThanOrEqual(3);
+    });
   });
 });
 
@@ -92,7 +95,10 @@ describe('tryFirstPass()', () => {
 
     const byId = Object.values(groupBy(cards.map(card => card.loop), 'id'));
     expect(byId).toHaveLength(GAME_LOOPS);
-    byId.forEach(group => group.length >= 2 && group.length <= 3);
+    byId.forEach((group) => {
+      expect(group.length).toBeGreaterThanOrEqual(2);
+      expect(group.length).toBeLessThanOrEqual(3);
+    });
 
     const powerValues = rolePowerHeap.powerHeap.toArray();
     const delta = powerValues.at(-1)!.value - powerValues.at(0)!.value;

@@ -1,10 +1,11 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
 import {
   mapToObj,
   indexBy,
   groupBy,
   isNull,
   uniqueItems,
+  uniqueItemsBy,
   repeatTimes,
   isDefined,
   ensure,
@@ -13,6 +14,7 @@ import {
   descendSort,
   ascendSort,
   isNum,
+  once,
 } from './rambo';
 
 describe('mapToObj()', () => {
@@ -146,5 +148,32 @@ describe('isNum()', () => {
     expect(isNum(undefined)).toBe(false);
     expect(isNum(null)).toBe(false);
     expect(isNum({})).toBe(false);
+  });
+});
+
+describe('uniqueItemsBy()', () => {
+  test('deduplicates items by key function keeping first occurrence', () => {
+    const items = [
+      { id: 1, label: 'first' },
+      { id: 2, label: 'second' },
+      { id: 1, label: 'dup' },
+    ];
+    expect(uniqueItemsBy(items, i => i.id)).toEqual([
+      { id: 1, label: 'first' },
+      { id: 2, label: 'second' },
+    ]);
+  });
+});
+
+describe('once()', () => {
+  test('memoizes first non-falsy result and invokes fn once', () => {
+    const fn = vi.fn(() => ({ value: 42 }));
+    const memo = once(fn);
+
+    const first = memo();
+    const second = memo();
+
+    expect(first).toBe(second);
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

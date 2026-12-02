@@ -2,7 +2,7 @@
 
 import { HEX_JOINTS, type MazeChipSelect } from 'db';
 import { Bitmask } from 'utils/bitmask';
-import { unseeded } from 'utils/random';
+import { unseeded, type Random } from 'utils/random';
 
 // types
 
@@ -52,8 +52,10 @@ function isFullChipLoop(loop: ChipLoopInc): loop is ChipLoop {
 class ChipLoopRegistry {
   private chips = new Map<number, Chip>();
   private registry = new Set<ChipLoopKey>();
+  private rng: Random;
 
-  constructor(chips: Chip[]) {
+  constructor(chips: Chip[], rng: Random = unseeded) {
+    this.rng = rng;
     for (const chip of chips) {
       this.chips.set(chip.id, chip);
     }
@@ -121,7 +123,7 @@ class ChipLoopRegistry {
         return normalizeChipLoop(loopInc as ChipLoop);
       }
 
-      const shuffled = unseeded.shuffle([...this.chips.values()]);
+      const shuffled = this.rng.shuffle([...this.chips.values()]);
       for (const chip of shuffled) {
         if (mask.has(chip)) {
           continue;
@@ -151,6 +153,6 @@ class ChipLoopRegistry {
 
 // export
 
-export const createChipLoopRegistry = (chips: Chip[]) => {
-  return new ChipLoopRegistry(chips);
+export const createChipLoopRegistry = (chips: Chip[], rng: Random = unseeded) => {
+  return new ChipLoopRegistry(chips, rng);
 };

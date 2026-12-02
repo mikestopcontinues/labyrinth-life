@@ -2,6 +2,7 @@
 
 import { table, type DbClient, type MazePathInsert, type MazePathSelect, type MazePathTable, type MazeTileInsert, type MazeTileSelect, type MazeTileTable } from 'db';
 import { MazeTileGrid, MazeWalker, type MazePath, type MazeTileHex } from 'maze/mazeGrid';
+import { unseeded, type Random } from 'utils/random';
 
 // fns
 
@@ -45,8 +46,9 @@ export const createMazePaths = (
 export const seedMazeTiles = async (
   db: DbClient,
   grid: MazeTileGrid,
+  rng: Random = unseeded,
 ) => {
-  const walker = new MazeWalker(grid);
+  const walker = new MazeWalker(grid, rng);
   walker.make();
 
   const insertTiles = createMazeTiles(grid);

@@ -1,7 +1,7 @@
 // import
 
 import { describe, test, expect } from 'vitest';
-import { degToRad, lineExtendBy, pointAngle, pointDistance, pointTravel, pointMean, radToDeg, getPythagorean, type Point, getSineEdge, getCosineEdge, getTangentEdge, roundPoint } from './geometry';
+import { degToRad, lineExtendBy, pointAngle, pointDistance, pointTravel, pointMean, radToDeg, getPythagorean, type Point, getSineEdge, getCosineEdge, getTangentEdge, roundPoint, getPolygonPoints, getStarPoints, getBoundingBoxCenter } from './geometry';
 
 // test
 
@@ -244,5 +244,39 @@ describe('getTangentEdge()', () => {
 
   test('throws when neither a nor o is defined', () => {
     expect(() => getTangentEdge(30)).toThrow('Exactly one side must be defined');
+  });
+});
+
+describe('getPolygonPoints()', () => {
+  test('generates regular polygon vertices around center', () => {
+    const pts = getPolygonPoints([10, 20], 4, 5);
+    expect(pts).toHaveLength(4);
+    expect(pts[0]![0]).toBeCloseTo(10);
+    expect(pts[0]![1]).toBeCloseTo(15);
+    expect(pts[1]![0]).toBeCloseTo(15);
+    expect(pts[1]![1]).toBeCloseTo(20);
+  });
+
+  test('throws when sides < 3', () => {
+    expect(() => getPolygonPoints([0, 0], 2, 10)).toThrow('at least 3 sides');
+  });
+});
+
+describe('getStarPoints()', () => {
+  test('alternates outer and inner radii for 2 * sides vertices', () => {
+    const pts = getStarPoints([0, 0], 5, 5, 10);
+    expect(pts).toHaveLength(10);
+    expect(pointDistance([0, 0], pts[0]!)).toBeCloseTo(10);
+    expect(pointDistance([0, 0], pts[1]!)).toBeCloseTo(5);
+  });
+
+  test('throws when sides < 3', () => {
+    expect(() => getStarPoints([0, 0], 2, 5, 10)).toThrow('at least three sides');
+  });
+});
+
+describe('getBoundingBoxCenter()', () => {
+  test('returns midpoint of min/max bounds', () => {
+    expect(getBoundingBoxCenter([[0, 0], [10, 0], [4, 20]])).toEqual([5, 10]);
   });
 });
