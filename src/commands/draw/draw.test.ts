@@ -98,6 +98,12 @@ describe('drawGameCard()', () => {
     expect(masked.id()).toBe(`game_power_${power.name}`);
     expect(regular.svg()).toContain(power.name.toUpperCase());
     expect(masked.svg()).toContain(power.name.toUpperCase());
+
+    const creativity = data.gamePowers.find((p) => p.name === 'creativity')!;
+    const goldColor = data.cardColorById.get(creativity.color_id)!;
+    const goldBadge = createGamePower(drawCardOpts, creativity, goldColor, false);
+    expect(goldColor.name).toBe('gold');
+    expect(goldBadge.svg()).toContain('#faca00');
   });
 });
 

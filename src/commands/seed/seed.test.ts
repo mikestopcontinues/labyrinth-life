@@ -41,11 +41,11 @@ describe('seed data creators', () => {
     expect(new Set(spins.map((s) => s.name)).size).toBe(HEX_EDGES);
   });
 
-  test('createCardColors() creates 16 evenly spaced OKLCH colors', () => {
+  test('createCardColors() creates 16 distinct per-power OKLCH colors', () => {
     const colors = createCardColors();
     expect(colors).toHaveLength(GAME_POWERS);
-    expect(colors[0]!.oklch_h).toBe(0);
-    expect(colors[1]!.oklch_h).toBe(22.5);
+    expect(colors[5]).toEqual({ name: 'gold', oklch_l: 0.856, oklch_c: 0.175, oklch_h: 91 });
+    expect(colors[8]).toEqual({ name: 'mint', oklch_l: 0.908, oklch_c: 0.0546, oklch_h: 139 });
     expect(new Set(colors.map((c) => c.name)).size).toBe(GAME_POWERS);
   });
 
@@ -83,6 +83,8 @@ describe('seed data creators', () => {
     const powers = createGamePowers(colors);
     expect(powers).toHaveLength(GAME_POWERS);
     expect(powers.map((p) => p.color_id)).toEqual(colors.map((c) => c.id));
+    expect(powers[5]?.name).toBe('creativity');
+    expect(powers[8]?.name).toBe('luck');
 
     const power: GamePowerSelect = { ...powers[0]!, id: 1 };
     const printed = stripAnsi(printGamePower(power, colors[0]!));

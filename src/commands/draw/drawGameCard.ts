@@ -218,11 +218,7 @@ export const createGamePower = (
   color: CardColorSelect,
   mask = false,
 ): G => {
-  const isEven = power.color_id % 2 === 0;
-  const l = isEven ? 0.83 : 0.98;
-  const c = isEven ? 0.15 : 0.11;
-  const h = (isEven ? color.oklch_h : color.oklch_h - 22.5) + 11.25;
-  const col = chroma.oklch(l, c, h);
+  const col = chroma.oklch(color.oklch_l, color.oklch_c, color.oklch_h);
   const fill = getFill(col.hex());
 
   const hexSizes = getGameHexSizes(opts);
