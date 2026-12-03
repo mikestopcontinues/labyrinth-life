@@ -8,3 +8,4 @@ temp.svg
 *.tsbuildinfo
 .env*.local
 build/
+dist/

@@ -31,7 +31,12 @@ export default defineConfig({
         process.env.GITHUB_ACTIONS ? 'github-actions' : 'html',
       ],
       reportsDirectory: '.test/unit',
-      exclude: ['**/*.{config,test,spec,mock}.*', 'src/commands/*.sh.ts'],
+      exclude: [
+        '**/*.{config,test,spec,mock}.*',
+        'src/commands/*.sh.ts',
+        'packages/engine/src/cli.ts',
+        'apps/**',
+      ],
 
       thresholds: {
         branches: coveredAt,

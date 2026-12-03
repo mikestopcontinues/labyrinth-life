@@ -57,6 +57,8 @@
     "build",
     "drizzle",
     ".test",
-    ".turbo"
+    ".turbo",
+    "dist",
+    "spec"
   ]
 }
