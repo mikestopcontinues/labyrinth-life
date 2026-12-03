@@ -15,15 +15,22 @@ Procedurally generated hexagonal board game card generator built with TypeScript
   - `draw/` — Renders style guide + 120 game SVGs + 120 maze SVGs.
   - `ship/` — Rasterizes SVGs to PNG and uploads a deck to The Game Crafter API.
   - `*.sh.ts` — Thin CLI entrypoints; library modules must have no import-time side effects.
+- `packages/engine/` (`@labyrinth-life/engine`) — Headless, deterministic Labyrinth Life rules engine (`engine.ts`, `graph.ts`, `hex.ts`, `deck.ts`), configurable `RulesetConfig` variants (`ruleset.ts`), 3-tier AI (`ai.ts`), batch balance simulator (`simulate.ts`), and `everystate` trace recorder (`trace.ts`).
+- `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, and Balance Lab.
+- `spec/` — Formal TLA+ specs (`PowerChains.tla`, `DeckExhaustion.tla`, `LabyrinthLife.tla`) checked by `everystate` (exhaustive model checks + `everystate conform` trace verification).
+- `docs/ruleset-audit.md` — Ruleset gaps found via `everystate` and baseline balance telemetry.
 
 ## Commands
 
-- `pnpm type` — TypeScript typecheck (`tsc --noEmit`).
-- `pnpm lint` — Type-aware Oxlint check (`oxlint --type-aware src`).
+- `pnpm type` — TypeScript typecheck across root, `packages/engine`, and `apps/playtest`.
+- `pnpm lint` — Type-aware Oxlint check (`oxlint --type-aware src packages/engine/src`).
 - `pnpm format` / `pnpm format:check` — Oxfmt formatting (`oxfmt`).
-- `pnpm test` — Vitest suite with V8 coverage thresholds (85%).
+- `pnpm test` — Vitest suite (including `everystate` TLA+ tests) with V8 coverage thresholds (85%).
 - `pnpm check` — Runs `type`, `lint`, `format:check`, and `test`.
-- `pnpm run:seed` / `pnpm run:pack` / `pnpm run:draw` / `pnpm run:ship` — Run pipeline stages.
+- `pnpm playtest` / `pnpm playtest:build` — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
+- `pnpm simulate` — Run headless CLI AI balance simulations (`pnpm simulate -- --games 50 --players 3 --ai medium`).
+- `pnpm spec:check` — Run native `everystate` TLA+ model checks on `spec/`.
+- `pnpm run:seed` / `pnpm run:pack` / `pnpm run:draw` / `pnpm run:ship` — Run card-generator pipeline stages.
 
 ## Hygiene Rules
 
