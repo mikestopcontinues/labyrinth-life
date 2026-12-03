@@ -4,6 +4,7 @@ import { describe, test, expect } from 'vitest';
 import {
   createHex,
   createHexBadge,
+  createRoundedHex,
   createTriangle,
   getHexPoints,
   getTrianglePoints,
@@ -76,5 +77,33 @@ describe('createHexBadge() and createTriangle()', () => {
 
     const tri = createTriangle(100);
     expect(String(tri.attr('points')).split(' ')).toHaveLength(3);
+  });
+});
+
+describe('createRoundedHex()', () => {
+  test('builds a 6-arc closed rounded hexagon path and clamps excessive corner radius', () => {
+    createSvg();
+
+    const rounded = createRoundedHex(1200, 100);
+    const d = String(rounded.attr('d'));
+    expect(d.match(/\bA\b/g)).toHaveLength(6);
+    expect(d.endsWith('Z')).toBe(true);
+
+    const pointy = createRoundedHex(1200, 100, true);
+    expect(String(pointy.attr('d')).match(/\bA\b/g)).toHaveLength(6);
+
+    const clamped = createRoundedHex(100, 999);
+    const maxCorner = (100 * Math.sqrt(3)) / 2;
+    expect(String(clamped.attr('d'))).toContain(`A ${maxCorner} ${maxCorner}`);
+  });
+
+  test('falls back to a straight-edged closed hex path when cornerRadius <= 0', () => {
+    createSvg();
+
+    const sharp = createRoundedHex(1200, 0);
+    const d = String(sharp.attr('d'));
+    expect(d).not.toContain('A ');
+    expect(d.match(/\bL\b/g)).toHaveLength(5);
+    expect(d.endsWith('Z')).toBe(true);
   });
 });

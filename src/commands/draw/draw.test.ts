@@ -38,11 +38,15 @@ describe('drawBaseCard helpers', () => {
 
     const mask = createCardMask(drawCardOpts);
     expect(mask.id()).toBe('card_mask');
+    expect(mask.svg()).toContain('A ');
 
     expect(createGroup('custom').id()).toBe('custom');
     expect(createCardBack(drawCardOpts).id()).toBe('card_back');
+    expect(createCardBack(drawCardOpts).svg()).toContain('A ');
     expect(createCardFront(drawCardOpts).id()).toBe('card_front');
+    expect(createCardFront(drawCardOpts).svg()).toContain('A ');
     expect(createCardBleed(drawCardOpts).id()).toBe('card_front');
+    expect(createCardBleed(drawCardOpts).svg()).toContain('A ');
 
     const tmpl = createCardTemplate(drawCardOpts);
     expect(tmpl.id()).toBe('template');
@@ -72,6 +76,14 @@ describe('drawGameCard()', () => {
     expect(markup).toContain('id="lines"');
     expect(markup).toContain('id="game_role"');
     expect(markup).toContain('id="game_powers"');
+
+    // Verify 3-line role has its middle line centered right at y="0"
+    const threeLineCard = [...data.packCardData()].find(
+      (c) => c.gameRole.name.split('\n').length === 3,
+    )!;
+    const threeLineMarkup = drawGameCard(drawCardOpts, threeLineCard).svg();
+    expect(threeLineMarkup).toContain('y="0"');
+    expect(threeLineMarkup).toContain('dominant-baseline="middle"');
 
     // Render second card as well (tests odd/even role spin & different tile combinations)
     const cardData2 = data.getPackCardData(data.packCards[1]!.id);

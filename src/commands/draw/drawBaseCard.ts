@@ -2,7 +2,7 @@
 
 import { G, Mask, Path, Rect, Symbol, type Svg, type ViewBoxLike } from '@svgdotjs/svg.js';
 import { createSvg } from './svg';
-import { createHex } from './svgShapes';
+import { createHex, createRoundedHex } from './svgShapes';
 import { BLACK, getFill, getStroke, PATH_COLOR, TRANSPARENT, WHITE } from './svgStyles';
 
 // types
@@ -21,6 +21,9 @@ export type DrawCardOpts = {
 
     /** Ratio of border width to card radius. */
     borderRatio: Ratio;
+
+    /** Ratio of inner border corner fillet radius to innerRadius (1× maze path turn radius). */
+    innerCornerRatio: Ratio;
   };
 
   game: {
@@ -67,6 +70,8 @@ export const drawCardOpts = {
     radius: 90_090,
     innerRadius: 84_084,
     borderRatio: 2 / 30,
+    // 1× card-back maze path turn radius (half of mazePath strokeWidth = 0.01875 * 1.5 / 2)
+    innerCornerRatio: (0.01875 * 1.5) / 2,
   },
 
   game: {
@@ -114,12 +119,18 @@ const getViewbox = (opts: DrawCardOpts): ViewBoxLike => {
   return { x, y, width, height };
 };
 
+const getInnerCornerRadius = (opts: DrawCardOpts): Pixels => {
+  return opts.card.innerRadius * opts.card.innerCornerRatio;
+};
+
 export const createGroup = (id: string) => {
   return new G().id(id);
 };
 
 export const createCardMask = (opts: DrawCardOpts) => {
-  const hex = createHex(opts.card.innerRadius).fill(getFill(WHITE));
+  const hex = createRoundedHex(opts.card.innerRadius, getInnerCornerRadius(opts)).fill(
+    getFill(WHITE),
+  );
 
   return new Mask().id('card_mask').add(hex);
 };
@@ -130,7 +141,9 @@ export const createCardSvg = (opts: DrawCardOpts) => {
 
 export const createCardBack = (opts: DrawCardOpts) => {
   const group = createGroup('card_back');
-  const hex = createHex(opts.card.innerRadius).fill(getFill(opts.game.fill));
+  const hex = createRoundedHex(opts.card.innerRadius, getInnerCornerRadius(opts)).fill(
+    getFill(opts.game.fill),
+  );
   group.add(hex);
 
   return group;
@@ -138,9 +151,10 @@ export const createCardBack = (opts: DrawCardOpts) => {
 
 export const createCardFront = (opts: DrawCardOpts) => {
   const borderSize = opts.card.radius * opts.card.borderRatio * 0.875;
+  const cornerRadius = getInnerCornerRadius(opts) + borderSize / 2;
 
   return createGroup('card_front').add(
-    createHex((opts.card.radius * 29) / 30)
+    createRoundedHex((opts.card.radius * 29) / 30, cornerRadius)
       .stroke(getStroke(opts.game.border, borderSize))
       .fill(getFill()),
   );
@@ -148,9 +162,12 @@ export const createCardFront = (opts: DrawCardOpts) => {
 
 export const createCardBleed = (opts: DrawCardOpts) => {
   const borderSize = opts.card.radius * opts.card.borderRatio * 1.75;
+  const cornerRadius = getInnerCornerRadius(opts) + borderSize / 2;
 
   return createGroup('card_front').add(
-    createHex(opts.card.radius).stroke(getStroke(opts.game.border, borderSize)).fill(getFill()),
+    createRoundedHex(opts.card.radius, cornerRadius)
+      .stroke(getStroke(opts.game.border, borderSize))
+      .fill(getFill()),
   );
 };
 

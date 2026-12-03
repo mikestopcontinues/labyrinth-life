@@ -1,8 +1,9 @@
 // import
 
-import { Polygon } from '@svgdotjs/svg.js';
+import { Path, Polygon } from '@svgdotjs/svg.js';
 import { HEX_JOINTS } from 'db';
-import { degToRad, pointMean, type Point } from './geometry';
+import { degToRad, pointDistance, pointMean, pointTravel, type Point } from './geometry';
+import { SvgPath } from './svgPath';
 
 // types
 
@@ -35,6 +36,43 @@ export const getHexPoints = (radius: number, pointyTop = false): HexPoints => {
 
 export const createHex = (radius: number, pointyTop = false): Polygon => {
   return new Polygon().plot(getHexPoints(radius, pointyTop));
+};
+
+export const createRoundedHex = (radius: number, cornerRadius: number, pointyTop = false): Path => {
+  const points = getHexPoints(radius, pointyTop);
+  const path = new SvgPath();
+
+  if (cornerRadius <= 0) {
+    path.moveTo(...points[0]);
+    for (let i = 1; i < HEX_JOINTS; i++) {
+      path.lineTo(...points[i]!);
+    }
+    path.closePath();
+    return new Path().plot(path.toString());
+  }
+
+  // For a 120° regular hexagon corner, setback along each adjacent edge is r * tan(30°) = r / sqrt(3).
+  const maxCornerRadius = (radius * Math.sqrt(3)) / 2;
+  const rad = Math.min(cornerRadius, maxCornerRadius);
+  const setback = rad / Math.sqrt(3);
+
+  for (let i = 0; i < HEX_JOINTS; i++) {
+    const prev = points[(i + HEX_JOINTS - 1) % HEX_JOINTS]!;
+    const curr = points[i]!;
+    const next = points[(i + 1) % HEX_JOINTS]!;
+    const pIn = pointTravel(curr, prev, setback / pointDistance(curr, prev));
+    const pOut = pointTravel(curr, next, setback / pointDistance(curr, next));
+
+    if (i === 0) {
+      path.moveTo(...pIn);
+    } else {
+      path.lineTo(...pIn);
+    }
+    path.ellipticalArcCurveTo(rad, rad, 0, 0, 1, ...pOut);
+  }
+  path.closePath();
+
+  return new Path().plot(path.toString());
 };
 
 export const createHexBadge = (radius: number): Polygon => {

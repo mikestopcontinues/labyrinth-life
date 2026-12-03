@@ -28,9 +28,9 @@ import chroma from 'chroma-js';
 
 // vars
 
-const STROKE_RATIO = 0.01875;
+const STROKE_RATIO = 0.01875 * 1.25;
 const INV_SQRT3 = 1 / Math.sqrt(3);
-const PATH_BUFFER = 1.0625;
+const PATH_BUFFER = 1 + 0.0625 * 1.25;
 
 // fns
 
@@ -187,27 +187,21 @@ const createGameRole = (opts: DrawCardOpts, data: PackCardData): G => {
   const fontSize = hexSizes.radius * 0.21875;
   const lineHeight = fontSize * 1.125;
   const lines = data.gameRole.name.split('\n');
-  // account for lowercase perceptual height
-  const height = (lines.length + 0.25) * lineHeight;
-  const roleText = new Text()
-    .ax('0')
-    .y(height / -2)
-    .fill(getFill(opts.gameRole.text))
-    .font({
-      'font-size': fontSize,
-      'text-anchor': 'middle',
-      'dominant-baseline': 'text-before-edge',
-      'font-family': 'Avenir, Century Gothic, sans-serif',
-    })
-    .text((add) => {
-      lines.forEach((line, i) => {
-        add
-          .tspan(line.trim())
-          .ax('0')
-          .dy(i ? lineHeight : 0);
-      });
-    });
-  group.add(roleText);
+  for (const [i, line] of lines.entries()) {
+    const cy = (i - (lines.length - 1) / 2) * lineHeight;
+    const roleLine = new Text()
+      .attr('x', '0')
+      .attr('y', String(cy))
+      .fill(getFill(opts.gameRole.text))
+      .font({
+        'font-size': fontSize,
+        'text-anchor': 'middle',
+        'dominant-baseline': 'middle',
+        'font-family': 'Avenir, Century Gothic, sans-serif',
+      })
+      .text(line.trim());
+    group.add(roleLine);
+  }
 
   return group;
 };
