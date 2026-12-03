@@ -226,18 +226,12 @@ export const createGamePower = (
 
   const powerFontSize = hexSizes.radius * 0.21875 * 0.71875;
   const powerLineHeight = powerFontSize * 1.125;
-  const powerOffset = powerLineHeight * -3.625;
+  const powerOffset = powerLineHeight * -3.45;
 
   const blurbFontSize = hexSizes.radius * 0.21875 * 0.75 * 0.875;
   const blurbLineHeight = blurbFontSize * 1.125;
-  const blurbOffset1 = blurbLineHeight * -2.875;
-  const blurbOffset2 = blurbOffset1 + blurbLineHeight;
-
-  const blurbLines = power.blurb
-    .trim()
-    .toLocaleLowerCase()
-    .replace(/( +)([^ ]+)$/i, '\n$2')
-    .split('\n');
+  const blurbOffset = blurbLineHeight * -2.69;
+  const blurbText = power.blurb.trim().toLocaleLowerCase();
 
   return createGroup(`game_power_${power.name}`)
     .add(
@@ -260,7 +254,7 @@ export const createGamePower = (
     )
     .add(
       new Text()
-        .cy(blurbOffset1)
+        .cy(blurbOffset)
         .fill(getFill(opts.gamePower.text))
         .font({
           'text-anchor': 'middle',
@@ -268,19 +262,7 @@ export const createGamePower = (
           'font-family': 'Avenir, Century Gothic, sans-serif',
           'font-size': Math.round(blurbFontSize),
         })
-        .text(blurbLines[0]!),
-    )
-    .add(
-      new Text()
-        .cy(blurbOffset2)
-        .fill(getFill(opts.gamePower.text))
-        .font({
-          'text-anchor': 'middle',
-          'dominant-baseline': 'middle',
-          'font-family': 'Avenir, Century Gothic, sans-serif',
-          'font-size': Math.round(blurbFontSize),
-        })
-        .text(blurbLines[1]!),
+        .text(blurbText),
     );
 };
 

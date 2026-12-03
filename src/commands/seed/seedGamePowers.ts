@@ -10,17 +10,17 @@ export const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] =
   const powers: GamePowerInsert[] = (
     [
       // do not sort
-      { name: 'deviance', blurb: 'swap maze cards' },
+      { name: 'deviance', blurb: 'swap cards' },
       { name: 'charm', blurb: 'reorient other' },
       { name: 'philosophy', blurb: 'choose goal' },
-      { name: 'brawn', blurb: 'move maze card' },
-      { name: 'logic', blurb: 'rotate maze card' },
-      { name: 'creativity', blurb: 'replace maze card' },
+      { name: 'brawn', blurb: 'move card' },
+      { name: 'logic', blurb: 'rotate card' },
+      { name: 'creativity', blurb: 'replace card' },
       { name: 'wit', blurb: 'use maze power' },
       { name: 'greed', blurb: 'play again' },
       { name: 'luck', blurb: 'replace hand' },
       { name: 'gusto', blurb: 'move again' },
-      { name: 'know-how', blurb: 'remove maze card' },
+      { name: 'know-how', blurb: 'remove card' },
       { name: 'command', blurb: 'move other' },
       { name: 'stealth', blurb: 'take shortcut' },
       { name: 'faith', blurb: 'use goal power' },

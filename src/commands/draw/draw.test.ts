@@ -104,6 +104,7 @@ describe('drawGameCard()', () => {
     const goldBadge = createGamePower(drawCardOpts, creativity, goldColor, false);
     expect(goldColor.name).toBe('gold');
     expect(goldBadge.svg()).toContain('#faca00');
+    expect(goldBadge.svg()).toContain('replace card');
   });
 });
 
