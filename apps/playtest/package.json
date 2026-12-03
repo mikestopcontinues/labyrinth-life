@@ -1,0 +1,22 @@
+{
+  "name": "@labyrinth-life/playtest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 4173",
+    "build": "vite build",
+    "preview": "vite preview --port 4173",
+    "type": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@labyrinth-life/engine": "workspace:*",
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "typescript": "5.8.2",
+    "vite": "8.4.1"
+  }
+}
