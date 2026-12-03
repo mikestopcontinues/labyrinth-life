@@ -1,0 +1,418 @@
+--------------------------- MODULE LabyrinthLife ---------------------------
+(*
+  Tight, executable formal TLA+ specification of the Labyrinth Life turn lifecycle
+  and exact per-power card movement semantics.
+
+  Used for BOTH:
+  1. Exhaustive / simulated model checking (`everystate spec/LabyrinthLife.tla`)
+  2. Direct trace conformance checking (`everystate conform -trace run.jsonl spec/LabyrinthLife.tla`)
+     against live runs of @labyrinth-life/engine.
+*)
+EXTENDS Integers
+
+CONSTANTS
+  TotalCards,
+  NumPlayers
+
+Players == 1..NumPlayers
+
+VARIABLES
+  phase,          \* "setup" | "move" | "play" | "power" | "exhausted" | "done"
+  activePlayer,   \* 1..NumPlayers
+  deckCount,      \* 0..TotalCards
+  boardCount,     \* 0..TotalCards
+  discardCount,   \* 0..TotalCards
+  suddenDeath,    \* BOOLEAN
+  handCounts,     \* [Players -> 0..TotalCards]
+  goalPresent,    \* [Players -> BOOLEAN]
+  totalCards      \* Exact card total across all zones
+
+vars == <<phase, activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+SumMap(f) ==
+  IF NumPlayers = 2 THEN f[1] + f[2]
+  ELSE IF NumPlayers = 3 THEN f[1] + f[2] + f[3]
+  ELSE IF NumPlayers = 4 THEN f[1] + f[2] + f[3] + f[4]
+  ELSE IF NumPlayers = 5 THEN f[1] + f[2] + f[3] + f[4] + f[5]
+  ELSE f[1] + f[2] + f[3] + f[4] + f[5] + f[6]
+
+CountGoals(g) ==
+  (IF g[1] THEN 1 ELSE 0) +
+  (IF g[2] THEN 1 ELSE 0) +
+  (IF NumPlayers >= 3 /\ g[3] THEN 1 ELSE 0) +
+  (IF NumPlayers >= 4 /\ g[4] THEN 1 ELSE 0) +
+  (IF NumPlayers >= 5 /\ g[5] THEN 1 ELSE 0) +
+  (IF NumPlayers >= 6 /\ g[6] THEN 1 ELSE 0)
+
+ZoneSum(d, b, dis, h, g) ==
+  d + b + dis + SumMap(h) + CountGoals(g)
+
+TypeOK ==
+  /\ phase \in {"setup", "move", "play", "power", "exhausted", "done"}
+  /\ activePlayer \in Players
+  /\ deckCount \in 0..TotalCards
+  /\ boardCount \in 0..TotalCards
+  /\ discardCount \in 0..TotalCards
+  /\ suddenDeath \in BOOLEAN
+  /\ handCounts \in [Players -> 0..TotalCards]
+  /\ goalPresent \in [Players -> BOOLEAN]
+  /\ totalCards = TotalCards
+
+CardConservation ==
+  ZoneSum(deckCount, boardCount, discardCount, handCounts, goalPresent) = TotalCards
+
+Init ==
+  /\ phase = "setup"
+  /\ activePlayer = 1
+  /\ boardCount = 0
+  /\ discardCount = 0
+  /\ suddenDeath = FALSE
+  /\ handCounts = [p \in Players |-> 5]
+  /\ goalPresent = [p \in Players |-> FALSE]
+  /\ deckCount = TotalCards - (5 * NumPlayers)
+  /\ totalCards = TotalCards
+
+NextP == (activePlayer % NumPlayers) + 1
+
+\* --- SETUP ---
+
+SetupGoal ==
+  /\ phase = "setup"
+  /\ \E p \in Players :
+       /\ ~goalPresent[p]
+       /\ handCounts[p] > 0
+       /\ goalPresent' = [goalPresent EXCEPT ![p] = TRUE]
+       /\ handCounts' = [handCounts EXCEPT ![p] = @ - 1]
+       /\ UNCHANGED <<phase, activePlayer, deckCount, boardCount, discardCount, suddenDeath, totalCards>>
+
+SetupPlace ==
+  /\ phase = "setup"
+  /\ \A p \in Players : goalPresent[p]
+  /\ \E p \in Players :
+       /\ handCounts[p] > 3
+       /\ handCounts' = [handCounts EXCEPT ![p] = @ - 1]
+       /\ boardCount' = boardCount + 1
+       /\ UNCHANGED <<phase, activePlayer, deckCount, discardCount, suddenDeath, goalPresent, totalCards>>
+
+SetupExplorer ==
+  /\ phase = "setup"
+  /\ \A p \in Players : goalPresent[p] /\ handCounts[p] = 3
+  /\ phase' \in {"setup", "move"}
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+\* --- MOVEMENT (regular turn, GUSTO, COMMAND) ---
+
+MoveStep ==
+  /\ phase = "move"
+  /\ phase' \in {"move", "play", "done"}
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveVoidDraw ==
+  /\ phase = "move"
+  /\ deckCount > 0
+  /\ \E p \in Players :
+       /\ goalPresent[p]
+       /\ deckCount' = deckCount - 1
+       /\ discardCount' = discardCount + 1
+       /\ phase' \in {"play", "move", "done"}
+       /\ UNCHANGED <<activePlayer, boardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveVoidDrawAndEndTurn ==
+  /\ phase = "move"
+  /\ deckCount >= 2
+  /\ \E p \in Players :
+       /\ goalPresent[p]
+       /\ deckCount' = deckCount - 2
+       /\ discardCount' = discardCount + 1
+       /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+       /\ activePlayer' = NextP
+       /\ phase' = "move"
+       /\ UNCHANGED <<boardCount, suddenDeath, goalPresent, totalCards>>
+
+MoveVoidDrawToExhaust ==
+  /\ phase = "move"
+  /\ deckCount = 1
+  /\ ~suddenDeath
+  /\ \E p \in Players :
+       /\ goalPresent[p]
+       /\ deckCount' = 0
+       /\ discardCount' = discardCount + 1
+       /\ phase' = "exhausted"
+       /\ UNCHANGED <<activePlayer, boardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveVoidDrawSuddenDeath ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ suddenDeath
+  /\ activePlayer' \in {activePlayer, NextP}
+  /\ phase' \in {"play", "move", "done"}
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveVoidNoGoalSuddenDeath ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ suddenDeath
+  /\ \E p \in Players :
+       /\ goalPresent[p]
+       /\ goalPresent' = [goalPresent EXCEPT ![p] = FALSE]
+       /\ discardCount' = discardCount + 1
+       /\ activePlayer' \in {activePlayer, NextP}
+       /\ phase' \in {"play", "move", "done"}
+       /\ UNCHANGED <<deckCount, boardCount, suddenDeath, handCounts, totalCards>>
+
+MoveVoidExhaust ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ ~suddenDeath
+  /\ phase' = "exhausted"
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveFinishEndTurnDraw ==
+  /\ phase = "move"
+  /\ deckCount > 0
+  /\ ~suddenDeath
+  /\ deckCount' = deckCount - 1
+  /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+  /\ activePlayer' = NextP
+  /\ phase' = "move"
+  /\ UNCHANGED <<boardCount, discardCount, suddenDeath, goalPresent, totalCards>>
+
+MoveFinishEndTurnNoDraw ==
+  /\ phase = "move"
+  /\ \/ /\ activePlayer' = NextP
+        /\ phase' = "move"
+     \/ /\ activePlayer' = activePlayer
+        /\ phase' = "done"
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveFinishExhaust ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ ~suddenDeath
+  /\ phase' = "exhausted"
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+\* --- PLAY CARD ---
+
+PlayCard ==
+  /\ phase = "play"
+  /\ handCounts[activePlayer] > 0
+  /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ - 1]
+  /\ boardCount' = boardCount + 1
+  /\ phase' = "power"
+  /\ UNCHANGED <<activePlayer, deckCount, discardCount, suddenDeath, goalPresent, totalCards>>
+
+\* --- POWER RESOLUTION ---
+
+\* Choose power, chain (FAITH/WIT/LUST), start GUSTO/COMMAND, or win via STEALTH
+PowerStepNoCardDelta ==
+  /\ phase = "power"
+  /\ phase' \in {"power", "move", "done"}
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+\* Resolve non-card-count-changing power (CURIOSITY, CHARM, STEALTH, LOGIC, BRAWN, DEVIANCE, CREATIVITY, fizzle) + end turn draw
+PowerResolveEndTurnDraw ==
+  /\ phase = "power"
+  /\ deckCount > 0
+  /\ ~suddenDeath
+  /\ deckCount' = deckCount - 1
+  /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+  /\ activePlayer' = NextP
+  /\ phase' = "move"
+  /\ UNCHANGED <<boardCount, discardCount, suddenDeath, goalPresent, totalCards>>
+
+PowerResolveEndTurnNoDraw ==
+  /\ phase = "power"
+  /\ \/ /\ activePlayer' = NextP
+        /\ phase' = "move"
+     \/ /\ activePlayer' = activePlayer
+        /\ phase' = "done"
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+PowerResolveExhaust ==
+  /\ phase = "power"
+  /\ deckCount = 0
+  /\ ~suddenDeath
+  /\ phase' = "exhausted"
+  /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+\* KNOW-HOW: discard 1 board card, then draw 1 (normal) or no draw (greed/sudden-death) or exhaust
+PowerKnowHow ==
+  /\ phase = "power"
+  /\ boardCount > 0
+  /\ boardCount' = boardCount - 1
+  /\ discardCount' = discardCount + 1
+  /\ \/ /\ deckCount > 0
+        /\ ~suddenDeath
+        /\ deckCount' = deckCount - 1
+        /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+        /\ activePlayer' = NextP
+        /\ phase' = "move"
+     \/ /\ activePlayer' = NextP
+        /\ phase' = "move"
+        /\ UNCHANGED <<deckCount, handCounts>>
+     \/ /\ activePlayer' = activePlayer
+        /\ phase' = "done"
+        /\ UNCHANGED <<deckCount, handCounts>>
+     \/ /\ deckCount = 0
+        /\ ~suddenDeath
+        /\ phase' = "exhausted"
+        /\ UNCHANGED <<activePlayer, deckCount, handCounts>>
+  /\ UNCHANGED <<suddenDeath, goalPresent, totalCards>>
+
+\* PHILOSOPHY: discard old goal (if present), move 1 hand card to goal, draw 1 (+ optional end-turn draw)
+PowerPhilosophy ==
+  /\ phase = "power"
+  /\ handCounts[activePlayer] > 0
+  /\ LET hadGoal == IF goalPresent[activePlayer] THEN 1 ELSE 0
+     IN /\ goalPresent' = [goalPresent EXCEPT ![activePlayer] = TRUE]
+        /\ discardCount' = discardCount + hadGoal
+        /\ \/ /\ deckCount >= 2
+              /\ ~suddenDeath
+              /\ deckCount' = deckCount - 2
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1] \* -1 goal + 1 phil + 1 end-turn
+              /\ activePlayer' = NextP
+              /\ phase' = "move"
+           \/ /\ deckCount >= 1
+              /\ ~suddenDeath
+              /\ deckCount' = deckCount - 1
+              /\ handCounts' = handCounts \* -1 goal + 1 phil (greed bonus or exhaust on end-turn)
+              /\ \/ /\ activePlayer' = NextP
+                    /\ phase' = "move"
+                 \/ /\ deckCount = 1
+                    /\ phase' = "exhausted"
+                    /\ UNCHANGED activePlayer
+           \/ /\ deckCount = 0
+              /\ ~suddenDeath
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ - 1]
+              /\ phase' = "exhausted"
+              /\ UNCHANGED <<deckCount, activePlayer>>
+           \/ /\ suddenDeath
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ - 1]
+              /\ \/ /\ activePlayer' = NextP
+                    /\ phase' = "move"
+                 \/ /\ activePlayer' = activePlayer
+                    /\ phase' = "done"
+              /\ UNCHANGED deckCount
+  /\ UNCHANGED <<boardCount, suddenDeath, totalCards>>
+
+\* LUCK: discard entire hand, draw up to 3 (+ optional end-turn draw)
+PowerLuck ==
+  /\ phase = "power"
+  /\ LET h == handCounts[activePlayer]
+     IN /\ discardCount' = discardCount + h
+        /\ \/ /\ deckCount >= 4
+              /\ ~suddenDeath
+              /\ deckCount' = deckCount - 4
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = 4]
+              /\ activePlayer' = NextP
+              /\ phase' = "move"
+           \/ /\ deckCount >= 3
+              /\ ~suddenDeath
+              /\ deckCount' = deckCount - 3
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = 3]
+              /\ \/ /\ activePlayer' = NextP
+                    /\ phase' = "move"
+                 \/ /\ deckCount = 3
+                    /\ phase' = "exhausted"
+                    /\ UNCHANGED activePlayer
+           \/ /\ deckCount < 3
+              /\ ~suddenDeath
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = deckCount]
+              /\ deckCount' = 0
+              /\ phase' = "exhausted"
+              /\ UNCHANGED activePlayer
+           \/ /\ suddenDeath
+              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = 0]
+              /\ \/ /\ activePlayer' = NextP
+                    /\ phase' = "move"
+                 \/ /\ activePlayer' = activePlayer
+                    /\ phase' = "done"
+              /\ UNCHANGED deckCount
+  /\ UNCHANGED <<boardCount, suddenDeath, goalPresent, totalCards>>
+
+\* GREED: draw 1 or 2 cards and enter play-card (or exhaust / end turn if no playable hand)
+PowerGreed ==
+  /\ phase = "power"
+  /\ \/ /\ deckCount >= 2
+        /\ ~suddenDeath
+        /\ deckCount' = deckCount - 2
+        /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 2]
+        /\ phase' = "play"
+        /\ UNCHANGED activePlayer
+     \/ /\ deckCount >= 1
+        /\ ~suddenDeath
+        /\ deckCount' = deckCount - 1
+        /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+        /\ \/ /\ phase' = "play"
+              /\ UNCHANGED activePlayer
+           \/ /\ deckCount = 1
+              /\ phase' = "exhausted"
+              /\ UNCHANGED activePlayer
+     \/ /\ deckCount = 0
+        /\ ~suddenDeath
+        /\ phase' = "exhausted"
+        /\ UNCHANGED <<deckCount, handCounts, activePlayer>>
+     \/ /\ suddenDeath
+        /\ phase' \in {"play", "move", "done"}
+        /\ activePlayer' \in {activePlayer, NextP}
+        /\ UNCHANGED <<deckCount, handCounts>>
+  /\ UNCHANGED <<boardCount, discardCount, suddenDeath, goalPresent, totalCards>>
+
+\* --- EXHAUSTION CHOICE ---
+
+ChooseSuddenDeath ==
+  /\ phase = "exhausted"
+  /\ suddenDeath' = TRUE
+  /\ phase' \in {"move", "play", "done"}
+  /\ activePlayer' \in {activePlayer, NextP}
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, handCounts, goalPresent, totalCards>>
+
+ChooseArmageddon ==
+  /\ phase = "exhausted"
+  /\ ~suddenDeath
+  /\ \E reclaimedBoard \in 0..boardCount, drawNow \in 0..4 :
+       LET newPool == reclaimedBoard + discardCount
+       IN /\ newPool > 0
+          /\ drawNow <= newPool
+          /\ boardCount' = boardCount - reclaimedBoard
+          /\ discardCount' = 0
+          /\ deckCount' = newPool - drawNow
+          /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + drawNow]
+          /\ phase' \in {"move", "play", "exhausted"}
+          /\ activePlayer' \in {activePlayer, NextP}
+          /\ UNCHANGED <<suddenDeath, goalPresent, totalCards>>
+
+DoneStutter ==
+  /\ phase = "done"
+  /\ UNCHANGED vars
+
+Next ==
+  \/ SetupGoal
+  \/ SetupPlace
+  \/ SetupExplorer
+  \/ MoveStep
+  \/ MoveVoidDraw
+  \/ MoveVoidDrawAndEndTurn
+  \/ MoveVoidDrawToExhaust
+  \/ MoveVoidDrawSuddenDeath
+  \/ MoveVoidNoGoalSuddenDeath
+  \/ MoveVoidExhaust
+  \/ MoveFinishEndTurnDraw
+  \/ MoveFinishEndTurnNoDraw
+  \/ MoveFinishExhaust
+  \/ PlayCard
+  \/ PowerStepNoCardDelta
+  \/ PowerResolveEndTurnDraw
+  \/ PowerResolveEndTurnNoDraw
+  \/ PowerResolveExhaust
+  \/ PowerKnowHow
+  \/ PowerPhilosophy
+  \/ PowerLuck
+  \/ PowerGreed
+  \/ ChooseSuddenDeath
+  \/ ChooseArmageddon
+  \/ DoneStutter
+
+Spec == Init /\ [][Next]_vars
+=============================================================================
