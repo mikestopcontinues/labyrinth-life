@@ -11,6 +11,7 @@ import {
 import type { LayoutCardSelect, LayoutTileSelect, MazeSelect } from 'db';
 import type { Chip } from './chipLoopRegistry';
 import { createLayoutTileGrid } from 'commands/seed/seedLayoutTiles';
+import { seedRandom } from 'utils/random';
 
 // vars
 
@@ -213,7 +214,7 @@ describe('new MazeWalker()', () => {
   test('basic test', () => {
     const cardGrid = createMazeCardGrid(maze, layoutCards);
     const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
-    const walker = new MazeWalker(tileGrid);
+    const walker = new MazeWalker(tileGrid, seedRandom('maze-walker-basic-test'));
 
     expect(tileGrid.getPaths(undefined)).lengthOf(1696);
     expect(tileGrid.getPaths('path')).lengthOf(0);
