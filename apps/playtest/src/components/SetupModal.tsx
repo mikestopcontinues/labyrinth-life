@@ -1,4 +1,4 @@
-import { createSignal, For } from 'solid-js';
+import { createSignal, For, untrack } from 'solid-js';
 import {
   CANONICAL_RULESET,
   getDefaultTargetPoints,
@@ -24,24 +24,29 @@ export function SetupModal(props: {
   readonly onCancel: () => void;
   readonly onStart: (result: SetupResult) => void;
 }) {
-  const [playerCount, setPlayerCount] = createSignal(props.initialPlayers.length);
-  const [targetPoints, setTargetPoints] = createSignal(props.initialTarget);
-  const [seed, setSeed] = createSignal(props.initialSeed);
-  const [presetId, setPresetId] = createSignal(props.initialRuleset.id);
-  const [allowNegative, setAllowNegative] = createSignal(props.initialRuleset.allowNegativeScores);
-  const [connectivity, setConnectivity] = createSignal(props.initialRuleset.connectivityMode);
-  const [powerChainMode, setPowerChainMode] = createSignal(props.initialRuleset.powerChainMode);
-  const [voidMode, setVoidMode] = createSignal(props.initialRuleset.voidOnEmptyDeck);
+  const init = untrack(() => ({
+    players: props.initialPlayers,
+    target: props.initialTarget,
+    seed: props.initialSeed,
+    ruleset: props.initialRuleset,
+  }));
+
+  const [playerCount, setPlayerCount] = createSignal(init.players.length);
+  const [targetPoints, setTargetPoints] = createSignal(init.target);
+  const [seed, setSeed] = createSignal(init.seed);
+  const [presetId, setPresetId] = createSignal(init.ruleset.id);
+  const [allowNegative, setAllowNegative] = createSignal(init.ruleset.allowNegativeScores);
+  const [connectivity, setConnectivity] = createSignal(init.ruleset.connectivityMode);
+  const [powerChainMode, setPowerChainMode] = createSignal(init.ruleset.powerChainMode);
+  const [voidMode, setVoidMode] = createSignal(init.ruleset.voidOnEmptyDeck);
   const [boardRadius, setBoardRadius] = createSignal<string>(
-    props.initialRuleset.boardRadiusLimit === null
-      ? ''
-      : String(props.initialRuleset.boardRadiusLimit),
+    init.ruleset.boardRadiusLimit === null ? '' : String(init.ruleset.boardRadiusLimit),
   );
 
   const [slots, setSlots] = createSignal<PlayerConfig[]>(
     Array.from({ length: 6 }, (_, i) => ({
-      name: props.initialPlayers[i]?.name ?? (i === 0 ? 'You' : `AI ${i}`),
-      control: props.initialPlayers[i]?.control ?? (i === 0 ? 'human' : 'medium'),
+      name: init.players[i]?.name ?? (i === 0 ? 'You' : `AI ${i}`),
+      control: init.players[i]?.control ?? (i === 0 ? 'human' : 'medium'),
       color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
     })),
   );
@@ -68,7 +73,12 @@ export function SetupModal(props: {
   const handleSubmit = (e: Event) => {
     e.preventDefault();
     const base = RULESET_PRESETS.find((r) => r.id === presetId()) ?? CANONICAL_RULESET;
-    const radiusVal = boardRadius().trim() === '' ? null : Math.max(1, Number(boardRadius()));
+    const rawRadius = boardRadius().trim();
+    const parsedRadius = rawRadius === '' ? null : Number(rawRadius);
+    const radiusVal =
+      parsedRadius !== null && Number.isFinite(parsedRadius)
+        ? Math.max(1, Math.round(parsedRadius))
+        : null;
     const ruleset: RulesetConfig = {
       ...base,
       allowNegativeScores: allowNegative(),
@@ -77,10 +87,11 @@ export function SetupModal(props: {
       voidOnEmptyDeck: voidMode(),
       boardRadiusLimit: radiusVal,
     };
+    const parsedTarget = Number(targetPoints());
     props.onStart({
       seed: seed().trim() || `game-${Date.now()}`,
       players: slots().slice(0, playerCount()),
-      targetPoints: Math.max(3, targetPoints()),
+      targetPoints: Number.isFinite(parsedTarget) ? Math.max(3, Math.round(parsedTarget)) : 18,
       ruleset,
     });
   };
@@ -93,14 +104,14 @@ export function SetupModal(props: {
             <h2>New Labyrinth Life Game</h2>
             <p>Configure players, AI difficulty levels, target score, and ruleset variants.</p>
           </div>
-          <button type="button" class="btn-ghost" onClick={props.onCancel}>
+          <button type="button" class="btn-ghost" aria-label="Close modal" onClick={props.onCancel}>
             &times;
           </button>
         </header>
 
         <div class="modal-body">
           <div class="form-row-3">
-            <label class="field">
+            <div class="field">
               <span>Players</span>
               <div class="segmented">
                 <For each={[2, 3, 4, 5, 6]}>
@@ -115,11 +126,13 @@ export function SetupModal(props: {
                   )}
                 </For>
               </div>
-            </label>
+            </div>
 
-            <label class="field">
+            <label class="field" for="setup-target-points">
               <span>Target Points</span>
               <input
+                id="setup-target-points"
+                name="targetPoints"
                 type="number"
                 min="3"
                 max="100"
@@ -128,10 +141,16 @@ export function SetupModal(props: {
               />
             </label>
 
-            <label class="field">
+            <label class="field" for="setup-deck-seed">
               <span>Deck Seed</span>
               <div class="input-with-btn">
-                <input type="text" value={seed()} onInput={(e) => setSeed(e.currentTarget.value)} />
+                <input
+                  id="setup-deck-seed"
+                  name="seed"
+                  type="text"
+                  value={seed()}
+                  onInput={(e) => setSeed(e.currentTarget.value)}
+                />
                 <button
                   type="button"
                   class="btn-secondary"
@@ -146,29 +165,38 @@ export function SetupModal(props: {
           <fieldset class="players-fieldset">
             <legend>Players &amp; AI Difficulty</legend>
             <div class="player-config-list">
-              <For each={slots().slice(0, playerCount())}>
-                {(slot, idx) => (
-                  <div class="player-config-row">
-                    <span class="color-dot" style={{ background: slot.color }} />
-                    <input
-                      type="text"
-                      class="player-name-input"
-                      value={slot.name}
-                      onInput={(e) => updateSlot(idx(), { name: e.currentTarget.value })}
-                    />
-                    <select
-                      value={slot.control}
-                      onChange={(e) =>
-                        updateSlot(idx(), { control: e.currentTarget.value as PlayerControl })
-                      }
-                    >
-                      <option value="human">Human</option>
-                      <option value="easy">AI — Easy</option>
-                      <option value="medium">AI — Medium</option>
-                      <option value="hard">AI — Hard</option>
-                    </select>
-                  </div>
-                )}
+              <For each={Array.from({ length: playerCount() }, (_, i) => i)}>
+                {(idx) => {
+                  const slot = () => slots()[idx]!;
+                  return (
+                    <div class="player-config-row">
+                      <span class="color-dot" style={{ background: slot().color }} />
+                      <input
+                        id={`setup-player-name-${idx}`}
+                        name={`playerName_${idx}`}
+                        type="text"
+                        aria-label={`Player ${idx + 1} name`}
+                        class="player-name-input"
+                        value={slot().name}
+                        onInput={(e) => updateSlot(idx, { name: e.currentTarget.value })}
+                      />
+                      <select
+                        id={`setup-player-control-${idx}`}
+                        name={`playerControl_${idx}`}
+                        aria-label={`Player ${idx + 1} control`}
+                        value={slot().control}
+                        onChange={(e) =>
+                          updateSlot(idx, { control: e.currentTarget.value as PlayerControl })
+                        }
+                      >
+                        <option value="human">Human</option>
+                        <option value="easy">AI — Easy</option>
+                        <option value="medium">AI — Medium</option>
+                        <option value="hard">AI — Hard</option>
+                      </select>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </fieldset>
@@ -176,16 +204,23 @@ export function SetupModal(props: {
           <fieldset class="ruleset-fieldset">
             <legend>Ruleset &amp; Experimental Variants</legend>
             <div class="form-row-2">
-              <label class="field">
+              <label class="field" for="setup-ruleset-preset">
                 <span>Preset</span>
-                <select value={presetId()} onChange={(e) => applyPreset(e.currentTarget.value)}>
+                <select
+                  id="setup-ruleset-preset"
+                  name="presetId"
+                  value={presetId()}
+                  onChange={(e) => applyPreset(e.currentTarget.value)}
+                >
                   <For each={RULESET_PRESETS}>{(p) => <option value={p.id}>{p.name}</option>}</For>
                 </select>
               </label>
 
-              <label class="field">
+              <label class="field" for="setup-connectivity">
                 <span>Connectivity Rule</span>
                 <select
+                  id="setup-connectivity"
+                  name="connectivityMode"
                   value={connectivity()}
                   onChange={(e) =>
                     setConnectivity(e.currentTarget.value as RulesetConfig['connectivityMode'])
@@ -197,9 +232,11 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field">
+              <label class="field" for="setup-power-chain">
                 <span>Power Chain Guard</span>
                 <select
+                  id="setup-power-chain"
+                  name="powerChainMode"
                   value={powerChainMode()}
                   onChange={(e) =>
                     setPowerChainMode(e.currentTarget.value as RulesetConfig['powerChainMode'])
@@ -211,9 +248,11 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field">
+              <label class="field" for="setup-void-mode">
                 <span>Void on Empty Deck</span>
                 <select
+                  id="setup-void-mode"
+                  name="voidOnEmptyDeck"
                   value={voidMode()}
                   onChange={(e) =>
                     setVoidMode(e.currentTarget.value as RulesetConfig['voidOnEmptyDeck'])
@@ -225,9 +264,11 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field">
+              <label class="field" for="setup-board-radius">
                 <span>Board Radius Limit (Skyscraper)</span>
                 <input
+                  id="setup-board-radius"
+                  name="boardRadiusLimit"
                   type="number"
                   min="1"
                   max="8"
@@ -237,8 +278,10 @@ export function SetupModal(props: {
                 />
               </label>
 
-              <label class="field checkbox-field">
+              <label class="field checkbox-field" for="setup-allow-negative">
                 <input
+                  id="setup-allow-negative"
+                  name="allowNegativeScores"
                   type="checkbox"
                   checked={allowNegative()}
                   onChange={(e) => setAllowNegative(e.currentTarget.checked)}

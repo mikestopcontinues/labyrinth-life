@@ -69,9 +69,11 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
 
         <div class="modal-body">
           <div class="lab-controls">
-            <label class="field">
+            <label class="field" for="lab-games">
               <span>Games</span>
               <input
+                id="lab-games"
+                name="labGames"
                 type="number"
                 min="4"
                 max="100"
@@ -79,15 +81,22 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 onInput={(e) => setGames(Math.max(2, Number(e.currentTarget.value)))}
               />
             </label>
-            <label class="field">
+            <label class="field" for="lab-players">
               <span>Players</span>
-              <select value={players()} onChange={(e) => setPlayers(Number(e.currentTarget.value))}>
+              <select
+                id="lab-players"
+                name="labPlayers"
+                value={players()}
+                onChange={(e) => setPlayers(Number(e.currentTarget.value))}
+              >
                 <For each={[2, 3, 4, 5, 6]}>{(n) => <option value={n}>{n}P</option>}</For>
               </select>
             </label>
-            <label class="field">
+            <label class="field" for="lab-ai-level">
               <span>AI Level</span>
               <select
+                id="lab-ai-level"
+                name="labAiLevel"
                 value={difficulty()}
                 onChange={(e) => setDifficulty(e.currentTarget.value as AiDifficulty)}
               >
@@ -96,15 +105,25 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 <option value="hard">Hard</option>
               </select>
             </label>
-            <label class="field">
+            <label class="field" for="lab-ruleset-a">
               <span>Ruleset A</span>
-              <select value={presetA()} onChange={(e) => setPresetA(e.currentTarget.value)}>
+              <select
+                id="lab-ruleset-a"
+                name="labRulesetA"
+                value={presetA()}
+                onChange={(e) => setPresetA(e.currentTarget.value)}
+              >
                 <For each={RULESET_PRESETS}>{(p) => <option value={p.id}>{p.name}</option>}</For>
               </select>
             </label>
-            <label class="field">
+            <label class="field" for="lab-ruleset-b">
               <span>Compare vs B</span>
-              <select value={presetB()} onChange={(e) => setPresetB(e.currentTarget.value)}>
+              <select
+                id="lab-ruleset-b"
+                name="labRulesetB"
+                value={presetB()}
+                onChange={(e) => setPresetB(e.currentTarget.value)}
+              >
                 <For each={RULESET_PRESETS}>{(p) => <option value={p.id}>{p.name}</option>}</For>
               </select>
             </label>

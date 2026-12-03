@@ -23,8 +23,6 @@ import {
   type GameState,
   type HexCoord,
   type PlayerConfig,
-  type Portal,
-  type PowerName,
   type RulesetConfig,
   type TilePos,
 } from '@labyrinth-life/engine';
@@ -48,6 +46,8 @@ const INITIAL_PLAYERS: readonly PlayerConfig[] = [
   { name: 'Aria (Med)', control: 'medium', color: PLAYER_COLORS[1]! },
   { name: 'Milo (Hard)', control: 'hard', color: PLAYER_COLORS[2]! },
 ];
+
+const pluralSteps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
 
 export function App() {
   const [seed, setSeed] = createSignal(INITIAL_SEED);
@@ -103,11 +103,11 @@ export function App() {
   });
   const isHumanTurn = createMemo(() => actingPlayer()?.control === 'human');
 
+  // Compute full untruncated legal actions only on human turns
   const legalActions = createMemo(() => {
     const s = state();
-    if (s.phase.kind === 'game-over') return [];
-    // Cap only huge deviance lists in UI; specific targeted queries read state directly
-    return getLegalActions(s, 600);
+    if (s.phase.kind === 'game-over' || !isHumanTurn()) return [];
+    return getLegalActions(s);
   });
 
   // Pure derived hand-card selection (auto-defaults to first card in hand during hand-selection phases)
@@ -135,14 +135,39 @@ export function App() {
       setErrorMsg(res.error.message);
       return;
     }
-    setHistory((h) => [...h.slice(-60), curr]);
+    setHistory((h) => [...h.slice(-80), curr]);
     setState(res.value);
     clearDrafts();
   };
 
+  // Smart Undo: when AI is running in a game with human players, rewind back to the most recent
+  // human decision point so AI doesn't immediately replay over the undone step.
   const handleUndo = () => {
     const h = history();
     if (h.length === 0) return;
+
+    const hasHumans = state().players.some((p) => p.control === 'human');
+    if (hasHumans && aiSpeed() !== 'paused') {
+      let idx = h.length - 1;
+      while (idx > 0) {
+        const snap = h[idx]!;
+        const actorIdx = getActingPlayerIndex(snap);
+        if (actorIdx >= 0 && snap.players[actorIdx]?.control === 'human') {
+          break;
+        }
+        idx -= 1;
+      }
+      const target = h[idx]!;
+      setHistory(h.slice(0, idx));
+      setState(target);
+      clearDrafts();
+      return;
+    }
+
+    // All-AI spectator mode or paused AI: pop single step and pause so user can inspect
+    if (aiSpeed() !== 'paused') {
+      setAiSpeed('paused');
+    }
     const prev = h[h.length - 1]!;
     setHistory(h.slice(0, -1));
     setState(prev);
@@ -176,11 +201,17 @@ export function App() {
     dispatch(action);
   };
 
-  // Automatic AI loop when it's an AI player's turn and not paused
+  // Automatic AI loop when it's an AI player's turn, not paused, and no modal is open
   createEffect(
-    () => ({ curr: state(), speed: aiSpeed(), actor: actingPlayer() }),
-    ({ curr, speed, actor }) => {
+    () => ({
+      curr: state(),
+      speed: aiSpeed(),
+      actor: actingPlayer(),
+      modalOpen: showSetup() || showLab(),
+    }),
+    ({ curr, speed, actor, modalOpen }) => {
       if (
+        modalOpen ||
         curr.phase.kind === 'game-over' ||
         !actor ||
         actor.control === 'human' ||
@@ -194,6 +225,18 @@ export function App() {
       return () => window.clearTimeout(timer);
     },
   );
+
+  // Current step preview during move phase (move / choice / dead-end / void)
+  const currentMoveStep = createMemo(() => {
+    const s = state();
+    if (s.phase.kind !== 'move') return null;
+    const mover = s.players[s.phase.move.targetPlayerId];
+    if (!mover?.explorer) return null;
+    return {
+      mover,
+      step: stepExplorer(s.board, s.cardsById, mover.explorer),
+    };
+  });
 
   // Placement slots for setup-place, play-card, or BRAWN
   const placementInfo = createMemo(() => {
@@ -252,6 +295,59 @@ export function App() {
     return { coords: [] as HexCoord[], validRotationsFor: () => [] as EdgeIdx[] };
   });
 
+  // Valid rotations for staged LOGIC or CREATIVITY board card
+  const stagedBoardCardRotations = createMemo<EdgeIdx[]>(() => {
+    const s = state();
+    const k = selectedBoardKey1();
+    if (!isHumanTurn() || s.phase.kind !== 'resolve-power' || !k) return [];
+    const power = s.phase.pending.power;
+    if (power === 'logic') {
+      return legalActions()
+        .filter(
+          (a): a is Extract<GameAction, { type: 'power-logic' }> =>
+            a.type === 'power-logic' && a.cardKey === k,
+        )
+        .map((a) => a.rotation);
+    }
+    if (power === 'creativity') {
+      const handId = selectedHandCardId();
+      if (handId === null) return [];
+      return legalActions()
+        .filter(
+          (a): a is Extract<GameAction, { type: 'power-creativity' }> =>
+            a.type === 'power-creativity' && a.targetKey === k && a.handCardId === handId,
+        )
+        .map((a) => a.rotation);
+    }
+    return [];
+  });
+
+  // Valid (rotationA, rotationB) pairs for staged DEVIANCE swap
+  const stagedDeviancePairs = createMemo<readonly { rotA: EdgeIdx; rotB: EdgeIdx }[]>(() => {
+    const s = state();
+    const kA = selectedBoardKey1();
+    const kB = selectedBoardKey2();
+    if (
+      !isHumanTurn() ||
+      s.phase.kind !== 'resolve-power' ||
+      s.phase.pending.power !== 'deviance' ||
+      !kA ||
+      !kB
+    ) {
+      return [];
+    }
+    const pairs: { rotA: EdgeIdx; rotB: EdgeIdx }[] = [];
+    for (const a of legalActions()) {
+      if (a.type !== 'power-deviance') continue;
+      if (a.keyA === kA && a.keyB === kB) {
+        pairs.push({ rotA: a.rotationA, rotB: a.rotationB });
+      } else if (a.keyA === kB && a.keyB === kA) {
+        pairs.push({ rotA: a.rotationB, rotB: a.rotationA });
+      }
+    }
+    return pairs;
+  });
+
   // Targetable board cards during LOGIC / BRAWN / DEVIANCE / CREATIVITY / KNOW-HOW
   const targetableBoardKeys = createMemo(() => {
     const s = state();
@@ -280,7 +376,24 @@ export function App() {
     return keys;
   });
 
-  // Clickable gray tiles on the board (setup-explorer, move next/branches, STEALTH destinations)
+  // Dim board cards that are being live-previewed in-place or moved away
+  const dimmedBoardKeys = createMemo(() => {
+    const s = state();
+    const keys = new Set<CoordKey>();
+    if (!isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
+    const p = s.phase.pending.power;
+    if ((p === 'logic' || p === 'creativity') && selectedBoardKey1()) {
+      keys.add(selectedBoardKey1()!);
+    } else if (p === 'brawn' && selectedBoardKey1() && selectedSlot()) {
+      keys.add(selectedBoardKey1()!);
+    } else if (p === 'deviance' && selectedBoardKey1() && selectedBoardKey2()) {
+      keys.add(selectedBoardKey1()!);
+      keys.add(selectedBoardKey2()!);
+    }
+    return keys;
+  });
+
+  // Clickable gray tiles on the board (setup-explorer, move next/branches/dead-end/void, STEALTH)
   const tileHighlights = createMemo<TileHighlight[]>(() => {
     const s = state();
     if (!isHumanTurn()) return [];
@@ -301,9 +414,10 @@ export function App() {
     }
 
     if (s.phase.kind === 'move') {
-      const mover = s.players[s.phase.move.targetPlayerId];
-      if (!mover?.explorer) return [];
-      const step = stepExplorer(s.board, s.cardsById, mover.explorer);
+      const moveInfo = currentMoveStep();
+      const explorer = moveInfo?.mover.explorer;
+      if (!moveInfo || !explorer) return [];
+      const { step } = moveInfo;
       if (step.kind === 'choice') {
         return step.options.map((opt, idx) => ({
           pos: opt.next.pos,
@@ -318,6 +432,26 @@ export function App() {
             pos: step.next.pos,
             kind: 'next-step' as const,
             label: '→',
+            onSelect: () => dispatch({ type: 'step-move' }),
+          },
+        ];
+      }
+      if (step.kind === 'dead-end') {
+        return [
+          {
+            pos: explorer.pos,
+            kind: 'dead-end' as const,
+            label: '↺',
+            onSelect: () => dispatch({ type: 'step-move' }),
+          },
+        ];
+      }
+      if (step.kind === 'void') {
+        return [
+          {
+            pos: explorer.pos,
+            kind: 'void' as const,
+            label: '✦',
             onSelect: () => dispatch({ type: 'step-move' }),
           },
         ];
@@ -344,36 +478,107 @@ export function App() {
     return [];
   });
 
-  // Live preview of snapped card on the hex board
-  const placementPreview = createMemo<PlacementPreview | null>(() => {
+  // Live board previews for setup-place, play-card, BRAWN, LOGIC, CREATIVITY, and DEVIANCE
+  const placementPreviews = createMemo<readonly PlacementPreview[]>(() => {
     const s = state();
-    const slot = selectedSlot();
-    if (!slot || !isHumanTurn()) return null;
+    if (!isHumanTurn()) return [];
 
     if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
+      const slot = selectedSlot();
       const cardId = selectedHandCardId();
-      if (cardId === null) return null;
-      return { cardId, coord: slot, rotation: selectedRotation() };
+      if (!slot || cardId === null) return [];
+      return [{ cardId, coord: slot, rotation: selectedRotation() }];
     }
-    if (s.phase.kind === 'resolve-power' && s.phase.pending.power === 'brawn') {
-      const fromKey = selectedBoardKey1();
-      const placed = fromKey ? s.board[fromKey] : undefined;
-      if (!placed) return null;
-      return { cardId: placed.cardId, coord: slot, rotation: selectedRotation() };
+
+    if (s.phase.kind === 'resolve-power') {
+      const power = s.phase.pending.power;
+      if (power === 'brawn') {
+        const slot = selectedSlot();
+        const fromKey = selectedBoardKey1();
+        const placed = fromKey ? s.board[fromKey] : undefined;
+        if (!slot || !placed) return [];
+        return [{ cardId: placed.cardId, coord: slot, rotation: selectedRotation() }];
+      }
+      if (power === 'logic') {
+        const key = selectedBoardKey1();
+        const placed = key ? s.board[key] : undefined;
+        if (!placed) return [];
+        return [{ cardId: placed.cardId, coord: placed.coord, rotation: selectedRotation() }];
+      }
+      if (power === 'creativity') {
+        const key = selectedBoardKey1();
+        const handId = selectedHandCardId();
+        const placed = key ? s.board[key] : undefined;
+        if (!placed || handId === null) return [];
+        return [{ cardId: handId, coord: placed.coord, rotation: selectedRotation() }];
+      }
+      if (power === 'deviance') {
+        const kA = selectedBoardKey1();
+        const kB = selectedBoardKey2();
+        const cardA = kA ? s.board[kA] : undefined;
+        const cardB = kB ? s.board[kB] : undefined;
+        if (!cardA || !cardB) return [];
+        return [
+          { cardId: cardB.cardId, coord: cardA.coord, rotation: selectedRotation() },
+          { cardId: cardA.cardId, coord: cardB.coord, rotation: rotation2() },
+        ];
+      }
     }
-    return null;
+
+    return [];
   });
 
-  const rotatePreview = (delta: 1 | -1) => {
-    const slot = selectedSlot();
-    const valid = slot ? placementInfo().validRotationsFor(slot) : [];
+  const cycleRotation = (valid: readonly EdgeIdx[], current: EdgeIdx, delta: 1 | -1): EdgeIdx => {
     if (valid.length > 0) {
-      const idx = valid.indexOf(selectedRotation());
+      const idx = valid.indexOf(current);
       const nextIdx = ((idx === -1 ? 0 : idx + delta) + valid.length) % valid.length;
-      setSelectedRotation(valid[nextIdx]!);
+      return valid[nextIdx]!;
+    }
+    return (((current + delta) % 6) + 6) as EdgeIdx;
+  };
+
+  const rotatePreview = (delta: 1 | -1) => {
+    const s = state();
+    if (
+      s.phase.kind === 'resolve-power' &&
+      (s.phase.pending.power === 'logic' || s.phase.pending.power === 'creativity')
+    ) {
+      setSelectedRotation(cycleRotation(stagedBoardCardRotations(), selectedRotation(), delta));
       return;
     }
-    setSelectedRotation((((selectedRotation() + delta) % 6) + 6) as EdgeIdx);
+    const slot = selectedSlot();
+    const valid = slot ? placementInfo().validRotationsFor(slot) : [];
+    setSelectedRotation(cycleRotation(valid, selectedRotation(), delta));
+  };
+
+  const rotateDevianceCard = (which: 'A' | 'B', delta: 1 | -1) => {
+    const pairs = stagedDeviancePairs();
+    if (pairs.length === 0) return;
+    if (which === 'A') {
+      const currB = rotation2();
+      const sameB = Array.from(new Set(pairs.filter((p) => p.rotB === currB).map((p) => p.rotA)));
+      if (sameB.length > 1) {
+        setSelectedRotation(cycleRotation(sameB, selectedRotation(), delta));
+        return;
+      }
+      const allA = Array.from(new Set(pairs.map((p) => p.rotA)));
+      const nextA = cycleRotation(allA, selectedRotation(), delta);
+      const match = pairs.find((p) => p.rotA === nextA) ?? pairs[0]!;
+      setSelectedRotation(match.rotA);
+      setRotation2(match.rotB);
+    } else {
+      const currA = selectedRotation();
+      const sameA = Array.from(new Set(pairs.filter((p) => p.rotA === currA).map((p) => p.rotB)));
+      if (sameA.length > 1) {
+        setRotation2(cycleRotation(sameA, rotation2(), delta));
+        return;
+      }
+      const allB = Array.from(new Set(pairs.map((p) => p.rotB)));
+      const nextB = cycleRotation(allB, rotation2(), delta);
+      const match = pairs.find((p) => p.rotB === nextB) ?? pairs[0]!;
+      setSelectedRotation(match.rotA);
+      setRotation2(match.rotB);
+    }
   };
 
   const handleSelectSlot = (coord: HexCoord) => {
@@ -441,12 +646,80 @@ export function App() {
     }
   };
 
+  const confirmStagedPreview = () => {
+    const s = state();
+    if (!isHumanTurn()) return;
+
+    if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
+      const slot = selectedSlot();
+      const cardId = selectedHandCardId();
+      if (!slot || cardId === null) return;
+      dispatch({
+        type: s.phase.kind === 'setup-place' ? 'setup-place' : 'play-card',
+        cardId,
+        coord: slot,
+        rotation: selectedRotation(),
+      });
+      return;
+    }
+
+    if (s.phase.kind === 'resolve-power') {
+      const power = s.phase.pending.power;
+      if (power === 'brawn' && selectedBoardKey1() && selectedSlot()) {
+        dispatch({
+          type: 'power-brawn',
+          fromKey: selectedBoardKey1()!,
+          toCoord: selectedSlot()!,
+          rotation: selectedRotation(),
+        });
+      } else if (power === 'logic' && selectedBoardKey1()) {
+        dispatch({
+          type: 'power-logic',
+          cardKey: selectedBoardKey1()!,
+          rotation: selectedRotation(),
+        });
+      } else if (power === 'creativity' && selectedHandCardId() !== null && selectedBoardKey1()) {
+        dispatch({
+          type: 'power-creativity',
+          handCardId: selectedHandCardId()!,
+          targetKey: selectedBoardKey1()!,
+          rotation: selectedRotation(),
+        });
+      } else if (power === 'deviance' && selectedBoardKey1() && selectedBoardKey2()) {
+        dispatch({
+          type: 'power-deviance',
+          keyA: selectedBoardKey1()!,
+          keyB: selectedBoardKey2()!,
+          rotationA: selectedRotation(),
+          rotationB: rotation2(),
+        });
+      }
+    }
+  };
+
   // Keyboard shortcuts for snappy playtesting
   createEffect(
     () => true,
     () => {
       const onKeyDown = (e: KeyboardEvent) => {
-        if (showSetup() || showLab()) return;
+        if (e.key === 'Escape') {
+          if (inspectedCardId() !== null) {
+            setInspectedCardId(null);
+            return;
+          }
+          if (showSetup()) {
+            setShowSetup(false);
+            return;
+          }
+          if (showLab()) {
+            setShowLab(false);
+            return;
+          }
+          clearDrafts();
+          return;
+        }
+
+        if (showSetup() || showLab() || inspectedCardId() !== null) return;
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
         const s = state();
         if (!isHumanTurn()) return;
@@ -457,45 +730,27 @@ export function App() {
             e.preventDefault();
             dispatch(acts[0]!);
           }
-        } else if (
+          return;
+        }
+
+        const hasRotatableDraft =
+          selectedSlot() !== null ||
+          (s.phase.kind === 'resolve-power' &&
+            (s.phase.pending.power === 'logic' || s.phase.pending.power === 'creativity') &&
+            selectedBoardKey1() !== null);
+
+        if (
           (e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') &&
-          selectedSlot()
+          hasRotatableDraft
         ) {
           e.preventDefault();
           rotatePreview(1);
-        } else if ((e.key === 'q' || e.key === 'Q') && selectedSlot()) {
+        } else if ((e.key === 'q' || e.key === 'Q') && hasRotatableDraft) {
           e.preventDefault();
           rotatePreview(-1);
-        } else if (e.key === 'Enter' && selectedSlot()) {
-          const prev = placementPreview();
-          if (!prev) return;
+        } else if (e.key === 'Enter' && placementPreviews().length > 0) {
           e.preventDefault();
-          if (s.phase.kind === 'setup-place') {
-            dispatch({
-              type: 'setup-place',
-              cardId: prev.cardId,
-              coord: prev.coord,
-              rotation: prev.rotation,
-            });
-          } else if (s.phase.kind === 'play-card') {
-            dispatch({
-              type: 'play-card',
-              cardId: prev.cardId,
-              coord: prev.coord,
-              rotation: prev.rotation,
-            });
-          } else if (
-            s.phase.kind === 'resolve-power' &&
-            s.phase.pending.power === 'brawn' &&
-            selectedBoardKey1()
-          ) {
-            dispatch({
-              type: 'power-brawn',
-              fromKey: selectedBoardKey1()!,
-              toCoord: prev.coord,
-              rotation: prev.rotation,
-            });
-          }
+          confirmStagedPreview();
         }
       };
       window.addEventListener('keydown', onKeyDown);
@@ -551,6 +806,19 @@ export function App() {
     return acts.length === 1 && acts[0]!.type === 'power-fizzle';
   });
 
+  // Detect whether CHARM has multiple facing options for the same target player
+  const charmHasMultipleFacings = createMemo(() => {
+    const acts = legalActions();
+    const seen = new Set<number>();
+    for (const a of acts) {
+      if (a.type === 'power-charm') {
+        if (seen.has(a.targetPlayerId)) return true;
+        seen.add(a.targetPlayerId);
+      }
+    }
+    return false;
+  });
+
   return (
     <div class="app-shell">
       {/* Top Bar */}
@@ -569,9 +837,11 @@ export function App() {
             {state().discardPile.length}
           </span>
 
-          <label class="speed-control">
+          <label class="speed-control" for="top-ai-speed">
             <span>AI</span>
             <select
+              id="top-ai-speed"
+              name="aiSpeed"
               value={aiSpeed()}
               onChange={(e) => setAiSpeed(e.currentTarget.value as AiSpeed)}
             >
@@ -588,8 +858,10 @@ export function App() {
             </button>
           </Show>
 
-          <label class="toggle-chip">
+          <label class="toggle-chip" for="top-highlight-goals">
             <input
+              id="top-highlight-goals"
+              name="highlightGoalMatches"
               type="checkbox"
               checked={highlightGoalMatches()}
               onChange={(e) => setHighlightGoalMatches(e.currentTarget.checked)}
@@ -620,10 +892,11 @@ export function App() {
           <HexBoard
             state={state()}
             placementSlots={placementInfo().coords}
-            preview={placementPreview()}
+            previews={placementPreviews()}
             onSelectSlot={handleSelectSlot}
             targetableCardKeys={targetableBoardKeys()}
             selectedCardKeys={selectedBoardKeys()}
+            dimmedCardKeys={dimmedBoardKeys()}
             onSelectBoardCard={handleSelectBoardCard}
             tileHighlights={tileHighlights()}
             selectedExplorerStart={explorerDraft() ?? stealthDraft()}
@@ -652,7 +925,7 @@ export function App() {
                 <span class="dot-inline" style={{ background: actingPlayer()?.color }} />
                 <span>
                   <strong>{actingPlayer()?.name}</strong> ({actingPlayer()?.control.toUpperCase()}{' '}
-                  AI) is thinking…
+                  AI) {aiSpeed() === 'paused' ? 'is paused.' : 'is thinking…'}
                 </span>
                 <button type="button" class="btn-secondary" onClick={stepAiOnce}>
                   Step Now
@@ -686,21 +959,7 @@ export function App() {
                       <button type="button" class="btn-secondary" onClick={() => rotatePreview(1)}>
                         ↻ 60°
                       </button>
-                      <button
-                        type="button"
-                        class="btn-primary"
-                        onClick={() => {
-                          const prev = placementPreview();
-                          if (!prev) return;
-                          dispatch({
-                            type:
-                              state().phase.kind === 'setup-place' ? 'setup-place' : 'play-card',
-                            cardId: prev.cardId,
-                            coord: prev.coord,
-                            rotation: prev.rotation,
-                          });
-                        }}
-                      >
+                      <button type="button" class="btn-primary" onClick={confirmStagedPreview}>
                         Confirm Placement
                       </button>
                     </div>
@@ -745,40 +1004,58 @@ export function App() {
 
                 {/* MOVE */}
                 <Show when={state().phase.kind === 'move'}>
-                  <Show
-                    when={legalActions().length > 1}
-                    fallback={
-                      <div class="btn-group">
-                        <span>
-                          Move forward (
-                          {
-                            (state().phase as Extract<GameState['phase'], { kind: 'move' }>).move
-                              .stepsRemaining
-                          }{' '}
-                          steps left)
-                        </span>
-                        <button
-                          type="button"
-                          class="btn-primary"
-                          onClick={() => dispatch({ type: 'step-move' })}
-                        >
-                          Step Forward (Space)
-                        </button>
-                      </div>
-                    }
-                  >
-                    <div class="btn-group">
-                      <span>Intersection! Pick branch A or B on the board:</span>
-                      <For each={legalActions()}>
-                        {(act, idx) => (
-                          <button type="button" class="btn-primary" onClick={() => dispatch(act)}>
-                            Branch {idx() === 0 ? 'A' : 'B'} (
-                            {(act as Extract<GameAction, { type: 'step-move' }>).branch})
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
+                  {(() => {
+                    const remaining = () =>
+                      (state().phase as Extract<GameState['phase'], { kind: 'move' }>).move
+                        .stepsRemaining;
+                    const stepKind = () => currentMoveStep()?.step.kind ?? 'move';
+                    return (
+                      <Show
+                        when={legalActions().length > 1}
+                        fallback={
+                          <div class="btn-group">
+                            <span>
+                              {stepKind() === 'void'
+                                ? `Void ahead — reorient & draw a new goal (${pluralSteps(remaining())} left)`
+                                : stepKind() === 'dead-end'
+                                  ? `Dead-end ahead — reverse direction (${pluralSteps(remaining())} left)`
+                                  : `Move forward (${pluralSteps(remaining())} left)`}
+                            </span>
+                            <button
+                              type="button"
+                              class="btn-primary"
+                              onClick={() => dispatch({ type: 'step-move' })}
+                            >
+                              {stepKind() === 'void'
+                                ? 'Enter Void (Space)'
+                                : stepKind() === 'dead-end'
+                                  ? 'Reverse Direction (Space)'
+                                  : 'Step Forward (Space)'}
+                            </button>
+                          </div>
+                        }
+                      >
+                        <div class="btn-group">
+                          <span>
+                            Intersection! Pick branch A or B on the board (
+                            {pluralSteps(remaining())} left):
+                          </span>
+                          <For each={legalActions()}>
+                            {(act, idx) => (
+                              <button
+                                type="button"
+                                class="btn-primary"
+                                onClick={() => dispatch(act)}
+                              >
+                                Branch {idx() === 0 ? 'A' : 'B'} (
+                                {(act as Extract<GameAction, { type: 'step-move' }>).branch})
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    );
+                  })()}
                 </Show>
 
                 {/* CHOOSE POWER */}
@@ -883,13 +1160,15 @@ export function App() {
                             <span>Choose target player:</span>
                             <For each={legalActions()}>
                               {(act) => {
-                                const tid = (
-                                  act as Extract<
-                                    GameAction,
-                                    { type: 'power-charm' | 'power-command' }
-                                  >
-                                ).targetPlayerId;
-                                const target = state().players[tid]!;
+                                const typed = act as Extract<
+                                  GameAction,
+                                  { type: 'power-charm' | 'power-command' }
+                                >;
+                                const target = state().players[typed.targetPlayerId]!;
+                                const suffix =
+                                  typed.type === 'power-charm' && charmHasMultipleFacings()
+                                    ? ` (${typed.facing})`
+                                    : '';
                                 return (
                                   <button
                                     type="button"
@@ -897,6 +1176,7 @@ export function App() {
                                     onClick={() => dispatch(act)}
                                   >
                                     {target.name}
+                                    {suffix}
                                   </button>
                                 );
                               }}
@@ -993,46 +1273,19 @@ export function App() {
                           </Show>
 
                           <Show when={p() === 'logic'}>
-                            <span>Click an uninhabited card to rotate:</span>
-                            <Show when={selectedBoardKey1()}>
-                              {(k) => {
-                                const validRots = () =>
-                                  legalActions()
-                                    .filter(
-                                      (a): a is Extract<GameAction, { type: 'power-logic' }> =>
-                                        a.type === 'power-logic' && a.cardKey === k(),
-                                    )
-                                    .map((a) => a.rotation);
-                                return (
-                                  <For each={validRots()}>
-                                    {(r) => (
-                                      <button
-                                        type="button"
-                                        class="btn-primary"
-                                        onClick={() =>
-                                          dispatch({
-                                            type: 'power-logic',
-                                            cardKey: k(),
-                                            rotation: r,
-                                          })
-                                        }
-                                      >
-                                        Rotate to {r * 60}°
-                                      </button>
-                                    )}
-                                  </For>
-                                );
-                              }}
-                            </Show>
-                          </Show>
-
-                          <Show when={p() === 'brawn'}>
                             <span>
                               {selectedBoardKey1()
-                                ? 'Click a + destination slot, rotate, and confirm:'
-                                : 'Click an uninhabited card on the board to move.'}
+                                ? 'Rotate preview (Q/E) and confirm:'
+                                : 'Click an uninhabited card on the board to rotate.'}
                             </span>
-                            <Show when={selectedBoardKey1() && selectedSlot()}>
+                            <Show when={selectedBoardKey1()}>
+                              <button
+                                type="button"
+                                class="btn-secondary"
+                                onClick={() => rotatePreview(-1)}
+                              >
+                                ↺ 60°
+                              </button>
                               <button
                                 type="button"
                                 class="btn-secondary"
@@ -1043,14 +1296,38 @@ export function App() {
                               <button
                                 type="button"
                                 class="btn-primary"
-                                onClick={() =>
-                                  dispatch({
-                                    type: 'power-brawn',
-                                    fromKey: selectedBoardKey1()!,
-                                    toCoord: selectedSlot()!,
-                                    rotation: selectedRotation(),
-                                  })
-                                }
+                                onClick={confirmStagedPreview}
+                              >
+                                Confirm Rotation ({selectedRotation() * 60}°)
+                              </button>
+                            </Show>
+                          </Show>
+
+                          <Show when={p() === 'brawn'}>
+                            <span>
+                              {selectedBoardKey1()
+                                ? 'Click a + destination slot, rotate (Q/E), and confirm:'
+                                : 'Click an uninhabited card on the board to move.'}
+                            </span>
+                            <Show when={selectedBoardKey1() && selectedSlot()}>
+                              <button
+                                type="button"
+                                class="btn-secondary"
+                                onClick={() => rotatePreview(-1)}
+                              >
+                                ↺ 60°
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary"
+                                onClick={() => rotatePreview(1)}
+                              >
+                                ↻ 60°
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-primary"
+                                onClick={confirmStagedPreview}
                               >
                                 Move Card
                               </button>
@@ -1060,7 +1337,7 @@ export function App() {
                           <Show when={p() === 'deviance'}>
                             <span>
                               {selectedBoardKey1() && selectedBoardKey2()
-                                ? `Swap (${selectedBoardKey1()}) ↔ (${selectedBoardKey2()})`
+                                ? `Swap (${selectedBoardKey1()}) ↔ (${selectedBoardKey2()}):`
                                 : selectedBoardKey1()
                                   ? 'Now click a second uninhabited card to swap with.'
                                   : 'Click two uninhabited cards on the board to swap.'}
@@ -1068,16 +1345,22 @@ export function App() {
                             <Show when={selectedBoardKey1() && selectedBoardKey2()}>
                               <button
                                 type="button"
+                                class="btn-secondary"
+                                onClick={() => rotateDevianceCard('A', 1)}
+                              >
+                                ↻ Rotate A
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary"
+                                onClick={() => rotateDevianceCard('B', 1)}
+                              >
+                                ↻ Rotate B
+                              </button>
+                              <button
+                                type="button"
                                 class="btn-primary"
-                                onClick={() =>
-                                  dispatch({
-                                    type: 'power-deviance',
-                                    keyA: selectedBoardKey1()!,
-                                    keyB: selectedBoardKey2()!,
-                                    rotationA: selectedRotation(),
-                                    rotationB: rotation2(),
-                                  })
-                                }
+                                onClick={confirmStagedPreview}
                               >
                                 Confirm Swap
                               </button>
@@ -1086,20 +1369,29 @@ export function App() {
 
                           <Show when={p() === 'creativity'}>
                             <span>
-                              Select a hand card, click an uninhabited maze card, then confirm:
+                              {selectedBoardKey1()
+                                ? 'Rotate preview (Q/E) and confirm exchange:'
+                                : 'Select a hand card, then click an uninhabited maze card:'}
                             </span>
                             <Show when={selectedHandCardId() !== null && selectedBoardKey1()}>
                               <button
                                 type="button"
+                                class="btn-secondary"
+                                onClick={() => rotatePreview(-1)}
+                              >
+                                ↺ 60°
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary"
+                                onClick={() => rotatePreview(1)}
+                              >
+                                ↻ 60°
+                              </button>
+                              <button
+                                type="button"
                                 class="btn-primary"
-                                onClick={() =>
-                                  dispatch({
-                                    type: 'power-creativity',
-                                    handCardId: selectedHandCardId()!,
-                                    targetKey: selectedBoardKey1()!,
-                                    rotation: selectedRotation(),
-                                  })
-                                }
+                                onClick={confirmStagedPreview}
                               >
                                 Exchange Card
                               </button>
@@ -1185,7 +1477,50 @@ export function App() {
                           return;
                         }
                         setSelectedHandCardId(cardId);
-                        setSelectedSlot(null);
+                        // Keep selectedSlot if it is still valid for the newly selected hand card
+                        const slot = selectedSlot();
+                        if (
+                          slot &&
+                          (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card')
+                        ) {
+                          const rots = legalActions()
+                            .filter(
+                              (
+                                a,
+                              ): a is Extract<GameAction, { type: 'setup-place' | 'play-card' }> =>
+                                (a.type === 'setup-place' || a.type === 'play-card') &&
+                                a.cardId === cardId &&
+                                a.coord.q === slot.q &&
+                                a.coord.r === slot.r,
+                            )
+                            .map((a) => a.rotation);
+                          if (rots.length > 0) {
+                            setSelectedRotation(rots[0]!);
+                          } else {
+                            setSelectedSlot(null);
+                          }
+                        } else if (
+                          s.phase.kind === 'resolve-power' &&
+                          s.phase.pending.power === 'creativity' &&
+                          selectedBoardKey1()
+                        ) {
+                          const key = selectedBoardKey1()!;
+                          const rots = legalActions()
+                            .filter(
+                              (a): a is Extract<GameAction, { type: 'power-creativity' }> =>
+                                a.type === 'power-creativity' &&
+                                a.handCardId === cardId &&
+                                a.targetKey === key,
+                            )
+                            .map((a) => a.rotation);
+                          if (rots.length > 0) {
+                            setSelectedRotation(rots[0]!);
+                          } else {
+                            setSelectedBoardKey1(null);
+                          }
+                        } else {
+                          setSelectedSlot(null);
+                        }
                       }}
                     >
                       <MiniCardSvg card={card()} clipId={`hand-${cardId}`} />
@@ -1219,29 +1554,30 @@ export function App() {
             </div>
 
             <div class="score-list">
-              <For each={state().players}>
-                {(p) => {
+              <For each={state().players.map((p) => p.id)}>
+                {(playerId) => {
+                  const p = () => state().players[playerId]!;
                   const pct = () =>
-                    Math.max(0, Math.min(100, (p.score / state().targetPoints) * 100));
-                  const isActive = () => p.id === state().activePlayerIndex;
+                    Math.max(0, Math.min(100, (p().score / state().targetPoints) * 100));
+                  const isActive = () => playerId === state().activePlayerIndex;
                   const goalCard = () =>
-                    p.goalCardId !== null ? state().cardsById[p.goalCardId]! : null;
+                    p().goalCardId !== null ? state().cardsById[p().goalCardId!]! : null;
                   return (
                     <div class={`score-row${isActive() ? ' is-active' : ''}`}>
                       <div class="score-row-top">
                         <div class="player-id">
-                          <span class="color-dot" style={{ background: p.color }} />
-                          <strong>{p.name}</strong>
-                          <span class="role-badge">{p.control}</span>
+                          <span class="color-dot" style={{ background: p().color }} />
+                          <strong>{p().name}</strong>
+                          <span class="role-badge">{p().control}</span>
                         </div>
-                        <span class={`score-value${p.score < 0 ? ' is-negative' : ''}`}>
-                          {p.score}
+                        <span class={`score-value${p().score < 0 ? ' is-negative' : ''}`}>
+                          {p().score}
                         </span>
                       </div>
                       <div class="score-bar-track">
                         <div
                           class="score-bar-fill"
-                          style={{ width: `${pct()}%`, background: p.color }}
+                          style={{ width: `${pct()}%`, background: p().color }}
                         />
                       </div>
                       <Show when={goalCard()}>

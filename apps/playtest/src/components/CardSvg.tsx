@@ -19,8 +19,10 @@ export type CardSvgProps = {
   readonly rotation?: EdgeIdx;
   readonly clipId: string;
   readonly ghost?: boolean;
+  readonly dimmed?: boolean;
   readonly highlight?: 'selected' | 'target' | 'goal-match' | null;
   readonly stackCount?: number;
+  readonly ariaLabel?: string;
   readonly onClick?: () => void;
 };
 
@@ -50,7 +52,9 @@ export function CardSvgGroup(props: CardSvgProps) {
 
   return (
     <g
-      class={`card-svg-group${props.ghost ? ' is-ghost' : ''}${props.highlight ? ` is-${props.highlight}` : ''}`}
+      class={`card-svg-group${props.ghost ? ' is-ghost' : ''}${props.dimmed ? ' is-dimmed' : ''}${props.highlight ? ` is-${props.highlight}` : ''}`}
+      role={props.onClick ? 'button' : undefined}
+      aria-label={props.onClick ? props.ariaLabel : undefined}
       onClick={(e) => {
         if (props.onClick) {
           e.stopPropagation();
