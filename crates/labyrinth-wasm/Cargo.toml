@@ -8,8 +8,9 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-labyrinth-core = { path = "../labyrinth-core" }
-labyrinth-az = { path = "../labyrinth-az", default-features = false }
+labyrinth-deck = { path = "../labyrinth-deck" }
+labyrinth-rules = { path = "../labyrinth-rules" }
+labyrinth-ai = { path = "../labyrinth-ai" }
 wasm-bindgen = "=0.2.130"
 serde = { workspace = true }
 serde_json = { workspace = true }

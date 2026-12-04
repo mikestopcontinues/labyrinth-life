@@ -464,6 +464,8 @@ export const engineDeckTable = sqliteTable(
   {
     id: int().primaryKey(),
     seed: text().notNull(),
+    spec_hash: text().notNull(),
+    powers_json: text().notNull(),
     max_delta: int().notNull(),
     span_value: real().notNull(),
     exit_value: real().notNull(),
@@ -471,7 +473,7 @@ export const engineDeckTable = sqliteTable(
     cards_json: text().notNull(),
     created_at: text().notNull(),
   },
-  (t) => [uniqueIndex('engine_deck_seed_idx').on(t.seed)],
+  (t) => [uniqueIndex('engine_deck_seed_spec_idx').on(t.seed, t.spec_hash)],
 );
 export const engineDeckRel = relations(engineDeckTable, () => ({}));
 export type EngineDeckTable = typeof engineDeckTable;

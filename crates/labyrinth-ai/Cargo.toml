@@ -1,0 +1,10 @@
+[package]
+name = "labyrinth-ai"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+labyrinth-deck = { path = "../labyrinth-deck" }
+labyrinth-rules = { path = "../labyrinth-rules" }
+serde = { workspace = true }

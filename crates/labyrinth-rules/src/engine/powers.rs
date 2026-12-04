@@ -1,0 +1,531 @@
+use super::actions::{
+    can_chain_into_power, get_legal_power_actions, has_any_placement_for_hand,
+    is_maze_sealed_deadlock,
+};
+use super::scoring::{
+    adjust_score, advance_turn, check_victory_after_score, draw_card_for_active_or_exhaust,
+    end_in_draw, reshuffle_discard_if_needed,
+};
+use super::{
+    get_inhabited_coords, place_card_in_board, remove_card_from_board, shares_power_with_goal,
+    update_max_board,
+};
+use crate::graph::{
+    get_candidate_placement_coords, get_stealth_shortcuts, is_board_connectivity_valid,
+};
+use crate::types::{
+    ActiveMoveContext, AfterMove, CommandController, EngineError, ExhaustionResume, ExplorerState,
+    GameAction, GameOverReason, GamePhase, GameState, HexCoord, PendingPowerContext, Power,
+    PowerSourceKey, StealthScoring,
+};
+
+pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
+    let active_idx = state.active_player_index as usize;
+    if !state.players[active_idx].hand.is_empty() {
+        let hand = state.players[active_idx].hand.clone();
+        if has_any_placement_for_hand(state, &hand) {
+            state.phase = GamePhase::PlayCard {
+                is_greed_bonus: true,
+                greed_depth,
+            };
+            return;
+        }
+        if is_maze_sealed_deadlock(state) {
+            end_in_draw(state, GameOverReason::DeadlockTie);
+            return;
+        }
+    }
+    advance_turn(state);
+}
+
+pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
+    if is_greed_bonus {
+        advance_turn(state);
+    } else {
+        draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+    }
+}
+
+
+pub(super) fn apply_power_action(
+    state: &mut GameState,
+    pending: &PendingPowerContext,
+    is_greed_bonus: bool,
+    action: GameAction,
+) -> Result<(), EngineError> {
+    let legal = get_legal_power_actions(state, pending, 1);
+    let only_fizzle = legal.len() == 1 && matches!(legal[0], GameAction::PowerFizzle);
+
+    if matches!(action, GameAction::PowerFizzle) {
+        if !only_fizzle {
+            return Err(EngineError::InvalidAction("power cannot fizzle"));
+        }
+        state.telemetry.power_fizzles[pending.power.index()] += 1;
+        finish_after_power(state, is_greed_bonus);
+        return Ok(());
+    }
+
+    if only_fizzle {
+        return Err(EngineError::IllegalTarget("power must fizzle"));
+    }
+
+    state.telemetry.total_powers += 1;
+    state.telemetry.power_usage[pending.power.index()] += 1;
+    if pending.power.is_sabotage() {
+        state.telemetry.sabotage_powers += 1;
+    }
+
+    let a_idx = state.active_player_index as usize;
+    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let effective_radius = state.ruleset.effective_board_radius();
+
+    match pending.power {
+        Power::Curiosity => {
+            let GameAction::PowerCuriosity { facing } = action else {
+                return Err(EngineError::InvalidAction("expected PowerCuriosity"));
+            };
+            let Some(ex) = state.players[a_idx].explorer else {
+                return Err(EngineError::IllegalTarget("no explorer"));
+            };
+            if state.ruleset.reorient_must_flip && facing == ex.facing {
+                return Err(EngineError::IllegalTarget("must flip facing"));
+            }
+            state.players[a_idx].explorer = Some(ExplorerState { pos: ex.pos, facing });
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Charm => {
+            let GameAction::PowerCharm {
+                target_player_id,
+                facing,
+            } = action
+            else {
+                return Err(EngineError::InvalidAction("expected PowerCharm"));
+            };
+            let t_idx = target_player_id as usize;
+            if t_idx >= state.players.len() || t_idx == a_idx {
+                return Err(EngineError::IllegalTarget("invalid charm target"));
+            }
+            let Some(ex) = state.players[t_idx].explorer else {
+                return Err(EngineError::IllegalTarget("target has no explorer"));
+            };
+            if state.ruleset.reorient_must_flip && facing == ex.facing {
+                return Err(EngineError::IllegalTarget("charm must flip facing"));
+            }
+            state.players[t_idx].explorer = Some(ExplorerState { pos: ex.pos, facing });
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Gusto => {
+            if !matches!(action, GameAction::PowerGusto) {
+                return Err(EngineError::InvalidAction("expected PowerGusto"));
+            }
+            state.phase = GamePhase::Move(ActiveMoveContext {
+                target_player_id: state.active_player_index,
+                controller_player_id: state.active_player_index,
+                steps_remaining: state.ruleset.gusto_steps,
+                after_move: if is_greed_bonus {
+                    AfterMove::EndTurn
+                } else {
+                    AfterMove::FinishPower
+                },
+            });
+            Ok(())
+        }
+        Power::Command => {
+            let GameAction::PowerCommand { target_player_id } = action else {
+                return Err(EngineError::InvalidAction("expected PowerCommand"));
+            };
+            let t_idx = target_player_id as usize;
+            if t_idx >= state.players.len() || t_idx == a_idx || state.players[t_idx].explorer.is_none()
+            {
+                return Err(EngineError::IllegalTarget("invalid command target"));
+            }
+            let controller = match state.ruleset.command_controller {
+                CommandController::ActivePlayer => state.active_player_index,
+                CommandController::TargetPlayer => target_player_id,
+            };
+            state.phase = GamePhase::Move(ActiveMoveContext {
+                target_player_id,
+                controller_player_id: controller,
+                steps_remaining: state.ruleset.command_steps,
+                after_move: if is_greed_bonus {
+                    AfterMove::EndTurn
+                } else {
+                    AfterMove::FinishPower
+                },
+            });
+            Ok(())
+        }
+        Power::Stealth => {
+            let GameAction::PowerStealth { dest, facing } = action else {
+                return Err(EngineError::InvalidAction("expected PowerStealth"));
+            };
+            let Some(ex) = state.players[a_idx].explorer else {
+                return Err(EngineError::IllegalTarget("no explorer"));
+            };
+            let shortcuts = get_stealth_shortcuts(
+                &state.board,
+                &state.cards,
+                ex.pos,
+                state.ruleset.stealth_allow_revisit_card,
+            );
+            let Some(sc) = shortcuts.into_iter().find(|s| s.dest == dest) else {
+                return Err(EngineError::IllegalTarget("unreachable stealth dest"));
+            };
+            let scored_coords: Vec<HexCoord> = match state.ruleset.stealth_scoring {
+                StealthScoring::AllEntered => sc.entered_coords,
+                StealthScoring::DestinationOnly => {
+                    if sc.dest.coord != ex.pos.coord {
+                        vec![sc.dest.coord]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            state.players[a_idx].explorer = Some(ExplorerState { pos: dest, facing });
+            let match_pts = state.ruleset.match_points;
+            let mismatch_pts = state.ruleset.mismatch_points;
+            let allow_neg = state.ruleset.allow_negative_scores;
+            let turn = state.turn;
+            for coord in scored_coords {
+                let cid = state.board[&coord].card_id;
+                let matches = shares_power_with_goal(state, &state.players[a_idx], cid);
+                let delta = if matches { match_pts } else { mismatch_pts };
+                adjust_score(&mut state.players[a_idx], delta, turn, allow_neg);
+            }
+            if !check_victory_after_score(state, state.active_player_index) {
+                finish_after_power(state, is_greed_bonus);
+            }
+            Ok(())
+        }
+        Power::Logic => {
+            let GameAction::PowerLogic { coord, rotation } = action else {
+                return Err(EngineError::InvalidAction("expected PowerLogic"));
+            };
+            let inhabited = get_inhabited_coords(state);
+            let Some(placed) = state.board.get(&coord) else {
+                return Err(EngineError::IllegalTarget("missing logic card"));
+            };
+            if inhabited.contains(&coord) || placed.rotation == rotation {
+                return Err(EngineError::IllegalTarget("invalid logic target"));
+            }
+            let mut nb = state.board.clone();
+            nb.get_mut(&coord).unwrap().rotation = rotation;
+            if !is_board_connectivity_valid(
+                &nb,
+                &state.cards,
+                &[coord],
+                state.ruleset.connectivity_mode,
+                playmat_radius,
+            ) {
+                return Err(EngineError::IllegalPlacement("logic breaks connectivity"));
+            }
+            state.board = nb;
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Brawn => {
+            let GameAction::PowerBrawn { from, to, rotation } = action else {
+                return Err(EngineError::InvalidAction("expected PowerBrawn"));
+            };
+            let inhabited = get_inhabited_coords(state);
+            if !state.board.contains_key(&from) || inhabited.contains(&from) || from == to {
+                return Err(EngineError::IllegalTarget("invalid brawn target"));
+            }
+            let mut without = state.board.clone();
+            let removed_id = remove_card_from_board(&mut without, from);
+            let (coords, is_sky) =
+                get_candidate_placement_coords(&without, &inhabited, effective_radius);
+            if !coords.contains(&to) {
+                return Err(EngineError::IllegalPlacement("invalid brawn destination"));
+            }
+            let mut nb = without.clone();
+            let disc = place_card_in_board(
+                &mut nb,
+                removed_id,
+                to,
+                rotation,
+                is_sky,
+                state.ruleset.placement_overflow_mode,
+            );
+            let touched = if without.contains_key(&from) {
+                vec![from, to]
+            } else {
+                vec![to]
+            };
+            if !is_board_connectivity_valid(
+                &nb,
+                &state.cards,
+                &touched,
+                state.ruleset.connectivity_mode,
+                playmat_radius,
+            ) {
+                return Err(EngineError::IllegalPlacement("brawn breaks connectivity"));
+            }
+            state.board = nb;
+            if let Some(d) = disc {
+                state.discard_pile.push(d);
+            }
+            update_max_board(state);
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Deviance => {
+            let GameAction::PowerDeviance {
+                coord_a,
+                coord_b,
+                rotation_a,
+                rotation_b,
+            } = action
+            else {
+                return Err(EngineError::InvalidAction("expected PowerDeviance"));
+            };
+            let inhabited = get_inhabited_coords(state);
+            if coord_a == coord_b
+                || !state.board.contains_key(&coord_a)
+                || !state.board.contains_key(&coord_b)
+                || inhabited.contains(&coord_a)
+                || inhabited.contains(&coord_b)
+            {
+                return Err(EngineError::IllegalTarget("invalid deviance targets"));
+            }
+            let cid_a = state.board[&coord_a].card_id;
+            let cid_b = state.board[&coord_b].card_id;
+            let mut nb = state.board.clone();
+            nb.get_mut(&coord_a).unwrap().card_id = cid_b;
+            nb.get_mut(&coord_a).unwrap().rotation = rotation_a;
+            nb.get_mut(&coord_b).unwrap().card_id = cid_a;
+            nb.get_mut(&coord_b).unwrap().rotation = rotation_b;
+            if !is_board_connectivity_valid(
+                &nb,
+                &state.cards,
+                &[coord_a, coord_b],
+                state.ruleset.connectivity_mode,
+                playmat_radius,
+            ) {
+                return Err(EngineError::IllegalPlacement("deviance breaks connectivity"));
+            }
+            state.board = nb;
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Creativity => {
+            let GameAction::PowerCreativity {
+                hand_card_id,
+                target,
+                rotation,
+            } = action
+            else {
+                return Err(EngineError::InvalidAction("expected PowerCreativity"));
+            };
+            let inhabited = get_inhabited_coords(state);
+            if !state.board.contains_key(&target) || inhabited.contains(&target) {
+                return Err(EngineError::IllegalTarget("invalid creativity target"));
+            }
+            let Some(hpos) = state.players[a_idx]
+                .hand
+                .iter()
+                .position(|&c| c == hand_card_id)
+            else {
+                return Err(EngineError::IllegalTarget("hand card missing"));
+            };
+            let old_board_card = state.board[&target].card_id;
+            let mut nb = state.board.clone();
+            let entry = nb.get_mut(&target).unwrap();
+            entry.card_id = hand_card_id;
+            entry.rotation = rotation;
+            if !is_board_connectivity_valid(
+                &nb,
+                &state.cards,
+                &[target],
+                state.ruleset.connectivity_mode,
+                playmat_radius,
+            ) {
+                return Err(EngineError::IllegalPlacement("creativity breaks connectivity"));
+            }
+            state.board = nb;
+            state.players[a_idx].hand.remove(hpos);
+            state.players[a_idx].hand.push(old_board_card);
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::KnowHow => {
+            let GameAction::PowerKnowHow { coord } = action else {
+                return Err(EngineError::InvalidAction("expected PowerKnowHow"));
+            };
+            let inhabited = get_inhabited_coords(state);
+            if !state.board.contains_key(&coord) || inhabited.contains(&coord) {
+                return Err(EngineError::IllegalTarget("invalid know-how target"));
+            }
+            let mut nb = state.board.clone();
+            let removed_id = remove_card_from_board(&mut nb, coord);
+            if !is_board_connectivity_valid(
+                &nb,
+                &state.cards,
+                &[coord],
+                state.ruleset.connectivity_mode,
+                playmat_radius,
+            ) {
+                return Err(EngineError::IllegalPlacement("know-how breaks connectivity"));
+            }
+            state.board = nb;
+            state.discard_pile.push(removed_id);
+            finish_after_power(state, is_greed_bonus);
+            Ok(())
+        }
+        Power::Luck => {
+            if !matches!(action, GameAction::PowerLuck) {
+                return Err(EngineError::InvalidAction("expected PowerLuck"));
+            }
+            let discarded = std::mem::take(&mut state.players[a_idx].hand);
+            state.discard_pile.extend(discarded);
+            draw_card_for_active_or_exhaust(
+                state,
+                ExhaustionResume::LuckDraw {
+                    remaining: 3,
+                    is_greed_bonus,
+                },
+            );
+            Ok(())
+        }
+        Power::Philosophy => {
+            let GameAction::PowerPhilosophy { new_goal_card_id } = action else {
+                return Err(EngineError::InvalidAction("expected PowerPhilosophy"));
+            };
+            let Some(hpos) = state.players[a_idx]
+                .hand
+                .iter()
+                .position(|&c| c == new_goal_card_id)
+            else {
+                return Err(EngineError::IllegalTarget("invalid philosophy goal"));
+            };
+            if let Some(old_goal) = state.players[a_idx].goal_card_id {
+                state.discard_pile.push(old_goal);
+            }
+            state.players[a_idx].hand.remove(hpos);
+            state.players[a_idx].goal_card_id = Some(new_goal_card_id);
+            draw_card_for_active_or_exhaust(
+                state,
+                ExhaustionResume::PhilosophyDraw { is_greed_bonus },
+            );
+            Ok(())
+        }
+        Power::Faith => {
+            let GameAction::PowerFaith { power } = action else {
+                return Err(EngineError::InvalidAction("expected PowerFaith"));
+            };
+            let Some(goal_id) = state.players[a_idx].goal_card_id else {
+                return Err(EngineError::IllegalTarget("no goal card"));
+            };
+            let src = PowerSourceKey::Faith(goal_id);
+            if !state.card(goal_id).has_power(power)
+                || !can_chain_into_power(&state.ruleset, pending, src, power)
+            {
+                return Err(EngineError::IllegalTarget("illegal faith chain"));
+            }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            state.phase = GamePhase::ResolvePower {
+                pending: PendingPowerContext {
+                    power,
+                    source_key: src,
+                    chain_sources,
+                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                    greed_depth: pending.greed_depth,
+                },
+                is_greed_bonus,
+            };
+            Ok(())
+        }
+        Power::Wit => {
+            let GameAction::PowerWit { power } = action else {
+                return Err(EngineError::InvalidAction("expected PowerWit"));
+            };
+            let Some(ex) = state.players[a_idx].explorer else {
+                return Err(EngineError::IllegalTarget("no explorer"));
+            };
+            let Some(placed) = state.board.get(&ex.pos.coord) else {
+                return Err(EngineError::IllegalTarget("missing explorer card"));
+            };
+            let src = PowerSourceKey::Wit(ex.pos.coord);
+            if !state.card(placed.card_id).has_power(power)
+                || !can_chain_into_power(&state.ruleset, pending, src, power)
+            {
+                return Err(EngineError::IllegalTarget("illegal wit chain"));
+            }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            state.phase = GamePhase::ResolvePower {
+                pending: PendingPowerContext {
+                    power,
+                    source_key: src,
+                    chain_sources,
+                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                    greed_depth: pending.greed_depth,
+                },
+                is_greed_bonus,
+            };
+            Ok(())
+        }
+        Power::Greed => {
+            if !matches!(action, GameAction::PowerGreed) {
+                return Err(EngineError::InvalidAction("expected PowerGreed"));
+            }
+            let next_depth = pending.greed_depth.saturating_add(1);
+            if is_greed_bonus {
+                draw_card_for_active_or_exhaust(
+                    state,
+                    ExhaustionResume::GreedBonus {
+                        greed_depth: next_depth,
+                    },
+                );
+                return Ok(());
+            }
+            reshuffle_discard_if_needed(state);
+            if !state.draw_pile.is_empty() {
+                let first_draw = state.draw_pile.remove(0);
+                state.players[a_idx].hand.push(first_draw);
+            }
+            draw_card_for_active_or_exhaust(
+                state,
+                ExhaustionResume::GreedBonus {
+                    greed_depth: next_depth,
+                },
+            );
+            Ok(())
+        }
+        Power::Lust => {
+            let GameAction::PowerLust {
+                hand_card_id,
+                power,
+            } = action
+            else {
+                return Err(EngineError::InvalidAction("expected PowerLust"));
+            };
+            if !state.players[a_idx].hand.contains(&hand_card_id) {
+                return Err(EngineError::IllegalTarget("lust hand card missing"));
+            }
+            let src = PowerSourceKey::Lust(hand_card_id);
+            if !state.card(hand_card_id).has_power(power)
+                || !can_chain_into_power(&state.ruleset, pending, src, power)
+            {
+                return Err(EngineError::IllegalTarget("illegal lust chain"));
+            }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            state.phase = GamePhase::ResolvePower {
+                pending: PendingPowerContext {
+                    power,
+                    source_key: src,
+                    chain_sources,
+                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                    greed_depth: pending.greed_depth,
+                },
+                is_greed_bonus,
+            };
+            Ok(())
+        }
+    }
+}
+

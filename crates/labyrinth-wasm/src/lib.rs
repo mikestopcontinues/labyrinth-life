@@ -1,28 +1,28 @@
 pub mod wire;
 
 use crate::wire::{
-    WireCardDef, WireDeckConfig, WireExplorerState, WireGameAction, WireGameEvent, WireGameState,
-    WirePlacedCard, WirePlayerConfig, WireRulesetConfig, WireTilePos, coord_key,
-    core_state_to_wire, parse_coord_key, wire_board_to_core, wire_cards_to_array,
-    wire_state_to_core,
+    coord_key, core_state_to_wire, parse_coord_key, wire_board_to_core, wire_cards_to_slice,
+    wire_state_to_core, WireCardDef, WireDeckConfig, WireExplorerState, WireGameAction,
+    WireGameEvent, WireGameState, WirePlacedCard, WirePlayerConfig, WireRulesetConfig, WireTilePos,
 };
-use labyrinth_az::fast_net::FastNet;
-use labyrinth_az::mcts::{MctsConfig, run_mcts};
-use labyrinth_core::deck::{
-    DeckGenerationConfig, compute_power_value_delta, compute_power_value_totals,
-    generate_canonical_deck, hash_seed,
+use labyrinth_ai::fast_net::FastNet;
+use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
+use labyrinth_ai::mcts::{run_mcts, MctsConfig};
+use labyrinth_ai::simulate::run_simulation_with_policy;
+use labyrinth_deck::{
+    compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
+    hash_seed, DeckCard, DeckGenerationConfig, DeckSpec, Portal,
 };
-use labyrinth_core::engine::{
+use labyrinth_rules::engine::{
     apply_action, create_game, get_acting_player_index, get_legal_actions, validate_invariants,
 };
-use labyrinth_core::graph::{
-    StepOutcome, get_all_board_tiles, get_card_tiles, get_path_connected_neighbors,
-    get_stealth_shortcuts, is_board_connectivity_valid, step_explorer,
+use labyrinth_rules::graph::{
+    get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
+    is_board_connectivity_valid, step_explorer, StepOutcome,
 };
-use labyrinth_core::heuristic::{AiDifficulty, choose_ai_action};
-use labyrinth_core::simulate::run_simulation_with_policy;
-use labyrinth_core::types::{
-    CardDef, ConnectivityMode, EngineError, GameAction, GamePhase, GameState, Power,
+use labyrinth_rules::types::{
+    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GameOverReason,
+    GamePhase, GameState, Power,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -286,7 +286,7 @@ fn synthesize_events(
     }
     if let GamePhase::GameOver { winner_ids, reason } = &next_core.phase {
         match reason {
-            labyrinth_core::GameOverReason::DeadlockTie => {
+            GameOverReason::DeadlockTie => {
                 push(
                     prev_core.active_player_index,
                     "deadlock-tie",
@@ -296,7 +296,7 @@ fn synthesize_events(
                     None,
                 );
             }
-            labyrinth_core::GameOverReason::DrawExhausted => {
+            GameOverReason::DrawExhausted => {
                 push(
                     prev_core.active_player_index,
                     "draw-exhausted-draw",
@@ -329,23 +329,54 @@ fn synthesize_events(
 }
 
 #[wasm_bindgen]
-pub fn wasm_generate_canonical_deck(seed: &str, config_json: &str) -> Result<String, JsValue> {
-    let cfg_wire: WireDeckConfig = if config_json.is_empty() {
-        serde_json::from_str("{}").unwrap()
-    } else {
-        serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?
-    };
-    let cfg = DeckGenerationConfig::from(&cfg_wire);
-    let (cards, delta) = generate_canonical_deck(seed, cfg);
-    let wire_cards: Vec<WireCardDef> = cards.iter().map(WireCardDef::from).collect();
+pub fn wasm_get_power_specs() -> Result<String, JsValue> {
+    serde_json::to_string(&Power::all_specs()).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_compute_spec_hash(spec_json: &str) -> Result<String, JsValue> {
+    let spec: DeckSpec =
+        serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(compute_spec_hash(&spec))
+}
+
+#[wasm_bindgen]
+pub fn wasm_generate_deck(spec_json: &str) -> Result<String, JsValue> {
+    let spec: DeckSpec =
+        serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let deck = generate_deck(&spec).map_err(|e| JsValue::from_str(&e))?;
+    let wire_cards: Vec<WireCardDef> = deck.cards.iter().map(WireCardDef::from).collect();
     let out = wire::WireGeneratedDeck {
-        seed: seed.to_string(),
-        config: cfg_wire,
+        seed: deck.seed,
+        spec_hash: deck.spec_hash,
+        powers: deck.powers,
+        config: WireDeckConfig {
+            max_delta: deck.config.max_delta,
+            max_tries: deck.config.max_tries,
+            span_value: deck.config.span_value,
+            exit_value: deck.config.exit_value,
+        },
         cards: wire_cards,
-        power_value_delta: delta,
+        power_value_delta: deck.power_value_delta,
         source: "generated",
     };
     serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+fn wire_cards_to_deck_cards(wire_cards: Vec<WireCardDef>) -> Vec<DeckCard> {
+    wire_cards
+        .into_iter()
+        .map(|c| DeckCard {
+            id: c.id,
+            powers: c.powers,
+            role_id: c.role_id.unwrap_or_default(),
+            role_name: c.role_name.clone(),
+            role_print_name: c.role_print_name.unwrap_or(c.role_name),
+            tiles: c.tiles,
+            role_spin: c.role_spin,
+            value: 0.0,
+        })
+        .collect()
 }
 
 #[wasm_bindgen]
@@ -357,15 +388,8 @@ pub fn wasm_compute_power_value_delta(cards_json: &str, config_json: &str) -> Re
     } else {
         serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?
     };
-    let core_cards: Vec<CardDef> = wire_cards
-        .into_iter()
-        .map(|c| CardDef {
-            id: c.id,
-            powers: c.powers,
-            tiles: c.tiles,
-        })
-        .collect();
-    Ok(compute_power_value_delta(&core_cards, &DeckGenerationConfig::from(&cfg_wire)))
+    let deck_cards = wire_cards_to_deck_cards(wire_cards);
+    Ok(compute_power_value_delta(&deck_cards, &DeckGenerationConfig::from(&cfg_wire)))
 }
 
 #[wasm_bindgen]
@@ -377,20 +401,9 @@ pub fn wasm_compute_power_value_totals(cards_json: &str, config_json: &str) -> R
     } else {
         serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?
     };
-    let core_cards: Vec<CardDef> = wire_cards
-        .into_iter()
-        .map(|c| CardDef {
-            id: c.id,
-            powers: c.powers,
-            tiles: c.tiles,
-        })
-        .collect();
-    let totals = compute_power_value_totals(&core_cards, &DeckGenerationConfig::from(&cfg_wire));
-    let mut map = BTreeMap::new();
-    for p in Power::ALL {
-        map.insert(p, totals[p.index()]);
-    }
-    serde_json::to_string(&map).map_err(|e| JsValue::from_str(&e.to_string()))
+    let deck_cards = wire_cards_to_deck_cards(wire_cards);
+    let totals = compute_power_value_totals(&deck_cards, &DeckGenerationConfig::from(&cfg_wire));
+    serde_json::to_string(&totals).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]
@@ -409,7 +422,7 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
         for c in deck_vec {
             by_id.insert(c.id.to_string(), c);
         }
-        let arr = wire_cards_to_array(&by_id).map_err(|e| JsValue::from_str(&e))?;
+        let arr = wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?;
         (arr, by_id)
     } else {
         let cfg = req
@@ -417,7 +430,7 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
             .as_ref()
             .map(DeckGenerationConfig::from)
             .unwrap_or_default();
-        let (arr, _) = generate_canonical_deck(&req.seed, cfg);
+        let (arr, _) = default_canonical_deck(&req.seed, cfg);
         let mut by_id = BTreeMap::new();
         for c in arr.iter() {
             by_id.insert(c.id.to_string(), WireCardDef::from(c));
@@ -567,7 +580,7 @@ enum WireStepOutcome {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WireStepOption {
-    branch: labyrinth_core::Portal,
+    branch: Portal,
     next: WireExplorerState,
     entered_card_key: Option<String>,
 }
@@ -587,7 +600,7 @@ pub fn wasm_step_explorer(
         serde_json::from_str(explorer_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
     let pm = if playmat_radius < 0 {
         None
@@ -641,7 +654,7 @@ pub fn wasm_get_stealth_shortcuts(
         serde_json::from_str(pos_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let pos = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
 
     let res: Vec<WireStealthDest> = get_stealth_shortcuts(&board, &cards, pos, allow_revisit_card)
@@ -661,7 +674,7 @@ pub fn wasm_get_all_board_tiles(board_json: &str, cards_json: &str) -> Result<St
     let wc: BTreeMap<String, WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let tiles: Vec<WireTilePos> = get_all_board_tiles(&board, &cards)
         .into_iter()
         .map(WireTilePos::from_core)
@@ -675,7 +688,7 @@ pub fn wasm_get_card_tiles(placed_json: &str, cards_json: &str) -> Result<String
         serde_json::from_str(placed_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let wc: BTreeMap<String, WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let tiles: Vec<WireTilePos> = get_card_tiles(&wp.to_core(), &cards)
         .into_iter()
         .map(WireTilePos::from_core)
@@ -695,7 +708,7 @@ pub fn wasm_get_path_connected_neighbors(
     let wc: BTreeMap<String, WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let coord = parse_coord_key(key).map_err(|e| JsValue::from_str(&e))?;
     let pm = if playmat_radius < 0 {
         None
@@ -726,7 +739,7 @@ pub fn wasm_is_board_connectivity_valid(
     let mode: ConnectivityMode =
         serde_json::from_str(mode_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
-    let cards = wire_cards_to_array(&wc).map_err(|e| JsValue::from_str(&e))?;
+    let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let mut touched = Vec::with_capacity(touched_keys.len());
     for k in touched_keys {
         touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
@@ -819,14 +832,14 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
     let req: SimulationRequest =
         serde_json::from_str(options_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let core_rs = req.ruleset.to_core();
-    let decks_vec: Option<Vec<Arc<[CardDef; 120]>>> = if let Some(raw_decks) = req.prebuilt_decks {
+    let decks_vec: Option<Vec<Arc<[CardDef]>>> = if let Some(raw_decks) = req.prebuilt_decks {
         let mut out = Vec::with_capacity(raw_decks.len());
         for d in raw_decks {
             let mut by_id = BTreeMap::new();
             for c in d {
                 by_id.insert(c.id.to_string(), c);
             }
-            out.push(wire_cards_to_array(&by_id).map_err(|e| JsValue::from_str(&e))?);
+            out.push(wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?);
         }
         Some(out)
     } else {

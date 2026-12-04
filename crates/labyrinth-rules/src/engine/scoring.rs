@@ -1,0 +1,331 @@
+use super::actions::{has_any_placement_for_hand, is_maze_sealed_deadlock};
+use super::powers::{enter_greed_play, finish_after_power};
+use super::{
+    get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, shares_power_with_goal,
+};
+use crate::types::{
+    ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
+    GameOverReason, GamePhase, GameState, HexCoord, PlayerId, PlayerState, VoidOnEmptyDeck,
+};
+use labyrinth_deck::shuffle_with_rng;
+
+pub(super) fn adjust_score(player: &mut PlayerState, delta: i16, turn: u32, allow_negative: bool) -> i16 {
+    let raw = player.score + delta;
+    let next = if allow_negative { raw } else { raw.max(0) };
+    let applied = next - player.score;
+    player.score = next;
+    if applied != 0 {
+        player.last_score_change_turn = turn;
+    }
+    applied
+}
+
+
+pub(super) fn can_invoke_armageddon(state: &GameState) -> bool {
+    !get_uninhabited_coords(state).is_empty() || !state.discard_pile.is_empty()
+}
+
+pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
+    let allows = matches!(
+        state.ruleset.deck_exhaustion_mode,
+        DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
+    );
+    if !allows || !state.draw_pile.is_empty() || state.discard_pile.is_empty() {
+        return;
+    }
+    let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
+    state.rng_state = next_rng;
+    state.draw_pile = shuffled;
+    state.discard_pile.clear();
+    state.telemetry.reshuffles += 1;
+}
+
+pub(super) fn end_in_draw(state: &mut GameState, reason: GameOverReason) {
+    if reason == GameOverReason::DeadlockTie {
+        state.telemetry.deadlock_tie = true;
+    }
+    state.phase = GamePhase::GameOver {
+        winner_ids: Vec::new(),
+        reason,
+    };
+}
+
+pub(super) fn advance_turn(state: &mut GameState) {
+    if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ReshuffleDiscard
+        && state.draw_pile.is_empty()
+        && state.discard_pile.is_empty()
+        && state.players.iter().all(|p| p.hand.is_empty())
+    {
+        end_in_draw(state, GameOverReason::DrawExhausted);
+        return;
+    }
+
+    if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::NoReshuffleDraw
+        && state.draw_pile.is_empty()
+        && state
+            .players
+            .iter()
+            .all(|p| p.hand.is_empty() || !has_any_placement_for_hand(state, &p.hand))
+    {
+        end_in_draw(state, GameOverReason::DrawExhausted);
+        return;
+    }
+
+    if state.sudden_death
+        && state
+            .players
+            .iter()
+            .all(|p| p.hand.is_empty() || !has_any_placement_for_hand(state, &p.hand))
+    {
+        let winners = get_leader_ids(state);
+        state.phase = GamePhase::GameOver {
+            winner_ids: winners,
+            reason: GameOverReason::SuddenDeathEnded,
+        };
+        return;
+    }
+
+    let next_idx = ((state.active_player_index as usize + 1) % state.players.len()) as PlayerId;
+    state.active_player_index = next_idx;
+    state.turn += 1;
+    state.phase = GamePhase::Move(ActiveMoveContext {
+        target_player_id: next_idx,
+        controller_player_id: next_idx,
+        steps_remaining: state.ruleset.steps_per_move,
+        after_move: AfterMove::PlayCard,
+    });
+}
+
+pub(super) fn invoke_armageddon(state: &mut GameState, resume: ExhaustionResume) {
+    let uninhabited = get_uninhabited_coords(state);
+    let mut reclaimed = std::mem::take(&mut state.discard_pile);
+    for coord in uninhabited {
+        if let Some(placed) = state.board.remove(&coord) {
+            reclaimed.push(placed.card_id);
+            reclaimed.extend(placed.under_stack);
+        }
+    }
+    let (shuffled, next_rng) = shuffle_with_rng(&reclaimed, state.rng_state);
+    state.rng_state = next_rng;
+    state.draw_pile = shuffled;
+    state.telemetry.armageddons += 1;
+    resume_after_exhaustion(state, resume);
+}
+
+pub(super) fn invoke_sudden_death(state: &mut GameState, resume: ExhaustionResume) {
+    state.sudden_death = true;
+    state.telemetry.sudden_death_triggered = true;
+    resume_after_exhaustion(state, resume);
+}
+
+pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: PlayerId, mv: ActiveMoveContext) {
+    let p_idx = player_id as usize;
+    match state.ruleset.void_on_empty_deck {
+        VoidOnEmptyDeck::KeepGoal => {
+            finish_move_phase(state, mv);
+        }
+        VoidOnEmptyDeck::DrawDiscard if !state.discard_pile.is_empty() => {
+            let (mut shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
+            state.rng_state = next_rng;
+            let new_goal = shuffled.remove(0);
+            if let Some(old) = state.players[p_idx].goal_card_id {
+                shuffled.push(old);
+            }
+            state.discard_pile = shuffled;
+            state.players[p_idx].goal_card_id = Some(new_goal);
+            finish_move_phase(state, mv);
+        }
+        _ => {
+            if let Some(old) = state.players[p_idx].goal_card_id.take() {
+                state.discard_pile.push(old);
+            }
+            finish_move_phase(state, mv);
+        }
+    }
+}
+
+pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionResume) {
+    match resume {
+        ExhaustionResume::VoidGoal { player_id, mv } => {
+            if !state.draw_pile.is_empty() {
+                let new_goal = state.draw_pile.remove(0);
+                let p_idx = player_id as usize;
+                if let Some(old) = state.players[p_idx].goal_card_id {
+                    state.discard_pile.push(old);
+                }
+                state.players[p_idx].goal_card_id = Some(new_goal);
+                finish_move_phase(state, mv);
+            } else {
+                resolve_void_on_empty_deck(state, player_id, mv);
+            }
+        }
+        _ => draw_card_for_active_or_exhaust(state, resume),
+    }
+}
+
+
+pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: ExhaustionResume) {
+    reshuffle_discard_if_needed(state);
+
+    if state.draw_pile.is_empty() {
+        let mode = state.ruleset.deck_exhaustion_mode;
+        let skip = state.sudden_death
+            || matches!(
+                mode,
+                DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::NoReshuffleDraw
+            );
+
+        if skip {
+            match resume {
+                ExhaustionResume::EndTurn => advance_turn(state),
+                ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
+                    if is_greed_bonus {
+                        advance_turn(state);
+                    } else {
+                        finish_after_power(state, false);
+                    }
+                }
+                ExhaustionResume::LuckDraw { is_greed_bonus, .. } => {
+                    finish_after_power(state, is_greed_bonus);
+                }
+                ExhaustionResume::GreedBonus { greed_depth } => {
+                    enter_greed_play(state, greed_depth);
+                }
+                ExhaustionResume::VoidGoal { .. } => advance_turn(state),
+            }
+            return;
+        }
+
+        let decider = get_exhaustion_decider_id(state);
+        match mode {
+            DeckExhaustionMode::SuddenDeathOnly | DeckExhaustionMode::ReshuffleThenSuddenDeath => {
+                invoke_sudden_death(state, resume);
+            }
+            DeckExhaustionMode::ArmageddonOnly => {
+                if can_invoke_armageddon(state) {
+                    invoke_armageddon(state, resume);
+                } else {
+                    invoke_sudden_death(state, resume);
+                }
+            }
+            DeckExhaustionMode::SuddenDeathOrArmageddon => {
+                state.phase = GamePhase::DrawExhausted {
+                    decider_player_id: decider,
+                    resume,
+                };
+            }
+            _ => advance_turn(state),
+        }
+        return;
+    }
+
+    let drawn = state.draw_pile.remove(0);
+    state.players[state.active_player_index as usize]
+        .hand
+        .push(drawn);
+
+    match resume {
+        ExhaustionResume::EndTurn => advance_turn(state),
+        ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
+            finish_after_power(state, is_greed_bonus);
+        }
+        ExhaustionResume::LuckDraw {
+            remaining,
+            is_greed_bonus,
+        } => {
+            if remaining > 1 {
+                draw_card_for_active_or_exhaust(
+                    state,
+                    ExhaustionResume::LuckDraw {
+                        remaining: remaining - 1,
+                        is_greed_bonus,
+                    },
+                );
+            } else {
+                finish_after_power(state, is_greed_bonus);
+            }
+        }
+        ExhaustionResume::GreedBonus { greed_depth } => enter_greed_play(state, greed_depth),
+        ExhaustionResume::VoidGoal { .. } => advance_turn(state),
+    }
+}
+
+pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
+    match mv.after_move {
+        AfterMove::PlayCard => {
+            let active_idx = state.active_player_index as usize;
+            if state.players[active_idx].hand.is_empty() {
+                draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+                return;
+            }
+            let hand = state.players[active_idx].hand.clone();
+            if !has_any_placement_for_hand(state, &hand) {
+                if is_maze_sealed_deadlock(state) {
+                    end_in_draw(state, GameOverReason::DeadlockTie);
+                    return;
+                }
+                draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
+                return;
+            }
+            state.phase = GamePhase::PlayCard {
+                is_greed_bonus: false,
+                greed_depth: 0,
+            };
+        }
+        AfterMove::FinishPower => finish_after_power(state, false),
+        AfterMove::EndTurn => advance_turn(state),
+    }
+}
+
+pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {
+    if state.players[player_id as usize].score < state.target_points {
+        return false;
+    }
+    if player_id != state.active_player_index && !state.ruleset.command_can_win_on_other_turn {
+        return false;
+    }
+    state.phase = GamePhase::GameOver {
+        winner_ids: vec![player_id],
+        reason: GameOverReason::TargetReached,
+    };
+    true
+}
+
+
+pub(super) fn finish_valid_step(
+    state: &mut GameState,
+    mv: ActiveMoveContext,
+    next: ExplorerState,
+    entered_coord: Option<HexCoord>,
+) -> Result<(), EngineError> {
+    let m_idx = mv.target_player_id as usize;
+    state.players[m_idx].explorer = Some(next);
+
+    if let Some(coord) = entered_coord {
+        let entered_card_id = state.board[&coord].card_id;
+        let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
+        let delta = if matches {
+            state.ruleset.match_points
+        } else {
+            state.ruleset.mismatch_points
+        };
+        let allow_neg = state.ruleset.allow_negative_scores;
+        let turn = state.turn;
+        adjust_score(&mut state.players[m_idx], delta, turn, allow_neg);
+    }
+
+    if check_victory_after_score(state, mv.target_player_id) {
+        return Ok(());
+    }
+
+    if mv.steps_remaining > 1 {
+        state.phase = GamePhase::Move(ActiveMoveContext {
+            steps_remaining: mv.steps_remaining - 1,
+            ..mv
+        });
+    } else {
+        finish_move_phase(state, mv);
+    }
+    Ok(())
+}
+

@@ -3595,22 +3595,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "labyrinth-az"
+name = "labyrinth-ai"
 version = "0.1.0"
 dependencies = [
- "burn",
- "clap",
- "labyrinth-core",
- "rand 0.9.5",
- "rayon",
+ "labyrinth-deck",
+ "labyrinth-rules",
+ "serde",
+]
+
+[[package]]
+name = "labyrinth-deck"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "labyrinth-rules"
+version = "0.1.0"
+dependencies = [
+ "labyrinth-deck",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "labyrinth-core"
+name = "labyrinth-train"
 version = "0.1.0"
 dependencies = [
+ "burn",
+ "clap",
+ "labyrinth-ai",
+ "labyrinth-deck",
+ "labyrinth-rules",
+ "rand 0.9.5",
+ "rayon",
  "serde",
  "serde_json",
 ]
@@ -3619,8 +3638,9 @@ dependencies = [
 name = "labyrinth-wasm"
 version = "0.1.0"
 dependencies = [
- "labyrinth-az",
- "labyrinth-core",
+ "labyrinth-ai",
+ "labyrinth-deck",
+ "labyrinth-rules",
  "serde",
  "serde_json",
  "wasm-bindgen",

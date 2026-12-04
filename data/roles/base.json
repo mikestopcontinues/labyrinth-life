@@ -1,0 +1,1085 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "id": "base-001",
+      "powers": [
+        "brawn",
+        "command"
+      ],
+      "name": "the hallball \nteam captain",
+      "canon": true
+    },
+    {
+      "id": "base-002",
+      "powers": [
+        "brawn",
+        "philosophy"
+      ],
+      "name": "that pesky \nsocial \ndarwinist",
+      "canon": true
+    },
+    {
+      "id": "base-003",
+      "powers": [
+        "creativity",
+        "philosophy"
+      ],
+      "name": "an optimistic \nomniversalist",
+      "canon": true
+    },
+    {
+      "id": "base-004",
+      "powers": [
+        "curiosity",
+        "faith"
+      ],
+      "name": "a trapped \nsolipsist",
+      "canon": true
+    },
+    {
+      "id": "base-005",
+      "powers": [
+        "curiosity",
+        "know-how"
+      ],
+      "name": "the \nhousewife-\nturned-\nalchemist",
+      "canon": true
+    },
+    {
+      "id": "base-006",
+      "powers": [
+        "faith",
+        "luck"
+      ],
+      "name": "a cellphone \ncyclist",
+      "canon": true
+    },
+    {
+      "id": "base-007",
+      "powers": [
+        "brawn",
+        "know-how"
+      ],
+      "name": "the \nbombastic \nbassoonist of \nthe branching \nbrass band",
+      "canon": true
+    },
+    {
+      "id": "base-008",
+      "powers": [
+        "command",
+        "deviance"
+      ],
+      "name": "the \nself-righteous \nemperor of \nthe western \nquadrangle",
+      "canon": true
+    },
+    {
+      "id": "base-009",
+      "powers": [
+        "curiosity",
+        "wit"
+      ],
+      "name": "an \nesoteric \ncharacter",
+      "canon": true
+    },
+    {
+      "id": "base-010",
+      "powers": [
+        "greed",
+        "know-how"
+      ],
+      "name": "a miserly \nentrepreneur",
+      "canon": true
+    },
+    {
+      "id": "base-011",
+      "powers": [
+        "greed",
+        "lust"
+      ],
+      "name": "daddy's \nlittle girl",
+      "canon": true
+    },
+    {
+      "id": "base-012",
+      "powers": [
+        "know-how",
+        "wit"
+      ],
+      "name": "the original \nscreenwriter of \n\"three men \nand a lab rat\"",
+      "canon": true
+    },
+    {
+      "id": "base-013",
+      "powers": [
+        "charm",
+        "creativity"
+      ],
+      "name": "the beloved \nauthor of \n\"gingerbread \nhallways\"",
+      "canon": true
+    },
+    {
+      "id": "base-014",
+      "powers": [
+        "deviance",
+        "stealth"
+      ],
+      "name": "a \ncleaning \nlady with \nsomething \nto hide",
+      "canon": true
+    },
+    {
+      "id": "base-015",
+      "powers": [
+        "greed",
+        "philosophy"
+      ],
+      "name": "a seminar \nconductor",
+      "canon": true
+    },
+    {
+      "id": "base-016",
+      "powers": [
+        "gusto",
+        "know-how"
+      ],
+      "name": "a \njack of all \ntrades",
+      "canon": true
+    },
+    {
+      "id": "base-017",
+      "powers": [
+        "know-how",
+        "stealth"
+      ],
+      "name": "the \nsecret \ngardener",
+      "canon": true
+    },
+    {
+      "id": "base-018",
+      "powers": [
+        "lust",
+        "philosophy"
+      ],
+      "name": "jeff, the \nhedonist",
+      "canon": true
+    },
+    {
+      "id": "base-019",
+      "powers": [
+        "command",
+        "know-how"
+      ],
+      "name": "an \nunharnessed \nhypnotist",
+      "canon": true
+    },
+    {
+      "id": "base-020",
+      "powers": [
+        "curiosity",
+        "deviance"
+      ],
+      "name": "an acolyte \nof the \nexit-seekers \nsociety",
+      "canon": true
+    },
+    {
+      "id": "base-021",
+      "powers": [
+        "faith",
+        "philosophy"
+      ],
+      "name": "the \nhermit",
+      "canon": true
+    },
+    {
+      "id": "base-022",
+      "powers": [
+        "greed",
+        "wit"
+      ],
+      "name": "a \npyramid \nschemer",
+      "canon": true
+    },
+    {
+      "id": "base-023",
+      "powers": [
+        "logic",
+        "stealth"
+      ],
+      "name": "one \nlonely \nlab rat",
+      "canon": true
+    },
+    {
+      "id": "base-024",
+      "powers": [
+        "lust",
+        "wit"
+      ],
+      "name": "manny, the \nsweet-talking \nbarfly",
+      "canon": true
+    },
+    {
+      "id": "base-025",
+      "powers": [
+        "brawn",
+        "lust"
+      ],
+      "name": "the last \nmysogynist \nstanding",
+      "canon": true
+    },
+    {
+      "id": "base-026",
+      "powers": [
+        "brawn",
+        "stealth"
+      ],
+      "name": "someone \nyou don't \nwant to \nmess with",
+      "canon": true
+    },
+    {
+      "id": "base-027",
+      "powers": [
+        "charm",
+        "deviance"
+      ],
+      "name": "the oddly \nromantic \nproprietor \nof the local \nvomitarium",
+      "canon": true
+    },
+    {
+      "id": "base-028",
+      "powers": [
+        "creativity",
+        "know-how"
+      ],
+      "name": "a landscape \nphotographer",
+      "canon": true
+    },
+    {
+      "id": "base-029",
+      "powers": [
+        "creativity",
+        "lust"
+      ],
+      "name": "an \namorous \nanime \nanimator",
+      "canon": true
+    },
+    {
+      "id": "base-030",
+      "powers": [
+        "faith",
+        "lust"
+      ],
+      "name": "a sexy \nlesbian \nwiccan",
+      "canon": true
+    },
+    {
+      "id": "base-031",
+      "powers": [
+        "command",
+        "philosophy"
+      ],
+      "name": "a \nsocial \ncatalyst",
+      "canon": true
+    },
+    {
+      "id": "base-032",
+      "powers": [
+        "creativity",
+        "curiosity"
+      ],
+      "name": "the \ndreaming \nchild",
+      "canon": true
+    },
+    {
+      "id": "base-033",
+      "powers": [
+        "creativity",
+        "luck"
+      ],
+      "name": "an \nindie film \ngod",
+      "canon": true
+    },
+    {
+      "id": "base-034",
+      "powers": [
+        "creativity",
+        "wit"
+      ],
+      "name": "the \ncantankerous \ncreator of \nthe perfect \ncomeback",
+      "canon": true
+    },
+    {
+      "id": "base-035",
+      "powers": [
+        "deviance",
+        "lust"
+      ],
+      "name": "miss \nbulba \nsmellons",
+      "canon": true
+    },
+    {
+      "id": "base-036",
+      "powers": [
+        "know-how",
+        "luck"
+      ],
+      "name": "a \nfortune-cookie \nfortune-teller",
+      "canon": true
+    },
+    {
+      "id": "base-037",
+      "powers": [
+        "charm",
+        "curiosity"
+      ],
+      "name": "any \ngiven \nmonkey",
+      "canon": true
+    },
+    {
+      "id": "base-038",
+      "powers": [
+        "charm",
+        "greed"
+      ],
+      "name": "your \nlovable \naccountant",
+      "canon": true
+    },
+    {
+      "id": "base-039",
+      "powers": [
+        "command",
+        "creativity"
+      ],
+      "name": "a truly \noriginal elvis \nimpersonator",
+      "canon": true
+    },
+    {
+      "id": "base-040",
+      "powers": [
+        "creativity",
+        "logic"
+      ],
+      "name": "the \nneologician",
+      "canon": true
+    },
+    {
+      "id": "base-041",
+      "powers": [
+        "curiosity",
+        "logic"
+      ],
+      "name": "a generic \nscientist",
+      "canon": true
+    },
+    {
+      "id": "base-042",
+      "powers": [
+        "faith",
+        "stealth"
+      ],
+      "name": "an honorary \nmember of the \nnew knights \ntemplar",
+      "canon": true
+    },
+    {
+      "id": "base-043",
+      "powers": [
+        "brawn",
+        "luck"
+      ],
+      "name": "the \nlost miner",
+      "canon": true
+    },
+    {
+      "id": "base-044",
+      "powers": [
+        "charm",
+        "command"
+      ],
+      "name": "the charming, \nyoung host of \n\"whose maze is \nthis anyway?\"",
+      "canon": true
+    },
+    {
+      "id": "base-045",
+      "powers": [
+        "creativity",
+        "faith"
+      ],
+      "name": "the tunnel \nvisionary",
+      "canon": true
+    },
+    {
+      "id": "base-046",
+      "powers": [
+        "curiosity",
+        "stealth"
+      ],
+      "name": "a \nmischievous \nmidget",
+      "canon": true
+    },
+    {
+      "id": "base-047",
+      "powers": [
+        "gusto",
+        "wit"
+      ],
+      "name": "the life of \nthe party",
+      "canon": true
+    },
+    {
+      "id": "base-048",
+      "powers": [
+        "logic",
+        "philosophy"
+      ],
+      "name": "the \nepistemology \nprofessor \nat l.l.u.",
+      "canon": true
+    },
+    {
+      "id": "base-049",
+      "powers": [
+        "brawn",
+        "charm"
+      ],
+      "name": "a \npaper-towel \nspokesman",
+      "canon": true
+    },
+    {
+      "id": "base-050",
+      "powers": [
+        "charm",
+        "luck"
+      ],
+      "name": "the mayor \n(by default)",
+      "canon": true
+    },
+    {
+      "id": "base-051",
+      "powers": [
+        "creativity",
+        "stealth"
+      ],
+      "name": "a \nhit and run \nmuralist",
+      "canon": true
+    },
+    {
+      "id": "base-052",
+      "powers": [
+        "deviance",
+        "know-how"
+      ],
+      "name": "the pasty \nwebmaster of \nnodebone.org",
+      "canon": true
+    },
+    {
+      "id": "base-053",
+      "powers": [
+        "logic",
+        "wit"
+      ],
+      "name": "the \nsinging \nscarecrow",
+      "canon": true
+    },
+    {
+      "id": "base-054",
+      "powers": [
+        "luck",
+        "stealth"
+      ],
+      "name": "a \ngoofy \nderelict",
+      "canon": true
+    },
+    {
+      "id": "base-055",
+      "powers": [
+        "command",
+        "greed"
+      ],
+      "name": "the ceo \nof n.a.s.t.y. \n& sons",
+      "canon": true
+    },
+    {
+      "id": "base-056",
+      "powers": [
+        "command",
+        "wit"
+      ],
+      "name": "the right-wing \ntour guide of \nthe leftward \nprovince",
+      "canon": true
+    },
+    {
+      "id": "base-057",
+      "powers": [
+        "curiosity",
+        "greed"
+      ],
+      "name": "a \ncross-dressing \nbanker",
+      "canon": true
+    },
+    {
+      "id": "base-058",
+      "powers": [
+        "curiosity",
+        "luck"
+      ],
+      "name": "a cat with \nthree more",
+      "canon": true
+    },
+    {
+      "id": "base-059",
+      "powers": [
+        "curiosity",
+        "philosophy"
+      ],
+      "name": "the \ndodecadent \naesthetic",
+      "canon": true
+    },
+    {
+      "id": "base-060",
+      "powers": [
+        "faith",
+        "logic"
+      ],
+      "name": "pioneer of the \nright-hand rule",
+      "canon": true
+    },
+    {
+      "id": "base-061",
+      "powers": [
+        "brawn",
+        "greed"
+      ],
+      "name": "the \noft-begrudged \nmechanic",
+      "canon": true
+    },
+    {
+      "id": "base-062",
+      "powers": [
+        "charm",
+        "gusto"
+      ],
+      "name": "a \nflamboyant \nlotion \nsalesperson",
+      "canon": true
+    },
+    {
+      "id": "base-063",
+      "powers": [
+        "charm",
+        "stealth"
+      ],
+      "name": "a \nmanipulative \nsocialite",
+      "canon": true
+    },
+    {
+      "id": "base-064",
+      "powers": [
+        "command",
+        "lust"
+      ],
+      "name": "a \ndelightful \ndominatrix",
+      "canon": true
+    },
+    {
+      "id": "base-065",
+      "powers": [
+        "curiosity",
+        "gusto"
+      ],
+      "name": "the \nwayward \nplaneswalker",
+      "canon": true
+    },
+    {
+      "id": "base-066",
+      "powers": [
+        "luck",
+        "philosophy"
+      ],
+      "name": "a \nconfounded \ncosmologist",
+      "canon": true
+    },
+    {
+      "id": "base-067",
+      "powers": [
+        "charm",
+        "wit"
+      ],
+      "name": "everyone's \nfavorite \nuncle",
+      "canon": true
+    },
+    {
+      "id": "base-068",
+      "powers": [
+        "deviance",
+        "wit"
+      ],
+      "name": "an overly \npolite rapper",
+      "canon": true
+    },
+    {
+      "id": "base-069",
+      "powers": [
+        "faith",
+        "greed"
+      ],
+      "name": "a positive \nenergy bogart",
+      "canon": true
+    },
+    {
+      "id": "base-070",
+      "powers": [
+        "greed",
+        "gusto"
+      ],
+      "name": "the \nadventure \ncapitalist",
+      "canon": true
+    },
+    {
+      "id": "base-071",
+      "powers": [
+        "greed",
+        "luck"
+      ],
+      "name": "smiley, the \nleprechaun",
+      "canon": true
+    },
+    {
+      "id": "base-072",
+      "powers": [
+        "know-how",
+        "lust"
+      ],
+      "name": "a feisty \nmarriage \ncounselor",
+      "canon": true
+    },
+    {
+      "id": "base-073",
+      "powers": [
+        "brawn",
+        "logic"
+      ],
+      "name": "brawntown's \nbrackish vice-\ncomptroller",
+      "canon": true
+    },
+    {
+      "id": "base-074",
+      "powers": [
+        "deviance",
+        "greed"
+      ],
+      "name": "a stealer \nof candy \nfrom babies",
+      "canon": true
+    },
+    {
+      "id": "base-075",
+      "powers": [
+        "greed",
+        "logic"
+      ],
+      "name": "the fallacy \nexpert at \nmazeman \nindustries",
+      "canon": true
+    },
+    {
+      "id": "base-076",
+      "powers": [
+        "know-how",
+        "logic"
+      ],
+      "name": "a particular \nkind of \npathologist",
+      "canon": true
+    },
+    {
+      "id": "base-077",
+      "powers": [
+        "logic",
+        "luck"
+      ],
+      "name": "an \nunaccountably \nmorose game \ntheorist",
+      "canon": true
+    },
+    {
+      "id": "base-078",
+      "powers": [
+        "logic",
+        "lust"
+      ],
+      "name": "a stranger \nwith candy",
+      "canon": true
+    },
+    {
+      "id": "base-079",
+      "powers": [
+        "deviance",
+        "gusto"
+      ],
+      "name": "a \nmoustache-\ntwiddling \nvillain",
+      "canon": true
+    },
+    {
+      "id": "base-080",
+      "powers": [
+        "deviance",
+        "philosophy"
+      ],
+      "name": "an \neccentric \nvigilante with \nan eye for \nthe greater \ngood",
+      "canon": true
+    },
+    {
+      "id": "base-081",
+      "powers": [
+        "faith",
+        "know-how"
+      ],
+      "name": "a \nlegally-blind \nprophet",
+      "canon": true
+    },
+    {
+      "id": "base-082",
+      "powers": [
+        "gusto",
+        "lust"
+      ],
+      "name": "the \nbragging \nadulterer",
+      "canon": true
+    },
+    {
+      "id": "base-083",
+      "powers": [
+        "philosophy",
+        "stealth"
+      ],
+      "name": "a stealthy \nphilosopher",
+      "canon": true
+    },
+    {
+      "id": "base-084",
+      "powers": [
+        "philosophy",
+        "wit"
+      ],
+      "name": "an \nincorrigibly \nverbose \nsophist",
+      "canon": true
+    },
+    {
+      "id": "base-085",
+      "powers": [
+        "brawn",
+        "wit"
+      ],
+      "name": "a \nwise-cracking \ncarpenter",
+      "canon": true
+    },
+    {
+      "id": "base-086",
+      "powers": [
+        "charm",
+        "logic"
+      ],
+      "name": "a \nfrustratingly \nconvincing \nfriend",
+      "canon": true
+    },
+    {
+      "id": "base-087",
+      "powers": [
+        "charm",
+        "lust"
+      ],
+      "name": "don wannabe, \nthe \nnot-so-chaste",
+      "canon": true
+    },
+    {
+      "id": "base-088",
+      "powers": [
+        "command",
+        "gusto"
+      ],
+      "name": "an assistant \nscout master \nof the junior \nmaze explorers",
+      "canon": true
+    },
+    {
+      "id": "base-089",
+      "powers": [
+        "deviance",
+        "luck"
+      ],
+      "name": "a \nbullet-dodging \ndesperado",
+      "canon": true
+    },
+    {
+      "id": "base-090",
+      "powers": [
+        "greed",
+        "stealth"
+      ],
+      "name": "secretly, \nthe richest \nwoman in \nold mazonia",
+      "canon": true
+    },
+    {
+      "id": "base-091",
+      "powers": [
+        "brawn",
+        "creativity"
+      ],
+      "name": "the \nofficial sculptor \nlaureate \nof mazeton, \nnew mazeland",
+      "canon": true
+    },
+    {
+      "id": "base-092",
+      "powers": [
+        "command",
+        "luck"
+      ],
+      "name": "heir to the \nthrone of \nlabyritonon-\nstantonopolis",
+      "canon": true
+    },
+    {
+      "id": "base-093",
+      "powers": [
+        "command",
+        "stealth"
+      ],
+      "name": "an old-school \npuppet master",
+      "canon": true
+    },
+    {
+      "id": "base-094",
+      "powers": [
+        "creativity",
+        "greed"
+      ],
+      "name": "a \nseasoned \ntreasure-\nhunter",
+      "canon": true
+    },
+    {
+      "id": "base-095",
+      "powers": [
+        "gusto",
+        "philosophy"
+      ],
+      "name": "someone \nelse's \nconscience",
+      "canon": true
+    },
+    {
+      "id": "base-096",
+      "powers": [
+        "lust",
+        "stealth"
+      ],
+      "name": "a \nkiss-stealing \nsecond grader",
+      "canon": true
+    },
+    {
+      "id": "base-097",
+      "powers": [
+        "brawn",
+        "curiosity"
+      ],
+      "name": "rocko, \nbouncer with \na dream",
+      "canon": true
+    },
+    {
+      "id": "base-098",
+      "powers": [
+        "brawn",
+        "faith"
+      ],
+      "name": "the \nwitch-burning \ncrusader",
+      "canon": true
+    },
+    {
+      "id": "base-099",
+      "powers": [
+        "faith",
+        "wit"
+      ],
+      "name": "a church-\nbasement \ncheerleader",
+      "canon": true
+    },
+    {
+      "id": "base-100",
+      "powers": [
+        "gusto",
+        "stealth"
+      ],
+      "name": "theseus \npaparazzo",
+      "canon": true
+    },
+    {
+      "id": "base-101",
+      "powers": [
+        "luck",
+        "lust"
+      ],
+      "name": "the \nbackstage \nbuttress",
+      "canon": true
+    },
+    {
+      "id": "base-102",
+      "powers": [
+        "stealth",
+        "wit"
+      ],
+      "name": "just another \nsarcastic jerk",
+      "canon": true
+    },
+    {
+      "id": "base-103",
+      "powers": [
+        "brawn",
+        "deviance"
+      ],
+      "name": "a shadow \ngovernment \nstrong-arm",
+      "canon": true
+    },
+    {
+      "id": "base-104",
+      "powers": [
+        "charm",
+        "faith"
+      ],
+      "name": "a \nmutton-\nchopped \nreverend",
+      "canon": true
+    },
+    {
+      "id": "base-105",
+      "powers": [
+        "command",
+        "logic"
+      ],
+      "name": "the stoic \ncaptain that \nwould send \nyou to your \ndeath",
+      "canon": true
+    },
+    {
+      "id": "base-106",
+      "powers": [
+        "faith",
+        "gusto"
+      ],
+      "name": "a pacifist \nconquistador",
+      "canon": true
+    },
+    {
+      "id": "base-107",
+      "powers": [
+        "gusto",
+        "luck"
+      ],
+      "name": "seamus, the \nshamelessly \nswaggering \nswashbuckler",
+      "canon": true
+    },
+    {
+      "id": "base-108",
+      "powers": [
+        "luck",
+        "wit"
+      ],
+      "name": "the \nred-handed \ntrickster with \na sheepish \ngrin",
+      "canon": true
+    },
+    {
+      "id": "base-109",
+      "powers": [
+        "command",
+        "faith"
+      ],
+      "name": "the \nmaze pope",
+      "canon": true
+    },
+    {
+      "id": "base-110",
+      "powers": [
+        "creativity",
+        "deviance"
+      ],
+      "name": "the \nsued bard",
+      "canon": true
+    },
+    {
+      "id": "base-111",
+      "powers": [
+        "creativity",
+        "gusto"
+      ],
+      "name": "one of those \nemotional \nart teachers",
+      "canon": true
+    },
+    {
+      "id": "base-112",
+      "powers": [
+        "curiosity",
+        "lust"
+      ],
+      "name": "a \nsentient \ncan of \nwhipped \ncream",
+      "canon": true
+    },
+    {
+      "id": "base-113",
+      "powers": [
+        "gusto",
+        "logic"
+      ],
+      "name": "one really \ndetermined \nmailman",
+      "canon": true
+    },
+    {
+      "id": "base-114",
+      "powers": [
+        "know-how",
+        "philosophy"
+      ],
+      "name": "the creator \nof \nlabyrinth life",
+      "canon": true
+    },
+    {
+      "id": "base-115",
+      "powers": [
+        "brawn",
+        "gusto"
+      ],
+      "name": "minotaur \njackson",
+      "canon": true
+    },
+    {
+      "id": "base-116",
+      "powers": [
+        "charm",
+        "know-how"
+      ],
+      "name": "the plumber \nprom-queen",
+      "canon": true
+    },
+    {
+      "id": "base-117",
+      "powers": [
+        "charm",
+        "philosophy"
+      ],
+      "name": "the \ndiscontiguous \npopularist of \ncritical maze \ntheory",
+      "canon": true
+    },
+    {
+      "id": "base-118",
+      "powers": [
+        "command",
+        "curiosity"
+      ],
+      "name": "founder \nof the marcos \nand seeker \nof the polos",
+      "canon": true
+    },
+    {
+      "id": "base-119",
+      "powers": [
+        "deviance",
+        "faith"
+      ],
+      "name": "the \nasinine \nfutilitarian",
+      "canon": true
+    },
+    {
+      "id": "base-120",
+      "powers": [
+        "deviance",
+        "logic"
+      ],
+      "name": "the renegade \nrobot with a \nmaster plan",
+      "canon": true
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+use labyrinth_deck::{generate_deck, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use labyrinth_rules::engine::{create_game, validate_invariants};
+use labyrinth_rules::hex::{
+    get_coords_within_radius, get_playmat_rim_exit, hex_distance, neighbor_coord, ALL_EDGES,
+};
+use labyrinth_rules::{
+    default_canonical_deck, resolve_deck_cards, HexCoord, Power, RulesetConfig,
+};
+use std::collections::HashSet;
+
+#[test]
+fn power_specs_cover_all_16_powers_with_round_trip_ids() {
+    let specs = Power::all_specs();
+    assert_eq!(specs.len(), 16);
+    for (p, spec) in Power::ALL.iter().zip(specs.iter()) {
+        assert_eq!(Power::from_id(spec.id), Some(*p));
+        assert!(!spec.blurb.is_empty());
+        assert!(!spec.description.is_empty());
+    }
+    assert_eq!(Power::from_id("unknown-power"), None);
+}
+
+#[test]
+fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
+    let subset: Vec<String> = Power::ALL
+        .iter()
+        .take(12)
+        .map(|p| p.id().to_string())
+        .collect();
+    let mut pool = Vec::new();
+    for i in 0..subset.len() {
+        for j in (i + 1)..subset.len() {
+            pool.push(RoleCandidate {
+                id: format!("r-{i}-{j}"),
+                powers: [subset[i].clone(), subset[j].clone()],
+                name: format!("role {i}-{j}"),
+                canon: true,
+            });
+        }
+    }
+    let deck = generate_deck(&DeckSpec {
+        seed: "rules-subset-12".to_string(),
+        powers: subset,
+        role_pool: pool,
+        config: DeckGenerationConfig::default(),
+    })
+    .unwrap();
+    assert_eq!(deck.cards.len(), 66);
+
+    let cards = resolve_deck_cards(&deck).expect("12-power subset resolves cleanly");
+    assert_eq!(cards.len(), 66);
+    let state = create_game("rules-subset-12", 3, 7, RulesetConfig::canonical(), Some(cards));
+    assert_eq!(state.cards.len(), 66);
+    assert!(validate_invariants(&state).is_empty());
+
+    // Unknown power fails fast!
+    let bad_deck = generate_deck(&DeckSpec {
+        seed: "bad".to_string(),
+        powers: vec!["brawn".to_string(), "telepathy".to_string()],
+        role_pool: vec![RoleCandidate {
+            id: "r1".to_string(),
+            powers: ["brawn".to_string(), "telepathy".to_string()],
+            name: "mind lifter".to_string(),
+            canon: true,
+        }],
+        config: DeckGenerationConfig::default(),
+    })
+    .unwrap();
+    let err = resolve_deck_cards(&bad_deck).unwrap_err();
+    assert!(err.contains("telepathy"), "expected unknown power error, got: {err}");
+}
+
+#[test]
+fn canonical_deck_and_infinite_playmat_geometry() {
+    let (cards, delta) = default_canonical_deck("parity-seed-1", DeckGenerationConfig::default());
+    assert_eq!(cards.len(), 120);
+    assert!(delta <= 1.0, "expected delta <= 1.0, got {delta}");
+
+    let radius = 3;
+    let mut loop_out_coords = HashSet::new();
+    let mut void_exits = 0usize;
+
+    for coord in get_coords_within_radius(radius) {
+        if hex_distance(HexCoord::ORIGIN, coord) != radius {
+            continue;
+        }
+        for edge in ALL_EDGES {
+            let out = neighbor_coord(coord, edge);
+            if hex_distance(HexCoord::ORIGIN, out) <= radius {
+                continue;
+            }
+            if let Some(exit) = get_playmat_rim_exit(coord, edge, radius) {
+                loop_out_coords.insert(exit.out_coord);
+            } else {
+                void_exits += 1;
+            }
+        }
+    }
+
+    assert_eq!(loop_out_coords.len(), 18, "expected 18 side loops");
+    assert_eq!(void_exits, 6, "expected 6 open corner voids");
+}

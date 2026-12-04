@@ -9,9 +9,11 @@ export function wasm_compute_power_value_delta(cards_json: string, config_json: 
 
 export function wasm_compute_power_value_totals(cards_json: string, config_json: string): string;
 
+export function wasm_compute_spec_hash(spec_json: string): string;
+
 export function wasm_create_game(options_json: string): string;
 
-export function wasm_generate_canonical_deck(seed: string, config_json: string): string;
+export function wasm_generate_deck(spec_json: string): string;
 
 export function wasm_get_all_board_tiles(board_json: string, cards_json: string): string;
 
@@ -20,6 +22,8 @@ export function wasm_get_card_tiles(placed_json: string, cards_json: string): st
 export function wasm_get_legal_actions(state_json: string, limit: number): string;
 
 export function wasm_get_path_connected_neighbors(board_json: string, cards_json: string, key: string, playmat_radius: number): string;
+
+export function wasm_get_power_specs(): string;
 
 export function wasm_get_stealth_shortcuts(board_json: string, cards_json: string, pos_json: string, allow_revisit_card: boolean): string;
 
@@ -43,12 +47,14 @@ export interface InitOutput {
     readonly wasm_choose_ai_action: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_compute_power_value_delta: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasm_compute_power_value_totals: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasm_compute_spec_hash: (a: number, b: number) => [number, number, number, number];
     readonly wasm_create_game: (a: number, b: number) => [number, number, number, number];
-    readonly wasm_generate_canonical_deck: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly wasm_generate_deck: (a: number, b: number) => [number, number, number, number];
     readonly wasm_get_all_board_tiles: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_get_card_tiles: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_get_legal_actions: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasm_get_path_connected_neighbors: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasm_get_power_specs: () => [number, number, number, number];
     readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_has_alphazero_weights: () => number;
     readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];

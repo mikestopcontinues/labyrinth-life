@@ -1,12 +1,12 @@
-use labyrinth_core::deck::DeckGenerationConfig;
-use labyrinth_core::roles::CANONICAL_ROLE_NAMES;
-use labyrinth_core::types::{
-    ActiveMoveContext, AfterMove, CardDef, CardId, CommandController, ConnectivityMode,
-    DeadlockMode, DeckExhaustionMode, EdgeIdx, ExhaustionChoice, ExhaustionResume, ExplorerState,
-    Facing, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
-    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
-    PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TileLoop, TilePos,
-    VoidOnEmptyDeck,
+use labyrinth_deck::{
+    CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
+};
+use labyrinth_rules::types::{
+    ActiveMoveContext, AfterMove, CardDef, CommandController, ConnectivityMode, DeadlockMode,
+    DeckExhaustionMode, ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction,
+    GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord, PendingPowerContext, PlacedCard,
+    PlacementOverflowMode, PlayerId, PlayerState, Power, PowerChainMode, PowerSourceKey,
+    RulesetConfig, StealthScoring, TilePos, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -64,19 +64,39 @@ impl From<&WireDeckConfig> for DeckGenerationConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WireCardDef {
     pub id: CardId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
     pub role_name: String,
-    pub powers: [Power; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_print_name: Option<String>,
+    pub powers: [String; 2],
     pub tiles: TileLoop,
     pub role_spin: u8,
 }
 
-impl From<&CardDef> for WireCardDef {
-    fn from(c: &CardDef) -> Self {
-        let idx = (c.id as usize) - 1;
+impl From<&DeckCard> for WireCardDef {
+    fn from(c: &DeckCard) -> Self {
         Self {
             id: c.id,
-            role_name: CANONICAL_ROLE_NAMES[idx].to_string(),
-            powers: c.powers,
+            role_id: Some(c.role_id.clone()),
+            role_name: c.role_name.clone(),
+            role_print_name: Some(c.role_print_name.clone()),
+            powers: c.powers.clone(),
+            tiles: c.tiles,
+            role_spin: c.role_spin,
+        }
+    }
+}
+
+impl From<&CardDef> for WireCardDef {
+    fn from(c: &CardDef) -> Self {
+        let idx = (c.id as usize).saturating_sub(1);
+        Self {
+            id: c.id,
+            role_id: None,
+            role_name: format!("{}/{}", c.powers[0].id(), c.powers[1].id()),
+            role_print_name: None,
+            powers: [c.powers[0].id().to_string(), c.powers[1].id().to_string()],
             tiles: c.tiles,
             role_spin: if idx % 2 == 0 { 0 } else { 1 },
         }
@@ -87,6 +107,8 @@ impl From<&CardDef> for WireCardDef {
 #[serde(rename_all = "camelCase")]
 pub struct WireGeneratedDeck {
     pub seed: String,
+    pub spec_hash: String,
+    pub powers: Vec<String>,
     pub config: WireDeckConfig,
     pub cards: Vec<WireCardDef>,
     pub power_value_delta: f64,
@@ -98,7 +120,7 @@ pub struct WireGeneratedDeck {
 pub struct WireTilePos {
     pub card_key: String,
     pub world_edge: EdgeIdx,
-    pub portal: labyrinth_core::Portal,
+    pub portal: Portal,
 }
 
 impl WireTilePos {
@@ -515,7 +537,7 @@ pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
     SetupExplorer { pos: WireTilePos, facing: Facing },
     #[serde(rename_all = "camelCase")]
-    StepMove { #[serde(skip_serializing_if = "Option::is_none")] branch: Option<labyrinth_core::Portal> },
+    StepMove { #[serde(skip_serializing_if = "Option::is_none")] branch: Option<Portal> },
     #[serde(rename_all = "camelCase")]
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
@@ -710,26 +732,30 @@ impl WireGameAction {
     }
 }
 
-pub fn wire_cards_to_array(cards_by_id: &BTreeMap<String, WireCardDef>) -> Result<Arc<[CardDef; 120]>, String> {
-    let mut vec = Vec::with_capacity(120);
-    for id in 1u8..=120 {
+pub fn wire_cards_to_slice(cards_by_id: &BTreeMap<String, WireCardDef>) -> Result<Arc<[CardDef]>, String> {
+    let max_id = cards_by_id.values().map(|c| c.id).max().unwrap_or(0);
+    let mut vec = Vec::with_capacity(max_id as usize);
+    for id in 1u16..=max_id {
         let key = id.to_string();
         if let Some(wc) = cards_by_id.get(&key) {
+            let p0 = Power::from_id(&wc.powers[0])
+                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
+            let p1 = Power::from_id(&wc.powers[1])
+                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
             vec.push(CardDef {
                 id: wc.id,
-                powers: wc.powers,
+                powers: [p0, p1],
                 tiles: wc.tiles,
             });
         } else {
             vec.push(CardDef {
                 id,
                 powers: [Power::Deviance, Power::Charm],
-                tiles: [labyrinth_core::TileType::Wall; 6],
+                tiles: [TileType::Wall; 6],
             });
         }
     }
-    let arr: [CardDef; 120] = vec.try_into().map_err(|_| "expected 120 cards".to_string())?;
-    Ok(Arc::new(arr))
+    Ok(Arc::from(vec))
 }
 
 pub fn wire_board_to_core(
@@ -744,7 +770,7 @@ pub fn wire_board_to_core(
 }
 
 pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
-    let cards = wire_cards_to_array(&ws.cards_by_id)?;
+    let cards = wire_cards_to_slice(&ws.cards_by_id)?;
     let board = wire_board_to_core(&ws.board)?;
     let mut players = Vec::with_capacity(ws.players.len());
     for p in &ws.players {

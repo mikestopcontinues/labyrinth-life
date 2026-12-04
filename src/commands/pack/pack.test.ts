@@ -12,7 +12,7 @@ import { createFullSeedData } from 'model/packFixture.mock';
 import { createChipLoopRegistry } from 'maze/chipLoopRegistry';
 import { HEX_EDGES, HEX_JOINTS, PACK_CARDS, joints, jointToDirs } from 'db';
 import { seedRandom } from 'utils/random';
-import { getCardValue } from 'game/getCardValue';
+import { computePowerValueDelta, type CardDef, type TileLoop } from '@labyrinth-life/engine';
 import { indexBy } from 'utils/rambo';
 
 // test
@@ -150,19 +150,31 @@ describe('createPackCards()', () => {
       }
     }
 
-    // Check actual power balance across cards
+    // Check actual power balance across cards via canonical Rust valuation
     const tilesById = indexBy(data.gameTiles, 'id');
     const cardById = indexBy(data.gameCards, 'id');
     const roleById = indexBy(data.gameRoles, 'id');
-    const powerTotals = new Map<number, number>();
-    for (const c of inserts) {
-      const val = getCardValue(cardById[c.game_card_id]!, tilesById);
+    const powerById = indexBy(data.gamePowers, 'id');
+    const deckCards: CardDef[] = inserts.map((c, idx) => {
+      const gc = cardById[c.game_card_id]!;
       const role = roleById[c.game_role_id]!;
-      powerTotals.set(role.power_1_id, (powerTotals.get(role.power_1_id) ?? 0) + val);
-      powerTotals.set(role.power_2_id, (powerTotals.get(role.power_2_id) ?? 0) + val);
-    }
-    const vals = [...powerTotals.values()];
-    expect(Math.max(...vals) - Math.min(...vals)).toBeLessThanOrEqual(4);
+      const tiles: TileLoop = [
+        tilesById[gc.tile_nn_id]!.name,
+        tilesById[gc.tile_ne_id]!.name,
+        tilesById[gc.tile_se_id]!.name,
+        tilesById[gc.tile_ss_id]!.name,
+        tilesById[gc.tile_sw_id]!.name,
+        tilesById[gc.tile_nw_id]!.name,
+      ];
+      return {
+        id: idx + 1,
+        roleName: role.name,
+        powers: [powerById[role.power_1_id]!.name, powerById[role.power_2_id]!.name],
+        tiles,
+        roleSpin: 0,
+      };
+    });
+    expect(computePowerValueDelta(deckCards)).toBeLessThanOrEqual(1);
   });
 });
 

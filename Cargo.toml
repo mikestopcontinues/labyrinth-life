@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/labyrinth-core",
-    "crates/labyrinth-az",
+    "crates/labyrinth-deck",
+    "crates/labyrinth-rules",
+    "crates/labyrinth-ai",
+    "crates/labyrinth-train",
     "crates/labyrinth-wasm",
 ]
 

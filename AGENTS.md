@@ -4,23 +4,28 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 
 ## Architecture
 
-- `src/db/` — SQLite schema (`schema.ts`), domain constants (`constants.ts`), hex compass helpers (`compass.ts`), and lazy/injectable DB client (`client.ts`).
+- `src/db/` — SQLite schema (`schema.ts`), domain constants (`constants.ts`), hex compass helpers (`compass.ts`), `(seed, spec_hash)` deck cache (`deckStore.ts`), and lazy/injectable DB client (`client.ts`).
 - `src/utils/` — Pure utility modules (`rambo.ts`, `random.ts`, `weighted.ts`, `bitmask.ts`, `grid.ts`, `cli.ts`).
-- `src/game/` — Game-side card valuation (`getCardValue.ts`), indexed min-heap (`indexedMinHeap.ts`), and balanced role/loop pairing (`pairGameCardRoles.ts`, `pairGameCardModels.ts`).
+- `src/game/` — Indexed min-heap (`indexedMinHeap.ts`) used by the card-back maze generator.
 - `src/maze/` — Hex layout grids (`layoutGrid.ts`), tile direction math, chip-loop uniqueness registry (`chipLoopRegistry.ts`), and spanning-tree maze generator (`mazeGrid.ts`).
 - `src/model/` — In-memory pack projection (`packData.ts`, `packCardData.ts`) and DB loader (`readPackData.ts`).
 - `src/commands/` — Executable pipeline stages:
-  - `seed/` — Seeds canonical spins, colors, powers, roles, tiles, cards, chips, and honeycomb layout.
-  - `pack/` — Generates a unique maze instance and balanced 120-card pack.
+  - `seed/` — Seeds canonical spins, colors, powers, roles (from `data/` + `labyrinth-rules` copy), tiles, cards, chips, and honeycomb layout.
+  - `pack/` — Generates a unique maze instance and balanced deck via `labyrinth-deck` WASM.
   - `draw/` — Renders style guide + 120 game SVGs + 120 maze SVGs.
   - `ship/` — Rasterizes SVGs to PNG and uploads a deck to The Game Crafter API.
   - `*.sh.ts` — Thin CLI entrypoints; library modules must have no import-time side effects.
-- `packages/engine/` (`@labyrinth-life/engine`) — Thin typed TypeScript facade over the Rust WASM core (`dist-wasm/`, built from `crates/labyrinth-wasm`) plus UI/visual helpers (`hex.ts`, `deck.ts` `POWER_META`/`PLAYER_COLORS`), `RulesetConfig` Valibot schema (`ruleset.ts`), and `everystate` TLA+ trace recorder (`trace.ts`). All game rules, graph traversal, `maxDelta <= 1` deck generation, heuristic AI, and AlphaZero MCTS run in Rust.
+- `data/` — Versioned flat JSON content & theme configs:
+  - `data/roles/base.json` — Shared canonical role candidate pool (keyed by unordered power pairs, preserving print `\n` breaks).
+  - `data/themes/canonical.json` — Two-layer theme (`content` role-pool extensions/replacements + optional copy overrides; `style` OKLCH colors with explicit `bold`/`pastel` tone, grays, fonts, player colors), supporting `"extends"` inheritance.
+- `packages/engine/` (`@labyrinth-life/engine`) — Thin typed TypeScript facade over the Rust WASM core (`dist-wasm/`, built from `crates/labyrinth-wasm`) plus Valibot theme/role resolution (`theme.ts`), UI/visual helpers (`hex.ts`, `deck.ts` `POWER_META`/`PLAYER_COLORS`), `RulesetConfig` Valibot schema (`ruleset.ts`), and `everystate` TLA+ trace recorder (`trace.ts`). All deck generation, game rules, graph traversal, heuristic AI, and AlphaZero MCTS run in Rust.
 - `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, Balance Lab, and in-browser Burn AlphaZero opponent (`public/models/alphazero-generalist-v2.laz`).
 - `Cargo.toml` + `crates/` — Unified Cargo Rust workspace sharing the repository root alongside `pnpm-workspace.yaml`:
-  - `crates/labyrinth-core/` — Canonical single source of truth for the deterministic Labyrinth Life rules engine, `maxDelta <= 1` deck generator, simulator, and Stage-1 heuristic AI baselines.
-  - `crates/labyrinth-az/` — Pure-Rust generalist AlphaZero (`burn 0.22.1` `wgpu`/Metal GPU training + lock-free Rayon CPU MCTS + checkpoint Arena, balance sweep, and `.laz` WASM weight export CLI; feature-gated so `default-features = false` builds pure-f32 `FastNet` + MCTS for `wasm32`).
-  - `crates/labyrinth-wasm/` — `wasm-bindgen` WASM bridge compiling `labyrinth-core` + `labyrinth-az` (`FastNet` + MCTS) into `packages/engine/dist-wasm/` for Node and browser consumers.
+  - `crates/labyrinth-deck/` — Pure generic deck builder (`DeckSpec` with arbitrary power sets + candidate role pool → `GeneratedDeck` via split `seed:roles` / `seed:loops` RNG streams, `CardId = u16`, `maxDelta <= 1` pairing, and `spec_hash`).
+  - `crates/labyrinth-rules/` — Canonical single source of truth for concrete `enum Power` (mechanics + compiler-checked default rule copy), hex/graph traversal, modular `engine/{mod,actions,powers,scoring}`, `RulesetConfig`, and dynamic `Arc<[CardDef]>` state.
+  - `crates/labyrinth-ai/` — 100% `wasm32`-safe AI & simulation crate: Stage-1 heuristic baselines, batch simulator with telemetry, and pure-`f32` AlphaZero runtime (`encoder`, `fast_net` `LAZ1`, multiplayer PUCT `mcts`).
+  - `crates/labyrinth-train/` — Native-only Burn `0.22.1` (`wgpu`/Metal GPU) trainer, lock-free Rayon self-play, checkpoint Arena, balance sweep, and `.laz` weight export CLI (`labyrinth-az` binary).
+  - `crates/labyrinth-wasm/` — `wasm-bindgen` WASM bridge compiling `labyrinth-deck` + `labyrinth-rules` + `labyrinth-ai` into `packages/engine/dist-wasm/` for Node and browser consumers.
 - `spec/` — Formal TLA+ specs (`PowerChains.tla`, `DeckExhaustion.tla`, `LabyrinthLife.tla`) checked by `everystate` (exhaustive model checks + `everystate conform` trace verification).
 - `docs/ruleset-audit.md` — Ruleset gaps found via `everystate` and baseline balance telemetry.
 

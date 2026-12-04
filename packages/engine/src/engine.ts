@@ -1,11 +1,13 @@
 import { ensureWasmReady } from '#wasm-runtime';
 import { parseWasmJson } from './wasmJson';
 import {
+  generateCanonicalDeck,
   PLAYER_COLORS,
   resolveDeckConfig,
   type DeckGenerationConfig,
   type DeckGenerator,
 } from './deck';
+import type { ResolvedTheme } from './theme';
 import type { Result } from './result';
 import { CANONICAL_RULESET, createRuleset, getDefaultTargetPoints } from './ruleset';
 import type {
@@ -23,10 +25,14 @@ export type CreateGameOptions = {
   readonly playerCount?: number;
   readonly targetPoints?: number;
   readonly ruleset?: Partial<RulesetConfig>;
-  /** Optional pre-resolved 120-card deck (e.g., loaded from SQLite by seed). */
+  /** Optional pre-resolved deck (e.g., loaded from SQLite by seed + specHash). */
   readonly deck?: readonly CardDef[];
   /** Optional custom deck generation parameters (`maxDelta`, `spanValue`, `exitValue`). */
   readonly deckConfig?: Partial<DeckGenerationConfig>;
+  /** Optional power subset (defaults to all 16 canonical powers). */
+  readonly deckPowers?: readonly string[];
+  /** Optional resolved theme whose content layer supplies role candidates. */
+  readonly theme?: ResolvedTheme;
   /** Optional injectable DeckGenerator (e.g., backed by a DeckStore). */
   readonly deckGenerator?: DeckGenerator;
 };
@@ -48,11 +54,15 @@ export const createGame = (options: CreateGameOptions = {}): GameState => {
   }
 
   const targetPoints = options.targetPoints ?? getDefaultTargetPoints(players.length, ruleset);
+  const deckOptions =
+    options.deckPowers || options.theme
+      ? { powers: options.deckPowers, theme: options.theme }
+      : undefined;
   const deck =
     options.deck ??
     (options.deckGenerator
-      ? options.deckGenerator.getOrCreateDeck(seed, options.deckConfig).cards
-      : undefined);
+      ? options.deckGenerator.getOrCreateDeck(seed, options.deckConfig, deckOptions).cards
+      : generateCanonicalDeck(seed, options.deckConfig, deckOptions).cards);
 
   const raw = ensureWasmReady().wasm_create_game(
     JSON.stringify({
@@ -60,7 +70,7 @@ export const createGame = (options: CreateGameOptions = {}): GameState => {
       players,
       targetPoints,
       ruleset,
-      deck: deck ?? null,
+      deck,
       deckConfig: options.deckConfig ? resolveDeckConfig(options.deckConfig) : null,
     }),
   );

@@ -1,0 +1,683 @@
+use super::scoring::can_invoke_armageddon;
+use super::{get_inhabited_coords, get_uninhabited_coords, place_card_in_board, remove_card_from_board};
+use crate::graph::{
+    get_all_board_tiles, get_candidate_placement_coords, get_stealth_shortcuts,
+    has_any_path_connection_at, is_board_connectivity_valid, step_explorer, StepOutcome,
+};
+use crate::hex::ALL_EDGES;
+use crate::types::{
+    ConnectivityMode, DeadlockMode, DeckExhaustionMode, ExhaustionChoice, Facing, GameAction,
+    GamePhase, GameState, HexCoord, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
+    RulesetConfig,
+};
+use labyrinth_deck::{CardId, EdgeIdx};
+
+pub(super) fn can_chain_into_power(
+    ruleset: &RulesetConfig,
+    pending: &PendingPowerContext,
+    next_source: PowerSourceKey,
+    next_power: Power,
+) -> bool {
+    if ruleset.is_power_disabled(next_power) {
+        return false;
+    }
+    if let Some(max_d) = ruleset.max_chain_depth {
+        if pending.chain_sources.len() >= max_d as usize {
+            return false;
+        }
+    }
+    match ruleset.power_chain_mode {
+        PowerChainMode::NoRepeatSource => !pending.chain_sources.contains(&next_source),
+        PowerChainMode::NoRepeatPower => (pending.chain_powers_mask & next_power.bit()) == 0,
+        PowerChainMode::MaxDepth => true,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlacementSlot {
+    pub(super) coord: HexCoord,
+    pub(super) rotation: EdgeIdx,
+    pub(super) is_skyscraper: bool,
+}
+
+pub(super) fn get_legal_placements_for_card(
+    state: &GameState,
+    card_id: CardId,
+    limit: usize,
+) -> Vec<PlacementSlot> {
+    let inhabited = get_inhabited_coords(state);
+    let effective_radius = state.ruleset.effective_board_radius();
+    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let (coords, is_skyscraper) =
+        get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
+    let board_empty = state.board.is_empty();
+    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
+
+    let evaluate_coords = |candidate_coords: &[HexCoord], stack_mode: bool| -> Vec<PlacementSlot> {
+        let mut found = Vec::new();
+        for &coord in candidate_coords {
+            for rotation in ALL_EDGES {
+                let valid = if board_empty {
+                    true
+                } else if touched_only {
+                    has_any_path_connection_at(
+                        &state.board,
+                        &state.cards,
+                        card_id,
+                        coord,
+                        rotation,
+                        None,
+                        None,
+                        playmat_radius,
+                    )
+                } else {
+                    let mut next_board = state.board.clone();
+                    place_card_in_board(
+                        &mut next_board,
+                        card_id,
+                        coord,
+                        rotation,
+                        stack_mode,
+                        state.ruleset.placement_overflow_mode,
+                    );
+                    is_board_connectivity_valid(
+                        &next_board,
+                        &state.cards,
+                        &[coord],
+                        state.ruleset.connectivity_mode,
+                        playmat_radius,
+                    )
+                };
+                if valid {
+                    found.push(PlacementSlot {
+                        coord,
+                        rotation,
+                        is_skyscraper: stack_mode,
+                    });
+                    if found.len() >= limit {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    };
+
+    let primary = evaluate_coords(&coords, is_skyscraper);
+    if !primary.is_empty() || is_skyscraper {
+        return primary;
+    }
+
+    if effective_radius.is_some() {
+        let stackable: Vec<HexCoord> = state
+            .board
+            .keys()
+            .copied()
+            .filter(|c| !inhabited.contains(c))
+            .collect();
+        let stacked = evaluate_coords(&stackable, true);
+        if !stacked.is_empty() {
+            return stacked;
+        }
+    }
+
+    if state.ruleset.deadlock_mode == DeadlockMode::FallbackPlace && !coords.is_empty() {
+        let mut reopen = Vec::new();
+        for &coord in &coords {
+            for rotation in ALL_EDGES {
+                reopen.push(PlacementSlot {
+                    coord,
+                    rotation,
+                    is_skyscraper: false,
+                });
+                if reopen.len() >= limit {
+                    return reopen;
+                }
+            }
+        }
+        return reopen;
+    }
+
+    Vec::new()
+}
+
+pub(super) fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
+    hand.iter()
+        .any(|&cid| !get_legal_placements_for_card(state, cid, 1).is_empty())
+}
+
+pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
+    if state.ruleset.deadlock_mode != DeadlockMode::DrawTie {
+        return false;
+    }
+    let mut any_with_cards = false;
+    for p in &state.players {
+        if !p.hand.is_empty() {
+            any_with_cards = true;
+            if has_any_placement_for_hand(state, &p.hand) {
+                return false;
+            }
+        }
+    }
+    any_with_cards
+}
+
+pub(super) fn get_legal_power_actions(
+    state: &GameState,
+    pending: &PendingPowerContext,
+    limit: usize,
+) -> Vec<GameAction> {
+    if state.ruleset.is_power_disabled(pending.power) {
+        return vec![GameAction::PowerFizzle];
+    }
+
+    let active = &state.players[state.active_player_index as usize];
+    let mut actions = Vec::new();
+    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
+    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let effective_radius = state.ruleset.effective_board_radius();
+
+    match pending.power {
+        Power::Curiosity => {
+            if let Some(ex) = active.explorer {
+                actions.push(GameAction::PowerCuriosity {
+                    facing: ex.facing.flip(),
+                });
+                if !state.ruleset.reorient_must_flip && actions.len() < limit {
+                    actions.push(GameAction::PowerCuriosity { facing: ex.facing });
+                }
+            }
+        }
+        Power::Charm => {
+            for other in &state.players {
+                if other.id == active.id {
+                    continue;
+                }
+                if let Some(ex) = other.explorer {
+                    actions.push(GameAction::PowerCharm {
+                        target_player_id: other.id,
+                        facing: ex.facing.flip(),
+                    });
+                    if !state.ruleset.reorient_must_flip && actions.len() < limit {
+                        actions.push(GameAction::PowerCharm {
+                            target_player_id: other.id,
+                            facing: ex.facing,
+                        });
+                    }
+                    if actions.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Power::Gusto => {
+            if active.explorer.is_some() {
+                actions.push(GameAction::PowerGusto);
+            }
+        }
+        Power::Command => {
+            for other in &state.players {
+                if other.id == active.id || other.explorer.is_none() {
+                    continue;
+                }
+                actions.push(GameAction::PowerCommand {
+                    target_player_id: other.id,
+                });
+                if actions.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Power::Stealth => {
+            if let Some(ex) = active.explorer {
+                let shortcuts = get_stealth_shortcuts(
+                    &state.board,
+                    &state.cards,
+                    ex.pos,
+                    state.ruleset.stealth_allow_revisit_card,
+                );
+                for sc in shortcuts {
+                    actions.push(GameAction::PowerStealth {
+                        dest: sc.dest,
+                        facing: Facing::In,
+                    });
+                    if actions.len() >= limit {
+                        break;
+                    }
+                    actions.push(GameAction::PowerStealth {
+                        dest: sc.dest,
+                        facing: Facing::Out,
+                    });
+                    if actions.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Power::Logic => {
+            for coord in get_uninhabited_coords(state) {
+                let placed = &state.board[&coord];
+                for rotation in ALL_EDGES {
+                    if rotation == placed.rotation {
+                        continue;
+                    }
+                    let valid = if touched_only {
+                        has_any_path_connection_at(
+                            &state.board,
+                            &state.cards,
+                            placed.card_id,
+                            coord,
+                            rotation,
+                            None,
+                            None,
+                            playmat_radius,
+                        )
+                    } else {
+                        let mut nb = state.board.clone();
+                        nb.get_mut(&coord).unwrap().rotation = rotation;
+                        is_board_connectivity_valid(
+                            &nb,
+                            &state.cards,
+                            &[coord],
+                            state.ruleset.connectivity_mode,
+                            playmat_radius,
+                        )
+                    };
+                    if valid {
+                        actions.push(GameAction::PowerLogic { coord, rotation });
+                        if actions.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                if actions.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Power::Brawn => {
+            let uninhabited = get_uninhabited_coords(state);
+            let inhabited = get_inhabited_coords(state);
+            'outer_brawn: for from in uninhabited {
+                let from_placed = &state.board[&from];
+                let has_under = !from_placed.under_stack.is_empty();
+                let mut without = state.board.clone();
+                let removed_id = remove_card_from_board(&mut without, from);
+                let (coords, is_sky) =
+                    get_candidate_placement_coords(&without, &inhabited, effective_radius);
+                for to in coords {
+                    if to == from {
+                        continue;
+                    }
+                    for rotation in ALL_EDGES {
+                        let valid = if touched_only && !has_under {
+                            has_any_path_connection_at(
+                                &state.board,
+                                &state.cards,
+                                removed_id,
+                                to,
+                                rotation,
+                                Some(from),
+                                None,
+                                playmat_radius,
+                            )
+                        } else {
+                            let mut nb = without.clone();
+                            place_card_in_board(
+                                &mut nb,
+                                removed_id,
+                                to,
+                                rotation,
+                                is_sky,
+                                state.ruleset.placement_overflow_mode,
+                            );
+                            let touched = if without.contains_key(&from) {
+                                vec![from, to]
+                            } else {
+                                vec![to]
+                            };
+                            is_board_connectivity_valid(
+                                &nb,
+                                &state.cards,
+                                &touched,
+                                state.ruleset.connectivity_mode,
+                                playmat_radius,
+                            )
+                        };
+                        if valid {
+                            actions.push(GameAction::PowerBrawn { from, to, rotation });
+                            if actions.len() >= limit {
+                                break 'outer_brawn;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Power::Deviance => {
+            let uninhabited = get_uninhabited_coords(state);
+            'outer_dev: for i in 0..uninhabited.len() {
+                let ca = uninhabited[i];
+                let pa = &state.board[&ca];
+                for j in (i + 1)..uninhabited.len() {
+                    let cb = uninhabited[j];
+                    let pb = &state.board[&cb];
+                    for rot_a in ALL_EDGES {
+                        for rot_b in ALL_EDGES {
+                            let valid = if touched_only {
+                                has_any_path_connection_at(
+                                    &state.board,
+                                    &state.cards,
+                                    pb.card_id,
+                                    ca,
+                                    rot_a,
+                                    None,
+                                    Some((cb, pa.card_id, rot_b)),
+                                    playmat_radius,
+                                ) && has_any_path_connection_at(
+                                    &state.board,
+                                    &state.cards,
+                                    pa.card_id,
+                                    cb,
+                                    rot_b,
+                                    None,
+                                    Some((ca, pb.card_id, rot_a)),
+                                    playmat_radius,
+                                )
+                            } else {
+                                let mut nb = state.board.clone();
+                                nb.get_mut(&ca).unwrap().card_id = pb.card_id;
+                                nb.get_mut(&ca).unwrap().rotation = rot_a;
+                                nb.get_mut(&cb).unwrap().card_id = pa.card_id;
+                                nb.get_mut(&cb).unwrap().rotation = rot_b;
+                                is_board_connectivity_valid(
+                                    &nb,
+                                    &state.cards,
+                                    &[ca, cb],
+                                    state.ruleset.connectivity_mode,
+                                    playmat_radius,
+                                )
+                            };
+                            if valid {
+                                actions.push(GameAction::PowerDeviance {
+                                    coord_a: ca,
+                                    coord_b: cb,
+                                    rotation_a: rot_a,
+                                    rotation_b: rot_b,
+                                });
+                                if actions.len() >= limit {
+                                    break 'outer_dev;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Power::Creativity => {
+            let uninhabited = get_uninhabited_coords(state);
+            'outer_creat: for &hand_card_id in &active.hand {
+                for &target in &uninhabited {
+                    for rotation in ALL_EDGES {
+                        let valid = if touched_only {
+                            has_any_path_connection_at(
+                                &state.board,
+                                &state.cards,
+                                hand_card_id,
+                                target,
+                                rotation,
+                                None,
+                                None,
+                                playmat_radius,
+                            )
+                        } else {
+                            let mut nb = state.board.clone();
+                            let entry = nb.get_mut(&target).unwrap();
+                            entry.card_id = hand_card_id;
+                            entry.rotation = rotation;
+                            is_board_connectivity_valid(
+                                &nb,
+                                &state.cards,
+                                &[target],
+                                state.ruleset.connectivity_mode,
+                                playmat_radius,
+                            )
+                        };
+                        if valid {
+                            actions.push(GameAction::PowerCreativity {
+                                hand_card_id,
+                                target,
+                                rotation,
+                            });
+                            if actions.len() >= limit {
+                                break 'outer_creat;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Power::KnowHow => {
+            for coord in get_uninhabited_coords(state) {
+                let mut nb = state.board.clone();
+                remove_card_from_board(&mut nb, coord);
+                if is_board_connectivity_valid(
+                    &nb,
+                    &state.cards,
+                    &[coord],
+                    state.ruleset.connectivity_mode,
+                    playmat_radius,
+                ) {
+                    actions.push(GameAction::PowerKnowHow { coord });
+                    if actions.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Power::Luck => {
+            if !active.hand.is_empty()
+                || !state.draw_pile.is_empty()
+                || !state.discard_pile.is_empty()
+                || !state.sudden_death
+            {
+                actions.push(GameAction::PowerLuck);
+            }
+        }
+        Power::Philosophy => {
+            for &cid in &active.hand {
+                actions.push(GameAction::PowerPhilosophy {
+                    new_goal_card_id: cid,
+                });
+                if actions.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Power::Faith => {
+            if let Some(goal_id) = active.goal_card_id {
+                let goal = state.card(goal_id);
+                let src = PowerSourceKey::Faith(goal_id);
+                for p in goal.powers {
+                    if can_chain_into_power(&state.ruleset, pending, src, p) {
+                        actions.push(GameAction::PowerFaith { power: p });
+                    }
+                }
+            }
+        }
+        Power::Wit => {
+            if let Some(ex) = active.explorer {
+                if let Some(placed) = state.board.get(&ex.pos.coord) {
+                    let card = state.card(placed.card_id);
+                    let src = PowerSourceKey::Wit(ex.pos.coord);
+                    for p in card.powers {
+                        if can_chain_into_power(&state.ruleset, pending, src, p) {
+                            actions.push(GameAction::PowerWit { power: p });
+                        }
+                    }
+                }
+            }
+        }
+        Power::Greed => {
+            let can_play = !active.hand.is_empty()
+                || !state.draw_pile.is_empty()
+                || (matches!(
+                    state.ruleset.deck_exhaustion_mode,
+                    DeckExhaustionMode::ReshuffleDiscard
+                        | DeckExhaustionMode::ReshuffleThenSuddenDeath
+                ) && !state.discard_pile.is_empty())
+                || (state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ArmageddonOnly
+                    && can_invoke_armageddon(state))
+                || (state.ruleset.deck_exhaustion_mode
+                    == DeckExhaustionMode::SuddenDeathOrArmageddon
+                    && !state.sudden_death);
+            let within = state
+                .ruleset
+                .greed_chain_limit
+                .map_or(true, |lim| pending.greed_depth < lim);
+            if within && can_play {
+                actions.push(GameAction::PowerGreed);
+            }
+        }
+        Power::Lust => {
+            for &cid in &active.hand {
+                let card = state.card(cid);
+                let src = PowerSourceKey::Lust(cid);
+                for p in card.powers {
+                    if can_chain_into_power(&state.ruleset, pending, src, p) {
+                        actions.push(GameAction::PowerLust {
+                            hand_card_id: cid,
+                            power: p,
+                        });
+                        if actions.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                if actions.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+
+    if actions.is_empty() {
+        vec![GameAction::PowerFizzle]
+    } else {
+        actions
+    }
+}
+
+pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
+    match &state.phase {
+        GamePhase::SetupGoal { player_index } => state.players[*player_index as usize]
+            .hand
+            .iter()
+            .take(limit)
+            .map(|&card_id| GameAction::SetupGoal { card_id })
+            .collect(),
+        GamePhase::SetupPlace { player_index } => {
+            let player = &state.players[*player_index as usize];
+            let mut actions = Vec::new();
+            for &card_id in &player.hand {
+                let rem = limit.saturating_sub(actions.len());
+                if rem == 0 {
+                    break;
+                }
+                for slot in get_legal_placements_for_card(state, card_id, rem) {
+                    actions.push(GameAction::SetupPlace {
+                        card_id,
+                        coord: slot.coord,
+                        rotation: slot.rotation,
+                    });
+                }
+            }
+            actions
+        }
+        GamePhase::SetupExplorer { .. } => {
+            let tiles = get_all_board_tiles(&state.board, &state.cards);
+            let mut actions = Vec::with_capacity((tiles.len() * 2).min(limit));
+            for pos in tiles {
+                if actions.len() >= limit {
+                    break;
+                }
+                actions.push(GameAction::SetupExplorer {
+                    pos,
+                    facing: Facing::In,
+                });
+                if actions.len() >= limit {
+                    break;
+                }
+                actions.push(GameAction::SetupExplorer {
+                    pos,
+                    facing: Facing::Out,
+                });
+            }
+            actions
+        }
+        GamePhase::Move(mv) => {
+            let Some(ex) = state.players[mv.target_player_id as usize].explorer else {
+                return Vec::new();
+            };
+            match step_explorer(
+                &state.board,
+                &state.cards,
+                ex,
+                state.ruleset.effective_playmat_radius(),
+            ) {
+                StepOutcome::Choice { options } => vec![
+                    GameAction::StepMove {
+                        branch: Some(options[0].branch),
+                    },
+                    GameAction::StepMove {
+                        branch: Some(options[1].branch),
+                    },
+                ],
+                _ => vec![GameAction::StepMove { branch: None }],
+            }
+        }
+        GamePhase::PlayCard { .. } => {
+            let active = &state.players[state.active_player_index as usize];
+            let mut actions = Vec::new();
+            for &card_id in &active.hand {
+                let rem = limit.saturating_sub(actions.len());
+                if rem == 0 {
+                    break;
+                }
+                for slot in get_legal_placements_for_card(state, card_id, rem) {
+                    actions.push(GameAction::PlayCard {
+                        card_id,
+                        coord: slot.coord,
+                        rotation: slot.rotation,
+                    });
+                }
+            }
+            actions
+        }
+        GamePhase::ChoosePower { played_card_id, .. } => {
+            let card = state.card(*played_card_id);
+            vec![
+                GameAction::ChoosePower {
+                    power: card.powers[0],
+                },
+                GameAction::ChoosePower {
+                    power: card.powers[1],
+                },
+            ]
+        }
+        GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
+        GamePhase::DrawExhausted { .. } => {
+            let mut actions = vec![GameAction::ChooseExhaustion {
+                mode: ExhaustionChoice::SuddenDeath,
+            }];
+            if can_invoke_armageddon(state) {
+                actions.push(GameAction::ChooseExhaustion {
+                    mode: ExhaustionChoice::Armageddon,
+                });
+            }
+            actions
+        }
+        GamePhase::GameOver { .. } => Vec::new(),
+    }
+}
+

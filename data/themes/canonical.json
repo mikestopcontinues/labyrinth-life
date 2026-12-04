@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "id": "canonical",
+  "name": "Canonical",
+  "content": {
+    "roles": {
+      "mode": "extend",
+      "pool": []
+    },
+    "powerOverrides": {}
+  },
+  "style": {
+    "colors": {
+      "deviance": {
+        "name": "blush",
+        "oklch": [0.892, 0.068, 345],
+        "tone": "pastel"
+      },
+      "charm": {
+        "name": "coral",
+        "oklch": [0.812, 0.106, 23],
+        "tone": "bold"
+      },
+      "philosophy": {
+        "name": "peach",
+        "oklch": [0.903, 0.05, 23],
+        "tone": "pastel"
+      },
+      "brawn": {
+        "name": "orange",
+        "oklch": [0.807, 0.1378, 62],
+        "tone": "bold"
+      },
+      "logic": {
+        "name": "apricot",
+        "oklch": [0.883, 0.0651, 62],
+        "tone": "pastel"
+      },
+      "creativity": {
+        "name": "gold",
+        "oklch": [0.856, 0.175, 91],
+        "tone": "bold"
+      },
+      "wit": {
+        "name": "yellow",
+        "oklch": [0.945, 0.07, 97.2],
+        "tone": "pastel"
+      },
+      "greed": {
+        "name": "green",
+        "oklch": [0.822, 0.1559, 139],
+        "tone": "bold"
+      },
+      "luck": {
+        "name": "mint",
+        "oklch": [0.908, 0.0546, 139],
+        "tone": "pastel"
+      },
+      "gusto": {
+        "name": "aqua",
+        "oklch": [0.853, 0.1415, 203.1],
+        "tone": "bold"
+      },
+      "know-how": {
+        "name": "ice",
+        "oklch": [0.899, 0.0617, 203.1],
+        "tone": "pastel"
+      },
+      "command": {
+        "name": "blue",
+        "oklch": [0.824, 0.0886, 257],
+        "tone": "bold"
+      },
+      "stealth": {
+        "name": "periwinkle",
+        "oklch": [0.898, 0.0501, 257],
+        "tone": "pastel"
+      },
+      "faith": {
+        "name": "orchid",
+        "oklch": [0.853, 0.0958, 309],
+        "tone": "bold"
+      },
+      "curiosity": {
+        "name": "lavender",
+        "oklch": [0.912, 0.0559, 309],
+        "tone": "pastel"
+      },
+      "lust": {
+        "name": "rose",
+        "oklch": [0.83, 0.119, 345],
+        "tone": "bold"
+      }
+    },
+    "playerColors": [
+      "#e05347",
+      "#2d7dd2",
+      "#2ca564",
+      "#d98b1e",
+      "#8c4dd6",
+      "#0f9aa8"
+    ],
+    "grays": {
+      "surface": "oklch(100% 0 0)",
+      "surfaceSoft": "oklch(97.8% 0.003 180)",
+      "appBg": "oklch(95% 0.004 180)",
+      "boardBg": "oklch(92.2% 0.005 180)",
+      "borderSubtle": "oklch(87.5% 0.005 180)",
+      "borderStrong": "oklch(76.75% 0.005 180)",
+      "inkMuted": "oklch(42% 0.005 180)",
+      "inkPrimary": "oklch(11% 0.005 180)"
+    },
+    "fonts": {
+      "sans": "Avenir, \"Century Gothic\", ui-sans-serif, system-ui, -apple-system, sans-serif",
+      "mono": "ui-monospace, SFMono-Regular, Menlo, monospace"
+    }
+  }
+}

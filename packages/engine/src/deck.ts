@@ -1,10 +1,10 @@
-import chroma from 'chroma-js';
 import { ensureWasmReady } from '#wasm-runtime';
+import { CANONICAL_THEME, oklchToHex, type ResolvedTheme, type RoleCandidate } from './theme';
+import { POWER_NAMES, type CardDef, type PowerMeta, type PowerName, type PowerSpec } from './types';
 import { parseWasmJson } from './wasmJson';
-import type { CardDef, PowerMeta, PowerName } from './types';
 
 export type DeckGenerationConfig = {
-  /** Max allowed spread between highest- and lowest-valued power across all 120 cards (canonical: 1). */
+  /** Max allowed spread between highest- and lowest-valued power across all cards (canonical: 1). */
   readonly maxDelta: number;
   /** Maximum restart attempts if a pass finishes above maxDelta (canonical: 10). */
   readonly maxTries: number;
@@ -21,18 +21,34 @@ export const DEFAULT_DECK_CONFIG: DeckGenerationConfig = {
   exitValue: 1.5,
 };
 
+export type DeckSpec = {
+  readonly seed: string;
+  /** Arbitrary power IDs to build pairs for (e.g., all 16 canonical powers or a 12-power subset). */
+  readonly powers: readonly string[];
+  /** Candidate roles containing >= 1 role for every unordered pair of `powers`. */
+  readonly rolePool: readonly RoleCandidate[];
+  readonly config?: Partial<DeckGenerationConfig>;
+};
+
 export type GeneratedDeck = {
   readonly seed: string;
+  /** Deterministic content hash of `(powers, config, rolePool)` for cache isolation. */
+  readonly specHash: string;
+  readonly powers: readonly string[];
   readonly config: DeckGenerationConfig;
   readonly cards: readonly CardDef[];
-  /** Observed `max(powerValue) - min(powerValue)` across all 16 powers. */
+  /** Observed `max(powerValue) - min(powerValue)` across all powers in the deck. */
   readonly powerValueDelta: number;
   /** Whether the deck was recalled from a persistent store or freshly generated. */
   readonly source: 'generated' | 'store';
 };
 
 export type DeckStore = {
-  readonly findBySeed: (seed: string, config: DeckGenerationConfig) => GeneratedDeck | null;
+  readonly findBySeed: (
+    seed: string,
+    config: DeckGenerationConfig,
+    specHash?: string,
+  ) => GeneratedDeck | null;
   readonly save: (deck: GeneratedDeck) => void;
 };
 
@@ -40,12 +56,17 @@ export type AsyncDeckStore = {
   readonly findBySeed: (
     seed: string,
     config: DeckGenerationConfig,
+    specHash?: string,
   ) => Promise<GeneratedDeck | null>;
   readonly save: (deck: GeneratedDeck) => Promise<void>;
 };
 
 export type DeckGenerator = {
-  readonly getOrCreateDeck: (seed: string, config?: Partial<DeckGenerationConfig>) => GeneratedDeck;
+  readonly getOrCreateDeck: (
+    seed: string,
+    config?: Partial<DeckGenerationConfig>,
+    options?: { readonly powers?: readonly string[]; readonly theme?: ResolvedTheme },
+  ) => GeneratedDeck;
 };
 
 export const resolveDeckConfig = (
@@ -57,199 +78,162 @@ export const resolveDeckConfig = (
   exitValue: overrides?.exitValue ?? DEFAULT_DECK_CONFIG.exitValue,
 });
 
-type RawPowerDef = {
-  readonly name: PowerName;
-  readonly blurb: string;
-  readonly description: string;
-  readonly colorName: string;
-  readonly oklch: readonly [number, number, number];
+// Canonical rule copy (`blurb`, `description`) lives in `labyrinth-rules` (Rust).
+let cachedPowerSpecs: Readonly<Record<PowerName, PowerSpec>> | null = null;
+
+export const getPowerSpecs = (): Readonly<Record<PowerName, PowerSpec>> => {
+  if (!cachedPowerSpecs) {
+    const list = parseWasmJson<PowerSpec[]>(ensureWasmReady().wasm_get_power_specs());
+    const map: Partial<Record<PowerName, PowerSpec>> = {};
+    for (const spec of list) {
+      map[spec.id] = spec;
+    }
+    cachedPowerSpecs = {
+      deviance: map.deviance!,
+      charm: map.charm!,
+      philosophy: map.philosophy!,
+      brawn: map.brawn!,
+      logic: map.logic!,
+      creativity: map.creativity!,
+      wit: map.wit!,
+      greed: map.greed!,
+      luck: map.luck!,
+      gusto: map.gusto!,
+      'know-how': map['know-how']!,
+      command: map.command!,
+      stealth: map.stealth!,
+      faith: map.faith!,
+      curiosity: map.curiosity!,
+      lust: map.lust!,
+    };
+  }
+  return cachedPowerSpecs;
 };
 
-const RAW_POWERS: readonly RawPowerDef[] = [
-  {
-    name: 'deviance',
-    blurb: 'swap cards',
-    description:
-      'Swap the position of two uninhabited maze cards (and optionally rotate one or both of them).',
-    colorName: 'blush',
-    oklch: [0.892, 0.068, 345],
-  },
-  {
-    name: 'charm',
-    blurb: 'reorient other',
-    description: "Reorient target player's explorer.",
-    colorName: 'coral',
-    oklch: [0.812, 0.106, 23],
-  },
-  {
-    name: 'philosophy',
-    blurb: 'choose goal',
-    description: 'Discard your current goal, select a new goal from your hand, then draw a card.',
-    colorName: 'peach',
-    oklch: [0.903, 0.05, 23],
-  },
-  {
-    name: 'brawn',
-    blurb: 'move card',
-    description: 'Move (and optionally rotate) one uninhabited maze card.',
-    colorName: 'orange',
-    oklch: [0.807, 0.1378, 62],
-  },
-  {
-    name: 'logic',
-    blurb: 'rotate card',
-    description: 'Rotate one uninhabited maze card.',
-    colorName: 'apricot',
-    oklch: [0.883, 0.0651, 62],
-  },
-  {
-    name: 'creativity',
-    blurb: 'replace card',
-    description: 'Exchange one card in your hand with one uninhabited maze card.',
-    colorName: 'gold',
-    oklch: [0.856, 0.175, 91],
-  },
-  {
-    name: 'wit',
-    blurb: 'use maze power',
-    description: 'Use either of the powers of the maze card your explorer inhabits.',
-    colorName: 'yellow',
-    oklch: [0.945, 0.07, 97.2],
-  },
-  {
-    name: 'greed',
-    blurb: 'play again',
-    description: 'Finish your turn by drawing a card, then draw another card and play a card.',
-    colorName: 'green',
-    oklch: [0.822, 0.1559, 139],
-  },
-  {
-    name: 'luck',
-    blurb: 'replace hand',
-    description: 'Discard your hand and draw three new cards.',
-    colorName: 'mint',
-    oklch: [0.908, 0.0546, 139],
-  },
-  {
-    name: 'gusto',
-    blurb: 'move again',
-    description: 'Move your explorer forward 5 tiles.',
-    colorName: 'aqua',
-    oklch: [0.853, 0.1415, 203.1],
-  },
-  {
-    name: 'know-how',
-    blurb: 'remove card',
-    description: 'Discard one uninhabited maze card.',
-    colorName: 'ice',
-    oklch: [0.899, 0.0617, 203.1],
-  },
-  {
-    name: 'command',
-    blurb: 'move other',
-    description: "Move target player's explorer forward 5 tiles.",
-    colorName: 'blue',
-    oklch: [0.824, 0.0886, 257],
-  },
-  {
-    name: 'stealth',
-    blurb: 'take shortcut',
-    description:
-      'Take a shortcut through any length unmarked space adjacent to your tile. Score as normal, stop at first path tile.',
-    colorName: 'periwinkle',
-    oklch: [0.898, 0.0501, 257],
-  },
-  {
-    name: 'faith',
-    blurb: 'use goal power',
-    description: "Use either of your goal card's powers.",
-    colorName: 'orchid',
-    oklch: [0.853, 0.0958, 309],
-  },
-  {
-    name: 'curiosity',
-    blurb: 'reorient self',
-    description: 'Reorient your explorer.',
-    colorName: 'lavender',
-    oklch: [0.912, 0.0559, 309],
-  },
-  {
-    name: 'lust',
-    blurb: 'use hand power',
-    description: 'Use any power from a card in your hand.',
-    colorName: 'rose',
-    oklch: [0.83, 0.119, 345],
-  },
-];
-
-export const POWER_META_LIST: readonly PowerMeta[] = RAW_POWERS.map((p) => ({
-  ...p,
-  hex: chroma.oklch(p.oklch[0], p.oklch[1], p.oklch[2]).hex(),
-}));
-
-const buildPowerMetaMap = (list: readonly PowerMeta[]): Readonly<Record<PowerName, PowerMeta>> => {
-  const map: Partial<Record<PowerName, PowerMeta>> = {};
-  for (const p of list) {
-    map[p.name] = p;
+const makePowerMetaEntry = (name: PowerName, theme: ResolvedTheme): PowerMeta => {
+  const color = theme.style.colors[name];
+  if (!color) {
+    throw new Error(`Theme "${theme.id}" is missing style.colors entry for power "${name}".`);
   }
+  const hex = oklchToHex(color.oklch);
+  const override = theme.content.powerOverrides[name];
   return {
-    deviance: map.deviance!,
-    charm: map.charm!,
-    philosophy: map.philosophy!,
-    brawn: map.brawn!,
-    logic: map.logic!,
-    creativity: map.creativity!,
-    wit: map.wit!,
-    greed: map.greed!,
-    luck: map.luck!,
-    gusto: map.gusto!,
-    'know-how': map['know-how']!,
-    command: map.command!,
-    stealth: map.stealth!,
-    faith: map.faith!,
-    curiosity: map.curiosity!,
-    lust: map.lust!,
+    name,
+    colorName: color.name,
+    oklch: color.oklch,
+    hex,
+    tone: color.tone,
+    get blurb(): string {
+      return override?.blurb ?? getPowerSpecs()[name].blurb;
+    },
+    get description(): string {
+      return override?.description ?? getPowerSpecs()[name].description;
+    },
   };
 };
 
-export const POWER_META: Readonly<Record<PowerName, PowerMeta>> =
-  buildPowerMetaMap(POWER_META_LIST);
+/**
+ * Builds a complete `PowerMeta` map combining `labyrinth-rules` canonical rule copy
+ * with a `ResolvedTheme`'s OKLCH colors and optional copy overrides.
+ */
+export const getPowerMetaMap = (
+  theme: ResolvedTheme = CANONICAL_THEME,
+): Readonly<Record<PowerName, PowerMeta>> => ({
+  deviance: makePowerMetaEntry('deviance', theme),
+  charm: makePowerMetaEntry('charm', theme),
+  philosophy: makePowerMetaEntry('philosophy', theme),
+  brawn: makePowerMetaEntry('brawn', theme),
+  logic: makePowerMetaEntry('logic', theme),
+  creativity: makePowerMetaEntry('creativity', theme),
+  wit: makePowerMetaEntry('wit', theme),
+  greed: makePowerMetaEntry('greed', theme),
+  luck: makePowerMetaEntry('luck', theme),
+  gusto: makePowerMetaEntry('gusto', theme),
+  'know-how': makePowerMetaEntry('know-how', theme),
+  command: makePowerMetaEntry('command', theme),
+  stealth: makePowerMetaEntry('stealth', theme),
+  faith: makePowerMetaEntry('faith', theme),
+  curiosity: makePowerMetaEntry('curiosity', theme),
+  lust: makePowerMetaEntry('lust', theme),
+});
 
-export const PLAYER_COLORS: readonly string[] = [
-  '#e05347', // Crimson
-  '#2d7dd2', // Cobalt
-  '#2ca564', // Emerald
-  '#d98b1e', // Amber
-  '#8c4dd6', // Violet
-  '#0f9aa8', // Teal
-];
+export const POWER_META: Readonly<Record<PowerName, PowerMeta>> = getPowerMetaMap(CANONICAL_THEME);
+
+export const POWER_META_LIST: readonly PowerMeta[] = POWER_NAMES.map((name) => POWER_META[name]);
+
+export const PLAYER_COLORS: readonly string[] = CANONICAL_THEME.style.playerColors;
+
+const buildWireSpec = (spec: DeckSpec) => ({
+  seed: spec.seed,
+  powers: [...spec.powers],
+  rolePool: spec.rolePool,
+  config: resolveDeckConfig(spec.config),
+});
 
 /**
- * Generates a full value-balanced 120-card Labyrinth Life deck via the canonical Rust WASM core.
+ * Computes a deterministic 64-bit hex hash of `(powers, config, rolePool)` for deck caching.
+ */
+export const computeDeckSpecHash = (spec: Omit<DeckSpec, 'seed'>): string =>
+  ensureWasmReady().wasm_compute_spec_hash(JSON.stringify(buildWireSpec({ ...spec, seed: '' })));
+
+/**
+ * Generates a value-balanced deck via `labyrinth-deck` (Rust WASM) for any power set & role pool.
+ */
+export const generateDeck = (spec: DeckSpec): GeneratedDeck => {
+  const raw = ensureWasmReady().wasm_generate_deck(JSON.stringify(buildWireSpec(spec)));
+  return parseWasmJson<GeneratedDeck>(raw);
+};
+
+/**
+ * Builds the canonical `DeckSpec` from `data/roles/base.json` + a `ResolvedTheme` (default Canonical).
+ */
+export const createCanonicalDeckSpec = (
+  seed: string,
+  config?: Partial<DeckGenerationConfig>,
+  options?: {
+    readonly powers?: readonly string[];
+    readonly theme?: ResolvedTheme;
+  },
+): DeckSpec => {
+  const theme = options?.theme ?? CANONICAL_THEME;
+  return {
+    seed,
+    powers: options?.powers ?? POWER_NAMES,
+    rolePool: theme.content.rolePool,
+    config: resolveDeckConfig(config),
+  };
+};
+
+/**
+ * Generates a value-balanced canonical Labyrinth Life deck via `labyrinth-deck` (Rust WASM).
  */
 export const generateCanonicalDeck = (
   seed: string,
   config?: Partial<DeckGenerationConfig>,
-): GeneratedDeck => {
-  const resolved = resolveDeckConfig(config);
-  const raw = ensureWasmReady().wasm_generate_canonical_deck(seed, JSON.stringify(resolved));
-  return parseWasmJson<GeneratedDeck>(raw);
-};
+  options?: {
+    readonly powers?: readonly string[];
+    readonly theme?: ResolvedTheme;
+  },
+): GeneratedDeck => generateDeck(createCanonicalDeckSpec(seed, config, options));
 
 export const createCanonicalDeck = (
   seed: string,
   config?: Partial<DeckGenerationConfig>,
-): readonly CardDef[] => generateCanonicalDeck(seed, config).cards;
+  options?: {
+    readonly powers?: readonly string[];
+    readonly theme?: ResolvedTheme;
+  },
+): readonly CardDef[] => generateCanonicalDeck(seed, config, options).cards;
 
 export const computePowerValueTotals = (
   cards: readonly CardDef[],
   config: DeckGenerationConfig = DEFAULT_DECK_CONFIG,
-): Readonly<Record<PowerName, number>> => {
+): Readonly<Record<string, number>> => {
   const raw = ensureWasmReady().wasm_compute_power_value_totals(
     JSON.stringify(cards),
     JSON.stringify(config),
   );
-  return parseWasmJson<Record<PowerName, number>>(raw);
+  return parseWasmJson<Record<string, number>>(raw);
 };
 
 export const computePowerValueDelta = (
@@ -259,15 +243,21 @@ export const computePowerValueDelta = (
   ensureWasmReady().wasm_compute_power_value_delta(JSON.stringify(cards), JSON.stringify(config));
 
 export const createDeckGenerator = (store?: DeckStore): DeckGenerator => ({
-  getOrCreateDeck(seed: string, configOverrides?: Partial<DeckGenerationConfig>): GeneratedDeck {
+  getOrCreateDeck(
+    seed: string,
+    configOverrides?: Partial<DeckGenerationConfig>,
+    options?: { readonly powers?: readonly string[]; readonly theme?: ResolvedTheme },
+  ): GeneratedDeck {
     const config = resolveDeckConfig(configOverrides);
+    const spec = createCanonicalDeckSpec(seed, config, options);
+    const specHash = computeDeckSpecHash(spec);
     if (store) {
-      const existing = store.findBySeed(seed, config);
+      const existing = store.findBySeed(seed, config, specHash);
       if (existing) {
         return { ...existing, source: 'store' };
       }
     }
-    const created = generateCanonicalDeck(seed, config);
+    const created = generateDeck(spec);
     store?.save(created);
     return created;
   },

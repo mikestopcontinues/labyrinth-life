@@ -22,6 +22,8 @@ const createDeckStoreMiddlewarePlugin = (): Plugin => {
           `CREATE TABLE IF NOT EXISTS engine_deck (
             id integer PRIMARY KEY NOT NULL,
             seed text NOT NULL,
+            spec_hash text NOT NULL,
+            powers_json text NOT NULL,
             max_delta integer NOT NULL,
             span_value real NOT NULL,
             exit_value real NOT NULL,
@@ -32,7 +34,7 @@ const createDeckStoreMiddlewarePlugin = (): Plugin => {
         )
         .then(async () => {
           await client!.execute(
-            `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_idx ON engine_deck (seed)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
           );
         });
     }
@@ -55,22 +57,33 @@ const createDeckStoreMiddlewarePlugin = (): Plugin => {
 
           if (!rawSeed) {
             const list = await db.execute(
-              `SELECT seed, max_delta, power_value_delta, created_at FROM engine_deck ORDER BY id DESC LIMIT 200`,
+              `SELECT seed, spec_hash, max_delta, power_value_delta, created_at FROM engine_deck ORDER BY id DESC LIMIT 200`,
             );
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ decks: list.rows }));
             return;
           }
 
+          const engineMod = (await server.ssrLoadModule('@labyrinth-life/engine')) as {
+            computeDeckSpecHash: (spec: unknown) => string;
+            createCanonicalDeckSpec: (seed: string) => unknown;
+            generateCanonicalDeck: (seed: string) => GeneratedDeck;
+          };
+          const specHash = engineMod.computeDeckSpecHash(
+            engineMod.createCanonicalDeckSpec(rawSeed),
+          );
+
           const found = await db.execute({
-            sql: `SELECT seed, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? LIMIT 1`,
-            args: [rawSeed],
+            sql: `SELECT seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1`,
+            args: [rawSeed, specHash],
           });
 
           if (found.rows.length > 0) {
             const row = found.rows[0]!;
             const payload = {
               seed: String(row.seed),
+              specHash: String(row.spec_hash),
+              powers: JSON.parse(String(row.powers_json)),
               config: {
                 maxDelta: Number(row.max_delta),
                 maxTries: 10,
@@ -86,14 +99,13 @@ const createDeckStoreMiddlewarePlugin = (): Plugin => {
             return;
           }
 
-          const engineMod = (await server.ssrLoadModule('@labyrinth-life/engine')) as {
-            generateCanonicalDeck: (seed: string) => GeneratedDeck;
-          };
           const created = engineMod.generateCanonicalDeck(rawSeed);
           await db.execute({
-            sql: `INSERT OR IGNORE INTO engine_deck (seed, max_delta, span_value, exit_value, power_value_delta, cards_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            sql: `INSERT OR IGNORE INTO engine_deck (seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               created.seed,
+              created.specHash,
+              JSON.stringify(created.powers),
               created.config.maxDelta,
               created.config.spanValue,
               created.config.exitValue,
@@ -119,5 +131,8 @@ export default defineConfig({
   plugins: [solid(), createDeckStoreMiddlewarePlugin()],
   server: {
     port: 4173,
+  },
+  optimizeDeps: {
+    exclude: ['@labyrinth-life/engine'],
   },
 });

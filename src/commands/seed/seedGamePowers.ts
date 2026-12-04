@@ -1,43 +1,29 @@
 // import
 
-import type { GamePowerSelect } from 'db';
-import type { CardColorSelect, GamePowerInsert } from 'db';
+import {
+  CANONICAL_THEME,
+  getPowerMetaMap,
+  POWER_NAMES,
+  type ResolvedTheme,
+} from '@labyrinth-life/engine';
+import type { CardColorSelect, GamePowerInsert, GamePowerSelect } from 'db';
 import { cli } from 'utils/cli';
 
 // fns
 
-export const createGamePowers = (colors: CardColorSelect[]): GamePowerInsert[] => {
-  const powers: GamePowerInsert[] = (
-    [
-      // do not sort
-      { name: 'deviance', blurb: 'swap cards' },
-      { name: 'charm', blurb: 'reorient other' },
-      { name: 'philosophy', blurb: 'choose goal' },
-      { name: 'brawn', blurb: 'move card' },
-      { name: 'logic', blurb: 'rotate card' },
-      { name: 'creativity', blurb: 'replace card' },
-      { name: 'wit', blurb: 'use maze power' },
-      { name: 'greed', blurb: 'play again' },
-      { name: 'luck', blurb: 'replace hand' },
-      { name: 'gusto', blurb: 'move again' },
-      { name: 'know-how', blurb: 'remove card' },
-      { name: 'command', blurb: 'move other' },
-      { name: 'stealth', blurb: 'take shortcut' },
-      { name: 'faith', blurb: 'use goal power' },
-      { name: 'curiosity', blurb: 'reorient self' },
-      { name: 'lust', blurb: 'use hand power' },
-    ] as const
-  ).map((raw, i): GamePowerInsert => {
+export const createGamePowers = (
+  colors: CardColorSelect[],
+  theme: ResolvedTheme = CANONICAL_THEME,
+): GamePowerInsert[] => {
+  const metaMap = getPowerMetaMap(theme);
+  return POWER_NAMES.map((name, i): GamePowerInsert => {
     const color = colors[i]!;
-    const power = {
-      ...raw,
+    return {
+      name,
+      blurb: metaMap[name].blurb,
       color_id: color.id,
     };
-
-    return power;
   });
-
-  return powers;
 };
 
 export const printGamePower = (power: GamePowerSelect, color: CardColorSelect) => {

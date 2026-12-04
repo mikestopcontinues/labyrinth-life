@@ -58,6 +58,14 @@ export type ExplorerState = {
   readonly facing: Facing;
 };
 
+export type ColorTone = 'bold' | 'pastel';
+
+export type PowerSpec = {
+  readonly id: PowerName;
+  readonly blurb: string;
+  readonly description: string;
+};
+
 export type PowerMeta = {
   readonly name: PowerName;
   readonly blurb: string;
@@ -65,13 +73,16 @@ export type PowerMeta = {
   readonly colorName: string;
   readonly hex: string;
   readonly oklch: readonly [number, number, number];
+  readonly tone: ColorTone;
 };
 
 export type TileLoop = readonly [TileType, TileType, TileType, TileType, TileType, TileType];
 
 export type CardDef = {
   readonly id: number;
+  readonly roleId?: string;
   readonly roleName: string;
+  readonly rolePrintName?: string;
   readonly powers: readonly [PowerName, PowerName];
   /** Card-local tile types indexed 0..5 (nn, ne, se, ss, sw, nw) at rotation 0. */
   readonly tiles: TileLoop;
