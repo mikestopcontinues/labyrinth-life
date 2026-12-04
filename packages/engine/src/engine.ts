@@ -316,11 +316,10 @@ const canInvokeArmageddon = (state: GameState): boolean => {
 };
 
 const reshuffleDiscardIfNeeded = (state: GameState): GameState => {
-  if (
-    state.ruleset.deckExhaustionMode !== 'reshuffle-discard' ||
-    state.drawPile.length > 0 ||
-    state.discardPile.length === 0
-  ) {
+  const allowsReshuffle =
+    state.ruleset.deckExhaustionMode === 'reshuffle-discard' ||
+    state.ruleset.deckExhaustionMode === 'reshuffle-then-sudden-death';
+  if (!allowsReshuffle || state.drawPile.length > 0 || state.discardPile.length === 0) {
     return state;
   }
   const shuffled = shuffleWithRng(state.discardPile, state.rngState);
@@ -791,7 +790,8 @@ const getLegalPowerActions = (
       const canPlayAnother =
         active.hand.length > 0 ||
         state.drawPile.length > 0 ||
-        (state.ruleset.deckExhaustionMode === 'reshuffle-discard' &&
+        ((state.ruleset.deckExhaustionMode === 'reshuffle-discard' ||
+          state.ruleset.deckExhaustionMode === 'reshuffle-then-sudden-death') &&
           state.discardPile.length > 0) ||
         (state.ruleset.deckExhaustionMode === 'armageddon-only' && canInvokeArmageddon(state)) ||
         (state.ruleset.deckExhaustionMode === 'sudden-death-or-armageddon' && !state.suddenDeath);
@@ -1077,7 +1077,7 @@ const drawCardForActiveOrExhaust = (
     }
 
     const decider = getExhaustionDeciderId(readyState);
-    if (mode === 'sudden-death-only') {
+    if (mode === 'sudden-death-only' || mode === 'reshuffle-then-sudden-death') {
       return invokeSuddenDeath(readyState, decider, resume);
     }
     if (mode === 'armageddon-only') {
@@ -1439,7 +1439,7 @@ export const applyAction = (
         const voidResume = { kind: 'void-goal', playerId: mover.id, move } as const;
         if (!baseState.suddenDeath) {
           const decider = getExhaustionDeciderId(baseState);
-          if (voidMode === 'sudden-death-only') {
+          if (voidMode === 'sudden-death-only' || voidMode === 'reshuffle-then-sudden-death') {
             return ok(invokeSuddenDeath(baseState, decider, voidResume));
           }
           if (voidMode === 'armageddon-only') {

@@ -446,7 +446,7 @@ export function HexBoard(props: HexBoardProps) {
         <g
           transform={`translate(${(viewport().w / 2 + pan().x).toFixed(2)} ${(viewport().h / 2 + pan().y).toFixed(2)}) scale(${zoom().toFixed(4)})`}
         >
-          {/* Infinite Play Mat perimeter connector loops (18) & opposite-axis warp portals (3 pairs) — rendered UNDER opaque hexes */}
+          {/* Infinite Play Mat perimeter connector loops (18) — rendered UNDER opaque hexes; 6 corner tips remain open voids */}
           <Show when={playmatRim()}>
             {(rim) => (
               <g class="playmat-rim-layer" pointer-events="none">
@@ -480,51 +480,6 @@ export function HexBoard(props: HexBoardProps) {
                         stroke-linecap="round"
                         class="playmat-rim-loop"
                       />
-                    );
-                  }}
-                </For>
-
-                <For each={rim().axisPortals.map((p) => p.id)}>
-                  {(id) => {
-                    const portal = () => rim().axisPortals.find((p) => p.id === id)!;
-                    const color = () => PLAYMAT_BOLD_COLORS[portal().colorIndex];
-                    const pts = () => {
-                      const p = portal();
-                      const [mx, my] = edgeMidpoint(p.coord, p.edge);
-                      const [nx, ny] = edgeOutNormal(p.edge);
-                      const tuck = 8;
-                      const len = HEX_GRID_R * 0.44;
-                      return {
-                        x1: mx - nx * tuck,
-                        y1: my - ny * tuck,
-                        x2: mx + nx * len,
-                        y2: my + ny * len,
-                      };
-                    };
-                    return (
-                      <g class="playmat-axis-portal">
-                        <line
-                          x1={pts().x1.toFixed(2)}
-                          y1={pts().y1.toFixed(2)}
-                          x2={pts().x2.toFixed(2)}
-                          y2={pts().y2.toFixed(2)}
-                          stroke={color()}
-                          stroke-width="14"
-                          stroke-linecap="round"
-                        />
-                        <circle
-                          cx={pts().x2.toFixed(2)}
-                          cy={pts().y2.toFixed(2)}
-                          r="16"
-                          fill={color()}
-                        />
-                        <circle
-                          cx={pts().x2.toFixed(2)}
-                          cy={pts().y2.toFixed(2)}
-                          r="5.5"
-                          fill="#ffffff"
-                        />
-                      </g>
                     );
                   }}
                 </For>

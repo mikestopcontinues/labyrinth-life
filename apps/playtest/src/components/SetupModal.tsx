@@ -256,7 +256,10 @@ export function SetupModal(props: {
                     )
                   }
                 >
-                  <option value="reshuffle-discard">Reshuffle Discard (Canonical)</option>
+                  <option value="reshuffle-then-sudden-death">
+                    Reshuffle → Sudden Death (Canonical)
+                  </option>
+                  <option value="reshuffle-discard">Reshuffle Discard → Draw</option>
                   <option value="no-reshuffle-draw">Permanent Discard → Draw</option>
                   <option value="sudden-death-only">Permanent Discard → Sudden Death</option>
                   <option value="armageddon-only">Auto Armageddon (Reclaim Board)</option>

@@ -295,13 +295,15 @@ export type RulesetConfig = {
   readonly stealthAllowRevisitCard: boolean;
   /**
    * How draw-pile exhaustion is handled:
-   * - `'reshuffle-discard'`: canonical — reshuffle discard pile into draw pile; draw if deck, discard, and all hands are empty
+   * - `'reshuffle-then-sudden-death'`: canonical — reshuffle discard pile when draw pile empties; if both draw and discard are empty, automatically enter Sudden Death (0% draws)
+   * - `'reshuffle-discard'`: reshuffle discard pile into draw pile; draw if deck, discard, and all hands are empty
    * - `'no-reshuffle-draw'`: discards are permanent — play out hands when draw pile empties, then end in a draw
    * - `'sudden-death-only'`: discards are permanent — automatically invoke Sudden Death when draw pile empties
    * - `'armageddon-only'`: automatically invoke Armageddon (reclaim uninhabited board + discards) when draw pile empties
    * - `'sudden-death-or-armageddon'`: classic PDF special case where the leader picks Sudden Death or Armageddon
    */
   readonly deckExhaustionMode:
+    | 'reshuffle-then-sudden-death'
     | 'reshuffle-discard'
     | 'no-reshuffle-draw'
     | 'sudden-death-only'

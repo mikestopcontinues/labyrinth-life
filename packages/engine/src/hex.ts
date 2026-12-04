@@ -94,26 +94,12 @@ export const INFINITE_PLAYMAT_RADIUS = 3;
 
 export type PlaymatColorIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-export type PlaymatTarget = {
-  readonly coord: HexCoord;
-  readonly edge: EdgeIdx;
+export type PlaymatRimExit = {
+  readonly kind: 'loop';
+  readonly outCoord: HexCoord;
+  readonly targetCoord: HexCoord;
+  readonly targetEdge: EdgeIdx;
 };
-
-export type PlaymatRimExit =
-  | {
-      readonly kind: 'loop';
-      readonly outCoord: HexCoord;
-      readonly targetCoord: HexCoord;
-      readonly targetEdge: EdgeIdx;
-    }
-  | {
-      readonly kind: 'nexus-warp';
-      readonly outCoord: HexCoord;
-      /** Two matching-color corners (+120° CW and -120° CCW around the equilateral triangle). */
-      readonly targets: readonly [PlaymatTarget, PlaymatTarget];
-      /** 0: coral triangle (N ↔ SE ↔ SW), 1: aqua triangle (NE ↔ S ↔ NW). */
-      readonly nexusIndex: 0 | 1;
-    };
 
 export type PlaymatRimLoop = {
   readonly id: string;
@@ -122,37 +108,11 @@ export type PlaymatRimLoop = {
   readonly edgeA: EdgeIdx;
   readonly coordB: HexCoord;
   readonly edgeB: EdgeIdx;
-  /** Index into the 8 canonical bold power colors (0..7), each used 3× across the 24 rim features. */
-  readonly colorIndex: PlaymatColorIndex;
-};
-
-export type PlaymatAxisPortal = {
-  readonly id: string;
-  readonly coord: HexCoord;
-  readonly edge: EdgeIdx;
-  readonly outCoord: HexCoord;
-  readonly targets: readonly [PlaymatTarget, PlaymatTarget];
-  /** 0: coral triangle (colorIndex 0), 1: aqua triangle (colorIndex 4). */
-  readonly nexusIndex: 0 | 1;
-  /** Index into the 8 canonical bold power colors (0 = coral, 4 = aqua). */
+  /** Index into the 8 canonical bold power colors (1,2,3 = orange/gold/green; 5,6,7 = blue/orchid/rose). */
   readonly colorIndex: PlaymatColorIndex;
 };
 
 const ORIGIN: HexCoord = { q: 0, r: 0 };
-
-const cleanZero = (n: number): number => (n === 0 ? 0 : n);
-
-/** Rotates an axial hex coordinate clockwise by +120° (2 × 60°) about the origin. */
-const rotateCoordCw120 = (coord: HexCoord): HexCoord => {
-  // Single +60° CW in flat-top axial (q, r, s=-q-r): (q, r, s) -> (-r, -s, -q) = (-r, q + r)
-  // Two +60° CW (+120°): (q, r) -> (-(q + r), q)
-  return { q: cleanZero(-(coord.q + coord.r)), r: cleanZero(coord.q) };
-};
-
-/** Rotates an axial hex coordinate counter-clockwise by -120° (+240° CW) about the origin. */
-const rotateCoordCcw120 = (coord: HexCoord): HexCoord => {
-  return { q: cleanZero(coord.r), r: cleanZero(-(coord.q + coord.r)) };
-};
 
 const clockwiseAngleFromNorth = (c: HexCoord): number => {
   const [x, y] = hexToPixel(c, 1);
@@ -160,33 +120,13 @@ const clockwiseAngleFromNorth = (c: HexCoord): number => {
   return ((raw % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
 };
 
-const toPlaymatColorIndex = (idx: number): PlaymatColorIndex => {
-  const m = ((idx % 8) + 8) % 8;
-  switch (m) {
-    case 0:
-      return 0;
-    case 1:
-      return 1;
-    case 2:
-      return 2;
-    case 3:
-      return 3;
-    case 4:
-      return 4;
-    case 5:
-      return 5;
-    case 6:
-      return 6;
-    default:
-      return 7;
-  }
-};
+const SIDE_LOOP_COLOR_CYCLE: readonly PlaymatColorIndex[] = [1, 2, 3, 5, 6, 7];
 
 /**
  * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius:
  * - Each of the 6*R side boundary hexes touches 2 mat hexes, forming a smooth perimeter U-turn loop.
- * - Each of the 6 corner-tip boundary hexes belongs to one of two 3-way triangular nexuses
- *   (coral: N ↔ SE ↔ SW, aqua: NE ↔ S ↔ NW), giving a 2-way warp choice (+120° CW or -120° CCW).
+ * - Each of the 6 corner-tip boundary hexes has NO connector and returns `null`, leaving open
+ *   corner voids so players can still enter the void to escape an unfavorable goal!
  */
 export const getPlaymatRimExit = (
   coord: HexCoord,
@@ -211,56 +151,21 @@ export const getPlaymatRimExit = (
     }
   }
 
-  const cwTarget: PlaymatTarget = {
-    coord: rotateCoordCw120(coord),
-    edge: toEdgeIdx(edge + 2),
-  };
-  const ccwTarget: PlaymatTarget = {
-    coord: rotateCoordCcw120(coord),
-    edge: toEdgeIdx(edge + 4),
-  };
-  const nexusIndex: 0 | 1 = edge % 2 === 0 ? 0 : 1;
-
-  return {
-    kind: 'nexus-warp',
-    outCoord,
-    targets: [ccwTarget, cwTarget],
-    nexusIndex,
-  };
+  // Corner tip -> open void (no connector)
+  return null;
 };
 
 /**
- * Enumerates all 24 rim features for a radius-3 Infinite Play Mat (18 perimeter U-turn loops
- * + 6 corner nexus portals), colored in a continuous 3-fold chromatic wheel across all 8
- * canonical bold power colors (each color appears exactly 3 times: 8 × 3 = 24).
+ * Enumerates all perimeter U-turn connector loops (18 for radius 3), ordered clockwise from North
+ * and colored across 6 bold power colors (orange, gold, green, blue, orchid, rose — 3× each with
+ * 120° 3-fold rotational symmetry). The 6 corner tips remain open voids.
  */
 export const getPlaymatRimFeatures = (
   radius: number = INFINITE_PLAYMAT_RADIUS,
 ): {
   readonly loops: readonly PlaymatRimLoop[];
-  readonly axisPortals: readonly PlaymatAxisPortal[];
 } => {
-  type RawFeature =
-    | {
-        readonly kind: 'loop';
-        readonly id: string;
-        readonly outCoord: HexCoord;
-        readonly coordA: HexCoord;
-        readonly edgeA: EdgeIdx;
-        readonly coordB: HexCoord;
-        readonly edgeB: EdgeIdx;
-      }
-    | {
-        readonly kind: 'nexus';
-        readonly id: string;
-        readonly coord: HexCoord;
-        readonly edge: EdgeIdx;
-        readonly outCoord: HexCoord;
-        readonly targets: readonly [PlaymatTarget, PlaymatTarget];
-        readonly nexusIndex: 0 | 1;
-      };
-
-  const features: RawFeature[] = [];
+  const rawLoops: Array<Omit<PlaymatRimLoop, 'colorIndex'>> = [];
   const seenOut = new Set<CoordKey>();
 
   for (const coord of getCoordsWithinRadius(radius)) {
@@ -272,64 +177,23 @@ export const getPlaymatRimFeatures = (
       if (seenOut.has(outKey)) continue;
       seenOut.add(outKey);
 
-      if (exit.kind === 'nexus-warp') {
-        features.push({
-          kind: 'nexus',
-          id: `axis-${outKey}`,
-          coord,
-          edge,
-          outCoord: exit.outCoord,
-          targets: exit.targets,
-          nexusIndex: exit.nexusIndex,
-        });
-      } else {
-        features.push({
-          kind: 'loop',
-          id: `loop-${outKey}`,
-          outCoord: exit.outCoord,
-          coordA: coord,
-          edgeA: edge,
-          coordB: exit.targetCoord,
-          edgeB: exit.targetEdge,
-        });
-      }
-    }
-  }
-
-  // Order all 24 rim features clockwise starting at North (-90° = -π/2) so:
-  // - corners sit at indices 0, 4, 8, 12, 16, 20 -> colorIndex 0 (coral × 3) & 4 (aqua × 3)
-  // - side loops sit at indices 1..3, 5..7, ... -> orange/gold/green (×3) & blue/orchid/rose (×3)
-  const ordered = features.toSorted(
-    (a, b) => clockwiseAngleFromNorth(a.outCoord) - clockwiseAngleFromNorth(b.outCoord),
-  );
-
-  const loops: PlaymatRimLoop[] = [];
-  const axisPortals: PlaymatAxisPortal[] = [];
-
-  for (const [idx, feat] of ordered.entries()) {
-    const colorIndex = toPlaymatColorIndex(idx);
-    if (feat.kind === 'nexus') {
-      axisPortals.push({
-        id: feat.id,
-        coord: feat.coord,
-        edge: feat.edge,
-        outCoord: feat.outCoord,
-        targets: feat.targets,
-        nexusIndex: feat.nexusIndex,
-        colorIndex,
-      });
-    } else {
-      loops.push({
-        id: feat.id,
-        outCoord: feat.outCoord,
-        coordA: feat.coordA,
-        edgeA: feat.edgeA,
-        coordB: feat.coordB,
-        edgeB: feat.edgeB,
-        colorIndex,
+      rawLoops.push({
+        id: `loop-${outKey}`,
+        outCoord: exit.outCoord,
+        coordA: coord,
+        edgeA: edge,
+        coordB: exit.targetCoord,
+        edgeB: exit.targetEdge,
       });
     }
   }
 
-  return { loops, axisPortals };
+  const loops: PlaymatRimLoop[] = rawLoops
+    .toSorted((a, b) => clockwiseAngleFromNorth(a.outCoord) - clockwiseAngleFromNorth(b.outCoord))
+    .map((loop, idx) => ({
+      ...loop,
+      colorIndex: SIDE_LOOP_COLOR_CYCLE[idx % SIDE_LOOP_COLOR_CYCLE.length]!,
+    }));
+
+  return { loops };
 };

@@ -207,33 +207,21 @@ describe('gray tile graph and explorer movement', () => {
     expect(noRevisit.every((s) => !s.enteredCardKeys.includes('0,0'))).toBe(true);
   });
 
-  test('infinite playmat exposes 37 hexes, 8 bold colors × 3 across 24 rim features, and 2 triangular 3-way corner nexuses', () => {
+  test('infinite playmat exposes 37 hexes, 18 rim U-turn loops (6 bold colors × 3), and 6 open corner voids', () => {
     expect(getCoordsWithinRadius(INFINITE_PLAYMAT_RADIUS)).toHaveLength(37);
-    const { loops, axisPortals } = getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS);
+    const { loops } = getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS);
     expect(loops).toHaveLength(18);
-    expect(axisPortals).toHaveLength(6);
 
-    // Every one of the 8 bold colors appears exactly 3 times across the 24 rim features
+    // 6 bold colors × 3 each across the 18 perimeter U-turn loops
     const colorCounts = new Map<number, number>();
     for (const l of loops) colorCounts.set(l.colorIndex, (colorCounts.get(l.colorIndex) ?? 0) + 1);
-    for (const p of axisPortals) {
-      colorCounts.set(p.colorIndex, (colorCounts.get(p.colorIndex) ?? 0) + 1);
-    }
-    expect(colorCounts.size).toBe(8);
-    for (let c = 0; c < 8; c++) {
-      expect(colorCounts.get(c)).toBe(3);
+    expect(colorCounts.size).toBe(6);
+    for (const count of colorCounts.values()) {
+      expect(count).toBe(3);
     }
 
-    // Corner N (0, -3) edge 0 belongs to coral nexus (N ↔ SE ↔ SW)
-    const northNexus = getPlaymatRimExit({ q: 0, r: -3 }, 0, 3);
-    expect(northNexus?.kind).toBe('nexus-warp');
-    if (northNexus?.kind === 'nexus-warp') {
-      expect(northNexus.nexusIndex).toBe(0);
-      expect(northNexus.targets).toEqual([
-        { coord: { q: -3, r: 3 }, edge: 4 }, // CCW: SW
-        { coord: { q: 3, r: 0 }, edge: 2 }, // CW: SE
-      ]);
-    }
+    // Corner tip (0, -3) edge 0 has no rim connector -> open void!
+    expect(getPlaymatRimExit({ q: 0, r: -3 }, 0, 3)).toBeNull();
 
     // Rim edge (0, -3) edge 1 (ne) loops into (1, -3) edge 0 (nn)
     const loop = getPlaymatRimExit({ q: 0, r: -3 }, 1, 3);
@@ -243,45 +231,22 @@ describe('gray tile graph and explorer movement', () => {
       expect(loop.targetEdge).toBe(0);
     }
 
-    // Explorer exiting N corner gets a 2-way fork choice when BOTH SE and SW have open portals
+    // Explorer travels around rim loop from (0,-3) edge 1 into (1,-3) edge 0, and enters the void at corner (0,-3) edge 0
     const c1 = makeCard(1, ['fork', 'fork', 'loop', 'loop', 'loop', 'loop']);
     const c2 = makeCard(2, ['fork', 'loop', 'loop', 'loop', 'loop', 'loop']);
-    const cSE = makeCard(3, ['loop', 'loop', 'fork', 'loop', 'loop', 'loop']);
-    const cSW = makeCard(4, ['loop', 'loop', 'loop', 'loop', 'fork', 'loop']);
-    const cardsById: Record<number, CardDef> = { 1: c1, 2: c2, 3: cSE, 4: cSW };
+    const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
     const board: Record<CoordKey, PlacedCard> = {
       '0,-3': { cardId: 1, coord: { q: 0, r: -3 }, rotation: 0, underStack: [] },
       '1,-3': { cardId: 2, coord: { q: 1, r: -3 }, rotation: 0, underStack: [] },
-      '3,0': { cardId: 3, coord: { q: 3, r: 0 }, rotation: 0, underStack: [] },
-      '-3,3': { cardId: 4, coord: { q: -3, r: 3 }, rotation: 0, underStack: [] },
     };
 
-    const nexusChoice = stepExplorer(
+    const cornerVoid = stepExplorer(
       board,
       cardsById,
       { pos: { cardKey: '0,-3', worldEdge: 0, portal: 'outer' }, facing: 'out' },
       3,
     );
-    expect(nexusChoice.kind).toBe('choice');
-    if (nexusChoice.kind === 'choice') {
-      expect(nexusChoice.options.map((o) => o.enteredCardKey)).toEqual(['-3,3', '3,0']);
-    }
-
-    // When only one sibling corner has an open portal, moves directly there
-    const singleCornerBoard: Record<CoordKey, PlacedCard> = {
-      '0,-3': board['0,-3']!,
-      '3,0': board['3,0']!,
-    };
-    const nexusDirect = stepExplorer(
-      singleCornerBoard,
-      cardsById,
-      { pos: { cardKey: '0,-3', worldEdge: 0, portal: 'outer' }, facing: 'out' },
-      3,
-    );
-    expect(nexusDirect.kind).toBe('move');
-    if (nexusDirect.kind === 'move') {
-      expect(nexusDirect.enteredCardKey).toBe('3,0');
-    }
+    expect(cornerVoid.kind).toBe('void');
 
     const rimStep = stepExplorer(
       board,

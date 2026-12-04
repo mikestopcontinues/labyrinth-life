@@ -217,7 +217,7 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       expect(validateStateInvariants(res.value)).toEqual([]);
     }
 
-    // Empty deck + empty discard + empty hands -> ends in a draw (winnerIds = [])
+    // Canonical reshuffle-then-sudden-death: empty deck + empty discard + empty hands -> Sudden Death crowns highest scorer
     const allCardsOnBoard = { ...s.board };
     let q = 10;
     for (const id of [...s.drawPile, ...s.discardPile, ...s.players.flatMap((p) => p.hand)]) {
@@ -229,7 +229,7 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       drawPile: [],
       discardPile: [],
       board: allCardsOnBoard,
-      players: s.players.map((p) => ({ ...p, hand: [] })),
+      players: s.players.map((p, idx) => ({ ...p, hand: [], score: idx === 0 ? 5 : 2 })),
       phase: {
         kind: 'resolve-power',
         pending: {
@@ -242,7 +242,23 @@ describe('power resolution, loop guards, and ruleset variants', () => {
         isGreedBonus: false,
       },
     };
-    const drawRes = applyAction(emptyEverywhere, getLegalActions(emptyEverywhere)[0]!);
+    const sdRes = applyAction(emptyEverywhere, getLegalActions(emptyEverywhere)[0]!);
+    expect(sdRes.ok).toBe(true);
+    if (sdRes.ok) {
+      expect(sdRes.value.suddenDeath).toBe(true);
+      expect(sdRes.value.phase.kind).toBe('game-over');
+      if (sdRes.value.phase.kind === 'game-over') {
+        expect(sdRes.value.phase.winnerIds).toEqual([0]);
+      }
+      expect(validateStateInvariants(sdRes.value)).toEqual([]);
+    }
+
+    // Explicit reshuffle-discard variant still ends in a draw (winnerIds = [])
+    const drawModeState: GameState = {
+      ...emptyEverywhere,
+      ruleset: createRuleset({ deckExhaustionMode: 'reshuffle-discard' }),
+    };
+    const drawRes = applyAction(drawModeState, getLegalActions(drawModeState)[0]!);
     expect(drawRes.ok).toBe(true);
     if (drawRes.ok) {
       expect(drawRes.value.phase.kind).toBe('game-over');

@@ -131,12 +131,6 @@ const resolveOuterNeighbors = (
   if (playmatRadius !== null) {
     const rim = getPlaymatRimExit(coord, worldEdge, playmatRadius);
     if (rim) {
-      if (rim.kind === 'nexus-warp') {
-        return [
-          { coord: rim.targets[0].coord, targetEdge: rim.targets[0].edge },
-          { coord: rim.targets[1].coord, targetEdge: rim.targets[1].edge },
-        ];
-      }
       return [{ coord: rim.targetCoord, targetEdge: rim.targetEdge }];
     }
   }
@@ -167,66 +161,24 @@ export const stepExplorer = (
 
   if (facing === 'out') {
     if (pos.portal === 'outer') {
-      const targets = resolveOuterNeighbors(placed.coord, pos.worldEdge, playmatRadius);
-      if (targets.length === 1) {
-        const resolved = targets[0]!;
-        const nextKey = coordKey(resolved.coord);
-        const neighbor = board[nextKey];
-        if (!neighbor) {
-          return { kind: 'void' };
-        }
-        const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
-        if (!hasOuterPortal(neighborType)) {
-          return { kind: 'dead-end' };
-        }
-        return {
-          kind: 'move',
-          next: {
-            pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
-            facing: 'in',
-          },
-          enteredCardKey: nextKey,
-        };
+      const resolved = resolveOuterNeighbors(placed.coord, pos.worldEdge, playmatRadius)[0]!;
+      const nextKey = coordKey(resolved.coord);
+      const neighbor = board[nextKey];
+      if (!neighbor) {
+        return { kind: 'void' };
       }
-
-      // 3-way corner nexus on Infinite Play Mat: check both matching-color sibling corners (ccw & cw)
-      const branchNames: readonly Portal[] = ['ccw', 'cw'];
-      const openOptions: Array<{
-        readonly branch: Portal;
-        readonly next: ExplorerState;
-        readonly enteredCardKey: CoordKey;
-      }> = [];
-      let hasVoid = false;
-
-      for (let i = 0; i < targets.length; i++) {
-        const resolved = targets[i]!;
-        const nextKey = coordKey(resolved.coord);
-        const neighbor = board[nextKey];
-        if (!neighbor) {
-          hasVoid = true;
-          continue;
-        }
-        const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
-        if (hasOuterPortal(neighborType)) {
-          openOptions.push({
-            branch: branchNames[i]!,
-            next: {
-              pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
-              facing: 'in',
-            },
-            enteredCardKey: nextKey,
-          });
-        }
+      const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
+      if (!hasOuterPortal(neighborType)) {
+        return { kind: 'dead-end' };
       }
-
-      if (openOptions.length === 2) {
-        return { kind: 'choice', options: openOptions };
-      }
-      if (openOptions.length === 1) {
-        const only = openOptions[0]!;
-        return { kind: 'move', next: only.next, enteredCardKey: only.enteredCardKey };
-      }
-      return hasVoid ? { kind: 'void' } : { kind: 'dead-end' };
+      return {
+        kind: 'move',
+        next: {
+          pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
+          facing: 'in',
+        },
+        enteredCardKey: nextKey,
+      };
     }
 
     if (pos.portal === 'ccw') {

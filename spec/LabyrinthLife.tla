@@ -227,7 +227,8 @@ MoveVoidEmptyKeepGoal ==
   /\ discardCount = 0
   /\ activePlayer' \in {activePlayer, NextP}
   /\ phase' \in {"play", "move", "done"}
-  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+  /\ suddenDeath' \in {suddenDeath, TRUE}
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, handCounts, goalPresent, totalCards>>
 
 MoveFinishReshuffleEndTurnDraw ==
   /\ phase = "move"
@@ -279,7 +280,8 @@ PowerResolveEndTurnNoDraw ==
         /\ phase' = "move"
      \/ /\ activePlayer' = activePlayer
         /\ phase' = "done"
-  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+  /\ suddenDeath' \in {suddenDeath, TRUE}
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, handCounts, goalPresent, totalCards>>
 
 PowerResolveReshuffleEndTurnDraw ==
   /\ phase = "power"
@@ -316,7 +318,8 @@ PowerReshuffleAndDraw ==
                         /\ ZoneSum(newDeck, newBoard, remDiscard, handCounts', goalPresent') = TotalCards
                         /\ phase' \in {"play", "move", "done"}
                         /\ activePlayer' \in {activePlayer, NextP}
-                        /\ UNCHANGED <<suddenDeath, totalCards>>
+                        /\ suddenDeath' \in {suddenDeath, TRUE}
+                        /\ UNCHANGED <<totalCards>>
 
 PowerResolveExhaust ==
   /\ phase = "power"

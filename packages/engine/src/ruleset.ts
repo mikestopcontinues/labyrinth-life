@@ -44,6 +44,7 @@ export const rulesetSchema = v.object({
   stealthScoring: v.picklist(['all-entered', 'destination-only']),
   stealthAllowRevisitCard: v.boolean(),
   deckExhaustionMode: v.picklist([
+    'reshuffle-then-sudden-death',
     'reshuffle-discard',
     'no-reshuffle-draw',
     'sudden-death-only',
@@ -63,7 +64,7 @@ export const CANONICAL_RULESET: RulesetConfig = {
   id: 'canonical',
   name: 'Canonical',
   description:
-    'Updated canonical Labyrinth Life rules: score floor 0, non-repeating power chains, unlimited GREED, discard reshuffle on empty deck, deadlock = tie, replacement overflow, islands allowed.',
+    'Updated canonical Labyrinth Life rules: score floor 0, non-repeating power chains, unlimited GREED, reshuffle discard then Sudden Death on exhaustion, deadlock = tie, replacement overflow, islands allowed.',
   stepsPerMove: 5,
   gustoSteps: 5,
   commandSteps: 5,
@@ -81,7 +82,7 @@ export const CANONICAL_RULESET: RulesetConfig = {
   commandCanWinOnOtherTurn: true,
   stealthScoring: 'all-entered',
   stealthAllowRevisitCard: true,
-  deckExhaustionMode: 'reshuffle-discard',
+  deckExhaustionMode: 'reshuffle-then-sudden-death',
   voidOnEmptyDeck: 'keep-goal',
   greedChainLimit: null,
   deadlockMode: 'draw-tie',
@@ -98,7 +99,7 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
     id: 'infinite-playmat',
     name: 'Infinite Play Mat (37 Hexes)',
     description:
-      '37-hex playmat using all 8 bold power colors 3× each across 18 smooth rim U-turn loops and 2 triangular 3-way corner nexuses (coral & aqua), with card replacement to discard.',
+      '37-hex playmat with 18 smooth rim U-turn loops (6 bold power colors × 3), 6 open corner voids, and card replacement to discard.',
     infinitePlaymat: true,
     boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
     placementOverflowMode: 'replace-to-discard',
