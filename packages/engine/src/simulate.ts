@@ -10,6 +10,7 @@ import {
   type RulesetConfig,
 } from './types';
 import { PLAYER_COLORS } from './deck';
+import type { DeckGenerationConfig, DeckGenerator } from './deckPairing';
 
 export type SimulationOptions = {
   readonly games: number;
@@ -18,6 +19,8 @@ export type SimulationOptions = {
   readonly difficulties?: readonly AiDifficulty[];
   readonly targetPoints?: number;
   readonly ruleset?: Partial<RulesetConfig>;
+  readonly deckConfig?: Partial<DeckGenerationConfig>;
+  readonly deckGenerator?: DeckGenerator;
   readonly maxStepsPerGame?: number;
   readonly checkInvariants?: boolean;
 };
@@ -64,12 +67,14 @@ export const runSingleGame = (
   targetPoints?: number,
   maxSteps = 4000,
   checkInvariants = false,
+  deckConfig?: Partial<DeckGenerationConfig>,
+  deckGenerator?: DeckGenerator,
 ): {
   readonly finalState: GameState;
   readonly steps: number;
   readonly invariantErrors: string[];
 } => {
-  let state = createGame({ seed, players, ruleset, targetPoints });
+  let state = createGame({ seed, players, ruleset, targetPoints, deckConfig, deckGenerator });
   const rng = createAiRng(`sim:${seed}`);
   const invariantErrors: string[] = [];
   let steps = 0;
@@ -149,6 +154,8 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
       options.targetPoints,
       maxSteps,
       checkInvariants,
+      options.deckConfig,
+      options.deckGenerator,
     );
 
     if (invariantErrors.length > 0) {

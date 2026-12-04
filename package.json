@@ -17,7 +17,7 @@
     "check": "pnpm type && pnpm lint && pnpm format:check && pnpm test",
     "playtest": "pnpm --filter @labyrinth-life/playtest dev",
     "playtest:build": "pnpm --filter @labyrinth-life/playtest build",
-    "simulate": "pnpm --filter @labyrinth-life/engine simulate",
+    "simulate": "dotenv -c -- ./src/commands/simulate.sh.ts",
     "spec:check": "everystate spec/PowerChains.tla && everystate spec/DeckExhaustion.tla && everystate -simulate num=200 -depth 100 spec/LabyrinthLife.tla",
     "clean": "rm -rf pnpm-lock.yaml node_modules .out .test .turbo drizzle",
     "run:seed": "dotenv -c -- ./src/commands/seed.sh.ts",
@@ -26,7 +26,7 @@
     "run:ship": "dotenv -c -- ./src/commands/ship.sh.ts",
     "draw:watch": "dotenv -c -- tsx --watch ./src/commands/draw.sh.ts",
     "ship:watch": "dotenv -c -- tsx --watch ./src/commands/ship.sh.ts",
-    "reset": "rm -f sqlite.db && drizzle-kit push && pnpm run:seed && pnpm run:pack",
+    "reset": "rm -f sqlite.db && dotenv -c -- ./src/commands/dbPush.sh.ts && pnpm run:seed && pnpm run:pack",
     "dk": "drizzle-kit",
     "dk:studio": "drizzle-kit studio",
     "dk:viz": "drizzle-lab visualizer",
@@ -38,6 +38,7 @@
     "dev": "turbo dev"
   },
   "dependencies": {
+    "@labyrinth-life/engine": "workspace:*",
     "@libsql/client": "0.15.0",
     "@svgdotjs/svg.js": "3.2.4",
     "chroma-js": "3.1.2",

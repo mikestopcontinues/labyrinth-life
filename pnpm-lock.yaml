@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@labyrinth-life/engine':
+        specifier: workspace:*
+        version: link:packages/engine
       '@libsql/client':
         specifier: 0.15.0
         version: 0.15.0
@@ -124,9 +127,15 @@ importers:
         specifier: 2.0.4
         version: 2.0.4
     devDependencies:
+      '@libsql/client':
+        specifier: 0.15.0
+        version: 0.15.0
       '@solidjs/vite-plugin':
         specifier: 3.0.1
         version: 3.0.1(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4)(vite@8.4.1(@types/node@22.13.10)(esbuild@0.19.12)(jiti@2.4.2)(tsx@4.19.3))
+      '@types/node':
+        specifier: 22.13.10
+        version: 22.13.10
       typescript:
         specifier: 5.8.2
         version: 5.8.2
@@ -2040,6 +2049,7 @@ packages:
 
   libsql@0.5.1:
     resolution: {integrity: sha512-ePnm5zj6T//GKiTY/v5b0a272NX73hqdRORmD8gzz1nUui9051dtTt6t0XCrIqxwJAHSmQiZcfAx3YSASn9Y+A==}
+    cpu: [x64, arm64, wasm32]
     os: [darwin, linux, win32]
 
   lightningcss-android-arm64@1.33.0:
@@ -2247,6 +2257,7 @@ packages:
   node-domexception@1.0.0:
     resolution: {integrity: sha512-/jKZoMpw0F8GRwl4/eLROPA3cfcXtLApP0QzLmUT/HuPCZWyB7IY9ZrMeKw2O/nFIqPQB3PVM9aYm0F312AXDQ==}
     engines: {node: '>=10.5.0'}
+    deprecated: Use your platform's native DOMException instead
 
   node-fetch@3.3.2:
     resolution: {integrity: sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA==}

@@ -1,5 +1,12 @@
 import chroma from 'chroma-js';
-import { CANONICAL_ROLES } from './canonicalRoles';
+import {
+  buildBalancedCanonicalDeck,
+  resolveDeckConfig,
+  type DeckGenerationConfig,
+  type DeckGenerator,
+  type DeckStore,
+  type GeneratedDeck,
+} from './deckPairing';
 import type { CardDef, PowerMeta, PowerName, TileLoop, TileType } from './types';
 
 type RawPowerDef = {
@@ -277,45 +284,37 @@ export const generateAllowedTileLoops = (): readonly TileLoop[] => {
 export const ALLOWED_TILE_LOOPS: readonly TileLoop[] = generateAllowedTileLoops();
 
 /**
- * Generates a complete deterministic 120-card Labyrinth Life deck using all 120
- * canonical roles/power pairs paired cleanly across the 58 canonical tile loops.
+ * Generates a full value-balanced 120-card Labyrinth Life deck matching the canonical
+ * `pairGameCardRoles` algorithm (`maxDelta: 1` by default, `(power, loop)` unique).
  */
-export const createCanonicalDeck = (seed: string): readonly CardDef[] => {
-  let rng = hashSeed(`deck:${seed}`);
-  const loopIndices: number[] = [];
-  // Pair the 58 allowed loops evenly across 120 cards (2 full passes + 4 seeded extras)
-  const firstPass = shuffleWithRng(
-    ALLOWED_TILE_LOOPS.map((_, i) => i),
-    rng,
-  );
-  rng = firstPass.rngState;
-  const secondPass = shuffleWithRng(
-    ALLOWED_TILE_LOOPS.map((_, i) => i),
-    rng,
-  );
-  rng = secondPass.rngState;
-  const thirdPass = shuffleWithRng(
-    ALLOWED_TILE_LOOPS.map((_, i) => i),
-    rng,
-  );
-  rng = thirdPass.rngState;
+export const generateCanonicalDeck = (
+  seed: string,
+  config?: Partial<DeckGenerationConfig>,
+): GeneratedDeck => buildBalancedCanonicalDeck(seed, ALLOWED_TILE_LOOPS, config);
 
-  loopIndices.push(...firstPass.items, ...secondPass.items, ...thirdPass.items.slice(0, 4));
+/**
+ * Convenience wrapper returning the 120 `CardDef`s for a deterministic value-balanced deck.
+ */
+export const createCanonicalDeck = (
+  seed: string,
+  config?: Partial<DeckGenerationConfig>,
+): readonly CardDef[] => generateCanonicalDeck(seed, config).cards;
 
-  return CANONICAL_ROLES.map((role, idx): CardDef => {
-    const [nextR, randVal] = nextRng(rng);
-    rng = nextR;
-    const spin = Math.floor(randVal * 6);
-    const baseLoop = ALLOWED_TILE_LOOPS[loopIndices[idx]!]!;
-    // Apply card-intrinsic tile spin so decks vary just like packCardData
-    const spunLoop = toTileLoop(baseLoop.map((_, i) => baseLoop[(i + spin) % 6]!));
-
-    return {
-      id: idx + 1,
-      roleName: role.name,
-      powers: [role.power1, role.power2],
-      tiles: spunLoop,
-      roleSpin: idx % 2 === 0 ? 0 : 1,
-    };
-  });
-};
+/**
+ * Creates a reusable DeckGenerator backed by an optional persistent `DeckStore`.
+ * When a seed already exists in `store`, returns the stored deck rather than regenerating.
+ */
+export const createDeckGenerator = (store?: DeckStore): DeckGenerator => ({
+  getOrCreateDeck(seed: string, configOverrides?: Partial<DeckGenerationConfig>): GeneratedDeck {
+    const config = resolveDeckConfig(configOverrides);
+    if (store) {
+      const existing = store.findBySeed(seed, config);
+      if (existing) {
+        return { ...existing, source: 'store' };
+      }
+    }
+    const created = generateCanonicalDeck(seed, config);
+    store?.save(created);
+    return created;
+  },
+});

@@ -1,4 +1,5 @@
 import { createCanonicalDeck, hashSeed, PLAYER_COLORS, shuffleWithRng } from './deck';
+import type { DeckGenerationConfig, DeckGenerator } from './deckPairing';
 import {
   flipFacing,
   getAllBoardTiles,
@@ -46,6 +47,12 @@ export type CreateGameOptions = {
   readonly playerCount?: number;
   readonly targetPoints?: number;
   readonly ruleset?: Partial<RulesetConfig>;
+  /** Optional pre-resolved 120-card deck (e.g., loaded from SQLite by seed). */
+  readonly deck?: readonly CardDef[];
+  /** Optional custom deck generation parameters (`maxDelta`, `spanValue`, `exitValue`). */
+  readonly deckConfig?: Partial<DeckGenerationConfig>;
+  /** Optional injectable DeckGenerator (e.g., backed by a DeckStore). */
+  readonly deckGenerator?: DeckGenerator;
 };
 
 const defaultPlayers = (count: number): PlayerConfig[] =>
@@ -66,7 +73,11 @@ export const createGame = (options: CreateGameOptions = {}): GameState => {
 
   const targetPoints =
     options.targetPoints ?? getDefaultTargetPoints(playerConfigs.length, ruleset);
-  const deck = createCanonicalDeck(seed);
+  const deck =
+    options.deck ??
+    (options.deckGenerator
+      ? options.deckGenerator.getOrCreateDeck(seed, options.deckConfig).cards
+      : createCanonicalDeck(seed, options.deckConfig));
   const cardsById: Record<number, CardDef> = {};
   for (const card of deck) {
     cardsById[card.id] = card;
