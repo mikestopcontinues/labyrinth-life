@@ -1,0 +1,14 @@
+[package]
+name = "labyrinth-az"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+labyrinth-core = { path = "../labyrinth-core" }
+burn = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rayon = { workspace = true }
+clap = { workspace = true }
+rand = { workspace = true }
