@@ -285,8 +285,33 @@ fn tile_value(t: TileType, cfg: &DeckGenerationConfig) -> f64 {
     }
 }
 
-fn tile_loop_value(loop_tiles: &TileLoop, cfg: &DeckGenerationConfig) -> f64 {
+pub fn tile_loop_value(loop_tiles: &TileLoop, cfg: &DeckGenerationConfig) -> f64 {
     loop_tiles.iter().map(|&t| tile_value(t, cfg)).sum()
+}
+
+pub fn compute_power_value_totals(cards: &[CardDef], cfg: &DeckGenerationConfig) -> [f64; 16] {
+    let mut totals = [0.0f64; 16];
+    for c in cards {
+        let v = tile_loop_value(&c.tiles, cfg);
+        totals[c.powers[0].index()] += v;
+        totals[c.powers[1].index()] += v;
+    }
+    totals
+}
+
+pub fn compute_power_value_delta(cards: &[CardDef], cfg: &DeckGenerationConfig) -> f64 {
+    let totals = compute_power_value_totals(cards, cfg);
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for v in totals {
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+    }
+    max_v - min_v
 }
 
 #[derive(Clone, Copy)]

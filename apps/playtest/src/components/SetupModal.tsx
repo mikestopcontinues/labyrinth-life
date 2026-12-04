@@ -221,6 +221,7 @@ export function SetupModal(props: {
                         <option value="easy">AI — Easy</option>
                         <option value="medium">AI — Medium</option>
                         <option value="hard">AI — Hard</option>
+                        <option value="alphazero">AI — AlphaZero (Burn)</option>
                       </select>
                     </div>
                   );

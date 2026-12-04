@@ -15,11 +15,12 @@ Procedurally generated hexagonal board game card generator built with TypeScript
   - `draw/` — Renders style guide + 120 game SVGs + 120 maze SVGs.
   - `ship/` — Rasterizes SVGs to PNG and uploads a deck to The Game Crafter API.
   - `*.sh.ts` — Thin CLI entrypoints; library modules must have no import-time side effects.
-- `packages/engine/` (`@labyrinth-life/engine`) — Headless, deterministic Labyrinth Life rules engine (`engine.ts`, `graph.ts`, `hex.ts`, `deck.ts`), configurable `RulesetConfig` variants (`ruleset.ts`), 3-tier AI (`ai.ts`), batch balance simulator (`simulate.ts`), and `everystate` trace recorder (`trace.ts`).
-- `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, and Balance Lab.
+- `packages/engine/` (`@labyrinth-life/engine`) — Thin typed TypeScript facade over the Rust WASM core (`dist-wasm/`, built from `crates/labyrinth-wasm`) plus UI/visual helpers (`hex.ts`, `deck.ts` `POWER_META`/`PLAYER_COLORS`), `RulesetConfig` Valibot schema (`ruleset.ts`), and `everystate` TLA+ trace recorder (`trace.ts`). All game rules, graph traversal, `maxDelta <= 1` deck generation, heuristic AI, and AlphaZero MCTS run in Rust.
+- `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, Balance Lab, and in-browser Burn AlphaZero opponent (`public/models/alphazero-generalist-v2.laz`).
 - `Cargo.toml` + `crates/` — Unified Cargo Rust workspace sharing the repository root alongside `pnpm-workspace.yaml`:
-  - `crates/labyrinth-core/` — Pure-Rust deterministic Labyrinth Life rules engine, `maxDelta <= 1` canonical deck generator (bit-for-bit parity with `packages/engine`), and Stage-1 heuristic AI baselines.
-  - `crates/labyrinth-az/` — Pure-Rust generalist AlphaZero (`burn 0.22.1` `wgpu`/Metal GPU training + lock-free Rayon CPU MCTS + checkpoint Arena & balance sweep CLI).
+  - `crates/labyrinth-core/` — Canonical single source of truth for the deterministic Labyrinth Life rules engine, `maxDelta <= 1` deck generator, simulator, and Stage-1 heuristic AI baselines.
+  - `crates/labyrinth-az/` — Pure-Rust generalist AlphaZero (`burn 0.22.1` `wgpu`/Metal GPU training + lock-free Rayon CPU MCTS + checkpoint Arena, balance sweep, and `.laz` WASM weight export CLI; feature-gated so `default-features = false` builds pure-f32 `FastNet` + MCTS for `wasm32`).
+  - `crates/labyrinth-wasm/` — `wasm-bindgen` WASM bridge compiling `labyrinth-core` + `labyrinth-az` (`FastNet` + MCTS) into `packages/engine/dist-wasm/` for Node and browser consumers.
 - `spec/` — Formal TLA+ specs (`PowerChains.tla`, `DeckExhaustion.tla`, `LabyrinthLife.tla`) checked by `everystate` (exhaustive model checks + `everystate conform` trace verification).
 - `docs/ruleset-audit.md` — Ruleset gaps found via `everystate` and baseline balance telemetry.
 
@@ -29,6 +30,7 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 - `pnpm lint` — Type-aware Oxlint check (`oxlint --type-aware src packages/engine/src`).
 - `pnpm format` / `pnpm format:check` — Oxfmt formatting (`oxfmt`).
 - `pnpm test` — Vitest suite (including `everystate` TLA+ tests) with V8 coverage thresholds (85%).
+- `pnpm wasm:build` — Compile `crates/labyrinth-wasm` to `wasm32-unknown-unknown` and regenerate `packages/engine/dist-wasm/`.
 - `pnpm check` — Runs `type`, `lint`, `format:check`, and `test`.
 - `pnpm playtest` / `pnpm playtest:build` — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
 - `pnpm simulate` — Run headless CLI AI balance simulations (`pnpm simulate -- --games 50 --players 3 --ai medium`).

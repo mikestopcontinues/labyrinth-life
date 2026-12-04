@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/labyrinth-core",
     "crates/labyrinth-az",
+    "crates/labyrinth-wasm",
 ]
 
 [workspace.package]

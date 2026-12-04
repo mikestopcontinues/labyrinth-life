@@ -53,6 +53,13 @@ enum Commands {
         #[arg(long, default_value_t = 40)]
         games: usize,
     },
+    /// Export a Burn .bpk checkpoint into a compact LAZ1 binary for browser WASM inference
+    ExportWeights {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -139,6 +146,20 @@ fn main() {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             run_balance_sweep(&net, sims, games);
+        }
+        Commands::ExportWeights { checkpoint, out } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            let bytes = net.to_bytes();
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).expect("create output parent dir");
+            }
+            std::fs::write(&out, &bytes).expect("write LAZ1 weights");
+            println!(
+                "Exported {} ({:.2} MB) -> {}",
+                checkpoint.display(),
+                (bytes.len() as f64) / (1024.0 * 1024.0),
+                out.display()
+            );
         }
     }
 }

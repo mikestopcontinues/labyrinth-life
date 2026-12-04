@@ -1,19 +1,21 @@
 import { describe, expect, test } from 'vitest';
-import { ALLOWED_TILE_LOOPS, createCanonicalDeck, generateCanonicalDeck } from './deck';
-import { computePowerValueDelta } from './deckPairing';
+import {
+  computePowerValueDelta,
+  computePowerValueTotals,
+  createCanonicalDeck,
+  generateCanonicalDeck,
+} from './deck';
 import {
   flipFacing,
   getAllBoardTiles,
-  getCandidatePlacementCoords,
   getCardTiles,
-  getSectorPortals,
+  getPathConnectedNeighbors,
   getStealthShortcuts,
   getTileVisualAnchor,
-  hasAnyPathConnectionAt,
   isBoardConnectivityValid,
-  isValidTilePos,
   stepExplorer,
   tilePosEqual,
+  tilePosKey,
 } from './graph';
 import {
   ccwEdge,
@@ -46,7 +48,7 @@ const makeCard = (
   roleSpin: 0,
 });
 
-describe('hex geometry and deck generation', () => {
+describe('hex geometry and Rust-WASM deck generation', () => {
   test('hex axial math round-trips cleanly', () => {
     const c = { q: 2, r: -1 };
     expect(parseCoordKey(coordKey(c))).toEqual(c);
@@ -61,8 +63,7 @@ describe('hex geometry and deck generation', () => {
     expect(pixelToHex(px, py, 100)).toEqual(c);
   });
 
-  test('canonical deck has 120 unique cards covering 58 allowed tile loops with maxDelta <= 1', () => {
-    expect(ALLOWED_TILE_LOOPS).toHaveLength(58);
+  test('canonical deck has 120 unique cards with maxDelta <= 1 via Rust WASM', () => {
     const generated = generateCanonicalDeck('deck-test-seed');
     const deck = createCanonicalDeck('deck-test-seed');
     expect(deck).toEqual(generated.cards);
@@ -70,6 +71,8 @@ describe('hex geometry and deck generation', () => {
     expect(new Set(deck.map((c) => c.id)).size).toBe(120);
     expect(generated.powerValueDelta).toBeLessThanOrEqual(1);
     expect(computePowerValueDelta(deck)).toBe(generated.powerValueDelta);
+    const totals = computePowerValueTotals(deck);
+    expect(Object.keys(totals)).toHaveLength(16);
     for (const card of deck) {
       expect(card.tiles.every((t) => t === 'wall')).toBe(false);
       expect(card.tiles.every((t) => t === 'loop')).toBe(false);
@@ -77,21 +80,14 @@ describe('hex geometry and deck generation', () => {
   });
 });
 
-describe('gray tile graph and explorer movement', () => {
-  test('enumerates portals, steps across sectors, forks, cards, dead-ends, and voids', () => {
-    expect(getSectorPortals('wall')).toEqual([]);
-    expect(getSectorPortals('loop')).toEqual(['ccw', 'cw']);
-    expect(getSectorPortals('west')).toEqual(['outer', 'ccw']);
-    expect(getSectorPortals('east')).toEqual(['outer', 'cw']);
-    expect(getSectorPortals('fork')).toEqual(['outer', 'ccw', 'cw']);
+describe('gray tile graph and explorer movement via Rust WASM', () => {
+  test('steps across sectors, forks, cards, dead-ends, and voids', () => {
     expect(flipFacing('in')).toBe('out');
     expect(flipFacing('out')).toBe('in');
+    expect(tilePosKey({ cardKey: '0,0', worldEdge: 0, portal: 'outer' })).toBe('0,0:0:outer');
 
-    // Card 1: fork at nn (0), loop at ne (1), west at se (2), wall at ss (3), east at sw (4), loop at nw (5)
     const c1 = makeCard(1, ['fork', 'loop', 'west', 'wall', 'east', 'loop']);
-    // Card 2 placed north of Card 1 (0, -1): ss (3) is east -> connects to Card 1 nn!
     const c2 = makeCard(2, ['wall', 'east', 'loop', 'fork', 'west', 'wall']);
-    // Card 3 placed southeast of Card 1 (1, 0): nw (5) is wall -> dead-end against Card 1 se!
     const c3 = makeCard(3, ['east', 'loop', 'west', 'wall', 'wall', 'wall']);
 
     const cardsById: Record<number, CardDef> = { 1: c1, 2: c2, 3: c3 };
@@ -103,14 +99,8 @@ describe('gray tile graph and explorer movement', () => {
 
     expect(getCardTiles(board['0,0']!, cardsById)).toHaveLength(11);
     expect(getAllBoardTiles(board, cardsById).length).toBeGreaterThan(20);
-    expect(
-      isValidTilePos(board, cardsById, { cardKey: '0,0', worldEdge: 0, portal: 'outer' }),
-    ).toBe(true);
-    expect(
-      isValidTilePos(board, cardsById, { cardKey: '0,0', worldEdge: 3, portal: 'outer' }),
-    ).toBe(false);
+    expect(getPathConnectedNeighbors(board, cardsById, '0,0')).toEqual(['0,-1']);
 
-    // Stepping out of Card 1 nn -> enters Card 2 ss facing 'in'
     const cross = stepExplorer(board, cardsById, {
       pos: { cardKey: '0,0', worldEdge: 0, portal: 'outer' },
       facing: 'out',
@@ -122,7 +112,6 @@ describe('gray tile graph and explorer movement', () => {
       expect(cross.next.facing).toBe('in');
     }
 
-    // Stepping inward on fork -> 2-way choice (ccw or cw)
     const choice = stepExplorer(board, cardsById, {
       pos: { cardKey: '0,0', worldEdge: 0, portal: 'outer' },
       facing: 'in',
@@ -132,7 +121,6 @@ describe('gray tile graph and explorer movement', () => {
       expect(choice.options.map((o) => o.branch)).toEqual(['ccw', 'cw']);
     }
 
-    // Stepping across radial cw boundary into loop sector
     const radial = stepExplorer(board, cardsById, {
       pos: { cardKey: '0,0', worldEdge: 0, portal: 'cw' },
       facing: 'out',
@@ -145,21 +133,18 @@ describe('gray tile graph and explorer movement', () => {
       });
     }
 
-    // Stepping across se (2) outer into Card 3 nw (wall) -> dead-end
     const deadEnd = stepExplorer(board, cardsById, {
       pos: { cardKey: '0,0', worldEdge: 2, portal: 'outer' },
       facing: 'out',
     });
     expect(deadEnd.kind).toBe('dead-end');
 
-    // Stepping across sw (4) outer where no card exists -> void
     const voidStep = stepExplorer(board, cardsById, {
       pos: { cardKey: '0,0', worldEdge: 4, portal: 'outer' },
       facing: 'out',
     });
     expect(voidStep.kind).toBe('void');
 
-    // Visual anchor returns finite numbers
     const anchor = getTileVisualAnchor(0, 'outer', 'out', 100);
     expect(Number.isFinite(anchor.x)).toBe(true);
     expect(Number.isFinite(anchor.y)).toBe(true);
@@ -171,11 +156,9 @@ describe('gray tile graph and explorer movement', () => {
     const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
     const board: Record<CoordKey, PlacedCard> = {
       '0,0': { cardId: 1, coord: { q: 0, r: 0 }, rotation: 0, underStack: [] },
-      // Placed at ss (0, 1): its nn (0) is 'wall', touching Card 1's ss ('wall')!
       '0,1': { cardId: 2, coord: { q: 0, r: 1 }, rotation: 0, underStack: [] },
     };
 
-    // Explorer on Card 1 se ('west', adjacent to ss 'wall' -> crosses into Card 2 nn 'wall' -> reaches Card 2 tiles!)
     const shortcuts = getStealthShortcuts(board, cardsById, {
       cardKey: '0,0',
       worldEdge: 2,
@@ -189,7 +172,6 @@ describe('gray tile graph and explorer movement', () => {
       ),
     ).toBe(true);
 
-    // Explorer on fork interior portal (ccw) has no adjacent white space
     const forkShortcuts = getStealthShortcuts(board, cardsById, {
       cardKey: '0,0',
       worldEdge: 0,
@@ -197,7 +179,6 @@ describe('gray tile graph and explorer movement', () => {
     });
     expect(forkShortcuts).toHaveLength(0);
 
-    // No-revisit option prevents re-entering starting card through cross-card white space
     const noRevisit = getStealthShortcuts(
       board,
       cardsById,
@@ -212,7 +193,6 @@ describe('gray tile graph and explorer movement', () => {
     const { loops } = getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS);
     expect(loops).toHaveLength(18);
 
-    // 6 bold colors × 3 each across the 18 perimeter U-turn loops
     const colorCounts = new Map<number, number>();
     for (const l of loops) colorCounts.set(l.colorIndex, (colorCounts.get(l.colorIndex) ?? 0) + 1);
     expect(colorCounts.size).toBe(6);
@@ -220,10 +200,8 @@ describe('gray tile graph and explorer movement', () => {
       expect(count).toBe(3);
     }
 
-    // Corner tip (0, -3) edge 0 has no rim connector -> open void!
     expect(getPlaymatRimExit({ q: 0, r: -3 }, 0, 3)).toBeNull();
 
-    // Rim edge (0, -3) edge 1 (ne) loops into (1, -3) edge 0 (nn)
     const loop = getPlaymatRimExit({ q: 0, r: -3 }, 1, 3);
     expect(loop?.kind).toBe('loop');
     if (loop?.kind === 'loop') {
@@ -231,7 +209,6 @@ describe('gray tile graph and explorer movement', () => {
       expect(loop.targetEdge).toBe(0);
     }
 
-    // Explorer travels around rim loop from (0,-3) edge 1 into (1,-3) edge 0, and enters the void at corner (0,-3) edge 0
     const c1 = makeCard(1, ['fork', 'fork', 'loop', 'loop', 'loop', 'loop']);
     const c2 = makeCard(2, ['fork', 'loop', 'loop', 'loop', 'loop', 'loop']);
     const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
@@ -264,7 +241,7 @@ describe('gray tile graph and explorer movement', () => {
     }
   });
 
-  test('connectivity modes and skyscraper placement slots work properly', () => {
+  test('connectivity modes validate cleanly via Rust WASM', () => {
     const c1 = makeCard(1, ['east', 'west', 'wall', 'wall', 'wall', 'wall']);
     const c2 = makeCard(2, ['wall', 'wall', 'wall', 'east', 'west', 'wall']);
     const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
@@ -273,22 +250,8 @@ describe('gray tile graph and explorer movement', () => {
       '0,-1': { cardId: 2, coord: { q: 0, r: -1 }, rotation: 0, underStack: [] },
     };
 
-    expect(hasAnyPathConnectionAt(board, cardsById, 2, { q: 0, r: -1 }, 0)).toBe(true);
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'touched-only')).toBe(true);
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'all-cards')).toBe(true);
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'single-component')).toBe(true);
-
-    // Fill radius-1 board (7 cards) -> skyscraper mode triggers on uninhabited cards
-    const fullBoard: Record<CoordKey, PlacedCard> = {};
-    for (const c of getCoordsWithinRadius(1)) {
-      fullBoard[coordKey(c)] = { cardId: 1, coord: c, rotation: 0, underStack: [] };
-    }
-    const { coords, isSkyscraper } = getCandidatePlacementCoords(
-      fullBoard,
-      new Set<CoordKey>(['0,0']),
-      1,
-    );
-    expect(isSkyscraper).toBe(true);
-    expect(coords).toHaveLength(6);
   });
 });

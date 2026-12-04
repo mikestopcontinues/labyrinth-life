@@ -103,6 +103,7 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 <option value="easy">Easy</option>
                 <option value="medium">Medium</option>
                 <option value="hard">Hard</option>
+                <option value="alphazero">AlphaZero (Burn)</option>
               </select>
             </label>
             <label class="field" for="lab-ruleset-a">

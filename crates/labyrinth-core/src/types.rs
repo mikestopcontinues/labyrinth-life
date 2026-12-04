@@ -465,7 +465,7 @@ pub enum GameAction {
     ChooseExhaustion { mode: ExhaustionChoice },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameTelemetry {
     pub dead_ends: u32,
     pub voids: u32,
@@ -477,6 +477,27 @@ pub struct GameTelemetry {
     pub sabotage_powers: u32,
     pub max_board_cards: u16,
     pub steps_taken: u32,
+    pub power_usage: [u32; 16],
+    pub power_fizzles: [u32; 16],
+}
+
+impl Default for GameTelemetry {
+    fn default() -> Self {
+        Self {
+            dead_ends: 0,
+            voids: 0,
+            reshuffles: 0,
+            armageddons: 0,
+            sudden_death_triggered: false,
+            deadlock_tie: false,
+            total_powers: 0,
+            sabotage_powers: 0,
+            max_board_cards: 0,
+            steps_taken: 0,
+            power_usage: [0; 16],
+            power_fizzles: [0; 16],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

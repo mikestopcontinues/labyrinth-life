@@ -4,6 +4,12 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
+  "imports": {
+    "#wasm-runtime": {
+      "browser": "./src/wasmBrowser.ts",
+      "default": "./src/wasmNode.ts"
+    }
+  },
   "exports": {
     ".": {
       "types": "./src/index.ts",

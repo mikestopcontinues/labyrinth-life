@@ -1,5 +1,8 @@
+import { initEngine } from '@labyrinth-life/engine';
 import { render } from '@solidjs/web';
 import { App } from './App';
 import './styles.css';
 
-render(() => <App />, document.getElementById('root')!);
+void initEngine({ alphazeroWeightsUrl: '/models/alphazero-generalist-v2.laz' }).then(() => {
+  render(() => <App />, document.getElementById('root')!);
+});

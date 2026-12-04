@@ -35,6 +35,8 @@ export default defineConfig({
         '**/*.{config,test,spec,mock}.*',
         'src/commands/*.sh.ts',
         'packages/engine/src/cli.ts',
+        'packages/engine/src/wasmBrowser.ts',
+        'packages/engine/dist-wasm/**',
         'apps/**',
       ],
 

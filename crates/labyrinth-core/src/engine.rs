@@ -1519,6 +1519,7 @@ fn apply_power_action(
         if !only_fizzle {
             return Err(EngineError::InvalidAction("power cannot fizzle"));
         }
+        state.telemetry.power_fizzles[pending.power.index()] += 1;
         finish_after_power(state, is_greed_bonus);
         return Ok(());
     }
@@ -1528,6 +1529,7 @@ fn apply_power_action(
     }
 
     state.telemetry.total_powers += 1;
+    state.telemetry.power_usage[pending.power.index()] += 1;
     if pending.power.is_sabotage() {
         state.telemetry.sabotage_powers += 1;
     }

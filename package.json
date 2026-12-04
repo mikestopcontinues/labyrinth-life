@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest watch",
     "check": "pnpm type && pnpm lint && pnpm format:check && pnpm test",
+    "wasm:build": "cargo build -p labyrinth-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/engine/dist-wasm target/wasm32-unknown-unknown/release/labyrinth_wasm.wasm",
     "playtest": "pnpm --filter @labyrinth-life/playtest dev",
     "playtest:build": "pnpm --filter @labyrinth-life/playtest build",
     "simulate": "dotenv -c -- ./src/commands/simulate.sh.ts",

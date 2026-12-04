@@ -12,6 +12,7 @@
     "drizzle",
     ".test",
     ".turbo",
+    "dist-wasm",
     "pnpm-lock.yaml"
   ]
 }

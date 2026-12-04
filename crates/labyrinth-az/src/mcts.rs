@@ -1,5 +1,5 @@
 use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state, get_candidate_actions};
-use crate::model::FastNet;
+use crate::fast_net::FastNet;
 use labyrinth_core::deck::next_rng;
 use labyrinth_core::engine::{apply_action, apply_action_mut, get_acting_player_index, get_legal_actions};
 use labyrinth_core::types::{GameAction, GamePhase, GameState, PlayerId};

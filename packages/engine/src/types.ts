@@ -88,7 +88,7 @@ export type PlacedCard = {
   readonly underStack: readonly number[];
 };
 
-export type AiDifficulty = 'easy' | 'medium' | 'hard';
+export type AiDifficulty = 'easy' | 'medium' | 'hard' | 'alphazero';
 export type PlayerControl = 'human' | AiDifficulty;
 
 export type PlayerConfig = {

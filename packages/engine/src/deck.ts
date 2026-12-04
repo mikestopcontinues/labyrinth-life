@@ -1,13 +1,61 @@
 import chroma from 'chroma-js';
-import {
-  buildBalancedCanonicalDeck,
-  resolveDeckConfig,
-  type DeckGenerationConfig,
-  type DeckGenerator,
-  type DeckStore,
-  type GeneratedDeck,
-} from './deckPairing';
-import type { CardDef, PowerMeta, PowerName, TileLoop, TileType } from './types';
+import { ensureWasmReady } from '#wasm-runtime';
+import { parseWasmJson } from './wasmJson';
+import type { CardDef, PowerMeta, PowerName } from './types';
+
+export type DeckGenerationConfig = {
+  /** Max allowed spread between highest- and lowest-valued power across all 120 cards (canonical: 1). */
+  readonly maxDelta: number;
+  /** Maximum restart attempts if a pass finishes above maxDelta (canonical: 10). */
+  readonly maxTries: number;
+  /** Valuation weight for each internal span segment (`path_se`, `path_sw`). Default: 1. */
+  readonly spanValue: number;
+  /** Valuation weight for an outer exit segment (`path_nn`). Default: 1.5. */
+  readonly exitValue: number;
+};
+
+export const DEFAULT_DECK_CONFIG: DeckGenerationConfig = {
+  maxDelta: 1,
+  maxTries: 10,
+  spanValue: 1,
+  exitValue: 1.5,
+};
+
+export type GeneratedDeck = {
+  readonly seed: string;
+  readonly config: DeckGenerationConfig;
+  readonly cards: readonly CardDef[];
+  /** Observed `max(powerValue) - min(powerValue)` across all 16 powers. */
+  readonly powerValueDelta: number;
+  /** Whether the deck was recalled from a persistent store or freshly generated. */
+  readonly source: 'generated' | 'store';
+};
+
+export type DeckStore = {
+  readonly findBySeed: (seed: string, config: DeckGenerationConfig) => GeneratedDeck | null;
+  readonly save: (deck: GeneratedDeck) => void;
+};
+
+export type AsyncDeckStore = {
+  readonly findBySeed: (
+    seed: string,
+    config: DeckGenerationConfig,
+  ) => Promise<GeneratedDeck | null>;
+  readonly save: (deck: GeneratedDeck) => Promise<void>;
+};
+
+export type DeckGenerator = {
+  readonly getOrCreateDeck: (seed: string, config?: Partial<DeckGenerationConfig>) => GeneratedDeck;
+};
+
+export const resolveDeckConfig = (
+  overrides?: Partial<DeckGenerationConfig>,
+): DeckGenerationConfig => ({
+  maxDelta: overrides?.maxDelta ?? DEFAULT_DECK_CONFIG.maxDelta,
+  maxTries: overrides?.maxTries ?? DEFAULT_DECK_CONFIG.maxTries,
+  spanValue: overrides?.spanValue ?? DEFAULT_DECK_CONFIG.spanValue,
+  exitValue: overrides?.exitValue ?? DEFAULT_DECK_CONFIG.exitValue,
+});
 
 type RawPowerDef = {
   readonly name: PowerName;
@@ -17,7 +65,6 @@ type RawPowerDef = {
   readonly oklch: readonly [number, number, number];
 };
 
-// Matches src/commands/seed/seedCardColors.ts + src/commands/seed/seedGamePowers.ts
 const RAW_POWERS: readonly RawPowerDef[] = [
   {
     name: 'deviance',
@@ -177,133 +224,40 @@ export const PLAYER_COLORS: readonly string[] = [
   '#0f9aa8', // Teal
 ];
 
-/** Deterministic mulberry32 PRNG step (returns [nextState, float in [0, 1)]). */
-export const hashSeed = (seed: string): number => {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-};
-
-export const nextRng = (state: number): readonly [number, number] => {
-  const next = (state + 0x6d2b79f5) | 0;
-  let t = Math.imul(next ^ (next >>> 15), 1 | next);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  const value = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  return [next >>> 0, value];
-};
-
-export const shuffleWithRng = <T>(
-  items: readonly T[],
-  rngState: number,
-): { readonly items: T[]; readonly rngState: number } => {
-  const copy = [...items];
-  let state = rngState;
-  for (let i = copy.length - 1; i > 0; i--) {
-    const [nextState, r] = nextRng(state);
-    state = nextState;
-    const j = Math.floor(r * (i + 1));
-    const tmp = copy[i]!;
-    copy[i] = copy[j]!;
-    copy[j] = tmp;
-  }
-  return { items: copy, rngState: state };
-};
-
-const tileLoopKey = (loop: readonly TileType[]): string => loop.join('-');
-const loopEqual = (a: readonly TileType[], b: readonly TileType[]): boolean =>
-  tileLoopKey([...a, ...a]).includes(tileLoopKey(b));
-
-const toTileLoop = (items: readonly TileType[]): TileLoop => [
-  items[0]!,
-  items[1]!,
-  items[2]!,
-  items[3]!,
-  items[4]!,
-  items[5]!,
-];
-
 /**
- * Generates the exact 58 canonical allowed game card tile loops matching
- * src/commands/seed/seedGameCards.ts.
- */
-export const generateAllowedTileLoops = (): readonly TileLoop[] => {
-  const validPairs: Record<TileType, readonly TileType[]> = {
-    wall: ['wall', 'east'],
-    loop: ['loop', 'west', 'fork'],
-    east: ['loop', 'west', 'fork'],
-    west: ['wall', 'east'],
-    fork: ['loop', 'west', 'fork'],
-  };
-  const freqVal: Record<TileType, number> = {
-    wall: 1,
-    loop: 10,
-    fork: 100,
-    east: 1000,
-    west: 10000,
-  };
-  const getFreq = (loop: readonly TileType[]): number =>
-    loop.reduce((sum, t) => sum + freqVal[t], 0);
-
-  const stack: TileType[][] = (['wall', 'loop', 'east', 'west', 'fork'] as const).map((t) => [t]);
-  const byFreq = new Map<number, TileLoop[]>();
-
-  outer: while (stack.length > 0) {
-    const loop = stack.pop()!;
-    if (loop.length < 6) {
-      const curr = loop[loop.length - 1]!;
-      const first = loop[0]!;
-      for (const next of validPairs[curr]) {
-        if (loop.length === 5 && !validPairs[next].includes(first)) continue;
-        stack.push([...loop, next]);
-      }
-      continue;
-    }
-
-    const full = toTileLoop(loop);
-    const allWall = full.every((t) => t === 'wall');
-    const allLoop = full.every((t) => t === 'loop');
-    if (allWall || allLoop) continue;
-
-    const freq = getFreq(full);
-    const bucket = byFreq.get(freq) ?? [];
-    for (const existing of bucket) {
-      if (loopEqual(existing, full)) continue outer;
-    }
-    bucket.push(full);
-    byFreq.set(freq, bucket);
-  }
-
-  return Array.from(byFreq.values())
-    .flat()
-    .toSorted((a, b) => getFreq(a) - getFreq(b));
-};
-
-export const ALLOWED_TILE_LOOPS: readonly TileLoop[] = generateAllowedTileLoops();
-
-/**
- * Generates a full value-balanced 120-card Labyrinth Life deck matching the canonical
- * `pairGameCardRoles` algorithm (`maxDelta: 1` by default, `(power, loop)` unique).
+ * Generates a full value-balanced 120-card Labyrinth Life deck via the canonical Rust WASM core.
  */
 export const generateCanonicalDeck = (
   seed: string,
   config?: Partial<DeckGenerationConfig>,
-): GeneratedDeck => buildBalancedCanonicalDeck(seed, ALLOWED_TILE_LOOPS, config);
+): GeneratedDeck => {
+  const resolved = resolveDeckConfig(config);
+  const raw = ensureWasmReady().wasm_generate_canonical_deck(seed, JSON.stringify(resolved));
+  return parseWasmJson<GeneratedDeck>(raw);
+};
 
-/**
- * Convenience wrapper returning the 120 `CardDef`s for a deterministic value-balanced deck.
- */
 export const createCanonicalDeck = (
   seed: string,
   config?: Partial<DeckGenerationConfig>,
 ): readonly CardDef[] => generateCanonicalDeck(seed, config).cards;
 
-/**
- * Creates a reusable DeckGenerator backed by an optional persistent `DeckStore`.
- * When a seed already exists in `store`, returns the stored deck rather than regenerating.
- */
+export const computePowerValueTotals = (
+  cards: readonly CardDef[],
+  config: DeckGenerationConfig = DEFAULT_DECK_CONFIG,
+): Readonly<Record<PowerName, number>> => {
+  const raw = ensureWasmReady().wasm_compute_power_value_totals(
+    JSON.stringify(cards),
+    JSON.stringify(config),
+  );
+  return parseWasmJson<Record<PowerName, number>>(raw);
+};
+
+export const computePowerValueDelta = (
+  cards: readonly CardDef[],
+  config: DeckGenerationConfig = DEFAULT_DECK_CONFIG,
+): number =>
+  ensureWasmReady().wasm_compute_power_value_delta(JSON.stringify(cards), JSON.stringify(config));
+
 export const createDeckGenerator = (store?: DeckStore): DeckGenerator => ({
   getOrCreateDeck(seed: string, configOverrides?: Partial<DeckGenerationConfig>): GeneratedDeck {
     const config = resolveDeckConfig(configOverrides);

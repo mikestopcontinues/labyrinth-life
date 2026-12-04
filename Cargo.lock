@@ -3616,6 +3616,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "labyrinth-wasm"
+version = "0.1.0"
+dependencies = [
+ "labyrinth-az",
+ "labyrinth-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

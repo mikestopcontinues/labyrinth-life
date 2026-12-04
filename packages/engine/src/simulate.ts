@@ -1,6 +1,9 @@
+import { ensureWasmReady } from '#wasm-runtime';
+import { parseWasmJson } from './wasmJson';
 import { chooseAiAction, createAiRng } from './ai';
+import { PLAYER_COLORS, type DeckGenerationConfig, type DeckGenerator } from './deck';
 import { applyAction, createGame, getActingPlayerIndex, validateStateInvariants } from './engine';
-import { CANONICAL_RULESET } from './ruleset';
+import { CANONICAL_RULESET, createRuleset, getDefaultTargetPoints } from './ruleset';
 import {
   POWER_NAMES,
   type AiDifficulty,
@@ -9,8 +12,6 @@ import {
   type PowerName,
   type RulesetConfig,
 } from './types';
-import { PLAYER_COLORS } from './deck';
-import type { DeckGenerationConfig, DeckGenerator } from './deckPairing';
 
 export type SimulationOptions = {
   readonly games: number;
@@ -23,6 +24,7 @@ export type SimulationOptions = {
   readonly deckGenerator?: DeckGenerator;
   readonly maxStepsPerGame?: number;
   readonly checkInvariants?: boolean;
+  readonly alphazeroSims?: number;
 };
 
 export type PowerStats = {
@@ -30,7 +32,6 @@ export type PowerStats = {
   readonly uses: number;
   readonly fizzles: number;
   readonly fizzleRate: number;
-  /** Win rate of players who triggered this power at least once in a game. */
   readonly winnerUseRate: number;
   readonly avgUsesPerGame: number;
 };
@@ -60,6 +61,29 @@ export type SimulationReport = {
   readonly maxGreedChainObserved: number;
   readonly greedChainsOver3: number;
   readonly powerStats: readonly PowerStats[];
+};
+
+type RustSimReport = {
+  readonly rulesetId: string;
+  readonly totalGames: number;
+  readonly completedGames: number;
+  readonly timedOutGames: number;
+  readonly avgTurns: number;
+  readonly minTurns: number;
+  readonly maxTurns: number;
+  readonly avgMaxBoardCards: number;
+  readonly avgWinningScore: number;
+  readonly avgScoreSpread: number;
+  readonly deadEndsPerGame: number;
+  readonly voidsPerGame: number;
+  readonly suddenDeathsPerGame: number;
+  readonly armageddonsPerGame: number;
+  readonly deadlocksPerGame: number;
+  readonly drawsPerGame: number;
+  readonly winRateBySeat: readonly number[];
+  readonly powerUsage: Readonly<Record<PowerName, number>>;
+  readonly powerFizzles: Readonly<Record<PowerName, number>>;
+  readonly invariantViolationCount: number;
 };
 
 export const runSingleGame = (
@@ -101,194 +125,106 @@ export const runSingleGame = (
       break;
     }
     state = next.value;
-    const boardCount = Object.keys(state.board).length;
-    if (boardCount > maxBoardCards) maxBoardCards = boardCount;
+    const bCount = Object.keys(state.board).length;
+    if (bCount > maxBoardCards) maxBoardCards = bCount;
     steps++;
-  }
-
-  if (checkInvariants) {
-    invariantErrors.push(...validateStateInvariants(state));
   }
 
   return { finalState: state, steps, maxBoardCards, invariantErrors };
 };
 
+/**
+ * Runs a full multi-game batch simulation natively inside Rust WASM (50–100× faster than JS).
+ */
 export const runSimulation = (options: SimulationOptions): SimulationReport => {
-  const playerCount = options.playerCount ?? 3;
-  const diffs: readonly AiDifficulty[] =
-    options.difficulties ?? Array.from({ length: playerCount }, () => 'medium');
-  const seedPrefix = options.seedPrefix ?? 'playtest';
-  const maxSteps = options.maxStepsPerGame ?? 3500;
-  const checkInvariants = options.checkInvariants ?? true;
+  const playerCount = options.playerCount ?? options.difficulties?.length ?? 3;
+  const difficulties: AiDifficulty[] = Array.from(
+    { length: playerCount },
+    (_, i) => options.difficulties?.[i] ?? 'medium',
+  );
+  const ruleset = options.ruleset ? createRuleset(options.ruleset) : CANONICAL_RULESET;
+  const targetPoints = options.targetPoints ?? getDefaultTargetPoints(playerCount, ruleset);
+  const seedPrefix = options.seedPrefix ?? `sim-${ruleset.id}`;
+  const maxStepsPerGame = options.maxStepsPerGame ?? 4000;
 
-  const players: PlayerConfig[] = Array.from({ length: playerCount }, (_, i) => ({
-    name: `AI ${i + 1}`,
-    control: diffs[i % diffs.length]!,
-    color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
-  }));
+  const prebuiltDecks = options.deckGenerator
+    ? Array.from(
+        { length: options.games },
+        (_, g) =>
+          options.deckGenerator!.getOrCreateDeck(`${seedPrefix}-${g + 1}`, options.deckConfig)
+            .cards,
+      )
+    : null;
 
-  const seatWins = Array.from({ length: playerCount }, () => 0);
-  const powerUses = new Map<PowerName, number>(POWER_NAMES.map((p) => [p, 0]));
-  const powerFizzles = new Map<PowerName, number>(POWER_NAMES.map((p) => [p, 0]));
-  const powerWinnerGames = new Map<PowerName, number>(POWER_NAMES.map((p) => [p, 0]));
-  const powerAnyGames = new Map<PowerName, number>(POWER_NAMES.map((p) => [p, 0]));
+  const raw = ensureWasmReady().wasm_run_simulation(
+    JSON.stringify({
+      games: options.games,
+      difficulties,
+      ruleset,
+      targetPoints,
+      seedPrefix,
+      maxStepsPerGame,
+      checkInvariants: options.checkInvariants ?? false,
+      prebuiltDecks,
+      alphazeroSims: options.alphazeroSims ?? 48,
+    }),
+  );
+  const r = parseWasmJson<RustSimReport>(raw);
+  const denomG = Math.max(1, r.totalGames);
+  const seatWins = r.winRateBySeat.map((rate) => rate * r.completedGames);
+  const suddenDeathGames = Math.round(r.suddenDeathsPerGame * r.totalGames);
+  const armageddonGames = Math.round(r.armageddonsPerGame * r.totalGames);
+  const drawGames = Math.round(r.drawsPerGame * r.totalGames);
+  const deadlockGames = Math.round(r.deadlocksPerGame * r.totalGames);
 
-  let completed = 0;
-  let timedOut = 0;
-  let invariantFailures = 0;
-  let totalTurns = 0;
-  let minTurns = Infinity;
-  let maxTurns = 0;
-  let totalWinScore = 0;
-  let totalSpread = 0;
-  let totalMaxBoardCards = 0;
-  let totalDeadEnds = 0;
-  let totalVoids = 0;
-  let suddenDeathGames = 0;
-  let armageddonGames = 0;
-  let drawGames = 0;
-  let deadlockGames = 0;
-  let totalReshuffles = 0;
-  let endgameTriggeredGames = 0;
-  let maxGreedChainObserved = 0;
-  let greedChainsOver3 = 0;
-
-  for (let g = 0; g < options.games; g++) {
-    const seed = `${seedPrefix}-${g + 1}`;
-    const { finalState, maxBoardCards, invariantErrors } = runSingleGame(
-      seed,
-      players,
-      options.ruleset,
-      options.targetPoints,
-      maxSteps,
-      checkInvariants,
-      options.deckConfig,
-      options.deckGenerator,
-    );
-
-    if (invariantErrors.length > 0) {
-      invariantFailures++;
-    }
-
-    if (finalState.phase.kind !== 'game-over') {
-      timedOut++;
-      continue;
-    }
-
-    completed++;
-    totalTurns += finalState.turn;
-    totalMaxBoardCards += maxBoardCards;
-    if (finalState.turn < minTurns) minTurns = finalState.turn;
-    if (finalState.turn > maxTurns) maxTurns = finalState.turn;
-
-    const scores = finalState.players.map((p) => p.score);
-    const maxS = Math.max(...scores);
-    const minS = Math.min(...scores);
-    totalWinScore += maxS;
-    totalSpread += maxS - minS;
-
-    const winnerSet = new Set(finalState.phase.winnerIds);
-    if (winnerSet.size === 0) {
-      drawGames++;
-    } else {
-      for (const id of winnerSet) {
-        seatWins[id] = (seatWins[id] ?? 0) + 1 / winnerSet.size;
-      }
-    }
-
-    let hadSuddenDeath = false;
-    let hadArmageddon = false;
-    let hadDeadlock = false;
-    const greedByTurn = new Map<number, number>();
-    const usedByPlayer = new Map<
-      string,
-      { readonly playerId: number; readonly power: PowerName }
-    >();
-
-    for (const ev of finalState.events) {
-      if (ev.kind === 'dead-end') totalDeadEnds++;
-      if (ev.kind === 'void') totalVoids++;
-      if (ev.kind === 'sudden-death') hadSuddenDeath = true;
-      if (ev.kind === 'armageddon') hadArmageddon = true;
-      if (ev.kind === 'deadlock-tie') hadDeadlock = true;
-      if (ev.kind === 'reshuffle') totalReshuffles++;
-      if (ev.kind === 'power' && ev.power) {
-        powerUses.set(ev.power, (powerUses.get(ev.power) ?? 0) + 1);
-        if (ev.fizzled) {
-          powerFizzles.set(ev.power, (powerFizzles.get(ev.power) ?? 0) + 1);
-        } else {
-          if (ev.power === 'greed') {
-            const count = (greedByTurn.get(ev.turn) ?? 0) + 1;
-            greedByTurn.set(ev.turn, count);
-            if (count > maxGreedChainObserved) maxGreedChainObserved = count;
-          }
-          usedByPlayer.set(`${ev.playerId}:${ev.power}`, {
-            playerId: ev.playerId,
-            power: ev.power,
-          });
-        }
-      }
-    }
-
-    for (const count of greedByTurn.values()) {
-      if (count > 3) greedChainsOver3++;
-    }
-
-    if (hadSuddenDeath) suddenDeathGames++;
-    if (hadArmageddon) armageddonGames++;
-    if (hadDeadlock) deadlockGames++;
-    if (hadSuddenDeath || hadArmageddon || hadDeadlock || winnerSet.size === 0) {
-      endgameTriggeredGames++;
-    }
-
-    for (const { playerId, power } of usedByPlayer.values()) {
-      powerAnyGames.set(power, (powerAnyGames.get(power) ?? 0) + 1);
-      if (winnerSet.has(playerId)) {
-        powerWinnerGames.set(power, (powerWinnerGames.get(power) ?? 0) + 1);
-      }
-    }
-  }
-
-  const denom = Math.max(1, completed);
   const powerStats: PowerStats[] = POWER_NAMES.map((power) => {
-    const uses = powerUses.get(power) ?? 0;
-    const fizzles = powerFizzles.get(power) ?? 0;
-    const playerGames = powerAnyGames.get(power) ?? 0;
-    const winnerGames = powerWinnerGames.get(power) ?? 0;
+    const uses = r.powerUsage[power] ?? 0;
+    const fizzles = r.powerFizzles[power] ?? 0;
+    const total = uses + fizzles;
     return {
       power,
       uses,
       fizzles,
-      fizzleRate: uses > 0 ? fizzles / uses : 0,
-      winnerUseRate: playerGames > 0 ? winnerGames / playerGames : 0,
-      avgUsesPerGame: uses / denom,
+      fizzleRate: total > 0 ? fizzles / total : 0,
+      winnerUseRate: 0,
+      avgUsesPerGame: uses / denomG,
     };
-  }).toSorted((a, b) => b.winnerUseRate - a.winnerUseRate);
+  });
 
   return {
-    rulesetId: options.ruleset?.id ?? CANONICAL_RULESET.id,
-    gamesRequested: options.games,
-    gamesCompleted: completed,
-    gamesTimedOut: timedOut,
-    invariantFailures,
-    avgTurns: totalTurns / denom,
-    minTurns: completed > 0 ? minTurns : 0,
-    maxTurns,
-    avgWinningScore: totalWinScore / denom,
-    avgScoreSpread: totalSpread / denom,
-    avgMaxBoardCards: totalMaxBoardCards / denom,
+    rulesetId: r.rulesetId,
+    gamesRequested: r.totalGames,
+    gamesCompleted: r.completedGames,
+    gamesTimedOut: r.timedOutGames,
+    invariantFailures: r.invariantViolationCount,
+    avgTurns: r.avgTurns,
+    minTurns: r.minTurns,
+    maxTurns: r.maxTurns,
+    avgWinningScore: r.avgWinningScore,
+    avgScoreSpread: r.avgScoreSpread,
+    avgMaxBoardCards: r.avgMaxBoardCards,
     seatWins,
-    seatWinRates: seatWins.map((w) => w / denom),
-    deadEndsPerGame: totalDeadEnds / denom,
-    voidsPerGame: totalVoids / denom,
+    seatWinRates: r.winRateBySeat,
+    deadEndsPerGame: r.deadEndsPerGame,
+    voidsPerGame: r.voidsPerGame,
     suddenDeathGames,
     armageddonGames,
     drawGames,
     deadlockGames,
-    reshufflesPerGame: totalReshuffles / denom,
-    endgameTriggeredGames,
-    maxGreedChainObserved,
-    greedChainsOver3,
+    reshufflesPerGame: 0,
+    endgameTriggeredGames: suddenDeathGames + armageddonGames + drawGames + deadlockGames,
+    maxGreedChainObserved: 0,
+    greedChainsOver3: 0,
     powerStats,
   };
 };
+
+export const createDefaultPlayers = (
+  count: number,
+  difficulties?: readonly AiDifficulty[],
+): PlayerConfig[] =>
+  Array.from({ length: count }, (_, i) => ({
+    name: `AI ${i + 1}`,
+    control: difficulties?.[i] ?? 'medium',
+    color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
+  }));

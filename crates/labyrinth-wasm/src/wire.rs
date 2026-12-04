@@ -1,0 +1,941 @@
+use labyrinth_core::deck::DeckGenerationConfig;
+use labyrinth_core::roles::CANONICAL_ROLE_NAMES;
+use labyrinth_core::types::{
+    ActiveMoveContext, AfterMove, CardDef, CardId, CommandController, ConnectivityMode,
+    DeadlockMode, DeckExhaustionMode, EdgeIdx, ExhaustionChoice, ExhaustionResume, ExplorerState,
+    Facing, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
+    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
+    PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TileLoop, TilePos,
+    VoidOnEmptyDeck,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub fn coord_key(c: HexCoord) -> String {
+    format!("{},{}", c.q, c.r)
+}
+
+pub fn parse_coord_key(key: &str) -> Result<HexCoord, String> {
+    let mut parts = key.split(',');
+    let q: i16 = parts
+        .next()
+        .ok_or_else(|| format!("invalid coord key: {key}"))?
+        .parse()
+        .map_err(|_| format!("invalid q in coord key: {key}"))?;
+    let r: i16 = parts
+        .next()
+        .ok_or_else(|| format!("invalid coord key: {key}"))?
+        .parse()
+        .map_err(|_| format!("invalid r in coord key: {key}"))?;
+    Ok(HexCoord::new(q, r))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDeckConfig {
+    #[serde(default = "default_max_delta")]
+    pub max_delta: f64,
+    #[serde(default = "default_max_tries")]
+    pub max_tries: usize,
+    #[serde(default = "default_span_value")]
+    pub span_value: f64,
+    #[serde(default = "default_exit_value")]
+    pub exit_value: f64,
+}
+
+fn default_max_delta() -> f64 { 1.0 }
+fn default_max_tries() -> usize { 10 }
+fn default_span_value() -> f64 { 1.0 }
+fn default_exit_value() -> f64 { 1.5 }
+
+impl From<&WireDeckConfig> for DeckGenerationConfig {
+    fn from(w: &WireDeckConfig) -> Self {
+        Self {
+            max_delta: w.max_delta,
+            max_tries: w.max_tries,
+            span_value: w.span_value,
+            exit_value: w.exit_value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireCardDef {
+    pub id: CardId,
+    pub role_name: String,
+    pub powers: [Power; 2],
+    pub tiles: TileLoop,
+    pub role_spin: u8,
+}
+
+impl From<&CardDef> for WireCardDef {
+    fn from(c: &CardDef) -> Self {
+        let idx = (c.id as usize) - 1;
+        Self {
+            id: c.id,
+            role_name: CANONICAL_ROLE_NAMES[idx].to_string(),
+            powers: c.powers,
+            tiles: c.tiles,
+            role_spin: if idx % 2 == 0 { 0 } else { 1 },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireGeneratedDeck {
+    pub seed: String,
+    pub config: WireDeckConfig,
+    pub cards: Vec<WireCardDef>,
+    pub power_value_delta: f64,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireTilePos {
+    pub card_key: String,
+    pub world_edge: EdgeIdx,
+    pub portal: labyrinth_core::Portal,
+}
+
+impl WireTilePos {
+    pub fn from_core(p: TilePos) -> Self {
+        Self {
+            card_key: coord_key(p.coord),
+            world_edge: p.world_edge,
+            portal: p.portal,
+        }
+    }
+
+    pub fn to_core(&self) -> Result<TilePos, String> {
+        Ok(TilePos {
+            coord: parse_coord_key(&self.card_key)?,
+            world_edge: self.world_edge,
+            portal: self.portal,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireExplorerState {
+    pub pos: WireTilePos,
+    pub facing: Facing,
+}
+
+impl WireExplorerState {
+    pub fn from_core(e: ExplorerState) -> Self {
+        Self {
+            pos: WireTilePos::from_core(e.pos),
+            facing: e.facing,
+        }
+    }
+
+    pub fn to_core(&self) -> Result<ExplorerState, String> {
+        Ok(ExplorerState {
+            pos: self.pos.to_core()?,
+            facing: self.facing,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePlacedCard {
+    pub card_id: CardId,
+    pub coord: HexCoord,
+    pub rotation: EdgeIdx,
+    pub under_stack: Vec<CardId>,
+}
+
+impl WirePlacedCard {
+    pub fn from_core(p: &PlacedCard) -> Self {
+        Self {
+            card_id: p.card_id,
+            coord: p.coord,
+            rotation: p.rotation,
+            under_stack: p.under_stack.clone(),
+        }
+    }
+
+    pub fn to_core(&self) -> PlacedCard {
+        PlacedCard {
+            card_id: self.card_id,
+            coord: self.coord,
+            rotation: self.rotation,
+            under_stack: self.under_stack.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePlayerConfig {
+    pub name: String,
+    pub control: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePlayerState {
+    pub id: PlayerId,
+    pub name: String,
+    pub control: String,
+    pub color: String,
+    pub score: i16,
+    pub goal_card_id: Option<CardId>,
+    pub hand: Vec<CardId>,
+    pub explorer: Option<WireExplorerState>,
+    pub last_score_change_turn: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRulesetConfig {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub steps_per_move: u8,
+    pub gusto_steps: u8,
+    pub command_steps: u8,
+    pub match_points: i16,
+    pub mismatch_points: i16,
+    pub dead_end_penalty: i16,
+    pub allow_negative_scores: bool,
+    pub initial_hand_size: u8,
+    pub target_points_by_player_count: BTreeMap<String, i16>,
+    pub connectivity_mode: ConnectivityMode,
+    pub reorient_must_flip: bool,
+    pub power_chain_mode: PowerChainMode,
+    pub max_chain_depth: Option<u8>,
+    pub command_controller: CommandController,
+    pub command_can_win_on_other_turn: bool,
+    pub stealth_scoring: StealthScoring,
+    pub stealth_allow_revisit_card: bool,
+    pub deck_exhaustion_mode: DeckExhaustionMode,
+    pub void_on_empty_deck: VoidOnEmptyDeck,
+    pub greed_chain_limit: Option<u8>,
+    pub deadlock_mode: DeadlockMode,
+    pub placement_overflow_mode: PlacementOverflowMode,
+    pub infinite_playmat: bool,
+    pub board_radius_limit: Option<i16>,
+    pub disabled_powers: Vec<Power>,
+}
+
+impl WireRulesetConfig {
+    pub fn to_core(&self) -> RulesetConfig {
+        let mut disabled_mask = 0u16;
+        for &p in &self.disabled_powers {
+            disabled_mask |= p.bit();
+        }
+        RulesetConfig {
+            steps_per_move: self.steps_per_move,
+            gusto_steps: self.gusto_steps,
+            command_steps: self.command_steps,
+            match_points: self.match_points,
+            mismatch_points: self.mismatch_points,
+            dead_end_penalty: self.dead_end_penalty,
+            allow_negative_scores: self.allow_negative_scores,
+            initial_hand_size: self.initial_hand_size,
+            connectivity_mode: self.connectivity_mode,
+            reorient_must_flip: self.reorient_must_flip,
+            power_chain_mode: self.power_chain_mode,
+            max_chain_depth: self.max_chain_depth,
+            command_controller: self.command_controller,
+            command_can_win_on_other_turn: self.command_can_win_on_other_turn,
+            stealth_scoring: self.stealth_scoring,
+            stealth_allow_revisit_card: self.stealth_allow_revisit_card,
+            deck_exhaustion_mode: self.deck_exhaustion_mode,
+            void_on_empty_deck: self.void_on_empty_deck,
+            greed_chain_limit: self.greed_chain_limit,
+            deadlock_mode: self.deadlock_mode,
+            placement_overflow_mode: self.placement_overflow_mode,
+            infinite_playmat: self.infinite_playmat,
+            board_radius_limit: self.board_radius_limit,
+            disabled_powers_mask: disabled_mask,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireActiveMoveContext {
+    pub target_player_id: PlayerId,
+    pub controller_player_id: PlayerId,
+    pub steps_remaining: u8,
+    pub after_move: WireAfterMove,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WireAfterMove {
+    PlayCard,
+    FinishPower,
+    EndTurn,
+}
+
+impl From<AfterMove> for WireAfterMove {
+    fn from(a: AfterMove) -> Self {
+        match a {
+            AfterMove::PlayCard => WireAfterMove::PlayCard,
+            AfterMove::FinishPower => WireAfterMove::FinishPower,
+            AfterMove::EndTurn => WireAfterMove::EndTurn,
+        }
+    }
+}
+
+impl From<WireAfterMove> for AfterMove {
+    fn from(a: WireAfterMove) -> Self {
+        match a {
+            WireAfterMove::PlayCard => AfterMove::PlayCard,
+            WireAfterMove::FinishPower => AfterMove::FinishPower,
+            WireAfterMove::EndTurn => AfterMove::EndTurn,
+        }
+    }
+}
+
+impl WireActiveMoveContext {
+    pub fn from_core(m: ActiveMoveContext) -> Self {
+        Self {
+            target_player_id: m.target_player_id,
+            controller_player_id: m.controller_player_id,
+            steps_remaining: m.steps_remaining,
+            after_move: m.after_move.into(),
+        }
+    }
+
+    pub fn to_core(&self) -> ActiveMoveContext {
+        ActiveMoveContext {
+            target_player_id: self.target_player_id,
+            controller_player_id: self.controller_player_id,
+            steps_remaining: self.steps_remaining,
+            after_move: self.after_move.into(),
+        }
+    }
+}
+
+fn format_source_key(src: PowerSourceKey) -> String {
+    match src {
+        PowerSourceKey::Played(id) => format!("played:{id}"),
+        PowerSourceKey::Faith(id) => format!("faith:{id}"),
+        PowerSourceKey::Wit(c) => format!("wit:{}", coord_key(c)),
+        PowerSourceKey::Lust(id) => format!("lust:{id}"),
+    }
+}
+
+fn parse_source_key(s: &str) -> Result<PowerSourceKey, String> {
+    if let Some(rest) = s.strip_prefix("played:") {
+        Ok(PowerSourceKey::Played(rest.parse().map_err(|_| format!("bad source {s}"))?))
+    } else if let Some(rest) = s.strip_prefix("faith:") {
+        Ok(PowerSourceKey::Faith(rest.parse().map_err(|_| format!("bad source {s}"))?))
+    } else if let Some(rest) = s.strip_prefix("wit:") {
+        Ok(PowerSourceKey::Wit(parse_coord_key(rest)?))
+    } else if let Some(rest) = s.strip_prefix("lust:") {
+        Ok(PowerSourceKey::Lust(rest.parse().map_err(|_| format!("bad source {s}"))?))
+    } else {
+        Err(format!("unknown power source key: {s}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePendingPowerContext {
+    pub power: Power,
+    pub source_key: String,
+    pub chain_sources: Vec<String>,
+    pub chain_powers: Vec<Power>,
+    pub greed_depth: u8,
+}
+
+impl WirePendingPowerContext {
+    pub fn from_core(p: &PendingPowerContext) -> Self {
+        let mut chain_powers = Vec::new();
+        for pw in Power::ALL {
+            if (p.chain_powers_mask & pw.bit()) != 0 {
+                chain_powers.push(pw);
+            }
+        }
+        Self {
+            power: p.power,
+            source_key: format_source_key(p.source_key),
+            chain_sources: p.chain_sources.iter().map(|&s| format_source_key(s)).collect(),
+            chain_powers,
+            greed_depth: p.greed_depth,
+        }
+    }
+
+    pub fn to_core(&self) -> Result<PendingPowerContext, String> {
+        let mut mask = 0u16;
+        for &pw in &self.chain_powers {
+            mask |= pw.bit();
+        }
+        let mut sources = Vec::with_capacity(self.chain_sources.len());
+        for s in &self.chain_sources {
+            sources.push(parse_source_key(s)?);
+        }
+        Ok(PendingPowerContext {
+            power: self.power,
+            source_key: parse_source_key(&self.source_key)?,
+            chain_sources: sources,
+            chain_powers_mask: mask,
+            greed_depth: self.greed_depth,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WireExhaustionResume {
+    EndTurn,
+    #[serde(rename_all = "camelCase")]
+    GreedBonus { greed_depth: u8 },
+    #[serde(rename_all = "camelCase")]
+    VoidGoal { player_id: PlayerId, #[serde(rename = "move")] mv: WireActiveMoveContext },
+    #[serde(rename_all = "camelCase")]
+    LuckDraw { remaining: u8, is_greed_bonus: bool },
+    #[serde(rename_all = "camelCase")]
+    PhilosophyDraw { is_greed_bonus: bool },
+}
+
+impl WireExhaustionResume {
+    pub fn from_core(r: ExhaustionResume) -> Self {
+        match r {
+            ExhaustionResume::EndTurn => Self::EndTurn,
+            ExhaustionResume::GreedBonus { greed_depth } => Self::GreedBonus { greed_depth },
+            ExhaustionResume::VoidGoal { player_id, mv } => Self::VoidGoal {
+                player_id,
+                mv: WireActiveMoveContext::from_core(mv),
+            },
+            ExhaustionResume::LuckDraw { remaining, is_greed_bonus } => {
+                Self::LuckDraw { remaining, is_greed_bonus }
+            }
+            ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
+                Self::PhilosophyDraw { is_greed_bonus }
+            }
+        }
+    }
+
+    pub fn to_core(&self) -> ExhaustionResume {
+        match self {
+            Self::EndTurn => ExhaustionResume::EndTurn,
+            Self::GreedBonus { greed_depth } => ExhaustionResume::GreedBonus {
+                greed_depth: *greed_depth,
+            },
+            Self::VoidGoal { player_id, mv } => ExhaustionResume::VoidGoal {
+                player_id: *player_id,
+                mv: mv.to_core(),
+            },
+            Self::LuckDraw { remaining, is_greed_bonus } => ExhaustionResume::LuckDraw {
+                remaining: *remaining,
+                is_greed_bonus: *is_greed_bonus,
+            },
+            Self::PhilosophyDraw { is_greed_bonus } => ExhaustionResume::PhilosophyDraw {
+                is_greed_bonus: *is_greed_bonus,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum WireGamePhase {
+    #[serde(rename_all = "camelCase")]
+    SetupGoal { player_index: PlayerId },
+    #[serde(rename_all = "camelCase")]
+    SetupPlace { player_index: PlayerId },
+    #[serde(rename_all = "camelCase")]
+    SetupExplorer { player_index: PlayerId },
+    #[serde(rename_all = "camelCase")]
+    Move { #[serde(rename = "move")] mv: WireActiveMoveContext },
+    #[serde(rename_all = "camelCase")]
+    PlayCard { is_greed_bonus: bool, greed_depth: u8 },
+    #[serde(rename_all = "camelCase")]
+    ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
+    #[serde(rename_all = "camelCase")]
+    ResolvePower { pending: WirePendingPowerContext, is_greed_bonus: bool },
+    #[serde(rename_all = "camelCase")]
+    DrawExhausted { decider_player_id: PlayerId, resume: WireExhaustionResume },
+    #[serde(rename_all = "camelCase")]
+    GameOver { winner_ids: Vec<PlayerId>, reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireGameEvent {
+    pub seq: u32,
+    pub turn: u32,
+    pub player_id: PlayerId,
+    pub kind: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power: Option<Power>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fizzled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub points_delta: Option<i16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireGameState {
+    pub seed: String,
+    pub rng_state: u32,
+    pub ruleset: WireRulesetConfig,
+    pub target_points: i16,
+    pub cards_by_id: BTreeMap<String, WireCardDef>,
+    pub draw_pile: Vec<CardId>,
+    pub discard_pile: Vec<CardId>,
+    pub board: BTreeMap<String, WirePlacedCard>,
+    pub players: Vec<WirePlayerState>,
+    pub active_player_index: PlayerId,
+    pub turn: u32,
+    pub sudden_death: bool,
+    pub phase: WireGamePhase,
+    pub events: Vec<WireGameEvent>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WireExhaustionModeChoice {
+    SuddenDeath,
+    Armageddon,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum WireGameAction {
+    #[serde(rename_all = "camelCase")]
+    SetupGoal { card_id: CardId },
+    #[serde(rename_all = "camelCase")]
+    SetupPlace { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    SetupExplorer { pos: WireTilePos, facing: Facing },
+    #[serde(rename_all = "camelCase")]
+    StepMove { #[serde(skip_serializing_if = "Option::is_none")] branch: Option<labyrinth_core::Portal> },
+    #[serde(rename_all = "camelCase")]
+    PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    ChoosePower { power: Power },
+    PowerFizzle,
+    #[serde(rename_all = "camelCase")]
+    PowerCuriosity { facing: Facing },
+    #[serde(rename_all = "camelCase")]
+    PowerCharm { target_player_id: PlayerId, facing: Facing },
+    PowerGusto,
+    #[serde(rename_all = "camelCase")]
+    PowerCommand { target_player_id: PlayerId },
+    #[serde(rename_all = "camelCase")]
+    PowerStealth { dest: WireTilePos, facing: Facing },
+    #[serde(rename_all = "camelCase")]
+    PowerLogic { card_key: String, rotation: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    PowerBrawn { from_key: String, to_coord: HexCoord, rotation: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    PowerDeviance { key_a: String, key_b: String, rotation_a: EdgeIdx, rotation_b: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    PowerCreativity { hand_card_id: CardId, target_key: String, rotation: EdgeIdx },
+    #[serde(rename_all = "camelCase")]
+    PowerKnowHow { card_key: String },
+    PowerLuck,
+    #[serde(rename_all = "camelCase")]
+    PowerPhilosophy { new_goal_card_id: CardId },
+    #[serde(rename_all = "camelCase")]
+    PowerFaith { power: Power },
+    #[serde(rename_all = "camelCase")]
+    PowerWit { power: Power },
+    PowerGreed,
+    #[serde(rename_all = "camelCase")]
+    PowerLust { hand_card_id: CardId, power: Power },
+    #[serde(rename_all = "camelCase")]
+    ChooseExhaustion { mode: WireExhaustionModeChoice },
+}
+
+impl WireGameAction {
+    pub fn from_core(a: GameAction) -> Self {
+        match a {
+            GameAction::SetupGoal { card_id } => Self::SetupGoal { card_id },
+            GameAction::SetupPlace { card_id, coord, rotation } => {
+                Self::SetupPlace { card_id, coord, rotation }
+            }
+            GameAction::SetupExplorer { pos, facing } => Self::SetupExplorer {
+                pos: WireTilePos::from_core(pos),
+                facing,
+            },
+            GameAction::StepMove { branch } => Self::StepMove { branch },
+            GameAction::PlayCard { card_id, coord, rotation } => {
+                Self::PlayCard { card_id, coord, rotation }
+            }
+            GameAction::ChoosePower { power } => Self::ChoosePower { power },
+            GameAction::PowerFizzle => Self::PowerFizzle,
+            GameAction::PowerCuriosity { facing } => Self::PowerCuriosity { facing },
+            GameAction::PowerCharm { target_player_id, facing } => {
+                Self::PowerCharm { target_player_id, facing }
+            }
+            GameAction::PowerGusto => Self::PowerGusto,
+            GameAction::PowerCommand { target_player_id } => {
+                Self::PowerCommand { target_player_id }
+            }
+            GameAction::PowerStealth { dest, facing } => Self::PowerStealth {
+                dest: WireTilePos::from_core(dest),
+                facing,
+            },
+            GameAction::PowerLogic { coord, rotation } => Self::PowerLogic {
+                card_key: coord_key(coord),
+                rotation,
+            },
+            GameAction::PowerBrawn { from, to, rotation } => Self::PowerBrawn {
+                from_key: coord_key(from),
+                to_coord: to,
+                rotation,
+            },
+            GameAction::PowerDeviance { coord_a, coord_b, rotation_a, rotation_b } => {
+                Self::PowerDeviance {
+                    key_a: coord_key(coord_a),
+                    key_b: coord_key(coord_b),
+                    rotation_a,
+                    rotation_b,
+                }
+            }
+            GameAction::PowerCreativity { hand_card_id, target, rotation } => {
+                Self::PowerCreativity {
+                    hand_card_id,
+                    target_key: coord_key(target),
+                    rotation,
+                }
+            }
+            GameAction::PowerKnowHow { coord } => Self::PowerKnowHow {
+                card_key: coord_key(coord),
+            },
+            GameAction::PowerLuck => Self::PowerLuck,
+            GameAction::PowerPhilosophy { new_goal_card_id } => {
+                Self::PowerPhilosophy { new_goal_card_id }
+            }
+            GameAction::PowerFaith { power } => Self::PowerFaith { power },
+            GameAction::PowerWit { power } => Self::PowerWit { power },
+            GameAction::PowerGreed => Self::PowerGreed,
+            GameAction::PowerLust { hand_card_id, power } => {
+                Self::PowerLust { hand_card_id, power }
+            }
+            GameAction::ChooseExhaustion { mode } => Self::ChooseExhaustion {
+                mode: match mode {
+                    ExhaustionChoice::SuddenDeath => WireExhaustionModeChoice::SuddenDeath,
+                    ExhaustionChoice::Armageddon => WireExhaustionModeChoice::Armageddon,
+                },
+            },
+        }
+    }
+
+    pub fn to_core(&self) -> Result<GameAction, String> {
+        Ok(match self {
+            Self::SetupGoal { card_id } => GameAction::SetupGoal { card_id: *card_id },
+            Self::SetupPlace { card_id, coord, rotation } => GameAction::SetupPlace {
+                card_id: *card_id,
+                coord: *coord,
+                rotation: *rotation,
+            },
+            Self::SetupExplorer { pos, facing } => GameAction::SetupExplorer {
+                pos: pos.to_core()?,
+                facing: *facing,
+            },
+            Self::StepMove { branch } => GameAction::StepMove { branch: *branch },
+            Self::PlayCard { card_id, coord, rotation } => GameAction::PlayCard {
+                card_id: *card_id,
+                coord: *coord,
+                rotation: *rotation,
+            },
+            Self::ChoosePower { power } => GameAction::ChoosePower { power: *power },
+            Self::PowerFizzle => GameAction::PowerFizzle,
+            Self::PowerCuriosity { facing } => GameAction::PowerCuriosity { facing: *facing },
+            Self::PowerCharm { target_player_id, facing } => GameAction::PowerCharm {
+                target_player_id: *target_player_id,
+                facing: *facing,
+            },
+            Self::PowerGusto => GameAction::PowerGusto,
+            Self::PowerCommand { target_player_id } => GameAction::PowerCommand {
+                target_player_id: *target_player_id,
+            },
+            Self::PowerStealth { dest, facing } => GameAction::PowerStealth {
+                dest: dest.to_core()?,
+                facing: *facing,
+            },
+            Self::PowerLogic { card_key, rotation } => GameAction::PowerLogic {
+                coord: parse_coord_key(card_key)?,
+                rotation: *rotation,
+            },
+            Self::PowerBrawn { from_key, to_coord, rotation } => GameAction::PowerBrawn {
+                from: parse_coord_key(from_key)?,
+                to: *to_coord,
+                rotation: *rotation,
+            },
+            Self::PowerDeviance { key_a, key_b, rotation_a, rotation_b } => {
+                GameAction::PowerDeviance {
+                    coord_a: parse_coord_key(key_a)?,
+                    coord_b: parse_coord_key(key_b)?,
+                    rotation_a: *rotation_a,
+                    rotation_b: *rotation_b,
+                }
+            }
+            Self::PowerCreativity { hand_card_id, target_key, rotation } => {
+                GameAction::PowerCreativity {
+                    hand_card_id: *hand_card_id,
+                    target: parse_coord_key(target_key)?,
+                    rotation: *rotation,
+                }
+            }
+            Self::PowerKnowHow { card_key } => GameAction::PowerKnowHow {
+                coord: parse_coord_key(card_key)?,
+            },
+            Self::PowerLuck => GameAction::PowerLuck,
+            Self::PowerPhilosophy { new_goal_card_id } => GameAction::PowerPhilosophy {
+                new_goal_card_id: *new_goal_card_id,
+            },
+            Self::PowerFaith { power } => GameAction::PowerFaith { power: *power },
+            Self::PowerWit { power } => GameAction::PowerWit { power: *power },
+            Self::PowerGreed => GameAction::PowerGreed,
+            Self::PowerLust { hand_card_id, power } => GameAction::PowerLust {
+                hand_card_id: *hand_card_id,
+                power: *power,
+            },
+            Self::ChooseExhaustion { mode } => GameAction::ChooseExhaustion {
+                mode: match mode {
+                    WireExhaustionModeChoice::SuddenDeath => ExhaustionChoice::SuddenDeath,
+                    WireExhaustionModeChoice::Armageddon => ExhaustionChoice::Armageddon,
+                },
+            },
+        })
+    }
+}
+
+pub fn wire_cards_to_array(cards_by_id: &BTreeMap<String, WireCardDef>) -> Result<Arc<[CardDef; 120]>, String> {
+    let mut vec = Vec::with_capacity(120);
+    for id in 1u8..=120 {
+        let key = id.to_string();
+        if let Some(wc) = cards_by_id.get(&key) {
+            vec.push(CardDef {
+                id: wc.id,
+                powers: wc.powers,
+                tiles: wc.tiles,
+            });
+        } else {
+            vec.push(CardDef {
+                id,
+                powers: [Power::Deviance, Power::Charm],
+                tiles: [labyrinth_core::TileType::Wall; 6],
+            });
+        }
+    }
+    let arr: [CardDef; 120] = vec.try_into().map_err(|_| "expected 120 cards".to_string())?;
+    Ok(Arc::new(arr))
+}
+
+pub fn wire_board_to_core(
+    board: &BTreeMap<String, WirePlacedCard>,
+) -> Result<BTreeMap<HexCoord, PlacedCard>, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in board {
+        let coord = parse_coord_key(k)?;
+        out.insert(coord, v.to_core());
+    }
+    Ok(out)
+}
+
+pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
+    let cards = wire_cards_to_array(&ws.cards_by_id)?;
+    let board = wire_board_to_core(&ws.board)?;
+    let mut players = Vec::with_capacity(ws.players.len());
+    for p in &ws.players {
+        players.push(PlayerState {
+            id: p.id,
+            score: p.score,
+            goal_card_id: p.goal_card_id,
+            hand: p.hand.clone(),
+            explorer: match &p.explorer {
+                Some(e) => Some(e.to_core()?),
+                None => None,
+            },
+            last_score_change_turn: p.last_score_change_turn,
+        });
+    }
+    let phase = match &ws.phase {
+        WireGamePhase::SetupGoal { player_index } => GamePhase::SetupGoal {
+            player_index: *player_index,
+        },
+        WireGamePhase::SetupPlace { player_index } => GamePhase::SetupPlace {
+            player_index: *player_index,
+        },
+        WireGamePhase::SetupExplorer { player_index } => GamePhase::SetupExplorer {
+            player_index: *player_index,
+        },
+        WireGamePhase::Move { mv } => GamePhase::Move(mv.to_core()),
+        WireGamePhase::PlayCard { is_greed_bonus, greed_depth } => GamePhase::PlayCard {
+            is_greed_bonus: *is_greed_bonus,
+            greed_depth: *greed_depth,
+        },
+        WireGamePhase::ChoosePower {
+            played_card_id,
+            is_greed_bonus,
+            greed_depth,
+        } => GamePhase::ChoosePower {
+            played_card_id: *played_card_id,
+            is_greed_bonus: *is_greed_bonus,
+            greed_depth: *greed_depth,
+        },
+        WireGamePhase::ResolvePower {
+            pending,
+            is_greed_bonus,
+        } => GamePhase::ResolvePower {
+            pending: pending.to_core()?,
+            is_greed_bonus: *is_greed_bonus,
+        },
+        WireGamePhase::DrawExhausted {
+            decider_player_id,
+            resume,
+        } => GamePhase::DrawExhausted {
+            decider_player_id: *decider_player_id,
+            resume: resume.to_core(),
+        },
+        WireGamePhase::GameOver { winner_ids, .. } => GamePhase::GameOver {
+            winner_ids: winner_ids.clone(),
+            reason: GameOverReason::TargetReached,
+        },
+    };
+
+    Ok(GameState {
+        rng_state: ws.rng_state,
+        ruleset: Arc::new(ws.ruleset.to_core()),
+        target_points: ws.target_points,
+        cards,
+        draw_pile: ws.draw_pile.clone(),
+        discard_pile: ws.discard_pile.clone(),
+        board,
+        players,
+        active_player_index: ws.active_player_index,
+        turn: ws.turn,
+        sudden_death: ws.sudden_death,
+        phase,
+        telemetry: GameTelemetry::default(),
+    })
+}
+
+pub fn core_state_to_wire(
+    core: &GameState,
+    seed: String,
+    ruleset: WireRulesetConfig,
+    player_meta: &[(String, String, String)],
+    cards_by_id: BTreeMap<String, WireCardDef>,
+    events: Vec<WireGameEvent>,
+) -> WireGameState {
+    let mut board = BTreeMap::new();
+    for (&coord, placed) in &core.board {
+        board.insert(coord_key(coord), WirePlacedCard::from_core(placed));
+    }
+
+    let players: Vec<WirePlayerState> = core
+        .players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (name, control, color) = &player_meta[i];
+            WirePlayerState {
+                id: p.id,
+                name: name.clone(),
+                control: control.clone(),
+                color: color.clone(),
+                score: p.score,
+                goal_card_id: p.goal_card_id,
+                hand: p.hand.clone(),
+                explorer: p.explorer.map(WireExplorerState::from_core),
+                last_score_change_turn: p.last_score_change_turn,
+            }
+        })
+        .collect();
+
+    let phase = match &core.phase {
+        GamePhase::SetupGoal { player_index } => WireGamePhase::SetupGoal {
+            player_index: *player_index,
+        },
+        GamePhase::SetupPlace { player_index } => WireGamePhase::SetupPlace {
+            player_index: *player_index,
+        },
+        GamePhase::SetupExplorer { player_index } => WireGamePhase::SetupExplorer {
+            player_index: *player_index,
+        },
+        GamePhase::Move(mv) => WireGamePhase::Move {
+            mv: WireActiveMoveContext::from_core(*mv),
+        },
+        GamePhase::PlayCard { is_greed_bonus, greed_depth } => WireGamePhase::PlayCard {
+            is_greed_bonus: *is_greed_bonus,
+            greed_depth: *greed_depth,
+        },
+        GamePhase::ChoosePower {
+            played_card_id,
+            is_greed_bonus,
+            greed_depth,
+        } => WireGamePhase::ChoosePower {
+            played_card_id: *played_card_id,
+            is_greed_bonus: *is_greed_bonus,
+            greed_depth: *greed_depth,
+        },
+        GamePhase::ResolvePower {
+            pending,
+            is_greed_bonus,
+        } => WireGamePhase::ResolvePower {
+            pending: WirePendingPowerContext::from_core(pending),
+            is_greed_bonus: *is_greed_bonus,
+        },
+        GamePhase::DrawExhausted {
+            decider_player_id,
+            resume,
+        } => WireGamePhase::DrawExhausted {
+            decider_player_id: *decider_player_id,
+            resume: WireExhaustionResume::from_core(*resume),
+        },
+        GamePhase::GameOver { winner_ids, reason } => {
+            let reason_str = match reason {
+                GameOverReason::TargetReached => {
+                    if let Some(&wid) = winner_ids.first() {
+                        let p = &players[wid as usize];
+                        format!("{} reached {} points (target {}).", p.name, p.score, core.target_points)
+                    } else {
+                        "Target reached.".to_string()
+                    }
+                }
+                GameOverReason::SuddenDeathEnded => {
+                    "Sudden death ended — highest score wins.".to_string()
+                }
+                GameOverReason::DrawExhausted => {
+                    "Draw pile, discard pile, and all hands are empty — game ends in a draw."
+                        .to_string()
+                }
+                GameOverReason::DeadlockTie => {
+                    "Sealed-maze deadlock — game ends in a tie!".to_string()
+                }
+            };
+            WireGamePhase::GameOver {
+                winner_ids: winner_ids.clone(),
+                reason: reason_str,
+            }
+        }
+    };
+
+    WireGameState {
+        seed,
+        rng_state: core.rng_state,
+        ruleset,
+        target_points: core.target_points,
+        cards_by_id,
+        draw_pile: core.draw_pile.clone(),
+        discard_pile: core.discard_pile.clone(),
+        board,
+        players,
+        active_player_index: core.active_player_index,
+        turn: core.turn,
+        sudden_death: core.sudden_death,
+        phase,
+        events,
+    }
+}

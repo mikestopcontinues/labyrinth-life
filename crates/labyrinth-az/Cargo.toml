@@ -4,11 +4,20 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+default = ["train"]
+train = ["dep:burn", "dep:rayon", "dep:clap", "dep:rand"]
+
+[[bin]]
+name = "labyrinth-az"
+path = "src/main.rs"
+required-features = ["train"]
+
 [dependencies]
 labyrinth-core = { path = "../labyrinth-core" }
-burn = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rayon = { workspace = true }
-clap = { workspace = true }
-rand = { workspace = true }
+burn = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }

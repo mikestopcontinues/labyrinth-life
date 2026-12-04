@@ -59,6 +59,7 @@
     ".test",
     ".turbo",
     "dist",
+    "dist-wasm",
     "spec"
   ]
 }

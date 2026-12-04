@@ -1,9 +1,9 @@
+export { hasAlphaZeroWeights, initEngine, loadAlphaZeroWeights } from '#wasm-runtime';
 export * from './result';
 export * from './types';
 export * from './ruleset';
 export * from './hex';
 export * from './deck';
-export * from './deckPairing';
 export * from './graph';
 export * from './engine';
 export * from './ai';
