@@ -49,6 +49,11 @@ export type SimulationReport = {
   readonly voidsPerGame: number;
   readonly suddenDeathGames: number;
   readonly armageddonGames: number;
+  readonly drawGames: number;
+  readonly deadlockGames: number;
+  readonly reshufflesPerGame: number;
+  readonly maxGreedChainObserved: number;
+  readonly greedChainsOver3: number;
   readonly powerStats: readonly PowerStats[];
 };
 
@@ -129,6 +134,11 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
   let totalVoids = 0;
   let suddenDeathGames = 0;
   let armageddonGames = 0;
+  let drawGames = 0;
+  let deadlockGames = 0;
+  let totalReshuffles = 0;
+  let maxGreedChainObserved = 0;
+  let greedChainsOver3 = 0;
 
   for (let g = 0; g < options.games; g++) {
     const seed = `${seedPrefix}-${g + 1}`;
@@ -162,12 +172,18 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     totalSpread += maxS - minS;
 
     const winnerSet = new Set(finalState.phase.winnerIds);
-    for (const id of winnerSet) {
-      seatWins[id] = (seatWins[id] ?? 0) + 1 / winnerSet.size;
+    if (winnerSet.size === 0) {
+      drawGames++;
+    } else {
+      for (const id of winnerSet) {
+        seatWins[id] = (seatWins[id] ?? 0) + 1 / winnerSet.size;
+      }
     }
 
     let hadSuddenDeath = false;
     let hadArmageddon = false;
+    let hadDeadlock = false;
+    const greedByTurn = new Map<number, number>();
     const usedByPlayer = new Map<
       string,
       { readonly playerId: number; readonly power: PowerName }
@@ -178,11 +194,18 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
       if (ev.kind === 'void') totalVoids++;
       if (ev.kind === 'sudden-death') hadSuddenDeath = true;
       if (ev.kind === 'armageddon') hadArmageddon = true;
+      if (ev.kind === 'deadlock-tie') hadDeadlock = true;
+      if (ev.kind === 'reshuffle') totalReshuffles++;
       if (ev.kind === 'power' && ev.power) {
         powerUses.set(ev.power, (powerUses.get(ev.power) ?? 0) + 1);
         if (ev.fizzled) {
           powerFizzles.set(ev.power, (powerFizzles.get(ev.power) ?? 0) + 1);
         } else {
+          if (ev.power === 'greed') {
+            const count = (greedByTurn.get(ev.turn) ?? 0) + 1;
+            greedByTurn.set(ev.turn, count);
+            if (count > maxGreedChainObserved) maxGreedChainObserved = count;
+          }
           usedByPlayer.set(`${ev.playerId}:${ev.power}`, {
             playerId: ev.playerId,
             power: ev.power,
@@ -191,8 +214,13 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
       }
     }
 
+    for (const count of greedByTurn.values()) {
+      if (count > 3) greedChainsOver3++;
+    }
+
     if (hadSuddenDeath) suddenDeathGames++;
     if (hadArmageddon) armageddonGames++;
+    if (hadDeadlock) deadlockGames++;
 
     for (const { playerId, power } of usedByPlayer.values()) {
       powerAnyGames.set(power, (powerAnyGames.get(power) ?? 0) + 1);
@@ -235,6 +263,11 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     voidsPerGame: totalVoids / denom,
     suddenDeathGames,
     armageddonGames,
+    drawGames,
+    deadlockGames,
+    reshufflesPerGame: totalReshuffles / denom,
+    maxGreedChainObserved,
+    greedChainsOver3,
     powerStats,
   };
 };

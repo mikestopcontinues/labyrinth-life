@@ -2,6 +2,7 @@ import { createSignal, For, untrack } from 'solid-js';
 import {
   CANONICAL_RULESET,
   getDefaultTargetPoints,
+  INFINITE_PLAYMAT_RADIUS,
   PLAYER_COLORS,
   RULESET_PRESETS,
   type PlayerConfig,
@@ -35,10 +36,15 @@ export function SetupModal(props: {
   const [targetPoints, setTargetPoints] = createSignal(init.target);
   const [seed, setSeed] = createSignal(init.seed);
   const [presetId, setPresetId] = createSignal(init.ruleset.id);
+  const [infinitePlaymat, setInfinitePlaymat] = createSignal(init.ruleset.infinitePlaymat);
   const [allowNegative, setAllowNegative] = createSignal(init.ruleset.allowNegativeScores);
+  const [stealthAllowRevisit, setStealthAllowRevisit] = createSignal(
+    init.ruleset.stealthAllowRevisitCard,
+  );
   const [connectivity, setConnectivity] = createSignal(init.ruleset.connectivityMode);
   const [powerChainMode, setPowerChainMode] = createSignal(init.ruleset.powerChainMode);
-  const [voidMode, setVoidMode] = createSignal(init.ruleset.voidOnEmptyDeck);
+  const [deckExhaustionMode, setDeckExhaustionMode] = createSignal(init.ruleset.deckExhaustionMode);
+  const [overflowMode, setOverflowMode] = createSignal(init.ruleset.placementOverflowMode);
   const [boardRadius, setBoardRadius] = createSignal<string>(
     init.ruleset.boardRadiusLimit === null ? '' : String(init.ruleset.boardRadiusLimit),
   );
@@ -53,17 +59,32 @@ export function SetupModal(props: {
 
   const handleCountChange = (count: number) => {
     setPlayerCount(count);
-    setTargetPoints(getDefaultTargetPoints(count));
+    const base = RULESET_PRESETS.find((r) => r.id === presetId()) ?? CANONICAL_RULESET;
+    setTargetPoints(getDefaultTargetPoints(count, base));
   };
 
   const applyPreset = (id: string) => {
     setPresetId(id);
     const p = RULESET_PRESETS.find((r) => r.id === id) ?? CANONICAL_RULESET;
+    setInfinitePlaymat(p.infinitePlaymat);
     setAllowNegative(p.allowNegativeScores);
+    setStealthAllowRevisit(p.stealthAllowRevisitCard);
     setConnectivity(p.connectivityMode);
     setPowerChainMode(p.powerChainMode);
-    setVoidMode(p.voidOnEmptyDeck);
+    setDeckExhaustionMode(p.deckExhaustionMode);
+    setOverflowMode(p.placementOverflowMode);
     setBoardRadius(p.boardRadiusLimit === null ? '' : String(p.boardRadiusLimit));
+    setTargetPoints(getDefaultTargetPoints(playerCount(), p));
+  };
+
+  const handleInfinitePlaymatToggle = (checked: boolean) => {
+    setInfinitePlaymat(checked);
+    if (checked) {
+      setBoardRadius(String(INFINITE_PLAYMAT_RADIUS));
+      setOverflowMode('replace-to-discard');
+    } else if (boardRadius() === String(INFINITE_PLAYMAT_RADIUS)) {
+      setBoardRadius('');
+    }
   };
 
   const updateSlot = (idx: number, patch: Partial<PlayerConfig>) => {
@@ -78,20 +99,25 @@ export function SetupModal(props: {
     const radiusVal =
       parsedRadius !== null && Number.isFinite(parsedRadius)
         ? Math.max(1, Math.round(parsedRadius))
-        : null;
+        : infinitePlaymat()
+          ? INFINITE_PLAYMAT_RADIUS
+          : null;
     const ruleset: RulesetConfig = {
       ...base,
+      infinitePlaymat: infinitePlaymat(),
       allowNegativeScores: allowNegative(),
+      stealthAllowRevisitCard: stealthAllowRevisit(),
       connectivityMode: connectivity(),
       powerChainMode: powerChainMode(),
-      voidOnEmptyDeck: voidMode(),
+      deckExhaustionMode: deckExhaustionMode(),
+      placementOverflowMode: overflowMode(),
       boardRadiusLimit: radiusVal,
     };
     const parsedTarget = Number(targetPoints());
     props.onStart({
       seed: seed().trim() || `game-${Date.now()}`,
       players: slots().slice(0, playerCount()),
-      targetPoints: Number.isFinite(parsedTarget) ? Math.max(3, Math.round(parsedTarget)) : 18,
+      targetPoints: Number.isFinite(parsedTarget) ? Math.max(3, Math.round(parsedTarget)) : 15,
       ruleset,
     });
   };
@@ -102,7 +128,9 @@ export function SetupModal(props: {
         <header class="modal-header">
           <div>
             <h2>New Labyrinth Life Game</h2>
-            <p>Configure players, AI difficulty levels, target score, and ruleset variants.</p>
+            <p>
+              Configure players, AI difficulty levels, target score, playmat, and ruleset variants.
+            </p>
           </div>
           <button type="button" class="btn-ghost" aria-label="Close modal" onClick={props.onCancel}>
             &times;
@@ -202,7 +230,7 @@ export function SetupModal(props: {
           </fieldset>
 
           <fieldset class="ruleset-fieldset">
-            <legend>Ruleset &amp; Experimental Variants</legend>
+            <legend>Playmat &amp; Ruleset Variants</legend>
             <div class="form-row-2">
               <label class="field" for="setup-ruleset-preset">
                 <span>Preset</span>
@@ -216,6 +244,25 @@ export function SetupModal(props: {
                 </select>
               </label>
 
+              <label class="field" for="setup-deck-exhaustion">
+                <span>Deck Exhaustion</span>
+                <select
+                  id="setup-deck-exhaustion"
+                  name="deckExhaustionMode"
+                  value={deckExhaustionMode()}
+                  onChange={(e) =>
+                    setDeckExhaustionMode(
+                      e.currentTarget.value as RulesetConfig['deckExhaustionMode'],
+                    )
+                  }
+                >
+                  <option value="reshuffle-discard">Reshuffle Discard (Canonical)</option>
+                  <option value="sudden-death-or-armageddon">
+                    Sudden Death / Armageddon (PDF Classic)
+                  </option>
+                </select>
+              </label>
+
               <label class="field" for="setup-connectivity">
                 <span>Connectivity Rule</span>
                 <select
@@ -226,14 +273,14 @@ export function SetupModal(props: {
                     setConnectivity(e.currentTarget.value as RulesetConfig['connectivityMode'])
                   }
                 >
-                  <option value="touched-only">Canonical (Touched Cards)</option>
+                  <option value="touched-only">Islands Allowed (Canonical)</option>
                   <option value="all-cards">No Isolated Cards</option>
                   <option value="single-component">Single Connected Maze</option>
                 </select>
               </label>
 
               <label class="field" for="setup-power-chain">
-                <span>Power Chain Guard</span>
+                <span>Power Chain Rule</span>
                 <select
                   id="setup-power-chain"
                   name="powerChainMode"
@@ -242,30 +289,29 @@ export function SetupModal(props: {
                     setPowerChainMode(e.currentTarget.value as RulesetConfig['powerChainMode'])
                   }
                 >
+                  <option value="no-repeat-power">Repeats Vanish (Canonical)</option>
                   <option value="no-repeat-source">No Repeat Source</option>
-                  <option value="no-repeat-power">No Repeat Power</option>
                   <option value="max-depth">Max Depth Only</option>
                 </select>
               </label>
 
-              <label class="field" for="setup-void-mode">
-                <span>Void on Empty Deck</span>
+              <label class="field" for="setup-overflow-mode">
+                <span>Bounded Overflow (Skyscraper)</span>
                 <select
-                  id="setup-void-mode"
-                  name="voidOnEmptyDeck"
-                  value={voidMode()}
+                  id="setup-overflow-mode"
+                  name="placementOverflowMode"
+                  value={overflowMode()}
                   onChange={(e) =>
-                    setVoidMode(e.currentTarget.value as RulesetConfig['voidOnEmptyDeck'])
+                    setOverflowMode(e.currentTarget.value as RulesetConfig['placementOverflowMode'])
                   }
                 >
-                  <option value="draw-discard">Draw from Discard</option>
-                  <option value="keep-goal">Keep Current Goal</option>
-                  <option value="no-goal">Lose Goal</option>
+                  <option value="replace-to-discard">Replace to Discard (Canonical)</option>
+                  <option value="stack">Stack on Top (Classic)</option>
                 </select>
               </label>
 
               <label class="field" for="setup-board-radius">
-                <span>Board Radius Limit (Skyscraper)</span>
+                <span>Board Radius Limit</span>
                 <input
                   id="setup-board-radius"
                   name="boardRadiusLimit"
@@ -278,6 +324,28 @@ export function SetupModal(props: {
                 />
               </label>
 
+              <label class="field checkbox-field" for="setup-infinite-playmat">
+                <input
+                  id="setup-infinite-playmat"
+                  name="infinitePlaymat"
+                  type="checkbox"
+                  checked={infinitePlaymat()}
+                  onChange={(e) => handleInfinitePlaymatToggle(e.currentTarget.checked)}
+                />
+                <span>Infinite Play Mat (37 hexes + rim loops)</span>
+              </label>
+
+              <label class="field checkbox-field" for="setup-stealth-revisit">
+                <input
+                  id="setup-stealth-revisit"
+                  name="stealthAllowRevisitCard"
+                  type="checkbox"
+                  checked={stealthAllowRevisit()}
+                  onChange={(e) => setStealthAllowRevisit(e.currentTarget.checked)}
+                />
+                <span>STEALTH allows card revisits</span>
+              </label>
+
               <label class="field checkbox-field" for="setup-allow-negative">
                 <input
                   id="setup-allow-negative"
@@ -286,7 +354,7 @@ export function SetupModal(props: {
                   checked={allowNegative()}
                   onChange={(e) => setAllowNegative(e.currentTarget.checked)}
                 />
-                <span>Allow negative scores</span>
+                <span>Allow negative scores (below 0)</span>
               </label>
             </div>
           </fieldset>

@@ -13,7 +13,13 @@ import {
 } from './graph';
 import { ALL_EDGES, coordKey } from './hex';
 import { err, ok, type Result } from './result';
-import { CANONICAL_RULESET, createRuleset, getDefaultTargetPoints } from './ruleset';
+import {
+  CANONICAL_RULESET,
+  createRuleset,
+  getDefaultTargetPoints,
+  getEffectiveBoardRadius,
+  getEffectivePlaymatRadius,
+} from './ruleset';
 import type {
   ActiveMoveContext,
   CardDef,
@@ -224,13 +230,34 @@ const withCardPlaced = (
   coord: HexCoord,
   rotation: EdgeIdx,
   isSkyscraper: boolean,
-): Record<CoordKey, PlacedCard> => {
+  overflowMode: RulesetConfig['placementOverflowMode'],
+): { readonly board: Record<CoordKey, PlacedCard>; readonly discardedCardId: number | null } => {
   const key = coordKey(coord);
   const existing = board[key];
-  const underStack = isSkyscraper && existing ? [existing.cardId, ...existing.underStack] : [];
+  if (isSkyscraper && existing) {
+    if (overflowMode === 'replace-to-discard') {
+      return {
+        board: {
+          ...board,
+          [key]: { cardId, coord, rotation, underStack: existing.underStack },
+        },
+        discardedCardId: existing.cardId,
+      };
+    }
+    return {
+      board: {
+        ...board,
+        [key]: { cardId, coord, rotation, underStack: [existing.cardId, ...existing.underStack] },
+      },
+      discardedCardId: null,
+    };
+  }
   return {
-    ...board,
-    [key]: { cardId, coord, rotation, underStack },
+    board: {
+      ...board,
+      [key]: { cardId, coord, rotation, underStack: [] },
+    },
+    discardedCardId: null,
   };
 };
 
@@ -261,7 +288,9 @@ const canChainIntoPower = (
   nextPower: PowerName,
 ): boolean => {
   if (ruleset.disabledPowers.includes(nextPower)) return false;
-  if (pending.chainSources.length >= ruleset.maxChainDepth) return false;
+  if (ruleset.maxChainDepth !== null && pending.chainSources.length >= ruleset.maxChainDepth) {
+    return false;
+  }
   if (ruleset.powerChainMode === 'no-repeat-source') {
     return !pending.chainSources.includes(nextSource);
   }
@@ -273,6 +302,28 @@ const canChainIntoPower = (
 
 const canInvokeArmageddon = (state: GameState): boolean => {
   return getUninhabitedCardKeys(state).length > 0 || state.discardPile.length > 0;
+};
+
+const reshuffleDiscardIfNeeded = (state: GameState): GameState => {
+  if (
+    state.ruleset.deckExhaustionMode !== 'reshuffle-discard' ||
+    state.drawPile.length > 0 ||
+    state.discardPile.length === 0
+  ) {
+    return state;
+  }
+  const shuffled = shuffleWithRng(state.discardPile, state.rngState);
+  return {
+    ...state,
+    rngState: shuffled.rngState,
+    drawPile: shuffled.items,
+    discardPile: [],
+    events: addEvent(state, {
+      playerId: state.activePlayerIndex,
+      kind: 'reshuffle',
+      summary: `Draw pile empty — reshuffled ${shuffled.items.length} discard cards into the draw pile.`,
+    }),
+  };
 };
 
 // Legal action enumeration
@@ -287,10 +338,12 @@ const getLegalPlacementsForCard = (
   readonly isSkyscraper: boolean;
 }> => {
   const inhabited = getInhabitedCardKeys(state);
+  const effectiveRadius = getEffectiveBoardRadius(state.ruleset);
+  const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
   const { coords, isSkyscraper } = getCandidatePlacementCoords(
     state.board,
     inhabited,
-    state.ruleset.boardRadiusLimit,
+    effectiveRadius,
   );
   const boardEmpty = Object.keys(state.board).length === 0;
   const touchedOnly = state.ruleset.connectivityMode === 'touched-only';
@@ -315,14 +368,31 @@ const getLegalPlacementsForCard = (
         if (boardEmpty) {
           valid = true;
         } else if (touchedOnly) {
-          valid = hasAnyPathConnectionAt(state.board, state.cardsById, cardId, coord, rotation);
+          valid = hasAnyPathConnectionAt(
+            state.board,
+            state.cardsById,
+            cardId,
+            coord,
+            rotation,
+            undefined,
+            undefined,
+            playmatRadius,
+          );
         } else {
-          const nextBoard = withCardPlaced(state.board, cardId, coord, rotation, stackMode);
+          const { board: nextBoard } = withCardPlaced(
+            state.board,
+            cardId,
+            coord,
+            rotation,
+            stackMode,
+            state.ruleset.placementOverflowMode,
+          );
           valid = isBoardConnectivityValid(
             nextBoard,
             state.cardsById,
             [key],
             state.ruleset.connectivityMode,
+            playmatRadius,
           );
         }
         if (valid) {
@@ -339,9 +409,9 @@ const getLegalPlacementsForCard = (
     return primary;
   }
 
-  // Fallback 1: If boardRadiusLimit is set and remaining empty spaces are walled off,
-  // enter skyscraper mode on uninhabited cards.
-  if (state.ruleset.boardRadiusLimit !== null) {
+  // Fallback 1: If board radius is bounded (including Infinite Play Mat) and remaining empty
+  // spaces are walled off, enter replacement/stack overflow mode on uninhabited cards.
+  if (effectiveRadius !== null) {
     const stackableCoords = Object.values(state.board)
       .filter((p) => !inhabited.has(coordKey(p.coord)))
       .map((p) => p.coord);
@@ -349,10 +419,9 @@ const getLegalPlacementsForCard = (
     if (stacked.length > 0) return stacked;
   }
 
-  // Fallback 2: If the entire maze perimeter has been sealed (0 open outer portals, e.g. two
-  // 1-portal fork-loop cards connecting to each other), allow placing adjacent to the sealed
-  // maze so play cannot deadlock!
-  if (coords.length > 0) {
+  // Fallback 2: Only allow non-path-connected reopening if deadlockMode is 'fallback-place'.
+  // Under canonical 'draw-tie', sealed mazes resolve cleanly as a deadlock tie.
+  if (state.ruleset.deadlockMode === 'fallback-place' && coords.length > 0) {
     const reopen: Array<{
       readonly coord: HexCoord;
       readonly rotation: EdgeIdx;
@@ -383,6 +452,8 @@ const getLegalPowerActions = (
   const active = state.players[state.activePlayerIndex]!;
   const actions: GameAction[] = [];
   const touchedOnly = state.ruleset.connectivityMode === 'touched-only';
+  const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
+  const effectiveRadius = getEffectiveBoardRadius(state.ruleset);
 
   switch (power) {
     case 'curiosity': {
@@ -431,7 +502,9 @@ const getLegalPowerActions = (
 
     case 'stealth': {
       if (active.explorer) {
-        const shortcuts = getStealthShortcuts(state.board, state.cardsById, active.explorer.pos);
+        const shortcuts = getStealthShortcuts(state.board, state.cardsById, active.explorer.pos, {
+          allowRevisitCard: state.ruleset.stealthAllowRevisitCard,
+        });
         for (const sc of shortcuts) {
           actions.push({ type: 'power-stealth', dest: sc.dest, facing: 'in' });
           if (actions.length >= limit) break;
@@ -454,12 +527,16 @@ const getLegalPowerActions = (
                 placed.cardId,
                 placed.coord,
                 rotation,
+                undefined,
+                undefined,
+                playmatRadius,
               )
             : isBoardConnectivityValid(
                 { ...state.board, [key]: { ...placed, rotation } },
                 state.cardsById,
                 [key],
                 state.ruleset.connectivityMode,
+                playmatRadius,
               );
           if (valid) {
             actions.push({ type: 'power-logic', cardKey: key, rotation });
@@ -480,7 +557,7 @@ const getLegalPowerActions = (
         const { coords, isSkyscraper } = getCandidatePlacementCoords(
           withoutCard,
           inhabited,
-          state.ruleset.boardRadiusLimit,
+          effectiveRadius,
         );
         const hasUnder = fromPlaced.underStack.length > 0;
         for (const toCoord of coords) {
@@ -496,14 +573,17 @@ const getLegalPowerActions = (
                 toCoord,
                 rotation,
                 fromKey,
+                undefined,
+                playmatRadius,
               );
             } else {
-              const nextBoard = withCardPlaced(
+              const { board: nextBoard } = withCardPlaced(
                 withoutCard,
                 removedCardId,
                 toCoord,
                 rotation,
                 isSkyscraper,
+                state.ruleset.placementOverflowMode,
               );
               const touched = withoutCard[fromKey] ? [fromKey, toKey] : [toKey];
               valid = isBoardConnectivityValid(
@@ -511,6 +591,7 @@ const getLegalPowerActions = (
                 state.cardsById,
                 touched,
                 state.ruleset.connectivityMode,
+                playmatRadius,
               );
             }
             if (valid) {
@@ -544,6 +625,7 @@ const getLegalPowerActions = (
                     rotationA,
                     undefined,
                     { key: keyB, cardId: cardA.cardId, rotation: rotationB },
+                    playmatRadius,
                   ) &&
                   hasAnyPathConnectionAt(
                     state.board,
@@ -553,6 +635,7 @@ const getLegalPowerActions = (
                     rotationB,
                     undefined,
                     { key: keyA, cardId: cardB.cardId, rotation: rotationA },
+                    playmatRadius,
                   );
               } else {
                 const nextBoard: Record<CoordKey, PlacedCard> = {
@@ -565,6 +648,7 @@ const getLegalPowerActions = (
                   state.cardsById,
                   [keyA, keyB],
                   state.ruleset.connectivityMode,
+                  playmatRadius,
                 );
               }
               if (valid) {
@@ -597,12 +681,16 @@ const getLegalPowerActions = (
                   handCardId,
                   existing.coord,
                   rotation,
+                  undefined,
+                  undefined,
+                  playmatRadius,
                 )
               : isBoardConnectivityValid(
                   { ...state.board, [targetKey]: { ...existing, cardId: handCardId, rotation } },
                   state.cardsById,
                   [targetKey],
                   state.ruleset.connectivityMode,
+                  playmatRadius,
                 );
             if (valid) {
               actions.push({
@@ -630,6 +718,7 @@ const getLegalPowerActions = (
             state.cardsById,
             touched,
             state.ruleset.connectivityMode,
+            playmatRadius,
           )
         ) {
           actions.push({ type: 'power-know-how', cardKey: key });
@@ -640,7 +729,12 @@ const getLegalPowerActions = (
     }
 
     case 'luck': {
-      if (active.hand.length > 0 || state.drawPile.length > 0 || !state.suddenDeath) {
+      if (
+        active.hand.length > 0 ||
+        state.drawPile.length > 0 ||
+        state.discardPile.length > 0 ||
+        !state.suddenDeath
+      ) {
         actions.push({ type: 'power-luck' });
       }
       break;
@@ -683,8 +777,16 @@ const getLegalPowerActions = (
     }
 
     case 'greed': {
-      const canPlayAnother = active.hand.length > 0 || !state.suddenDeath;
-      if (pending.greedDepth < state.ruleset.greedChainLimit && canPlayAnother) {
+      const canPlayAnother =
+        active.hand.length > 0 ||
+        state.drawPile.length > 0 ||
+        (state.ruleset.deckExhaustionMode === 'reshuffle-discard' &&
+          state.discardPile.length > 0) ||
+        (state.ruleset.deckExhaustionMode === 'sudden-death-or-armageddon' && !state.suddenDeath);
+      const withinLimit =
+        state.ruleset.greedChainLimit === null ||
+        pending.greedDepth < state.ruleset.greedChainLimit;
+      if (withinLimit && canPlayAnother) {
         actions.push({ type: 'power-greed' });
       }
       break;
@@ -746,7 +848,12 @@ export const getLegalActions = (state: GameState, limit = Infinity): GameAction[
     case 'move': {
       const mover = state.players[state.phase.move.targetPlayerId]!;
       if (!mover.explorer) return [];
-      const step = stepExplorer(state.board, state.cardsById, mover.explorer);
+      const step = stepExplorer(
+        state.board,
+        state.cardsById,
+        mover.explorer,
+        getEffectivePlaymatRadius(state.ruleset),
+      );
       if (step.kind === 'choice') {
         return step.options.map((o) => ({ type: 'step-move', branch: o.branch }));
       }
@@ -798,7 +905,39 @@ export const getLegalActions = (state: GameState, limit = Infinity): GameAction[
 
 // Phase transition helpers
 
+const endInDraw = (
+  state: GameState,
+  kind: 'draw-exhausted-draw' | 'deadlock-tie',
+  reason: string,
+): GameState => ({
+  ...state,
+  phase: {
+    kind: 'game-over',
+    winnerIds: [],
+    reason,
+  },
+  events: addEvent(state, {
+    playerId: state.activePlayerIndex,
+    kind,
+    summary: reason,
+  }),
+});
+
 const advanceTurn = (state: GameState): GameState => {
+  // Canonical reshuffle-discard draw condition: draw pile, discard pile, and all hands are empty
+  if (
+    state.ruleset.deckExhaustionMode === 'reshuffle-discard' &&
+    state.drawPile.length === 0 &&
+    state.discardPile.length === 0 &&
+    state.players.every((p) => p.hand.length === 0)
+  ) {
+    return endInDraw(
+      state,
+      'draw-exhausted-draw',
+      'Draw pile, discard pile, and all hands are empty — game ends in a draw.',
+    );
+  }
+
   // Check sudden-death end condition: when no player has a legally playable card left in hand
   if (
     state.suddenDeath &&
@@ -842,51 +981,49 @@ const drawCardForActiveOrExhaust = (
   state: GameState,
   resume: Extract<GamePhase, { kind: 'draw-exhausted' }>['resume'],
 ): GameState => {
-  if (state.drawPile.length === 0) {
-    if (state.suddenDeath) {
+  const readyState = reshuffleDiscardIfNeeded(state);
+
+  if (readyState.drawPile.length === 0) {
+    const skipEmptyDraw =
+      readyState.suddenDeath || readyState.ruleset.deckExhaustionMode === 'reshuffle-discard';
+
+    if (skipEmptyDraw) {
       if (resume.kind === 'end-turn' || resume.kind === 'philosophy-draw') {
         return resume.kind === 'philosophy-draw' && resume.isGreedBonus
-          ? advanceTurn(state)
+          ? advanceTurn(readyState)
           : resume.kind === 'philosophy-draw'
-            ? finishAfterPower(state, false)
-            : advanceTurn(state);
+            ? finishAfterPower(readyState, false)
+            : advanceTurn(readyState);
       }
       if (resume.kind === 'luck-draw') {
-        return finishAfterPower(state, resume.isGreedBonus);
+        return finishAfterPower(readyState, resume.isGreedBonus);
       }
       if (resume.kind === 'greed-bonus') {
-        const active = state.players[state.activePlayerIndex]!;
-        if (active.hand.length > 0 && hasAnyPlacementForHand(state, active.hand)) {
-          return {
-            ...state,
-            phase: { kind: 'play-card', isGreedBonus: true, greedDepth: resume.greedDepth },
-          };
-        }
-        return advanceTurn(state);
+        return enterGreedPlay(readyState, resume.greedDepth);
       }
-      return advanceTurn(state);
+      return advanceTurn(readyState);
     }
 
-    const decider = getExhaustionDeciderId(state);
+    const decider = getExhaustionDeciderId(readyState);
     return {
-      ...state,
+      ...readyState,
       phase: { kind: 'draw-exhausted', deciderPlayerId: decider, resume },
-      events: addEvent(state, {
+      events: addEvent(readyState, {
         playerId: decider,
         kind: 'draw-exhausted',
-        summary: `Draw pile exhausted — ${state.players[decider]!.name} must choose Sudden Death or Armageddon.`,
+        summary: `Draw pile exhausted — ${readyState.players[decider]!.name} must choose Sudden Death or Armageddon.`,
       }),
     };
   }
 
-  const [drawn, ...restDeck] = state.drawPile;
-  const nextPlayers = updatePlayer(state.players, state.activePlayerIndex, (p) => ({
+  const [drawn, ...restDeck] = readyState.drawPile;
+  const nextPlayers = updatePlayer(readyState.players, readyState.activePlayerIndex, (p) => ({
     ...p,
     hand: [...p.hand, drawn!],
   }));
 
   const drawnState: GameState = {
-    ...state,
+    ...readyState,
     drawPile: restDeck,
     players: nextPlayers,
   };
@@ -909,7 +1046,6 @@ const drawCardForActiveOrExhaust = (
     return finishAfterPower(drawnState, resume.isGreedBonus);
   }
   if (resume.kind === 'greed-bonus') {
-    // GREED draws a second bonus card if deck allows, then plays a card
     return enterGreedPlay(drawnState, resume.greedDepth);
   }
   return advanceTurn(drawnState);
@@ -919,13 +1055,25 @@ const hasAnyPlacementForHand = (state: GameState, hand: readonly number[]): bool
   return hand.some((cardId) => getLegalPlacementsForCard(state, cardId, 1).length > 0);
 };
 
+const isMazeSealedDeadlock = (state: GameState): boolean => {
+  if (state.ruleset.deadlockMode !== 'draw-tie') return false;
+  const playersWithCards = state.players.filter((p) => p.hand.length > 0);
+  if (playersWithCards.length === 0) return false;
+  return playersWithCards.every((p) => !hasAnyPlacementForHand(state, p.hand));
+};
+
 const enterGreedPlay = (state: GameState, greedDepth: number): GameState => {
   const active = state.players[state.activePlayerIndex]!;
-  if (active.hand.length > 0 && hasAnyPlacementForHand(state, active.hand)) {
-    return {
-      ...state,
-      phase: { kind: 'play-card', isGreedBonus: true, greedDepth },
-    };
+  if (active.hand.length > 0) {
+    if (hasAnyPlacementForHand(state, active.hand)) {
+      return {
+        ...state,
+        phase: { kind: 'play-card', isGreedBonus: true, greedDepth },
+      };
+    }
+    if (isMazeSealedDeadlock(state)) {
+      return endInDraw(state, 'deadlock-tie', 'Sealed-maze deadlock — game ends in a tie!');
+    }
   }
   return advanceTurn(state);
 };
@@ -940,7 +1088,13 @@ const finishAfterPower = (state: GameState, isGreedBonus: boolean): GameState =>
 const finishMovePhase = (state: GameState, move: ActiveMoveContext): GameState => {
   if (move.afterMove === 'play-card') {
     const active = state.players[state.activePlayerIndex]!;
-    if (active.hand.length === 0 || !hasAnyPlacementForHand(state, active.hand)) {
+    if (active.hand.length === 0) {
+      return drawCardForActiveOrExhaust(state, { kind: 'end-turn' });
+    }
+    if (!hasAnyPlacementForHand(state, active.hand)) {
+      if (isMazeSealedDeadlock(state)) {
+        return endInDraw(state, 'deadlock-tie', 'Sealed-maze deadlock — game ends in a tie!');
+      }
       return drawCardForActiveOrExhaust(state, { kind: 'end-turn' });
     }
     return {
@@ -1037,13 +1191,16 @@ export const applyAction = (
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'Illegal setup card placement.' });
       }
 
-      const nextBoard = withCardPlaced(
+      const { board: nextBoard, discardedCardId } = withCardPlaced(
         state.board,
         action.cardId,
         action.coord,
         action.rotation,
         matchedSlot.isSkyscraper,
+        state.ruleset.placementOverflowMode,
       );
+      const nextDiscard =
+        discardedCardId !== null ? [...state.discardPile, discardedCardId] : state.discardPile;
       const nextPlayers = updatePlayer(state.players, pIdx, (p) => ({
         ...p,
         hand: p.hand.filter((id) => id !== action.cardId),
@@ -1053,9 +1210,10 @@ export const applyAction = (
           ? { kind: 'setup-place', playerIndex: pIdx + 1 }
           : { kind: 'setup-explorer', playerIndex: 0 };
 
-      return ok({
+      const placedState: GameState = {
         ...state,
         board: nextBoard,
+        discardPile: nextDiscard,
         players: nextPlayers,
         phase: nextPhase,
         events: addEvent(state, {
@@ -1063,7 +1221,23 @@ export const applyAction = (
           kind: 'setup-place',
           summary: `${player.name} placed starting card at (${action.coord.q}, ${action.coord.r}).`,
         }),
-      });
+      };
+
+      // Check for Turn-0 sealed-maze deadlock under canonical 'draw-tie'
+      if (nextPhase.kind === 'setup-place' && state.ruleset.deadlockMode === 'draw-tie') {
+        const nextPlayer = placedState.players[nextPhase.playerIndex]!;
+        if (!hasAnyPlacementForHand(placedState, nextPlayer.hand)) {
+          return ok(
+            endInDraw(
+              placedState,
+              'deadlock-tie',
+              'Sealed-maze deadlock during setup — game ends in a tie!',
+            ),
+          );
+        }
+      }
+
+      return ok(placedState);
     }
 
     case 'setup-explorer': {
@@ -1117,7 +1291,12 @@ export const applyAction = (
         return err({ code: 'INVALID_ACTION', message: 'Explorer is not on the board.' });
       }
 
-      const step = stepExplorer(state.board, state.cardsById, mover.explorer);
+      const step = stepExplorer(
+        state.board,
+        state.cardsById,
+        mover.explorer,
+        getEffectivePlaymatRadius(state.ruleset),
+      );
 
       if (step.kind === 'dead-end') {
         const { player: scoredMover, appliedDelta } = adjustScore(
@@ -1148,7 +1327,7 @@ export const applyAction = (
           ...p,
           explorer: { pos: mover.explorer!.pos, facing: flipFacing(mover.explorer!.facing) },
         }));
-        const baseState: GameState = { ...state, players: reoriented };
+        const baseState = reshuffleDiscardIfNeeded({ ...state, players: reoriented });
 
         if (baseState.drawPile.length > 0) {
           const [newGoalId, ...restDeck] = baseState.drawPile;
@@ -1174,8 +1353,11 @@ export const applyAction = (
           return ok(finishMovePhase(updated, move));
         }
 
-        // Draw pile empty on void
-        if (!baseState.suddenDeath) {
+        // Draw pile still empty on void
+        if (
+          baseState.ruleset.deckExhaustionMode === 'sudden-death-or-armageddon' &&
+          !baseState.suddenDeath
+        ) {
           const decider = getExhaustionDeciderId(baseState);
           return ok({
             ...baseState,
@@ -1192,7 +1374,7 @@ export const applyAction = (
           });
         }
 
-        // Sudden death + void
+        // Sudden death or reshuffle-discard with both piles empty
         return ok(resolveVoidOnEmptyDeck(baseState, mover.id, move));
       }
 
@@ -1277,13 +1459,16 @@ export const applyAction = (
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'Card placement violates connectivity.' });
       }
 
-      const nextBoard = withCardPlaced(
+      const { board: nextBoard, discardedCardId } = withCardPlaced(
         state.board,
         action.cardId,
         action.coord,
         action.rotation,
         matchedSlot.isSkyscraper,
+        state.ruleset.placementOverflowMode,
       );
+      const nextDiscard =
+        discardedCardId !== null ? [...state.discardPile, discardedCardId] : state.discardPile;
       const nextPlayers = updatePlayer(state.players, active.id, (p) => ({
         ...p,
         hand: p.hand.filter((id) => id !== action.cardId),
@@ -1292,6 +1477,7 @@ export const applyAction = (
       return ok({
         ...state,
         board: nextBoard,
+        discardPile: nextDiscard,
         players: nextPlayers,
         phase: {
           kind: 'choose-power',
@@ -1302,7 +1488,10 @@ export const applyAction = (
         events: addEvent(state, {
           playerId: active.id,
           kind: 'play-card',
-          summary: `${active.name} placed card #${action.cardId} at (${action.coord.q}, ${action.coord.r}).`,
+          summary:
+            discardedCardId !== null
+              ? `${active.name} replaced card #${discardedCardId} with #${action.cardId} at (${action.coord.q}, ${action.coord.r}).`
+              : `${active.name} placed card #${action.cardId} at (${action.coord.q}, ${action.coord.r}).`,
         }),
       });
     }
@@ -1633,7 +1822,9 @@ const applyPowerAction = (
       if (action.type !== 'power-stealth' || !active.explorer) {
         return err({ code: 'INVALID_ACTION', message: 'Expected power-stealth.' });
       }
-      const shortcuts = getStealthShortcuts(state.board, state.cardsById, active.explorer.pos);
+      const shortcuts = getStealthShortcuts(state.board, state.cardsById, active.explorer.pos, {
+        allowRevisitCard: state.ruleset.stealthAllowRevisitCard,
+      });
       const match = shortcuts.find((sc) => tilePosEqual(sc.dest, action.dest));
       if (!match) {
         return err({
@@ -1697,12 +1888,14 @@ const applyPowerAction = (
         ...state.board,
         [action.cardKey]: { ...placed, rotation: action.rotation },
       };
+      const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
       if (
         !isBoardConnectivityValid(
           nextBoard,
           state.cardsById,
           [action.cardKey],
           state.ruleset.connectivityMode,
+          playmatRadius,
         )
       ) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'LOGIC rotation breaks connectivity.' });
@@ -1737,21 +1930,26 @@ const applyPowerAction = (
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'BRAWN must move card to a new slot.' });
       }
       const { board: withoutCard, removedCardId } = withCardRemoved(state.board, action.fromKey);
+      const effectiveRadius = getEffectiveBoardRadius(state.ruleset);
+      const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
       const { coords, isSkyscraper } = getCandidatePlacementCoords(
         withoutCard,
         inhabited,
-        state.ruleset.boardRadiusLimit,
+        effectiveRadius,
       );
       if (!coords.some((c) => c.q === action.toCoord.q && c.r === action.toCoord.r)) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'Invalid BRAWN destination.' });
       }
-      const nextBoard = withCardPlaced(
+      const { board: nextBoard, discardedCardId } = withCardPlaced(
         withoutCard,
         removedCardId,
         action.toCoord,
         action.rotation,
         isSkyscraper,
+        state.ruleset.placementOverflowMode,
       );
+      const nextDiscard =
+        discardedCardId !== null ? [...state.discardPile, discardedCardId] : state.discardPile;
       const touched = withoutCard[action.fromKey] ? [action.fromKey, toKey] : [toKey];
       if (
         !isBoardConnectivityValid(
@@ -1759,6 +1957,7 @@ const applyPowerAction = (
           state.cardsById,
           touched,
           state.ruleset.connectivityMode,
+          playmatRadius,
         )
       ) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'BRAWN move breaks connectivity.' });
@@ -1768,6 +1967,7 @@ const applyPowerAction = (
           {
             ...state,
             board: nextBoard,
+            discardPile: nextDiscard,
             events: addEvent(state, {
               playerId: active.id,
               kind: 'power',
@@ -1801,12 +2001,14 @@ const applyPowerAction = (
         [action.keyA]: { ...cardA, cardId: cardB.cardId, rotation: action.rotationA },
         [action.keyB]: { ...cardB, cardId: cardA.cardId, rotation: action.rotationB },
       };
+      const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
       if (
         !isBoardConnectivityValid(
           nextBoard,
           state.cardsById,
           [action.keyA, action.keyB],
           state.ruleset.connectivityMode,
+          playmatRadius,
         )
       ) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'DEVIANCE swap breaks connectivity.' });
@@ -1845,12 +2047,14 @@ const applyPowerAction = (
         ...state.board,
         [action.targetKey]: { ...existing, cardId: action.handCardId, rotation: action.rotation },
       };
+      const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
       if (
         !isBoardConnectivityValid(
           nextBoard,
           state.cardsById,
           [action.targetKey],
           state.ruleset.connectivityMode,
+          playmatRadius,
         )
       ) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'CREATIVITY breaks connectivity.' });
@@ -1887,12 +2091,14 @@ const applyPowerAction = (
       }
       const { board: nextBoard, removedCardId } = withCardRemoved(state.board, action.cardKey);
       const touched = [action.cardKey];
+      const playmatRadius = getEffectivePlaymatRadius(state.ruleset);
       if (
         !isBoardConnectivityValid(
           nextBoard,
           state.cardsById,
           touched,
           state.ruleset.connectivityMode,
+          playmatRadius,
         )
       ) {
         return err({ code: 'ILLEGAL_PLACEMENT', message: 'KNOW-HOW breaks connectivity.' });
@@ -2045,7 +2251,7 @@ const applyPowerAction = (
           playerId: active.id,
           kind: 'power',
           power: 'greed',
-          summary: `${active.name} used GREED (draw & play again).`,
+          summary: `${active.name} used GREED (draw & play again, chain #${nextDepth}).`,
         }),
       };
       if (isGreedBonus) {
@@ -2055,7 +2261,7 @@ const applyPowerAction = (
         );
       }
       // Normal play: finish turn by drawing 1 card, then draw another card and play a card
-      let s = logged;
+      let s = reshuffleDiscardIfNeeded(logged);
       if (s.drawPile.length > 0) {
         const [firstDraw, ...rest] = s.drawPile;
         s = {

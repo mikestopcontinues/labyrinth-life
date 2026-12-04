@@ -4,6 +4,7 @@ import {
   coordKey,
   cwEdge,
   getCoordsWithinRadius,
+  getPlaymatRimExit,
   hexDistance,
   neighborCoord,
   oppositeEdge,
@@ -122,6 +123,29 @@ export const isValidTilePos = (
   return getSectorPortals(tileType).includes(pos.portal);
 };
 
+const resolveOuterNeighbor = (
+  coord: HexCoord,
+  worldEdge: EdgeIdx,
+  playmatRadius: number | null,
+):
+  | { readonly kind: 'neighbor'; readonly coord: HexCoord; readonly targetEdge: EdgeIdx }
+  | { readonly kind: 'dead-end' } => {
+  if (playmatRadius !== null) {
+    const rim = getPlaymatRimExit(coord, worldEdge, playmatRadius);
+    if (rim) {
+      if (rim.kind === 'dead-end') {
+        return { kind: 'dead-end' };
+      }
+      return { kind: 'neighbor', coord: rim.targetCoord, targetEdge: rim.targetEdge };
+    }
+  }
+  return {
+    kind: 'neighbor',
+    coord: neighborCoord(coord, worldEdge),
+    targetEdge: oppositeEdge(worldEdge),
+  };
+};
+
 /**
  * Computes the exact forward step outcome for an explorer on a gray stepping-stone tile.
  */
@@ -129,6 +153,7 @@ export const stepExplorer = (
   board: Readonly<Record<CoordKey, PlacedCard>>,
   cardsById: Readonly<Record<number, CardDef>>,
   explorer: ExplorerState,
+  playmatRadius: number | null = null,
 ): StepOutcome => {
   const { pos, facing } = explorer;
   const placed = board[pos.cardKey];
@@ -140,21 +165,23 @@ export const stepExplorer = (
 
   if (facing === 'out') {
     if (pos.portal === 'outer') {
-      const nextCoord = neighborCoord(placed.coord, pos.worldEdge);
-      const nextKey = coordKey(nextCoord);
+      const resolved = resolveOuterNeighbor(placed.coord, pos.worldEdge, playmatRadius);
+      if (resolved.kind === 'dead-end') {
+        return { kind: 'dead-end' };
+      }
+      const nextKey = coordKey(resolved.coord);
       const neighbor = board[nextKey];
       if (!neighbor) {
         return { kind: 'void' };
       }
-      const opp = oppositeEdge(pos.worldEdge);
-      const neighborType = getWorldTileType(neighbor, cardsById, opp);
+      const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
       if (!hasOuterPortal(neighborType)) {
         return { kind: 'dead-end' };
       }
       return {
         kind: 'move',
         next: {
-          pos: { cardKey: nextKey, worldEdge: opp, portal: 'outer' },
+          pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
           facing: 'in',
         },
         enteredCardKey: nextKey,
@@ -219,6 +246,7 @@ export const getPathConnectedNeighbors = (
   board: Readonly<Record<CoordKey, PlacedCard>>,
   cardsById: Readonly<Record<number, CardDef>>,
   key: CoordKey,
+  playmatRadius: number | null = null,
 ): CoordKey[] => {
   const placed = board[key];
   if (!placed) return [];
@@ -228,12 +256,14 @@ export const getPathConnectedNeighbors = (
     const myType = getWorldTileType(placed, cardsById, edge);
     if (!hasOuterPortal(myType)) continue;
 
-    const nKey = coordKey(neighborCoord(placed.coord, edge));
+    const resolved = resolveOuterNeighbor(placed.coord, edge, playmatRadius);
+    if (resolved.kind === 'dead-end') continue;
+    const nKey = coordKey(resolved.coord);
     const neighbor = board[nKey];
     if (!neighbor) continue;
 
-    const nType = getWorldTileType(neighbor, cardsById, oppositeEdge(edge));
-    if (hasOuterPortal(nType)) {
+    const nType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
+    if (hasOuterPortal(nType) && !connected.includes(nKey)) {
       connected.push(nKey);
     }
   }
@@ -252,13 +282,16 @@ export const hasAnyPathConnectionAt = (
   rotation: EdgeIdx,
   excludedKey?: CoordKey,
   override?: { readonly key: CoordKey; readonly cardId: number; readonly rotation: EdgeIdx },
+  playmatRadius: number | null = null,
 ): boolean => {
   const card = cardsById[cardId]!;
   for (const edge of ALL_EDGES) {
     const myType = card.tiles[worldToLocalEdge(edge, rotation)];
     if (!hasOuterPortal(myType)) continue;
 
-    const nKey = coordKey(neighborCoord(coord, edge));
+    const resolved = resolveOuterNeighbor(coord, edge, playmatRadius);
+    if (resolved.kind === 'dead-end') continue;
+    const nKey = coordKey(resolved.coord);
     if (nKey === excludedKey) continue;
 
     let nCardId: number;
@@ -273,8 +306,7 @@ export const hasAnyPathConnectionAt = (
       nRot = neighbor.rotation;
     }
 
-    const opp = oppositeEdge(edge);
-    const nType = cardsById[nCardId]!.tiles[worldToLocalEdge(opp, nRot)];
+    const nType = cardsById[nCardId]!.tiles[worldToLocalEdge(resolved.targetEdge, nRot)];
     if (hasOuterPortal(nType)) {
       return true;
     }
@@ -290,6 +322,7 @@ export const isBoardConnectivityValid = (
   cardsById: Readonly<Record<number, CardDef>>,
   touchedKeys: readonly CoordKey[],
   mode: RulesetConfig['connectivityMode'],
+  playmatRadius: number | null = null,
 ): boolean => {
   const allKeys = getBoardCoordKeys(board);
   if (allKeys.length <= 1) return true;
@@ -297,7 +330,7 @@ export const isBoardConnectivityValid = (
   if (mode === 'touched-only') {
     for (const key of touchedKeys) {
       if (!board[key]) continue;
-      if (getPathConnectedNeighbors(board, cardsById, key).length === 0) {
+      if (getPathConnectedNeighbors(board, cardsById, key, playmatRadius).length === 0) {
         return false;
       }
     }
@@ -311,13 +344,15 @@ export const isBoardConnectivityValid = (
       if (board[key]) checkSet.add(key);
       const base = parseCoordKey(key);
       for (const edge of ALL_EDGES) {
-        const nKey = coordKey(neighborCoord(base, edge));
+        const resolved = resolveOuterNeighbor(base, edge, playmatRadius);
+        if (resolved.kind === 'dead-end') continue;
+        const nKey = coordKey(resolved.coord);
         if (board[nKey]) checkSet.add(nKey);
       }
     }
     const targets = checkSet.size > 0 ? checkSet : allKeys;
     for (const key of targets) {
-      if (getPathConnectedNeighbors(board, cardsById, key).length === 0) {
+      if (getPathConnectedNeighbors(board, cardsById, key, playmatRadius).length === 0) {
         return false;
       }
     }
@@ -330,7 +365,7 @@ export const isBoardConnectivityValid = (
   visited.add(allKeys[0]!);
   while (queue.length > 0) {
     const curr = queue.shift()!;
-    for (const next of getPathConnectedNeighbors(board, cardsById, curr)) {
+    for (const next of getPathConnectedNeighbors(board, cardsById, curr, playmatRadius)) {
       if (!visited.has(next)) {
         visited.add(next);
         queue.push(next);
@@ -407,6 +442,11 @@ const whiteTouchesOuter = (t: TileType): boolean => t === 'wall' || t === 'loop'
 const whiteTouchesCcw = (t: TileType): boolean => t === 'wall' || t === 'east';
 const whiteTouchesCw = (t: TileType): boolean => t === 'wall' || t === 'west';
 
+export type StealthShortcutOptions = {
+  /** Whether a single STEALTH shortcut may cross through the same card more than once (default true). */
+  readonly allowRevisitCard?: boolean;
+};
+
 /**
  * Computes all valid STEALTH shortcuts through unmarked white space adjacent to `startPos`.
  */
@@ -414,7 +454,9 @@ export const getStealthShortcuts = (
   board: Readonly<Record<CoordKey, PlacedCard>>,
   cardsById: Readonly<Record<number, CardDef>>,
   startPos: TilePos,
+  options: StealthShortcutOptions = {},
 ): StealthDestination[] => {
+  const allowRevisitCard = options.allowRevisitCard ?? true;
   const startPlaced = board[startPos.cardKey];
   if (!startPlaced) return [];
 
@@ -506,18 +548,22 @@ export const getStealthShortcuts = (
       const nKey = coordKey(neighborCoord(placed.coord, node.worldEdge));
       const neighbor = board[nKey];
       if (neighbor) {
-        const opp = oppositeEdge(node.worldEdge);
-        const nType = getWorldTileType(neighbor, cardsById, opp);
-        const nextEntered = entered[entered.length - 1] === nKey ? entered : [...entered, nKey];
-        if (whiteTouchesOuter(nType)) {
-          const nextNode: WhiteNode = { cardKey: nKey, worldEdge: opp };
-          const wk = whiteNodeKey(nextNode);
-          if (!visitedWhite.has(wk)) {
-            visitedWhite.add(wk);
-            queue.push({ node: nextNode, entered: nextEntered });
+        const isRevisit =
+          !allowRevisitCard && (nKey === startPos.cardKey || entered.includes(nKey));
+        if (!isRevisit) {
+          const opp = oppositeEdge(node.worldEdge);
+          const nType = getWorldTileType(neighbor, cardsById, opp);
+          const nextEntered = entered[entered.length - 1] === nKey ? entered : [...entered, nKey];
+          if (whiteTouchesOuter(nType)) {
+            const nextNode: WhiteNode = { cardKey: nKey, worldEdge: opp };
+            const wk = whiteNodeKey(nextNode);
+            if (!visitedWhite.has(wk)) {
+              visitedWhite.add(wk);
+              queue.push({ node: nextNode, entered: nextEntered });
+            }
+          } else if (hasOuterPortal(nType)) {
+            recordDest({ cardKey: nKey, worldEdge: opp, portal: 'outer' }, nextEntered);
           }
-        } else if (hasOuterPortal(nType)) {
-          recordDest({ cardKey: nKey, worldEdge: opp, portal: 'outer' }, nextEntered);
         }
       }
     }

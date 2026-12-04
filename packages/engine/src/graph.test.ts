@@ -19,7 +19,10 @@ import {
   coordKey,
   cwEdge,
   getCoordsWithinRadius,
+  getPlaymatRimExit,
+  getPlaymatRimFeatures,
   hexDistance,
+  INFINITE_PLAYMAT_RADIUS,
   hexToPixel,
   localToWorldEdge,
   neighborCoord,
@@ -188,6 +191,66 @@ describe('gray tile graph and explorer movement', () => {
       portal: 'ccw',
     });
     expect(forkShortcuts).toHaveLength(0);
+
+    // No-revisit option prevents re-entering starting card through cross-card white space
+    const noRevisit = getStealthShortcuts(
+      board,
+      cardsById,
+      { cardKey: '0,0', worldEdge: 2, portal: 'outer' },
+      { allowRevisitCard: false },
+    );
+    expect(noRevisit.every((s) => !s.enteredCardKeys.includes('0,0'))).toBe(true);
+  });
+
+  test('infinite playmat exposes 37 hexes, 18 rim U-turn loops, and 6 corner dead-ends', () => {
+    expect(getCoordsWithinRadius(INFINITE_PLAYMAT_RADIUS)).toHaveLength(37);
+    const { loops, cornerCaps } = getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS);
+    expect(loops).toHaveLength(18);
+    expect(cornerCaps).toHaveLength(6);
+
+    // Corner tip (0, -3) edge 0 (nn) is a blue dead-end cap
+    const cap = getPlaymatRimExit({ q: 0, r: -3 }, 0, 3);
+    expect(cap?.kind).toBe('dead-end');
+
+    // Rim edge (0, -3) edge 1 (ne) loops into (1, -3) edge 0 (nn)
+    const loop = getPlaymatRimExit({ q: 0, r: -3 }, 1, 3);
+    expect(loop?.kind).toBe('loop');
+    if (loop?.kind === 'loop') {
+      expect(loop.targetCoord).toEqual({ q: 1, r: -3 });
+      expect(loop.targetEdge).toBe(0);
+    }
+
+    // Explorer travels around rim loop from (0,-3) edge 1 into (1,-3) edge 0, and dead-ends at (0,-3) edge 0
+    const c1 = makeCard(1, ['fork', 'fork', 'loop', 'loop', 'loop', 'loop']);
+    const c2 = makeCard(2, ['fork', 'loop', 'loop', 'loop', 'loop', 'loop']);
+    const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
+    const board: Record<CoordKey, PlacedCard> = {
+      '0,-3': { cardId: 1, coord: { q: 0, r: -3 }, rotation: 0, underStack: [] },
+      '1,-3': { cardId: 2, coord: { q: 1, r: -3 }, rotation: 0, underStack: [] },
+    };
+
+    const cornerStep = stepExplorer(
+      board,
+      cardsById,
+      { pos: { cardKey: '0,-3', worldEdge: 0, portal: 'outer' }, facing: 'out' },
+      3,
+    );
+    expect(cornerStep.kind).toBe('dead-end');
+
+    const rimStep = stepExplorer(
+      board,
+      cardsById,
+      { pos: { cardKey: '0,-3', worldEdge: 1, portal: 'outer' }, facing: 'out' },
+      3,
+    );
+    expect(rimStep.kind).toBe('move');
+    if (rimStep.kind === 'move') {
+      expect(rimStep.enteredCardKey).toBe('1,-3');
+      expect(rimStep.next).toEqual({
+        pos: { cardKey: '1,-3', worldEdge: 0, portal: 'outer' },
+        facing: 'in',
+      });
+    }
   });
 
   test('connectivity modes and skyscraper placement slots work properly', () => {

@@ -29,8 +29,10 @@ const runSetupWithAi = (state: GameState): GameState => {
 
 describe('engine lifecycle and setup', () => {
   test('validates player counts and default target points', () => {
-    expect(getDefaultTargetPoints(2)).toBe(21);
-    expect(getDefaultTargetPoints(4)).toBe(15);
+    expect(getDefaultTargetPoints(2)).toBe(17);
+    expect(getDefaultTargetPoints(3)).toBe(15);
+    expect(getDefaultTargetPoints(4)).toBe(13);
+    expect(getDefaultTargetPoints(5)).toBe(11);
     expect(getDefaultTargetPoints(6)).toBe(9);
     expect(() => createGame({ playerCount: 1 })).toThrow();
     expect(() => createGame({ playerCount: 7 })).toThrow();
@@ -127,26 +129,147 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     }
   });
 
-  test('enforces power-chain loop guard on self-referencing FAITH', () => {
+  test('enforces canonical repeats-vanish power-chain rule (and no-repeat-source variant)', () => {
     const s = runSetupWithAi(createGame({ seed: 'faith-loop', playerCount: 2 }));
     const active = s.players[s.activePlayerIndex]!;
     const goalId = active.goalCardId!;
-    const alreadyChained: GameState = {
+    const goalPowers = s.cardsById[goalId]!.powers;
+
+    // Canonical 'no-repeat-power': powers already used in chain vanish, non-repeated powers remain legal
+    const repeatedAll: GameState = {
       ...s,
       phase: {
         kind: 'resolve-power',
         pending: {
           power: 'faith',
           sourceKey: `faith:${goalId}`,
-          chainSources: ['played:1', `faith:${goalId}`],
-          chainPowers: ['faith', 'faith'],
+          chainSources: ['played:1'],
+          chainPowers: ['faith', goalPowers[0], goalPowers[1]],
           greedDepth: 0,
         },
         isGreedBonus: false,
       },
     };
-    const actions = getLegalActions(alreadyChained);
-    expect(actions).toEqual([{ type: 'power-fizzle' }]);
+    expect(getLegalActions(repeatedAll)).toEqual([{ type: 'power-fizzle' }]);
+
+    // If only one of the goal's powers was already used in the chain, only the other remains
+    const repeatedOne: GameState = {
+      ...s,
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'faith',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['faith', goalPowers[0]],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    expect(getLegalActions(repeatedOne)).toEqual([{ type: 'power-faith', power: goalPowers[1] }]);
+
+    // Variant 'no-repeat-source': re-invoking same goal source fizzles completely
+    const noRepeatSource: GameState = {
+      ...s,
+      ruleset: createRuleset({ powerChainMode: 'no-repeat-source' }),
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'faith',
+          sourceKey: `faith:${goalId}`,
+          chainSources: ['played:1', `faith:${goalId}`],
+          chainPowers: ['faith'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    expect(getLegalActions(noRepeatSource)).toEqual([{ type: 'power-fizzle' }]);
+  });
+
+  test('reshuffles discard pile on empty draw pile and ends in draw when deck, discard, and hands are empty', () => {
+    const s = runSetupWithAi(createGame({ seed: 'reshuffle-1', playerCount: 2 }));
+    // Empty draw pile with cards in discard -> reshuffles automatically on turn-end draw
+    const withDiscardOnly: GameState = {
+      ...s,
+      drawPile: [],
+      discardPile: [...s.discardPile, ...s.drawPile],
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'curiosity',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['curiosity'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    const legal = getLegalActions(withDiscardOnly);
+    const res = applyAction(withDiscardOnly, legal[0]!);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.drawPile.length).toBeGreaterThan(0);
+      expect(res.value.discardPile).toHaveLength(0);
+      expect(res.value.events.some((e) => e.kind === 'reshuffle')).toBe(true);
+      expect(validateStateInvariants(res.value)).toEqual([]);
+    }
+
+    // Empty deck + empty discard + empty hands -> ends in a draw (winnerIds = [])
+    const allCardsOnBoard = { ...s.board };
+    let q = 10;
+    for (const id of [...s.drawPile, ...s.discardPile, ...s.players.flatMap((p) => p.hand)]) {
+      allCardsOnBoard[`${q},0`] = { cardId: id, coord: { q, r: 0 }, rotation: 0, underStack: [] };
+      q++;
+    }
+    const emptyEverywhere: GameState = {
+      ...s,
+      drawPile: [],
+      discardPile: [],
+      board: allCardsOnBoard,
+      players: s.players.map((p) => ({ ...p, hand: [] })),
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'curiosity',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['curiosity'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    const drawRes = applyAction(emptyEverywhere, getLegalActions(emptyEverywhere)[0]!);
+    expect(drawRes.ok).toBe(true);
+    if (drawRes.ok) {
+      expect(drawRes.value.phase.kind).toBe('game-over');
+      if (drawRes.value.phase.kind === 'game-over') {
+        expect(drawRes.value.phase.winnerIds).toEqual([]);
+      }
+      expect(validateStateInvariants(drawRes.value)).toEqual([]);
+    }
+  });
+
+  test('infinite playmat runs cleanly with replacement-to-discard and zero invariant violations', () => {
+    const ruleset = createRuleset({ infinitePlaymat: true });
+    const s = runSetupWithAi(createGame({ seed: 'playmat-test-1', playerCount: 3, ruleset }));
+    let curr = s;
+    const rng = createAiRng('playmat-run');
+    for (let i = 0; i < 300 && curr.phase.kind !== 'game-over'; i++) {
+      const action = chooseAiAction(curr, 'medium', rng);
+      const next = applyAction(curr, action);
+      expect(next.ok).toBe(true);
+      if (next.ok) curr = next.value;
+      expect(validateStateInvariants(curr)).toEqual([]);
+    }
+    // Every board card stays within radius 3 (max 37 hexes) and never stacks underStack
+    expect(Object.keys(curr.board).length).toBeLessThanOrEqual(37);
+    for (const placed of Object.values(curr.board)) {
+      expect(placed.underStack).toHaveLength(0);
+    }
   });
 
   test('handles Sudden Death and Armageddon deck exhaustion cleanly', () => {

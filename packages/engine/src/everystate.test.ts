@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, conform, init } from 'everystate';
 import { beforeAll, describe, expect, test } from 'vitest';
+import { RULESET_PRESETS } from './ruleset';
 import { formatTraceJsonl, recordGameTrace } from './trace';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +22,7 @@ beforeAll(async () => {
 });
 
 describe('everystate formal TLA+ verification', () => {
-  test('PowerChains: guarded ruleset passes exhaustively while naive PDF rules violate BoundedChain', async () => {
+  test('PowerChains: canonical repeats-vanish rule passes exhaustively (chainDepth <= 4) while naive PDF rules violate BoundedChain', async () => {
     const guarded = await loadSpec('PowerChains');
     const guardedRes = check(guarded);
     expect(guardedRes.result.status).toBe('ok');
@@ -33,11 +34,16 @@ describe('everystate formal TLA+ verification', () => {
     expect(naiveRes.result.name).toBe('BoundedChain');
   });
 
-  test('DeckExhaustion: guarded ruleset passes exhaustively while naive PDF rules violate NoEmptyArmageddonLoop', async () => {
-    const guarded = await loadSpec('DeckExhaustion');
-    const guardedRes = check(guarded);
-    expect(guardedRes.result.status).toBe('ok');
-    expect(guardedRes.result.distinct).toBeGreaterThan(100);
+  test('DeckExhaustion: canonical reshuffle-discard and guarded Sudden Death pass exhaustively while naive PDF rules violate NoEmptyArmageddonLoop', async () => {
+    const canonical = await loadSpec('DeckExhaustion');
+    const canonicalRes = check(canonical);
+    expect(canonicalRes.result.status).toBe('ok');
+    expect(canonicalRes.result.distinct).toBeGreaterThan(20);
+
+    const suddenDeath = await loadSpec('DeckExhaustion', 'DeckExhaustionSuddenDeath');
+    const sdRes = check(suddenDeath);
+    expect(sdRes.result.status).toBe('ok');
+    expect(sdRes.result.distinct).toBeGreaterThan(100);
 
     const naive = await loadSpec('DeckExhaustion', 'DeckExhaustionNaive');
     const naiveRes = check(naive);
@@ -45,7 +51,7 @@ describe('everystate formal TLA+ verification', () => {
     expect(naiveRes.result.name).toBe('NoEmptyArmageddonLoop');
   });
 
-  test('LabyrinthLife: spec simulates cleanly and real headless engine traces conform', async () => {
+  test('LabyrinthLife: spec simulates cleanly and real headless traces conform across Canonical, Infinite Play Mat, and PDF Classic', async () => {
     const spec = await loadSpec('LabyrinthLife');
     const simRes = check({
       ...spec,
@@ -53,13 +59,22 @@ describe('everystate formal TLA+ verification', () => {
     });
     expect(simRes.result.status).toBe('ok');
 
-    // Record real headless games and verify 100% conformance against the TLA+ spec!
-    for (const seed of ['conform-a', 'conform-b']) {
+    const playmatPreset = RULESET_PRESETS.find((r) => r.id === 'infinite-playmat')!;
+    const pdfClassicPreset = RULESET_PRESETS.find((r) => r.id === 'sudden-death-armageddon')!;
+
+    const cases = [
+      { seed: 'conform-canonical', ruleset: undefined, targetPoints: 12 },
+      { seed: 'conform-playmat', ruleset: playmatPreset, targetPoints: 12 },
+      { seed: 'conform-classic', ruleset: pdfClassicPreset, targetPoints: 12 },
+    ];
+
+    for (const c of cases) {
       const { observations } = recordGameTrace({
-        seed,
+        seed: c.seed,
         playerCount: 2,
         difficulty: 'medium',
-        targetPoints: 12,
+        targetPoints: c.targetPoints,
+        ruleset: c.ruleset,
       });
       const jsonl = formatTraceJsonl(observations);
       const conf = conform({

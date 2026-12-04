@@ -2,6 +2,7 @@ import { hashSeed, nextRng } from './deck';
 import { applyAction, getActingPlayerIndex, getLegalActions } from './engine';
 import { stepExplorer } from './graph';
 import { hexDistance } from './hex';
+import { getEffectivePlaymatRadius } from './ruleset';
 import type {
   AiDifficulty,
   CoordKey,
@@ -48,7 +49,12 @@ const evaluateMoveOutlook = (
 ): number => {
   if (steps <= 0) return 0;
   const target = state.players[targetPlayerId]!;
-  const step = stepExplorer(state.board, state.cardsById, explorer);
+  const step = stepExplorer(
+    state.board,
+    state.cardsById,
+    explorer,
+    getEffectivePlaymatRadius(state.ruleset),
+  );
 
   if (step.kind === 'dead-end') {
     return state.ruleset.deadEndPenalty - 0.2;

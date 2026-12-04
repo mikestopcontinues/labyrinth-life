@@ -1,7 +1,20 @@
 import * as v from 'valibot';
+import { INFINITE_PLAYMAT_RADIUS } from './hex';
 import { POWER_NAMES, type RulesetConfig } from './types';
 
+/**
+ * Increment-by-2 target points across 2P..6P for more consistent play duration
+ * across table sizes (replaces the steeper 21/18/15/12/9 PDF curve).
+ */
 export const CANONICAL_TARGET_POINTS: Readonly<Record<number, number>> = {
+  2: 17,
+  3: 15,
+  4: 13,
+  5: 11,
+  6: 9,
+};
+
+export const PDF_CLASSIC_TARGET_POINTS: Readonly<Record<number, number>> = {
   2: 21,
   3: 18,
   4: 15,
@@ -25,39 +38,49 @@ export const rulesetSchema = v.object({
   connectivityMode: v.picklist(['touched-only', 'all-cards', 'single-component']),
   reorientMustFlip: v.boolean(),
   powerChainMode: v.picklist(['no-repeat-source', 'no-repeat-power', 'max-depth']),
-  maxChainDepth: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(20)),
+  maxChainDepth: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(20))),
   commandController: v.picklist(['active-player', 'target-player']),
   commandCanWinOnOtherTurn: v.boolean(),
   stealthScoring: v.picklist(['all-entered', 'destination-only']),
+  stealthAllowRevisitCard: v.boolean(),
+  deckExhaustionMode: v.picklist(['reshuffle-discard', 'sudden-death-or-armageddon']),
   voidOnEmptyDeck: v.picklist(['keep-goal', 'draw-discard', 'no-goal']),
-  greedChainLimit: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10)),
+  greedChainLimit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10))),
+  deadlockMode: v.picklist(['draw-tie', 'fallback-place']),
+  placementOverflowMode: v.picklist(['replace-to-discard', 'stack']),
+  infinitePlaymat: v.boolean(),
   boardRadiusLimit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10))),
   disabledPowers: v.array(v.picklist(POWER_NAMES)),
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {
   id: 'canonical',
-  name: 'Canonical (with Safety Guards)',
+  name: 'Canonical',
   description:
-    'Official 3-page Labyrinth Life rules with minimal loop/empty-deck safety guards discovered via everystate.',
+    'Updated canonical Labyrinth Life rules: score floor 0, non-repeating power chains, unlimited GREED, discard reshuffle on empty deck, deadlock = tie, replacement overflow, islands allowed.',
   stepsPerMove: 5,
   gustoSteps: 5,
   commandSteps: 5,
   matchPoints: 2,
   mismatchPoints: -1,
   deadEndPenalty: -1,
-  allowNegativeScores: true,
+  allowNegativeScores: false,
   initialHandSize: 5,
   targetPointsByPlayerCount: CANONICAL_TARGET_POINTS,
   connectivityMode: 'touched-only',
   reorientMustFlip: true,
-  powerChainMode: 'no-repeat-source',
-  maxChainDepth: 8,
+  powerChainMode: 'no-repeat-power',
+  maxChainDepth: null,
   commandController: 'active-player',
   commandCanWinOnOtherTurn: true,
   stealthScoring: 'all-entered',
-  voidOnEmptyDeck: 'draw-discard',
-  greedChainLimit: 2,
+  stealthAllowRevisitCard: true,
+  deckExhaustionMode: 'reshuffle-discard',
+  voidOnEmptyDeck: 'keep-goal',
+  greedChainLimit: null,
+  deadlockMode: 'draw-tie',
+  placementOverflowMode: 'replace-to-discard',
+  infinitePlaymat: false,
   boardRadiusLimit: null,
   disabledPowers: [],
 };
@@ -66,10 +89,20 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
   CANONICAL_RULESET,
   {
     ...CANONICAL_RULESET,
-    id: 'no-negative-scores',
-    name: 'Floor Scores at 0',
-    description: 'Prevents runaway negative spirals by clamping scores at 0.',
-    allowNegativeScores: false,
+    id: 'infinite-playmat',
+    name: 'Infinite Play Mat (37 Hexes)',
+    description:
+      '37-hex playmat with 18 perimeter U-turn connector loops, 6 corner dead-ends, and card replacement to discard.',
+    infinitePlaymat: true,
+    boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
+    placementOverflowMode: 'replace-to-discard',
+  },
+  {
+    ...CANONICAL_RULESET,
+    id: 'stealth-no-revisit',
+    name: 'Stealth: No Card Revisits',
+    description: 'Prevents crossing through the same card twice during a single STEALTH shortcut.',
+    stealthAllowRevisitCard: false,
   },
   {
     ...CANONICAL_RULESET,
@@ -81,26 +114,30 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
   },
   {
     ...CANONICAL_RULESET,
-    id: 'no-repeat-power-chain',
-    name: 'No Repeat Powers in Chain',
-    description: 'FAITH/WIT/LUST chains cannot invoke the same power name twice in one turn.',
-    powerChainMode: 'no-repeat-power',
-    maxChainDepth: 4,
+    id: 'sudden-death-armageddon',
+    name: 'PDF Classic: Sudden Death / Armageddon',
+    description:
+      'Uses the 3-page PDF draw-pile exhaustion choice (Sudden Death vs Armageddon) and 21/18/15/12/9 targets.',
+    targetPointsByPlayerCount: PDF_CLASSIC_TARGET_POINTS,
+    deckExhaustionMode: 'sudden-death-or-armageddon',
+    voidOnEmptyDeck: 'draw-discard',
   },
   {
     ...CANONICAL_RULESET,
     id: 'nerf-gusto-command-4',
     name: 'Gusto & Command = 4 Steps',
-    description: 'Tests dialing back GUSTO and COMMAND from 5 tiles to 4 tiles for balance.',
+    description: 'Dials back GUSTO and COMMAND from 5 tiles to 4 tiles to test power parity.',
     gustoSteps: 4,
     commandSteps: 4,
   },
   {
     ...CANONICAL_RULESET,
-    id: 'tight-board-skyscraper',
-    name: 'Compact Table (Skyscraper Mode)',
-    description: 'Caps maze radius to 2 hex rings so skyscraper stacking activates during play.',
+    id: 'compact-replace',
+    name: 'Compact Table (Radius 2 Replace)',
+    description:
+      'Caps open maze radius to 2 hex rings (19 hexes) so card-replacement overflow triggers early.',
     boardRadiusLimit: 2,
+    placementOverflowMode: 'replace-to-discard',
   },
 ];
 
@@ -108,13 +145,35 @@ export const getDefaultTargetPoints = (
   playerCount: number,
   ruleset: RulesetConfig = CANONICAL_RULESET,
 ): number => {
-  return ruleset.targetPointsByPlayerCount[playerCount] ?? Math.max(6, 27 - playerCount * 3);
+  return ruleset.targetPointsByPlayerCount[playerCount] ?? Math.max(7, 21 - playerCount * 2);
+};
+
+export const getEffectiveBoardRadius = (ruleset: RulesetConfig): number | null => {
+  if (ruleset.infinitePlaymat) {
+    return ruleset.boardRadiusLimit ?? INFINITE_PLAYMAT_RADIUS;
+  }
+  return ruleset.boardRadiusLimit;
+};
+
+export const getEffectivePlaymatRadius = (ruleset: RulesetConfig): number | null => {
+  if (!ruleset.infinitePlaymat) return null;
+  return ruleset.boardRadiusLimit ?? INFINITE_PLAYMAT_RADIUS;
 };
 
 export const createRuleset = (overrides: Partial<RulesetConfig> = {}): RulesetConfig => {
+  const infinitePlaymat = overrides.infinitePlaymat ?? CANONICAL_RULESET.infinitePlaymat;
+  const boardRadiusLimit =
+    overrides.boardRadiusLimit !== undefined
+      ? overrides.boardRadiusLimit
+      : infinitePlaymat
+        ? INFINITE_PLAYMAT_RADIUS
+        : CANONICAL_RULESET.boardRadiusLimit;
+
   const merged: RulesetConfig = {
     ...CANONICAL_RULESET,
     ...overrides,
+    infinitePlaymat,
+    boardRadiusLimit,
     targetPointsByPlayerCount: {
       ...CANONICAL_RULESET.targetPointsByPlayerCount,
       ...overrides.targetPointsByPlayerCount,

@@ -89,3 +89,116 @@ export const getCoordsWithinRadius = (maxRadius: number): HexCoord[] => {
   }
   return coords;
 };
+
+export const INFINITE_PLAYMAT_RADIUS = 3;
+
+export type PlaymatRimExit =
+  | {
+      readonly kind: 'loop';
+      readonly outCoord: HexCoord;
+      readonly targetCoord: HexCoord;
+      readonly targetEdge: EdgeIdx;
+    }
+  | {
+      readonly kind: 'dead-end';
+      readonly outCoord: HexCoord;
+    };
+
+export type PlaymatRimLoop = {
+  readonly id: string;
+  readonly outCoord: HexCoord;
+  readonly coordA: HexCoord;
+  readonly edgeA: EdgeIdx;
+  readonly coordB: HexCoord;
+  readonly edgeB: EdgeIdx;
+  readonly colorIndex: 0 | 1 | 2;
+};
+
+export type PlaymatCornerCap = {
+  readonly id: string;
+  readonly coord: HexCoord;
+  readonly edge: EdgeIdx;
+  readonly outCoord: HexCoord;
+};
+
+const ORIGIN: HexCoord = { q: 0, r: 0 };
+
+/**
+ * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius:
+ * - Each of the 6*R side boundary hexes touches 2 mat hexes, forming a U-turn perimeter connector loop.
+ * - Each of the 6 corner-tip boundary hexes touches only 1 mat hex, forming a blue dead-end cap.
+ */
+export const getPlaymatRimExit = (
+  coord: HexCoord,
+  edge: EdgeIdx,
+  radius: number = INFINITE_PLAYMAT_RADIUS,
+): PlaymatRimExit | null => {
+  const outCoord = neighborCoord(coord, edge);
+  if (hexDistance(ORIGIN, outCoord) <= radius) {
+    return null;
+  }
+
+  for (const e of ALL_EDGES) {
+    const cand = neighborCoord(outCoord, e);
+    if (cand.q === coord.q && cand.r === coord.r) continue;
+    if (hexDistance(ORIGIN, cand) <= radius) {
+      return {
+        kind: 'loop',
+        outCoord,
+        targetCoord: cand,
+        targetEdge: oppositeEdge(e),
+      };
+    }
+  }
+
+  return { kind: 'dead-end', outCoord };
+};
+
+/**
+ * Enumerates all perimeter U-turn connector loops (18 for radius 3) and corner dead-end caps (6)
+ * for rendering and inspecting an Infinite Play Mat.
+ */
+export const getPlaymatRimFeatures = (
+  radius: number = INFINITE_PLAYMAT_RADIUS,
+): {
+  readonly loops: readonly PlaymatRimLoop[];
+  readonly cornerCaps: readonly PlaymatCornerCap[];
+} => {
+  const loops: PlaymatRimLoop[] = [];
+  const cornerCaps: PlaymatCornerCap[] = [];
+  const seenOut = new Set<CoordKey>();
+
+  for (const coord of getCoordsWithinRadius(radius)) {
+    if (hexDistance(ORIGIN, coord) !== radius) continue;
+    for (const edge of ALL_EDGES) {
+      const exit = getPlaymatRimExit(coord, edge, radius);
+      if (!exit) continue;
+      const outKey = coordKey(exit.outCoord);
+      if (seenOut.has(outKey)) continue;
+      seenOut.add(outKey);
+
+      if (exit.kind === 'dead-end') {
+        cornerCaps.push({
+          id: `cap-${outKey}`,
+          coord,
+          edge,
+          outCoord: exit.outCoord,
+        });
+      } else {
+        const mod = Math.abs(exit.outCoord.q - exit.outCoord.r) % 3;
+        const colorIndex: 0 | 1 | 2 = mod === 0 ? 0 : mod === 1 ? 1 : 2;
+        loops.push({
+          id: `loop-${outKey}`,
+          outCoord: exit.outCoord,
+          coordA: coord,
+          edgeA: edge,
+          coordB: exit.targetCoord,
+          edgeB: exit.targetEdge,
+          colorIndex,
+        });
+      }
+    }
+  }
+
+  return { loops, cornerCaps };
+};

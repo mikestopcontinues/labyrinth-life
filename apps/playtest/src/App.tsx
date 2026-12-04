@@ -10,6 +10,7 @@ import {
   getActingPlayerIndex,
   getAllBoardTiles,
   getDefaultTargetPoints,
+  getEffectivePlaymatRadius,
   getLegalActions,
   getStealthShortcuts,
   PLAYER_COLORS,
@@ -234,7 +235,12 @@ export function App() {
     if (!mover?.explorer) return null;
     return {
       mover,
-      step: stepExplorer(s.board, s.cardsById, mover.explorer),
+      step: stepExplorer(
+        s.board,
+        s.cardsById,
+        mover.explorer,
+        getEffectivePlaymatRadius(s.ruleset),
+      ),
     };
   });
 
@@ -461,7 +467,9 @@ export function App() {
     if (s.phase.kind === 'resolve-power' && s.phase.pending.power === 'stealth') {
       const active = s.players[s.activePlayerIndex];
       if (!active?.explorer) return [];
-      return getStealthShortcuts(s.board, s.cardsById, active.explorer.pos).map((sc) => ({
+      return getStealthShortcuts(s.board, s.cardsById, active.explorer.pos, {
+        allowRevisitCard: s.ruleset.stealthAllowRevisitCard,
+      }).map((sc) => ({
         pos: sc.dest,
         kind: 'stealth' as const,
         onSelect: () => {
@@ -826,6 +834,9 @@ export function App() {
         <div class="brand-group">
           <h1 class="brand-title">Labyrinth Life</h1>
           <span class="phase-pill">{phaseBadgeText()}</span>
+          <Show when={state().ruleset.infinitePlaymat}>
+            <span class="phase-pill is-playmat">Infinite Play Mat</span>
+          </Show>
           <Show when={state().suddenDeath}>
             <span class="phase-pill is-warning">Sudden Death</span>
           </Show>

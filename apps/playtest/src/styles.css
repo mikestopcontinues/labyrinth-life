@@ -148,6 +148,11 @@
       background: var(--warning-bg);
       color: var(--warning);
     }
+
+    &.is-playmat {
+      background: #dcfce7;
+      color: #166534;
+    }
   }
 
   .deck-pill {
@@ -254,9 +259,24 @@
   }
 
   .bg-hex-cell {
-    fill: none;
-    stroke: rgb(120 112 96 / 16%);
-    stroke-width: 1.2;
+    fill: rgb(255 255 255 / 26%);
+    stroke: rgb(120 112 96 / 26%);
+    stroke-width: 1.5;
+  }
+
+  .playmat-hex-cell {
+    fill: rgb(255 255 255 / 72%);
+    stroke: #2c2a27;
+    stroke-width: 1.8;
+  }
+
+  .playmat-center-dot {
+    fill: #2c2a27;
+    opacity: 0.72;
+  }
+
+  .playmat-rim-loop {
+    opacity: 0.86;
   }
 
   .snap-slot {

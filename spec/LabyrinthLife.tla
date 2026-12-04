@@ -91,8 +91,12 @@ SetupPlace ==
   /\ \E p \in Players :
        /\ handCounts[p] > 3
        /\ handCounts' = [handCounts EXCEPT ![p] = @ - 1]
-       /\ boardCount' = boardCount + 1
-       /\ UNCHANGED <<phase, activePlayer, deckCount, discardCount, suddenDeath, goalPresent, totalCards>>
+       /\ \/ /\ boardCount' = boardCount + 1
+             /\ UNCHANGED discardCount
+          \/ /\ discardCount' = discardCount + 1
+             /\ UNCHANGED boardCount
+       /\ phase' \in {"setup", "done"}
+       /\ UNCHANGED <<activePlayer, deckCount, suddenDeath, goalPresent, totalCards>>
 
 SetupExplorer ==
   /\ phase = "setup"
@@ -192,15 +196,63 @@ MoveFinishExhaust ==
   /\ phase' = "exhausted"
   /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
 
+MoveVoidReshuffleDraw ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ discardCount > 0
+  /\ ~suddenDeath
+  /\ \E p \in Players :
+       /\ goalPresent[p]
+       /\ \/ /\ deckCount' = discardCount - 1
+             /\ discardCount' = 1
+             /\ phase' \in {"play", "move", "done"}
+             /\ UNCHANGED <<activePlayer, handCounts>>
+          \/ /\ discardCount >= 2
+             /\ deckCount' = discardCount - 2
+             /\ discardCount' = 1
+             /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+             /\ activePlayer' = NextP
+             /\ phase' = "move"
+          \/ /\ discardCount = 1
+             /\ deckCount' = 0
+             /\ discardCount' = 0
+             /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+             /\ activePlayer' = NextP
+             /\ phase' = "move"
+       /\ UNCHANGED <<boardCount, suddenDeath, goalPresent, totalCards>>
+
+MoveVoidEmptyKeepGoal ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ discardCount = 0
+  /\ activePlayer' \in {activePlayer, NextP}
+  /\ phase' \in {"play", "move", "done"}
+  /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+MoveFinishReshuffleEndTurnDraw ==
+  /\ phase = "move"
+  /\ deckCount = 0
+  /\ discardCount > 0
+  /\ ~suddenDeath
+  /\ deckCount' = discardCount - 1
+  /\ discardCount' = 0
+  /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+  /\ activePlayer' = NextP
+  /\ phase' = "move"
+  /\ UNCHANGED <<boardCount, suddenDeath, goalPresent, totalCards>>
+
 \* --- PLAY CARD ---
 
 PlayCard ==
   /\ phase = "play"
   /\ handCounts[activePlayer] > 0
   /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ - 1]
-  /\ boardCount' = boardCount + 1
+  /\ \/ /\ boardCount' = boardCount + 1
+        /\ UNCHANGED discardCount
+     \/ /\ discardCount' = discardCount + 1
+        /\ UNCHANGED boardCount
   /\ phase' = "power"
-  /\ UNCHANGED <<activePlayer, deckCount, discardCount, suddenDeath, goalPresent, totalCards>>
+  /\ UNCHANGED <<activePlayer, deckCount, suddenDeath, goalPresent, totalCards>>
 
 \* --- POWER RESOLUTION ---
 
@@ -228,6 +280,43 @@ PowerResolveEndTurnNoDraw ==
      \/ /\ activePlayer' = activePlayer
         /\ phase' = "done"
   /\ UNCHANGED <<deckCount, boardCount, discardCount, suddenDeath, handCounts, goalPresent, totalCards>>
+
+PowerResolveReshuffleEndTurnDraw ==
+  /\ phase = "power"
+  /\ deckCount = 0
+  /\ discardCount > 0
+  /\ ~suddenDeath
+  /\ deckCount' = discardCount - 1
+  /\ discardCount' = 0
+  /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + 1]
+  /\ activePlayer' = NextP
+  /\ phase' = "move"
+  /\ UNCHANGED <<boardCount, suddenDeath, goalPresent, totalCards>>
+
+\* Reshuffle-discard resolution for powers that add cards to discard (KNOW-HOW, PHILOSOPHY, LUCK) or draw 1-2 (GREED)
+PowerReshuffleAndDraw ==
+  /\ phase = "power"
+  /\ ~suddenDeath
+  /\ deckCount <= 3
+  /\ \E boardDelta \in {0, -1}, addDiscard \in 0..4, drawn \in 0..4 :
+       /\ boardCount + boardDelta >= 0
+       /\ LET totalPool == deckCount + discardCount + addDiscard
+              newBoard == boardCount + boardDelta
+          IN /\ drawn <= totalPool
+             /\ \E remDiscard \in {0, 1} :
+                  /\ remDiscard <= totalPool - drawn
+                  /\ LET newDeck == totalPool - drawn - remDiscard
+                         netHand == drawn - addDiscard - boardDelta
+                     IN /\ handCounts[activePlayer] + netHand >= 0
+                        /\ handCounts' = [handCounts EXCEPT ![activePlayer] = @ + netHand]
+                        /\ boardCount' = newBoard
+                        /\ deckCount' = newDeck
+                        /\ discardCount' = remDiscard
+                        /\ goalPresent' = goalPresent
+                        /\ ZoneSum(newDeck, newBoard, remDiscard, handCounts', goalPresent') = TotalCards
+                        /\ phase' \in {"play", "move", "done"}
+                        /\ activePlayer' \in {activePlayer, NextP}
+                        /\ UNCHANGED <<suddenDeath, totalCards>>
 
 PowerResolveExhaust ==
   /\ phase = "power"
@@ -398,13 +487,18 @@ Next ==
   \/ MoveVoidDrawSuddenDeath
   \/ MoveVoidNoGoalSuddenDeath
   \/ MoveVoidExhaust
+  \/ MoveVoidReshuffleDraw
+  \/ MoveVoidEmptyKeepGoal
   \/ MoveFinishEndTurnDraw
+  \/ MoveFinishReshuffleEndTurnDraw
   \/ MoveFinishEndTurnNoDraw
   \/ MoveFinishExhaust
   \/ PlayCard
   \/ PowerStepNoCardDelta
   \/ PowerResolveEndTurnDraw
+  \/ PowerResolveReshuffleEndTurnDraw
   \/ PowerResolveEndTurnNoDraw
+  \/ PowerReshuffleAndDraw
   \/ PowerResolveExhaust
   \/ PowerKnowHow
   \/ PowerPhilosophy

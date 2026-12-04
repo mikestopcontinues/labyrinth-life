@@ -1,15 +1,19 @@
 --------------------------- MODULE DeckExhaustion ---------------------------
 (*
-  Formal TLA+ model of Labyrinth Life draw-pile exhaustion:
-  Sudden Death, Armageddon, Void goal replacement, PHILOSOPHY, LUCK, and GREED.
-
-  Verifies exact card conservation across all zones and zero deadlocks.
-  Set Guarded = FALSE to demonstrate the real ruleset gaps when deck = 0.
+  Formal TLA+ model of Labyrinth Life draw-pile exhaustion across BOTH modes:
+  1. Canonical (`ReshuffleMode = TRUE`):
+     - When draw pile is empty and discard > 0, reshuffle discard into draw pile.
+     - When draw pile = 0, discard = 0, and all hands = 0, game ends cleanly in a draw.
+     - Void with deck = 0 and discard = 0 keeps current goal (zero deadlock).
+  2. PDF Classic (`ReshuffleMode = FALSE`):
+     - Sudden Death vs Armageddon choice; Guarded = FALSE reproduces the naive PDF
+       empty-Armageddon loop bug (`NoEmptyArmageddonLoop`).
 *)
 EXTENDS Integers
 
 CONSTANTS
-  Guarded,       \* BOOLEAN: TRUE = engine fixes, FALSE = literal PDF rules
+  ReshuffleMode, \* BOOLEAN: TRUE = canonical reshuffle-discard, FALSE = PDF Sudden Death / Armageddon
+  Guarded,       \* BOOLEAN: TRUE = guarded PDF mode, FALSE = naive literal PDF rules
   TotalCards,    \* Small finite deck size for exhaustive verification (e.g. 8)
   NumPlayers     \* Number of players (e.g. 2)
 
@@ -40,10 +44,6 @@ SumGoals(g) ==
 CardConservation ==
   deck + discard + inhabited + uninhabited + SumHands(hands) + SumGoals(hasGoal) = TotalCards
 
-NoGoalLostUnexpectedly ==
-  \* Under Guarded = TRUE with keep/draw-discard fallback, players never lose their goal when discard > 0
-  TRUE
-
 TypeOK ==
   /\ deck \in 0..TotalCards
   /\ discard \in 0..TotalCards
@@ -68,7 +68,7 @@ Init ==
 
 NextPlayer == (active % NumPlayers) + 1
 
-\* Normal turn: play 1 card to uninhabited board + draw 1 card (or trigger exhaustion)
+\* Normal turn: play 1 card to uninhabited board (or replace uninhabited -> discard) + draw 1 card
 PlayAndDraw ==
   /\ phase = "turn"
   /\ hands[active] > 0
@@ -78,25 +78,63 @@ PlayAndDraw ==
           /\ deck' = deck - 1
           /\ active' = NextPlayer
           /\ UNCHANGED <<discard, inhabited, hasGoal, suddenDeath, phase>>
-     ELSE IF suddenDeath
-          THEN LET newHands == [hands EXCEPT ![active] = @ - 1]
-               IN /\ hands' = newHands
-                  /\ uninhabited' = uninhabited + 1
-                  /\ IF SumHands(newHands) = 0
-                     THEN /\ phase' = "done"
-                          /\ UNCHANGED active
-                     ELSE /\ active' = NextPlayer
-                          /\ UNCHANGED phase
-                  /\ UNCHANGED <<deck, discard, inhabited, hasGoal, suddenDeath>>
-          ELSE /\ hands' = [hands EXCEPT ![active] = @ - 1]
-               /\ uninhabited' = uninhabited + 1
-               /\ phase' = "exhausted"
-               /\ UNCHANGED <<deck, discard, inhabited, hasGoal, suddenDeath, active>>
+     ELSE IF ReshuffleMode
+          THEN IF discard > 0
+               THEN \* Reshuffle discard into draw pile, then draw 1
+                    /\ hands' = [hands EXCEPT ![active] = @]
+                    /\ uninhabited' = uninhabited + 1
+                    /\ deck' = discard - 1
+                    /\ discard' = 0
+                    /\ active' = NextPlayer
+                    /\ UNCHANGED <<inhabited, hasGoal, suddenDeath, phase>>
+               ELSE \* Both deck and discard are empty: no draw; draw game if all hands now empty
+                    LET newHands == [hands EXCEPT ![active] = @ - 1]
+                    IN /\ hands' = newHands
+                       /\ uninhabited' = uninhabited + 1
+                       /\ IF SumHands(newHands) = 0
+                          THEN /\ phase' = "done"
+                               /\ UNCHANGED active
+                          ELSE /\ active' = NextPlayer
+                               /\ UNCHANGED phase
+                       /\ UNCHANGED <<deck, discard, inhabited, hasGoal, suddenDeath>>
+          ELSE IF suddenDeath
+               THEN LET newHands == [hands EXCEPT ![active] = @ - 1]
+                    IN /\ hands' = newHands
+                       /\ uninhabited' = uninhabited + 1
+                       /\ IF SumHands(newHands) = 0
+                          THEN /\ phase' = "done"
+                               /\ UNCHANGED active
+                          ELSE /\ active' = NextPlayer
+                               /\ UNCHANGED phase
+                       /\ UNCHANGED <<deck, discard, inhabited, hasGoal, suddenDeath>>
+               ELSE /\ hands' = [hands EXCEPT ![active] = @ - 1]
+                    /\ uninhabited' = uninhabited + 1
+                    /\ phase' = "exhausted"
+                    /\ UNCHANGED <<deck, discard, inhabited, hasGoal, suddenDeath, active>>
 
-\* Sudden-death skip when active player has 0 cards left but another player still has cards
-SkipEmptyHandInSuddenDeath ==
+\* Replacement overflow (Infinite Play Mat / bounded table): replace uninhabited card -> discard + draw
+PlayReplaceAndDraw ==
+  /\ ReshuffleMode
   /\ phase = "turn"
-  /\ suddenDeath
+  /\ hands[active] > 0
+  /\ uninhabited > 0
+  /\ IF deck > 0
+     THEN /\ hands' = [hands EXCEPT ![active] = @]
+          /\ deck' = deck - 1
+          /\ discard' = discard + 1
+          /\ active' = NextPlayer
+          /\ UNCHANGED <<inhabited, uninhabited, hasGoal, suddenDeath, phase>>
+     ELSE \* Replaced card enters discard -> reshuffle discard (now >= 1) and draw 1!
+          /\ hands' = [hands EXCEPT ![active] = @]
+          /\ deck' = discard
+          /\ discard' = 0
+          /\ active' = NextPlayer
+          /\ UNCHANGED <<inhabited, uninhabited, hasGoal, suddenDeath, phase>>
+
+\* Skip empty hand when another player still has cards
+SkipEmptyHand ==
+  /\ phase = "turn"
+  /\ (suddenDeath \/ (ReshuffleMode /\ deck = 0 /\ discard = 0))
   /\ hands[active] = 0
   /\ SumHands(hands) > 0
   /\ active' = NextPlayer
@@ -110,15 +148,20 @@ HitVoid ==
      THEN /\ deck' = deck - 1
           /\ discard' = discard + 1
           /\ UNCHANGED <<inhabited, uninhabited, hands, hasGoal, suddenDeath, phase, active>>
-     ELSE IF ~suddenDeath
-          THEN /\ phase' = "exhausted"
-               /\ UNCHANGED <<deck, discard, inhabited, uninhabited, hands, hasGoal, suddenDeath, active>>
-          ELSE \* Sudden death + empty deck on void!
-               IF Guarded
-               THEN \* Engine fallback: keep goal or swap from discard (conserving exact card count)
+     ELSE IF ReshuffleMode
+          THEN IF discard > 0
+               THEN \* Reshuffle discard -> draw new goal -> old goal goes to discard
+                    /\ deck' = discard - 1
+                    /\ discard' = 1
+                    /\ UNCHANGED <<inhabited, uninhabited, hands, hasGoal, suddenDeath, phase, active>>
+               ELSE \* Both deck and discard empty -> keep current goal cleanly
                     UNCHANGED vars
-               ELSE \* Naive literal PDF rule: tries to draw from empty deck -> DEADLOCK (disabled)!
-                    FALSE
+          ELSE IF ~suddenDeath
+               THEN /\ phase' = "exhausted"
+                    /\ UNCHANGED <<deck, discard, inhabited, uninhabited, hands, hasGoal, suddenDeath, active>>
+               ELSE IF Guarded
+                    THEN UNCHANGED vars
+                    ELSE FALSE
 
 \* PHILOSOPHY: discard goal, pick new goal from hand, draw 1 card
 UsePhilosophy ==
@@ -129,23 +172,28 @@ UsePhilosophy ==
           THEN /\ discard' = discard + 1
                /\ deck' = deck - 1
                /\ UNCHANGED <<inhabited, uninhabited, hands, hasGoal, suddenDeath, phase, active>>
-          ELSE IF suddenDeath
-               THEN /\ discard' = discard + 1
-                    /\ hands' = [hands EXCEPT ![active] = @ - 1]
-                    /\ IF SumHands([hands EXCEPT ![active] = @ - 1]) = 0
-                       THEN /\ phase' = "done"
-                            /\ UNCHANGED active
-                       ELSE UNCHANGED <<phase, active>>
-                    /\ UNCHANGED <<deck, inhabited, uninhabited, hasGoal, suddenDeath>>
-               ELSE /\ discard' = discard + 1
-                    /\ hands' = [hands EXCEPT ![active] = @ - 1]
-                    /\ phase' = "exhausted"
-                    /\ UNCHANGED <<deck, inhabited, uninhabited, hasGoal, suddenDeath, active>>
-     ELSE \* Hand empty -> fizzles cleanly under Guarded
-          Guarded /\ UNCHANGED vars
+          ELSE IF ReshuffleMode
+               THEN \* Old goal enters discard, so discard + 1 >= 1 -> reshuffle and draw 1!
+                    /\ deck' = discard
+                    /\ discard' = 0
+                    /\ UNCHANGED <<inhabited, uninhabited, hands, hasGoal, suddenDeath, phase, active>>
+               ELSE IF suddenDeath
+                    THEN /\ discard' = discard + 1
+                         /\ hands' = [hands EXCEPT ![active] = @ - 1]
+                         /\ IF SumHands([hands EXCEPT ![active] = @ - 1]) = 0
+                            THEN /\ phase' = "done"
+                                 /\ UNCHANGED active
+                            ELSE UNCHANGED <<phase, active>>
+                         /\ UNCHANGED <<deck, inhabited, uninhabited, hasGoal, suddenDeath>>
+                    ELSE /\ discard' = discard + 1
+                         /\ hands' = [hands EXCEPT ![active] = @ - 1]
+                         /\ phase' = "exhausted"
+                         /\ UNCHANGED <<deck, inhabited, uninhabited, hasGoal, suddenDeath, active>>
+     ELSE (ReshuffleMode \/ Guarded) /\ UNCHANGED vars
 
-\* Leader resolves deck exhaustion
+\* Leader resolves deck exhaustion (PDF Classic mode only)
 ChooseSuddenDeath ==
+  /\ ~ReshuffleMode
   /\ phase = "exhausted"
   /\ suddenDeath' = TRUE
   /\ IF SumHands(hands) = 0
@@ -156,29 +204,39 @@ ChooseSuddenDeath ==
   /\ UNCHANGED <<deck, discard, inhabited, uninhabited, hands, hasGoal>>
 
 ChooseArmageddon ==
+  /\ ~ReshuffleMode
   /\ phase = "exhausted"
   /\ (~Guarded \/ (uninhabited + discard > 0))
-  /\ deck' = uninhabited + discard
-  /\ uninhabited' = 0
-  /\ discard' = 0
-  /\ phase' = "turn"
-  /\ active' = NextPlayer
-  /\ UNCHANGED <<inhabited, hands, hasGoal, suddenDeath>>
+  /\ LET pool == uninhabited + discard
+     IN IF Guarded /\ pool > 0
+        THEN /\ deck' = pool - 1
+             /\ hands' = [hands EXCEPT ![active] = @ + 1]
+             /\ uninhabited' = 0
+             /\ discard' = 0
+             /\ phase' = "turn"
+             /\ active' = NextPlayer
+             /\ UNCHANGED <<inhabited, hasGoal, suddenDeath>>
+        ELSE /\ deck' = pool
+             /\ uninhabited' = 0
+             /\ discard' = 0
+             /\ phase' = "turn"
+             /\ active' = NextPlayer
+             /\ UNCHANGED <<inhabited, hands, hasGoal, suddenDeath>>
 
 DoneStutter ==
   /\ phase = "done"
   /\ UNCHANGED vars
 
-\* Check that Armageddon never produces an empty deck when invoked
-ArmageddonReplenishesDeck ==
-  (phase = "turn" /\ ~suddenDeath) => (deck >= 0)
-
 NoEmptyArmageddonLoop ==
-  (phase = "turn" /\ ~suddenDeath /\ SumHands(hands) = 0) => (deck > 0)
+  (phase = "turn" /\ ~suddenDeath /\ SumHands(hands) = 0) => (deck > 0 \/ (ReshuffleMode /\ discard > 0))
+
+CanonicalNeverStallsExhausted ==
+  ReshuffleMode => (phase /= "exhausted" /\ ~suddenDeath)
 
 Next ==
   \/ PlayAndDraw
-  \/ SkipEmptyHandInSuddenDeath
+  \/ PlayReplaceAndDraw
+  \/ SkipEmptyHand
   \/ HitVoid
   \/ UsePhilosophy
   \/ ChooseSuddenDeath

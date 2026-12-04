@@ -1,8 +1,13 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
+  ALL_EDGES,
   coordKey,
+  getCoordsWithinRadius,
+  getEffectivePlaymatRadius,
+  getPlaymatRimFeatures,
   getTileVisualAnchor,
   hexToPixel,
+  neighborCoord,
   type CoordKey,
   type EdgeIdx,
   type Facing,
@@ -45,9 +50,24 @@ export type HexBoardProps = {
 // Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
 const HEX_GRID_R = CARD_OUTER_R;
 
+const PLAYMAT_LOOP_COLORS = ['#ecd278', '#a9d6a0', '#efb0be'] as const;
+const PLAYMAT_CAP_COLOR = '#97c7e8';
+
 const parseCoordKey = (key: CoordKey): HexCoord => {
   const [qStr, rStr] = key.split(',');
   return { q: Number(qStr), r: Number(rStr) };
+};
+
+const edgeMidpoint = (coord: HexCoord, edge: EdgeIdx): readonly [number, number] => {
+  const [cx, cy] = hexToPixel(coord, HEX_GRID_R);
+  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
+  const apothem = (HEX_GRID_R * Math.sqrt(3)) / 2;
+  return [cx + Math.cos(angleRad) * apothem, cy + Math.sin(angleRad) * apothem];
+};
+
+const edgeOutNormal = (edge: EdgeIdx): readonly [number, number] => {
+  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
+  return [Math.cos(angleRad), Math.sin(angleRad)];
 };
 
 export function HexBoard(props: HexBoardProps) {
@@ -90,12 +110,23 @@ export function HexBoard(props: HexBoardProps) {
 
   const boardKeys = createMemo(() => Object.keys(props.state.board) as CoordKey[]);
   const placedCards = createMemo(() => Object.values(props.state.board));
+  const playmatRadius = createMemo(() => getEffectivePlaymatRadius(props.state.ruleset));
+  const playmatRim = createMemo(() => {
+    const r = playmatRadius();
+    return r !== null ? getPlaymatRimFeatures(r) : null;
+  });
 
   const fitBoard = (maxZoom = 1.5) => {
     const el = svgEl();
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const coords: HexCoord[] = [...placedCards().map((c) => c.coord), ...props.placementSlots];
+    const pmRadius = playmatRadius();
+    const coords: HexCoord[] =
+      pmRadius !== null
+        ? getCoordsWithinRadius(pmRadius)
+        : placedCards().length > 0
+          ? [...placedCards().map((c) => c.coord), ...props.placementSlots]
+          : getCoordsWithinRadius(1);
     if (coords.length === 0) {
       setPan({ x: 0, y: 0 });
       setZoom(0.95);
@@ -106,17 +137,18 @@ export function HexBoard(props: HexBoardProps) {
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
+    const margin = pmRadius !== null ? 1.5 : 1.15;
     for (const c of coords) {
       const [px, py] = hexToPixel(c, HEX_GRID_R);
-      minX = Math.min(minX, px - HEX_GRID_R * 1.15);
-      maxX = Math.max(maxX, px + HEX_GRID_R * 1.15);
-      minY = Math.min(minY, py - HEX_GRID_R * 1.05);
-      maxY = Math.max(maxY, py + HEX_GRID_R * 1.05);
+      minX = Math.min(minX, px - HEX_GRID_R * margin);
+      maxX = Math.max(maxX, px + HEX_GRID_R * margin);
+      minY = Math.min(minY, py - HEX_GRID_R * margin);
+      maxY = Math.max(maxY, py + HEX_GRID_R * margin);
     }
 
     const worldW = Math.max(260, maxX - minX);
     const worldH = Math.max(240, maxY - minY);
-    const pad = 0.86;
+    const pad = 0.88;
     const nextZoom = Math.min(
       maxZoom,
       Math.max(0.22, Math.min((rect.width * pad) / worldW, (rect.height * pad) / worldH)),
@@ -127,19 +159,27 @@ export function HexBoard(props: HexBoardProps) {
     setPan({ x: -midX * nextZoom, y: -midY * nextZoom });
   };
 
-  // Auto-fit once when board gets its first card, and again when all starting cards finish placing
-  let lastCardCount = 0;
+  // Auto-fit on initial mount/new game (including Infinite Play Mat), first card, and setup completion
+  let lastCardCount = -1;
   let lastPhaseKind = '';
+  let lastPlaymat: number | null | undefined = undefined;
   createEffect(
-    () => ({ count: placedCards().length, phaseKind: props.state.phase.kind }),
-    ({ count, phaseKind }) => {
-      const enteredFirstCard = count > 0 && lastCardCount === 0;
-      const finishedSetupPlace = lastPhaseKind === 'setup-place' && phaseKind !== 'setup-place';
-      if (enteredFirstCard || finishedSetupPlace) {
-        queueMicrotask(() => fitBoard(1.22));
+    () => ({
+      count: placedCards().length,
+      phaseKind: props.state.phase.kind,
+      pm: playmatRadius(),
+    }),
+    ({ count, phaseKind, pm }) => {
+      const switchedMode = lastPlaymat !== pm;
+      const enteredFirstCard = count > 0 && lastCardCount === 0 && pm === null;
+      const finishedSetupPlace =
+        lastPhaseKind === 'setup-place' && phaseKind !== 'setup-place' && pm === null;
+      if (switchedMode || enteredFirstCard || finishedSetupPlace) {
+        queueMicrotask(() => fitBoard(pm !== null ? 1.0 : 1.22));
       }
       lastCardCount = count;
       lastPhaseKind = phaseKind;
+      lastPlaymat = pm;
     },
   );
 
@@ -263,25 +303,25 @@ export function HexBoard(props: HexBoardProps) {
     }
   };
 
-  // Subtle background hex grid bounds keyed by primitive CoordKey strings (stable DOM identity)
-  const bgBoundsKey = createMemo(() => {
-    const placed = placedCards();
-    const minQ = placed.length ? Math.min(...placed.map((p) => p.coord.q)) - 3 : -4;
-    const maxQ = placed.length ? Math.max(...placed.map((p) => p.coord.q)) + 3 : 4;
-    const minR = placed.length ? Math.min(...placed.map((p) => p.coord.r)) - 3 : -4;
-    const maxR = placed.length ? Math.max(...placed.map((p) => p.coord.r)) + 3 : 4;
-    return `${minQ}:${maxQ}:${minR}:${maxR}`;
-  });
-
+  // Background hex grid:
+  // - Infinite Play Mat: exact 37-hex radius-3 mat
+  // - Standard open table: starts as a 7-hex flower (center + 6 neighbors) and expands 1 ring around placed cards
   const bgGridKeys = createMemo<CoordKey[]>(() => {
-    const [minQ, maxQ, minR, maxR] = bgBoundsKey().split(':').map(Number);
-    const keys: CoordKey[] = [];
-    for (let q = minQ!; q <= maxQ!; q++) {
-      for (let r = minR!; r <= maxR!; r++) {
-        keys.push(`${q},${r}`);
+    const pmRadius = playmatRadius();
+    if (pmRadius !== null) {
+      return getCoordsWithinRadius(pmRadius).map((c) => coordKey(c));
+    }
+    const keySet = new Set<CoordKey>();
+    for (const c of getCoordsWithinRadius(1)) {
+      keySet.add(coordKey(c));
+    }
+    for (const placed of placedCards()) {
+      keySet.add(coordKey(placed.coord));
+      for (const edge of ALL_EDGES) {
+        keySet.add(coordKey(neighborCoord(placed.coord, edge)));
       }
     }
-    return keys;
+    return Array.from(keySet);
   });
 
   // Group explorers sharing the exact same gray tile using a FIXED tile-local perpendicular axis
@@ -390,14 +430,93 @@ export function HexBoard(props: HexBoardProps) {
         <g
           transform={`translate(${(viewport().w / 2 + pan().x).toFixed(2)} ${(viewport().h / 2 + pan().y).toFixed(2)}) scale(${zoom().toFixed(4)})`}
         >
-          {/* Subtle infinite hex grid background */}
+          {/* Infinite Play Mat perimeter connector loops (18) & blue corner dead-end caps (6) */}
+          <Show when={playmatRim()}>
+            {(rim) => (
+              <g class="playmat-rim-layer" pointer-events="none">
+                <For each={rim().loops.map((l) => l.id)}>
+                  {(id) => {
+                    const loop = () => rim().loops.find((l) => l.id === id)!;
+                    const pathD = () => {
+                      const l = loop();
+                      const [ax, ay] = edgeMidpoint(l.coordA, l.edgeA);
+                      const [bx, by] = edgeMidpoint(l.coordB, l.edgeB);
+                      const [nax, nay] = edgeOutNormal(l.edgeA);
+                      const [nbx, nby] = edgeOutNormal(l.edgeB);
+                      const pull = HEX_GRID_R * 0.62;
+                      const c1x = ax + nax * pull;
+                      const c1y = ay + nay * pull;
+                      const c2x = bx + nbx * pull;
+                      const c2y = by + nby * pull;
+                      return `M ${ax.toFixed(2)} ${ay.toFixed(2)} C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${bx.toFixed(2)} ${by.toFixed(2)}`;
+                    };
+                    return (
+                      <path
+                        d={pathD()}
+                        fill="none"
+                        stroke={PLAYMAT_LOOP_COLORS[loop().colorIndex]}
+                        stroke-width="14"
+                        stroke-linecap="round"
+                        class="playmat-rim-loop"
+                      />
+                    );
+                  }}
+                </For>
+
+                <For each={rim().cornerCaps.map((c) => c.id)}>
+                  {(id) => {
+                    const cap = () => rim().cornerCaps.find((c) => c.id === id)!;
+                    const pts = () => {
+                      const c = cap();
+                      const [mx, my] = edgeMidpoint(c.coord, c.edge);
+                      const [nx, ny] = edgeOutNormal(c.edge);
+                      const len = HEX_GRID_R * 0.42;
+                      return {
+                        x1: mx,
+                        y1: my,
+                        x2: mx + nx * len,
+                        y2: my + ny * len,
+                      };
+                    };
+                    return (
+                      <g class="playmat-corner-cap">
+                        <line
+                          x1={pts().x1.toFixed(2)}
+                          y1={pts().y1.toFixed(2)}
+                          x2={pts().x2.toFixed(2)}
+                          y2={pts().y2.toFixed(2)}
+                          stroke={PLAYMAT_CAP_COLOR}
+                          stroke-width="12"
+                          stroke-linecap="round"
+                        />
+                        <circle
+                          cx={pts().x2.toFixed(2)}
+                          cy={pts().y2.toFixed(2)}
+                          r="13"
+                          fill={PLAYMAT_CAP_COLOR}
+                        />
+                      </g>
+                    );
+                  }}
+                </For>
+              </g>
+            )}
+          </Show>
+
+          {/* Background hex grid (7-hex flower expanding with board, or 37-hex Infinite Play Mat) */}
           <g class="bg-hex-grid" pointer-events="none">
             <For each={bgGridKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
                 return (
                   <g transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}>
-                    <path d={OUTER_HEX_PATH} class="bg-hex-cell" />
+                    <path
+                      d={OUTER_HEX_PATH}
+                      class={playmatRadius() !== null ? 'playmat-hex-cell' : 'bg-hex-cell'}
+                    />
+                    <Show when={playmatRadius() !== null}>
+                      <circle r="5" class="playmat-center-dot" />
+                    </Show>
                   </g>
                 );
               }}

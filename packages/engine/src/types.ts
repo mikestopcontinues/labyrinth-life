@@ -279,23 +279,44 @@ export type RulesetConfig = {
   readonly reorientMustFlip: boolean;
   /**
    * Guard against infinite FAITH / WIT / LUST chains:
-   * - `'no-repeat-source'`: a chain cannot re-invoke the same card/source twice (prevents self-loops cleanly)
-   * - `'no-repeat-power'`: a chain cannot use the same power name twice
+   * - `'no-repeat-power'`: canonical — once a power is used in a chain, it vanishes from options later in that chain
+   * - `'no-repeat-source'`: a chain cannot re-invoke the same card/source twice
    * - `'max-depth'`: cap chain length at `maxChainDepth`
    */
   readonly powerChainMode: 'no-repeat-source' | 'no-repeat-power' | 'max-depth';
-  readonly maxChainDepth: number;
+  readonly maxChainDepth: number | null;
   /** Who chooses intersections and dead-end/void reorientations during COMMAND. */
   readonly commandController: 'active-player' | 'target-player';
   /** Whether reaching targetPoints during someone else's COMMAND immediately wins the game. */
   readonly commandCanWinOnOtherTurn: boolean;
   /** Whether STEALTH scores every card crossed through white space or only the landing card. */
   readonly stealthScoring: 'all-entered' | 'destination-only';
-  /** What happens when an explorer hits the void during sudden death (draw pile empty). */
+  /** Whether a single STEALTH shortcut may cross through the same card more than once. */
+  readonly stealthAllowRevisitCard: boolean;
+  /**
+   * How draw-pile exhaustion is handled:
+   * - `'reshuffle-discard'`: canonical — reshuffle discard pile into draw pile; draw if deck, discard, and all hands are empty
+   * - `'sudden-death-or-armageddon'`: classic PDF special case where the leader picks Sudden Death or Armageddon
+   */
+  readonly deckExhaustionMode: 'reshuffle-discard' | 'sudden-death-or-armageddon';
+  /** What happens when an explorer hits the void while draw pile (and discard, if reshuffling) is empty. */
   readonly voidOnEmptyDeck: 'keep-goal' | 'draw-discard' | 'no-goal';
-  /** Maximum GREED bonus plays in a single turn (prevents unbounded turn hogging). */
-  readonly greedChainLimit: number;
-  /** Optional board radius cap (e.g. 2 or 3) to test skyscraper stacking mode. */
+  /** Optional cap on GREED bonus plays in a single turn (`null` = unlimited). */
+  readonly greedChainLimit: number | null;
+  /** How a sealed-maze placement deadlock is resolved (`'draw-tie'` = canonical tie; `'fallback-place'` = allow reopening). */
+  readonly deadlockMode: 'draw-tie' | 'fallback-place';
+  /**
+   * How placements behave once bounded play space has no connectable empty hex left:
+   * - `'replace-to-discard'`: canonical — replace an uninhabited card and send the old card to the discard pile
+   * - `'stack'`: classic skyscraper stacking (bury old card underneath)
+   */
+  readonly placementOverflowMode: 'replace-to-discard' | 'stack';
+  /**
+   * Enables the 37-hex (radius-3) Infinite Play Mat with 18 perimeter U-turn connector loops
+   * and 6 corner dead-end caps, replacing uninhabited cards to the discard pile when full.
+   */
+  readonly infinitePlaymat: boolean;
+  /** Optional board radius cap (e.g. 2 or 3) to test bounded / skyscraper play. */
   readonly boardRadiusLimit: number | null;
   /** Optional list of disabled powers (forced to fizzle) for A/B balance experiments. */
   readonly disabledPowers: readonly PowerName[];
