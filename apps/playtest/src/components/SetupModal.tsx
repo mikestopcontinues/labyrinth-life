@@ -257,8 +257,11 @@ export function SetupModal(props: {
                   }
                 >
                   <option value="reshuffle-discard">Reshuffle Discard (Canonical)</option>
+                  <option value="no-reshuffle-draw">Permanent Discard → Draw</option>
+                  <option value="sudden-death-only">Permanent Discard → Sudden Death</option>
+                  <option value="armageddon-only">Auto Armageddon (Reclaim Board)</option>
                   <option value="sudden-death-or-armageddon">
-                    Sudden Death / Armageddon (PDF Classic)
+                    Sudden Death / Armageddon Choice (PDF Classic)
                   </option>
                 </select>
               </label>

@@ -51,19 +51,22 @@ export type HexBoardProps = {
 // Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
 const HEX_GRID_R = CARD_OUTER_R;
 
-// Canonical bold power colors (from seedCardColors.ts via POWER_META):
-// - 3 bold colors for the 18 perimeter U-turn connector loops
-// - 3 distinct bold colors for the 3 opposite corner axis warp pairs (N↔S, NE↔SW, SE↔NW)
-const PLAYMAT_LOOP_COLORS = [
-  POWER_META.creativity.hex, // gold
-  POWER_META.greed.hex, // green
-  POWER_META.lust.hex, // rose
-] as const;
-
-const PLAYMAT_AXIS_COLORS = [
-  POWER_META.command.hex, // blue (N ↔ S)
-  POWER_META.brawn.hex, // orange (NE ↔ SW)
-  POWER_META.faith.hex, // orchid (SE ↔ NW)
+// All 8 canonical bold power colors in OKLCH rainbow order (from seedCardColors.ts via POWER_META).
+// Across the 24 rim features (18 U-turn loops + 6 corner nexus portals), each of the 8 colors
+// appears EXACTLY 3 times with 120° 3-fold rotational symmetry:
+// - 0: coral (3-way corner nexus N ↔ SE ↔ SW)
+// - 1, 2, 3: orange, gold, green (side U-turn loops × 3)
+// - 4: aqua (3-way corner nexus NE ↔ S ↔ NW)
+// - 5, 6, 7: blue, orchid, rose (side U-turn loops × 3)
+const PLAYMAT_BOLD_COLORS = [
+  POWER_META.charm.hex, // 0: coral
+  POWER_META.brawn.hex, // 1: orange
+  POWER_META.creativity.hex, // 2: gold
+  POWER_META.greed.hex, // 3: green
+  POWER_META.gusto.hex, // 4: aqua
+  POWER_META.command.hex, // 5: blue
+  POWER_META.faith.hex, // 6: orchid
+  POWER_META.lust.hex, // 7: rose
 ] as const;
 
 const parseCoordKey = (key: CoordKey): HexCoord => {
@@ -472,7 +475,7 @@ export function HexBoard(props: HexBoardProps) {
                       <path
                         d={pathD()}
                         fill="none"
-                        stroke={PLAYMAT_LOOP_COLORS[loop().colorIndex]}
+                        stroke={PLAYMAT_BOLD_COLORS[loop().colorIndex]}
                         stroke-width="15"
                         stroke-linecap="round"
                         class="playmat-rim-loop"
@@ -484,7 +487,7 @@ export function HexBoard(props: HexBoardProps) {
                 <For each={rim().axisPortals.map((p) => p.id)}>
                   {(id) => {
                     const portal = () => rim().axisPortals.find((p) => p.id === id)!;
-                    const color = () => PLAYMAT_AXIS_COLORS[portal().axisIndex];
+                    const color = () => PLAYMAT_BOLD_COLORS[portal().colorIndex];
                     const pts = () => {
                       const p = portal();
                       const [mx, my] = edgeMidpoint(p.coord, p.edge);
@@ -512,8 +515,14 @@ export function HexBoard(props: HexBoardProps) {
                         <circle
                           cx={pts().x2.toFixed(2)}
                           cy={pts().y2.toFixed(2)}
-                          r="15"
+                          r="16"
                           fill={color()}
+                        />
+                        <circle
+                          cx={pts().x2.toFixed(2)}
+                          cy={pts().y2.toFixed(2)}
+                          r="5.5"
+                          fill="#ffffff"
                         />
                       </g>
                     );

@@ -43,7 +43,13 @@ export const rulesetSchema = v.object({
   commandCanWinOnOtherTurn: v.boolean(),
   stealthScoring: v.picklist(['all-entered', 'destination-only']),
   stealthAllowRevisitCard: v.boolean(),
-  deckExhaustionMode: v.picklist(['reshuffle-discard', 'sudden-death-or-armageddon']),
+  deckExhaustionMode: v.picklist([
+    'reshuffle-discard',
+    'no-reshuffle-draw',
+    'sudden-death-only',
+    'armageddon-only',
+    'sudden-death-or-armageddon',
+  ]),
   voidOnEmptyDeck: v.picklist(['keep-goal', 'draw-discard', 'no-goal']),
   greedChainLimit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10))),
   deadlockMode: v.picklist(['draw-tie', 'fallback-place']),
@@ -92,7 +98,7 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
     id: 'infinite-playmat',
     name: 'Infinite Play Mat (37 Hexes)',
     description:
-      '37-hex playmat with 18 smooth perimeter connector loops, 3 opposite corner axis warp pairs, and card replacement to discard.',
+      '37-hex playmat using all 8 bold power colors 3× each across 18 smooth rim U-turn loops and 2 triangular 3-way corner nexuses (coral & aqua), with card replacement to discard.',
     infinitePlaymat: true,
     boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
     placementOverflowMode: 'replace-to-discard',

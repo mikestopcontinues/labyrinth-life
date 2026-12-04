@@ -793,6 +793,7 @@ const getLegalPowerActions = (
         state.drawPile.length > 0 ||
         (state.ruleset.deckExhaustionMode === 'reshuffle-discard' &&
           state.discardPile.length > 0) ||
+        (state.ruleset.deckExhaustionMode === 'armageddon-only' && canInvokeArmageddon(state)) ||
         (state.ruleset.deckExhaustionMode === 'sudden-death-or-armageddon' && !state.suddenDeath);
       const withinLimit =
         state.ruleset.greedChainLimit === null ||
@@ -949,6 +950,19 @@ const advanceTurn = (state: GameState): GameState => {
     );
   }
 
+  // Permanent-discard draw condition: draw pile and all hands are empty (discards are never reused)
+  if (
+    state.ruleset.deckExhaustionMode === 'no-reshuffle-draw' &&
+    state.drawPile.length === 0 &&
+    state.players.every((p) => p.hand.length === 0 || !hasAnyPlacementForHand(state, p.hand))
+  ) {
+    return endInDraw(
+      state,
+      'draw-exhausted-draw',
+      'Draw pile and all hands are empty (discards permanent) — game ends in a draw.',
+    );
+  }
+
   // Check sudden-death end condition: when no player has a legally playable card left in hand
   if (
     state.suddenDeath &&
@@ -988,6 +1002,52 @@ const advanceTurn = (state: GameState): GameState => {
   };
 };
 
+const invokeArmageddon = (
+  state: GameState,
+  deciderPlayerId: number,
+  resume: Extract<GamePhase, { kind: 'draw-exhausted' }>['resume'],
+): GameState => {
+  const uninhabited = getUninhabitedCardKeys(state);
+  const reclaimed: number[] = [...state.discardPile];
+  const nextBoard = { ...state.board };
+  for (const key of uninhabited) {
+    const placed = nextBoard[key]!;
+    reclaimed.push(placed.cardId, ...placed.underStack);
+    delete nextBoard[key];
+  }
+  const shuffled = shuffleWithRng(reclaimed, state.rngState);
+  const rebuilt: GameState = {
+    ...state,
+    rngState: shuffled.rngState,
+    board: nextBoard,
+    discardPile: [],
+    drawPile: shuffled.items,
+    events: addEvent(state, {
+      playerId: deciderPlayerId,
+      kind: 'armageddon',
+      summary: `Armageddon! ${reclaimed.length} cards reshuffled into a new draw pile.`,
+    }),
+  };
+  return resumeAfterExhaustion(rebuilt, resume);
+};
+
+const invokeSuddenDeath = (
+  state: GameState,
+  deciderPlayerId: number,
+  resume: Extract<GamePhase, { kind: 'draw-exhausted' }>['resume'],
+): GameState => {
+  const sdState: GameState = {
+    ...state,
+    suddenDeath: true,
+    events: addEvent(state, {
+      playerId: deciderPlayerId,
+      kind: 'sudden-death',
+      summary: 'Sudden Death invoked — no more draws!',
+    }),
+  };
+  return resumeAfterExhaustion(sdState, resume);
+};
+
 const drawCardForActiveOrExhaust = (
   state: GameState,
   resume: Extract<GamePhase, { kind: 'draw-exhausted' }>['resume'],
@@ -995,8 +1055,9 @@ const drawCardForActiveOrExhaust = (
   const readyState = reshuffleDiscardIfNeeded(state);
 
   if (readyState.drawPile.length === 0) {
+    const mode = readyState.ruleset.deckExhaustionMode;
     const skipEmptyDraw =
-      readyState.suddenDeath || readyState.ruleset.deckExhaustionMode === 'reshuffle-discard';
+      readyState.suddenDeath || mode === 'reshuffle-discard' || mode === 'no-reshuffle-draw';
 
     if (skipEmptyDraw) {
       if (resume.kind === 'end-turn' || resume.kind === 'philosophy-draw') {
@@ -1016,6 +1077,15 @@ const drawCardForActiveOrExhaust = (
     }
 
     const decider = getExhaustionDeciderId(readyState);
+    if (mode === 'sudden-death-only') {
+      return invokeSuddenDeath(readyState, decider, resume);
+    }
+    if (mode === 'armageddon-only') {
+      return canInvokeArmageddon(readyState)
+        ? invokeArmageddon(readyState, decider, resume)
+        : invokeSuddenDeath(readyState, decider, resume);
+    }
+
     return {
       ...readyState,
       phase: { kind: 'draw-exhausted', deciderPlayerId: decider, resume },
@@ -1365,27 +1435,38 @@ export const applyAction = (
         }
 
         // Draw pile still empty on void
-        if (
-          baseState.ruleset.deckExhaustionMode === 'sudden-death-or-armageddon' &&
-          !baseState.suddenDeath
-        ) {
+        const voidMode = baseState.ruleset.deckExhaustionMode;
+        const voidResume = { kind: 'void-goal', playerId: mover.id, move } as const;
+        if (!baseState.suddenDeath) {
           const decider = getExhaustionDeciderId(baseState);
-          return ok({
-            ...baseState,
-            phase: {
-              kind: 'draw-exhausted',
-              deciderPlayerId: decider,
-              resume: { kind: 'void-goal', playerId: mover.id, move },
-            },
-            events: addEvent(baseState, {
-              playerId: mover.id,
-              kind: 'void',
-              summary: `${mover.name} entered the void with an empty draw pile.`,
-            }),
-          });
+          if (voidMode === 'sudden-death-only') {
+            return ok(invokeSuddenDeath(baseState, decider, voidResume));
+          }
+          if (voidMode === 'armageddon-only') {
+            return ok(
+              canInvokeArmageddon(baseState)
+                ? invokeArmageddon(baseState, decider, voidResume)
+                : invokeSuddenDeath(baseState, decider, voidResume),
+            );
+          }
+          if (voidMode === 'sudden-death-or-armageddon') {
+            return ok({
+              ...baseState,
+              phase: {
+                kind: 'draw-exhausted',
+                deciderPlayerId: decider,
+                resume: voidResume,
+              },
+              events: addEvent(baseState, {
+                playerId: mover.id,
+                kind: 'void',
+                summary: `${mover.name} entered the void with an empty draw pile.`,
+              }),
+            });
+          }
         }
 
-        // Sudden death or reshuffle-discard with both piles empty
+        // Sudden death, reshuffle-discard, or no-reshuffle-draw with empty draw pile
         return ok(resolveVoidOnEmptyDeck(baseState, mover.id, move));
       }
 
@@ -1548,41 +1629,11 @@ export const applyAction = (
             message: 'Armageddon unavailable: no uninhabited or discarded cards exist.',
           });
         }
-        const uninhabited = getUninhabitedCardKeys(state);
-        const reclaimed: number[] = [...state.discardPile];
-        const nextBoard = { ...state.board };
-        for (const key of uninhabited) {
-          const placed = nextBoard[key]!;
-          reclaimed.push(placed.cardId, ...placed.underStack);
-          delete nextBoard[key];
-        }
-        const shuffled = shuffleWithRng(reclaimed, state.rngState);
-        const rebuilt: GameState = {
-          ...state,
-          rngState: shuffled.rngState,
-          board: nextBoard,
-          discardPile: [],
-          drawPile: shuffled.items,
-          events: addEvent(state, {
-            playerId: state.phase.deciderPlayerId,
-            kind: 'armageddon',
-            summary: `Armageddon! ${reclaimed.length} cards reshuffled into a new draw pile.`,
-          }),
-        };
-        return ok(resumeAfterExhaustion(rebuilt, resume));
+        return ok(invokeArmageddon(state, state.phase.deciderPlayerId, resume));
       }
 
       // Sudden death
-      const sdState: GameState = {
-        ...state,
-        suddenDeath: true,
-        events: addEvent(state, {
-          playerId: state.phase.deciderPlayerId,
-          kind: 'sudden-death',
-          summary: 'Sudden Death invoked — no more draws!',
-        }),
-      };
-      return ok(resumeAfterExhaustion(sdState, resume));
+      return ok(invokeSuddenDeath(state, state.phase.deciderPlayerId, resume));
     }
     default: {
       const exhaustive: never = state.phase;

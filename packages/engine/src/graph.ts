@@ -123,21 +123,29 @@ export const isValidTilePos = (
   return getSectorPortals(tileType).includes(pos.portal);
 };
 
-const resolveOuterNeighbor = (
+const resolveOuterNeighbors = (
   coord: HexCoord,
   worldEdge: EdgeIdx,
   playmatRadius: number | null,
-): { readonly coord: HexCoord; readonly targetEdge: EdgeIdx } => {
+): readonly { readonly coord: HexCoord; readonly targetEdge: EdgeIdx }[] => {
   if (playmatRadius !== null) {
     const rim = getPlaymatRimExit(coord, worldEdge, playmatRadius);
     if (rim) {
-      return { coord: rim.targetCoord, targetEdge: rim.targetEdge };
+      if (rim.kind === 'nexus-warp') {
+        return [
+          { coord: rim.targets[0].coord, targetEdge: rim.targets[0].edge },
+          { coord: rim.targets[1].coord, targetEdge: rim.targets[1].edge },
+        ];
+      }
+      return [{ coord: rim.targetCoord, targetEdge: rim.targetEdge }];
     }
   }
-  return {
-    coord: neighborCoord(coord, worldEdge),
-    targetEdge: oppositeEdge(worldEdge),
-  };
+  return [
+    {
+      coord: neighborCoord(coord, worldEdge),
+      targetEdge: oppositeEdge(worldEdge),
+    },
+  ];
 };
 
 /**
@@ -159,24 +167,66 @@ export const stepExplorer = (
 
   if (facing === 'out') {
     if (pos.portal === 'outer') {
-      const resolved = resolveOuterNeighbor(placed.coord, pos.worldEdge, playmatRadius);
-      const nextKey = coordKey(resolved.coord);
-      const neighbor = board[nextKey];
-      if (!neighbor) {
-        return { kind: 'void' };
+      const targets = resolveOuterNeighbors(placed.coord, pos.worldEdge, playmatRadius);
+      if (targets.length === 1) {
+        const resolved = targets[0]!;
+        const nextKey = coordKey(resolved.coord);
+        const neighbor = board[nextKey];
+        if (!neighbor) {
+          return { kind: 'void' };
+        }
+        const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
+        if (!hasOuterPortal(neighborType)) {
+          return { kind: 'dead-end' };
+        }
+        return {
+          kind: 'move',
+          next: {
+            pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
+            facing: 'in',
+          },
+          enteredCardKey: nextKey,
+        };
       }
-      const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
-      if (!hasOuterPortal(neighborType)) {
-        return { kind: 'dead-end' };
+
+      // 3-way corner nexus on Infinite Play Mat: check both matching-color sibling corners (ccw & cw)
+      const branchNames: readonly Portal[] = ['ccw', 'cw'];
+      const openOptions: Array<{
+        readonly branch: Portal;
+        readonly next: ExplorerState;
+        readonly enteredCardKey: CoordKey;
+      }> = [];
+      let hasVoid = false;
+
+      for (let i = 0; i < targets.length; i++) {
+        const resolved = targets[i]!;
+        const nextKey = coordKey(resolved.coord);
+        const neighbor = board[nextKey];
+        if (!neighbor) {
+          hasVoid = true;
+          continue;
+        }
+        const neighborType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
+        if (hasOuterPortal(neighborType)) {
+          openOptions.push({
+            branch: branchNames[i]!,
+            next: {
+              pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
+              facing: 'in',
+            },
+            enteredCardKey: nextKey,
+          });
+        }
       }
-      return {
-        kind: 'move',
-        next: {
-          pos: { cardKey: nextKey, worldEdge: resolved.targetEdge, portal: 'outer' },
-          facing: 'in',
-        },
-        enteredCardKey: nextKey,
-      };
+
+      if (openOptions.length === 2) {
+        return { kind: 'choice', options: openOptions };
+      }
+      if (openOptions.length === 1) {
+        const only = openOptions[0]!;
+        return { kind: 'move', next: only.next, enteredCardKey: only.enteredCardKey };
+      }
+      return hasVoid ? { kind: 'void' } : { kind: 'dead-end' };
     }
 
     if (pos.portal === 'ccw') {
@@ -247,14 +297,15 @@ export const getPathConnectedNeighbors = (
     const myType = getWorldTileType(placed, cardsById, edge);
     if (!hasOuterPortal(myType)) continue;
 
-    const resolved = resolveOuterNeighbor(placed.coord, edge, playmatRadius);
-    const nKey = coordKey(resolved.coord);
-    const neighbor = board[nKey];
-    if (!neighbor) continue;
+    for (const resolved of resolveOuterNeighbors(placed.coord, edge, playmatRadius)) {
+      const nKey = coordKey(resolved.coord);
+      const neighbor = board[nKey];
+      if (!neighbor) continue;
 
-    const nType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
-    if (hasOuterPortal(nType) && !connected.includes(nKey)) {
-      connected.push(nKey);
+      const nType = getWorldTileType(neighbor, cardsById, resolved.targetEdge);
+      if (hasOuterPortal(nType) && !connected.includes(nKey)) {
+        connected.push(nKey);
+      }
     }
   }
   return connected;
@@ -279,25 +330,26 @@ export const hasAnyPathConnectionAt = (
     const myType = card.tiles[worldToLocalEdge(edge, rotation)];
     if (!hasOuterPortal(myType)) continue;
 
-    const resolved = resolveOuterNeighbor(coord, edge, playmatRadius);
-    const nKey = coordKey(resolved.coord);
-    if (nKey === excludedKey) continue;
+    for (const resolved of resolveOuterNeighbors(coord, edge, playmatRadius)) {
+      const nKey = coordKey(resolved.coord);
+      if (nKey === excludedKey) continue;
 
-    let nCardId: number;
-    let nRot: EdgeIdx;
-    if (override && nKey === override.key) {
-      nCardId = override.cardId;
-      nRot = override.rotation;
-    } else {
-      const neighbor = board[nKey];
-      if (!neighbor) continue;
-      nCardId = neighbor.cardId;
-      nRot = neighbor.rotation;
-    }
+      let nCardId: number;
+      let nRot: EdgeIdx;
+      if (override && nKey === override.key) {
+        nCardId = override.cardId;
+        nRot = override.rotation;
+      } else {
+        const neighbor = board[nKey];
+        if (!neighbor) continue;
+        nCardId = neighbor.cardId;
+        nRot = neighbor.rotation;
+      }
 
-    const nType = cardsById[nCardId]!.tiles[worldToLocalEdge(resolved.targetEdge, nRot)];
-    if (hasOuterPortal(nType)) {
-      return true;
+      const nType = cardsById[nCardId]!.tiles[worldToLocalEdge(resolved.targetEdge, nRot)];
+      if (hasOuterPortal(nType)) {
+        return true;
+      }
     }
   }
   return false;
@@ -333,9 +385,10 @@ export const isBoardConnectivityValid = (
       if (board[key]) checkSet.add(key);
       const base = parseCoordKey(key);
       for (const edge of ALL_EDGES) {
-        const resolved = resolveOuterNeighbor(base, edge, playmatRadius);
-        const nKey = coordKey(resolved.coord);
-        if (board[nKey]) checkSet.add(nKey);
+        for (const resolved of resolveOuterNeighbors(base, edge, playmatRadius)) {
+          const nKey = coordKey(resolved.coord);
+          if (board[nKey]) checkSet.add(nKey);
+        }
       }
     }
     const targets = checkSet.size > 0 ? checkSet : allKeys;

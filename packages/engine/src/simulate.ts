@@ -46,6 +46,7 @@ export type SimulationReport = {
   readonly maxTurns: number;
   readonly avgWinningScore: number;
   readonly avgScoreSpread: number;
+  readonly avgMaxBoardCards: number;
   readonly seatWins: readonly number[];
   readonly seatWinRates: readonly number[];
   readonly deadEndsPerGame: number;
@@ -55,6 +56,7 @@ export type SimulationReport = {
   readonly drawGames: number;
   readonly deadlockGames: number;
   readonly reshufflesPerGame: number;
+  readonly endgameTriggeredGames: number;
   readonly maxGreedChainObserved: number;
   readonly greedChainsOver3: number;
   readonly powerStats: readonly PowerStats[];
@@ -72,12 +74,14 @@ export const runSingleGame = (
 ): {
   readonly finalState: GameState;
   readonly steps: number;
+  readonly maxBoardCards: number;
   readonly invariantErrors: string[];
 } => {
   let state = createGame({ seed, players, ruleset, targetPoints, deckConfig, deckGenerator });
   const rng = createAiRng(`sim:${seed}`);
   const invariantErrors: string[] = [];
   let steps = 0;
+  let maxBoardCards = Object.keys(state.board).length;
 
   while (state.phase.kind !== 'game-over' && steps < maxSteps) {
     if (checkInvariants) {
@@ -97,6 +101,8 @@ export const runSingleGame = (
       break;
     }
     state = next.value;
+    const boardCount = Object.keys(state.board).length;
+    if (boardCount > maxBoardCards) maxBoardCards = boardCount;
     steps++;
   }
 
@@ -104,7 +110,7 @@ export const runSingleGame = (
     invariantErrors.push(...validateStateInvariants(state));
   }
 
-  return { finalState: state, steps, invariantErrors };
+  return { finalState: state, steps, maxBoardCards, invariantErrors };
 };
 
 export const runSimulation = (options: SimulationOptions): SimulationReport => {
@@ -135,6 +141,7 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
   let maxTurns = 0;
   let totalWinScore = 0;
   let totalSpread = 0;
+  let totalMaxBoardCards = 0;
   let totalDeadEnds = 0;
   let totalVoids = 0;
   let suddenDeathGames = 0;
@@ -142,12 +149,13 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
   let drawGames = 0;
   let deadlockGames = 0;
   let totalReshuffles = 0;
+  let endgameTriggeredGames = 0;
   let maxGreedChainObserved = 0;
   let greedChainsOver3 = 0;
 
   for (let g = 0; g < options.games; g++) {
     const seed = `${seedPrefix}-${g + 1}`;
-    const { finalState, invariantErrors } = runSingleGame(
+    const { finalState, maxBoardCards, invariantErrors } = runSingleGame(
       seed,
       players,
       options.ruleset,
@@ -169,6 +177,7 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
 
     completed++;
     totalTurns += finalState.turn;
+    totalMaxBoardCards += maxBoardCards;
     if (finalState.turn < minTurns) minTurns = finalState.turn;
     if (finalState.turn > maxTurns) maxTurns = finalState.turn;
 
@@ -228,6 +237,9 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     if (hadSuddenDeath) suddenDeathGames++;
     if (hadArmageddon) armageddonGames++;
     if (hadDeadlock) deadlockGames++;
+    if (hadSuddenDeath || hadArmageddon || hadDeadlock || winnerSet.size === 0) {
+      endgameTriggeredGames++;
+    }
 
     for (const { playerId, power } of usedByPlayer.values()) {
       powerAnyGames.set(power, (powerAnyGames.get(power) ?? 0) + 1);
@@ -264,6 +276,7 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     maxTurns,
     avgWinningScore: totalWinScore / denom,
     avgScoreSpread: totalSpread / denom,
+    avgMaxBoardCards: totalMaxBoardCards / denom,
     seatWins,
     seatWinRates: seatWins.map((w) => w / denom),
     deadEndsPerGame: totalDeadEnds / denom,
@@ -273,6 +286,7 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     drawGames,
     deadlockGames,
     reshufflesPerGame: totalReshuffles / denom,
+    endgameTriggeredGames,
     maxGreedChainObserved,
     greedChainsOver3,
     powerStats,

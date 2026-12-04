@@ -296,9 +296,17 @@ export type RulesetConfig = {
   /**
    * How draw-pile exhaustion is handled:
    * - `'reshuffle-discard'`: canonical — reshuffle discard pile into draw pile; draw if deck, discard, and all hands are empty
+   * - `'no-reshuffle-draw'`: discards are permanent — play out hands when draw pile empties, then end in a draw
+   * - `'sudden-death-only'`: discards are permanent — automatically invoke Sudden Death when draw pile empties
+   * - `'armageddon-only'`: automatically invoke Armageddon (reclaim uninhabited board + discards) when draw pile empties
    * - `'sudden-death-or-armageddon'`: classic PDF special case where the leader picks Sudden Death or Armageddon
    */
-  readonly deckExhaustionMode: 'reshuffle-discard' | 'sudden-death-or-armageddon';
+  readonly deckExhaustionMode:
+    | 'reshuffle-discard'
+    | 'no-reshuffle-draw'
+    | 'sudden-death-only'
+    | 'armageddon-only'
+    | 'sudden-death-or-armageddon';
   /** What happens when an explorer hits the void while draw pile (and discard, if reshuffling) is empty. */
   readonly voidOnEmptyDeck: 'keep-goal' | 'draw-discard' | 'no-goal';
   /** Optional cap on GREED bonus plays in a single turn (`null` = unlimited). */
