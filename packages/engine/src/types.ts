@@ -99,7 +99,15 @@ export type PlacedCard = {
   readonly underStack: readonly number[];
 };
 
-export type AiDifficulty = 'easy' | 'medium' | 'hard' | 'alphazero';
+export type AiDifficulty =
+  | 'easy'
+  | 'medium'
+  | 'hard'
+  | 'az-novice'
+  | 'az-casual'
+  | 'az-club'
+  | 'az-expert'
+  | 'az-master';
 export type PlayerControl = 'human' | AiDifficulty;
 
 export type PlayerConfig = {

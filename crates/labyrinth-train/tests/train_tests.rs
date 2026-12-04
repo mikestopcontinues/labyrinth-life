@@ -2,21 +2,22 @@ use burn::prelude::*;
 use labyrinth_ai::encoder::{
     encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
 };
-use labyrinth_ai::mcts::{run_mcts, MctsConfig};
+use labyrinth_ai::fast_net::FastNet;
+use labyrinth_ai::mcts::{determinize_hidden_info, run_mcts, AlphaZeroTier, MctsConfig};
 use labyrinth_deck::hash_seed;
 use labyrinth_rules::engine::create_game;
-use labyrinth_rules::RulesetConfig;
+use labyrinth_rules::types::RulesetConfig;
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
 
 #[test]
-fn burn_metal_gpu_and_fast_net_exact_parity() {
+fn burn_metal_gpu_fast_net_and_laz2_f16_parity() {
     let device = Device::default();
     println!("Testing Burn 0.22.1 device: {device:?}");
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device);
     let fast = model.to_fast_net();
 
-    let state = create_game("parity-az-1", 4, 7, RulesetConfig::canonical(), None);
+    let state = create_game("parity-az-v3", 4, 7, RulesetConfig::canonical(), None);
     let mut rng = hash_seed("test-rng");
     let actions = get_candidate_actions(&state, &mut rng);
     let sf = encode_state(&state);
@@ -58,15 +59,51 @@ fn burn_metal_gpu_and_fast_net_exact_parity() {
         );
     }
 
+    // Verify compact LAZ2 f16 round-trip accuracy and size (~2.0 MB)
+    let bytes = fast.to_bytes();
+    assert!(
+        bytes.len() < 2_400_000,
+        "expected LAZ2 f16 < 2.4 MB, got {} bytes",
+        bytes.len()
+    );
+    let reloaded = FastNet::from_bytes(&bytes).expect("LAZ2 decode");
+    let (f16_v, f16_p) = reloaded.evaluate(&sf, &af, 4);
+    for i in 0..4 {
+        assert!(
+            (f16_v[i] - fast_v[i]).abs() < 2e-2,
+            "LAZ2 f16 value drift too high at seat {i}: {} vs {}",
+            f16_v[i],
+            fast_v[i]
+        );
+    }
+    for i in 0..k {
+        assert!(
+            (f16_p[i] - fast_p[i]).abs() < 2e-2,
+            "LAZ2 f16 policy drift too high at action {i}: {} vs {}",
+            f16_p[i],
+            fast_p[i]
+        );
+    }
+
+    // Verify Root Determinization preserves actor hand, public board/goals, and total card conservation
+    let det = determinize_hidden_info(&state, 0, &mut rng);
+    assert_eq!(det.players[0].hand, state.players[0].hand);
+    assert_eq!(det.board.len(), state.board.len());
+    assert_eq!(det.draw_pile.len(), state.draw_pile.len());
+
+    // Verify Policy-Only Novice tier (0 sims) and search tier both produce valid normalized policies
+    let novice_res = run_mcts(&state, &reloaded, &AlphaZeroTier::Novice.mcts_config(), &mut rng);
+    assert!((novice_res.visit_policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+
     let mcts_res = run_mcts(
         &state,
-        &fast,
+        &reloaded,
         &MctsConfig {
-            simulations: 16,
+            simulations: 12,
+            determinizations: 2,
             ..MctsConfig::default()
         },
         &mut rng,
     );
-    let p_sum: f32 = mcts_res.visit_policy.iter().sum();
-    assert!((p_sum - 1.0).abs() < 1e-4);
+    assert!((mcts_res.visit_policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
 }

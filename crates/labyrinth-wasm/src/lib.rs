@@ -7,7 +7,7 @@ use crate::wire::{
 };
 use labyrinth_ai::fast_net::FastNet;
 use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
-use labyrinth_ai::mcts::{run_mcts, MctsConfig};
+use labyrinth_ai::mcts::{run_mcts, AlphaZeroTier};
 use labyrinth_ai::simulate::run_simulation_with_policy;
 use labyrinth_deck::{
     compute_power_value_delta, compute_power_value_totals, compute_spec_hash, generate_deck,
@@ -778,22 +778,14 @@ pub fn wasm_choose_ai_action(
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let mut rng_state = hash_seed(rng_seed);
 
-    let act = if difficulty == "alphazero" {
-        let sims = if alphazero_sims == 0 {
-            64
-        } else {
-            alphazero_sims as usize
-        };
+    let act = if let Some(tier) = AlphaZeroTier::from_difficulty_str(difficulty) {
+        let mut mcts_cfg = tier.mcts_config();
+        if alphazero_sims > 0 {
+            mcts_cfg.simulations = alphazero_sims as usize;
+        }
         ALPHAZERO_NET.with(|cell| {
             let borrow = cell.borrow();
             if let Some(net) = borrow.as_ref() {
-                let mcts_cfg = MctsConfig {
-                    simulations: sims,
-                    c_puct: 1.4,
-                    dirichlet_alpha: 0.35,
-                    dirichlet_eps: 0.0,
-                    temperature: 0.0,
-                };
                 run_mcts(&core, net, &mcts_cfg, &mut rng_state).chosen_action
             } else {
                 // Graceful fallback to Stage-1 Hard if weights haven't finished loading yet
@@ -861,17 +853,14 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.check_invariants,
         |state, actor, rng| {
             let d = diffs[actor].as_str();
-            if d == "alphazero" {
+            if let Some(tier) = AlphaZeroTier::from_difficulty_str(d) {
+                let mut mcts_cfg = tier.mcts_config();
+                if req.alphazero_sims.is_some() {
+                    mcts_cfg.simulations = sims;
+                }
                 ALPHAZERO_NET.with(|cell| {
                     let borrow = cell.borrow();
                     if let Some(net) = borrow.as_ref() {
-                        let mcts_cfg = MctsConfig {
-                            simulations: sims,
-                            c_puct: 1.4,
-                            dirichlet_alpha: 0.35,
-                            dirichlet_eps: 0.0,
-                            temperature: 0.0,
-                        };
                         run_mcts(state, net, &mcts_cfg, rng).chosen_action
                     } else {
                         choose_ai_action(state, AiDifficulty::Hard, rng)

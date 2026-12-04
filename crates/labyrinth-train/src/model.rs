@@ -1,10 +1,12 @@
-use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
-pub use labyrinth_ai::fast_net::{ACTION_HIDDEN_DIM, FastLayerNorm, FastLinear, FastNet, FastResBlock, HIDDEN_DIM};
 use burn::config::Config;
 use burn::module::Module;
 use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, softmax};
+use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+pub use labyrinth_ai::fast_net::{
+    FastLayerNorm, FastLinear, FastNet, FastResBlock, ACTION_HIDDEN_DIM, HIDDEN_DIM,
+};
 
 #[derive(Config, Debug)]
 pub struct LabyrinthNetConfig {
@@ -43,12 +45,16 @@ impl ResBlock {
     }
 }
 
+/// 4×320 Residual AlphaZero Network with KataGo-style auxiliary score-margin & remaining-turns
+/// heads (used during GPU training to cut multiplayer value variance, omitted from `FastNet`).
 #[derive(Module, Debug)]
 pub struct LabyrinthNet {
     in_fc: Linear,
     in_ln: LayerNorm,
     res1: ResBlock,
     res2: ResBlock,
+    res3: ResBlock,
+    res4: ResBlock,
     val_fc1: Linear,
     val_fc2: Linear,
     state_to_act: Linear,
@@ -56,6 +62,11 @@ pub struct LabyrinthNet {
     act_ln1: LayerNorm,
     act_fc2: Linear,
     act_out: Linear,
+    // Auxiliary training-only heads (zero cost in FastNet / WASM)
+    aux_margin_fc1: Linear,
+    aux_margin_fc2: Linear,
+    aux_turns_fc1: Linear,
+    aux_turns_fc2: Linear,
 }
 
 impl LabyrinthNet {
@@ -67,6 +78,8 @@ impl LabyrinthNet {
             in_ln: LayerNormConfig::new(d).init(device),
             res1: ResBlock::new(d, device),
             res2: ResBlock::new(d, device),
+            res3: ResBlock::new(d, device),
+            res4: ResBlock::new(d, device),
             val_fc1: LinearConfig::new(d, ad).init(device),
             val_fc2: LinearConfig::new(ad, MAX_PLAYERS).init(device),
             state_to_act: LinearConfig::new(d, ad).init(device),
@@ -74,27 +87,36 @@ impl LabyrinthNet {
             act_ln1: LayerNormConfig::new(ad).init(device),
             act_fc2: LinearConfig::new(ad, 64).init(device),
             act_out: LinearConfig::new(64, 1).init(device),
+            aux_margin_fc1: LinearConfig::new(d, 128).init(device),
+            aux_margin_fc2: LinearConfig::new(128, MAX_PLAYERS).init(device),
+            aux_turns_fc1: LinearConfig::new(d, 64).init(device),
+            aux_turns_fc2: LinearConfig::new(64, 1).init(device),
         }
     }
 
-    pub fn forward_batch(
+    fn trunk(&self, states: Tensor<2>) -> Tensor<2> {
+        let h = gelu(self.in_ln.forward(self.in_fc.forward(states)));
+        let h = self.res1.forward(h);
+        let h = self.res2.forward(h);
+        let h = self.res3.forward(h);
+        self.res4.forward(h)
+    }
+
+    pub fn forward_batch_with_aux(
         &self,
         states: Tensor<2>,
         actions: Tensor<3>,
         action_mask: Tensor<2>,
         player_mask: Tensor<2>,
-    ) -> (Tensor<2>, Tensor<2>) {
+    ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
         let [batch, k, _] = actions.dims();
-
-        let h = gelu(self.in_ln.forward(self.in_fc.forward(states)));
-        let h = self.res1.forward(h);
-        let h = self.res2.forward(h);
+        let h = self.trunk(states);
 
         let v_raw = self.val_fc2.forward(gelu(self.val_fc1.forward(h.clone())));
         let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
         let v_log_probs = log_softmax(v_raw + neg_large_p, 1);
 
-        let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
+        let s_proj = self.state_to_act.forward(h.clone()).unsqueeze_dim::<3>(1);
         let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
         let combined = gelu(s_proj + a_proj);
         let a_h = gelu(self.act_fc2.forward(combined));
@@ -102,7 +124,14 @@ impl LabyrinthNet {
         let neg_large_a = (action_mask.neg() + 1.0) * (-1e9);
         let p_log_probs = log_softmax(logits + neg_large_a, 1);
 
-        (v_log_probs, p_log_probs)
+        let aux_margin = self
+            .aux_margin_fc2
+            .forward(gelu(self.aux_margin_fc1.forward(h.clone())));
+        let aux_turns = self
+            .aux_turns_fc2
+            .forward(gelu(self.aux_turns_fc1.forward(h)));
+
+        (v_log_probs, p_log_probs, aux_margin, aux_turns)
     }
 
     pub fn forward_probs(
@@ -113,9 +142,7 @@ impl LabyrinthNet {
         player_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>) {
         let [batch, k, _] = actions.dims();
-        let h = gelu(self.in_ln.forward(self.in_fc.forward(states)));
-        let h = self.res1.forward(h);
-        let h = self.res2.forward(h);
+        let h = self.trunk(states);
 
         let v_raw = self.val_fc2.forward(gelu(self.val_fc1.forward(h.clone())));
         let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
@@ -138,6 +165,8 @@ impl LabyrinthNet {
             in_ln: ln_to_fast(&self.in_ln),
             res1: res_to_fast(&self.res1),
             res2: res_to_fast(&self.res2),
+            res3: res_to_fast(&self.res3),
+            res4: res_to_fast(&self.res4),
             val_fc1: linear_to_fast(&self.val_fc1),
             val_fc2: linear_to_fast(&self.val_fc2),
             state_to_act: linear_to_fast(&self.state_to_act),
@@ -173,7 +202,12 @@ fn linear_to_fast(lin: &Linear) -> FastLinear {
 }
 
 fn ln_to_fast(ln: &LayerNorm) -> FastLayerNorm {
-    let gamma = ln.gamma.val().into_data().try_to_vec::<f32>().expect("gamma");
+    let gamma = ln
+        .gamma
+        .val()
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("gamma");
     let beta = ln
         .beta
         .as_ref()

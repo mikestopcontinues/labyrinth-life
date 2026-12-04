@@ -218,10 +218,14 @@ export function SetupModal(props: {
                         }
                       >
                         <option value="human">Human</option>
-                        <option value="easy">AI — Easy</option>
-                        <option value="medium">AI — Medium</option>
-                        <option value="hard">AI — Hard</option>
-                        <option value="alphazero">AI — AlphaZero (Burn)</option>
+                        <option value="easy">AI — Easy (Heuristic)</option>
+                        <option value="medium">AI — Medium (Heuristic)</option>
+                        <option value="hard">AI — Hard (Heuristic)</option>
+                        <option value="az-novice">AlphaZero — Novice</option>
+                        <option value="az-casual">AlphaZero — Casual</option>
+                        <option value="az-club">AlphaZero — Club</option>
+                        <option value="az-expert">AlphaZero — Expert</option>
+                        <option value="az-master">AlphaZero — Master</option>
                       </select>
                     </div>
                   );

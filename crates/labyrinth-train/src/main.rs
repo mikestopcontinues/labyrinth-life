@@ -1,12 +1,12 @@
 use clap::{Parser, Subcommand};
-use labyrinth_train::eval::{SeatAgent, run_arena_match, run_balance_sweep};
-use labyrinth_train::trainer::{TrainConfig, load_fast_net_from_checkpoint, run_training};
-use labyrinth_ai::heuristic::AiDifficulty;
-use labyrinth_rules::types::RulesetConfig;
+use labyrinth_train::eval::{
+    evaluate_round_suite, run_balance_sweep, run_tier_calibration,
+};
+use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "labyrinth-az", about = "Pure-Rust Burn AlphaZero for Labyrinth Life")]
+#[command(name = "labyrinth-az", about = "Pure-Rust Burn AlphaZero v3 for Labyrinth Life")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -14,33 +14,56 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Train generalist Burn WGPU (Metal GPU) AlphaZero checkpoints across 2P..6P & rulesets
+    /// Train emergent Burn Metal GPU AlphaZero across Round 0 -> Round 10+ until Elo convergence
     Train {
-        #[arg(long, default_value_t = 25)]
-        iterations: usize,
-        #[arg(long, default_value_t = 48)]
-        games_per_iter: usize,
-        #[arg(long, default_value_t = 32)]
-        mcts_sims: usize,
+        #[arg(long, default_value_t = 10)]
+        rounds: usize,
+        #[arg(long, default_value_t = 20)]
+        max_rounds: usize,
+        #[arg(long, default_value_t = false)]
+        stop_on_plateau: bool,
+        #[arg(long, default_value_t = 15.0)]
+        plateau_min_gain_elo: f32,
+        #[arg(long, default_value_t = 2)]
+        plateau_patience: usize,
+        #[arg(long, default_value_t = false)]
+        resume: bool,
+        #[arg(long, default_value_t = 320)]
+        games_per_round: usize,
+        #[arg(long, default_value_t = 24)]
+        fast_sims: usize,
+        #[arg(long, default_value_t = 160)]
+        full_sims: usize,
+        #[arg(long, default_value_t = 0.25)]
+        full_prob: f64,
         #[arg(long, default_value_t = 256)]
         batch_size: usize,
-        #[arg(long, default_value_t = 40)]
+        #[arg(long, default_value_t = 280)]
         train_steps: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v1")]
+        #[arg(long, default_value_t = 48)]
+        eval_sims: usize,
+        #[arg(long, default_value_t = 24)]
+        eval_games: usize,
+        #[arg(long, default_value = "checkpoints/generalist-v3")]
         checkpoint_dir: PathBuf,
-        #[arg(long, default_value_t = 5)]
-        checkpoint_every: usize,
         #[arg(long, default_value_t = 0)]
         warmstart_games: usize,
         #[arg(long, default_value_t = 400)]
         warmstart_steps: usize,
     },
-    /// Benchmark one or more checkpoints head-to-head against Stage-1 Easy / Medium / Hard AI
+    /// Benchmark one or more checkpoints across Canonical + held-out OOD Robustness suites
     Arena {
         #[arg(long, required = true)]
         checkpoints: Vec<PathBuf>,
-        #[arg(long, default_value_t = 48)]
+        #[arg(long, default_value_t = 64)]
         sims: usize,
+        #[arg(long, default_value_t = 32)]
+        games: usize,
+    },
+    /// Calibrate the 5 AlphaZero difficulty tiers (Novice..Master) against Easy/Medium/Hard
+    Calibrate {
+        #[arg(long)]
+        checkpoint: PathBuf,
         #[arg(long, default_value_t = 40)]
         games: usize,
     },
@@ -48,12 +71,12 @@ enum Commands {
     Sweep {
         #[arg(long)]
         checkpoint: PathBuf,
-        #[arg(long, default_value_t = 32)]
+        #[arg(long, default_value_t = 48)]
         sims: usize,
         #[arg(long, default_value_t = 40)]
         games: usize,
     },
-    /// Export a Burn .bpk checkpoint into a compact LAZ1 binary for browser WASM inference
+    /// Export a Burn .bpk checkpoint into a compact LAZ2 (f16) binary for browser WASM inference
     ExportWeights {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -66,24 +89,40 @@ fn main() {
     let cli = Cli::parse();
     match cli.command {
         Commands::Train {
-            iterations,
-            games_per_iter,
-            mcts_sims,
+            rounds,
+            max_rounds,
+            stop_on_plateau,
+            plateau_min_gain_elo,
+            plateau_patience,
+            resume,
+            games_per_round,
+            fast_sims,
+            full_sims,
+            full_prob,
             batch_size,
             train_steps,
+            eval_sims,
+            eval_games,
             checkpoint_dir,
-            checkpoint_every,
             warmstart_games,
             warmstart_steps,
         } => {
             let cfg = TrainConfig {
-                iterations,
-                games_per_iter,
-                mcts_sims,
+                rounds,
+                max_rounds,
+                stop_on_plateau,
+                plateau_min_gain_elo,
+                plateau_patience,
+                resume,
+                games_per_round,
+                fast_sims,
+                full_sims,
+                full_prob,
                 batch_size,
-                train_steps_per_iter: train_steps,
+                train_steps_per_round: train_steps,
+                eval_sims,
+                eval_games,
                 checkpoint_dir,
-                checkpoint_every,
                 warmstart_games,
                 warmstart_steps,
                 ..TrainConfig::default()
@@ -95,49 +134,42 @@ fn main() {
             sims,
             games,
         } => {
-            let canon = RulesetConfig::canonical();
-            let playmat = RulesetConfig::infinite_playmat();
+            let mut prev: Option<labyrinth_ai::FastNet> = None;
             for ckpt in &checkpoints {
-                println!("\n=== Arena: {} ({sims} MCTS sims, {games}g/match) ===", ckpt.display());
+                println!(
+                    "\n=== Arena: {} ({sims} MCTS sims, {games}g/match) ===",
+                    ckpt.display()
+                );
                 let net = load_fast_net_from_checkpoint(ckpt);
-                let az = SeatAgent::AlphaZero { net: &net, sims };
-
-                let r_e = run_arena_match("2p-easy", &[az, SeatAgent::Heuristic(AiDifficulty::Easy)], 7, &canon, games);
-                let r_m = run_arena_match("2p-med", &[az, SeatAgent::Heuristic(AiDifficulty::Medium)], 7, &canon, games);
-                let r_h = run_arena_match("2p-hard", &[az, SeatAgent::Heuristic(AiDifficulty::Hard)], 7, &canon, games);
-                let r_4m = run_arena_match(
-                    "4p-med",
-                    &[
-                        az,
-                        SeatAgent::Heuristic(AiDifficulty::Medium),
-                        SeatAgent::Heuristic(AiDifficulty::Medium),
-                        SeatAgent::Heuristic(AiDifficulty::Medium),
-                    ],
-                    7,
-                    &canon,
-                    games,
+                let r = evaluate_round_suite(&net, prev.as_ref(), sims, games);
+                println!(
+                    "  Canonical Elo: {:>5.0} | 2P vs Easy {:>5.1}% | Med {:>5.1}% | Hard {:>5.1}% | 4P vs 3xMed {:>5.1}% | 3xHard {:>5.1}%",
+                    r.canon_elo,
+                    r.canon_2p_vs_easy * 100.0,
+                    r.canon_2p_vs_med * 100.0,
+                    r.canon_2p_vs_hard * 100.0,
+                    r.canon_4p_vs_med * 100.0,
+                    r.canon_4p_vs_hard * 100.0,
                 );
-                let r_4h = run_arena_match(
-                    "4p-hard",
-                    &[
-                        az,
-                        SeatAgent::Heuristic(AiDifficulty::Hard),
-                        SeatAgent::Heuristic(AiDifficulty::Hard),
-                        SeatAgent::Heuristic(AiDifficulty::Hard),
-                    ],
-                    7,
-                    &canon,
-                    games,
+                println!(
+                    "  OOD Elo      : {:>5.0} | 12P-SubA(H) {:>5.1}% | 12P-SubB(H) {:>5.1}% | Playmat3(H) {:>5.1}% | SD4(M) {:>5.1}% | Sky3(M) {:>5.1}%",
+                    r.ood_elo,
+                    r.ood_sub_a_2p_vs_hard * 100.0,
+                    r.ood_sub_b_2p_vs_hard * 100.0,
+                    r.ood_playmat_3p_vs_hard * 100.0,
+                    r.ood_sd_4p_vs_med * 100.0,
+                    r.ood_skyscraper_3p_vs_med * 100.0,
                 );
-                let r_pm = run_arena_match("2p-pm-hard", &[az, SeatAgent::Heuristic(AiDifficulty::Hard)], 7, &playmat, games);
-
-                println!("  2P Flat-7 vs Easy   : AZ {:>5.1}% | turns {:>4.1}", r_e.win_rates[0] * 100.0, r_e.avg_turns);
-                println!("  2P Flat-7 vs Medium : AZ {:>5.1}% | turns {:>4.1}", r_m.win_rates[0] * 100.0, r_m.avg_turns);
-                println!("  2P Flat-7 vs Hard   : AZ {:>5.1}% | turns {:>4.1}", r_h.win_rates[0] * 100.0, r_h.avg_turns);
-                println!("  4P Flat-7 vs 3x Med : AZ {:>5.1}% (fair 25%) | turns {:>4.1}", r_4m.win_rates[0] * 100.0, r_4m.avg_turns);
-                println!("  4P Flat-7 vs 3x Hard: AZ {:>5.1}% (fair 25%) | turns {:>4.1}", r_4h.win_rates[0] * 100.0, r_4h.avg_turns);
-                println!("  2P Playmat vs Hard  : AZ {:>5.1}% | turns {:>4.1}", r_pm.win_rates[0] * 100.0, r_pm.avg_turns);
+                if let Some(wp) = r.vs_prev_best_2p {
+                    println!("  vs Previous  : {:>5.1}%", wp * 100.0);
+                }
+                println!("  Combined Elo : {:>5.0}", r.combined_elo);
+                prev = Some(net);
             }
+        }
+        Commands::Calibrate { checkpoint, games } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_tier_calibration(&net, games);
         }
         Commands::Sweep {
             checkpoint,
@@ -153,9 +185,9 @@ fn main() {
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).expect("create output parent dir");
             }
-            std::fs::write(&out, &bytes).expect("write LAZ1 weights");
+            std::fs::write(&out, &bytes).expect("write LAZ2 weights");
             println!(
-                "Exported {} ({:.2} MB) -> {}",
+                "Exported {} ({:.2} MB LAZ2 f16) -> {}",
                 checkpoint.display(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()

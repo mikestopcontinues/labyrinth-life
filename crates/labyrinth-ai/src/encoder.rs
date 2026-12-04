@@ -1,36 +1,66 @@
-use labyrinth_deck::TileType;
-use labyrinth_rules::engine::{
-    apply_action, get_acting_player_index, get_legal_actions, shares_power_with_goal,
-};
-use labyrinth_rules::graph::{StepOutcome, step_explorer};
 use crate::heuristic::{
     count_board_goal_matches, evaluate_move_outlook, measure_safe_runway, power_base_utility,
     prune_candidate_actions,
 };
+use labyrinth_deck::{next_rng, TileType};
+use labyrinth_rules::engine::{
+    apply_action, get_acting_player_index, get_legal_actions, shares_power_with_goal,
+};
+use labyrinth_rules::graph::{step_explorer, StepOutcome};
 use labyrinth_rules::hex::{hex_distance, INFINITE_PLAYMAT_RADIUS};
 use labyrinth_rules::types::{
-    ConnectivityMode, DeckExhaustionMode, Facing, GameAction, GamePhase, GameState, HexCoord,
-    PlayerId,
+    CommandController, ConnectivityMode, DeadlockMode, DeckExhaustionMode, Facing, GameAction,
+    GamePhase, GameState, HexCoord, PlacementOverflowMode, PlayerId, Power, PowerChainMode,
+    StealthScoring, VoidOnEmptyDeck,
 };
+use std::collections::HashSet;
 
-pub const STATE_DIM: usize = 144;
-pub const ACTION_DIM: usize = 48;
-pub const MAX_CANDIDATE_ACTIONS: usize = 40;
+pub const STATE_DIM: usize = 192;
+pub const ACTION_DIM: usize = 60;
+pub const MAX_CANDIDATE_ACTIONS: usize = 64;
 pub const MAX_PLAYERS: usize = 6;
 
-/// Extracts a 144-dim generalist, rule-conditioned, ego-centric state feature vector.
+/// 12-dim semantic effect descriptor for any Labyrinth Life power, enabling transfer across
+/// power subsets and future power swaps.
+#[inline]
+pub const fn power_semantic_tags(p: Power) -> [f32; 12] {
+    match p {
+        // [moves_self, moves_opp, reorient_self, reorient_opp, mutates_board, removes_swaps,
+        //  chains_power, extra_turn, cycles_cards, targets_opp, shortcut, is_sabotage]
+        Power::Deviance => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Power::Charm => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        Power::Philosophy => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        Power::Brawn => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Power::Logic => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Power::Creativity => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        Power::Wit => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Power::Greed => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        Power::Luck => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        Power::Gusto => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Power::KnowHow => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Power::Command => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        Power::Stealth => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        Power::Faith => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Power::Curiosity => [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Power::Lust => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// Extracts a 192-dim generalist, rule-conditioned, power-subset-aware, ego-centric state vector.
 /// Seat 0 in the player block is ALWAYS the currently acting player (`actor_id`),
 /// seats 1..N-1 follow clockwise, and unused seats are zero-masked.
+/// Uses ONLY public information (board, discard, public goals, scores, explorers) + actor's own hand.
 pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let mut f = [0.0f32; STATE_DIM];
     let n = state.players.len();
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
     let target = (state.target_points.max(1)) as f32;
     let rs = &state.ruleset;
+    let deck_total = (state.cards.len().max(1)) as f32;
 
     let mut idx = 0usize;
 
-    // --- 1. Ruleset & Meta Conditioning (26 dims) ---
+    // --- 1. Ruleset & Meta Conditioning (26 dims: 0..26) ---
     if (2..=6).contains(&n) {
         f[idx + (n - 2)] = 1.0;
     }
@@ -65,18 +95,26 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     idx += 3;
 
     f[idx] = if rs.infinite_playmat { 1.0 } else { 0.0 };
-    f[idx + 1] = if rs.board_radius_limit.is_some() { 1.0 } else { 0.0 };
+    f[idx + 1] = if rs.board_radius_limit.is_some() {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 2] = if state.sudden_death { 1.0 } else { 0.0 };
     f[idx + 3] = if rs.reorient_must_flip { 1.0 } else { 0.0 };
-    f[idx + 4] = if rs.command_can_win_on_other_turn { 1.0 } else { 0.0 };
+    f[idx + 4] = if rs.command_can_win_on_other_turn {
+        1.0
+    } else {
+        0.0
+    };
     idx += 5;
     debug_assert_eq!(idx, 26);
 
-    // --- 2. Game Progress & Phase (16 dims) ---
+    // --- 2. Game Progress & Phase (16 dims: 26..42) ---
     let board_len = state.board.len() as f32;
-    f[idx] = (state.draw_pile.len() as f32) / 120.0;
-    f[idx + 1] = (state.discard_pile.len() as f32) / 120.0;
-    f[idx + 2] = board_len / 120.0;
+    f[idx] = (state.draw_pile.len() as f32) / deck_total;
+    f[idx + 1] = (state.discard_pile.len() as f32) / deck_total;
+    f[idx + 2] = board_len / deck_total;
     f[idx + 3] = ((state.turn as f32) / 100.0).clamp(0.0, 2.0);
     idx += 4;
 
@@ -138,7 +176,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     idx += 4;
     debug_assert_eq!(idx, 42);
 
-    // --- 3. Ego-Centric 6-Player Block (6 * 12 = 72 dims) ---
+    // --- 3. Ego-Centric 6-Player Block (6 * 12 = 72 dims: 42..114) ---
     let best_score = state.players.iter().map(|p| p.score).max().unwrap_or(0);
     let playmat_rad = rs.effective_playmat_radius();
     let board_denom = board_len.max(1.0);
@@ -154,6 +192,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
             f[idx + 4] = if p.score == best_score { 1.0 } else { 0.0 };
             f[idx + 5] = (p.hand.len() as f32) / 5.0;
             f[idx + 6] = if p.goal_card_id.is_some() { 1.0 } else { 0.0 };
+            // Goal cards are public in canonical Labyrinth Life.
             f[idx + 7] = (count_board_goal_matches(state, p) as f32) / board_denom;
             if let Some(ex) = p.explorer {
                 let outlook = evaluate_move_outlook(state, pid, ex, rs.steps_per_move, true, 3);
@@ -171,7 +210,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     }
     debug_assert_eq!(idx, 114);
 
-    // --- 4. Acting Player Power Histogram (16 dims) + Tactical Context (14 dims) ---
+    // --- 4. Acting Player Power Histogram (16 dims: 114..130) + Tactical Context (14 dims: 130..144) ---
     let me = &state.players[actor_id as usize];
     for &cid in &me.hand {
         let card = state.card(cid);
@@ -186,10 +225,10 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     idx += 16;
     debug_assert_eq!(idx, 130);
 
-    // Tactical summary (14 dims)
     let (leader_id, leader_score) = find_leader_opponent(state, actor_id);
     let my_coord = me.explorer.map(|e| e.pos.coord);
-    let leader_coord = leader_id.and_then(|lid| state.players[lid as usize].explorer.map(|e| e.pos.coord));
+    let leader_coord =
+        leader_id.and_then(|lid| state.players[lid as usize].explorer.map(|e| e.pos.coord));
 
     f[idx] = match (my_coord, leader_coord) {
         (Some(a), Some(b)) => 1.0 / (1.0 + hex_distance(a, b) as f32),
@@ -201,11 +240,14 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx + 4] = (state.telemetry.dead_ends as f32 / 30.0).clamp(0.0, 1.0);
     f[idx + 5] = (state.telemetry.voids as f32 / 15.0).clamp(0.0, 1.0);
 
-    // Pending power / active card cues (8 dims)
     match &state.phase {
         GamePhase::ResolvePower { pending, .. } => {
             f[idx + 6] = power_base_utility(pending.power) / 5.0;
-            f[idx + 7] = if pending.power.is_sabotage() { 1.0 } else { 0.0 };
+            f[idx + 7] = if pending.power.is_sabotage() {
+                1.0
+            } else {
+                0.0
+            };
             f[idx + 8] = (pending.chain_sources.len() as f32 / 4.0).clamp(0.0, 1.0);
             f[idx + 9] = (pending.power.index() as f32) / 15.0;
         }
@@ -219,7 +261,6 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
         _ => {}
     }
 
-    // Distance of my explorer & leader explorer from origin + hand goal-synergy count
     let hand_goal_matches = me
         .hand
         .iter()
@@ -238,6 +279,95 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
         0.0
     };
     idx += 14;
+    debug_assert_eq!(idx, 144);
+
+    // --- 5. Active Power Availability Mask (16 dims: 144..160) ---
+    let mut deck_power_counts = [0u16; 16];
+    for c in state.cards.iter() {
+        deck_power_counts[c.powers[0].index()] += 1;
+        deck_power_counts[c.powers[1].index()] += 1;
+    }
+    let mut active_power_count = 0.0f32;
+    for p in Power::ALL {
+        let present = deck_power_counts[p.index()] > 0 && !rs.is_power_disabled(p);
+        if present {
+            f[idx + p.index()] = 1.0;
+            active_power_count += 1.0;
+        }
+    }
+    idx += 16;
+    debug_assert_eq!(idx, 160);
+
+    // --- 6. Public Seen Power Histogram (board + discard + public goals) (16 dims: 160..176) ---
+    let mut seen_counts = [0u16; 16];
+    for placed in state.board.values() {
+        let c = state.card(placed.card_id);
+        seen_counts[c.powers[0].index()] += 1;
+        seen_counts[c.powers[1].index()] += 1;
+        for &u in &placed.under_stack {
+            let uc = state.card(u);
+            seen_counts[uc.powers[0].index()] += 1;
+            seen_counts[uc.powers[1].index()] += 1;
+        }
+    }
+    for &cid in &state.discard_pile {
+        let c = state.card(cid);
+        seen_counts[c.powers[0].index()] += 1;
+        seen_counts[c.powers[1].index()] += 1;
+    }
+    for p in &state.players {
+        if let Some(gid) = p.goal_card_id {
+            let g = state.card(gid);
+            seen_counts[g.powers[0].index()] += 1;
+            seen_counts[g.powers[1].index()] += 1;
+        }
+    }
+    for p in Power::ALL {
+        let tot = deck_power_counts[p.index()];
+        if tot > 0 {
+            f[idx + p.index()] = ((seen_counts[p.index()] as f32) / (tot as f32)).clamp(0.0, 1.0);
+        }
+    }
+    idx += 16;
+    debug_assert_eq!(idx, 176);
+
+    // --- 7. Complete Extended Ruleset & Deck-Scale Conditioning (16 dims: 176..192) ---
+    f[idx] = (deck_total / 120.0).clamp(0.0, 2.0);
+    f[idx + 1] = active_power_count / 16.0;
+    f[idx + 2] = (rs.initial_hand_size as f32) / 5.0;
+    match rs.placement_overflow_mode {
+        PlacementOverflowMode::ReplaceToDiscard => f[idx + 3] = 1.0,
+        PlacementOverflowMode::Stack => f[idx + 4] = 1.0,
+    }
+    match rs.power_chain_mode {
+        PowerChainMode::NoRepeatPower => f[idx + 5] = 1.0,
+        PowerChainMode::NoRepeatSource => f[idx + 6] = 1.0,
+        PowerChainMode::MaxDepth => f[idx + 7] = 1.0,
+    }
+    match rs.stealth_scoring {
+        StealthScoring::AllEntered => f[idx + 8] = 1.0,
+        StealthScoring::DestinationOnly => f[idx + 9] = 1.0,
+    }
+    f[idx + 10] = if rs.stealth_allow_revisit_card { 1.0 } else { 0.0 };
+    match rs.command_controller {
+        CommandController::ActivePlayer => f[idx + 11] = 1.0,
+        CommandController::TargetPlayer => f[idx + 12] = 1.0,
+    }
+    f[idx + 13] = if rs.deadlock_mode == DeadlockMode::DrawTie {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 14] = match rs.void_on_empty_deck {
+        VoidOnEmptyDeck::KeepGoal => 0.0,
+        VoidOnEmptyDeck::DrawDiscard => 0.5,
+        VoidOnEmptyDeck::NoGoal => 1.0,
+    };
+    f[idx + 15] = rs
+        .effective_board_radius()
+        .map(|r| (r as f32 / 6.0).clamp(0.0, 2.0))
+        .unwrap_or(0.0);
+    idx += 16;
     debug_assert_eq!(idx, STATE_DIM);
 
     f
@@ -259,14 +389,69 @@ fn find_leader_opponent(state: &GameState, actor_id: PlayerId) -> (Option<Player
     (best_id, if best_id.is_some() { best_score } else { 0 })
 }
 
-/// Returns up to `MAX_CANDIDATE_ACTIONS` legal actions pruned around the acting player and leader.
+/// Stratified diverse candidate action selector (up to `MAX_CANDIDATE_ACTIONS = 64`).
+/// Guarantees coverage across every distinct hand card / target player while mixing tactical
+/// candidates with uniform exploratory samples so MCTS is never capped by Stage-1 blind spots.
 pub fn get_candidate_actions(state: &GameState, rng_state: &mut u32) -> Vec<GameAction> {
-    let raw = get_legal_actions(state, 200);
+    let raw = get_legal_actions(state, 400);
     if raw.len() <= MAX_CANDIDATE_ACTIONS {
         return raw;
     }
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
-    prune_candidate_actions(state, raw, MAX_CANDIDATE_ACTIONS, rng_state, actor_id)
+
+    // 1. Reserve ~42 slots for Stage-1 spatial/tactical candidates (high immediate signal)
+    let tactical_cap = 42usize.min(MAX_CANDIDATE_ACTIONS);
+    let mut selected = prune_candidate_actions(state, raw.clone(), tactical_cap, rng_state, actor_id);
+    let mut seen: HashSet<GameAction> = selected.iter().copied().collect();
+
+    // 2. Guarantee every distinct hand card (PlayCard/SetupPlace/Creativity) or target player
+    //    has at least one representation even if Stage-1 pruned it away.
+    let mut seen_cards = HashSet::new();
+    for &a in &selected {
+        if let GameAction::PlayCard { card_id, .. }
+        | GameAction::SetupPlace { card_id, .. }
+        | GameAction::PowerCreativity {
+            hand_card_id: card_id,
+            ..
+        } = a
+        {
+            seen_cards.insert(card_id);
+        }
+    }
+    for &a in &raw {
+        if selected.len() >= MAX_CANDIDATE_ACTIONS {
+            break;
+        }
+        if let GameAction::PlayCard { card_id, .. }
+        | GameAction::SetupPlace { card_id, .. }
+        | GameAction::PowerCreativity {
+            hand_card_id: card_id,
+            ..
+        } = a
+        {
+            if seen_cards.insert(card_id) && seen.insert(a) {
+                selected.push(a);
+            }
+        }
+    }
+
+    // 3. Fill remaining slots (~18-22) via uniform random sampling from all remaining legal actions
+    //    so AlphaZero can explore and discover novel placements/rotations Stage-1 never considers!
+    if selected.len() < MAX_CANDIDATE_ACTIONS {
+        let mut remaining: Vec<GameAction> = raw
+            .into_iter()
+            .filter(|a| !seen.contains(a))
+            .collect();
+        while selected.len() < MAX_CANDIDATE_ACTIONS && !remaining.is_empty() {
+            let (ns, r) = next_rng(*rng_state);
+            *rng_state = ns;
+            let idx = (r * (remaining.len() as f64)).floor() as usize;
+            let picked = remaining.swap_remove(idx.min(remaining.len() - 1));
+            selected.push(picked);
+        }
+    }
+
+    selected
 }
 
 #[inline]
@@ -294,13 +479,13 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::PowerFaith { .. } => 19,
         GameAction::PowerWit { .. } => 20,
         GameAction::PowerGreed => 21,
-        GameAction::PowerLust { .. } => 21, // shares chaining slot; disambiguated by power features
+        GameAction::PowerLust { .. } => 21,
         GameAction::ChooseExhaustion { .. } => 6,
     }
 }
 
-/// Extracts a 48-dim feature vector for every candidate action, including exact 1-step
-/// tactical lookahead deltas (score, runway, outlook for both `me` and `leader`)!
+/// Extracts a 60-dim feature vector for every candidate action, including exact 1-step
+/// tactical lookahead deltas and 12-dim semantic power-effect tags!
 pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; ACTION_DIM]> {
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
     let me = &state.players[actor_id as usize];
@@ -342,7 +527,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
     let mut out = Vec::with_capacity(actions.len());
     for &action in actions {
         let mut a = [0.0f32; ACTION_DIM];
-        // 1. Action kind one-hot (22 dims)
+        // 1. Action kind one-hot (22 dims: 0..22)
         a[action_kind_index(action)] = 1.0;
 
         // 2. Card / Power features (8 dims: 22..30)
@@ -373,35 +558,32 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             } => (Some(hand_card_id), Some(power), None, 1.0),
             GameAction::PowerLogic { coord, rotation } => (
                 state.board.get(&coord).map(|p| p.card_id),
-                Some(labyrinth_rules::Power::Logic),
+                Some(Power::Logic),
                 Some(coord),
                 (rotation as f32) / 5.0,
             ),
             GameAction::PowerBrawn { to, rotation, .. } => (
                 None,
-                Some(labyrinth_rules::Power::Brawn),
+                Some(Power::Brawn),
                 Some(to),
                 (rotation as f32) / 5.0,
             ),
-            GameAction::PowerDeviance { coord_a, .. } => (
-                None,
-                Some(labyrinth_rules::Power::Deviance),
-                Some(coord_a),
-                0.5,
-            ),
+            GameAction::PowerDeviance { coord_a, .. } => {
+                (None, Some(Power::Deviance), Some(coord_a), 0.5)
+            }
             GameAction::PowerCreativity {
                 hand_card_id,
                 target,
                 rotation,
             } => (
                 Some(hand_card_id),
-                Some(labyrinth_rules::Power::Creativity),
+                Some(Power::Creativity),
                 Some(target),
                 (rotation as f32) / 5.0,
             ),
             GameAction::PowerKnowHow { coord } => (
                 state.board.get(&coord).map(|p| p.card_id),
-                Some(labyrinth_rules::Power::KnowHow),
+                Some(Power::KnowHow),
                 Some(coord),
                 0.0,
             ),
@@ -410,7 +592,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 facing,
             } => (
                 None,
-                Some(labyrinth_rules::Power::Charm),
+                Some(Power::Charm),
                 state.players[target_player_id as usize]
                     .explorer
                     .map(|e| e.pos.coord),
@@ -418,7 +600,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             ),
             GameAction::PowerCommand { target_player_id } => (
                 None,
-                Some(labyrinth_rules::Power::Command),
+                Some(Power::Command),
                 state.players[target_player_id as usize]
                     .explorer
                     .map(|e| e.pos.coord),
@@ -430,22 +612,30 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             ),
             GameAction::PowerStealth { dest, facing } => (
                 state.board.get(&dest.coord).map(|p| p.card_id),
-                Some(labyrinth_rules::Power::Stealth),
+                Some(Power::Stealth),
                 Some(dest.coord),
                 if facing == Facing::Out { 1.0 } else { 0.0 },
             ),
-            GameAction::PowerPhilosophy { new_goal_card_id } => (
-                Some(new_goal_card_id),
-                Some(labyrinth_rules::Power::Philosophy),
+            GameAction::PowerPhilosophy { new_goal_card_id } => {
+                (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0)
+            }
+            GameAction::PowerCuriosity { facing } => (
                 None,
-                0.0,
+                Some(Power::Curiosity),
+                my_coord,
+                if facing == Facing::Out { 1.0 } else { 0.0 },
             ),
+            GameAction::PowerGusto => (None, Some(Power::Gusto), my_coord, 0.0),
+            GameAction::PowerGreed => (None, Some(Power::Greed), None, 0.0),
+            GameAction::PowerLuck => (None, Some(Power::Luck), None, 0.0),
             _ => (None, None, None, 0.0),
         };
 
         if let Some(p) = power_opt {
             a[22] = power_base_utility(p) / 5.0;
             a[23] = if p.is_sabotage() { 1.0 } else { 0.0 };
+            let tags = power_semantic_tags(p);
+            a[48..60].copy_from_slice(&tags);
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
             a[22] = (power_base_utility(c.powers[0]) + power_base_utility(c.powers[1])) / 10.0;
@@ -454,6 +644,11 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             } else {
                 0.0
             };
+            let t0 = power_semantic_tags(c.powers[0]);
+            let t1 = power_semantic_tags(c.powers[1]);
+            for j in 0..12 {
+                a[48 + j] = 0.5 * (t0[j] + t1[j]);
+            }
         }
 
         if let Some(cid) = card_opt {

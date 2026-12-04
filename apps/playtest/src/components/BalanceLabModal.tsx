@@ -100,10 +100,14 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 value={difficulty()}
                 onChange={(e) => setDifficulty(e.currentTarget.value as AiDifficulty)}
               >
-                <option value="easy">Easy</option>
-                <option value="medium">Medium</option>
-                <option value="hard">Hard</option>
-                <option value="alphazero">AlphaZero (Burn)</option>
+                <option value="easy">Easy (Heuristic)</option>
+                <option value="medium">Medium (Heuristic)</option>
+                <option value="hard">Hard (Heuristic)</option>
+                <option value="az-novice">AlphaZero — Novice</option>
+                <option value="az-casual">AlphaZero — Casual</option>
+                <option value="az-club">AlphaZero — Club</option>
+                <option value="az-expert">AlphaZero — Expert</option>
+                <option value="az-master">AlphaZero — Master</option>
               </select>
             </label>
             <label class="field" for="lab-ruleset-a">

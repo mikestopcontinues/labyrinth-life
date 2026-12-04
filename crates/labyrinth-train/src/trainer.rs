@@ -1,31 +1,45 @@
-use labyrinth_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
+use crate::eval::{evaluate_round_suite, RoundEvalReport};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
-    SelfPlayConfig, TrainingSample, run_expert_warmstart_batch, run_self_play_batch,
+    load_replay_buffer, run_expert_warmstart_batch, run_self_play_batch, save_replay_buffer,
+    SelfPlayConfig, TrainingSample,
 };
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use burn::prelude::*;
-use rand::Rng;
-use rand::SeedableRng;
+use labyrinth_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
 use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct TrainConfig {
-    pub iterations: usize,
-    pub games_per_iter: usize,
-    pub mcts_sims: usize,
+    /// Minimum/target number of rounds to train (e.g., `10` for Round 0 -> Round 10).
+    pub rounds: usize,
+    /// Optional upper bound when `--stop-on-plateau` is enabled to keep pushing until saturation.
+    pub max_rounds: usize,
+    pub stop_on_plateau: bool,
+    pub plateau_min_gain_elo: f32,
+    pub plateau_patience: usize,
+    pub resume: bool,
+    pub games_per_round: usize,
+    pub fast_sims: usize,
+    pub full_sims: usize,
+    pub full_prob: f64,
     pub batch_size: usize,
-    pub train_steps_per_iter: usize,
+    pub train_steps_per_round: usize,
     pub replay_capacity: usize,
     pub learning_rate: f64,
     pub weight_decay: f32,
+    pub eval_sims: usize,
+    pub eval_games: usize,
     pub checkpoint_dir: PathBuf,
-    pub checkpoint_every: usize,
+    /// `0` by default for pure emergent strategy (Tabula Rasa from Round 0).
     pub warmstart_games: usize,
     pub warmstart_steps: usize,
 }
@@ -33,20 +47,59 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            iterations: 30,
-            games_per_iter: 48,
-            mcts_sims: 32,
+            rounds: 10,
+            max_rounds: 20,
+            stop_on_plateau: false,
+            plateau_min_gain_elo: 15.0,
+            plateau_patience: 2,
+            resume: false,
+            games_per_round: 320,
+            fast_sims: 24,
+            full_sims: 160,
+            full_prob: 0.25,
             batch_size: 256,
-            train_steps_per_iter: 80,
-            replay_capacity: 120_000,
-            learning_rate: 1.5e-3,
+            train_steps_per_round: 280,
+            replay_capacity: 90_000,
+            learning_rate: 1.2e-3,
             weight_decay: 1e-4,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v1"),
-            checkpoint_every: 5,
+            eval_sims: 48,
+            eval_games: 24,
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v3"),
             warmstart_games: 0,
             warmstart_steps: 400,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrainingState {
+    completed_round: usize,
+    best_round: usize,
+    best_combined_elo: f32,
+    plateau_streak: usize,
+    total_games_played: usize,
+    total_samples_seen: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RoundMetricsRecord {
+    round: usize,
+    games_this_round: usize,
+    completed_games: usize,
+    new_samples: usize,
+    full_policy_samples: usize,
+    replay_size: usize,
+    avg_turns: f32,
+    sd_rate: f32,
+    v_loss: f32,
+    p_loss: f32,
+    aux_loss: f32,
+    lr: f64,
+    sp_sec: f32,
+    gpu_sec: f32,
+    eval_sec: f32,
+    is_new_best: bool,
+    eval: RoundEvalReport,
 }
 
 pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
@@ -66,10 +119,47 @@ pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
     model.to_fast_net()
 }
 
+fn load_league_checkpoints(dir: &Path, up_to_round: usize) -> Vec<FastNet> {
+    let mut nets = Vec::new();
+    // Sample up to 5 evenly-spaced historical rounds so memory stays small while preventing cycling
+    let mut candidates: Vec<usize> = (0..=up_to_round).collect();
+    if candidates.len() > 5 {
+        let step = (candidates.len() - 1) as f64 / 4.0;
+        let mut picked = Vec::with_capacity(5);
+        for i in 0..5 {
+            picked.push(candidates[(i as f64 * step).round() as usize]);
+        }
+        picked.dedup();
+        candidates = picked;
+    }
+    for r in candidates {
+        let p = dir.join(format!("round-{r:02}.bpk"));
+        if p.exists() {
+            nets.push(load_fast_net_from_checkpoint(&p));
+        }
+    }
+    nets
+}
+
+fn append_metrics_jsonl(path: &Path, rec: &RoundMetricsRecord) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open metrics.jsonl");
+    let line = serde_json::to_string(rec).expect("serialize metrics");
+    writeln!(file, "{line}").expect("write metrics.jsonl");
+}
+
 pub fn run_training(cfg: &TrainConfig) {
     std::fs::create_dir_all(&cfg.checkpoint_dir).expect("create checkpoint dir");
 
-    // Native Apple Silicon Metal GPU with dynamic Autodiff!
+    let state_path = cfg.checkpoint_dir.join("state.json");
+    let replay_path = cfg.checkpoint_dir.join("replay.bin");
+    let metrics_path = cfg.checkpoint_dir.join("metrics.jsonl");
+    let best_bpk = cfg.checkpoint_dir.join("best.bpk");
+    let best_laz = cfg.checkpoint_dir.join("best.laz");
+
     let device = Device::default().autodiff();
     let net_cfg = LabyrinthNetConfig::new();
     let mut model = LabyrinthNet::new(&net_cfg, &device);
@@ -78,86 +168,190 @@ pub fn run_training(cfg: &TrainConfig) {
         .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
         .init();
 
-    // Save initial iter-000 checkpoint so we can track learning curve from scratch!
-    save_checkpoint(&model, &cfg.checkpoint_dir.join("iter-000.bpk"));
-
     let mut replay: VecDeque<TrainingSample> = VecDeque::with_capacity(cfg.replay_capacity);
-    let mut rng = StdRng::seed_from_u64(42);
-    let sp_cfg = SelfPlayConfig {
-        games_per_iter: cfg.games_per_iter,
-        mcts_sims: cfg.mcts_sims,
-        ..SelfPlayConfig::default()
+    let mut tr_state = TrainingState {
+        completed_round: 0,
+        best_round: 0,
+        best_combined_elo: f32::NEG_INFINITY,
+        plateau_streak: 0,
+        total_games_played: 0,
+        total_samples_seen: 0,
+    };
+
+    let start_round = if cfg.resume && state_path.exists() {
+        let raw = std::fs::read_to_string(&state_path).expect("read state.json");
+        tr_state = serde_json::from_str(&raw).expect("parse state.json");
+        let latest_ckpt = cfg
+            .checkpoint_dir
+            .join(format!("round-{:02}.bpk", tr_state.completed_round));
+        assert!(
+            latest_ckpt.exists(),
+            "Resume requested but {} not found",
+            latest_ckpt.display()
+        );
+        model = model.load_file(&latest_ckpt);
+        if replay_path.exists() {
+            match load_replay_buffer(&replay_path, cfg.replay_capacity) {
+                Ok(buf) => {
+                    println!("Resumed replay buffer: {} samples", buf.len());
+                    replay = buf;
+                }
+                Err(e) => println!("Warning: could not load replay.bin ({e}); starting fresh buffer"),
+            }
+        }
+        println!(
+            "=== Resuming Round {} (best: round-{:02} @ {:.0} Elo, total games: {}) ===",
+            tr_state.completed_round + 1,
+            tr_state.best_round,
+            tr_state.best_combined_elo,
+            tr_state.total_games_played
+        );
+        tr_state.completed_round + 1
+    } else {
+        // Fresh Round 0 initialization!
+        let r0_path = cfg.checkpoint_dir.join("round-00.bpk");
+        save_checkpoint(&model, &r0_path);
+
+        // Optional supervised warm-start (default 0 = pure emergent Tabula Rasa)
+        let mut rng_ws = StdRng::seed_from_u64(42);
+        if cfg.warmstart_games > 0 {
+            let ws_t0 = Instant::now();
+            let ws = run_expert_warmstart_batch(cfg.warmstart_games, 0.35, 0.35);
+            for s in ws.samples {
+                if replay.len() >= cfg.replay_capacity {
+                    replay.pop_front();
+                }
+                replay.push_back(s);
+            }
+            for step in 0..cfg.warmstart_steps {
+                let lr = cfg.learning_rate
+                    * (0.2 + 0.8 * (1.0 - (step as f64) / (cfg.warmstart_steps.max(1) as f64)));
+                let _ = train_step(
+                    &mut model,
+                    &mut optim,
+                    &replay,
+                    cfg.batch_size.min(replay.len()),
+                    lr,
+                    &device,
+                    &mut rng_ws,
+                );
+            }
+            save_checkpoint(&model, &r0_path);
+            println!(
+                "Round 00 SL Warm-Start complete in {:.1}s ({} games)",
+                ws_t0.elapsed().as_secs_f32(),
+                ws.games
+            );
+        }
+
+        // Evaluate Round 00 baseline so the Elo curve starts from true Round 0!
+        let eval_t0 = Instant::now();
+        let r0_fast = model.to_fast_net();
+        let r0_eval = evaluate_round_suite(&r0_fast, None, cfg.eval_sims, cfg.eval_games);
+        let eval_sec = eval_t0.elapsed().as_secs_f32();
+        tr_state.best_round = 0;
+        tr_state.best_combined_elo = r0_eval.combined_elo;
+        save_checkpoint(&model, &best_bpk);
+        std::fs::write(&best_laz, r0_fast.to_bytes()).expect("write best.laz");
+        std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state).unwrap())
+            .expect("write state.json");
+
+        append_metrics_jsonl(
+            &metrics_path,
+            &RoundMetricsRecord {
+                round: 0,
+                games_this_round: 0,
+                completed_games: 0,
+                new_samples: 0,
+                full_policy_samples: 0,
+                replay_size: replay.len(),
+                avg_turns: 0.0,
+                sd_rate: 0.0,
+                v_loss: 0.0,
+                p_loss: 0.0,
+                aux_loss: 0.0,
+                lr: 0.0,
+                sp_sec: 0.0,
+                gpu_sec: 0.0,
+                eval_sec,
+                is_new_best: true,
+                eval: r0_eval.clone(),
+            },
+        );
+
+        println!(
+            "Round 00 (Tabula Rasa baseline) | Eval {:>4.1}s | Canon Elo {:>5.0} (2P E:{:>4.0}% M:{:>4.0}% H:{:>4.0}% | 4P M:{:>4.0}% H:{:>4.0}%) | OOD Elo {:>5.0} (SubA:{:>4.0}% SubB:{:>4.0}% PM:{:>4.0}%) | Combined {:>5.0} [BEST]",
+            eval_sec,
+            r0_eval.canon_elo,
+            r0_eval.canon_2p_vs_easy * 100.0,
+            r0_eval.canon_2p_vs_med * 100.0,
+            r0_eval.canon_2p_vs_hard * 100.0,
+            r0_eval.canon_4p_vs_med * 100.0,
+            r0_eval.canon_4p_vs_hard * 100.0,
+            r0_eval.ood_elo,
+            r0_eval.ood_sub_a_2p_vs_hard * 100.0,
+            r0_eval.ood_sub_b_2p_vs_hard * 100.0,
+            r0_eval.ood_playmat_3p_vs_hard * 100.0,
+            r0_eval.combined_elo,
+        );
+        1
+    };
+
+    let target_end_round = if cfg.stop_on_plateau {
+        cfg.max_rounds.max(cfg.rounds)
+    } else {
+        cfg.rounds
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU Generalist AlphaZero Trainer ===\n\
-         Device: {:?}\n\
-         Iterations: {} | Games/iter: {} | MCTS sims: {} | Batch: {} | Steps/iter: {}\n\
+        "=== Burn 0.22.1 Metal/WGPU Emergent AlphaZero v3 (4x320, LAZ2 f16) ===\n\
+         Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
+         Self-Play: {} games/round | Playout Cap: {} fast / {} full ({:.0}%) | Batch: {} x {} steps\n\
          Checkpoints: {}",
         device,
-        cfg.iterations,
-        cfg.games_per_iter,
-        cfg.mcts_sims,
+        start_round,
+        target_end_round,
+        cfg.stop_on_plateau,
+        cfg.plateau_patience,
+        cfg.plateau_min_gain_elo,
+        cfg.games_per_round,
+        cfg.fast_sims,
+        cfg.full_sims,
+        cfg.full_prob * 100.0,
         cfg.batch_size,
-        cfg.train_steps_per_iter,
-        cfg.checkpoint_dir.display()
+        cfg.train_steps_per_round,
+        cfg.checkpoint_dir.display(),
     );
 
+    let mut rng = StdRng::seed_from_u64(42 + start_round as u64 * 1009);
     let total_t0 = Instant::now();
 
-    // Optional AlphaGo Supervised Warm-Start phase (gives MCTS a sharp tactical prior before RL!)
-    if cfg.warmstart_games > 0 {
-        let ws_t0 = Instant::now();
-        let ws = run_expert_warmstart_batch(cfg.warmstart_games, sp_cfg.canonical_prob);
-        let ws_gen_sec = ws_t0.elapsed().as_secs_f32();
-        let ws_n = ws.samples.len();
-        for s in ws.samples {
-            if replay.len() >= cfg.replay_capacity {
-                replay.pop_front();
-            }
-            replay.push_back(s);
-        }
-        let tr_t0 = Instant::now();
-        let mut vl_sum = 0.0f32;
-        let mut pl_sum = 0.0f32;
-        for step in 0..cfg.warmstart_steps {
-            let lr = cfg.learning_rate * (0.2 + 0.8 * (1.0 - (step as f64) / (cfg.warmstart_steps.max(1) as f64)));
-            let (vl, pl) = train_step(
-                &mut model,
-                &mut optim,
-                &replay,
-                cfg.batch_size.min(replay.len()),
-                lr,
-                &device,
-                &mut rng,
-            );
-            vl_sum += vl;
-            pl_sum += pl;
-        }
-        save_checkpoint(&model, &cfg.checkpoint_dir.join("sl-warmstart.bpk"));
-        println!(
-            "SL Warm-Start | Gen {:.1}s ({}g, {} done, {} smp, avg {:.1}t) | GPU {:.1}s ({} steps, v_loss {:.4}, p_loss {:.4}) [SAVED sl-warmstart.bpk]",
-            ws_gen_sec,
-            ws.games,
-            ws.completed,
-            ws_n,
-            ws.avg_turns,
-            tr_t0.elapsed().as_secs_f32(),
-            cfg.warmstart_steps,
-            vl_sum / (cfg.warmstart_steps.max(1) as f32),
-            pl_sum / (cfg.warmstart_steps.max(1) as f32),
-        );
-        // Keep 25% of warm-start replay as anchor while RL self-play replaces the buffer
-        let keep = replay.len() / 4;
-        while replay.len() > keep {
-            replay.pop_front();
-        }
-    }
+    for round in start_round..=target_end_round {
+        // Gentle search-budget ramp across rounds: faster exploration early, deeper tactics later
+        let round_full_sims = if round <= 2 {
+            (cfg.full_sims * 3 / 4).max(cfg.fast_sims)
+        } else {
+            cfg.full_sims
+        };
+        let sp_cfg = SelfPlayConfig {
+            games_per_round: cfg.games_per_round,
+            fast_sims: cfg.fast_sims,
+            full_sims: round_full_sims,
+            full_prob: cfg.full_prob,
+            league_prob: if round >= 2 { 0.20 } else { 0.0 },
+            ..SelfPlayConfig::default()
+        };
 
-    for iter in 1..=cfg.iterations {
+        let league = if round >= 2 {
+            load_league_checkpoints(&cfg.checkpoint_dir, round - 1)
+        } else {
+            Vec::new()
+        };
+
+        // 1. Parallel Rayon Self-Play
         let sp_t0 = Instant::now();
         let fast_net = model.to_fast_net();
-        let sp = run_self_play_batch(&fast_net, iter, &sp_cfg);
+        let sp = run_self_play_batch(&fast_net, &league, round, &sp_cfg);
         let sp_sec = sp_t0.elapsed().as_secs_f32();
         let new_samples = sp.samples.len();
 
@@ -167,22 +361,27 @@ pub fn run_training(cfg: &TrainConfig) {
             }
             replay.push_back(sample);
         }
+        tr_state.total_games_played += sp.games;
+        tr_state.total_samples_seen += new_samples;
 
-        let progress = (iter as f64) / (cfg.iterations.max(1) as f64);
+        // 2. Metal GPU Optimization with smooth cosine schedule from full LR on Round 1 -> floor on final round
+        let denom_r = (target_end_round.saturating_sub(1)).max(1) as f64;
+        let progress = (((round.saturating_sub(1)) as f64) / denom_r).clamp(0.0, 1.0);
         let lr = cfg.learning_rate
-            * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+            * (0.12 + 0.88 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
 
         let tr_t0 = Instant::now();
         let mut v_loss_sum = 0.0f32;
         let mut p_loss_sum = 0.0f32;
+        let mut aux_loss_sum = 0.0f32;
         let steps_run = if replay.len() >= cfg.batch_size {
-            cfg.train_steps_per_iter
+            cfg.train_steps_per_round
         } else {
-            (cfg.train_steps_per_iter / 2).max(4)
+            (cfg.train_steps_per_round / 2).max(16)
         };
 
         for _ in 0..steps_run {
-            let (vl, pl) = train_step(
+            let (vl, pl, al) = train_step(
                 &mut model,
                 &mut optim,
                 &replay,
@@ -193,40 +392,125 @@ pub fn run_training(cfg: &TrainConfig) {
             );
             v_loss_sum += vl;
             p_loss_sum += pl;
+            aux_loss_sum += al;
         }
-        let tr_sec = tr_t0.elapsed().as_secs_f32();
-
+        let gpu_sec = tr_t0.elapsed().as_secs_f32();
         let avg_vl = v_loss_sum / (steps_run as f32);
         let avg_pl = p_loss_sum / (steps_run as f32);
-        let elapsed_total = total_t0.elapsed().as_secs_f32();
+        let avg_al = aux_loss_sum / (steps_run as f32);
 
-        let saved_tag = if iter % cfg.checkpoint_every == 0 || iter == cfg.iterations {
-            let p = cfg.checkpoint_dir.join(format!("iter-{iter:03}.bpk"));
-            save_checkpoint(&model, &p);
-            " [SAVED]"
+        // Save round checkpoint & replay immediately (crash-safe resumability)
+        let round_ckpt = cfg.checkpoint_dir.join(format!("round-{round:02}.bpk"));
+        save_checkpoint(&model, &round_ckpt);
+        if let Err(e) = save_replay_buffer(&replay, &replay_path) {
+            println!("Warning: failed saving replay.bin: {e}");
+        }
+
+        // 3. Per-Round Canonical + OOD Robustness Arena & Anchored Elo Gating
+        let eval_t0 = Instant::now();
+        let new_fast = model.to_fast_net();
+        let prev_best_net = if best_bpk.exists() {
+            Some(load_fast_net_from_checkpoint(&best_bpk))
         } else {
-            ""
+            None
         };
+        let eval = evaluate_round_suite(&new_fast, prev_best_net.as_ref(), cfg.eval_sims, cfg.eval_games);
+        let eval_sec = eval_t0.elapsed().as_secs_f32();
+
+        let elo_gain = eval.combined_elo - tr_state.best_combined_elo;
+        let is_new_best = eval.combined_elo > tr_state.best_combined_elo;
+        if is_new_best {
+            tr_state.best_round = round;
+            tr_state.best_combined_elo = eval.combined_elo;
+            save_checkpoint(&model, &best_bpk);
+            std::fs::write(&best_laz, new_fast.to_bytes()).expect("write best.laz");
+        }
+        if elo_gain >= cfg.plateau_min_gain_elo {
+            tr_state.plateau_streak = 0;
+        } else {
+            tr_state.plateau_streak += 1;
+        }
+        tr_state.completed_round = round;
+        std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state).unwrap())
+            .expect("write state.json");
+
+        append_metrics_jsonl(
+            &metrics_path,
+            &RoundMetricsRecord {
+                round,
+                games_this_round: sp.games,
+                completed_games: sp.completed,
+                new_samples,
+                full_policy_samples: sp.full_policy_samples,
+                replay_size: replay.len(),
+                avg_turns: sp.avg_turns,
+                sd_rate: sp.sd_rate,
+                v_loss: avg_vl,
+                p_loss: avg_pl,
+                aux_loss: avg_al,
+                lr,
+                sp_sec,
+                gpu_sec,
+                eval_sec,
+                is_new_best,
+                eval: eval.clone(),
+            },
+        );
+
+        let best_tag = if is_new_best { " [NEW BEST]" } else { "" };
+        let prev_str = eval
+            .vs_prev_best_2p
+            .map(|w| format!("{:>4.0}%", w * 100.0))
+            .unwrap_or_else(|| "  -- ".to_string());
 
         println!(
-            "Iter {:>3}/{} | SP {:>4.1}s ({}g, {} done, {:>5} smp, avg {:.1}t, SD {:>2.0}%) | \
-             GPU {:>4.1}s (v_loss {:.4}, p_loss {:.4}, lr {:.1e}) | buf {:>5} | tot {:>5.0}s{}",
-            iter,
-            cfg.iterations,
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e}) | \
+             Eval {:>4.1}s | Canon {:>4.0} (2P E:{:>3.0}% M:{:>3.0}% H:{:>3.0}% Prev:{}) | \
+             OOD {:>4.0} (SubA:{:>3.0}% SubB:{:>3.0}% PM:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}, plat {}/{}) | tot {:>5.0}s{}",
+            round,
+            target_end_round,
             sp_sec,
-            sp.games,
             sp.completed,
             new_samples,
+            sp.full_policy_samples,
             sp.avg_turns,
-            sp.sd_rate * 100.0,
-            tr_sec,
+            gpu_sec,
             avg_vl,
             avg_pl,
+            avg_al,
             lr,
-            replay.len(),
-            elapsed_total,
-            saved_tag,
+            eval_sec,
+            eval.canon_elo,
+            eval.canon_2p_vs_easy * 100.0,
+            eval.canon_2p_vs_med * 100.0,
+            eval.canon_2p_vs_hard * 100.0,
+            prev_str,
+            eval.ood_elo,
+            eval.ood_sub_a_2p_vs_hard * 100.0,
+            eval.ood_sub_b_2p_vs_hard * 100.0,
+            eval.ood_playmat_3p_vs_hard * 100.0,
+            eval.combined_elo,
+            elo_gain,
+            tr_state.plateau_streak,
+            cfg.plateau_patience,
+            total_t0.elapsed().as_secs_f32(),
+            best_tag,
         );
+
+        if cfg.stop_on_plateau
+            && round >= cfg.rounds
+            && tr_state.plateau_streak >= cfg.plateau_patience
+        {
+            println!(
+                "=== Convergence plateau reached at Round {} (streak {}/{}, best round-{:02} @ {:.0} Elo). Stopping! ===",
+                round,
+                tr_state.plateau_streak,
+                cfg.plateau_patience,
+                tr_state.best_round,
+                tr_state.best_combined_elo,
+            );
+            break;
+        }
     }
 }
 
@@ -238,61 +522,91 @@ fn train_step(
     lr: f64,
     device: &Device,
     rng: &mut StdRng,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
     let n_buf = replay.len();
     let mut state_flat = vec![0.0f32; batch_size * STATE_DIM];
     let mut action_flat = vec![0.0f32; batch_size * MAX_CANDIDATE_ACTIONS * ACTION_DIM];
     let mut action_mask_flat = vec![0.0f32; batch_size * MAX_CANDIDATE_ACTIONS];
     let mut policy_target_flat = vec![0.0f32; batch_size * MAX_CANDIDATE_ACTIONS];
+    let mut policy_weight_flat = vec![0.0f32; batch_size];
     let mut player_mask_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
     let mut value_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
+    let mut margin_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
+    let mut turns_target_flat = vec![0.0f32; batch_size];
 
+    let mut pw_sum = 0.0f32;
     for b in 0..batch_size {
         let s = &replay[rng.random_range(0..n_buf)];
         state_flat[b * STATE_DIM..(b + 1) * STATE_DIM].copy_from_slice(&s.state_feat);
 
         let k = s.action_feats.len().min(MAX_CANDIDATE_ACTIONS);
-        for i in 0..k {
-            let a_off = (b * MAX_CANDIDATE_ACTIONS + i) * ACTION_DIM;
-            action_flat[a_off..a_off + ACTION_DIM].copy_from_slice(&s.action_feats[i]);
-            action_mask_flat[b * MAX_CANDIDATE_ACTIONS + i] = 1.0;
-            policy_target_flat[b * MAX_CANDIDATE_ACTIONS + i] = s.visit_policy[i];
+        for a in 0..k {
+            let off = (b * MAX_CANDIDATE_ACTIONS + a) * ACTION_DIM;
+            action_flat[off..off + ACTION_DIM].copy_from_slice(&s.action_feats[a]);
+            action_mask_flat[b * MAX_CANDIDATE_ACTIONS + a] = 1.0;
+            policy_target_flat[b * MAX_CANDIDATE_ACTIONS + a] = s.visit_policy[a];
         }
+        policy_weight_flat[b] = s.policy_weight;
+        pw_sum += s.policy_weight;
+
         for p in 0..s.player_count {
             player_mask_flat[b * MAX_PLAYERS + p] = 1.0;
             value_target_flat[b * MAX_PLAYERS + p] = s.ego_value_target[p];
+            margin_target_flat[b * MAX_PLAYERS + p] = s.ego_margin_target[p];
         }
+        turns_target_flat[b] = s.rem_turns_target;
     }
 
-    let states =
-        Tensor::<1>::from_floats(state_flat.as_slice(), device).reshape([batch_size, STATE_DIM]);
-    let actions = Tensor::<1>::from_floats(action_flat.as_slice(), device).reshape([
-        batch_size,
-        MAX_CANDIDATE_ACTIONS,
-        ACTION_DIM,
-    ]);
-    let action_mask = Tensor::<1>::from_floats(action_mask_flat.as_slice(), device)
+    let states_t = Tensor::<1>::from_floats(state_flat.as_slice(), device)
+        .reshape([batch_size, STATE_DIM]);
+    let actions_t = Tensor::<1>::from_floats(action_flat.as_slice(), device)
+        .reshape([batch_size, MAX_CANDIDATE_ACTIONS, ACTION_DIM]);
+    let action_mask_t = Tensor::<1>::from_floats(action_mask_flat.as_slice(), device)
         .reshape([batch_size, MAX_CANDIDATE_ACTIONS]);
-    let policy_target = Tensor::<1>::from_floats(policy_target_flat.as_slice(), device)
+    let policy_target_t = Tensor::<1>::from_floats(policy_target_flat.as_slice(), device)
         .reshape([batch_size, MAX_CANDIDATE_ACTIONS]);
-    let player_mask = Tensor::<1>::from_floats(player_mask_flat.as_slice(), device)
+    let policy_weight_t = Tensor::<1>::from_floats(policy_weight_flat.as_slice(), device)
+        .reshape([batch_size, 1]);
+    let player_mask_t = Tensor::<1>::from_floats(player_mask_flat.as_slice(), device)
         .reshape([batch_size, MAX_PLAYERS]);
-    let value_target = Tensor::<1>::from_floats(value_target_flat.as_slice(), device)
+    let value_target_t = Tensor::<1>::from_floats(value_target_flat.as_slice(), device)
         .reshape([batch_size, MAX_PLAYERS]);
+    let margin_target_t = Tensor::<1>::from_floats(margin_target_flat.as_slice(), device)
+        .reshape([batch_size, MAX_PLAYERS]);
+    let turns_target_t = Tensor::<1>::from_floats(turns_target_flat.as_slice(), device)
+        .reshape([batch_size, 1]);
 
-    let (v_log_probs, p_log_probs) =
-        model.forward_batch(states, actions, action_mask, player_mask);
+    let (v_log_probs, p_log_probs, aux_margin, aux_turns) = model.forward_batch_with_aux(
+        states_t,
+        actions_t,
+        action_mask_t,
+        player_mask_t.clone(),
+    );
 
-    let v_loss = (value_target * v_log_probs).sum_dim(1).mean().neg();
-    let p_loss = (policy_target * p_log_probs).sum_dim(1).mean().neg();
-    let total_loss = v_loss.clone() + p_loss.clone();
+    let v_loss = -(value_target_t * v_log_probs)
+        .sum_dim(1)
+        .mean();
 
-    let vl: f32 = v_loss.into_scalar::<f32>();
-    let pl: f32 = p_loss.into_scalar::<f32>();
+    // Masked policy loss: only full playout-cap samples contribute to policy gradient!
+    let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
+    let p_loss = (per_sample_p_loss * policy_weight_t).sum() / pw_sum.max(1.0);
+
+    // Auxiliary score-margin & remaining-turns MSE losses (KataGo variance reduction)
+    let margin_diff = (aux_margin - margin_target_t) * player_mask_t.clone();
+    let margin_loss = (margin_diff.clone() * margin_diff).sum() / player_mask_t.sum().clamp_min(1.0);
+    let turns_diff = aux_turns - turns_target_t;
+    let turns_loss = (turns_diff.clone() * turns_diff).mean();
+    let aux_loss = margin_loss * 0.25 + turns_loss * 0.10;
+
+    let total_loss = v_loss.clone() + p_loss.clone() + aux_loss.clone();
+
+    let v_val: f32 = v_loss.into_scalar();
+    let p_val: f32 = p_loss.into_scalar();
+    let aux_val: f32 = aux_loss.into_scalar();
 
     let grads = total_loss.backward();
     let grads = GradientsParams::from_grads(grads, model);
     *model = optim.step(lr, model.clone(), grads);
 
-    (vl, pl)
+    (v_val, p_val, aux_val)
 }

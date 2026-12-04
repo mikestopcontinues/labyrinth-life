@@ -1,9 +1,69 @@
 use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 
-pub const HIDDEN_DIM: usize = 256;
-pub const ACTION_HIDDEN_DIM: usize = 128;
+pub const HIDDEN_DIM: usize = 320;
+pub const ACTION_HIDDEN_DIM: usize = 160;
 
-const LAZ_MAGIC: &[u8; 4] = b"LAZ1";
+const LAZ2_MAGIC: &[u8; 4] = b"LAZ2";
+
+/// Pure-Rust IEEE-754 binary16 (f16) encoder for compact WASM weight serialization (~2 MB).
+#[inline]
+pub fn f32_to_f16(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+
+    if exp == 255 {
+        // Inf or NaN
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let new_exp = exp - 127 + 15;
+    if new_exp >= 31 {
+        return sign | 0x7c00; // overflow -> inf
+    }
+    if new_exp <= 0 {
+        if new_exp < -10 {
+            return sign; // underflow -> 0
+        }
+        let shifted = (mant | 0x0080_0000) >> (14 - new_exp);
+        return sign | (shifted as u16);
+    }
+    let rounded = (mant + 0x0000_1000) >> 13;
+    if rounded >= 0x0400 {
+        let bumped = new_exp + 1;
+        if bumped >= 31 {
+            return sign | 0x7c00;
+        }
+        return sign | ((bumped as u16) << 10);
+    }
+    sign | ((new_exp as u16) << 10) | (rounded as u16)
+}
+
+/// Pure-Rust IEEE-754 binary16 (f16) decoder.
+#[inline]
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let mant = (h & 0x03ff) as u32;
+
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = mant;
+        let mut e = 127i32 - 14;
+        while (m & 0x0400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        m &= 0x03ff;
+        return f32::from_bits(sign | ((e as u32) << 23) | (m << 13));
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
+    }
+    f32::from_bits(sign | ((exp + 127 - 15) << 23) | (mant << 13))
+}
 
 #[derive(Clone, Debug)]
 pub struct FastLinear {
@@ -29,21 +89,21 @@ impl FastLinear {
         }
     }
 
-    fn write_bytes(&self, buf: &mut Vec<u8>) {
+    fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
         buf.extend_from_slice(&(self.in_dim as u32).to_le_bytes());
         buf.extend_from_slice(&(self.out_dim as u32).to_le_bytes());
         for &v in &self.w_t {
-            buf.extend_from_slice(&v.to_le_bytes());
+            buf.extend_from_slice(&f32_to_f16(v).to_le_bytes());
         }
         for &v in &self.b {
             buf.extend_from_slice(&v.to_le_bytes());
         }
     }
 
-    fn read_bytes(cursor: &mut &[u8]) -> Result<Self, String> {
+    fn read_bytes_f16(cursor: &mut &[u8]) -> Result<Self, String> {
         let in_dim = read_u32(cursor)? as usize;
         let out_dim = read_u32(cursor)? as usize;
-        let w_t = read_f32_vec(cursor, in_dim * out_dim)?;
+        let w_t = read_f16_vec(cursor, in_dim * out_dim)?;
         let b = read_f32_vec(cursor, out_dim)?;
         Ok(Self {
             in_dim,
@@ -114,18 +174,18 @@ impl FastResBlock {
         }
     }
 
-    fn write_bytes(&self, buf: &mut Vec<u8>) {
-        self.fc1.write_bytes(buf);
+    fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
+        self.fc1.write_bytes_f16(buf);
         self.ln1.write_bytes(buf);
-        self.fc2.write_bytes(buf);
+        self.fc2.write_bytes_f16(buf);
         self.ln2.write_bytes(buf);
     }
 
-    fn read_bytes(cursor: &mut &[u8]) -> Result<Self, String> {
+    fn read_bytes_f16(cursor: &mut &[u8]) -> Result<Self, String> {
         Ok(Self {
-            fc1: FastLinear::read_bytes(cursor)?,
+            fc1: FastLinear::read_bytes_f16(cursor)?,
             ln1: FastLayerNorm::read_bytes(cursor)?,
-            fc2: FastLinear::read_bytes(cursor)?,
+            fc2: FastLinear::read_bytes_f16(cursor)?,
             ln2: FastLayerNorm::read_bytes(cursor)?,
         })
     }
@@ -151,14 +211,16 @@ pub fn gelu_in_place(x: &mut [f32]) {
     }
 }
 
-/// Zero-dependency pure-Rust f32 inference mirror of `LabyrinthNet`.
-/// Runs identically on native CPU (Rayon self-play) and `wasm32-unknown-unknown` (browser playtest).
+/// Zero-dependency pure-Rust f32 inference mirror of the 4×320 `LabyrinthNet`.
+/// Serializes to compact `LAZ2` (`f16` weights + `f32` biases/LayerNorms, ~2.0 MB).
 #[derive(Clone, Debug)]
 pub struct FastNet {
     pub in_fc: FastLinear,
     pub in_ln: FastLayerNorm,
     pub res1: FastResBlock,
     pub res2: FastResBlock,
+    pub res3: FastResBlock,
+    pub res4: FastResBlock,
     pub val_fc1: FastLinear,
     pub val_fc2: FastLinear,
     pub state_to_act: FastLinear,
@@ -175,20 +237,21 @@ impl FastNet {
         action_feats: &[[f32; ACTION_DIM]],
         player_count: usize,
     ) -> ([f32; MAX_PLAYERS], Vec<f32>) {
-        let mut h0 = [0.0f32; HIDDEN_DIM];
-        let mut h1 = [0.0f32; HIDDEN_DIM];
-        let mut h2 = [0.0f32; HIDDEN_DIM];
+        let mut ha = [0.0f32; HIDDEN_DIM];
+        let mut hb = [0.0f32; HIDDEN_DIM];
         let mut scratch = [0.0f32; HIDDEN_DIM];
 
-        self.in_fc.forward(state_feat, &mut h0);
-        self.in_ln.forward_in_place(&mut h0);
-        gelu_in_place(&mut h0);
-        self.res1.forward(&h0, &mut h1, &mut scratch);
-        self.res2.forward(&h1, &mut h2, &mut scratch);
+        self.in_fc.forward(state_feat, &mut ha);
+        self.in_ln.forward_in_place(&mut ha);
+        gelu_in_place(&mut ha);
+        self.res1.forward(&ha, &mut hb, &mut scratch);
+        self.res2.forward(&hb, &mut ha, &mut scratch);
+        self.res3.forward(&ha, &mut hb, &mut scratch);
+        self.res4.forward(&hb, &mut ha, &mut scratch);
 
         let mut vh = [0.0f32; ACTION_HIDDEN_DIM];
         let mut v_logits = [0.0f32; MAX_PLAYERS];
-        self.val_fc1.forward(&h2, &mut vh);
+        self.val_fc1.forward(&ha, &mut vh);
         gelu_in_place(&mut vh);
         self.val_fc2.forward(&vh, &mut v_logits);
 
@@ -210,7 +273,7 @@ impl FastNet {
         }
 
         let mut s_proj = [0.0f32; ACTION_HIDDEN_DIM];
-        self.state_to_act.forward(&h2, &mut s_proj);
+        self.state_to_act.forward(&ha, &mut s_proj);
 
         let mut logits = Vec::with_capacity(action_feats.len());
         let mut a_proj = [0.0f32; ACTION_HIDDEN_DIM];
@@ -246,40 +309,62 @@ impl FastNet {
         (v_probs, logits)
     }
 
+    /// Serialize to compact `LAZ2` binary format (`f16` linear weights + `f32` biases/LayerNorms).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(1_600_000);
-        buf.extend_from_slice(LAZ_MAGIC);
-        self.in_fc.write_bytes(&mut buf);
+        let mut buf = Vec::with_capacity(2_200_000);
+        buf.extend_from_slice(LAZ2_MAGIC);
+        buf.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
+        buf.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
+        buf.extend_from_slice(&(HIDDEN_DIM as u32).to_le_bytes());
+        buf.extend_from_slice(&(ACTION_HIDDEN_DIM as u32).to_le_bytes());
+        self.in_fc.write_bytes_f16(&mut buf);
         self.in_ln.write_bytes(&mut buf);
-        self.res1.write_bytes(&mut buf);
-        self.res2.write_bytes(&mut buf);
-        self.val_fc1.write_bytes(&mut buf);
-        self.val_fc2.write_bytes(&mut buf);
-        self.state_to_act.write_bytes(&mut buf);
-        self.act_fc1.write_bytes(&mut buf);
+        self.res1.write_bytes_f16(&mut buf);
+        self.res2.write_bytes_f16(&mut buf);
+        self.res3.write_bytes_f16(&mut buf);
+        self.res4.write_bytes_f16(&mut buf);
+        self.val_fc1.write_bytes_f16(&mut buf);
+        self.val_fc2.write_bytes_f16(&mut buf);
+        self.state_to_act.write_bytes_f16(&mut buf);
+        self.act_fc1.write_bytes_f16(&mut buf);
         self.act_ln1.write_bytes(&mut buf);
-        self.act_fc2.write_bytes(&mut buf);
-        self.act_out.write_bytes(&mut buf);
+        self.act_fc2.write_bytes_f16(&mut buf);
+        self.act_out.write_bytes_f16(&mut buf);
         buf
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 4 || &bytes[..4] != LAZ_MAGIC {
-            return Err("Invalid LAZ1 weights header".to_string());
+        if bytes.len() < 20 || &bytes[..4] != LAZ2_MAGIC {
+            return Err("Invalid LAZ2 weights header".to_string());
         }
         let mut cursor = &bytes[4..];
+        let s_dim = read_u32(&mut cursor)? as usize;
+        let a_dim = read_u32(&mut cursor)? as usize;
+        let h_dim = read_u32(&mut cursor)? as usize;
+        let ah_dim = read_u32(&mut cursor)? as usize;
+        if s_dim != STATE_DIM
+            || a_dim != ACTION_DIM
+            || h_dim != HIDDEN_DIM
+            || ah_dim != ACTION_HIDDEN_DIM
+        {
+            return Err(format!(
+                "LAZ2 dimension mismatch: file has ({s_dim},{a_dim},{h_dim},{ah_dim}), expected ({STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{ACTION_HIDDEN_DIM})"
+            ));
+        }
         Ok(Self {
-            in_fc: FastLinear::read_bytes(&mut cursor)?,
+            in_fc: FastLinear::read_bytes_f16(&mut cursor)?,
             in_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-            res1: FastResBlock::read_bytes(&mut cursor)?,
-            res2: FastResBlock::read_bytes(&mut cursor)?,
-            val_fc1: FastLinear::read_bytes(&mut cursor)?,
-            val_fc2: FastLinear::read_bytes(&mut cursor)?,
-            state_to_act: FastLinear::read_bytes(&mut cursor)?,
-            act_fc1: FastLinear::read_bytes(&mut cursor)?,
+            res1: FastResBlock::read_bytes_f16(&mut cursor)?,
+            res2: FastResBlock::read_bytes_f16(&mut cursor)?,
+            res3: FastResBlock::read_bytes_f16(&mut cursor)?,
+            res4: FastResBlock::read_bytes_f16(&mut cursor)?,
+            val_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
+            val_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
+            state_to_act: FastLinear::read_bytes_f16(&mut cursor)?,
+            act_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
             act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
-            act_fc2: FastLinear::read_bytes(&mut cursor)?,
-            act_out: FastLinear::read_bytes(&mut cursor)?,
+            act_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
+            act_out: FastLinear::read_bytes_f16(&mut cursor)?,
         })
     }
 }
@@ -305,6 +390,19 @@ fn read_f32_vec(cursor: &mut &[u8], len: usize) -> Result<Vec<f32>, String> {
     let mut out = Vec::with_capacity(len);
     for chunk in cursor[..byte_len].chunks_exact(4) {
         out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    *cursor = &cursor[byte_len..];
+    Ok(out)
+}
+
+fn read_f16_vec(cursor: &mut &[u8], len: usize) -> Result<Vec<f32>, String> {
+    let byte_len = len * 2;
+    if cursor.len() < byte_len {
+        return Err(format!("Unexpected EOF reading {len} f16s"));
+    }
+    let mut out = Vec::with_capacity(len);
+    for chunk in cursor[..byte_len].chunks_exact(2) {
+        out.push(f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
     }
     *cursor = &cursor[byte_len..];
     Ok(out)
