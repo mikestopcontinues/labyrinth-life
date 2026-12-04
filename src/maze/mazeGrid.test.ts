@@ -161,7 +161,8 @@ describe('new MazeCardGrid()', () => {
     createMazeTileGrid(mazeGrid, layoutTiles);
 
     mazeGrid.forEach((hex) => {
-      expect(hex.tiles.size).toBe(384);
+      // 384 lattice tiles minus 30 cutout tiles = 354 surviving tiles per card
+      expect(hex.tiles.size).toBe(354);
       const entryHex = hex.layoutCard.edge_nn === 'entry';
       expect(hex.getEntryTiles()).lengthOf(entryHex ? 8 : 0);
       expect(hex.getExitTiles()).lengthOf(entryHex ? 0 : 8);
@@ -174,7 +175,7 @@ describe('new MazeTileGrid()', () => {
     const cardGrid = createMazeCardGrid(maze, layoutCards);
     const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
 
-    expect(tileGrid.getPaths(undefined)).lengthOf(1696);
+    expect(tileGrid.getPaths(undefined)).lengthOf(1534);
     expect(tileGrid.getPaths('path')).lengthOf(0);
     expect(tileGrid.getPaths('wall')).lengthOf(0);
     expect(tileGrid.getEntryTiles()).lengthOf(8);
@@ -199,14 +200,13 @@ describe('new MazePath()', () => {
     const cardGrid = createMazeCardGrid(maze, layoutCards);
     const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
 
-    const tile = tileGrid.toArray()[0]!;
-    const path = tile.paths.values().next().value!;
+    const path = tileGrid.getPaths(undefined).find((candidate) => candidate.tile2 !== undefined)!;
     const [tile1, tile2] = path.getTiles();
     expect(path.getOther(tile1)).toEqual(tile2);
     expect(path.getOther(tile2)).toEqual(tile1);
     expect(() => path.getOther()).toThrowError();
 
-    expect(() => new MazePath(tile, 'nn', tile)).toThrowError();
+    expect(() => new MazePath(tile1, 'nn', tile1)).toThrowError();
   });
 });
 
@@ -216,7 +216,7 @@ describe('new MazeWalker()', () => {
     const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
     const walker = new MazeWalker(tileGrid, seedRandom('maze-walker-basic-test'));
 
-    expect(tileGrid.getPaths(undefined)).lengthOf(1696);
+    expect(tileGrid.getPaths(undefined)).lengthOf(1534);
     expect(tileGrid.getPaths('path')).lengthOf(0);
     expect(tileGrid.getPaths('wall')).lengthOf(0);
 
@@ -228,13 +228,30 @@ describe('new MazeWalker()', () => {
 
       const paths = tileGrid.getPaths('path');
       expect(tileGrid.getPaths(undefined)).lengthOf(0);
-      expect(tileGrid.getPaths('wall')).lengthOf(543);
-      expect(paths.length).toBe(1153);
+      // 3 * 354 = 1062 tiles -> spanning tree has 1062 - 1 internal + 1 entry + 1 exit = 1063 paths
+      expect(paths.length).toBe(1063);
+      expect(tileGrid.getPaths('wall')).lengthOf(1534 - 1063);
 
       const entries = paths.filter((p) => p.type === 'entry');
       const exits = paths.filter((p) => p.type === 'exit');
       expect(entries).lengthOf(1);
       expect(exits).lengthOf(1);
+
+      // BFS from entry tile must reach 100% of surviving tiles (single connected component around cutouts)
+      const visited = new Set<MazeTileHex>([entries[0]!.tile1]);
+      const queue: MazeTileHex[] = [entries[0]!.tile1];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        for (const p of curr.paths.values()) {
+          if (p.status !== 'path') continue;
+          const other = p.getOther(curr);
+          if (other && !visited.has(other)) {
+            visited.add(other);
+            queue.push(other);
+          }
+        }
+      }
+      expect(visited.size).toBe(tileGrid.size);
 
       const entry = entries[0]!;
       const exit = exits[0]!;

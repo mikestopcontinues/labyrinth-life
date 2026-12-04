@@ -16,7 +16,7 @@ import { getFill, getStroke } from './svgStyles';
 import type { Point } from './geometry';
 import { edgeToDir, type CardColorSelect } from 'db';
 import { getHexPoints } from './svgShapes';
-import { chipToMazeHex, createMazeLogo, doesSegmentIntersectLogoCutout } from './mazeLogo';
+import { chipToMazeHex, createMazeLogo } from './mazeLogo';
 
 // vars
 
@@ -35,7 +35,7 @@ const getLatticePathPoints = (path: MazeDrawPath): [Point, Point] => {
   ];
 };
 
-const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid, logoRotDeg: number): G => {
+const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid): G => {
   const group = createGroup('maze-paths');
   const mult = opts.card.innerRadius / 24;
   const strokeWidth = opts.card.innerRadius * STROKE_RATIO * 1.5;
@@ -44,9 +44,6 @@ const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid, logoRotDeg: num
 
   for (const path of grid.genPaths()) {
     const [u1, u2] = getLatticePathPoints(path);
-    if (doesSegmentIntersectLogoCutout(u1, u2, logoRotDeg)) {
-      continue;
-    }
     segments.push(`M ${u1[0] * mult} ${u1[1] * mult} L ${u2[0] * mult} ${u2[1] * mult}`);
   }
 
@@ -89,7 +86,7 @@ const createMazeChips = (
 export const drawMazeCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
-  const logoRotDeg = data.mazeCardSpin.spin * 60;
+  const logoRotDeg = data.mazeCard.logo_spin * 60;
   const grid = loadMazeDrawGrid(
     data.mazeCard,
     data.mazeCardChips,
@@ -104,7 +101,7 @@ export const drawMazeCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
     .add(
       createGroup('maze')
         .maskWith(cardMask)
-        .add(createMazePaths(opts, grid, logoRotDeg))
+        .add(createMazePaths(opts, grid))
         .add(createMazeChips(opts, grid, data.cardColorById))
         .add(
           createMazeLogo(

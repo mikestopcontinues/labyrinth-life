@@ -70,7 +70,7 @@ describe('PackData and PackCardData', () => {
     expect(card.cardColorById).toBe(data.cardColorById);
 
     const tiles = card.mazeCardTiles();
-    expect(tiles).toHaveLength(384);
+    expect(tiles).toHaveLength(354);
     expect(card.mazeCardTiles()).toBe(tiles);
 
     const paths = card.mazeCardPaths();
@@ -122,12 +122,12 @@ describe('readPackData()', () => {
     expect(packData.layoutCards).toHaveLength(PACK_CARDS);
     expect(packData.cardColors).toHaveLength(GAME_POWERS);
     expect(packData.cardSpins).toHaveLength(HEX_EDGES);
-    expect(packData.mazeTiles).toHaveLength(PACK_CARDS * 384);
-    expect(packData.mazePaths.length).toBeGreaterThan(PACK_CARDS * 384 - 1);
+    expect(packData.mazeTiles).toHaveLength(PACK_CARDS * 354);
+    expect(packData.mazePaths.length).toBeGreaterThan(PACK_CARDS * 354 - 1);
 
     // Spot-check card resolution
     const firstCard = packData.getPackCardData(packData.packCards[0]!.id);
-    expect(firstCard.mazeCardTiles()).toHaveLength(384);
+    expect(firstCard.mazeCardTiles()).toHaveLength(354);
     expect(firstCard.mazeCardPathsByTileId().size).toBeGreaterThan(0);
 
     // Verify validation error when game cards count is short (e.g. reassigning one packCard)

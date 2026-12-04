@@ -17,7 +17,42 @@ import {
   type MazeSelect,
 } from 'db';
 import { unseeded, type Random } from 'utils/random';
+import {
+  doesSegmentIntersectLogoCutout,
+  isPointInLogoCutout,
+  type CutoutPoint,
+} from './logoCutout';
 import { requireTileDirection } from './tileDirection';
+
+// vars
+
+const LocalLayoutHex = defineHex({ orientation: Orientation.FLAT });
+
+const EDGE_QRS_DELTA: Record<Edge, readonly [number, number]> = {
+  nn: [0, -1],
+  ne: [1, -1],
+  se: [1, 0],
+  ss: [0, 1],
+  sw: [-1, 1],
+  nw: [-1, 0],
+};
+
+const getLocalTilePoint = (layoutTile: LayoutTileSelect): CutoutPoint => {
+  const local = new LocalLayoutHex({
+    q: layoutTile.qrs_q,
+    r: layoutTile.qrs_r,
+    s: layoutTile.qrs_s,
+  });
+  return [local.x, local.y];
+};
+
+const getLocalNeighborPoint = (layoutTile: LayoutTileSelect, edge: Edge): CutoutPoint => {
+  const [dq, dr] = EDGE_QRS_DELTA[edge];
+  const q = layoutTile.qrs_q + dq;
+  const r = layoutTile.qrs_r + dr;
+  const local = new LocalLayoutHex({ q, r, s: -q - r });
+  return [local.x, local.y];
+};
 
 // fns
 
@@ -41,8 +76,21 @@ export class MazeCardHex extends defineHex({
   readonly tiles = new Set<MazeTileHex>();
   readonly joints = new Map<Joint, Chip>();
   private chips?: { loop: ChipLoop; spin: Spin };
+  #logoSpin: Spin = 0;
 
   id?: number;
+
+  get logoSpin(): Spin {
+    return this.#logoSpin;
+  }
+
+  get logoRotDeg(): number {
+    return this.#logoSpin * 60;
+  }
+
+  setLogoSpin(spin: Spin): void {
+    this.#logoSpin = spin;
+  }
 
   get grid(): MazeCardGrid {
     return this.#grid;
@@ -222,9 +270,23 @@ export class MazeTileHex extends defineHex({
   initialize(): void {
     const edgeMod = this.#direction === Direction.N ? 0 : 1;
 
+    const localPt = getLocalTilePoint(this.#layoutTile);
+
     for (const [i, edge] of edges.entries()) {
       // skip disabled edges based on tile direction
       if (i % 2 !== edgeMod) continue;
+
+      // never allow an edge to enter or cross the card's rotated logo cutout
+      // (must run before card-edge detection so cutout rims are never mistaken for entry/exit edges)
+      if (
+        doesSegmentIntersectLogoCutout(
+          localPt,
+          getLocalNeighborPoint(this.#layoutTile, edge),
+          this.#card.logoRotDeg,
+        )
+      ) {
+        continue;
+      }
 
       // only draw paths to neighbors or to entry/exits
       const neighbor = this.getNeighbor(edgeToDir(edge));
@@ -301,10 +363,19 @@ export class MazePath {
 export class MazeTileGrid extends Grid<MazeTileHex> {
   static create(cardGrid: MazeCardGrid, layoutTiles: readonly LayoutTileSelect[]): MazeTileGrid {
     const tileGrid = new MazeTileGrid();
+    const localPointByTileId = new Map<number, CutoutPoint>();
+    for (const layoutTile of layoutTiles) {
+      localPointByTileId.set(layoutTile.id, getLocalTilePoint(layoutTile));
+    }
 
     const hexes: MazeTileHex[] = [];
     for (const cardHex of cardGrid) {
+      const rotDeg = cardHex.logoRotDeg;
       for (const layoutTile of layoutTiles) {
+        const localPt = localPointByTileId.get(layoutTile.id)!;
+        if (isPointInLogoCutout(localPt, rotDeg)) {
+          continue;
+        }
         hexes.push(MazeTileHex.create(tileGrid, cardHex, layoutTile));
       }
     }

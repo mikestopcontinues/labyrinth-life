@@ -13,7 +13,7 @@ import { seedMazeCards, createMazeCards } from './createMazeCards';
 import { seedMazeTiles, createMazePaths, createMazeTiles } from './createMazeTiles';
 import { createMazeCardGrid, createMazeTileGrid } from 'maze/mazeGrid';
 import { createPackCards } from './createPackCards';
-import { unseeded, type Random } from 'utils/random';
+import { seedRandom, unseeded, type Random } from 'utils/random';
 
 // fns
 
@@ -41,8 +41,8 @@ export const createMazeInstance = async (
   assert(maze, 'Maze not created');
 
   const mazeCardGrid = createMazeCardGrid(maze, layoutCards);
-  const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
   await seedMazeCards(db, mazeCardGrid, mazeChips, rng);
+  const mazeTileGrid = createMazeTileGrid(mazeCardGrid, layoutTiles);
   await seedMazeTiles(db, mazeTileGrid, rng);
 
   return maze;
@@ -54,6 +54,7 @@ export const createPackInstance = async (
   name: string,
   canon = false,
   rng: Random = unseeded,
+  seed?: string,
 ): Promise<PackSelect> => {
   const deps = await Promise.all([
     db.query.cardSpinTable.findMany(),
@@ -66,7 +67,11 @@ export const createPackInstance = async (
     }),
   ]);
 
-  const [createdPack] = await db.insert(packTable).values({ name, canon }).returning().all();
+  const [createdPack] = await db
+    .insert(packTable)
+    .values({ name, canon, seed: seed ?? null })
+    .returning()
+    .all();
   assert(createdPack, 'Pack not created');
 
   await db
@@ -84,10 +89,21 @@ export async function pack(
   db: DbClient,
   name: string,
   canon = false,
-  rng: Random = unseeded,
+  rng?: Random,
+  seed?: string,
 ): Promise<PackSelect> {
-  const maze = await createMazeInstance(db, canon, rng);
-  return await createPackInstance(db, maze, name, canon, rng);
+  if (seed) {
+    const existing = await db.query.packTable.findFirst({
+      where: (fields, { eq }) => eq(fields.seed, seed),
+    });
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const effectiveRng = rng ?? (seed ? seedRandom(seed) : unseeded);
+  const maze = await createMazeInstance(db, canon, effectiveRng);
+  return await createPackInstance(db, maze, name, canon, effectiveRng, seed);
 }
 
 export {

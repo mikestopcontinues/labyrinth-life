@@ -39,6 +39,8 @@ export const table: Tables = {
 
   cardColor: schema.cardColorTable,
   cardSpin: schema.cardSpinTable,
+
+  engineDeck: schema.engineDeckTable,
 };
 
 export const createDbClient = (url: string): DbClient => {

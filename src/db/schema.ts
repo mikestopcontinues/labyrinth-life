@@ -1,7 +1,7 @@
 // import
 
 import { relations } from 'drizzle-orm';
-import { index, int, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, int, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { mapToObj } from 'utils/rambo';
 import {
   chipKeys,
@@ -284,6 +284,7 @@ export const mazeCardTable = sqliteTable(
     chip_sw_nw_id: int()
       .notNull()
       .references(() => mazeChipTable.id),
+    logo_spin: int().notNull().default(0).$type<0 | 1 | 2 | 3 | 4 | 5>(),
   },
   (t) => {
     return [
@@ -437,17 +438,45 @@ export type MazeChipInsert = typeof mazeChipTable.$inferInsert;
 /**
  * A pack is a single instance of Labyrinth Life. There is one "canon" pack, which is the default set of cards. The rest are custom packs.
  */
-export const packTable = sqliteTable('pack', {
-  id: int().primaryKey(),
-  name: text().notNull(),
-  canon: int({ mode: 'boolean' }).notNull().default(false),
-});
+export const packTable = sqliteTable(
+  'pack',
+  {
+    id: int().primaryKey(),
+    name: text().notNull(),
+    canon: int({ mode: 'boolean' }).notNull().default(false),
+    seed: text(),
+  },
+  (t) => [uniqueIndex('pack_seed_idx').on(t.seed)],
+);
 export const packRel = relations(packTable, ({ many }) => ({
   pack_cards: many(packCardTable),
 }));
 export type PackTable = typeof packTable;
 export type PackSelect = typeof packTable.$inferSelect;
 export type PackInsert = typeof packTable.$inferInsert;
+
+/**
+ * Persisted game-engine deck permutation keyed by seed so re-running or recalling a seed
+ * loads the exact balanced deck directly from SQLite.
+ */
+export const engineDeckTable = sqliteTable(
+  'engine_deck',
+  {
+    id: int().primaryKey(),
+    seed: text().notNull(),
+    max_delta: int().notNull(),
+    span_value: real().notNull(),
+    exit_value: real().notNull(),
+    power_value_delta: real().notNull(),
+    cards_json: text().notNull(),
+    created_at: text().notNull(),
+  },
+  (t) => [uniqueIndex('engine_deck_seed_idx').on(t.seed)],
+);
+export const engineDeckRel = relations(engineDeckTable, () => ({}));
+export type EngineDeckTable = typeof engineDeckTable;
+export type EngineDeckSelect = typeof engineDeckTable.$inferSelect;
+export type EngineDeckInsert = typeof engineDeckTable.$inferInsert;
 
 /**
  * A pack card is a single card in a pack. It has a game-side and a maze-side. The maze- and game-side cards are spun.

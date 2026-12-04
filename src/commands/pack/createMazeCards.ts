@@ -163,19 +163,31 @@ export const createMazeCards = (
     current = last;
   }
 
-  return grid.toArray().map((hex) => ({
-    hex,
-    insert: {
-      maze_id: grid.maze.id,
-      layout_card_id: hex.layoutCard.id,
-      chip_nw_nn_id: hex.getChipAt('nw_nn')!.id,
-      chip_nn_ne_id: hex.getChipAt('nn_ne')!.id,
-      chip_ne_se_id: hex.getChipAt('ne_se')!.id,
-      chip_se_ss_id: hex.getChipAt('se_ss')!.id,
-      chip_ss_sw_id: hex.getChipAt('ss_sw')!.id,
-      chip_sw_nw_id: hex.getChipAt('sw_nw')!.id,
-    },
-  }));
+  const allSpins: readonly Spin[] = [0, 1, 2, 3, 4, 5];
+  let spinBag: Spin[] = [];
+
+  return grid.toArray().map((hex) => {
+    if (spinBag.length === 0) {
+      spinBag = rng.shuffle(allSpins);
+    }
+    const logoSpin = spinBag.pop()!;
+    hex.setLogoSpin(logoSpin);
+
+    return {
+      hex,
+      insert: {
+        maze_id: grid.maze.id,
+        layout_card_id: hex.layoutCard.id,
+        chip_nw_nn_id: hex.getChipAt('nw_nn')!.id,
+        chip_nn_ne_id: hex.getChipAt('nn_ne')!.id,
+        chip_ne_se_id: hex.getChipAt('ne_se')!.id,
+        chip_se_ss_id: hex.getChipAt('se_ss')!.id,
+        chip_ss_sw_id: hex.getChipAt('ss_sw')!.id,
+        chip_sw_nw_id: hex.getChipAt('sw_nw')!.id,
+        logo_spin: logoSpin,
+      },
+    };
+  });
 };
 
 // export

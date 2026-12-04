@@ -133,7 +133,7 @@ describe('drawMazeCard() and MazeDrawGrid', () => {
       cardData.mazeCardPathsByTileId(),
     );
 
-    expect(grid.size).toBe(384);
+    expect(grid.size).toBe(354);
     const paths = [...grid.genPaths()];
     expect(paths.length).toBeGreaterThan(0);
     // Each MazeDrawPath is yielded once (no duplicates for internal tile-to-tile edges)

@@ -85,7 +85,7 @@ describe('createMazeTiles() and createMazePaths()', () => {
     walker.make();
 
     const tileInserts = createMazeTiles(tileGrid);
-    expect(tileInserts).toHaveLength(2 * 384);
+    expect(tileInserts).toHaveLength(2 * 354);
     tileInserts.forEach(({ hex, insert }, i) => {
       hex.id = i + 1;
       expect(insert.maze_card_id).toBe(hex.card.id);
@@ -115,8 +115,9 @@ describe('createPackCards()', () => {
       chip_se_ss_id: 4,
       chip_ss_sw_id: 5,
       chip_sw_nw_id: 6,
+      logo_spin: (i % 6) as 0 | 1 | 2 | 3 | 4 | 5,
     }));
-    const packRow = { id: 7, name: 'Test Pack', canon: false };
+    const packRow = { id: 7, name: 'Test Pack', canon: false, seed: null };
 
     const inserts = createPackCards(
       packRow,
@@ -170,9 +171,14 @@ describe('pack() integration', () => {
     const db = await createTestDb();
     await seed(db);
 
-    const created = await pack(db, 'Canonical Pack', true, seedRandom('full-pack-seed'));
+    const created = await pack(db, 'Canonical Pack', true, undefined, 'full-pack-seed');
     expect(created.name).toBe('Canonical Pack');
     expect(created.canon).toBe(true);
+    expect(created.seed).toBe('full-pack-seed');
+
+    // Calling pack() again with the same seed returns the stored pack without duplicating rows
+    const recalled = await pack(db, 'Canonical Pack', true, undefined, 'full-pack-seed');
+    expect(recalled.id).toBe(created.id);
 
     const [mazes, mazeCards, packCards, mazeTiles, mazePaths] = await Promise.all([
       db.query.mazeTable.findMany(),
@@ -185,8 +191,8 @@ describe('pack() integration', () => {
     expect(mazes).toHaveLength(1);
     expect(mazeCards).toHaveLength(PACK_CARDS);
     expect(packCards).toHaveLength(PACK_CARDS);
-    expect(mazeTiles).toHaveLength(PACK_CARDS * 384);
+    expect(mazeTiles).toHaveLength(PACK_CARDS * 354);
     // Spanning tree of N vertices has N-1 internal edges + 1 entry + 1 exit = N+1 paths
-    expect(mazePaths).toHaveLength(PACK_CARDS * 384 + 1);
+    expect(mazePaths).toHaveLength(PACK_CARDS * 354 + 1);
   }, 30_000);
 });

@@ -96,15 +96,15 @@ export const createSmallPackDataOpts = (seed = 'fixture-seed'): PackDataOpts => 
 
   const maze: MazeSelect = { id: 1, layout_id: layout.id, canon: true };
   const cardGrid = createMazeCardGrid(maze, layoutCards);
-  const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
 
   const mazeCardInserts = createMazeCards(cardGrid, mazeChips, rng);
   const mazeCards: MazeCardSelect[] = mazeCardInserts.map(({ hex, insert }, i) => {
     const id = i + 1;
     hex.id = id;
-    return { ...insert, id };
+    return { ...insert, logo_spin: hex.logoSpin, id };
   });
 
+  const tileGrid = createMazeTileGrid(cardGrid, layoutTiles);
   const walker = new MazeWalker(tileGrid, rng);
   walker.make();
 
@@ -119,7 +119,7 @@ export const createSmallPackDataOpts = (seed = 'fixture-seed'): PackDataOpts => 
     return { id, tile_1_id: insert.tile_1_id, tile_2_id: insert.tile_2_id ?? null };
   });
 
-  const pack: PackSelect = { id: 1, name: 'Small Fixture Pack', canon: true };
+  const pack: PackSelect = { id: 1, name: 'Small Fixture Pack', canon: true, seed: null };
   const packCards: PackCardSelect[] = mazeCards.map((mc, i) => ({
     id: i + 1,
     pack_id: pack.id,
