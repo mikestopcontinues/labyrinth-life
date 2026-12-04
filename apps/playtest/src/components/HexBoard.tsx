@@ -8,6 +8,7 @@ import {
   getTileVisualAnchor,
   hexToPixel,
   neighborCoord,
+  POWER_META,
   type CoordKey,
   type EdgeIdx,
   type Facing,
@@ -50,8 +51,20 @@ export type HexBoardProps = {
 // Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
 const HEX_GRID_R = CARD_OUTER_R;
 
-const PLAYMAT_LOOP_COLORS = ['#ecd278', '#a9d6a0', '#efb0be'] as const;
-const PLAYMAT_CAP_COLOR = '#97c7e8';
+// Canonical bold power colors (from seedCardColors.ts via POWER_META):
+// - 3 bold colors for the 18 perimeter U-turn connector loops
+// - 3 distinct bold colors for the 3 opposite corner axis warp pairs (N↔S, NE↔SW, SE↔NW)
+const PLAYMAT_LOOP_COLORS = [
+  POWER_META.creativity.hex, // gold
+  POWER_META.greed.hex, // green
+  POWER_META.lust.hex, // rose
+] as const;
+
+const PLAYMAT_AXIS_COLORS = [
+  POWER_META.command.hex, // blue (N ↔ S)
+  POWER_META.brawn.hex, // orange (NE ↔ SW)
+  POWER_META.faith.hex, // orchid (SE ↔ NW)
+] as const;
 
 const parseCoordKey = (key: CoordKey): HexCoord => {
   const [qStr, rStr] = key.split(',');
@@ -430,7 +443,7 @@ export function HexBoard(props: HexBoardProps) {
         <g
           transform={`translate(${(viewport().w / 2 + pan().x).toFixed(2)} ${(viewport().h / 2 + pan().y).toFixed(2)}) scale(${zoom().toFixed(4)})`}
         >
-          {/* Infinite Play Mat perimeter connector loops (18) & blue corner dead-end caps (6) */}
+          {/* Infinite Play Mat perimeter connector loops (18) & opposite-axis warp portals (3 pairs) — rendered UNDER opaque hexes */}
           <Show when={playmatRim()}>
             {(rim) => (
               <g class="playmat-rim-layer" pointer-events="none">
@@ -443,19 +456,24 @@ export function HexBoard(props: HexBoardProps) {
                       const [bx, by] = edgeMidpoint(l.coordB, l.edgeB);
                       const [nax, nay] = edgeOutNormal(l.edgeA);
                       const [nbx, nby] = edgeOutNormal(l.edgeB);
-                      const pull = HEX_GRID_R * 0.62;
-                      const c1x = ax + nax * pull;
-                      const c1y = ay + nay * pull;
-                      const c2x = bx + nbx * pull;
-                      const c2y = by + nby * pull;
-                      return `M ${ax.toFixed(2)} ${ay.toFixed(2)} C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${bx.toFixed(2)} ${by.toFixed(2)}`;
+                      // Exact 120° circular arc of radius HEX_GRID_R / 2 centered at the shared outer vertex,
+                      // perpendicular to both hex edges, with 8px stems tucked cleanly under the opaque hex cells.
+                      const tuck = 8;
+                      const sx = ax - nax * tuck;
+                      const sy = ay - nay * tuck;
+                      const ex = bx - nbx * tuck;
+                      const ey = by - nby * tuck;
+                      const r = HEX_GRID_R / 2;
+                      const cross = nax * (by - ay) - nay * (bx - ax);
+                      const sweep = cross > 0 ? 1 : 0;
+                      return `M ${sx.toFixed(2)} ${sy.toFixed(2)} L ${ax.toFixed(2)} ${ay.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${sweep} ${bx.toFixed(2)} ${by.toFixed(2)} L ${ex.toFixed(2)} ${ey.toFixed(2)}`;
                     };
                     return (
                       <path
                         d={pathD()}
                         fill="none"
                         stroke={PLAYMAT_LOOP_COLORS[loop().colorIndex]}
-                        stroke-width="14"
+                        stroke-width="15"
                         stroke-linecap="round"
                         class="playmat-rim-loop"
                       />
@@ -463,37 +481,39 @@ export function HexBoard(props: HexBoardProps) {
                   }}
                 </For>
 
-                <For each={rim().cornerCaps.map((c) => c.id)}>
+                <For each={rim().axisPortals.map((p) => p.id)}>
                   {(id) => {
-                    const cap = () => rim().cornerCaps.find((c) => c.id === id)!;
+                    const portal = () => rim().axisPortals.find((p) => p.id === id)!;
+                    const color = () => PLAYMAT_AXIS_COLORS[portal().axisIndex];
                     const pts = () => {
-                      const c = cap();
-                      const [mx, my] = edgeMidpoint(c.coord, c.edge);
-                      const [nx, ny] = edgeOutNormal(c.edge);
-                      const len = HEX_GRID_R * 0.42;
+                      const p = portal();
+                      const [mx, my] = edgeMidpoint(p.coord, p.edge);
+                      const [nx, ny] = edgeOutNormal(p.edge);
+                      const tuck = 8;
+                      const len = HEX_GRID_R * 0.44;
                       return {
-                        x1: mx,
-                        y1: my,
+                        x1: mx - nx * tuck,
+                        y1: my - ny * tuck,
                         x2: mx + nx * len,
                         y2: my + ny * len,
                       };
                     };
                     return (
-                      <g class="playmat-corner-cap">
+                      <g class="playmat-axis-portal">
                         <line
                           x1={pts().x1.toFixed(2)}
                           y1={pts().y1.toFixed(2)}
                           x2={pts().x2.toFixed(2)}
                           y2={pts().y2.toFixed(2)}
-                          stroke={PLAYMAT_CAP_COLOR}
-                          stroke-width="12"
+                          stroke={color()}
+                          stroke-width="14"
                           stroke-linecap="round"
                         />
                         <circle
                           cx={pts().x2.toFixed(2)}
                           cy={pts().y2.toFixed(2)}
-                          r="13"
-                          fill={PLAYMAT_CAP_COLOR}
+                          r="15"
+                          fill={color()}
                         />
                       </g>
                     );

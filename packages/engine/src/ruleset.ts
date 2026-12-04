@@ -92,7 +92,7 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
     id: 'infinite-playmat',
     name: 'Infinite Play Mat (37 Hexes)',
     description:
-      '37-hex playmat with 18 perimeter U-turn connector loops, 6 corner dead-ends, and card replacement to discard.',
+      '37-hex playmat with 18 smooth perimeter connector loops, 3 opposite corner axis warp pairs, and card replacement to discard.',
     infinitePlaymat: true,
     boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
     placementOverflowMode: 'replace-to-discard',

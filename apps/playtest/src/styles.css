@@ -265,7 +265,7 @@
   }
 
   .playmat-hex-cell {
-    fill: rgb(255 255 255 / 72%);
+    fill: #ffffff;
     stroke: #2c2a27;
     stroke-width: 1.8;
   }
@@ -276,7 +276,7 @@
   }
 
   .playmat-rim-loop {
-    opacity: 0.86;
+    opacity: 1;
   }
 
   .snap-slot {

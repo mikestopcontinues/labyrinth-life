@@ -127,20 +127,14 @@ const resolveOuterNeighbor = (
   coord: HexCoord,
   worldEdge: EdgeIdx,
   playmatRadius: number | null,
-):
-  | { readonly kind: 'neighbor'; readonly coord: HexCoord; readonly targetEdge: EdgeIdx }
-  | { readonly kind: 'dead-end' } => {
+): { readonly coord: HexCoord; readonly targetEdge: EdgeIdx } => {
   if (playmatRadius !== null) {
     const rim = getPlaymatRimExit(coord, worldEdge, playmatRadius);
     if (rim) {
-      if (rim.kind === 'dead-end') {
-        return { kind: 'dead-end' };
-      }
-      return { kind: 'neighbor', coord: rim.targetCoord, targetEdge: rim.targetEdge };
+      return { coord: rim.targetCoord, targetEdge: rim.targetEdge };
     }
   }
   return {
-    kind: 'neighbor',
     coord: neighborCoord(coord, worldEdge),
     targetEdge: oppositeEdge(worldEdge),
   };
@@ -166,9 +160,6 @@ export const stepExplorer = (
   if (facing === 'out') {
     if (pos.portal === 'outer') {
       const resolved = resolveOuterNeighbor(placed.coord, pos.worldEdge, playmatRadius);
-      if (resolved.kind === 'dead-end') {
-        return { kind: 'dead-end' };
-      }
       const nextKey = coordKey(resolved.coord);
       const neighbor = board[nextKey];
       if (!neighbor) {
@@ -257,7 +248,6 @@ export const getPathConnectedNeighbors = (
     if (!hasOuterPortal(myType)) continue;
 
     const resolved = resolveOuterNeighbor(placed.coord, edge, playmatRadius);
-    if (resolved.kind === 'dead-end') continue;
     const nKey = coordKey(resolved.coord);
     const neighbor = board[nKey];
     if (!neighbor) continue;
@@ -290,7 +280,6 @@ export const hasAnyPathConnectionAt = (
     if (!hasOuterPortal(myType)) continue;
 
     const resolved = resolveOuterNeighbor(coord, edge, playmatRadius);
-    if (resolved.kind === 'dead-end') continue;
     const nKey = coordKey(resolved.coord);
     if (nKey === excludedKey) continue;
 
@@ -345,7 +334,6 @@ export const isBoardConnectivityValid = (
       const base = parseCoordKey(key);
       for (const edge of ALL_EDGES) {
         const resolved = resolveOuterNeighbor(base, edge, playmatRadius);
-        if (resolved.kind === 'dead-end') continue;
         const nKey = coordKey(resolved.coord);
         if (board[nKey]) checkSet.add(nKey);
       }

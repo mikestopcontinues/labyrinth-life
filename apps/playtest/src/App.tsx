@@ -17,6 +17,7 @@ import {
   POWER_META,
   stepExplorer,
   tilePosEqual,
+  type CardDef,
   type CoordKey,
   type EdgeIdx,
   type Facing,
@@ -40,7 +41,20 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   fast: 45,
 };
 
-const INITIAL_SEED = 'labyrinth-1';
+const rollRandomSeed = (): string => `seed-${Math.floor(100_000 + Math.random() * 900_000)}`;
+
+const INITIAL_SEED = rollRandomSeed();
+
+const fetchOrStoreDeck = async (seedValue: string): Promise<readonly CardDef[] | undefined> => {
+  try {
+    const res = await fetch(`/api/decks/${encodeURIComponent(seedValue)}`);
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { cards?: readonly CardDef[] };
+    return Array.isArray(data.cards) && data.cards.length === 120 ? data.cards : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const INITIAL_PLAYERS: readonly PlayerConfig[] = [
   { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
@@ -66,7 +80,11 @@ export function App() {
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>('normal');
   const [showSetup, setShowSetup] = createSignal(false);
+  const [setupDraftSeed, setSetupDraftSeed] = createSignal(INITIAL_SEED);
   const [showLab, setShowLab] = createSignal(false);
+
+  // Persist initial rolled seed into SQLite deck store in dev mode
+  void fetchOrStoreDeck(INITIAL_SEED);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(true);
   const [inspectedCardId, setInspectedCardId] = createSignal<number | null>(null);
 
@@ -175,7 +193,13 @@ export function App() {
     clearDrafts();
   };
 
-  const startNewGame = (cfg: SetupResult) => {
+  const openNewGameSetup = () => {
+    setSetupDraftSeed(rollRandomSeed());
+    setShowSetup(true);
+  };
+
+  const startNewGame = async (cfg: SetupResult) => {
+    const deck = await fetchOrStoreDeck(cfg.seed);
     setSeed(cfg.seed);
     setPlayerConfigs(cfg.players);
     setRuleset(cfg.ruleset);
@@ -187,6 +211,7 @@ export function App() {
         players: cfg.players,
         targetPoints: cfg.targetPoints,
         ruleset: cfg.ruleset,
+        deck,
       }),
     );
     setSelectedHandCardId(null);
@@ -891,7 +916,7 @@ export function App() {
           <button type="button" class="btn-secondary" onClick={() => setShowLab(true)}>
             Balance Lab
           </button>
-          <button type="button" class="btn-primary" onClick={() => setShowSetup(true)}>
+          <button type="button" class="btn-primary" onClick={openNewGameSetup}>
             New Game
           </button>
         </div>
@@ -925,7 +950,7 @@ export function App() {
                     ? (state().phase as Extract<GameState['phase'], { kind: 'game-over' }>).reason
                     : ''}
                 </strong>
-                <button type="button" class="btn-primary" onClick={() => setShowSetup(true)}>
+                <button type="button" class="btn-primary" onClick={openNewGameSetup}>
                   Play Again
                 </button>
               </div>
@@ -1663,10 +1688,12 @@ export function App() {
         <SetupModal
           initialPlayers={playerConfigs()}
           initialTarget={state().targetPoints}
-          initialSeed={seed()}
+          initialSeed={setupDraftSeed()}
           initialRuleset={ruleset()}
           onCancel={() => setShowSetup(false)}
-          onStart={startNewGame}
+          onStart={(cfg) => {
+            void startNewGame(cfg);
+          }}
         />
       </Show>
 

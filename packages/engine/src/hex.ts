@@ -100,8 +100,12 @@ export type PlaymatRimExit =
       readonly targetEdge: EdgeIdx;
     }
   | {
-      readonly kind: 'dead-end';
+      readonly kind: 'axis-warp';
       readonly outCoord: HexCoord;
+      readonly targetCoord: HexCoord;
+      readonly targetEdge: EdgeIdx;
+      /** 0: N↔S, 1: NE↔SW, 2: SE↔NW — opposite corners share the same axisIndex & color. */
+      readonly axisIndex: 0 | 1 | 2;
     };
 
 export type PlaymatRimLoop = {
@@ -114,19 +118,29 @@ export type PlaymatRimLoop = {
   readonly colorIndex: 0 | 1 | 2;
 };
 
-export type PlaymatCornerCap = {
+export type PlaymatAxisPortal = {
   readonly id: string;
   readonly coord: HexCoord;
   readonly edge: EdgeIdx;
   readonly outCoord: HexCoord;
+  readonly targetCoord: HexCoord;
+  readonly targetEdge: EdgeIdx;
+  /** 0: N↔S, 1: NE↔SW, 2: SE↔NW — opposite corners share the same axisIndex & color. */
+  readonly axisIndex: 0 | 1 | 2;
 };
 
 const ORIGIN: HexCoord = { q: 0, r: 0 };
 
+const toAxisIndex = (edge: EdgeIdx): 0 | 1 | 2 => {
+  const m = edge % 3;
+  return m === 0 ? 0 : m === 1 ? 1 : 2;
+};
+
 /**
  * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius:
- * - Each of the 6*R side boundary hexes touches 2 mat hexes, forming a U-turn perimeter connector loop.
- * - Each of the 6 corner-tip boundary hexes touches only 1 mat hex, forming a blue dead-end cap.
+ * - Each of the 6*R side boundary hexes touches 2 mat hexes, forming a smooth perimeter U-turn loop.
+ * - Each of the 6 corner-tip boundary axes loops across the mat to the opposite corner axis
+ *   (3 opposite pairs: N↔S, NE↔SW, SE↔NW).
  */
 export const getPlaymatRimExit = (
   coord: HexCoord,
@@ -151,21 +165,27 @@ export const getPlaymatRimExit = (
     }
   }
 
-  return { kind: 'dead-end', outCoord };
+  return {
+    kind: 'axis-warp',
+    outCoord,
+    targetCoord: { q: coord.q === 0 ? 0 : -coord.q, r: coord.r === 0 ? 0 : -coord.r },
+    targetEdge: oppositeEdge(edge),
+    axisIndex: toAxisIndex(edge),
+  };
 };
 
 /**
- * Enumerates all perimeter U-turn connector loops (18 for radius 3) and corner dead-end caps (6)
- * for rendering and inspecting an Infinite Play Mat.
+ * Enumerates all perimeter U-turn connector loops (18 for radius 3) and opposite-axis
+ * corner warp portals (6 endpoints = 3 opposite pairs) for an Infinite Play Mat.
  */
 export const getPlaymatRimFeatures = (
   radius: number = INFINITE_PLAYMAT_RADIUS,
 ): {
   readonly loops: readonly PlaymatRimLoop[];
-  readonly cornerCaps: readonly PlaymatCornerCap[];
+  readonly axisPortals: readonly PlaymatAxisPortal[];
 } => {
   const loops: PlaymatRimLoop[] = [];
-  const cornerCaps: PlaymatCornerCap[] = [];
+  const axisPortals: PlaymatAxisPortal[] = [];
   const seenOut = new Set<CoordKey>();
 
   for (const coord of getCoordsWithinRadius(radius)) {
@@ -177,16 +197,17 @@ export const getPlaymatRimFeatures = (
       if (seenOut.has(outKey)) continue;
       seenOut.add(outKey);
 
-      if (exit.kind === 'dead-end') {
-        cornerCaps.push({
-          id: `cap-${outKey}`,
+      if (exit.kind === 'axis-warp') {
+        axisPortals.push({
+          id: `axis-${outKey}`,
           coord,
           edge,
           outCoord: exit.outCoord,
+          targetCoord: exit.targetCoord,
+          targetEdge: exit.targetEdge,
+          axisIndex: exit.axisIndex,
         });
       } else {
-        const mod = Math.abs(exit.outCoord.q - exit.outCoord.r) % 3;
-        const colorIndex: 0 | 1 | 2 = mod === 0 ? 0 : mod === 1 ? 1 : 2;
         loops.push({
           id: `loop-${outKey}`,
           outCoord: exit.outCoord,
@@ -194,11 +215,25 @@ export const getPlaymatRimFeatures = (
           edgeA: edge,
           coordB: exit.targetCoord,
           edgeB: exit.targetEdge,
-          colorIndex,
+          colorIndex: 0,
         });
       }
     }
   }
 
-  return { loops, cornerCaps };
+  // Sort loops clockwise around the playmat perimeter and alternate 0, 1, 2 cleanly
+  // so no two neighboring loops (including across corners) ever share a color.
+  const orderedLoops: PlaymatRimLoop[] = loops
+    .toSorted((a, b) => {
+      const [ax, ay] = hexToPixel(a.outCoord, 1);
+      const [bx, by] = hexToPixel(b.outCoord, 1);
+      return Math.atan2(ay, ax) - Math.atan2(by, bx);
+    })
+    .map((loop, idx) => {
+      const mod = idx % 3;
+      const colorIndex: 0 | 1 | 2 = mod === 0 ? 0 : mod === 1 ? 1 : 2;
+      return { ...loop, colorIndex };
+    });
+
+  return { loops: orderedLoops, axisPortals };
 };
