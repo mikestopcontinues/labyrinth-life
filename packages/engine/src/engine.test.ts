@@ -29,11 +29,11 @@ const runSetupWithAi = (state: GameState): GameState => {
 
 describe('engine lifecycle and setup', () => {
   test('validates player counts and default target points', () => {
-    expect(getDefaultTargetPoints(2)).toBe(17);
-    expect(getDefaultTargetPoints(3)).toBe(15);
-    expect(getDefaultTargetPoints(4)).toBe(13);
-    expect(getDefaultTargetPoints(5)).toBe(11);
-    expect(getDefaultTargetPoints(6)).toBe(9);
+    expect(getDefaultTargetPoints(2)).toBe(7);
+    expect(getDefaultTargetPoints(3)).toBe(7);
+    expect(getDefaultTargetPoints(4)).toBe(7);
+    expect(getDefaultTargetPoints(5)).toBe(7);
+    expect(getDefaultTargetPoints(6)).toBe(7);
     expect(() => createGame({ playerCount: 1 })).toThrow();
     expect(() => createGame({ playerCount: 7 })).toThrow();
   });

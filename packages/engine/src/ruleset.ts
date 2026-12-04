@@ -3,15 +3,15 @@ import { INFINITE_PLAYMAT_RADIUS } from './hex';
 import { POWER_NAMES, type RulesetConfig } from './types';
 
 /**
- * Increment-by-2 target points across 2P..6P for more consistent play duration
- * across table sizes (replaces the steeper 21/18/15/12/9 PDF curve).
+ * Flat-7 canonical target points across 2P..6P: keeps turns/player balanced under
+ * bash-the-leader play while keeping Sudden Death rates low and table footprint compact.
  */
 export const CANONICAL_TARGET_POINTS: Readonly<Record<number, number>> = {
-  2: 17,
-  3: 15,
-  4: 13,
-  5: 11,
-  6: 9,
+  2: 7,
+  3: 7,
+  4: 7,
+  5: 7,
+  6: 7,
 };
 
 export const PDF_CLASSIC_TARGET_POINTS: Readonly<Record<number, number>> = {
