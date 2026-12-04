@@ -17,6 +17,9 @@ Procedurally generated hexagonal board game card generator built with TypeScript
   - `*.sh.ts` — Thin CLI entrypoints; library modules must have no import-time side effects.
 - `packages/engine/` (`@labyrinth-life/engine`) — Headless, deterministic Labyrinth Life rules engine (`engine.ts`, `graph.ts`, `hex.ts`, `deck.ts`), configurable `RulesetConfig` variants (`ruleset.ts`), 3-tier AI (`ai.ts`), batch balance simulator (`simulate.ts`), and `everystate` trace recorder (`trace.ts`).
 - `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, and Balance Lab.
+- `Cargo.toml` + `crates/` — Unified Cargo Rust workspace sharing the repository root alongside `pnpm-workspace.yaml`:
+  - `crates/labyrinth-core/` — Pure-Rust deterministic Labyrinth Life rules engine, `maxDelta <= 1` canonical deck generator (bit-for-bit parity with `packages/engine`), and Stage-1 heuristic AI baselines.
+  - `crates/labyrinth-az/` — Pure-Rust generalist AlphaZero (`burn 0.22.1` `wgpu`/Metal GPU training + lock-free Rayon CPU MCTS + checkpoint Arena & balance sweep CLI).
 - `spec/` — Formal TLA+ specs (`PowerChains.tla`, `DeckExhaustion.tla`, `LabyrinthLife.tla`) checked by `everystate` (exhaustive model checks + `everystate conform` trace verification).
 - `docs/ruleset-audit.md` — Ruleset gaps found via `everystate` and baseline balance telemetry.
 
@@ -30,6 +33,8 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 - `pnpm playtest` / `pnpm playtest:build` — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
 - `pnpm simulate` — Run headless CLI AI balance simulations (`pnpm simulate -- --games 50 --players 3 --ai medium`).
 - `pnpm spec:check` — Run native `everystate` TLA+ model checks on `spec/`.
+- `cargo test --release` — Run Rust workspace tests (`labyrinth-core` TS-parity & invariant tests + `labyrinth-az` Burn Metal GPU parity tests).
+- `cargo run --release --bin labyrinth-az -- train|arena|sweep` — Train generalist Burn Metal GPU AlphaZero checkpoints, benchmark in Arena, or run 2P–6P balance sweeps.
 - `pnpm run:seed` / `pnpm run:pack` / `pnpm run:draw` / `pnpm run:ship` — Run card-generator pipeline stages.
 
 ## Hygiene Rules

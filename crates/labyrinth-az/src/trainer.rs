@@ -1,6 +1,8 @@
 use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
-use crate::selfplay::{SelfPlayConfig, TrainingSample, run_self_play_batch};
+use crate::selfplay::{
+    SelfPlayConfig, TrainingSample, run_expert_warmstart_batch, run_self_play_batch,
+};
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
@@ -24,6 +26,8 @@ pub struct TrainConfig {
     pub weight_decay: f32,
     pub checkpoint_dir: PathBuf,
     pub checkpoint_every: usize,
+    pub warmstart_games: usize,
+    pub warmstart_steps: usize,
 }
 
 impl Default for TrainConfig {
@@ -39,6 +43,8 @@ impl Default for TrainConfig {
             weight_decay: 1e-4,
             checkpoint_dir: PathBuf::from("checkpoints/generalist-v1"),
             checkpoint_every: 5,
+            warmstart_games: 0,
+            warmstart_steps: 400,
         }
     }
 }
@@ -98,6 +104,56 @@ pub fn run_training(cfg: &TrainConfig) {
     );
 
     let total_t0 = Instant::now();
+
+    // Optional AlphaGo Supervised Warm-Start phase (gives MCTS a sharp tactical prior before RL!)
+    if cfg.warmstart_games > 0 {
+        let ws_t0 = Instant::now();
+        let ws = run_expert_warmstart_batch(cfg.warmstart_games, sp_cfg.canonical_prob);
+        let ws_gen_sec = ws_t0.elapsed().as_secs_f32();
+        let ws_n = ws.samples.len();
+        for s in ws.samples {
+            if replay.len() >= cfg.replay_capacity {
+                replay.pop_front();
+            }
+            replay.push_back(s);
+        }
+        let tr_t0 = Instant::now();
+        let mut vl_sum = 0.0f32;
+        let mut pl_sum = 0.0f32;
+        for step in 0..cfg.warmstart_steps {
+            let lr = cfg.learning_rate * (0.2 + 0.8 * (1.0 - (step as f64) / (cfg.warmstart_steps.max(1) as f64)));
+            let (vl, pl) = train_step(
+                &mut model,
+                &mut optim,
+                &replay,
+                cfg.batch_size.min(replay.len()),
+                lr,
+                &device,
+                &mut rng,
+            );
+            vl_sum += vl;
+            pl_sum += pl;
+        }
+        save_checkpoint(&model, &cfg.checkpoint_dir.join("sl-warmstart.bpk"));
+        println!(
+            "SL Warm-Start | Gen {:.1}s ({}g, {} done, {} smp, avg {:.1}t) | GPU {:.1}s ({} steps, v_loss {:.4}, p_loss {:.4}) [SAVED sl-warmstart.bpk]",
+            ws_gen_sec,
+            ws.games,
+            ws.completed,
+            ws_n,
+            ws.avg_turns,
+            tr_t0.elapsed().as_secs_f32(),
+            cfg.warmstart_steps,
+            vl_sum / (cfg.warmstart_steps.max(1) as f32),
+            pl_sum / (cfg.warmstart_steps.max(1) as f32),
+        );
+        // Keep 25% of warm-start replay as anchor while RL self-play replaces the buffer
+        let keep = replay.len() / 4;
+        while replay.len() > keep {
+            replay.pop_front();
+        }
+    }
+
     for iter in 1..=cfg.iterations {
         let sp_t0 = Instant::now();
         let fast_net = model.to_fast_net();

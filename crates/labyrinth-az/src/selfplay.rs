@@ -1,8 +1,12 @@
-use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+use crate::encoder::{
+    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM, encode_actions, encode_state,
+    get_candidate_actions,
+};
 use crate::mcts::{MctsConfig, abs_to_ego, run_mcts, terminal_outcome};
 use crate::model::FastNet;
 use labyrinth_core::deck::{hash_seed, next_rng};
-use labyrinth_core::engine::{apply_action_mut, create_game};
+use labyrinth_core::engine::{apply_action_mut, create_game, get_acting_player_index};
+use labyrinth_core::heuristic::{AiDifficulty, choose_ai_action};
 use labyrinth_core::types::{
     ConnectivityMode, DeckExhaustionMode, GamePhase, PlayerId, RulesetConfig,
 };
@@ -223,6 +227,141 @@ fn play_one_self_play_game(
         (true, tv)
     } else {
         // Fallback score-based soft outcome if a Playmat game hits max_steps_per_game
+        let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+        let leaders: Vec<usize> = state
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.score == best)
+            .map(|(i, _)| i)
+            .collect();
+        let mut vals = [0.0f32; MAX_PLAYERS];
+        let share = 1.0 / (leaders.len().max(1) as f32);
+        for i in leaders {
+            vals[i] = share;
+        }
+        (false, vals)
+    };
+
+    let samples: Vec<TrainingSample> = trajectory
+        .into_iter()
+        .map(|rec| TrainingSample {
+            state_feat: rec.state_feat,
+            action_feats: rec.action_feats,
+            visit_policy: rec.visit_policy,
+            ego_value_target: abs_to_ego(&abs_outcome, rec.actor, n),
+            player_count: n,
+        })
+        .collect();
+
+    (
+        samples,
+        finished,
+        state.turn,
+        state.telemetry.sudden_death_triggered,
+    )
+}
+
+/// Generates supervised warm-start games (AlphaGo SL phase) using Stage-1 `Hard` AI across
+/// the exact same domain-randomized generalist distribution (`2P..6P`, Flat-7 & targets 7..13,
+/// Open Table & Infinite Play Mat).
+pub fn run_expert_warmstart_batch(games: usize, canonical_prob: f64) -> SelfPlayStats {
+    let specs: Vec<GameSpec> = (0..games)
+        .map(|g| sample_generalist_game_spec(999_000, g, canonical_prob))
+        .collect();
+
+    let per_game: Vec<(Vec<TrainingSample>, bool, u32, bool)> = specs
+        .into_par_iter()
+        .map(|spec| play_one_expert_game(&spec))
+        .collect();
+
+    let mut all_samples = Vec::new();
+    let mut completed = 0usize;
+    let mut turn_sum = 0u64;
+    let mut sd_count = 0usize;
+
+    for (samples, finished, turns, had_sd) in per_game {
+        all_samples.extend(samples);
+        if finished {
+            completed += 1;
+            turn_sum += turns as u64;
+            if had_sd {
+                sd_count += 1;
+            }
+        }
+    }
+
+    let denom = completed.max(1) as f32;
+    SelfPlayStats {
+        games,
+        completed,
+        samples: all_samples,
+        avg_turns: (turn_sum as f32) / denom,
+        sd_rate: (sd_count as f32) / denom,
+    }
+}
+
+fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, bool) {
+    let mut state = create_game(
+        &spec.seed,
+        spec.player_count,
+        spec.target_points,
+        spec.ruleset.clone(),
+        None,
+    );
+    let mut rng_state = hash_seed(&format!("sl:{}", spec.seed));
+
+    struct PendingRec {
+        state_feat: [f32; STATE_DIM],
+        action_feats: Vec<[f32; ACTION_DIM]>,
+        visit_policy: Vec<f32>,
+        actor: PlayerId,
+    }
+
+    let mut trajectory: Vec<PendingRec> = Vec::with_capacity(128);
+    let mut steps = 0usize;
+
+    while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 2000 {
+        let actor = get_acting_player_index(&state).unwrap();
+        let mut cand = get_candidate_actions(&state, &mut rng_state);
+        let chosen = if cand.len() == 1 {
+            cand[0]
+        } else {
+            let expert = choose_ai_action(&state, AiDifficulty::Hard, &mut rng_state);
+            let idx = if let Some(pos) = cand.iter().position(|&a| a == expert) {
+                pos
+            } else {
+                if cand.len() >= MAX_CANDIDATE_ACTIONS {
+                    cand[MAX_CANDIDATE_ACTIONS - 1] = expert;
+                    MAX_CANDIDATE_ACTIONS - 1
+                } else {
+                    cand.push(expert);
+                    cand.len() - 1
+                }
+            };
+            let k = cand.len();
+            let smooth = 0.06f32;
+            let other_p = smooth / ((k - 1).max(1) as f32);
+            let mut pol = vec![other_p; k];
+            pol[idx] = 1.0 - smooth;
+
+            trajectory.push(PendingRec {
+                state_feat: encode_state(&state),
+                action_feats: encode_actions(&state, &cand),
+                visit_policy: pol,
+                actor,
+            });
+            expert
+        };
+
+        apply_action_mut(&mut state, chosen).expect("expert action legal");
+        steps += 1;
+    }
+
+    let n = state.players.len();
+    let (finished, abs_outcome) = if let Some(tv) = terminal_outcome(&state) {
+        (true, tv)
+    } else {
         let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
         let leaders: Vec<usize> = state
             .players

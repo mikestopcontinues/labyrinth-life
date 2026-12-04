@@ -30,6 +30,10 @@ enum Commands {
         checkpoint_dir: PathBuf,
         #[arg(long, default_value_t = 5)]
         checkpoint_every: usize,
+        #[arg(long, default_value_t = 0)]
+        warmstart_games: usize,
+        #[arg(long, default_value_t = 400)]
+        warmstart_steps: usize,
     },
     /// Benchmark one or more checkpoints head-to-head against Stage-1 Easy / Medium / Hard AI
     Arena {
@@ -62,6 +66,8 @@ fn main() {
             train_steps,
             checkpoint_dir,
             checkpoint_every,
+            warmstart_games,
+            warmstart_steps,
         } => {
             let cfg = TrainConfig {
                 iterations,
@@ -71,6 +77,8 @@ fn main() {
                 train_steps_per_iter: train_steps,
                 checkpoint_dir,
                 checkpoint_every,
+                warmstart_games,
+                warmstart_steps,
                 ..TrainConfig::default()
             };
             run_training(&cfg);
