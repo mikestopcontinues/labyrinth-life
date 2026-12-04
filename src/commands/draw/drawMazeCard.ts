@@ -15,8 +15,8 @@ import { loadMazeDrawGrid, type MazeDrawGrid, type MazeDrawPath } from './drawMa
 import { getFill, getStroke } from './svgStyles';
 import type { Point } from './geometry';
 import { edgeToDir, type CardColorSelect } from 'db';
-import chroma from 'chroma-js';
 import { getHexPoints } from './svgShapes';
+import { chipToMazeHex, createMazeLogo, doesSegmentIntersectLogoCutout } from './mazeLogo';
 
 // vars
 
@@ -24,27 +24,30 @@ const STROKE_RATIO = 0.01875;
 
 // fns
 
-const getPathPoints = (opts: DrawCardOpts, path: MazeDrawPath): [Point, Point] => {
-  const mult = opts.card.innerRadius / 24;
+const getLatticePathPoints = (path: MazeDrawPath): [Point, Point] => {
   const tile1 = path.tile1;
   const grid = tile1.grid;
   const tile2 = grid.neighborOf(tile1, edgeToDir(path.edge1));
 
-  const p1: Point = [tile1.x * mult, tile1.y * mult];
-  const p2: Point = [tile2.x * mult, tile2.y * mult];
-
-  return [p1, p2];
+  return [
+    [tile1.x, tile1.y],
+    [tile2.x, tile2.y],
+  ];
 };
 
-const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid): G => {
+const createMazePaths = (opts: DrawCardOpts, grid: MazeDrawGrid, logoRotDeg: number): G => {
   const group = createGroup('maze-paths');
+  const mult = opts.card.innerRadius / 24;
   const strokeWidth = opts.card.innerRadius * STROKE_RATIO * 1.5;
   const stroke = getStroke(opts.mazePath.fill, strokeWidth);
   const segments: string[] = [];
 
   for (const path of grid.genPaths()) {
-    const [p1, p2] = getPathPoints(opts, path);
-    segments.push(`M ${p1[0]} ${p1[1]} L ${p2[0]} ${p2[1]}`);
+    const [u1, u2] = getLatticePathPoints(path);
+    if (doesSegmentIntersectLogoCutout(u1, u2, logoRotDeg)) {
+      continue;
+    }
+    segments.push(`M ${u1[0] * mult} ${u1[1] * mult} L ${u2[0] * mult} ${u2[1] * mult}`);
   }
 
   if (segments.length > 0) {
@@ -67,7 +70,7 @@ const createMazeChips = (
   for (const [i, point] of points.entries()) {
     const chip = grid.mazeChipLoop[i]!;
     const color = cardColorById.get(chip.color_id)!;
-    const lch = chroma.oklch(0.75, color.oklch_c, color.oklch_h).hex();
+    const lch = chipToMazeHex(color);
 
     const circle = new Circle()
       .id(`maze-chip-${i}`)
@@ -86,6 +89,7 @@ const createMazeChips = (
 export const drawMazeCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
   const card = createCardSvg(opts);
   const cardMask = createCardMask(opts);
+  const logoRotDeg = data.mazeCardSpin.spin * 60;
   const grid = loadMazeDrawGrid(
     data.mazeCard,
     data.mazeCardChips,
@@ -100,8 +104,17 @@ export const drawMazeCard = (opts: DrawCardOpts, data: PackCardData): Svg => {
     .add(
       createGroup('maze')
         .maskWith(cardMask)
-        .add(createMazePaths(opts, grid))
-        .add(createMazeChips(opts, grid, data.cardColorById)),
+        .add(createMazePaths(opts, grid, logoRotDeg))
+        .add(createMazeChips(opts, grid, data.cardColorById))
+        .add(
+          createMazeLogo(
+            opts,
+            data.data.mazeChips,
+            grid.mazeChipLoop,
+            data.cardColorById,
+            logoRotDeg,
+          ),
+        ),
     )
     .add(createCardFront(opts))
     .add(createCardBleed(opts));
