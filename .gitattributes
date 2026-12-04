@@ -1,0 +1,7 @@
+# Binary artifacts must never undergo line-ending normalization
+*.wasm binary !eol
+*.laz binary !eol
+*.bpk binary !eol
+*.db binary !eol
+*.sqlite binary !eol
+*.png binary !eol
