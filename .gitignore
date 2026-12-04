@@ -9,3 +9,5 @@ temp.svg
 .env*.local
 build/
 dist/
+/target
+/checkpoints
