@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use labyrinth_train::eval::{
-    evaluate_round_suite, run_balance_sweep, run_tier_calibration,
+    evaluate_round_suite, run_balance_sweep, run_capability_study, run_tier_calibration,
 };
 use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
 use std::path::PathBuf;
@@ -80,6 +80,15 @@ enum Commands {
     ExportWeights {
         #[arg(long)]
         checkpoint: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Run a full capability & skill-normalization study (search scaling, horizon, 2P-6P compression, mixed tables, 7x7 matrix)
+    Study {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        games: usize,
         #[arg(long)]
         out: PathBuf,
     },
@@ -192,6 +201,14 @@ fn main() {
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
             );
+        }
+        Commands::Study {
+            checkpoint,
+            games,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_capability_study(&net, games, &out);
         }
     }
 }
