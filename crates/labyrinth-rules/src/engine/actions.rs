@@ -1,14 +1,17 @@
 use super::scoring::can_invoke_armageddon;
-use super::{get_inhabited_coords, get_uninhabited_coords, place_card_in_board, remove_card_from_board};
+use super::{
+    active_goal_power_mask, get_inhabited_coords, get_modifiable_coords, is_coord_in_scope,
+    is_player_sabotage_protected, place_card_in_board, remove_card_from_board,
+};
 use crate::graph::{
     get_all_board_tiles, get_candidate_placement_coords, get_stealth_shortcuts,
     has_any_path_connection_at, is_board_connectivity_valid, step_explorer, StepOutcome,
 };
-use crate::hex::ALL_EDGES;
+use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use crate::types::{
-    ConnectivityMode, DeadlockMode, DeckExhaustionMode, ExhaustionChoice, Facing, GameAction,
-    GamePhase, GameState, HexCoord, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
-    RulesetConfig,
+    AfterMove, AvatarAbility, BoardModifyScope, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
+    ExhaustionChoice, Facing, GameAction, GamePhase, GameState, HexCoord, PendingPowerContext,
+    Power, PowerChainMode, PowerSourceKey, RulesetConfig, TurnOrderChoice,
 };
 use labyrinth_deck::{CardId, EdgeIdx};
 
@@ -40,6 +43,111 @@ pub(super) struct PlacementSlot {
     pub(super) is_skyscraper: bool,
 }
 
+#[inline]
+fn is_placement_valid_at(
+    state: &GameState,
+    card_id: CardId,
+    coord: HexCoord,
+    rotation: EdgeIdx,
+    stack_mode: bool,
+) -> bool {
+    if state.board.is_empty() {
+        return coord == HexCoord::ORIGIN;
+    }
+    let playmat_radius = state.ruleset.effective_playmat_radius();
+    if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
+        has_any_path_connection_at(
+            &state.board,
+            &state.cards,
+            card_id,
+            coord,
+            rotation,
+            None,
+            None,
+            playmat_radius,
+        )
+    } else {
+        let mut next_board = state.board.clone();
+        place_card_in_board(
+            &mut next_board,
+            card_id,
+            coord,
+            rotation,
+            stack_mode,
+            state.ruleset.placement_overflow_mode,
+        );
+        is_board_connectivity_valid(
+            &next_board,
+            &state.cards,
+            &[coord],
+            state.ruleset.connectivity_mode,
+            playmat_radius,
+        )
+    }
+}
+
+/// Fast O(1) single-slot placement validator matching `get_legal_placements_for_card` exactly.
+pub(super) fn validate_single_placement(
+    state: &GameState,
+    card_id: CardId,
+    coord: HexCoord,
+    rotation: EdgeIdx,
+    is_setup: bool,
+) -> Option<PlacementSlot> {
+    if rotation >= 6 {
+        return None;
+    }
+    if state.board.is_empty() {
+        return if coord == HexCoord::ORIGIN {
+            Some(PlacementSlot {
+                coord,
+                rotation,
+                is_skyscraper: false,
+            })
+        } else {
+            None
+        };
+    }
+
+    let scope = if is_setup {
+        BoardModifyScope::AnyBoard
+    } else {
+        state.ruleset.placement_scope
+    };
+    let effective_radius = state.ruleset.effective_board_radius();
+
+    // Fast path: empty frontier hex within radius & scope!
+    if !state.board.contains_key(&coord) {
+        let in_radius = effective_radius
+            .map_or(true, |r| hex_distance(HexCoord::ORIGIN, coord) <= r);
+        if in_radius {
+            let touches_board = ALL_EDGES
+                .iter()
+                .any(|&e| state.board.contains_key(&neighbor_coord(coord, e)));
+            if touches_board {
+                let in_scope = if scope == BoardModifyScope::AnyBoard {
+                    true
+                } else {
+                    let inhabited = get_inhabited_coords(state);
+                    is_coord_in_scope(state, coord, scope, &inhabited)
+                };
+                if in_scope && is_placement_valid_at(state, card_id, coord, rotation, false) {
+                    return Some(PlacementSlot {
+                        coord,
+                        rotation,
+                        is_skyscraper: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // Slow path (skyscraper overflow, scoped fallback, or deadlock fallback): exact check
+    get_legal_placements_for_card(state, card_id, usize::MAX)
+        .into_iter()
+        .find(|s| s.coord == coord && s.rotation == rotation)
+}
+
 pub(super) fn get_legal_placements_for_card(
     state: &GameState,
     card_id: CardId,
@@ -47,48 +155,20 @@ pub(super) fn get_legal_placements_for_card(
 ) -> Vec<PlacementSlot> {
     let inhabited = get_inhabited_coords(state);
     let effective_radius = state.ruleset.effective_board_radius();
-    let playmat_radius = state.ruleset.effective_playmat_radius();
     let (coords, is_skyscraper) =
         get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
-    let board_empty = state.board.is_empty();
-    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
+    let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
+    let scope = if is_setup {
+        BoardModifyScope::AnyBoard
+    } else {
+        state.ruleset.placement_scope
+    };
 
     let evaluate_coords = |candidate_coords: &[HexCoord], stack_mode: bool| -> Vec<PlacementSlot> {
         let mut found = Vec::new();
         for &coord in candidate_coords {
             for rotation in ALL_EDGES {
-                let valid = if board_empty {
-                    true
-                } else if touched_only {
-                    has_any_path_connection_at(
-                        &state.board,
-                        &state.cards,
-                        card_id,
-                        coord,
-                        rotation,
-                        None,
-                        None,
-                        playmat_radius,
-                    )
-                } else {
-                    let mut next_board = state.board.clone();
-                    place_card_in_board(
-                        &mut next_board,
-                        card_id,
-                        coord,
-                        rotation,
-                        stack_mode,
-                        state.ruleset.placement_overflow_mode,
-                    );
-                    is_board_connectivity_valid(
-                        &next_board,
-                        &state.cards,
-                        &[coord],
-                        state.ruleset.connectivity_mode,
-                        playmat_radius,
-                    )
-                };
-                if valid {
+                if is_placement_valid_at(state, card_id, coord, rotation, stack_mode) {
                     found.push(PlacementSlot {
                         coord,
                         rotation,
@@ -102,6 +182,32 @@ pub(super) fn get_legal_placements_for_card(
         }
         found
     };
+
+    if scope != BoardModifyScope::AnyBoard && !state.board.is_empty() {
+        let scoped_coords: Vec<HexCoord> = coords
+            .iter()
+            .copied()
+            .filter(|&c| is_coord_in_scope(state, c, scope, &inhabited))
+            .collect();
+        if !scoped_coords.is_empty() {
+            let scoped_primary = evaluate_coords(&scoped_coords, is_skyscraper);
+            if !scoped_primary.is_empty() {
+                return scoped_primary;
+            }
+        }
+        let scoped_stackable: Vec<HexCoord> = state
+            .board
+            .keys()
+            .copied()
+            .filter(|&c| !inhabited.contains(&c) && is_coord_in_scope(state, c, scope, &inhabited))
+            .collect();
+        if !scoped_stackable.is_empty() {
+            let scoped_stacked = evaluate_coords(&scoped_stackable, true);
+            if !scoped_stacked.is_empty() {
+                return scoped_stacked;
+            }
+        }
+    }
 
     let primary = evaluate_coords(&coords, is_skyscraper);
     if !primary.is_empty() || is_skyscraper {
@@ -139,6 +245,36 @@ pub(super) fn get_legal_placements_for_card(
     }
 
     Vec::new()
+}
+
+pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
+    if state.turn_used_avatar {
+        return false;
+    }
+    let active = &state.players[state.active_player_index as usize];
+    if active.avatar_charges == 0 {
+        return false;
+    }
+    let phase_ok = match &state.phase {
+        GamePhase::ChooseTurnOrder => true,
+        GamePhase::PlayCard { is_greed_bonus, .. } => !*is_greed_bonus,
+        GamePhase::Move(mv) => {
+            mv.controller_player_id == state.active_player_index
+                && mv.target_player_id == state.active_player_index
+                && !matches!(mv.after_move, AfterMove::FinishPower { .. })
+                && mv.steps_remaining == state.ruleset.steps_per_move
+        }
+        _ => false,
+    };
+    if !phase_ok {
+        return false;
+    }
+    match active.avatar_ability {
+        AvatarAbility::QuickStep => !state.turn_moved,
+        AvatarAbility::FreeReorient => active.explorer.is_some(),
+        AvatarAbility::CycleHand => !state.draw_pile.is_empty() || !state.discard_pile.is_empty(),
+        AvatarAbility::Ward => true,
+    }
 }
 
 pub(super) fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
@@ -190,7 +326,7 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Charm => {
             for other in &state.players {
-                if other.id == active.id {
+                if other.id == active.id || is_player_sabotage_protected(state, other.id) {
                     continue;
                 }
                 if let Some(ex) = other.explorer {
@@ -217,7 +353,10 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Command => {
             for other in &state.players {
-                if other.id == active.id || other.explorer.is_none() {
+                if other.id == active.id
+                    || other.explorer.is_none()
+                    || is_player_sabotage_protected(state, other.id)
+                {
                     continue;
                 }
                 actions.push(GameAction::PowerCommand {
@@ -255,7 +394,7 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Logic => {
-            for coord in get_uninhabited_coords(state) {
+            for coord in get_modifiable_coords(state) {
                 let placed = &state.board[&coord];
                 for rotation in ALL_EDGES {
                     if rotation == placed.rotation {
@@ -296,7 +435,7 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Brawn => {
-            let uninhabited = get_uninhabited_coords(state);
+            let uninhabited = get_modifiable_coords(state);
             let inhabited = get_inhabited_coords(state);
             'outer_brawn: for from in uninhabited {
                 let from_placed = &state.board[&from];
@@ -355,7 +494,7 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Deviance => {
-            let uninhabited = get_uninhabited_coords(state);
+            let uninhabited = get_modifiable_coords(state);
             'outer_dev: for i in 0..uninhabited.len() {
                 let ca = uninhabited[i];
                 let pa = &state.board[&ca];
@@ -415,7 +554,7 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Creativity => {
-            let uninhabited = get_uninhabited_coords(state);
+            let uninhabited = get_modifiable_coords(state);
             'outer_creat: for &hand_card_id in &active.hand {
                 for &target in &uninhabited {
                     for rotation in ALL_EDGES {
@@ -458,7 +597,7 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::KnowHow => {
-            for coord in get_uninhabited_coords(state) {
+            for coord in get_modifiable_coords(state) {
                 let mut nb = state.board.clone();
                 remove_card_from_board(&mut nb, coord);
                 if is_board_connectivity_valid(
@@ -498,8 +637,11 @@ pub(super) fn get_legal_power_actions(
             if let Some(goal_id) = active.goal_card_id {
                 let goal = state.card(goal_id);
                 let src = PowerSourceKey::Faith(goal_id);
+                let goal_mask = active_goal_power_mask(state, active);
                 for p in goal.powers {
-                    if can_chain_into_power(&state.ruleset, pending, src, p) {
+                    if (goal_mask & p.bit()) != 0
+                        && can_chain_into_power(&state.ruleset, pending, src, p)
+                    {
                         actions.push(GameAction::PowerFaith { power: p });
                     }
                 }
@@ -615,11 +757,26 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             }
             actions
         }
+        GamePhase::ChooseTurnOrder => {
+            let mut actions = vec![
+                GameAction::ChooseTurnOrder {
+                    order: TurnOrderChoice::MoveFirst,
+                },
+                GameAction::ChooseTurnOrder {
+                    order: TurnOrderChoice::PlayFirst,
+                },
+            ];
+            if can_use_avatar_ability(state) {
+                actions.push(GameAction::UseAvatarAbility);
+            }
+            actions.truncate(limit);
+            actions
+        }
         GamePhase::Move(mv) => {
             let Some(ex) = state.players[mv.target_player_id as usize].explorer else {
                 return Vec::new();
             };
-            match step_explorer(
+            let mut actions = match step_explorer(
                 &state.board,
                 &state.cards,
                 ex,
@@ -634,11 +791,19 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     },
                 ],
                 _ => vec![GameAction::StepMove { branch: None }],
+            };
+            if can_use_avatar_ability(state) && actions.len() < limit {
+                actions.push(GameAction::UseAvatarAbility);
             }
+            actions.truncate(limit);
+            actions
         }
         GamePhase::PlayCard { .. } => {
             let active = &state.players[state.active_player_index as usize];
             let mut actions = Vec::new();
+            if can_use_avatar_ability(state) && actions.len() < limit {
+                actions.push(GameAction::UseAvatarAbility);
+            }
             for &card_id in &active.hand {
                 let rem = limit.saturating_sub(actions.len());
                 if rem == 0 {

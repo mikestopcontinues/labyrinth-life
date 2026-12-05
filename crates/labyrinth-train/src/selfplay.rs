@@ -5,16 +5,18 @@ use labyrinth_ai::encoder::{
 };
 use labyrinth_ai::fast_net::{f16_to_f32, f32_to_f16};
 use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
-use labyrinth_ai::mcts::{abs_to_ego, run_mcts, terminal_outcome, MctsConfig};
+use labyrinth_ai::mcts::{
+    abs_to_ego, run_mcts_with_session, terminal_outcome, MctsConfig, MctsSession,
+};
 use labyrinth_deck::{
     generate_deck, hash_seed, next_rng, shuffle_in_place, DeckGenerationConfig, DeckSpec,
     RoleCandidate,
 };
 use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use labyrinth_rules::types::{
-    resolve_deck_cards, CardDef, CommandController, ConnectivityMode, DeadlockMode,
-    DeckExhaustionMode, GamePhase, GameState, PlacementOverflowMode, PlayerId, Power,
-    PowerChainMode, RulesetConfig, StealthScoring, VoidOnEmptyDeck,
+    resolve_deck_cards, BoardModifyScope, CardDef, CommandController, ConnectivityMode,
+    DeadlockMode, DeckExhaustionMode, GamePhase, GameState, PlacementOverflowMode, PlayerId, Power,
+    PowerChainMode, RulesetConfig, StealthScoring, TurnOrderMode, VoidOnEmptyDeck,
 };
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -30,6 +32,7 @@ pub struct TrainingSample {
     /// `1.0` for full playout-cap MCTS moves, `0.0` for fast playout-cap moves (value/aux only).
     pub policy_weight: f32,
     pub ego_value_target: [f32; MAX_PLAYERS],
+    pub ego_rank_target: [f32; MAX_PLAYERS],
     pub ego_margin_target: [f32; MAX_PLAYERS],
     pub rem_turns_target: f32,
     pub player_count: usize,
@@ -46,20 +49,24 @@ pub struct SelfPlayConfig {
     pub canonical_prob: f64,
     pub rule_variant_prob: f64,
     pub league_prob: f64,
+    pub use_gumbel: bool,
+    pub gumbel_top_k: usize,
 }
 
 impl Default for SelfPlayConfig {
     fn default() -> Self {
         Self {
-            games_per_round: 320,
+            games_per_round: 240,
             fast_sims: 24,
-            full_sims: 160,
-            full_prob: 0.25,
+            full_sims: 256,
+            full_prob: 0.28,
             max_steps_per_game: 1800,
             temp_drop_turn: 22,
-            canonical_prob: 0.35,
-            rule_variant_prob: 0.35,
-            league_prob: 0.20,
+            canonical_prob: 0.25,
+            rule_variant_prob: 0.45,
+            league_prob: 0.22,
+            use_gumbel: true,
+            gumbel_top_k: 16,
         }
     }
 }
@@ -110,7 +117,7 @@ pub fn sample_generalist_game_spec(
     canonical_prob: f64,
     rule_variant_prob: f64,
 ) -> GameSpec {
-    let seed = format!("az3-r{round}-g{game_idx}");
+    let seed = format!("az4-r{round}-g{game_idx}");
     let mut rng = hash_seed(&format!("spec:{seed}"));
     let mut draw = || -> f64 {
         let (ns, r) = next_rng(rng);
@@ -118,19 +125,8 @@ pub fn sample_generalist_game_spec(
         r
     };
 
-    // Cover 2P..6P thoroughly with slight focus on 2P/3P/4P
-    let r_p = draw();
-    let player_count = if r_p < 0.25 {
-        2
-    } else if r_p < 0.49 {
-        3
-    } else if r_p < 0.72 {
-        4
-    } else if r_p < 0.87 {
-        5
-    } else {
-        6
-    };
+    // Equal 2P..6P coverage (20% each) so 5P & 6P tables get full representation!
+    let player_count = 2 + ((draw() * 5.0).floor() as usize).min(4);
 
     let bucket = draw();
     if bucket < canonical_prob {
@@ -145,36 +141,65 @@ pub fn sample_generalist_game_spec(
 
     let is_power_subset_bucket = bucket >= canonical_prob + rule_variant_prob;
 
-    // Sample ruleset variations across all known RulesetConfig axes
-    let targets = [7i16, 7, 7, 8, 9, 10, 11, 13];
+    // Sample ruleset variations across ALL known & extended v4 RulesetConfig axes
+    let targets = [5i16, 6, 7, 7, 7, 8, 9, 11, 13, 15];
     let target_points = targets[(draw() * targets.len() as f64).floor() as usize];
 
     let r_mode = draw();
-    let mut ruleset = if r_mode < 0.26 {
+    let mut ruleset = if r_mode < 0.24 {
         RulesetConfig::infinite_playmat()
-    } else if r_mode < 0.44 {
+    } else if r_mode < 0.40 {
         let mut r = RulesetConfig::canonical();
         r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
         r
-    } else if r_mode < 0.58 {
+    } else if r_mode < 0.52 {
         let mut r = RulesetConfig::canonical();
         r.deck_exhaustion_mode = DeckExhaustionMode::ArmageddonOnly;
         r
-    } else if r_mode < 0.68 {
+    } else if r_mode < 0.62 {
         let mut r = RulesetConfig::canonical();
         r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOrArmageddon;
         r
-    } else if r_mode < 0.76 {
+    } else if r_mode < 0.70 {
         let mut r = RulesetConfig::canonical();
         r.deck_exhaustion_mode = DeckExhaustionMode::NoReshuffleDraw;
         r
-    } else if r_mode < 0.84 {
+    } else if r_mode < 0.78 {
         let mut r = RulesetConfig::canonical();
         r.deck_exhaustion_mode = DeckExhaustionMode::ReshuffleDiscard;
         r
     } else {
         RulesetConfig::canonical()
     };
+
+    // Extended v4 mechanics: turn action ordering, adjacency scope, avatars, sabotage cooldown, scoring
+    let r_to = draw();
+    if r_to < 0.20 {
+        ruleset.turn_order_mode = TurnOrderMode::PlayThenMove;
+    } else if r_to < 0.42 {
+        ruleset.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    }
+
+    let r_scope = draw();
+    if r_scope < 0.22 {
+        ruleset.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+    } else if r_scope < 0.34 {
+        ruleset.board_modify_scope = BoardModifyScope::AdjacentToSelf;
+    }
+    if draw() < 0.16 {
+        ruleset.placement_scope = BoardModifyScope::AdjacentToAnyPlayer;
+    }
+
+    if draw() < 0.26 {
+        ruleset.avatar_single_power_goal = true;
+        ruleset.avatar_ability_charges = if draw() < 0.7 { 1 } else { 2 };
+    } else if draw() < 0.16 {
+        ruleset.avatar_ability_charges = 1;
+    }
+
+    if draw() < 0.22 {
+        ruleset.sabotage_cooldown_turns = if draw() < 0.65 { 1 } else { 2 };
+    }
 
     let r_conn = draw();
     if r_conn < 0.16 {
@@ -183,24 +208,54 @@ pub fn sample_generalist_game_spec(
         ruleset.connectivity_mode = ConnectivityMode::SingleComponent;
     }
 
-    if !ruleset.infinite_playmat && draw() < 0.14 {
-        ruleset.board_radius_limit = Some(3);
-        ruleset.placement_overflow_mode = PlacementOverflowMode::Stack;
+    if !ruleset.infinite_playmat && draw() < 0.16 {
+        ruleset.board_radius_limit = Some(if draw() < 0.4 { 2 } else { 3 });
+        ruleset.placement_overflow_mode = if draw() < 0.5 {
+            PlacementOverflowMode::Stack
+        } else {
+            PlacementOverflowMode::ReplaceToDiscard
+        };
     }
 
-    if draw() < 0.18 {
+    if draw() < 0.20 {
         ruleset.allow_negative_scores = true;
     }
+    if draw() < 0.28 {
+        let steps_choices = [3u8, 4u8, 5u8, 6u8];
+        ruleset.steps_per_move = steps_choices[(draw() * 4.0).floor() as usize];
+    }
+    if draw() < 0.22 {
+        let p_steps = [3u8, 4u8, 5u8, 6u8];
+        ruleset.gusto_steps = p_steps[(draw() * 4.0).floor() as usize];
+        ruleset.command_steps = p_steps[(draw() * 4.0).floor() as usize];
+    }
+    if draw() < 0.24 {
+        let match_opts = [1i16, 2, 3];
+        let mis_opts = [0i16, -1, -2];
+        ruleset.match_points = match_opts[(draw() * 3.0).floor() as usize];
+        ruleset.mismatch_points = mis_opts[(draw() * 3.0).floor() as usize];
+    }
+    if draw() < 0.20 {
+        let dep = [0i16, -1, -2];
+        ruleset.dead_end_penalty = dep[(draw() * 3.0).floor() as usize];
+    }
     if draw() < 0.18 {
-        let steps_choices = [4u8, 6u8];
-        ruleset.steps_per_move = steps_choices[(draw() * 2.0).floor() as usize];
+        let vp = [-1i16, 0, 1];
+        ruleset.void_points = vp[(draw() * 3.0).floor() as usize];
     }
-    if draw() < 0.12 {
-        ruleset.match_points = 2;
-        ruleset.mismatch_points = -1;
+    if draw() < 0.22 {
+        let hs = [3u8, 4u8, 5u8, 6u8];
+        let picked_hs = hs[(draw() * 4.0).floor() as usize];
+        // Keep initial hand safe for smaller subset decks
+        ruleset.initial_hand_size = if is_power_subset_bucket {
+            picked_hs.min(5)
+        } else {
+            picked_hs
+        };
     }
-    if draw() < 0.15 {
-        ruleset.dead_end_penalty = 0;
+    if draw() < 0.18 {
+        let ld = [2u8, 3, 4, 5];
+        ruleset.luck_draw_count = ld[(draw() * 4.0).floor() as usize];
     }
     if draw() < 0.14 {
         ruleset.power_chain_mode = if draw() < 0.5 {
@@ -216,7 +271,7 @@ pub fn sample_generalist_game_spec(
         ruleset.command_controller = CommandController::TargetPlayer;
     }
     if draw() < 0.12 {
-        ruleset.reorient_must_flip = true;
+        ruleset.reorient_must_flip = false;
     }
     if draw() < 0.12 {
         ruleset.command_can_win_on_other_turn = false;
@@ -233,26 +288,51 @@ pub fn sample_generalist_game_spec(
     }
 
     let power_subset = if is_power_subset_bucket {
-        // Sample 10..=15 powers (10 powers = 45 cards, 12 = 66, 14 = 91, 15 = 105)
-        // Ensure enough cards for initial hands + setup (player_count * 5 + 15 <= M)
-        let min_k = if player_count >= 5 { 11usize } else { 10usize };
-        let k = min_k + ((draw() * ((16 - min_k) as f64)).floor() as usize);
-        let mut all_p = Power::ALL.to_vec();
-        shuffle_in_place(&mut all_p, &mut rng);
-        all_p.truncate(k.clamp(min_k, 15));
-        Some(all_p)
-    } else if draw() < 0.10 {
-        // Also occasionally disable 1..=2 powers on a full 16-power deck
-        let p1 = Power::ALL[(draw() * 16.0).floor() as usize];
-        ruleset.disabled_powers_mask |= p1.bit();
-        if draw() < 0.5 {
-            let p2 = Power::ALL[(draw() * 16.0).floor() as usize];
-            ruleset.disabled_powers_mask |= p2.bit();
+        // Include dedicated low-sabotage/sabotage-free subsets + arbitrary 9..=15 power decks!
+        let min_k = if player_count >= 5 { 11usize } else { 9usize };
+        if draw() < 0.25 && player_count <= 4 {
+            // Sabotage-free (all 9 non-sabotage powers + 0..3 extra)
+            let mut non_sab: Vec<Power> = Power::ALL
+                .iter()
+                .copied()
+                .filter(|p| !p.is_sabotage())
+                .collect();
+            let mut sab: Vec<Power> = Power::ALL
+                .iter()
+                .copied()
+                .filter(|p| p.is_sabotage())
+                .collect();
+            let extra = ((draw() * 3.0).floor() as usize).min(sab.len());
+            shuffle_in_place(&mut sab, &mut rng);
+            non_sab.extend_from_slice(&sab[..extra]);
+            Some(non_sab)
+        } else {
+            let k = min_k + ((draw() * ((16 - min_k) as f64)).floor() as usize);
+            let mut all_p = Power::ALL.to_vec();
+            shuffle_in_place(&mut all_p, &mut rng);
+            all_p.truncate(k.clamp(min_k, 15));
+            Some(all_p)
+        }
+    } else if draw() < 0.15 {
+        // Also occasionally disable 1..=3 powers on a full 16-power deck
+        let cnt = 1 + ((draw() * 3.0).floor() as usize).min(2);
+        for _ in 0..cnt {
+            let p = Power::ALL[(draw() * 16.0).floor() as usize];
+            ruleset.disabled_powers_mask |= p.bit();
         }
         None
     } else {
         None
     };
+
+    // Guard deck size vs initial hand size for safety (need >= player_count * hand + 6 cards)
+    if let Some(ref sub) = power_subset {
+        let deck_cards = sub.len() * (sub.len() - 1) / 2;
+        let max_hand = ((deck_cards.saturating_sub(8)) / player_count).clamp(3, 6) as u8;
+        if ruleset.initial_hand_size > max_hand {
+            ruleset.initial_hand_size = max_hand;
+        }
+    }
 
     GameSpec {
         seed,
@@ -280,6 +360,39 @@ fn compute_margin_targets(state: &GameState) -> [f32; MAX_PLAYERS] {
         margins[i] = ((p.score - best) as f32 / target).clamp(-1.5, 0.5);
     }
     margins
+}
+
+/// Computes normalized finishing rank in `[0.0, 1.0]` (`1.0` = 1st, `0.0` = last, ties averaged).
+/// Gives dense multiplayer gradient signal in 3P..6P games!
+fn compute_rank_targets(state: &GameState, abs_outcome: &[f32; MAX_PLAYERS]) -> [f32; MAX_PLAYERS] {
+    let n = state.players.len();
+    let mut ranks = [0.0f32; MAX_PLAYERS];
+    if n <= 1 {
+        return ranks;
+    }
+    let denom = (n - 1) as f32;
+    for i in 0..n {
+        let mut better = 0.0f32;
+        let mut tied = 0.0f32;
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let wi = abs_outcome[i];
+            let wj = abs_outcome[j];
+            if (wi - wj).abs() > 1e-4 {
+                if wi > wj {
+                    better += 1.0;
+                }
+            } else if state.players[i].score > state.players[j].score {
+                better += 1.0;
+            } else if state.players[i].score == state.players[j].score {
+                tied += 1.0;
+            }
+        }
+        ranks[i] = ((better + 0.5 * tied) / denom).clamp(0.0, 1.0);
+    }
+    ranks
 }
 
 /// Runs a full parallel batch of generalist self-play games across all CPU cores using Rayon!
@@ -377,6 +490,7 @@ fn play_one_self_play_game(
     let mut trajectory: Vec<PendingRec> = Vec::with_capacity(128);
     let mut full_policy_count = 0usize;
     let mut steps = 0usize;
+    let mut session = MctsSession::new();
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
         let actor = get_acting_player_index(&state).unwrap();
@@ -405,12 +519,16 @@ fn play_one_self_play_game(
                 cfg.fast_sims
             },
             determinizations: 1,
-            c_puct: 1.5,
+            c_puct: 1.45,
+            fpu_reduction: 0.24,
             dirichlet_alpha: 0.35,
-            dirichlet_eps: if is_full_search { 0.25 } else { 0.0 },
+            dirichlet_eps: if is_full_search && !cfg.use_gumbel { 0.25 } else { 0.0 },
             temperature,
+            use_gumbel: cfg.use_gumbel && is_full_search,
+            gumbel_top_k: cfg.gumbel_top_k,
+            gumbel_noise: true,
         };
-        let sr = run_mcts(&state, seat_net, &mcts_cfg, &mut rng_state);
+        let sr = run_mcts_with_session(&state, seat_net, &mcts_cfg, &mut rng_state, Some(&mut session));
 
         if sr.action_feats.len() >= 2 && is_current_actor {
             let pw = if is_full_search {
@@ -429,7 +547,9 @@ fn play_one_self_play_game(
             });
         }
 
+        let prev_snapshot = state.clone();
         apply_action_mut(&mut state, sr.chosen_action).expect("MCTS action must be legal");
+        session.advance_after_action(&prev_snapshot, sr.chosen_action, &state);
         steps += 1;
     }
 
@@ -454,6 +574,7 @@ fn play_one_self_play_game(
         }
         (false, vals)
     };
+    let abs_ranks = compute_rank_targets(&state, &abs_outcome);
 
     let samples: Vec<TrainingSample> = trajectory
         .into_iter()
@@ -463,6 +584,7 @@ fn play_one_self_play_game(
             visit_policy: rec.visit_policy,
             policy_weight: rec.policy_weight,
             ego_value_target: abs_to_ego(&abs_outcome, rec.actor, n),
+            ego_rank_target: abs_to_ego(&abs_ranks, rec.actor, n),
             ego_margin_target: abs_to_ego(&abs_margins, rec.actor, n),
             rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0).clamp(0.0, 2.0),
             player_count: n,
@@ -604,6 +726,8 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
         (false, vals)
     };
 
+    let abs_ranks = compute_rank_targets(&state, &abs_outcome);
+
     let samples: Vec<TrainingSample> = trajectory
         .into_iter()
         .map(|rec| TrainingSample {
@@ -612,6 +736,7 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
             visit_policy: rec.visit_policy,
             policy_weight: 1.0,
             ego_value_target: abs_to_ego(&abs_outcome, rec.actor, n),
+            ego_rank_target: abs_to_ego(&abs_ranks, rec.actor, n),
             ego_margin_target: abs_to_ego(&abs_margins, rec.actor, n),
             rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0).clamp(0.0, 2.0),
             player_count: n,
@@ -626,9 +751,9 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
     )
 }
 
-// --- Compact binary replay buffer persistence for resumable Round 0 -> Round 10+ training ---
+// --- Compact binary replay buffer persistence for resumable Round 0 -> Round N training ---
 
-const REPLAY_MAGIC: &[u8; 4] = b"LRB2";
+const REPLAY_MAGIC: &[u8; 4] = b"LRB3";
 
 pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std::io::Result<()> {
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -642,6 +767,9 @@ pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std
         file.write_all(&f32_to_f16(s.policy_weight).to_le_bytes())?;
         file.write_all(&f32_to_f16(s.rem_turns_target).to_le_bytes())?;
         for &v in &s.ego_value_target {
+            file.write_all(&f32_to_f16(v).to_le_bytes())?;
+        }
+        for &v in &s.ego_rank_target {
             file.write_all(&f32_to_f16(v).to_le_bytes())?;
         }
         for &v in &s.ego_margin_target {
@@ -674,7 +802,7 @@ pub fn load_replay_buffer(
     if &magic != REPLAY_MAGIC {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "Invalid LRB2 replay buffer header",
+            "Invalid LRB3 replay buffer header",
         ));
     }
     let s_dim = read_u32_io(&mut file)? as usize;
@@ -696,6 +824,10 @@ pub fn load_replay_buffer(
         let rem_turns_target = read_f16_io(&mut file)?;
         let mut ego_value_target = [0.0f32; MAX_PLAYERS];
         for v in &mut ego_value_target {
+            *v = read_f16_io(&mut file)?;
+        }
+        let mut ego_rank_target = [0.0f32; MAX_PLAYERS];
+        for v in &mut ego_rank_target {
             *v = read_f16_io(&mut file)?;
         }
         let mut ego_margin_target = [0.0f32; MAX_PLAYERS];
@@ -728,6 +860,7 @@ pub fn load_replay_buffer(
             visit_policy,
             policy_weight,
             ego_value_target,
+            ego_rank_target,
             ego_margin_target,
             rem_turns_target,
             player_count,

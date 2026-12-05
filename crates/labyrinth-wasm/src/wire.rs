@@ -2,11 +2,12 @@ use labyrinth_deck::{
     CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
 };
 use labyrinth_rules::types::{
-    ActiveMoveContext, AfterMove, CardDef, CommandController, ConnectivityMode, DeadlockMode,
-    DeckExhaustionMode, ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction,
-    GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord, PendingPowerContext, PlacedCard,
-    PlacementOverflowMode, PlayerId, PlayerState, Power, PowerChainMode, PowerSourceKey,
-    RulesetConfig, StealthScoring, TilePos, VoidOnEmptyDeck,
+    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandController,
+    ConnectivityMode, DeadlockMode, DeckExhaustionMode, ExhaustionChoice, ExhaustionResume,
+    ExplorerState, Facing, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry,
+    HexCoord, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
+    PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TilePos, TurnOrderChoice,
+    TurnOrderMode, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -201,6 +202,11 @@ pub struct WirePlayerConfig {
     pub color: String,
 }
 
+fn default_avatar_ability() -> AvatarAbility { AvatarAbility::QuickStep }
+fn default_luck_draw_count() -> u8 { 3 }
+fn default_turn_order_mode() -> TurnOrderMode { TurnOrderMode::MoveThenPlay }
+fn default_board_modify_scope() -> BoardModifyScope { BoardModifyScope::AnyBoard }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WirePlayerState {
@@ -213,6 +219,14 @@ pub struct WirePlayerState {
     pub hand: Vec<CardId>,
     pub explorer: Option<WireExplorerState>,
     pub last_score_change_turn: u32,
+    #[serde(default = "default_avatar_ability")]
+    pub avatar_ability: AvatarAbility,
+    #[serde(default)]
+    pub avatar_charges: u8,
+    #[serde(default)]
+    pub ward_until_turn: u32,
+    #[serde(default)]
+    pub sabotage_immune_until_turn: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,8 +241,12 @@ pub struct WireRulesetConfig {
     pub match_points: i16,
     pub mismatch_points: i16,
     pub dead_end_penalty: i16,
+    #[serde(default)]
+    pub void_points: i16,
     pub allow_negative_scores: bool,
     pub initial_hand_size: u8,
+    #[serde(default = "default_luck_draw_count")]
+    pub luck_draw_count: u8,
     pub target_points_by_player_count: BTreeMap<String, i16>,
     pub connectivity_mode: ConnectivityMode,
     pub reorient_must_flip: bool,
@@ -246,6 +264,18 @@ pub struct WireRulesetConfig {
     pub infinite_playmat: bool,
     pub board_radius_limit: Option<i16>,
     pub disabled_powers: Vec<Power>,
+    #[serde(default = "default_turn_order_mode")]
+    pub turn_order_mode: TurnOrderMode,
+    #[serde(default = "default_board_modify_scope")]
+    pub board_modify_scope: BoardModifyScope,
+    #[serde(default = "default_board_modify_scope")]
+    pub placement_scope: BoardModifyScope,
+    #[serde(default)]
+    pub sabotage_cooldown_turns: u8,
+    #[serde(default)]
+    pub avatar_single_power_goal: bool,
+    #[serde(default)]
+    pub avatar_ability_charges: u8,
 }
 
 impl WireRulesetConfig {
@@ -261,8 +291,10 @@ impl WireRulesetConfig {
             match_points: self.match_points,
             mismatch_points: self.mismatch_points,
             dead_end_penalty: self.dead_end_penalty,
+            void_points: self.void_points,
             allow_negative_scores: self.allow_negative_scores,
             initial_hand_size: self.initial_hand_size,
+            luck_draw_count: self.luck_draw_count,
             connectivity_mode: self.connectivity_mode,
             reorient_must_flip: self.reorient_must_flip,
             power_chain_mode: self.power_chain_mode,
@@ -279,6 +311,12 @@ impl WireRulesetConfig {
             infinite_playmat: self.infinite_playmat,
             board_radius_limit: self.board_radius_limit,
             disabled_powers_mask: disabled_mask,
+            turn_order_mode: self.turn_order_mode,
+            board_modify_scope: self.board_modify_scope,
+            placement_scope: self.placement_scope,
+            sabotage_cooldown_turns: self.sabotage_cooldown_turns,
+            avatar_single_power_goal: self.avatar_single_power_goal,
+            avatar_ability_charges: self.avatar_ability_charges,
         }
     }
 }
@@ -297,6 +335,7 @@ pub struct WireActiveMoveContext {
 pub enum WireAfterMove {
     PlayCard,
     FinishPower,
+    FinishGreedPower,
     EndTurn,
 }
 
@@ -304,7 +343,8 @@ impl From<AfterMove> for WireAfterMove {
     fn from(a: AfterMove) -> Self {
         match a {
             AfterMove::PlayCard => WireAfterMove::PlayCard,
-            AfterMove::FinishPower => WireAfterMove::FinishPower,
+            AfterMove::FinishPower { is_greed_bonus: false } => WireAfterMove::FinishPower,
+            AfterMove::FinishPower { is_greed_bonus: true } => WireAfterMove::FinishGreedPower,
             AfterMove::EndTurn => WireAfterMove::EndTurn,
         }
     }
@@ -314,7 +354,8 @@ impl From<WireAfterMove> for AfterMove {
     fn from(a: WireAfterMove) -> Self {
         match a {
             WireAfterMove::PlayCard => AfterMove::PlayCard,
-            WireAfterMove::FinishPower => AfterMove::FinishPower,
+            WireAfterMove::FinishPower => AfterMove::FinishPower { is_greed_bonus: false },
+            WireAfterMove::FinishGreedPower => AfterMove::FinishPower { is_greed_bonus: true },
             WireAfterMove::EndTurn => AfterMove::EndTurn,
         }
     }
@@ -413,6 +454,7 @@ impl WirePendingPowerContext {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum WireExhaustionResume {
     EndTurn,
+    AfterPlayMove,
     #[serde(rename_all = "camelCase")]
     GreedBonus { greed_depth: u8 },
     #[serde(rename_all = "camelCase")]
@@ -427,6 +469,7 @@ impl WireExhaustionResume {
     pub fn from_core(r: ExhaustionResume) -> Self {
         match r {
             ExhaustionResume::EndTurn => Self::EndTurn,
+            ExhaustionResume::AfterPlayMove => Self::AfterPlayMove,
             ExhaustionResume::GreedBonus { greed_depth } => Self::GreedBonus { greed_depth },
             ExhaustionResume::VoidGoal { player_id, mv } => Self::VoidGoal {
                 player_id,
@@ -444,6 +487,7 @@ impl WireExhaustionResume {
     pub fn to_core(&self) -> ExhaustionResume {
         match self {
             Self::EndTurn => ExhaustionResume::EndTurn,
+            Self::AfterPlayMove => ExhaustionResume::AfterPlayMove,
             Self::GreedBonus { greed_depth } => ExhaustionResume::GreedBonus {
                 greed_depth: *greed_depth,
             },
@@ -471,6 +515,7 @@ pub enum WireGamePhase {
     SetupPlace { player_index: PlayerId },
     #[serde(rename_all = "camelCase")]
     SetupExplorer { player_index: PlayerId },
+    ChooseTurnOrder,
     #[serde(rename_all = "camelCase")]
     Move { #[serde(rename = "move")] mv: WireActiveMoveContext },
     #[serde(rename_all = "camelCase")]
@@ -516,6 +561,14 @@ pub struct WireGameState {
     pub active_player_index: PlayerId,
     pub turn: u32,
     pub sudden_death: bool,
+    #[serde(default)]
+    pub turn_moved: bool,
+    #[serde(default)]
+    pub turn_played_card: bool,
+    #[serde(default)]
+    pub turn_used_avatar: bool,
+    #[serde(default)]
+    pub bonus_move_steps: u8,
     pub phase: WireGamePhase,
     pub events: Vec<WireGameEvent>,
 }
@@ -536,6 +589,9 @@ pub enum WireGameAction {
     SetupPlace { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
     SetupExplorer { pos: WireTilePos, facing: Facing },
+    #[serde(rename_all = "camelCase")]
+    ChooseTurnOrder { order: TurnOrderChoice },
+    UseAvatarAbility,
     #[serde(rename_all = "camelCase")]
     StepMove { #[serde(skip_serializing_if = "Option::is_none")] branch: Option<Portal> },
     #[serde(rename_all = "camelCase")]
@@ -587,6 +643,8 @@ impl WireGameAction {
                 pos: WireTilePos::from_core(pos),
                 facing,
             },
+            GameAction::ChooseTurnOrder { order } => Self::ChooseTurnOrder { order },
+            GameAction::UseAvatarAbility => Self::UseAvatarAbility,
             GameAction::StepMove { branch } => Self::StepMove { branch },
             GameAction::PlayCard { card_id, coord, rotation } => {
                 Self::PlayCard { card_id, coord, rotation }
@@ -663,6 +721,8 @@ impl WireGameAction {
                 pos: pos.to_core()?,
                 facing: *facing,
             },
+            Self::ChooseTurnOrder { order } => GameAction::ChooseTurnOrder { order: *order },
+            Self::UseAvatarAbility => GameAction::UseAvatarAbility,
             Self::StepMove { branch } => GameAction::StepMove { branch: *branch },
             Self::PlayCard { card_id, coord, rotation } => GameAction::PlayCard {
                 card_id: *card_id,
@@ -784,6 +844,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
                 None => None,
             },
             last_score_change_turn: p.last_score_change_turn,
+            avatar_ability: p.avatar_ability,
+            avatar_charges: p.avatar_charges,
+            ward_until_turn: p.ward_until_turn,
+            sabotage_immune_until_turn: p.sabotage_immune_until_turn,
         });
     }
     let phase = match &ws.phase {
@@ -796,6 +860,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         WireGamePhase::SetupExplorer { player_index } => GamePhase::SetupExplorer {
             player_index: *player_index,
         },
+        WireGamePhase::ChooseTurnOrder => GamePhase::ChooseTurnOrder,
         WireGamePhase::Move { mv } => GamePhase::Move(mv.to_core()),
         WireGamePhase::PlayCard { is_greed_bonus, greed_depth } => GamePhase::PlayCard {
             is_greed_bonus: *is_greed_bonus,
@@ -842,6 +907,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         active_player_index: ws.active_player_index,
         turn: ws.turn,
         sudden_death: ws.sudden_death,
+        turn_moved: ws.turn_moved,
+        turn_played_card: ws.turn_played_card,
+        turn_used_avatar: ws.turn_used_avatar,
+        bonus_move_steps: ws.bonus_move_steps,
         phase,
         telemetry: GameTelemetry::default(),
     })
@@ -876,6 +945,10 @@ pub fn core_state_to_wire(
                 hand: p.hand.clone(),
                 explorer: p.explorer.map(WireExplorerState::from_core),
                 last_score_change_turn: p.last_score_change_turn,
+                avatar_ability: p.avatar_ability,
+                avatar_charges: p.avatar_charges,
+                ward_until_turn: p.ward_until_turn,
+                sabotage_immune_until_turn: p.sabotage_immune_until_turn,
             }
         })
         .collect();
@@ -890,6 +963,7 @@ pub fn core_state_to_wire(
         GamePhase::SetupExplorer { player_index } => WireGamePhase::SetupExplorer {
             player_index: *player_index,
         },
+        GamePhase::ChooseTurnOrder => WireGamePhase::ChooseTurnOrder,
         GamePhase::Move(mv) => WireGamePhase::Move {
             mv: WireActiveMoveContext::from_core(*mv),
         },
@@ -961,6 +1035,10 @@ pub fn core_state_to_wire(
         active_player_index: core.active_player_index,
         turn: core.turn,
         sudden_death: core.sudden_death,
+        turn_moved: core.turn_moved,
+        turn_played_card: core.turn_played_card,
+        turn_used_avatar: core.turn_used_avatar,
+        bonus_move_steps: core.bonus_move_steps,
         phase,
         events,
     }

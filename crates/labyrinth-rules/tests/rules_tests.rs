@@ -1,8 +1,11 @@
-use labyrinth_deck::{generate_deck, DeckGenerationConfig, DeckSpec, RoleCandidate};
-use labyrinth_rules::engine::{create_game, validate_invariants};
+use labyrinth_deck::{generate_deck, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate};
+use labyrinth_rules::engine::{
+    apply_action_mut, create_game, get_legal_actions, validate_invariants,
+};
 use labyrinth_rules::hex::{
     get_coords_within_radius, get_playmat_rim_exit, hex_distance, neighbor_coord, ALL_EDGES,
 };
+use labyrinth_rules::types::{BoardModifyScope, GamePhase, TurnOrderMode};
 use labyrinth_rules::{
     default_canonical_deck, resolve_deck_cards, HexCoord, Power, RulesetConfig,
 };
@@ -99,4 +102,67 @@ fn canonical_deck_and_infinite_playmat_geometry() {
 
     assert_eq!(loop_out_coords.len(), 18, "expected 18 side loops");
     assert_eq!(void_exits, 6, "expected 6 open corner voids");
+}
+
+#[test]
+fn extended_ruleset_variants_preserve_all_invariants() {
+    let variants: Vec<(&str, RulesetConfig)> = vec![
+        ("play-then-move", {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::PlayThenMove;
+            r
+        }),
+        ("choice-per-turn", {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r
+        }),
+        ("adjacent-modify-and-place", {
+            let mut r = RulesetConfig::canonical();
+            r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+            r.placement_scope = BoardModifyScope::AdjacentToAnyPlayer;
+            r
+        }),
+        ("adjacent-self-modify", {
+            let mut r = RulesetConfig::canonical();
+            r.board_modify_scope = BoardModifyScope::AdjacentToSelf;
+            r
+        }),
+        ("avatar-single-power-abilities", {
+            let mut r = RulesetConfig::canonical();
+            r.avatar_single_power_goal = true;
+            r.avatar_ability_charges = 2;
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.sabotage_cooldown_turns = 1;
+            r.void_points = -1;
+            r.luck_draw_count = 4;
+            r
+        }),
+    ];
+
+    for (name, rs) in variants {
+        let mut state = create_game(&format!("var-{name}"), 4, 7, rs, None);
+        let mut rng = 0x1234_5678u32;
+        let mut steps = 0usize;
+        while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 600 {
+            let legal = get_legal_actions(&state, 200);
+            assert!(
+                !legal.is_empty(),
+                "variant {name} hit 0 legal actions at step {steps} in {:?}",
+                state.phase
+            );
+            let (ns, r) = next_rng(rng);
+            rng = ns;
+            let idx = (r * (legal.len() as f64)).floor() as usize;
+            let act = legal[idx.min(legal.len() - 1)];
+            apply_action_mut(&mut state, act)
+                .unwrap_or_else(|e| panic!("variant {name} rejected legal action {act:?}: {e:?}"));
+            let inv = validate_invariants(&state);
+            assert!(
+                inv.is_empty(),
+                "variant {name} invariant violation at step {steps}: {inv:?}"
+            );
+            steps += 1;
+        }
+    }
 }

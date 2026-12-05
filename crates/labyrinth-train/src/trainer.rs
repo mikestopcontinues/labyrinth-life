@@ -47,24 +47,24 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            rounds: 10,
-            max_rounds: 20,
+            rounds: 12,
+            max_rounds: 24,
             stop_on_plateau: false,
             plateau_min_gain_elo: 15.0,
             plateau_patience: 2,
             resume: false,
-            games_per_round: 320,
+            games_per_round: 240,
             fast_sims: 24,
-            full_sims: 160,
-            full_prob: 0.25,
+            full_sims: 256,
+            full_prob: 0.28,
             batch_size: 256,
-            train_steps_per_round: 280,
-            replay_capacity: 90_000,
-            learning_rate: 1.2e-3,
+            train_steps_per_round: 360,
+            replay_capacity: 300_000,
+            learning_rate: 1.0e-3,
             weight_decay: 1e-4,
-            eval_sims: 48,
+            eval_sims: 64,
             eval_games: 24,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v3"),
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v4"),
             warmstart_games: 0,
             warmstart_steps: 400,
         }
@@ -304,9 +304,9 @@ pub fn run_training(cfg: &TrainConfig) {
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU Emergent AlphaZero v3 (4x320, LAZ2 f16) ===\n\
+        "=== Burn 0.22.1 Metal/WGPU Emergent AlphaZero v4 (6x512 Pre-LN + 4H Action-Attention, LAZ3 f16) ===\n\
          Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
-         Self-Play: {} games/round | Playout Cap: {} fast / {} full ({:.0}%) | Batch: {} x {} steps\n\
+         Self-Play: {} games/round | Gumbel Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
          Checkpoints: {}",
         device,
         start_round,
@@ -318,6 +318,7 @@ pub fn run_training(cfg: &TrainConfig) {
         cfg.fast_sims,
         cfg.full_sims,
         cfg.full_prob * 100.0,
+        cfg.replay_capacity,
         cfg.batch_size,
         cfg.train_steps_per_round,
         cfg.checkpoint_dir.display(),
@@ -531,12 +532,18 @@ fn train_step(
     let mut policy_weight_flat = vec![0.0f32; batch_size];
     let mut player_mask_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
     let mut value_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
+    let mut rank_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
     let mut margin_target_flat = vec![0.0f32; batch_size * MAX_PLAYERS];
     let mut turns_target_flat = vec![0.0f32; batch_size];
 
     let mut pw_sum = 0.0f32;
     for b in 0..batch_size {
-        let s = &replay[rng.random_range(0..n_buf)];
+        // Gentle recency bias (u^0.75 from end of buffer) keeps newer strong rounds prioritized
+        // while still sampling across the entire 6-7 round replay window to prevent forgetting!
+        let u: f64 = rng.random_range(0.0f64..1.0f64);
+        let biased = 1.0 - (1.0 - u).powf(1.35);
+        let idx = ((biased * (n_buf as f64)).floor() as usize).min(n_buf - 1);
+        let s = &replay[idx];
         state_flat[b * STATE_DIM..(b + 1) * STATE_DIM].copy_from_slice(&s.state_feat);
 
         let k = s.action_feats.len().min(MAX_CANDIDATE_ACTIONS);
@@ -552,6 +559,7 @@ fn train_step(
         for p in 0..s.player_count {
             player_mask_flat[b * MAX_PLAYERS + p] = 1.0;
             value_target_flat[b * MAX_PLAYERS + p] = s.ego_value_target[p];
+            rank_target_flat[b * MAX_PLAYERS + p] = s.ego_rank_target[p];
             margin_target_flat[b * MAX_PLAYERS + p] = s.ego_margin_target[p];
         }
         turns_target_flat[b] = s.rem_turns_target;
@@ -571,12 +579,14 @@ fn train_step(
         .reshape([batch_size, MAX_PLAYERS]);
     let value_target_t = Tensor::<1>::from_floats(value_target_flat.as_slice(), device)
         .reshape([batch_size, MAX_PLAYERS]);
+    let rank_target_t = Tensor::<1>::from_floats(rank_target_flat.as_slice(), device)
+        .reshape([batch_size, MAX_PLAYERS]);
     let margin_target_t = Tensor::<1>::from_floats(margin_target_flat.as_slice(), device)
         .reshape([batch_size, MAX_PLAYERS]);
     let turns_target_t = Tensor::<1>::from_floats(turns_target_flat.as_slice(), device)
         .reshape([batch_size, 1]);
 
-    let (v_log_probs, p_log_probs, aux_margin, aux_turns) = model.forward_batch_with_aux(
+    let (v_log_probs, p_log_probs, aux_rank, aux_margin, aux_turns) = model.forward_batch_with_aux(
         states_t,
         actions_t,
         action_mask_t,
@@ -591,12 +601,15 @@ fn train_step(
     let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
     let p_loss = (per_sample_p_loss * policy_weight_t).sum() / pw_sum.max(1.0);
 
-    // Auxiliary score-margin & remaining-turns MSE losses (KataGo variance reduction)
-    let margin_diff = (aux_margin - margin_target_t) * player_mask_t.clone();
-    let margin_loss = (margin_diff.clone() * margin_diff).sum() / player_mask_t.sum().clamp_min(1.0);
+    // Auxiliary multiplayer rank, score-margin & remaining-turns MSE losses
+    let p_denom = player_mask_t.clone().sum().clamp_min(1.0);
+    let rank_diff = (aux_rank - rank_target_t) * player_mask_t.clone();
+    let rank_loss = (rank_diff.clone() * rank_diff).sum() / p_denom.clone();
+    let margin_diff = (aux_margin - margin_target_t) * player_mask_t;
+    let margin_loss = (margin_diff.clone() * margin_diff).sum() / p_denom;
     let turns_diff = aux_turns - turns_target_t;
     let turns_loss = (turns_diff.clone() * turns_diff).mean();
-    let aux_loss = margin_loss * 0.25 + turns_loss * 0.10;
+    let aux_loss = rank_loss * 0.30 + margin_loss * 0.20 + turns_loss * 0.10;
 
     let total_loss = v_loss.clone() + p_loss.clone() + aux_loss.clone();
 

@@ -1,11 +1,14 @@
-use crate::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
 
-pub const HIDDEN_DIM: usize = 320;
-pub const ACTION_HIDDEN_DIM: usize = 160;
+pub const HIDDEN_DIM: usize = 512;
+pub const ACTION_HIDDEN_DIM: usize = 128;
+pub const ATTN_HEADS: usize = 4;
+pub const ATTN_HEAD_DIM: usize = ACTION_HIDDEN_DIM / ATTN_HEADS; // 32
+pub const NUM_RES_BLOCKS: usize = 6;
 
-const LAZ2_MAGIC: &[u8; 4] = b"LAZ2";
+const LAZ3_MAGIC: &[u8; 4] = b"LAZ3";
 
-/// Pure-Rust IEEE-754 binary16 (f16) encoder for compact WASM weight serialization (~2 MB).
+/// Pure-Rust IEEE-754 binary16 (f16) encoder for compact WASM weight serialization (~7.5 MB).
 #[inline]
 pub fn f32_to_f16(val: f32) -> u16 {
     let bits = val.to_bits();
@@ -14,16 +17,15 @@ pub fn f32_to_f16(val: f32) -> u16 {
     let mant = bits & 0x007f_ffff;
 
     if exp == 255 {
-        // Inf or NaN
         return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
     }
     let new_exp = exp - 127 + 15;
     if new_exp >= 31 {
-        return sign | 0x7c00; // overflow -> inf
+        return sign | 0x7c00;
     }
     if new_exp <= 0 {
         if new_exp < -10 {
-            return sign; // underflow -> 0
+            return sign;
         }
         let shifted = (mant | 0x0080_0000) >> (14 - new_exp);
         return sign | (shifted as u16);
@@ -65,27 +67,280 @@ pub fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(sign | ((exp + 127 - 15) << 23) | (mant << 13))
 }
 
+#[cfg(target_os = "macos")]
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    fn cblas_sgemv(
+        order: i32,
+        trans: i32,
+        m: i32,
+        n: i32,
+        alpha: f32,
+        a: *const f32,
+        lda: i32,
+        x: *const f32,
+        incx: i32,
+        beta: f32,
+        y: *mut f32,
+        incy: i32,
+    );
+    fn cblas_sgemm(
+        order: i32,
+        transa: i32,
+        transb: i32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: f32,
+        a: *const f32,
+        lda: i32,
+        b: *const f32,
+        ldb: i32,
+        beta: f32,
+        c: *mut f32,
+        ldc: i32,
+    );
+}
+
+#[cfg(target_os = "macos")]
+const CBLAS_ROW_MAJOR: i32 = 101;
+#[cfg(target_os = "macos")]
+const CBLAS_NO_TRANS: i32 = 111;
+#[cfg(target_os = "macos")]
+const CBLAS_TRANS: i32 = 112;
+
+/// Hardware-accelerated f32 dot product: explicit ARM64 NEON `vfmaq_f32` on Apple Silicon,
+/// with 8-wide portable fallback on WASM / other targets.
+#[inline]
+fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all aarch64 targets (Apple Silicon).
+        unsafe { dot_f32_neon(a, b) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        dot_f32_scalar(a, b)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn dot_f32_neon(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let len = a.len();
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
+        let mut acc0 = vdupq_n_f32(0.0);
+        let mut acc1 = vdupq_n_f32(0.0);
+        let mut acc2 = vdupq_n_f32(0.0);
+        let mut acc3 = vdupq_n_f32(0.0);
+        let mut i = 0usize;
+        while i + 16 <= len {
+            acc0 = vfmaq_f32(acc0, vld1q_f32(pa.add(i)), vld1q_f32(pb.add(i)));
+            acc1 = vfmaq_f32(acc1, vld1q_f32(pa.add(i + 4)), vld1q_f32(pb.add(i + 4)));
+            acc2 = vfmaq_f32(acc2, vld1q_f32(pa.add(i + 8)), vld1q_f32(pb.add(i + 8)));
+            acc3 = vfmaq_f32(acc3, vld1q_f32(pa.add(i + 12)), vld1q_f32(pb.add(i + 12)));
+            i += 16;
+        }
+        while i + 4 <= len {
+            acc0 = vfmaq_f32(acc0, vld1q_f32(pa.add(i)), vld1q_f32(pb.add(i)));
+            i += 4;
+        }
+        let sum_v = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
+        let mut sum = vaddvq_f32(sum_v);
+        while i < len {
+            sum += *pa.add(i) * *pb.add(i);
+            i += 1;
+        }
+        sum
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut s4 = 0.0f32;
+    let mut s5 = 0.0f32;
+    let mut s6 = 0.0f32;
+    let mut s7 = 0.0f32;
+    let chunks_a = a.chunks_exact(8);
+    let chunks_b = b.chunks_exact(8);
+    let rem_a = chunks_a.remainder();
+    let rem_b = chunks_b.remainder();
+    for (ca, cb) in chunks_a.zip(chunks_b) {
+        s0 += ca[0] * cb[0];
+        s1 += ca[1] * cb[1];
+        s2 += ca[2] * cb[2];
+        s3 += ca[3] * cb[3];
+        s4 += ca[4] * cb[4];
+        s5 += ca[5] * cb[5];
+        s6 += ca[6] * cb[6];
+        s7 += ca[7] * cb[7];
+    }
+    let mut sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    for (&xa, &xb) in rem_a.iter().zip(rem_b.iter()) {
+        sum += xa * xb;
+    }
+    sum
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+#[inline]
+unsafe fn matvec_4rows_neon(
+    w_t: &[f32],
+    b: &[f32],
+    x: &[f32],
+    out: &mut [f32],
+    in_dim: usize,
+    out_dim: usize,
+) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let px = x.as_ptr();
+        let pw = w_t.as_ptr();
+        let mut o = 0usize;
+        while o + 4 <= out_dim {
+            let r0 = pw.add(o * in_dim);
+            let r1 = pw.add((o + 1) * in_dim);
+            let r2 = pw.add((o + 2) * in_dim);
+            let r3 = pw.add((o + 3) * in_dim);
+            let mut a0 = vdupq_n_f32(0.0);
+            let mut a1 = vdupq_n_f32(0.0);
+            let mut a2 = vdupq_n_f32(0.0);
+            let mut a3 = vdupq_n_f32(0.0);
+            let mut i = 0usize;
+            while i + 4 <= in_dim {
+                let xv0 = vld1q_f32(px.add(i));
+                a0 = vfmaq_f32(a0, vld1q_f32(r0.add(i)), xv0);
+                a1 = vfmaq_f32(a1, vld1q_f32(r1.add(i)), xv0);
+                a2 = vfmaq_f32(a2, vld1q_f32(r2.add(i)), xv0);
+                a3 = vfmaq_f32(a3, vld1q_f32(r3.add(i)), xv0);
+                i += 4;
+            }
+            let mut s0 = b[o] + vaddvq_f32(a0);
+            let mut s1 = b[o + 1] + vaddvq_f32(a1);
+            let mut s2 = b[o + 2] + vaddvq_f32(a2);
+            let mut s3 = b[o + 3] + vaddvq_f32(a3);
+            while i < in_dim {
+                let xi = *px.add(i);
+                s0 += *r0.add(i) * xi;
+                s1 += *r1.add(i) * xi;
+                s2 += *r2.add(i) * xi;
+                s3 += *r3.add(i) * xi;
+                i += 1;
+            }
+            out[o] = s0;
+            out[o + 1] = s1;
+            out[o + 2] = s2;
+            out[o + 3] = s3;
+            o += 4;
+        }
+        while o < out_dim {
+            out[o] = b[o] + dot_f32_neon(&w_t[o * in_dim..(o + 1) * in_dim], x);
+            o += 1;
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FastLinear {
     pub in_dim: usize,
     pub out_dim: usize,
-    /// Stored transposed as `[out_dim, in_dim]` for contiguous dot products.
+    /// Stored transposed as `[out_dim, in_dim]` for contiguous SIMD/BLAS products.
     pub w_t: Vec<f32>,
     pub b: Vec<f32>,
 }
 
 impl FastLinear {
+    /// Hardware-accelerated matrix-vector product (Apple AMX via Accelerate on macOS, NEON on aarch64, portable SIMD elsewhere).
     #[inline]
     pub fn forward(&self, x: &[f32], out: &mut [f32]) {
         debug_assert_eq!(x.len(), self.in_dim);
         debug_assert_eq!(out.len(), self.out_dim);
-        for o in 0..self.out_dim {
-            let row = &self.w_t[o * self.in_dim..(o + 1) * self.in_dim];
-            let mut acc = self.b[o];
-            for i in 0..self.in_dim {
-                acc += row[i] * x[i];
+        #[cfg(target_os = "macos")]
+        {
+            out.copy_from_slice(&self.b);
+            unsafe {
+                cblas_sgemv(
+                    CBLAS_ROW_MAJOR,
+                    CBLAS_NO_TRANS,
+                    self.out_dim as i32,
+                    self.in_dim as i32,
+                    1.0,
+                    self.w_t.as_ptr(),
+                    self.in_dim as i32,
+                    x.as_ptr(),
+                    1,
+                    1.0,
+                    out.as_mut_ptr(),
+                    1,
+                );
             }
-            out[o] = acc;
+        }
+        #[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+        unsafe {
+            matvec_4rows_neon(&self.w_t, &self.b, x, out, self.in_dim, self.out_dim);
+        }
+        #[cfg(all(not(target_arch = "aarch64"), not(target_os = "macos")))]
+        {
+            let in_dim = self.in_dim;
+            for o in 0..self.out_dim {
+                let row = &self.w_t[o * in_dim..(o + 1) * in_dim];
+                out[o] = self.b[o] + dot_f32(row, x);
+            }
+        }
+    }
+
+    /// Batched linear projection across `K` action tokens (`[K, IN] × [OUT, IN]^T + b`).
+    /// Dispatches directly to Apple Silicon AMX `cblas_sgemm` on macOS!
+    #[inline]
+    pub fn forward_batch<const IN: usize, const OUT: usize>(
+        &self,
+        xs: &[[f32; IN]],
+        outs: &mut [[f32; OUT]],
+    ) {
+        debug_assert_eq!(IN, self.in_dim);
+        debug_assert_eq!(OUT, self.out_dim);
+        let k = xs.len();
+        if k == 0 {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for row in outs.iter_mut().take(k) {
+                row.copy_from_slice(&self.b);
+            }
+            unsafe {
+                cblas_sgemm(
+                    CBLAS_ROW_MAJOR,
+                    CBLAS_NO_TRANS,
+                    CBLAS_TRANS,
+                    k as i32,
+                    OUT as i32,
+                    IN as i32,
+                    1.0,
+                    xs.as_ptr() as *const f32,
+                    IN as i32,
+                    self.w_t.as_ptr(),
+                    IN as i32,
+                    1.0,
+                    outs.as_mut_ptr() as *mut f32,
+                    OUT as i32,
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            for t in 0..k {
+                self.forward(&xs[t], &mut outs[t]);
+            }
         }
     }
 
@@ -133,6 +388,12 @@ impl FastLayerNorm {
         }
     }
 
+    #[inline]
+    pub fn forward_to(&self, x: &[f32], out: &mut [f32]) {
+        out.copy_from_slice(x);
+        self.forward_in_place(out);
+    }
+
     fn write_bytes(&self, buf: &mut Vec<u8>) {
         buf.extend_from_slice(&(self.gamma.len() as u32).to_le_bytes());
         buf.extend_from_slice(&self.eps.to_le_bytes());
@@ -153,40 +414,41 @@ impl FastLayerNorm {
     }
 }
 
+/// Pre-LN Residual Block: `x + fc2(GELU(ln2(fc1(ln1(x)))))`.
 #[derive(Clone, Debug)]
 pub struct FastResBlock {
-    pub fc1: FastLinear,
     pub ln1: FastLayerNorm,
-    pub fc2: FastLinear,
+    pub fc1: FastLinear,
     pub ln2: FastLayerNorm,
+    pub fc2: FastLinear,
 }
 
 impl FastResBlock {
     #[inline]
-    pub fn forward(&self, x: &[f32], out: &mut [f32], scratch: &mut [f32]) {
-        self.fc1.forward(x, scratch);
-        self.ln1.forward_in_place(scratch);
-        gelu_in_place(scratch);
-        self.fc2.forward(scratch, out);
-        self.ln2.forward_in_place(out);
+    pub fn forward(&self, x: &[f32], out: &mut [f32], s1: &mut [f32], s2: &mut [f32]) {
+        self.ln1.forward_to(x, s1);
+        self.fc1.forward(s1, s2);
+        self.ln2.forward_in_place(s2);
+        gelu_in_place(s2);
+        self.fc2.forward(s2, out);
         for i in 0..out.len() {
-            out[i] = fast_gelu(out[i] + x[i]);
+            out[i] += x[i];
         }
     }
 
     fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
-        self.fc1.write_bytes_f16(buf);
         self.ln1.write_bytes(buf);
-        self.fc2.write_bytes_f16(buf);
+        self.fc1.write_bytes_f16(buf);
         self.ln2.write_bytes(buf);
+        self.fc2.write_bytes_f16(buf);
     }
 
     fn read_bytes_f16(cursor: &mut &[u8]) -> Result<Self, String> {
         Ok(Self {
-            fc1: FastLinear::read_bytes_f16(cursor)?,
             ln1: FastLayerNorm::read_bytes(cursor)?,
-            fc2: FastLinear::read_bytes_f16(cursor)?,
+            fc1: FastLinear::read_bytes_f16(cursor)?,
             ln2: FastLayerNorm::read_bytes(cursor)?,
+            fc2: FastLinear::read_bytes_f16(cursor)?,
         })
     }
 }
@@ -211,47 +473,64 @@ pub fn gelu_in_place(x: &mut [f32]) {
     }
 }
 
-/// Zero-dependency pure-Rust f32 inference mirror of the 4×320 `LabyrinthNet`.
-/// Serializes to compact `LAZ2` (`f16` weights + `f32` biases/LayerNorms, ~2.0 MB).
+/// Pure-Rust f32 inference mirror of the v4 `6×512` Pre-LN ResNet + Action-Set Self-Attention
+/// `LabyrinthNet`. Serializes to compact `LAZ3` (`f16` weights + `f32` biases/LayerNorms, ~7.5 MB).
 #[derive(Clone, Debug)]
 pub struct FastNet {
     pub in_fc: FastLinear,
     pub in_ln: FastLayerNorm,
-    pub res1: FastResBlock,
-    pub res2: FastResBlock,
-    pub res3: FastResBlock,
-    pub res4: FastResBlock,
+    pub res_blocks: Vec<FastResBlock>,
+    pub trunk_ln: FastLayerNorm,
     pub val_fc1: FastLinear,
     pub val_fc2: FastLinear,
     pub state_to_act: FastLinear,
     pub act_fc1: FastLinear,
     pub act_ln1: FastLayerNorm,
-    pub act_fc2: FastLinear,
+    // Action-Set Multi-Head Self-Attention block
+    pub attn_ln: FastLayerNorm,
+    pub attn_qkv: FastLinear,
+    pub attn_out: FastLinear,
+    pub act_ffn_ln: FastLayerNorm,
+    pub act_ffn1: FastLinear,
+    pub act_ffn2: FastLinear,
+    // Final action scoring head
+    pub act_score: FastLinear,
     pub act_out: FastLinear,
 }
 
 impl FastNet {
-    pub fn evaluate(
+    /// Evaluates `(v_probs, raw_policy_logits, policy_priors)` for a state and up to 64 candidate actions.
+    pub fn evaluate_with_logits(
         &self,
         state_feat: &[f32; STATE_DIM],
         action_feats: &[[f32; ACTION_DIM]],
         player_count: usize,
-    ) -> ([f32; MAX_PLAYERS], Vec<f32>) {
+    ) -> ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>) {
         let mut ha = [0.0f32; HIDDEN_DIM];
         let mut hb = [0.0f32; HIDDEN_DIM];
-        let mut scratch = [0.0f32; HIDDEN_DIM];
+        let mut s1 = [0.0f32; HIDDEN_DIM];
+        let mut s2 = [0.0f32; HIDDEN_DIM];
 
         self.in_fc.forward(state_feat, &mut ha);
         self.in_ln.forward_in_place(&mut ha);
         gelu_in_place(&mut ha);
-        self.res1.forward(&ha, &mut hb, &mut scratch);
-        self.res2.forward(&hb, &mut ha, &mut scratch);
-        self.res3.forward(&ha, &mut hb, &mut scratch);
-        self.res4.forward(&hb, &mut ha, &mut scratch);
 
+        let mut cur_a = true;
+        for blk in &self.res_blocks {
+            if cur_a {
+                blk.forward(&ha, &mut hb, &mut s1, &mut s2);
+            } else {
+                blk.forward(&hb, &mut ha, &mut s1, &mut s2);
+            }
+            cur_a = !cur_a;
+        }
+        let h_final = if cur_a { &mut ha } else { &mut hb };
+        self.trunk_ln.forward_in_place(h_final);
+
+        // 1. Multiplayer Value Head
         let mut vh = [0.0f32; ACTION_HIDDEN_DIM];
         let mut v_logits = [0.0f32; MAX_PLAYERS];
-        self.val_fc1.forward(&ha, &mut vh);
+        self.val_fc1.forward(h_final, &mut vh);
         gelu_in_place(&mut vh);
         self.val_fc2.forward(&vh, &mut v_logits);
 
@@ -272,98 +551,219 @@ impl FastNet {
             v_probs[i] /= v_sum.max(1e-12);
         }
 
+        let k = action_feats.len();
+        if k == 0 {
+            return (v_probs, Vec::new(), Vec::new());
+        }
+
+        // 2. Project State + Candidate Actions into Action-Set Token Space (K × 128) via batched GEMM
         let mut s_proj = [0.0f32; ACTION_HIDDEN_DIM];
-        self.state_to_act.forward(&ha, &mut s_proj);
+        self.state_to_act.forward(h_final, &mut s_proj);
 
-        let mut logits = Vec::with_capacity(action_feats.len());
-        let mut a_proj = [0.0f32; ACTION_HIDDEN_DIM];
-        let mut a_h = [0.0f32; 64];
-        let mut out_scalar = [0.0f32; 1];
-
-        let mut p_max = f32::NEG_INFINITY;
-        for af in action_feats {
-            self.act_fc1.forward(af, &mut a_proj);
-            self.act_ln1.forward_in_place(&mut a_proj);
-            for i in 0..ACTION_HIDDEN_DIM {
-                a_proj[i] = fast_gelu(a_proj[i] + s_proj[i]);
+        let mut tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        self.act_fc1
+            .forward_batch::<ACTION_DIM, ACTION_HIDDEN_DIM>(action_feats, &mut tokens[..k]);
+        for i in 0..k {
+            self.act_ln1.forward_in_place(&mut tokens[i]);
+            for j in 0..ACTION_HIDDEN_DIM {
+                tokens[i][j] = fast_gelu(tokens[i][j] + s_proj[j]);
             }
-            self.act_fc2.forward(&a_proj, &mut a_h);
-            gelu_in_place(&mut a_h);
-            self.act_out.forward(&a_h, &mut out_scalar);
+        }
+
+        // 3. Action-Set Multi-Head Self-Attention (4 heads × 32 dim) with batched QKV & Out projections
+        let mut ln_tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        for i in 0..k {
+            self.attn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
+        }
+        let mut qkv_buf = [[0.0f32; ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS];
+        self.attn_qkv.forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(
+            &ln_tokens[..k],
+            &mut qkv_buf[..k],
+        );
+
+        let inv_sqrt_d = 1.0 / (ATTN_HEAD_DIM as f32).sqrt();
+        let mut attn_concat = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        let mut scores = [0.0f32; MAX_CANDIDATE_ACTIONS];
+
+        for i in 0..k {
+            for h in 0..ATTN_HEADS {
+                let h_off = h * ATTN_HEAD_DIM;
+                let q = &qkv_buf[i][h_off..h_off + ATTN_HEAD_DIM];
+                let mut smax = f32::NEG_INFINITY;
+                for j in 0..k {
+                    let k_vec = &qkv_buf[j][ACTION_HIDDEN_DIM + h_off..ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
+                    let sc = dot_f32(q, k_vec) * inv_sqrt_d;
+                    scores[j] = sc;
+                    if sc > smax {
+                        smax = sc;
+                    }
+                }
+                let mut ssum = 0.0f32;
+                for j in 0..k {
+                    let e = (scores[j] - smax).exp();
+                    scores[j] = e;
+                    ssum += e;
+                }
+                let inv_s = 1.0 / ssum.max(1e-12);
+                let out_slice = &mut attn_concat[i][h_off..h_off + ATTN_HEAD_DIM];
+                for j in 0..k {
+                    let w = scores[j] * inv_s;
+                    let v_vec = &qkv_buf[j][2 * ACTION_HIDDEN_DIM + h_off..2 * ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
+                    for d in 0..ATTN_HEAD_DIM {
+                        out_slice[d] += w * v_vec[d];
+                    }
+                }
+            }
+        }
+
+        let mut attn_proj = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        self.attn_out.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+            &attn_concat[..k],
+            &mut attn_proj[..k],
+        );
+        for i in 0..k {
+            for d in 0..ACTION_HIDDEN_DIM {
+                tokens[i][d] += attn_proj[i][d];
+            }
+            self.act_ffn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
+        }
+
+        // 4. Batched Action FFN + Final Policy Logits
+        let mut ffn_h = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
+        self.act_ffn1.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+            &ln_tokens[..k],
+            &mut ffn_h[..k],
+        );
+        for i in 0..k {
+            gelu_in_place(&mut ffn_h[i]);
+        }
+        self.act_ffn2.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+            &ffn_h[..k],
+            &mut attn_proj[..k],
+        );
+        for i in 0..k {
+            for d in 0..ACTION_HIDDEN_DIM {
+                tokens[i][d] += attn_proj[i][d];
+            }
+        }
+
+        let mut score_h = [[0.0f32; 64]; MAX_CANDIDATE_ACTIONS];
+        self.act_score
+            .forward_batch::<ACTION_HIDDEN_DIM, 64>(&tokens[..k], &mut score_h[..k]);
+        let mut raw_logits = Vec::with_capacity(k);
+        let mut p_max = f32::NEG_INFINITY;
+        let mut out_scalar = [0.0f32; 1];
+        for i in 0..k {
+            gelu_in_place(&mut score_h[i]);
+            self.act_out.forward(&score_h[i], &mut out_scalar);
             let l = out_scalar[0];
             if l > p_max {
                 p_max = l;
             }
-            logits.push(l);
+            raw_logits.push(l);
         }
 
+        let mut priors = Vec::with_capacity(k);
         let mut p_sum = 0.0f32;
-        for l in &mut logits {
-            *l = (*l - p_max).exp();
-            p_sum += *l;
+        for &l in &raw_logits {
+            let e = (l - p_max).exp();
+            priors.push(e);
+            p_sum += e;
         }
-        for l in &mut logits {
-            *l /= p_sum.max(1e-12);
+        let inv_p = 1.0 / p_sum.max(1e-12);
+        for p in &mut priors {
+            *p *= inv_p;
         }
 
-        (v_probs, logits)
+        (v_probs, raw_logits, priors)
     }
 
-    /// Serialize to compact `LAZ2` binary format (`f16` linear weights + `f32` biases/LayerNorms).
+    /// Convenience wrapper returning `(v_probs, policy_priors)`.
+    #[inline]
+    pub fn evaluate(
+        &self,
+        state_feat: &[f32; STATE_DIM],
+        action_feats: &[[f32; ACTION_DIM]],
+        player_count: usize,
+    ) -> ([f32; MAX_PLAYERS], Vec<f32>) {
+        let (v, _, p) = self.evaluate_with_logits(state_feat, action_feats, player_count);
+        (v, p)
+    }
+
+    /// Serialize to compact `LAZ3` binary format (`f16` linear weights + `f32` biases/LayerNorms).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(2_200_000);
-        buf.extend_from_slice(LAZ2_MAGIC);
+        let mut buf = Vec::with_capacity(8_000_000);
+        buf.extend_from_slice(LAZ3_MAGIC);
         buf.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(HIDDEN_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(ACTION_HIDDEN_DIM as u32).to_le_bytes());
+        buf.extend_from_slice(&(self.res_blocks.len() as u32).to_le_bytes());
         self.in_fc.write_bytes_f16(&mut buf);
         self.in_ln.write_bytes(&mut buf);
-        self.res1.write_bytes_f16(&mut buf);
-        self.res2.write_bytes_f16(&mut buf);
-        self.res3.write_bytes_f16(&mut buf);
-        self.res4.write_bytes_f16(&mut buf);
+        for blk in &self.res_blocks {
+            blk.write_bytes_f16(&mut buf);
+        }
+        self.trunk_ln.write_bytes(&mut buf);
         self.val_fc1.write_bytes_f16(&mut buf);
         self.val_fc2.write_bytes_f16(&mut buf);
         self.state_to_act.write_bytes_f16(&mut buf);
         self.act_fc1.write_bytes_f16(&mut buf);
         self.act_ln1.write_bytes(&mut buf);
-        self.act_fc2.write_bytes_f16(&mut buf);
+        self.attn_ln.write_bytes(&mut buf);
+        self.attn_qkv.write_bytes_f16(&mut buf);
+        self.attn_out.write_bytes_f16(&mut buf);
+        self.act_ffn_ln.write_bytes(&mut buf);
+        self.act_ffn1.write_bytes_f16(&mut buf);
+        self.act_ffn2.write_bytes_f16(&mut buf);
+        self.act_score.write_bytes_f16(&mut buf);
         self.act_out.write_bytes_f16(&mut buf);
         buf
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 20 || &bytes[..4] != LAZ2_MAGIC {
-            return Err("Invalid LAZ2 weights header".to_string());
+        if bytes.len() < 24 || &bytes[..4] != LAZ3_MAGIC {
+            return Err("Invalid LAZ3 weights header".to_string());
         }
         let mut cursor = &bytes[4..];
         let s_dim = read_u32(&mut cursor)? as usize;
         let a_dim = read_u32(&mut cursor)? as usize;
         let h_dim = read_u32(&mut cursor)? as usize;
         let ah_dim = read_u32(&mut cursor)? as usize;
+        let n_blocks = read_u32(&mut cursor)? as usize;
         if s_dim != STATE_DIM
             || a_dim != ACTION_DIM
             || h_dim != HIDDEN_DIM
             || ah_dim != ACTION_HIDDEN_DIM
+            || n_blocks != NUM_RES_BLOCKS
         {
             return Err(format!(
-                "LAZ2 dimension mismatch: file has ({s_dim},{a_dim},{h_dim},{ah_dim}), expected ({STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{ACTION_HIDDEN_DIM})"
+                "LAZ3 dimension mismatch: file has ({s_dim},{a_dim},{h_dim},{ah_dim},{n_blocks}), expected ({STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
             ));
         }
+        let in_fc = FastLinear::read_bytes_f16(&mut cursor)?;
+        let in_ln = FastLayerNorm::read_bytes(&mut cursor)?;
+        let mut res_blocks = Vec::with_capacity(n_blocks);
+        for _ in 0..n_blocks {
+            res_blocks.push(FastResBlock::read_bytes_f16(&mut cursor)?);
+        }
         Ok(Self {
-            in_fc: FastLinear::read_bytes_f16(&mut cursor)?,
-            in_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-            res1: FastResBlock::read_bytes_f16(&mut cursor)?,
-            res2: FastResBlock::read_bytes_f16(&mut cursor)?,
-            res3: FastResBlock::read_bytes_f16(&mut cursor)?,
-            res4: FastResBlock::read_bytes_f16(&mut cursor)?,
+            in_fc,
+            in_ln,
+            res_blocks,
+            trunk_ln: FastLayerNorm::read_bytes(&mut cursor)?,
             val_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
             val_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
             state_to_act: FastLinear::read_bytes_f16(&mut cursor)?,
             act_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
             act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
-            act_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
+            attn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+            attn_qkv: FastLinear::read_bytes_f16(&mut cursor)?,
+            attn_out: FastLinear::read_bytes_f16(&mut cursor)?,
+            act_ffn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+            act_ffn1: FastLinear::read_bytes_f16(&mut cursor)?,
+            act_ffn2: FastLinear::read_bytes_f16(&mut cursor)?,
+            act_score: FastLinear::read_bytes_f16(&mut cursor)?,
             act_out: FastLinear::read_bytes_f16(&mut cursor)?,
         })
     }

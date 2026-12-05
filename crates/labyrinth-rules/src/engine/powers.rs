@@ -4,10 +4,11 @@ use super::actions::{
 };
 use super::scoring::{
     adjust_score, advance_turn, check_victory_after_score, draw_card_for_active_or_exhaust,
-    end_in_draw, reshuffle_discard_if_needed,
+    end_in_draw, reshuffle_discard_if_needed, start_move_for_active,
 };
 use super::{
-    get_inhabited_coords, place_card_in_board, remove_card_from_board, shares_power_with_goal,
+    active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_player_sabotage_protected,
+    is_player_warded, place_card_in_board, remove_card_from_board, shares_power_with_goal,
     update_max_board,
 };
 use crate::graph::{
@@ -35,12 +36,22 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
             return;
         }
     }
-    advance_turn(state);
+    if !state.turn_moved {
+        start_move_for_active(state, AfterMove::EndTurn);
+    } else {
+        advance_turn(state);
+    }
 }
 
 pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
     if is_greed_bonus {
-        advance_turn(state);
+        if !state.turn_moved {
+            start_move_for_active(state, AfterMove::EndTurn);
+        } else {
+            advance_turn(state);
+        }
+    } else if !state.turn_moved {
+        draw_card_for_active_or_exhaust(state, ExhaustionResume::AfterPlayMove);
     } else {
         draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
     }
@@ -103,7 +114,10 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerCharm"));
             };
             let t_idx = target_player_id as usize;
-            if t_idx >= state.players.len() || t_idx == a_idx {
+            if t_idx >= state.players.len()
+                || t_idx == a_idx
+                || is_player_sabotage_protected(state, target_player_id)
+            {
                 return Err(EngineError::IllegalTarget("invalid charm target"));
             }
             let Some(ex) = state.players[t_idx].explorer else {
@@ -113,6 +127,11 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("charm must flip facing"));
             }
             state.players[t_idx].explorer = Some(ExplorerState { pos: ex.pos, facing });
+            let cd = state.ruleset.sabotage_cooldown_turns as u32;
+            if cd > 0 {
+                let n = state.players.len() as u32;
+                state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
+            }
             finish_after_power(state, is_greed_bonus);
             Ok(())
         }
@@ -124,11 +143,7 @@ pub(super) fn apply_power_action(
                 target_player_id: state.active_player_index,
                 controller_player_id: state.active_player_index,
                 steps_remaining: state.ruleset.gusto_steps,
-                after_move: if is_greed_bonus {
-                    AfterMove::EndTurn
-                } else {
-                    AfterMove::FinishPower
-                },
+                after_move: AfterMove::FinishPower { is_greed_bonus },
             });
             Ok(())
         }
@@ -137,9 +152,17 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerCommand"));
             };
             let t_idx = target_player_id as usize;
-            if t_idx >= state.players.len() || t_idx == a_idx || state.players[t_idx].explorer.is_none()
+            if t_idx >= state.players.len()
+                || t_idx == a_idx
+                || state.players[t_idx].explorer.is_none()
+                || is_player_sabotage_protected(state, target_player_id)
             {
                 return Err(EngineError::IllegalTarget("invalid command target"));
+            }
+            let cd = state.ruleset.sabotage_cooldown_turns as u32;
+            if cd > 0 {
+                let n = state.players.len() as u32;
+                state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
             }
             let controller = match state.ruleset.command_controller {
                 CommandController::ActivePlayer => state.active_player_index,
@@ -149,11 +172,7 @@ pub(super) fn apply_power_action(
                 target_player_id,
                 controller_player_id: controller,
                 steps_remaining: state.ruleset.command_steps,
-                after_move: if is_greed_bonus {
-                    AfterMove::EndTurn
-                } else {
-                    AfterMove::FinishPower
-                },
+                after_move: AfterMove::FinishPower { is_greed_bonus },
             });
             Ok(())
         }
@@ -188,10 +207,12 @@ pub(super) fn apply_power_action(
             let mismatch_pts = state.ruleset.mismatch_points;
             let allow_neg = state.ruleset.allow_negative_scores;
             let turn = state.turn;
+            let warded = is_player_warded(state, state.active_player_index);
             for coord in scored_coords {
                 let cid = state.board[&coord].card_id;
                 let matches = shares_power_with_goal(state, &state.players[a_idx], cid);
-                let delta = if matches { match_pts } else { mismatch_pts };
+                let raw_delta = if matches { match_pts } else { mismatch_pts };
+                let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
                 adjust_score(&mut state.players[a_idx], delta, turn, allow_neg);
             }
             if !check_victory_after_score(state, state.active_player_index) {
@@ -207,7 +228,10 @@ pub(super) fn apply_power_action(
             let Some(placed) = state.board.get(&coord) else {
                 return Err(EngineError::IllegalTarget("missing logic card"));
             };
-            if inhabited.contains(&coord) || placed.rotation == rotation {
+            if inhabited.contains(&coord)
+                || placed.rotation == rotation
+                || !is_coord_in_scope(state, coord, state.ruleset.board_modify_scope, &inhabited)
+            {
                 return Err(EngineError::IllegalTarget("invalid logic target"));
             }
             let mut nb = state.board.clone();
@@ -230,7 +254,11 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerBrawn"));
             };
             let inhabited = get_inhabited_coords(state);
-            if !state.board.contains_key(&from) || inhabited.contains(&from) || from == to {
+            if !state.board.contains_key(&from)
+                || inhabited.contains(&from)
+                || from == to
+                || !is_coord_in_scope(state, from, state.ruleset.board_modify_scope, &inhabited)
+            {
                 return Err(EngineError::IllegalTarget("invalid brawn target"));
             }
             let mut without = state.board.clone();
@@ -282,11 +310,14 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerDeviance"));
             };
             let inhabited = get_inhabited_coords(state);
+            let scope = state.ruleset.board_modify_scope;
             if coord_a == coord_b
                 || !state.board.contains_key(&coord_a)
                 || !state.board.contains_key(&coord_b)
                 || inhabited.contains(&coord_a)
                 || inhabited.contains(&coord_b)
+                || !is_coord_in_scope(state, coord_a, scope, &inhabited)
+                || !is_coord_in_scope(state, coord_b, scope, &inhabited)
             {
                 return Err(EngineError::IllegalTarget("invalid deviance targets"));
             }
@@ -320,7 +351,10 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerCreativity"));
             };
             let inhabited = get_inhabited_coords(state);
-            if !state.board.contains_key(&target) || inhabited.contains(&target) {
+            if !state.board.contains_key(&target)
+                || inhabited.contains(&target)
+                || !is_coord_in_scope(state, target, state.ruleset.board_modify_scope, &inhabited)
+            {
                 return Err(EngineError::IllegalTarget("invalid creativity target"));
             }
             let Some(hpos) = state.players[a_idx]
@@ -355,7 +389,10 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::InvalidAction("expected PowerKnowHow"));
             };
             let inhabited = get_inhabited_coords(state);
-            if !state.board.contains_key(&coord) || inhabited.contains(&coord) {
+            if !state.board.contains_key(&coord)
+                || inhabited.contains(&coord)
+                || !is_coord_in_scope(state, coord, state.ruleset.board_modify_scope, &inhabited)
+            {
                 return Err(EngineError::IllegalTarget("invalid know-how target"));
             }
             let mut nb = state.board.clone();
@@ -380,10 +417,11 @@ pub(super) fn apply_power_action(
             }
             let discarded = std::mem::take(&mut state.players[a_idx].hand);
             state.discard_pile.extend(discarded);
+            let draw_n = state.ruleset.luck_draw_count.max(1);
             draw_card_for_active_or_exhaust(
                 state,
                 ExhaustionResume::LuckDraw {
-                    remaining: 3,
+                    remaining: draw_n,
                     is_greed_bonus,
                 },
             );
@@ -419,7 +457,8 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("no goal card"));
             };
             let src = PowerSourceKey::Faith(goal_id);
-            if !state.card(goal_id).has_power(power)
+            let goal_mask = active_goal_power_mask(state, &state.players[a_idx]);
+            if (goal_mask & power.bit()) == 0
                 || !can_chain_into_power(&state.ruleset, pending, src, power)
             {
                 return Err(EngineError::IllegalTarget("illegal faith chain"));

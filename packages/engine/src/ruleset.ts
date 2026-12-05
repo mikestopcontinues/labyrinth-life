@@ -58,6 +58,22 @@ export const rulesetSchema = v.object({
   infinitePlaymat: v.boolean(),
   boardRadiusLimit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10))),
   disabledPowers: v.array(v.picklist(POWER_NAMES)),
+  voidPoints: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-5), v.maxValue(5))),
+  luckDrawCount: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(7))),
+  turnOrderMode: v.optional(v.picklist(['move-then-play', 'play-then-move', 'choice-per-turn'])),
+  boardModifyScope: v.optional(
+    v.picklist(['any-board', 'adjacent-to-any-player', 'adjacent-to-self']),
+  ),
+  placementScope: v.optional(
+    v.picklist(['any-board', 'adjacent-to-any-player', 'adjacent-to-self']),
+  ),
+  sabotageCooldownTurns: v.optional(
+    v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5)),
+  ),
+  avatarSinglePowerGoal: v.optional(v.boolean()),
+  avatarAbilityCharges: v.optional(
+    v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5)),
+  ),
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {

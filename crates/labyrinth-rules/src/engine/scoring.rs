@@ -1,11 +1,13 @@
 use super::actions::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::powers::{enter_greed_play, finish_after_power};
 use super::{
-    get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, shares_power_with_goal,
+    get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_player_warded,
+    shares_power_with_goal,
 };
 use crate::types::{
     ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
-    GameOverReason, GamePhase, GameState, HexCoord, PlayerId, PlayerState, VoidOnEmptyDeck,
+    GameOverReason, GamePhase, GameState, HexCoord, PlayerId, PlayerState, TurnOrderMode,
+    VoidOnEmptyDeck,
 };
 use labyrinth_deck::shuffle_with_rng;
 
@@ -50,6 +52,58 @@ pub(super) fn end_in_draw(state: &mut GameState, reason: GameOverReason) {
     };
 }
 
+pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove) {
+    let active = state.active_player_index;
+    let steps = state
+        .ruleset
+        .steps_per_move
+        .saturating_add(state.bonus_move_steps);
+    state.bonus_move_steps = 0;
+    state.phase = GamePhase::Move(ActiveMoveContext {
+        target_player_id: active,
+        controller_player_id: active,
+        steps_remaining: steps,
+        after_move,
+    });
+}
+
+pub(super) fn start_active_turn(state: &mut GameState) {
+    state.turn_moved = false;
+    state.turn_played_card = false;
+    state.turn_used_avatar = false;
+    state.bonus_move_steps = 0;
+
+    let active_idx = state.active_player_index as usize;
+    match state.ruleset.turn_order_mode {
+        TurnOrderMode::MoveThenPlay => {
+            start_move_for_active(state, AfterMove::PlayCard);
+        }
+        TurnOrderMode::PlayThenMove => {
+            let hand = state.players[active_idx].hand.clone();
+            if !hand.is_empty() && has_any_placement_for_hand(state, &hand) {
+                state.phase = GamePhase::PlayCard {
+                    is_greed_bonus: false,
+                    greed_depth: 0,
+                };
+            } else if !hand.is_empty() && is_maze_sealed_deadlock(state) {
+                end_in_draw(state, GameOverReason::DeadlockTie);
+            } else {
+                start_move_for_active(state, AfterMove::EndTurn);
+            }
+        }
+        TurnOrderMode::ChoicePerTurn => {
+            let hand = state.players[active_idx].hand.clone();
+            if !hand.is_empty() && has_any_placement_for_hand(state, &hand) {
+                state.phase = GamePhase::ChooseTurnOrder;
+            } else if !hand.is_empty() && is_maze_sealed_deadlock(state) {
+                end_in_draw(state, GameOverReason::DeadlockTie);
+            } else {
+                start_move_for_active(state, AfterMove::EndTurn);
+            }
+        }
+    }
+}
+
 pub(super) fn advance_turn(state: &mut GameState) {
     if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ReshuffleDiscard
         && state.draw_pile.is_empty()
@@ -88,12 +142,7 @@ pub(super) fn advance_turn(state: &mut GameState) {
     let next_idx = ((state.active_player_index as usize + 1) % state.players.len()) as PlayerId;
     state.active_player_index = next_idx;
     state.turn += 1;
-    state.phase = GamePhase::Move(ActiveMoveContext {
-        target_player_id: next_idx,
-        controller_player_id: next_idx,
-        steps_remaining: state.ruleset.steps_per_move,
-        after_move: AfterMove::PlayCard,
-    });
+    start_active_turn(state);
 }
 
 pub(super) fn invoke_armageddon(state: &mut GameState, resume: ExhaustionResume) {
@@ -178,12 +227,9 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
         if skip {
             match resume {
                 ExhaustionResume::EndTurn => advance_turn(state),
+                ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
-                    if is_greed_bonus {
-                        advance_turn(state);
-                    } else {
-                        finish_after_power(state, false);
-                    }
+                    finish_after_power(state, is_greed_bonus);
                 }
                 ExhaustionResume::LuckDraw { is_greed_bonus, .. } => {
                     finish_after_power(state, is_greed_bonus);
@@ -226,6 +272,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 
     match resume {
         ExhaustionResume::EndTurn => advance_turn(state),
+        ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
         ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
             finish_after_power(state, is_greed_bonus);
         }
@@ -253,6 +300,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     match mv.after_move {
         AfterMove::PlayCard => {
+            state.turn_moved = true;
             let active_idx = state.active_player_index as usize;
             if state.players[active_idx].hand.is_empty() {
                 draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);
@@ -272,8 +320,11 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
                 greed_depth: 0,
             };
         }
-        AfterMove::FinishPower => finish_after_power(state, false),
-        AfterMove::EndTurn => advance_turn(state),
+        AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
+        AfterMove::EndTurn => {
+            state.turn_moved = true;
+            advance_turn(state);
+        }
     }
 }
 
@@ -304,10 +355,15 @@ pub(super) fn finish_valid_step(
     if let Some(coord) = entered_coord {
         let entered_card_id = state.board[&coord].card_id;
         let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
-        let delta = if matches {
+        let raw_delta = if matches {
             state.ruleset.match_points
         } else {
             state.ruleset.mismatch_points
+        };
+        let delta = if is_player_warded(state, mv.target_player_id) && raw_delta < 0 {
+            0
+        } else {
+            raw_delta
         };
         let allow_neg = state.ruleset.allow_negative_scores;
         let turn = state.turn;

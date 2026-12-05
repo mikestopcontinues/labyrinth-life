@@ -6,18 +6,21 @@ pub use actions::get_legal_actions;
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
-    default_canonical_deck, ActiveMoveContext, AfterMove, CardDef, DeadlockMode,
+    default_canonical_deck, AfterMove, AvatarAbility, BoardModifyScope, CardDef, DeadlockMode,
     DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume, ExplorerState, GameAction,
     GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord, PendingPowerContext, PlacedCard,
-    PlacementOverflowMode, PlayerId, PlayerState, PowerSourceKey, RulesetConfig,
+    PlacementOverflowMode, PlayerId, PlayerState, PowerSourceKey, RulesetConfig, TurnOrderChoice,
 };
-use actions::{get_legal_placements_for_card, has_any_placement_for_hand};
+use actions::{
+    can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
+};
 use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
 use powers::apply_power_action;
 use scoring::{
-    adjust_score, can_invoke_armageddon, end_in_draw, finish_move_phase, finish_valid_step,
-    invoke_armageddon, invoke_sudden_death, reshuffle_discard_if_needed,
-    resolve_void_on_empty_deck,
+    adjust_score, can_invoke_armageddon, check_victory_after_score, end_in_draw,
+    finish_move_phase, finish_valid_step, invoke_armageddon, invoke_sudden_death,
+    reshuffle_discard_if_needed, resolve_void_on_empty_deck, start_active_turn,
+    start_move_for_active,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -44,6 +47,12 @@ pub fn create_game(
 
     let hand_size = ruleset.initial_hand_size as usize;
     let mut players = Vec::with_capacity(player_count);
+    let mut ability_order = AvatarAbility::ALL;
+    let (shuffled_abilities, next_rng) = shuffle_with_rng(&ability_order, rng_state);
+    for (i, &ab) in shuffled_abilities.iter().enumerate() {
+        ability_order[i] = ab;
+    }
+    let rng_state = next_rng;
     for idx in 0..player_count {
         let hand: Vec<CardId> = draw_pile.drain(0..hand_size).collect();
         players.push(PlayerState {
@@ -53,6 +62,10 @@ pub fn create_game(
             hand,
             explorer: None,
             last_score_change_turn: 0,
+            avatar_ability: ability_order[idx % ability_order.len()],
+            avatar_charges: ruleset.avatar_ability_charges,
+            ward_until_turn: 0,
+            sabotage_immune_until_turn: 0,
         });
     }
 
@@ -68,6 +81,10 @@ pub fn create_game(
         active_player_index: 0,
         turn: 0,
         sudden_death: false,
+        turn_moved: false,
+        turn_played_card: false,
+        turn_used_avatar: false,
+        bonus_move_steps: 0,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
     }
@@ -80,7 +97,8 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         | GamePhase::SetupPlace { player_index }
         | GamePhase::SetupExplorer { player_index } => Some(*player_index),
         GamePhase::Move(mv) => Some(mv.controller_player_id),
-        GamePhase::PlayCard { .. }
+        GamePhase::ChooseTurnOrder
+        | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. } => Some(state.active_player_index),
         GamePhase::DrawExhausted {
@@ -110,6 +128,64 @@ pub fn get_uninhabited_coords(state: &GameState) -> Vec<HexCoord> {
         .collect()
 }
 
+pub fn is_coord_in_scope(
+    state: &GameState,
+    coord: HexCoord,
+    scope: BoardModifyScope,
+    inhabited: &HashSet<HexCoord>,
+) -> bool {
+    match scope {
+        BoardModifyScope::AnyBoard => true,
+        BoardModifyScope::AdjacentToAnyPlayer => inhabited
+            .iter()
+            .any(|&inh| crate::hex::hex_distance(coord, inh) == 1),
+        BoardModifyScope::AdjacentToSelf => state.players[state.active_player_index as usize]
+            .explorer
+            .map_or(false, |ex| crate::hex::hex_distance(coord, ex.pos.coord) == 1),
+    }
+}
+
+pub fn get_modifiable_coords(state: &GameState) -> Vec<HexCoord> {
+    let inhabited = get_inhabited_coords(state);
+    let scope = state.ruleset.board_modify_scope;
+    state
+        .board
+        .keys()
+        .copied()
+        .filter(|&c| !inhabited.contains(&c) && is_coord_in_scope(state, c, scope, &inhabited))
+        .collect()
+}
+
+#[inline]
+pub fn active_goal_power_mask(state: &GameState, player: &PlayerState) -> u16 {
+    let Some(goal_id) = player.goal_card_id else {
+        return 0;
+    };
+    let card = state.card(goal_id);
+    if state.ruleset.avatar_single_power_goal {
+        card.powers[0].bit()
+    } else {
+        card.power_mask()
+    }
+}
+
+#[inline]
+pub fn shares_power_with_goal(state: &GameState, player: &PlayerState, card_id: CardId) -> bool {
+    let goal_mask = active_goal_power_mask(state, player);
+    goal_mask != 0 && (goal_mask & state.card(card_id).power_mask()) != 0
+}
+
+#[inline]
+pub fn is_player_warded(state: &GameState, player_id: PlayerId) -> bool {
+    state.players[player_id as usize].ward_until_turn > state.turn
+}
+
+#[inline]
+pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> bool {
+    let p = &state.players[player_id as usize];
+    p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn
+}
+
 pub fn get_leader_ids(state: &GameState) -> Vec<PlayerId> {
     let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
     state
@@ -134,15 +210,6 @@ pub fn get_exhaustion_decider_id(state: &GameState) -> PlayerId {
 }
 
 #[inline]
-pub fn shares_power_with_goal(state: &GameState, player: &PlayerState, card_id: CardId) -> bool {
-    let Some(goal_id) = player.goal_card_id else {
-        return false;
-    };
-    (state.card(goal_id).power_mask() & state.card(card_id).power_mask()) != 0
-}
-
-#[inline]
-
 pub(super) fn place_card_in_board(
     board: &mut BTreeMap<HexCoord, PlacedCard>,
     card_id: CardId,
@@ -202,6 +269,54 @@ pub(super) fn update_max_board(state: &mut GameState) {
     }
 }
 
+fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
+    if !can_use_avatar_ability(state) {
+        return Err(EngineError::InvalidAction("avatar ability unavailable"));
+    }
+    let a_idx = state.active_player_index as usize;
+    let ability = state.players[a_idx].avatar_ability;
+    state.players[a_idx].avatar_charges -= 1;
+    state.turn_used_avatar = true;
+    state.telemetry.avatar_abilities_used += 1;
+
+    match ability {
+        AvatarAbility::QuickStep => {
+            if let GamePhase::Move(ref mut mv) = state.phase {
+                mv.steps_remaining = mv.steps_remaining.saturating_add(2);
+            } else {
+                state.bonus_move_steps = state.bonus_move_steps.saturating_add(2);
+            }
+        }
+        AvatarAbility::FreeReorient => {
+            if let Some(ex) = state.players[a_idx].explorer {
+                state.players[a_idx].explorer = Some(ExplorerState {
+                    pos: ex.pos,
+                    facing: ex.facing.flip(),
+                });
+            }
+        }
+        AvatarAbility::CycleHand => {
+            for _ in 0..2 {
+                reshuffle_discard_if_needed(state);
+                if let Some(drawn) = if state.draw_pile.is_empty() {
+                    None
+                } else {
+                    Some(state.draw_pile.remove(0))
+                } {
+                    state.players[a_idx].hand.push(drawn);
+                } else {
+                    break;
+                }
+            }
+        }
+        AvatarAbility::Ward => {
+            let n = state.players.len() as u32;
+            state.players[a_idx].ward_until_turn = state.turn + n;
+        }
+    }
+    Ok(())
+}
+
 pub fn apply_action(state: &GameState, action: GameAction) -> Result<GameState, EngineError> {
     let mut next = state.clone();
     apply_action_mut(&mut next, action)?;
@@ -249,10 +364,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             let Some(hpos) = state.players[p_idx].hand.iter().position(|&c| c == card_id) else {
                 return Err(EngineError::InvalidAction("card not in hand"));
             };
-            let legal = get_legal_placements_for_card(state, card_id, usize::MAX);
-            let Some(slot) = legal
-                .into_iter()
-                .find(|s| s.coord == coord && s.rotation == rotation)
+            let Some(slot) = validate_single_placement(state, card_id, coord, rotation, true)
             else {
                 return Err(EngineError::IllegalPlacement("illegal setup placement"));
             };
@@ -304,12 +416,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             if all_placed {
                 state.active_player_index = 0;
                 state.turn = 1;
-                state.phase = GamePhase::Move(ActiveMoveContext {
-                    target_player_id: 0,
-                    controller_player_id: 0,
-                    steps_remaining: state.ruleset.steps_per_move,
-                    after_move: AfterMove::PlayCard,
-                });
+                start_active_turn(state);
             } else {
                 state.phase = GamePhase::SetupExplorer {
                     player_index: player_index + 1,
@@ -317,7 +424,37 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             }
             Ok(())
         }
+        GamePhase::ChooseTurnOrder => {
+            if matches!(action, GameAction::UseAvatarAbility) {
+                return apply_avatar_ability(state);
+            }
+            let GameAction::ChooseTurnOrder { order } = action else {
+                return Err(EngineError::InvalidPhase("expected ChooseTurnOrder"));
+            };
+            match order {
+                TurnOrderChoice::MoveFirst => {
+                    start_move_for_active(state, AfterMove::PlayCard);
+                }
+                TurnOrderChoice::PlayFirst => {
+                    let hand = state.players[state.active_player_index as usize]
+                        .hand
+                        .clone();
+                    if has_any_placement_for_hand(state, &hand) {
+                        state.phase = GamePhase::PlayCard {
+                            is_greed_bonus: false,
+                            greed_depth: 0,
+                        };
+                    } else {
+                        start_move_for_active(state, AfterMove::EndTurn);
+                    }
+                }
+            }
+            Ok(())
+        }
         GamePhase::Move(mv) => {
+            if matches!(action, GameAction::UseAvatarAbility) {
+                return apply_avatar_ability(state);
+            }
             let GameAction::StepMove { branch } = action else {
                 return Err(EngineError::InvalidPhase("expected StepMove"));
             };
@@ -336,7 +473,12 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             match step {
                 StepOutcome::DeadEnd => {
                     state.telemetry.dead_ends += 1;
-                    let pen = state.ruleset.dead_end_penalty;
+                    let raw_pen = state.ruleset.dead_end_penalty;
+                    let pen = if is_player_warded(state, mv.target_player_id) && raw_pen < 0 {
+                        0
+                    } else {
+                        raw_pen
+                    };
                     let allow_neg = state.ruleset.allow_negative_scores;
                     let turn = state.turn;
                     adjust_score(&mut state.players[m_idx], pen, turn, allow_neg);
@@ -349,6 +491,20 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 }
                 StepOutcome::Void => {
                     state.telemetry.voids += 1;
+                    let raw_vp = state.ruleset.void_points;
+                    if raw_vp != 0 {
+                        let vp = if is_player_warded(state, mv.target_player_id) && raw_vp < 0 {
+                            0
+                        } else {
+                            raw_vp
+                        };
+                        let allow_neg = state.ruleset.allow_negative_scores;
+                        let turn = state.turn;
+                        adjust_score(&mut state.players[m_idx], vp, turn, allow_neg);
+                        if check_victory_after_score(state, mv.target_player_id) {
+                            return Ok(());
+                        }
+                    }
                     state.players[m_idx].explorer = Some(ExplorerState {
                         pos: ex.pos,
                         facing: ex.facing.flip(),
@@ -416,6 +572,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             is_greed_bonus,
             greed_depth,
         } => {
+            if matches!(action, GameAction::UseAvatarAbility) {
+                return apply_avatar_ability(state);
+            }
             let GameAction::PlayCard {
                 card_id,
                 coord,
@@ -428,10 +587,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             let Some(hpos) = state.players[a_idx].hand.iter().position(|&c| c == card_id) else {
                 return Err(EngineError::InvalidAction("card not in hand"));
             };
-            let legal = get_legal_placements_for_card(state, card_id, usize::MAX);
-            let Some(slot) = legal
-                .into_iter()
-                .find(|s| s.coord == coord && s.rotation == rotation)
+            let Some(slot) = validate_single_placement(state, card_id, coord, rotation, false)
             else {
                 return Err(EngineError::IllegalPlacement("illegal play-card placement"));
             };
@@ -448,6 +604,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             }
             update_max_board(state);
             state.players[a_idx].hand.remove(hpos);
+            state.turn_played_card = true;
             state.phase = GamePhase::ChoosePower {
                 played_card_id: card_id,
                 is_greed_bonus,

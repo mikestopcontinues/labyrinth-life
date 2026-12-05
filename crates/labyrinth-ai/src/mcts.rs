@@ -15,15 +15,17 @@ pub enum AlphaZeroTier {
     Club,
     Expert,
     Master,
+    Oracle,
 }
 
 impl AlphaZeroTier {
-    pub const ALL: [AlphaZeroTier; 5] = [
+    pub const ALL: [AlphaZeroTier; 6] = [
         AlphaZeroTier::Novice,
         AlphaZeroTier::Casual,
         AlphaZeroTier::Club,
         AlphaZeroTier::Expert,
         AlphaZeroTier::Master,
+        AlphaZeroTier::Oracle,
     ];
 
     pub fn from_difficulty_str(s: &str) -> Option<Self> {
@@ -33,6 +35,7 @@ impl AlphaZeroTier {
             "az-club" => Some(Self::Club),
             "az-expert" | "alphazero" => Some(Self::Expert),
             "az-master" => Some(Self::Master),
+            "az-oracle" => Some(Self::Oracle),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl AlphaZeroTier {
             Self::Club => "az-club",
             Self::Expert => "az-expert",
             Self::Master => "az-master",
+            Self::Oracle => "az-oracle",
         }
     }
 
@@ -53,41 +57,73 @@ impl AlphaZeroTier {
                 simulations: 0,
                 determinizations: 1,
                 c_puct: 1.4,
+                fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 1.35,
+                use_gumbel: false,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
             },
             Self::Casual => MctsConfig {
                 simulations: 12,
                 determinizations: 1,
                 c_puct: 1.4,
+                fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
-                temperature: 0.70,
+                temperature: 0.65,
+                use_gumbel: false,
+                gumbel_top_k: 12,
+                gumbel_noise: false,
             },
             Self::Club => MctsConfig {
-                simulations: 40,
+                simulations: 48,
                 determinizations: 1,
                 c_puct: 1.4,
+                fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
-                temperature: 0.30,
+                temperature: 0.25,
+                use_gumbel: true,
+                gumbel_top_k: 12,
+                gumbel_noise: false,
             },
             Self::Expert => MctsConfig {
                 simulations: 96,
                 determinizations: 2,
                 c_puct: 1.4,
+                fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
-                temperature: 0.08,
+                temperature: 0.05,
+                use_gumbel: true,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
             },
             Self::Master => MctsConfig {
-                simulations: 160,
+                simulations: 240,
                 determinizations: 2,
                 c_puct: 1.4,
+                fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
+                use_gumbel: true,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
+            },
+            Self::Oracle => MctsConfig {
+                simulations: 384,
+                determinizations: 2,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                dirichlet_alpha: 0.35,
+                dirichlet_eps: 0.0,
+                temperature: 0.0,
+                use_gumbel: true,
+                gumbel_top_k: 16,
+                gumbel_noise: false,
             },
         }
     }
@@ -97,23 +133,34 @@ impl AlphaZeroTier {
 pub struct MctsConfig {
     /// Simulations per determinization (`0` = Policy-Only Novice mode: 1 network eval, no tree search).
     pub simulations: usize,
-    /// Number of independent Root Determinizations (ISMCTS) to average visits across (`>= 1`).
+    /// Number of independent Root Determinizations (ISMCTS) to average across (`>= 1`).
     pub determinizations: usize,
     pub c_puct: f32,
+    /// Parent-value First-Play Urgency (FPU) reduction for unvisited interior children.
+    pub fpu_reduction: f32,
     pub dirichlet_alpha: f32,
     pub dirichlet_eps: f32,
     pub temperature: f32,
+    /// When `true`, uses Gumbel Top-k Sequential Halving + completed-Q policy improvement target.
+    pub use_gumbel: bool,
+    pub gumbel_top_k: usize,
+    /// Add Gumbel(0, 1) exploration noise at root (true in self-play, false in deterministic eval).
+    pub gumbel_noise: bool,
 }
 
 impl Default for MctsConfig {
     fn default() -> Self {
         Self {
-            simulations: 48,
+            simulations: 64,
             determinizations: 1,
-            c_puct: 1.5,
+            c_puct: 1.45,
+            fpu_reduction: 0.24,
             dirichlet_alpha: 0.35,
             dirichlet_eps: 0.25,
             temperature: 1.0,
+            use_gumbel: true,
+            gumbel_top_k: 16,
+            gumbel_noise: true,
         }
     }
 }
@@ -154,6 +201,86 @@ impl MctsNode {
             expanded: terminal_values.is_some(),
             terminal_values,
         }
+    }
+}
+
+/// Optional within-turn tree cache enabling zero-waste subtree reuse across consecutive phases
+/// of the same player's turn (`ChooseTurnOrder -> PlayCard -> ChoosePower -> ResolvePower`)
+/// whenever no hidden cards have been drawn or revealed.
+#[derive(Default)]
+pub struct MctsSession {
+    trees: Vec<CachedTree>,
+    last_actor: Option<PlayerId>,
+    last_turn: u32,
+    last_draw_len: usize,
+    last_discard_len: usize,
+    last_goal: Option<labyrinth_deck::CardId>,
+}
+
+struct CachedTree {
+    nodes: Vec<MctsNode>,
+    root_idx: usize,
+}
+
+impl MctsSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.trees.clear();
+        self.last_actor = None;
+    }
+
+    /// Call right after `chosen_action` is applied to advance cached subtrees cleanly.
+    pub fn advance_after_action(&mut self, prev_state: &GameState, chosen_action: GameAction, next_state: &GameState) {
+        let prev_actor = get_acting_player_index(prev_state);
+        let next_actor = get_acting_player_index(next_state);
+        if prev_actor != next_actor
+            || prev_state.turn != next_state.turn
+            || prev_state.draw_pile.len() != next_state.draw_pile.len()
+            || prev_state.discard_pile.len() != next_state.discard_pile.len()
+        {
+            self.clear();
+            return;
+        }
+        if let Some(pid) = next_actor {
+            let prev_goal = prev_state.players[pid as usize].goal_card_id;
+            let next_goal = next_state.players[pid as usize].goal_card_id;
+            if prev_goal != next_goal {
+                self.clear();
+                return;
+            }
+            let mut next_trees = Vec::with_capacity(self.trees.len());
+            for mut t in self.trees.drain(..) {
+                let r = &t.nodes[t.root_idx];
+                if let Some(slot) = r.actions.iter().position(|&a| a == chosen_action) {
+                    if let Some(child_idx) = r.children[slot] {
+                        if t.nodes[child_idx].state.phase == next_state.phase {
+                            t.root_idx = child_idx;
+                            next_trees.push(t);
+                        }
+                    }
+                }
+            }
+            self.trees = next_trees;
+            self.last_actor = Some(pid);
+            self.last_turn = next_state.turn;
+            self.last_draw_len = next_state.draw_pile.len();
+            self.last_discard_len = next_state.discard_pile.len();
+            self.last_goal = next_goal;
+        } else {
+            self.clear();
+        }
+    }
+
+    fn matches_state(&self, state: &GameState, actor: PlayerId) -> bool {
+        !self.trees.is_empty()
+            && self.last_actor == Some(actor)
+            && self.last_turn == state.turn
+            && self.last_draw_len == state.draw_pile.len()
+            && self.last_discard_len == state.discard_pile.len()
+            && self.last_goal == state.players[actor as usize].goal_card_id
     }
 }
 
@@ -231,6 +358,14 @@ pub fn abs_to_ego(abs: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f3
         ego[rel] = abs[pid];
     }
     ego
+}
+
+#[inline]
+fn sample_gumbel(rng_state: &mut u32) -> f32 {
+    let (ns, u) = next_rng(*rng_state);
+    *rng_state = ns;
+    let u = (u as f32).clamp(1e-6, 1.0 - 1e-6);
+    -(-u.ln()).ln()
 }
 
 fn sample_gamma_approx(alpha: f32, rng_state: &mut u32) -> f32 {
@@ -317,18 +452,145 @@ fn select_index_from_weights(weights_in: &[f32], temperature: f32, rng_state: &m
     k - 1
 }
 
+#[inline]
+fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameState {
+    let mut next_state = apply_action(parent_state, action).expect("candidate action must be legal");
+    let mut auto_steps = 0u8;
+    while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
+        let forced = get_legal_actions(&next_state, 2);
+        if forced.len() == 1 {
+            apply_action_mut(&mut next_state, forced[0]).expect("forced action must be legal");
+            auto_steps += 1;
+        } else {
+            break;
+        }
+    }
+    next_state
+}
+
+fn simulate_from_child(
+    nodes: &mut Vec<MctsNode>,
+    root_idx: usize,
+    first_slot: usize,
+    n: usize,
+    net: &FastNet,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+) {
+    let mut path: Vec<usize> = Vec::with_capacity(16);
+    path.push(root_idx);
+
+    let mut curr = if let Some(child_idx) = nodes[root_idx].children[first_slot] {
+        child_idx
+    } else {
+        let action = nodes[root_idx].actions[first_slot];
+        let next_state = advance_forced_child(&nodes[root_idx].state, action);
+        let new_idx = nodes.len();
+        nodes.push(MctsNode::new(next_state));
+        nodes[root_idx].children[first_slot] = Some(new_idx);
+        new_idx
+    };
+
+    // Descend interior nodes via Multiplayer PUCT + Parent-Value FPU Reduction
+    loop {
+        path.push(curr);
+        if nodes[curr].terminal_values.is_some()
+            || !nodes[curr].expanded
+            || nodes[curr].actions.is_empty()
+        {
+            break;
+        }
+        let actor = nodes[curr].actor_id.unwrap() as usize;
+        let visits = nodes[curr].visits.max(1) as f32;
+        let parent_sqrt = visits.sqrt();
+        let parent_q = nodes[curr].value_sum[actor] / visits;
+        let fpu_q = (parent_q - cfg.fpu_reduction).clamp(0.0, 1.0);
+
+        let mut best_slot = 0usize;
+        let mut best_ucb = f32::NEG_INFINITY;
+        for (i, &prior) in nodes[curr].priors.iter().enumerate() {
+            let (q, cv) = match nodes[curr].children[i] {
+                Some(c_idx) => {
+                    let cn = &nodes[c_idx];
+                    if cn.visits > 0 {
+                        (cn.value_sum[actor] / (cn.visits as f32), cn.visits)
+                    } else {
+                        (fpu_q, 0)
+                    }
+                }
+                None => (fpu_q, 0),
+            };
+            let u = cfg.c_puct * prior * parent_sqrt / (1.0 + cv as f32);
+            let sc = q + u;
+            if sc > best_ucb {
+                best_ucb = sc;
+                best_slot = i;
+            }
+        }
+
+        if let Some(next_idx) = nodes[curr].children[best_slot] {
+            curr = next_idx;
+        } else {
+            let action = nodes[curr].actions[best_slot];
+            let next_state = advance_forced_child(&nodes[curr].state, action);
+            let new_idx = nodes.len();
+            nodes.push(MctsNode::new(next_state));
+            nodes[curr].children[best_slot] = Some(new_idx);
+            curr = new_idx;
+            path.push(curr);
+            break;
+        }
+    }
+
+    // Expand & evaluate leaf
+    let leaf_vals = if let Some(tv) = nodes[curr].terminal_values {
+        tv
+    } else {
+        let leaf_actor = nodes[curr].actor_id.unwrap();
+        let cand = get_candidate_actions(&nodes[curr].state, rng_state);
+        let sf = encode_state(&nodes[curr].state);
+        let af = encode_actions(&nodes[curr].state, &cand);
+        let (ev, _, priors) = net.evaluate_with_logits(&sf, &af, n);
+        nodes[curr].actions = cand;
+        nodes[curr].children = vec![None; nodes[curr].actions.len()];
+        nodes[curr].priors = priors;
+        nodes[curr].expanded = true;
+        ego_to_abs(&ev, leaf_actor, n)
+    };
+
+    // Multiplayer backup
+    for &node_idx in &path {
+        nodes[node_idx].visits += 1;
+        for p in 0..n {
+            nodes[node_idx].value_sum[p] += leaf_vals[p];
+        }
+    }
+}
+
+#[inline]
+fn sigma_q(q: f32, max_visits: f32) -> f32 {
+    const C_VISIT: f32 = 50.0;
+    const C_SCALE: f32 = 1.0;
+    (C_VISIT + max_visits) * C_SCALE * q
+}
+
+/// Runs one determinized tree (reusing `existing_tree` if present) and returns:
+/// `(visit_counts, q_sums, q_counts, updated_tree)`.
 fn run_single_determinized_tree(
+    existing_tree: Option<CachedTree>,
     det_root: GameState,
     root_actor: PlayerId,
     root_actions: &[GameAction],
     ego_v: [f32; MAX_PLAYERS],
+    root_logits: &[f32],
     mut root_priors: Vec<f32>,
     net: &FastNet,
     cfg: &MctsConfig,
     rng_state: &mut u32,
-) -> Vec<f32> {
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree) {
     let n = det_root.players.len();
-    if cfg.dirichlet_eps > 0.0 {
+    let k = root_actions.len();
+    if !cfg.use_gumbel && cfg.dirichlet_eps > 0.0 {
         add_dirichlet_noise(
             &mut root_priors,
             cfg.dirichlet_alpha,
@@ -337,126 +599,172 @@ fn run_single_determinized_tree(
         );
     }
 
-    let mut nodes: Vec<MctsNode> = Vec::with_capacity(cfg.simulations + 2);
-    let mut root = MctsNode::new(det_root);
-    root.actions = root_actions.to_vec();
-    root.children = vec![None; root.actions.len()];
-    root.priors = root_priors;
-    root.expanded = true;
-    root.visits = 1;
-    root.value_sum = ego_to_abs(&ego_v, root_actor, n);
-    nodes.push(root);
-
-    for _ in 0..cfg.simulations {
-        let mut path: Vec<usize> = Vec::with_capacity(16);
-        let mut curr = 0usize;
-
-        // 1. Selection via multiplayer PUCT
-        loop {
-            path.push(curr);
-            if nodes[curr].terminal_values.is_some()
-                || !nodes[curr].expanded
-                || nodes[curr].actions.is_empty()
-            {
-                break;
+    let (mut nodes, root_idx) = if let Some(mut ct) = existing_tree {
+        // Ensure cached root is expanded and aligned with `root_actions`
+        let r = &mut ct.nodes[ct.root_idx];
+        if !r.expanded || r.actions.len() != k {
+            r.actions = root_actions.to_vec();
+            r.children = vec![None; k];
+            r.priors = root_priors;
+            r.expanded = true;
+            if r.visits == 0 {
+                r.visits = 1;
+                r.value_sum = ego_to_abs(&ego_v, root_actor, n);
             }
-            let actor = nodes[curr].actor_id.unwrap() as usize;
-            let parent_sqrt = ((nodes[curr].visits.max(1)) as f32).sqrt();
-            let mut best_child_slot = 0usize;
-            let mut best_ucb = f32::NEG_INFINITY;
+        } else {
+            r.priors = root_priors;
+        }
+        (ct.nodes, ct.root_idx)
+    } else {
+        let mut nodes: Vec<MctsNode> = Vec::with_capacity(cfg.simulations + 4);
+        let mut root = MctsNode::new(det_root);
+        root.actions = root_actions.to_vec();
+        root.children = vec![None; k];
+        root.priors = root_priors;
+        root.expanded = true;
+        root.visits = 1;
+        root.value_sum = ego_to_abs(&ego_v, root_actor, n);
+        nodes.push(root);
+        (nodes, 0)
+    };
 
-            for (i, &prior) in nodes[curr].priors.iter().enumerate() {
-                let (q, child_visits) = match nodes[curr].children[i] {
-                    Some(c_idx) => {
-                        let cn = &nodes[c_idx];
-                        let cv = cn.visits;
-                        let q_val = if cv > 0 {
-                            cn.value_sum[actor] / (cv as f32)
-                        } else {
-                            1.0 / (n as f32)
-                        };
-                        (q_val, cv)
-                    }
-                    None => (1.0 / (n as f32), 0),
-                };
-                let u = cfg.c_puct * prior * parent_sqrt / (1.0 + child_visits as f32);
-                let score = q + u;
-                if score > best_ucb {
-                    best_ucb = score;
-                    best_child_slot = i;
-                }
-            }
+    let actor_u = root_actor as usize;
 
-            if let Some(next_idx) = nodes[curr].children[best_child_slot] {
-                curr = next_idx;
-            } else {
-                let action = nodes[curr].actions[best_child_slot];
-                let mut next_state = apply_action(&nodes[curr].state, action)
-                    .expect("candidate action must be legal");
-                // Collapse forced 1-action transitions
-                let mut auto_steps = 0u8;
-                while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
-                    let forced = get_legal_actions(&next_state, 2);
-                    if forced.len() == 1 {
-                        apply_action_mut(&mut next_state, forced[0])
-                            .expect("forced action must be legal");
-                        auto_steps += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let new_idx = nodes.len();
-                nodes.push(MctsNode::new(next_state));
-                nodes[curr].children[best_child_slot] = Some(new_idx);
-                curr = new_idx;
-                path.push(curr);
-                break;
+    if cfg.use_gumbel && k > 1 && cfg.simulations >= 4 {
+        // Gumbel Top-k Sequential Halving (Danihelka et al., ICLR 2022)
+        let mut gumbel = vec![0.0f32; k];
+        if cfg.gumbel_noise {
+            for g in &mut gumbel {
+                *g = sample_gumbel(rng_state);
             }
         }
+        let mut candidates: Vec<usize> = (0..k).collect();
+        candidates.sort_by(|&a, &b| {
+            (gumbel[b] + root_logits[b]).total_cmp(&(gumbel[a] + root_logits[a]))
+        });
+        let m_init = cfg.gumbel_top_k.min(k).max(2);
+        candidates.truncate(m_init);
 
-        // 2. Expansion & Evaluation
-        let leaf_vals = if let Some(tv) = nodes[curr].terminal_values {
-            tv
-        } else {
-            let leaf_actor = nodes[curr].actor_id.unwrap();
-            let cand = get_candidate_actions(&nodes[curr].state, rng_state);
-            let sf = encode_state(&nodes[curr].state);
-            let af = encode_actions(&nodes[curr].state, &cand);
-            let (ev, priors) = net.evaluate(&sf, &af, n);
-            nodes[curr].actions = cand;
-            nodes[curr].children = vec![None; nodes[curr].actions.len()];
-            nodes[curr].priors = priors;
-            nodes[curr].expanded = true;
-            ego_to_abs(&ev, leaf_actor, n)
-        };
+        let phases = ((m_init as f32).log2().ceil() as usize).max(1);
+        let mut sims_used = 0usize;
+        let mut active = candidates;
 
-        // 3. Multiplayer Backup
-        for &node_idx in &path {
-            nodes[node_idx].visits += 1;
-            for p in 0..n {
-                nodes[node_idx].value_sum[p] += leaf_vals[p];
+        for phase in 0..phases {
+            if active.len() <= 1 || sims_used >= cfg.simulations {
+                break;
+            }
+            let rem_phases = phases - phase;
+            let rem_sims = cfg.simulations - sims_used;
+            let phase_budget = (rem_sims / rem_phases).max(active.len());
+            let visits_per_cand = (phase_budget / active.len()).max(1);
+
+            for _ in 0..visits_per_cand {
+                for &slot in &active {
+                    if sims_used >= cfg.simulations {
+                        break;
+                    }
+                    simulate_from_child(&mut nodes, root_idx, slot, n, net, cfg, rng_state);
+                    sims_used += 1;
+                }
+            }
+
+            // Halve active candidates by g + logit + sigma(Q)
+            let max_v = active
+                .iter()
+                .map(|&s| {
+                    nodes[root_idx].children[s]
+                        .map(|c| nodes[c].visits)
+                        .unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(1) as f32;
+
+            active.sort_by(|&a, &b| {
+                let qa = nodes[root_idx].children[a]
+                    .and_then(|c| {
+                        let cn = &nodes[c];
+                        (cn.visits > 0).then(|| cn.value_sum[actor_u] / (cn.visits as f32))
+                    })
+                    .unwrap_or(ego_v[0]);
+                let qb = nodes[root_idx].children[b]
+                    .and_then(|c| {
+                        let cn = &nodes[c];
+                        (cn.visits > 0).then(|| cn.value_sum[actor_u] / (cn.visits as f32))
+                    })
+                    .unwrap_or(ego_v[0]);
+                let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v);
+                let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v);
+                sb.total_cmp(&sa)
+            });
+            let next_len = (active.len() / 2).max(1);
+            active.truncate(next_len);
+        }
+
+        // Spend any remaining sims on the winning finalist(s)
+        while sims_used < cfg.simulations && !active.is_empty() {
+            let slot = active[sims_used % active.len()];
+            simulate_from_child(&mut nodes, root_idx, slot, n, net, cfg, rng_state);
+            sims_used += 1;
+        }
+    } else {
+        // Standard Multiplayer PUCT with Parent-Value FPU Reduction
+        for _ in 0..cfg.simulations {
+            let visits = nodes[root_idx].visits.max(1) as f32;
+            let parent_sqrt = visits.sqrt();
+            let parent_q = nodes[root_idx].value_sum[actor_u] / visits;
+            let fpu_q = (parent_q - cfg.fpu_reduction * 0.75).clamp(0.0, 1.0);
+
+            let mut best_slot = 0usize;
+            let mut best_ucb = f32::NEG_INFINITY;
+            for (i, &prior) in nodes[root_idx].priors.iter().enumerate() {
+                let (q, cv) = match nodes[root_idx].children[i] {
+                    Some(c_idx) => {
+                        let cn = &nodes[c_idx];
+                        if cn.visits > 0 {
+                            (cn.value_sum[actor_u] / (cn.visits as f32), cn.visits)
+                        } else {
+                            (fpu_q, 0)
+                        }
+                    }
+                    None => (fpu_q, 0),
+                };
+                let u = cfg.c_puct * prior * parent_sqrt / (1.0 + cv as f32);
+                let sc = q + u;
+                if sc > best_ucb {
+                    best_ucb = sc;
+                    best_slot = i;
+                }
+            }
+            simulate_from_child(&mut nodes, root_idx, best_slot, n, net, cfg, rng_state);
+        }
+    }
+
+    let r = &nodes[root_idx];
+    let mut visits = vec![0.0f32; k];
+    let mut q_sums = vec![0.0f32; k];
+    let mut q_counts = vec![0.0f32; k];
+    for i in 0..k {
+        if let Some(c_idx) = r.children[i] {
+            let cn = &nodes[c_idx];
+            if cn.visits > 0 {
+                let v = cn.visits as f32;
+                visits[i] = v;
+                q_sums[i] = cn.value_sum[actor_u];
+                q_counts[i] = v;
             }
         }
     }
 
-    let root_node = &nodes[0];
-    (0..root_node.actions.len())
-        .map(|i| {
-            root_node.children[i]
-                .map(|c| nodes[c].visits as f32)
-                .unwrap_or(0.0)
-        })
-        .collect()
+    (visits, q_sums, q_counts, CachedTree { nodes, root_idx })
 }
 
-/// Runs fair Information-Set Determinized Multiplayer PUCT MCTS from `root_state`.
-/// - When `cfg.simulations == 0`, runs fast Policy-Only sampling (Novice mode).
-/// - When `cfg.determinizations > 1`, averages root visit counts across multiple fair worlds.
-pub fn run_mcts(
+/// Runs fair Information-Set Determinized Multiplayer MCTS (with optional within-turn subtree reuse).
+pub fn run_mcts_with_session(
     root_state: &GameState,
     net: &FastNet,
     cfg: &MctsConfig,
     rng_state: &mut u32,
+    mut session: Option<&mut MctsSession>,
 ) -> SearchResult {
     let n = root_state.players.len();
     let root_actor = get_acting_player_index(root_state).expect("non-terminal state");
@@ -474,7 +782,8 @@ pub fn run_mcts(
         };
     }
 
-    let (ego_v, root_priors) = net.evaluate(&root_state_feat, &root_action_feats, n);
+    let (ego_v, root_logits, root_priors) =
+        net.evaluate_with_logits(&root_state_feat, &root_action_feats, n);
 
     // Policy-Only fast mode (Novice difficulty: 0 tree simulations)
     if cfg.simulations == 0 {
@@ -491,13 +800,31 @@ pub fn run_mcts(
     let k = root_actions.len();
     let dets = cfg.determinizations.max(1);
     let mut agg_visits = vec![0.0f32; k];
+    let mut agg_q_sum = vec![0.0f32; k];
+    let mut agg_q_cnt = vec![0.0f32; k];
+
+    let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
+        if sess.matches_state(root_state, root_actor) {
+            std::mem::take(&mut sess.trees)
+        } else {
+            sess.clear();
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut new_trees = Vec::with_capacity(dets);
     for _ in 0..dets {
+        let cached = reusable.pop();
         let det_root = determinize_hidden_info(root_state, root_actor, rng_state);
-        let visits = run_single_determinized_tree(
+        let (visits, qs, qc, tree) = run_single_determinized_tree(
+            cached,
             det_root,
             root_actor,
             &root_actions,
             ego_v,
+            &root_logits,
             root_priors.clone(),
             net,
             cfg,
@@ -505,16 +832,102 @@ pub fn run_mcts(
         );
         for i in 0..k {
             agg_visits[i] += visits[i];
+            agg_q_sum[i] += qs[i];
+            agg_q_cnt[i] += qc[i];
         }
+        new_trees.push(tree);
     }
 
-    let sum_v: f32 = agg_visits.iter().sum();
-    let visit_policy: Vec<f32> = if sum_v > 0.0 {
-        agg_visits.iter().map(|&v| v / sum_v).collect()
+    if let Some(sess) = session {
+        sess.trees = new_trees;
+        sess.last_actor = Some(root_actor);
+        sess.last_turn = root_state.turn;
+        sess.last_draw_len = root_state.draw_pile.len();
+        sess.last_discard_len = root_state.discard_pile.len();
+        sess.last_goal = root_state.players[root_actor as usize].goal_card_id;
+    }
+
+    // Compute completed-Q improved policy target when Gumbel is enabled, or visit-distribution otherwise
+    let (visit_policy, chosen_idx) = if cfg.use_gumbel {
+        let total_v: f32 = agg_visits.iter().sum();
+        let mut weighted_q_sum = 0.0f32;
+        let mut visited_prior_sum = 0.0f32;
+        let mut max_v = 0.0f32;
+        for i in 0..k {
+            if agg_q_cnt[i] > 0.0 {
+                let qi = agg_q_sum[i] / agg_q_cnt[i];
+                weighted_q_sum += root_priors[i] * qi;
+                visited_prior_sum += root_priors[i];
+                if agg_visits[i] > max_v {
+                    max_v = agg_visits[i];
+                }
+            }
+        }
+        let v_mix = if visited_prior_sum > 1e-6 {
+            (ego_v[0] + total_v * (weighted_q_sum / visited_prior_sum)) / (1.0 + total_v)
+        } else {
+            ego_v[0]
+        };
+
+        let mut imp_logits = Vec::with_capacity(k);
+        let mut lmax = f32::NEG_INFINITY;
+        for i in 0..k {
+            let cq = if agg_q_cnt[i] > 0.0 {
+                agg_q_sum[i] / agg_q_cnt[i]
+            } else {
+                v_mix
+            };
+            let l = root_logits[i] + sigma_q(cq, max_v);
+            if l > lmax {
+                lmax = l;
+            }
+            imp_logits.push(l);
+        }
+
+        let mut policy = Vec::with_capacity(k);
+        let mut psum = 0.0f32;
+        for &l in &imp_logits {
+            let e = (l - lmax).exp();
+            policy.push(e);
+            psum += e;
+        }
+        let inv_p = 1.0 / psum.max(1e-12);
+        for p in &mut policy {
+            *p *= inv_p;
+        }
+
+        // For deterministic/low-temp selection, pick the visited action with highest completed score
+        let chosen = if cfg.temperature <= 0.05 {
+            let mut best_i = 0usize;
+            let mut best_s = f32::NEG_INFINITY;
+            for i in 0..k {
+                if agg_q_cnt[i] > 0.0 {
+                    let s = imp_logits[i];
+                    if s > best_s {
+                        best_s = s;
+                        best_i = i;
+                    }
+                }
+            }
+            if best_s == f32::NEG_INFINITY {
+                select_index_from_weights(&policy, 0.0, rng_state)
+            } else {
+                best_i
+            }
+        } else {
+            select_index_from_weights(&policy, cfg.temperature, rng_state)
+        };
+        (policy, chosen)
     } else {
-        vec![1.0 / (k as f32); k]
+        let sum_v: f32 = agg_visits.iter().sum();
+        let policy: Vec<f32> = if sum_v > 0.0 {
+            agg_visits.iter().map(|&v| v / sum_v).collect()
+        } else {
+            vec![1.0 / (k as f32); k]
+        };
+        let chosen = select_index_from_weights(&agg_visits, cfg.temperature, rng_state);
+        (policy, chosen)
     };
-    let chosen_idx = select_index_from_weights(&agg_visits, cfg.temperature, rng_state);
 
     SearchResult {
         chosen_action: root_actions[chosen_idx],
@@ -523,4 +936,15 @@ pub fn run_mcts(
         visit_policy,
         root_actor,
     }
+}
+
+/// Stateless convenience entrypoint (no cross-turn session reuse).
+#[inline]
+pub fn run_mcts(
+    root_state: &GameState,
+    net: &FastNet,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+) -> SearchResult {
+    run_mcts_with_session(root_state, net, cfg, rng_state, None)
 }

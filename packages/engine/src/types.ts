@@ -107,8 +107,14 @@ export type AiDifficulty =
   | 'az-casual'
   | 'az-club'
   | 'az-expert'
-  | 'az-master';
+  | 'az-master'
+  | 'az-oracle';
 export type PlayerControl = 'human' | AiDifficulty;
+
+export type AvatarAbility = 'quick-step' | 'free-reorient' | 'cycle-hand' | 'ward';
+export type TurnOrderMode = 'move-then-play' | 'play-then-move' | 'choice-per-turn';
+export type TurnOrderChoice = 'move-first' | 'play-first';
+export type BoardModifyScope = 'any-board' | 'adjacent-to-any-player' | 'adjacent-to-self';
 
 export type PlayerConfig = {
   readonly name: string;
@@ -127,6 +133,10 @@ export type PlayerState = {
   readonly explorer: ExplorerState | null;
   /** Track turn number when player most recently reached their current score (for tie-breaks). */
   readonly lastScoreChangeTurn: number;
+  readonly avatarAbility?: AvatarAbility;
+  readonly avatarCharges?: number;
+  readonly wardUntilTurn?: number;
+  readonly sabotageImmuneUntilTurn?: number;
 };
 
 export type PowerSourceKey =
@@ -142,7 +152,7 @@ export type ActiveMoveContext = {
   readonly controllerPlayerId: number;
   readonly stepsRemaining: number;
   /** What phase to resume once movement finishes. */
-  readonly afterMove: 'play-card' | 'finish-power' | 'end-turn';
+  readonly afterMove: 'play-card' | 'finish-power' | 'finish-greed-power' | 'end-turn';
 };
 
 export type PendingPowerContext = {
@@ -161,6 +171,7 @@ export type GamePhase =
   | { readonly kind: 'setup-goal'; readonly playerIndex: number }
   | { readonly kind: 'setup-place'; readonly playerIndex: number }
   | { readonly kind: 'setup-explorer'; readonly playerIndex: number }
+  | { readonly kind: 'choose-turn-order' }
   | { readonly kind: 'move'; readonly move: ActiveMoveContext }
   | {
       readonly kind: 'play-card';
@@ -186,6 +197,7 @@ export type GamePhase =
       /** Resume point after resolving deck exhaustion. */
       readonly resume:
         | { readonly kind: 'end-turn' }
+        | { readonly kind: 'after-play-move' }
         | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
         | {
             readonly kind: 'void-goal';
@@ -206,6 +218,8 @@ export type GameAction =
       readonly rotation: EdgeIdx;
     }
   | { readonly type: 'setup-explorer'; readonly pos: TilePos; readonly facing: Facing }
+  | { readonly type: 'choose-turn-order'; readonly order: TurnOrderChoice }
+  | { readonly type: 'use-avatar-ability' }
   | { readonly type: 'step-move'; readonly branch?: Portal }
   | {
       readonly type: 'play-card';
@@ -349,6 +363,14 @@ export type RulesetConfig = {
   readonly boardRadiusLimit: number | null;
   /** Optional list of disabled powers (forced to fizzle) for A/B balance experiments. */
   readonly disabledPowers: readonly PowerName[];
+  readonly voidPoints?: number;
+  readonly luckDrawCount?: number;
+  readonly turnOrderMode?: TurnOrderMode;
+  readonly boardModifyScope?: BoardModifyScope;
+  readonly placementScope?: BoardModifyScope;
+  readonly sabotageCooldownTurns?: number;
+  readonly avatarSinglePowerGoal?: boolean;
+  readonly avatarAbilityCharges?: number;
 };
 
 export type GameState = {
@@ -364,6 +386,10 @@ export type GameState = {
   readonly activePlayerIndex: number;
   readonly turn: number;
   readonly suddenDeath: boolean;
+  readonly turnMoved?: boolean;
+  readonly turnPlayedCard?: boolean;
+  readonly turnUsedAvatar?: boolean;
+  readonly bonusMoveSteps?: number;
   readonly phase: GamePhase;
   readonly events: readonly GameEvent[];
 };

@@ -311,6 +311,30 @@ pub struct PlacedCard {
     pub under_stack: Vec<CardId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum AvatarAbility {
+    QuickStep = 0,
+    FreeReorient = 1,
+    CycleHand = 2,
+    Ward = 3,
+}
+
+impl AvatarAbility {
+    pub const ALL: [AvatarAbility; 4] = [
+        AvatarAbility::QuickStep,
+        AvatarAbility::FreeReorient,
+        AvatarAbility::CycleHand,
+        AvatarAbility::Ward,
+    ];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerState {
     pub id: PlayerId,
@@ -319,6 +343,33 @@ pub struct PlayerState {
     pub hand: Vec<CardId>,
     pub explorer: Option<ExplorerState>,
     pub last_score_change_turn: u32,
+    pub avatar_ability: AvatarAbility,
+    pub avatar_charges: u8,
+    pub ward_until_turn: u32,
+    pub sabotage_immune_until_turn: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TurnOrderMode {
+    MoveThenPlay,
+    PlayThenMove,
+    ChoicePerTurn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TurnOrderChoice {
+    MoveFirst,
+    PlayFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BoardModifyScope {
+    AnyBoard,
+    AdjacentToAnyPlayer,
+    AdjacentToSelf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -392,8 +443,10 @@ pub struct RulesetConfig {
     pub match_points: i16,
     pub mismatch_points: i16,
     pub dead_end_penalty: i16,
+    pub void_points: i16,
     pub allow_negative_scores: bool,
     pub initial_hand_size: u8,
+    pub luck_draw_count: u8,
     pub connectivity_mode: ConnectivityMode,
     pub reorient_must_flip: bool,
     pub power_chain_mode: PowerChainMode,
@@ -410,6 +463,12 @@ pub struct RulesetConfig {
     pub infinite_playmat: bool,
     pub board_radius_limit: Option<i16>,
     pub disabled_powers_mask: u16,
+    pub turn_order_mode: TurnOrderMode,
+    pub board_modify_scope: BoardModifyScope,
+    pub placement_scope: BoardModifyScope,
+    pub sabotage_cooldown_turns: u8,
+    pub avatar_single_power_goal: bool,
+    pub avatar_ability_charges: u8,
 }
 
 impl RulesetConfig {
@@ -421,8 +480,10 @@ impl RulesetConfig {
             match_points: 2,
             mismatch_points: -1,
             dead_end_penalty: -1,
+            void_points: 0,
             allow_negative_scores: false,
             initial_hand_size: 5,
+            luck_draw_count: 3,
             connectivity_mode: ConnectivityMode::TouchedOnly,
             reorient_must_flip: true,
             power_chain_mode: PowerChainMode::NoRepeatPower,
@@ -439,6 +500,12 @@ impl RulesetConfig {
             infinite_playmat: false,
             board_radius_limit: None,
             disabled_powers_mask: 0,
+            turn_order_mode: TurnOrderMode::MoveThenPlay,
+            board_modify_scope: BoardModifyScope::AnyBoard,
+            placement_scope: BoardModifyScope::AnyBoard,
+            sabotage_cooldown_turns: 0,
+            avatar_single_power_goal: false,
+            avatar_ability_charges: 0,
         }
     }
 
@@ -485,7 +552,7 @@ pub enum PowerSourceKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AfterMove {
     PlayCard,
-    FinishPower,
+    FinishPower { is_greed_bonus: bool },
     EndTurn,
 }
 
@@ -509,6 +576,7 @@ pub struct PendingPowerContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExhaustionResume {
     EndTurn,
+    AfterPlayMove,
     GreedBonus { greed_depth: u8 },
     VoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
     LuckDraw { remaining: u8, is_greed_bonus: bool },
@@ -526,6 +594,7 @@ pub enum GamePhase {
     SetupGoal { player_index: PlayerId },
     SetupPlace { player_index: PlayerId },
     SetupExplorer { player_index: PlayerId },
+    ChooseTurnOrder,
     Move(ActiveMoveContext),
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
@@ -547,6 +616,8 @@ pub enum GameAction {
     SetupGoal { card_id: CardId },
     SetupPlace { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     SetupExplorer { pos: TilePos, facing: Facing },
+    ChooseTurnOrder { order: TurnOrderChoice },
+    UseAvatarAbility,
     StepMove { branch: Option<Portal> },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     ChoosePower { power: Power },
@@ -580,6 +651,7 @@ pub struct GameTelemetry {
     pub deadlock_tie: bool,
     pub total_powers: u32,
     pub sabotage_powers: u32,
+    pub avatar_abilities_used: u32,
     pub max_board_cards: u16,
     pub steps_taken: u32,
     pub power_usage: [u32; 16],
@@ -597,6 +669,7 @@ impl Default for GameTelemetry {
             deadlock_tie: false,
             total_powers: 0,
             sabotage_powers: 0,
+            avatar_abilities_used: 0,
             max_board_cards: 0,
             steps_taken: 0,
             power_usage: [0; 16],
@@ -619,6 +692,10 @@ pub struct GameState {
     pub active_player_index: PlayerId,
     pub turn: u32,
     pub sudden_death: bool,
+    pub turn_moved: bool,
+    pub turn_played_card: bool,
+    pub turn_used_avatar: bool,
+    pub bonus_move_steps: u8,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }

@@ -207,6 +207,27 @@ fn synthesize_events(
                 None,
             );
         }
+        GameAction::ChooseTurnOrder { order } => {
+            push(
+                actor_id,
+                "turn-order",
+                format!("{actor_name} chose {:?} this turn.", order),
+                None,
+                None,
+                None,
+            );
+        }
+        GameAction::UseAvatarAbility => {
+            let ab = prev_core.players[actor_id as usize].avatar_ability;
+            push(
+                actor_id,
+                "avatar-ability",
+                format!("{actor_name} activated avatar ability {:?}.", ab),
+                None,
+                None,
+                None,
+            );
+        }
         GameAction::ChoosePower { .. } => {}
         GameAction::PowerFizzle => {
             if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {

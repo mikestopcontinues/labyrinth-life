@@ -59,14 +59,15 @@ fn burn_metal_gpu_fast_net_and_laz2_f16_parity() {
         );
     }
 
-    // Verify compact LAZ2 f16 round-trip accuracy and size (~2.0 MB)
+    // Verify compact LAZ3 f16 round-trip accuracy and size (~7.5 MB)
     let bytes = fast.to_bytes();
+    println!("LAZ3 f16 binary size: {} bytes ({:.2} MB)", bytes.len(), bytes.len() as f64 / 1_048_576.0);
     assert!(
-        bytes.len() < 2_400_000,
-        "expected LAZ2 f16 < 2.4 MB, got {} bytes",
+        bytes.len() < 9_000_000,
+        "expected LAZ3 f16 < 9.0 MB, got {} bytes",
         bytes.len()
     );
-    let reloaded = FastNet::from_bytes(&bytes).expect("LAZ2 decode");
+    let reloaded = FastNet::from_bytes(&bytes).expect("LAZ3 decode");
     let (f16_v, f16_p) = reloaded.evaluate(&sf, &af, 4);
     for i in 0..4 {
         assert!(

@@ -1,12 +1,14 @@
 use clap::{Parser, Subcommand};
 use labyrinth_train::eval::{
-    evaluate_round_suite, run_balance_sweep, run_capability_study, run_tier_calibration,
+    evaluate_round_suite, run_balance_sweep, run_capability_study, run_perf_bench,
+    run_tier_calibration, run_variant_fun_harness,
 };
+use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
 use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "labyrinth-az", about = "Pure-Rust Burn AlphaZero v3 for Labyrinth Life")]
+#[command(name = "labyrinth-az", about = "Pure-Rust Burn AlphaZero v4 for Labyrinth Life")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -14,11 +16,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Train emergent Burn Metal GPU AlphaZero across Round 0 -> Round 10+ until Elo convergence
+    /// Train emergent Burn Metal GPU AlphaZero v4 across Round 0 -> Round N until Elo convergence
     Train {
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 12)]
         rounds: usize,
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 24)]
         max_rounds: usize,
         #[arg(long, default_value_t = false)]
         stop_on_plateau: bool,
@@ -28,23 +30,23 @@ enum Commands {
         plateau_patience: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
-        #[arg(long, default_value_t = 320)]
+        #[arg(long, default_value_t = 240)]
         games_per_round: usize,
         #[arg(long, default_value_t = 24)]
         fast_sims: usize,
-        #[arg(long, default_value_t = 160)]
+        #[arg(long, default_value_t = 256)]
         full_sims: usize,
-        #[arg(long, default_value_t = 0.25)]
+        #[arg(long, default_value_t = 0.28)]
         full_prob: f64,
         #[arg(long, default_value_t = 256)]
         batch_size: usize,
-        #[arg(long, default_value_t = 280)]
+        #[arg(long, default_value_t = 360)]
         train_steps: usize,
-        #[arg(long, default_value_t = 48)]
+        #[arg(long, default_value_t = 64)]
         eval_sims: usize,
         #[arg(long, default_value_t = 24)]
         eval_games: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v3")]
+        #[arg(long, default_value = "checkpoints/generalist-v4")]
         checkpoint_dir: PathBuf,
         #[arg(long, default_value_t = 0)]
         warmstart_games: usize,
@@ -88,6 +90,20 @@ enum Commands {
         #[arg(long)]
         checkpoint: PathBuf,
         #[arg(long, default_value_t = 30)]
+        games: usize,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Micro-profile MCTS, encoder, and FastNet v4 throughput before training
+    Bench {
+        #[arg(long)]
+        checkpoint: Option<PathBuf>,
+    },
+    /// Run the Strategy & Fun Variant Comparison Harness across Canonical + extended rulesets
+    Variants {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 24)]
         games: usize,
         #[arg(long)]
         out: PathBuf,
@@ -209,6 +225,24 @@ fn main() {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             run_capability_study(&net, games, &out);
+        }
+        Commands::Bench { checkpoint } => {
+            let net = if let Some(ckpt) = checkpoint {
+                load_fast_net_from_checkpoint(&ckpt)
+            } else {
+                let device = burn::prelude::Device::default();
+                let cfg = LabyrinthNetConfig::new();
+                LabyrinthNet::new(&cfg, &device).to_fast_net()
+            };
+            run_perf_bench(&net);
+        }
+        Commands::Variants {
+            checkpoint,
+            games,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_variant_fun_harness(&net, games, &out);
         }
     }
 }
