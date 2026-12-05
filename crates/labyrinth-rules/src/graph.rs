@@ -340,14 +340,29 @@ pub fn is_board_connectivity_valid(
         }
         ConnectivityMode::SingleComponent => {
             let start = *board.keys().next().unwrap();
-            let mut visited = HashSet::with_capacity(board.len());
+            let mut visited = HashSet::with_capacity(board.len() * 2);
             let mut queue = VecDeque::with_capacity(board.len());
             visited.insert(start);
             queue.push_back(start);
             while let Some(curr) = queue.pop_front() {
-                for next in get_path_connected_neighbors(board, cards, curr, playmat_radius) {
-                    if visited.insert(next) {
-                        queue.push_back(next);
+                let Some(placed) = board.get(&curr) else {
+                    continue;
+                };
+                for edge in ALL_EDGES {
+                    let my_type = get_world_tile_type(placed, cards, edge);
+                    if !my_type.has_outer_portal() {
+                        continue;
+                    }
+                    let (n_coord, target_edge) =
+                        resolve_outer_neighbor(placed.coord, edge, playmat_radius);
+                    if visited.contains(&n_coord) {
+                        continue;
+                    }
+                    if let Some(neighbor) = board.get(&n_coord) {
+                        if get_world_tile_type(neighbor, cards, target_edge).has_outer_portal() {
+                            visited.insert(n_coord);
+                            queue.push_back(n_coord);
+                        }
                     }
                 }
             }

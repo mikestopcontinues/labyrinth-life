@@ -403,17 +403,20 @@ pub(super) fn get_legal_power_actions(
                     if rotation == placed.rotation {
                         continue;
                     }
-                    let valid = if touched_only {
-                        has_any_path_connection_at(
-                            &state.board,
-                            &state.cards,
-                            placed.card_id,
-                            coord,
-                            rotation,
-                            None,
-                            None,
-                            playmat_radius,
-                        )
+                    let pre_ok = has_any_path_connection_at(
+                        &state.board,
+                        &state.cards,
+                        placed.card_id,
+                        coord,
+                        rotation,
+                        None,
+                        None,
+                        playmat_radius,
+                    );
+                    let valid = if !pre_ok {
+                        false
+                    } else if touched_only {
+                        true
                     } else {
                         let mut nb = state.board.clone();
                         nb.get_mut(&coord).unwrap().rotation = rotation;
@@ -506,26 +509,29 @@ pub(super) fn get_legal_power_actions(
                     let pb = &state.board[&cb];
                     for rot_a in ALL_EDGES {
                         for rot_b in ALL_EDGES {
-                            let valid = if touched_only {
-                                has_any_path_connection_at(
-                                    &state.board,
-                                    &state.cards,
-                                    pb.card_id,
-                                    ca,
-                                    rot_a,
-                                    None,
-                                    Some((cb, pa.card_id, rot_b)),
-                                    playmat_radius,
-                                ) && has_any_path_connection_at(
-                                    &state.board,
-                                    &state.cards,
-                                    pa.card_id,
-                                    cb,
-                                    rot_b,
-                                    None,
-                                    Some((ca, pb.card_id, rot_a)),
-                                    playmat_radius,
-                                )
+                            let pre_ok = has_any_path_connection_at(
+                                &state.board,
+                                &state.cards,
+                                pb.card_id,
+                                ca,
+                                rot_a,
+                                None,
+                                Some((cb, pa.card_id, rot_b)),
+                                playmat_radius,
+                            ) && has_any_path_connection_at(
+                                &state.board,
+                                &state.cards,
+                                pa.card_id,
+                                cb,
+                                rot_b,
+                                None,
+                                Some((ca, pb.card_id, rot_a)),
+                                playmat_radius,
+                            );
+                            let valid = if !pre_ok {
+                                false
+                            } else if touched_only {
+                                true
                             } else {
                                 let mut nb = state.board.clone();
                                 nb.get_mut(&ca).unwrap().card_id = pb.card_id;
@@ -561,17 +567,20 @@ pub(super) fn get_legal_power_actions(
             'outer_creat: for &hand_card_id in &active.hand {
                 for &target in &uninhabited {
                     for rotation in ALL_EDGES {
-                        let valid = if touched_only {
-                            has_any_path_connection_at(
-                                &state.board,
-                                &state.cards,
-                                hand_card_id,
-                                target,
-                                rotation,
-                                None,
-                                None,
-                                playmat_radius,
-                            )
+                        let pre_ok = has_any_path_connection_at(
+                            &state.board,
+                            &state.cards,
+                            hand_card_id,
+                            target,
+                            rotation,
+                            None,
+                            None,
+                            playmat_radius,
+                        );
+                        let valid = if !pre_ok {
+                            false
+                        } else if touched_only {
+                            true
                         } else {
                             let mut nb = state.board.clone();
                             let entry = nb.get_mut(&target).unwrap();

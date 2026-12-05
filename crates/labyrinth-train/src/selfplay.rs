@@ -425,10 +425,15 @@ pub fn run_self_play_batch(
             )
         })
         .collect();
-    // Schedule heavy 5P/6P & high-target games first so short 2P games pack the Rayon tail evenly!
+    // Schedule heaviest SingleComponent/AllCards + 5P/6P games first so short 2P games pack the Rayon tail evenly!
     specs.sort_by(|a, b| {
-        let sa = (a.1.player_count as i32) * (a.1.target_points as i32);
-        let sb = (b.1.player_count as i32) * (b.1.target_points as i32);
+        let cm = |c: ConnectivityMode| match c {
+            ConnectivityMode::SingleComponent => 4,
+            ConnectivityMode::AllCards => 2,
+            ConnectivityMode::TouchedOnly => 1,
+        };
+        let sa = cm(a.1.ruleset.connectivity_mode) * (a.1.player_count as i32) * (a.1.target_points as i32);
+        let sb = cm(b.1.ruleset.connectivity_mode) * (b.1.player_count as i32) * (b.1.target_points as i32);
         sb.cmp(&sa)
     });
 

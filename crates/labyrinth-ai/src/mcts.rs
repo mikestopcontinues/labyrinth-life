@@ -568,11 +568,14 @@ fn simulate_from_child(
 }
 
 #[inline]
-fn sigma_q(q: f32, max_visits: f32) -> f32 {
-    // Exact Gumbel AlphaZero / MuZero monotonic transformation (Danihelka et al., ICLR 2022)
+fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
+    // Multiplayer-normalized Gumbel AlphaZero transformation (Danihelka et al., ICLR 2022):
+    // Win-probability spread scales as ~1/N in N-player games, so scaling by (N * 0.5)
+    // gives 3P..6P the exact same sharp policy improvement gain as 2P!
     const C_VISIT: f32 = 50.0;
-    const C_SCALE: f32 = 0.1;
-    (C_VISIT + max_visits) * C_SCALE * q
+    const C_SCALE: f32 = 0.25;
+    let mp_scale = (player_count.max(2) as f32) * 0.5;
+    (C_VISIT + max_visits) * C_SCALE * mp_scale * q
 }
 
 /// Runs one determinized tree (reusing `existing_tree` if present) and returns:
@@ -693,8 +696,8 @@ fn run_single_determinized_tree(
                         (cn.visits > 0).then(|| cn.value_sum[actor_u] / (cn.visits as f32))
                     })
                     .unwrap_or(ego_v[0]);
-                let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v);
-                let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v);
+                let sa = gumbel[a] + root_logits[a] + sigma_q(qa, max_v, n);
+                let sb = gumbel[b] + root_logits[b] + sigma_q(qb, max_v, n);
                 sb.total_cmp(&sa)
             });
             let next_len = (active.len() / 2).max(1);
@@ -878,7 +881,7 @@ pub fn run_mcts_with_session(
             } else {
                 v_mix
             };
-            let l = root_logits[i] + sigma_q(cq, max_v);
+            let l = root_logits[i] + sigma_q(cq - v_mix, max_v, n);
             if l > lmax {
                 lmax = l;
             }
