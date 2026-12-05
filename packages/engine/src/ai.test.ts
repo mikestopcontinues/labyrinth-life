@@ -59,11 +59,11 @@ describe('AI difficulty levels and headless simulation', () => {
     }
   }, 30_000);
 
-  test('loads trained Burn LAZ2 weights and runs calibrated AlphaZero tiers inside Rust WASM', async () => {
+  test('loads trained Burn LAZ3 weights and runs calibrated AlphaZero tiers inside Rust WASM', async () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const modelPath = path.resolve(
       here,
-      '../../../apps/playtest/public/models/alphazero-generalist-v3.laz',
+      '../../../apps/playtest/public/models/alphazero-generalist-v4.laz',
     );
     expect(fs.existsSync(modelPath)).toBe(true);
     await initEngine({ alphazeroWeightsPath: modelPath });
@@ -80,5 +80,5 @@ describe('AI difficulty levels and headless simulation', () => {
     });
     expect(report.gamesCompleted).toBe(4);
     expect(report.invariantFailures).toBe(0);
-  }, 30_000);
+  }, 60_000);
 });

@@ -808,6 +808,8 @@ export function App() {
         return 'Setup 2/3 · Place Starting Card';
       case 'setup-explorer':
         return 'Setup 3/3 · Place Explorer';
+      case 'choose-turn-order':
+        return `Turn ${s.turn} · Choose Turn Order`;
       case 'move': {
         const m = s.phase.move;
         const targetName = s.players[m.targetPlayerId]!.name;
@@ -973,6 +975,38 @@ export function App() {
               <div class="action-prompt">
                 <span class="dot-inline" style={{ background: actingPlayer()?.color }} />
                 <strong>{actingPlayer()?.name}:</strong>
+
+                {/* CHOOSE TURN ORDER */}
+                <Show when={state().phase.kind === 'choose-turn-order'}>
+                  <div class="btn-group">
+                    <span>Choose your action order for this turn:</span>
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      onClick={() => dispatch({ type: 'choose-turn-order', order: 'move-first' })}
+                    >
+                      Move First, Then Play
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-secondary"
+                      onClick={() => dispatch({ type: 'choose-turn-order', order: 'play-first' })}
+                    >
+                      Play Card First, Then Move
+                    </button>
+                  </div>
+                </Show>
+
+                {/* AVATAR ABILITY */}
+                <Show when={legalActions().some((a) => a.type === 'use-avatar-ability')}>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    onClick={() => dispatch({ type: 'use-avatar-ability' })}
+                  >
+                    Use Avatar Ability ({actingPlayer()?.avatarAbility ?? 'special'})
+                  </button>
+                </Show>
 
                 {/* SETUP GOAL */}
                 <Show when={state().phase.kind === 'setup-goal'}>

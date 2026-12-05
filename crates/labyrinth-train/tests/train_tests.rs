@@ -72,7 +72,7 @@ fn burn_metal_gpu_fast_net_and_laz2_f16_parity() {
     for i in 0..4 {
         assert!(
             (f16_v[i] - fast_v[i]).abs() < 2e-2,
-            "LAZ2 f16 value drift too high at seat {i}: {} vs {}",
+            "LAZ3 f16 value drift too high at seat {i}: {} vs {}",
             f16_v[i],
             fast_v[i]
         );
@@ -80,7 +80,7 @@ fn burn_metal_gpu_fast_net_and_laz2_f16_parity() {
     for i in 0..k {
         assert!(
             (f16_p[i] - fast_p[i]).abs() < 2e-2,
-            "LAZ2 f16 policy drift too high at action {i}: {} vs {}",
+            "LAZ3 f16 policy drift too high at action {i}: {} vs {}",
             f16_p[i],
             fast_p[i]
         );

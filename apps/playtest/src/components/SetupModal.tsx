@@ -226,6 +226,7 @@ export function SetupModal(props: {
                         <option value="az-club">AlphaZero — Club</option>
                         <option value="az-expert">AlphaZero — Expert</option>
                         <option value="az-master">AlphaZero — Master</option>
+                        <option value="az-oracle">AlphaZero — Oracle</option>
                       </select>
                     </div>
                   );

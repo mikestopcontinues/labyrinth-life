@@ -67,13 +67,9 @@ export const rulesetSchema = v.object({
   placementScope: v.optional(
     v.picklist(['any-board', 'adjacent-to-any-player', 'adjacent-to-self']),
   ),
-  sabotageCooldownTurns: v.optional(
-    v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5)),
-  ),
+  sabotageCooldownTurns: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
   avatarSinglePowerGoal: v.optional(v.boolean()),
-  avatarAbilityCharges: v.optional(
-    v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5)),
-  ),
+  avatarAbilityCharges: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {
@@ -161,6 +157,38 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
       'Caps open maze radius to 2 hex rings (19 hexes) so card-replacement overflow triggers early.',
     boardRadiusLimit: 2,
     placementOverflowMode: 'replace-to-discard',
+  },
+  {
+    ...CANONICAL_RULESET,
+    id: 'choice-turn-order',
+    name: 'Choice Per Turn (Move or Play First)',
+    description: 'Each turn, choose whether to Move-then-Play or Play-then-Move before acting.',
+    turnOrderMode: 'choice-per-turn',
+  },
+  {
+    ...CANONICAL_RULESET,
+    id: 'adjacent-modify',
+    name: 'Adjacent-Only Board Modify',
+    description:
+      'Board-mutating powers (Logic, Brawn, Deviance, Know-How, Creativity) may only target cards adjacent to an explorer.',
+    boardModifyScope: 'adjacent-to-any-player',
+  },
+  {
+    ...CANONICAL_RULESET,
+    id: 'avatar-abilities',
+    name: 'Avatar (1-Power Goal + 1-Time Ability)',
+    description:
+      'Goal cards score on their primary avatar power only, and each player gains a one-time Avatar active ability.',
+    avatarSinglePowerGoal: true,
+    avatarAbilityCharges: 1,
+  },
+  {
+    ...CANONICAL_RULESET,
+    id: 'sabotage-cooldown',
+    name: 'Sabotage Cooldown (1 Round)',
+    description:
+      'Players targeted by direct sabotage (Charm, Command) gain 1 round of sabotage protection.',
+    sabotageCooldownTurns: 1,
   },
 ];
 

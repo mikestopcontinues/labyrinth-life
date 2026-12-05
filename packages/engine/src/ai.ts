@@ -23,7 +23,7 @@ export const createAiRng = (seed: string): AiRng => {
 /**
  * Selects a legal action for the acting player using the canonical Rust WASM core:
  * - `'easy'`, `'medium'`, `'hard'`: Stage-1 heuristic policies (runway + quadratic bash-the-leader)
- * - `'az-novice' | 'az-casual' | 'az-club' | 'az-expert' | 'az-master'`: Calibrated Burn AlphaZero tiers (LAZ2 f16 + Root Determinized PUCT MCTS)
+ * - `'az-novice' | 'az-casual' | 'az-club' | 'az-expert' | 'az-master' | 'az-oracle'`: Calibrated Burn AlphaZero v4 tiers (LAZ3 f16 + Root Determinized FPU-PUCT MCTS)
  */
 export const chooseAiAction = (
   state: GameState,

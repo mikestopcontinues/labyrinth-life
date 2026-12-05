@@ -44,13 +44,15 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
 }
 
 pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
+    let needs_post_play_move = !state.turn_moved
+        && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
     if is_greed_bonus {
-        if !state.turn_moved {
+        if needs_post_play_move {
             start_move_for_active(state, AfterMove::EndTurn);
         } else {
             advance_turn(state);
         }
-    } else if !state.turn_moved {
+    } else if needs_post_play_move {
         draw_card_for_active_or_exhaust(state, ExhaustionResume::AfterPlayMove);
     } else {
         draw_card_for_active_or_exhaust(state, ExhaustionResume::EndTurn);

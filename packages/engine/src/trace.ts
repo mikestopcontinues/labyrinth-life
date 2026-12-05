@@ -28,6 +28,7 @@ const mapPhaseToSpec = (state: GameState): string => {
     case 'setup-place':
     case 'setup-explorer':
       return 'setup';
+    case 'choose-turn-order':
     case 'move':
       return 'move';
     case 'play-card':
