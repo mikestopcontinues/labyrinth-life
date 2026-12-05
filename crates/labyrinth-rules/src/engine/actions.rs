@@ -55,7 +55,10 @@ fn is_placement_valid_at(
         return coord == HexCoord::ORIGIN;
     }
     let playmat_radius = state.ruleset.effective_playmat_radius();
-    if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
+    // Adding a new card to an EMPTY hex (`!stack_mode`) on a valid board can never isolate
+    // or disconnect any existing card — so TouchedOnly, AllCards, and SingleComponent are
+    // mathematically identical to O(1) `has_any_path_connection_at`!
+    if !stack_mode || state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
         has_any_path_connection_at(
             &state.board,
             &state.cards,

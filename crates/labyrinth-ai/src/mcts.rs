@@ -569,8 +569,9 @@ fn simulate_from_child(
 
 #[inline]
 fn sigma_q(q: f32, max_visits: f32) -> f32 {
+    // Exact Gumbel AlphaZero / MuZero monotonic transformation (Danihelka et al., ICLR 2022)
     const C_VISIT: f32 = 50.0;
-    const C_SCALE: f32 = 1.0;
+    const C_SCALE: f32 = 0.1;
     (C_VISIT + max_visits) * C_SCALE * q
 }
 

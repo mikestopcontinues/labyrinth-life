@@ -60,7 +60,7 @@ impl Default for SelfPlayConfig {
             fast_sims: 24,
             full_sims: 256,
             full_prob: 0.28,
-            max_steps_per_game: 1800,
+            max_steps_per_game: 1100,
             temp_drop_turn: 22,
             canonical_prob: 0.25,
             rule_variant_prob: 0.45,
@@ -142,8 +142,12 @@ pub fn sample_generalist_game_spec(
     let is_power_subset_bucket = bucket >= canonical_prob + rule_variant_prob;
 
     // Sample ruleset variations across ALL known & extended v4 RulesetConfig axes
-    let targets = [5i16, 6, 7, 7, 7, 8, 9, 11, 13, 15];
-    let target_points = targets[(draw() * targets.len() as f64).floor() as usize];
+    let targets = if player_count >= 5 {
+        [5i16, 6, 7, 7, 7, 8, 9, 9, 10, 11]
+    } else {
+        [5i16, 6, 7, 7, 7, 8, 9, 11, 13, 15]
+    };
+    let mut target_points = targets[(draw() * targets.len() as f64).floor() as usize];
 
     let r_mode = draw();
     let mut ruleset = if r_mode < 0.24 {
@@ -234,6 +238,16 @@ pub fn sample_generalist_game_spec(
         let mis_opts = [0i16, -1, -2];
         ruleset.match_points = match_opts[(draw() * 3.0).floor() as usize];
         ruleset.mismatch_points = mis_opts[(draw() * 3.0).floor() as usize];
+        // Keep scoring playable (avoid impossible negative-EV grinds where match < |mismatch|)
+        if ruleset.match_points + ruleset.mismatch_points < 0 {
+            ruleset.mismatch_points = -ruleset.match_points;
+        }
+    }
+    if ruleset.avatar_single_power_goal {
+        // Single-power avatar goals match half as often; keep match >= 2, mismatch >= -1, target <= 9
+        ruleset.match_points = ruleset.match_points.max(2);
+        ruleset.mismatch_points = ruleset.mismatch_points.max(-1);
+        target_points = target_points.min(9);
     }
     if draw() < 0.20 {
         let dep = [0i16, -1, -2];
@@ -396,21 +410,57 @@ fn compute_rank_targets(state: &GameState, abs_outcome: &[f32; MAX_PLAYERS]) -> 
 }
 
 /// Runs a full parallel batch of generalist self-play games across all CPU cores using Rayon!
-/// Supports KataGo playout-cap randomization and league opponents from past rounds.
+/// Uses LPT (Longest-Processing-Time-First) scheduling to eliminate tail-core stragglers.
 pub fn run_self_play_batch(
     net: &FastNet,
     league: &[FastNet],
     round: usize,
     cfg: &SelfPlayConfig,
 ) -> SelfPlayStats {
-    let specs: Vec<GameSpec> = (0..cfg.games_per_round)
-        .map(|g| sample_generalist_game_spec(round, g, cfg.canonical_prob, cfg.rule_variant_prob))
+    let mut specs: Vec<(usize, GameSpec)> = (0..cfg.games_per_round)
+        .map(|g| {
+            (
+                g,
+                sample_generalist_game_spec(round, g, cfg.canonical_prob, cfg.rule_variant_prob),
+            )
+        })
         .collect();
+    // Schedule heavy 5P/6P & high-target games first so short 2P games pack the Rayon tail evenly!
+    specs.sort_by(|a, b| {
+        let sa = (a.1.player_count as i32) * (a.1.target_points as i32);
+        let sb = (b.1.player_count as i32) * (b.1.target_points as i32);
+        sb.cmp(&sa)
+    });
+
+    let done_cnt = std::sync::atomic::AtomicUsize::new(0);
+    let total_games = specs.len();
 
     let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = specs
         .into_par_iter()
-        .enumerate()
-        .map(|(g_idx, spec)| play_one_self_play_game(net, league, round, g_idx, &spec, cfg))
+        .map(|(g_idx, spec)| {
+            let t0 = std::time::Instant::now();
+            let res = play_one_self_play_game(net, league, round, g_idx, &spec, cfg);
+            let secs = t0.elapsed().as_secs_f32();
+            if secs > 25.0 {
+                println!(
+                    "    [slow-game {:.1}s] g={} {}P T={} conn={:?} to={:?} av={} steps_fin={} turns={}",
+                    secs,
+                    g_idx,
+                    spec.player_count,
+                    spec.target_points,
+                    spec.ruleset.connectivity_mode,
+                    spec.ruleset.turn_order_mode,
+                    spec.ruleset.avatar_single_power_goal,
+                    res.2,
+                    res.3
+                );
+            }
+            let d = done_cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if total_games >= 60 && (d % (total_games / 4).max(1) == 0 || d == total_games) {
+                println!("    [self-play R{:02}] {d}/{total_games} games done", round);
+            }
+            res
+        })
         .collect();
 
     let mut all_samples = Vec::new();

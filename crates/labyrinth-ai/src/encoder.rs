@@ -478,7 +478,12 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
 /// 3) Guaranteed coverage of every distinct hand card,
 /// 4) Deterministic strided exploratory coverage across all remaining legal actions.
 pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<GameAction> {
-    let raw = get_legal_actions(state, 400);
+    let raw_limit = if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
+        180
+    } else {
+        72
+    };
+    let raw = get_legal_actions(state, raw_limit);
     if raw.len() <= MAX_CANDIDATE_ACTIONS {
         return raw;
     }
