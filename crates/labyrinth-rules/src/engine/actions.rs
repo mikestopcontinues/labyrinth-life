@@ -151,6 +151,39 @@ pub(super) fn validate_single_placement(
         .find(|s| s.coord == coord && s.rotation == rotation)
 }
 
+#[inline]
+fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut [HexCoord]) {
+    let mut anchors: [HexCoord; 6] = [HexCoord::ORIGIN; 6];
+    let mut n_anchors = 0usize;
+    if let Some(actor) = super::get_acting_player_index(state) {
+        if let Some(ex) = state.players[actor as usize].explorer {
+            anchors[n_anchors] = ex.pos.coord;
+            n_anchors += 1;
+        }
+    }
+    for p in &state.players {
+        if let Some(ex) = p.explorer {
+            if n_anchors < 6 && !anchors[..n_anchors].contains(&ex.pos.coord) {
+                anchors[n_anchors] = ex.pos.coord;
+                n_anchors += 1;
+            }
+        }
+    }
+    if n_anchors == 0 {
+        return;
+    }
+    coords.sort_by_key(|&c| {
+        let mut best = i16::MAX;
+        for &a in &anchors[..n_anchors] {
+            let d = hex_distance(c, a);
+            if d < best {
+                best = d;
+            }
+        }
+        (best, c.q, c.r)
+    });
+}
+
 pub(super) fn get_legal_placements_for_card(
     state: &GameState,
     card_id: CardId,
@@ -158,8 +191,9 @@ pub(super) fn get_legal_placements_for_card(
 ) -> Vec<PlacementSlot> {
     let inhabited = get_inhabited_coords(state);
     let effective_radius = state.ruleset.effective_board_radius();
-    let (coords, is_skyscraper) =
+    let (mut coords, is_skyscraper) =
         get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
+    sort_coords_by_explorer_proximity(state, &mut coords);
     let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
     let scope = if is_setup {
         BoardModifyScope::AnyBoard
@@ -397,7 +431,9 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Logic => {
-            for coord in get_modifiable_coords(state) {
+            let mut modifiable = get_modifiable_coords(state);
+            sort_coords_by_explorer_proximity(state, &mut modifiable);
+            for coord in modifiable {
                 let placed = &state.board[&coord];
                 for rotation in ALL_EDGES {
                     if rotation == placed.rotation {
@@ -441,15 +477,17 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Brawn => {
-            let uninhabited = get_modifiable_coords(state);
+            let mut uninhabited = get_modifiable_coords(state);
+            sort_coords_by_explorer_proximity(state, &mut uninhabited);
             let inhabited = get_inhabited_coords(state);
             'outer_brawn: for from in uninhabited {
                 let from_placed = &state.board[&from];
                 let has_under = !from_placed.under_stack.is_empty();
                 let mut without = state.board.clone();
                 let removed_id = remove_card_from_board(&mut without, from);
-                let (coords, is_sky) =
+                let (mut coords, is_sky) =
                     get_candidate_placement_coords(&without, &inhabited, effective_radius);
+                sort_coords_by_explorer_proximity(state, &mut coords);
                 for to in coords {
                     if to == from {
                         continue;
@@ -500,7 +538,8 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Deviance => {
-            let uninhabited = get_modifiable_coords(state);
+            let mut uninhabited = get_modifiable_coords(state);
+            sort_coords_by_explorer_proximity(state, &mut uninhabited);
             'outer_dev: for i in 0..uninhabited.len() {
                 let ca = uninhabited[i];
                 let pa = &state.board[&ca];
@@ -733,12 +772,19 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
         GamePhase::SetupPlace { player_index } => {
             let player = &state.players[*player_index as usize];
             let mut actions = Vec::new();
-            for &card_id in &player.hand {
+            let hand_len = player.hand.len();
+            for (idx, &card_id) in player.hand.iter().enumerate() {
                 let rem = limit.saturating_sub(actions.len());
                 if rem == 0 {
                     break;
                 }
-                for slot in get_legal_placements_for_card(state, card_id, rem) {
+                let rem_cards = (hand_len - idx).max(1);
+                let card_quota = if limit == usize::MAX {
+                    usize::MAX
+                } else {
+                    (rem + rem_cards - 1) / rem_cards
+                };
+                for slot in get_legal_placements_for_card(state, card_id, card_quota) {
                     actions.push(GameAction::SetupPlace {
                         card_id,
                         coord: slot.coord,
@@ -816,12 +862,19 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             if can_use_avatar_ability(state) && actions.len() < limit {
                 actions.push(GameAction::UseAvatarAbility);
             }
-            for &card_id in &active.hand {
+            let hand_len = active.hand.len();
+            for (idx, &card_id) in active.hand.iter().enumerate() {
                 let rem = limit.saturating_sub(actions.len());
                 if rem == 0 {
                     break;
                 }
-                for slot in get_legal_placements_for_card(state, card_id, rem) {
+                let rem_cards = (hand_len - idx).max(1);
+                let card_quota = if limit == usize::MAX {
+                    usize::MAX
+                } else {
+                    (rem + rem_cards - 1) / rem_cards
+                };
+                for slot in get_legal_placements_for_card(state, card_id, card_quota) {
                     actions.push(GameAction::PlayCard {
                         card_id,
                         coord: slot.coord,

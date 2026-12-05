@@ -767,6 +767,89 @@ impl FastNet {
             act_out: FastLinear::read_bytes_f16(&mut cursor)?,
         })
     }
+
+    /// Stochastic Weight Averaging (SWA): averages weights across multiple converged checkpoints
+    /// for lower variance and higher peak Elo at zero inference cost.
+    pub fn average(nets: &[&FastNet]) -> FastNet {
+        assert!(!nets.is_empty(), "average requires at least one FastNet");
+        let avg_vec = |slices: Vec<&[f32]>| -> Vec<f32> {
+            let n = slices.len() as f32;
+            let len = slices[0].len();
+            let mut out = vec![0.0f32; len];
+            for s in slices {
+                for (o, &v) in out.iter_mut().zip(s.iter()) {
+                    *o += v;
+                }
+            }
+            for o in &mut out {
+                *o /= n;
+            }
+            out
+        };
+        let avg_lin = |f: fn(&FastNet) -> &FastLinear| -> FastLinear {
+            let first = f(nets[0]);
+            FastLinear {
+                in_dim: first.in_dim,
+                out_dim: first.out_dim,
+                w_t: avg_vec(nets.iter().map(|m| f(m).w_t.as_slice()).collect()),
+                b: avg_vec(nets.iter().map(|m| f(m).b.as_slice()).collect()),
+            }
+        };
+        let avg_ln = |f: fn(&FastNet) -> &FastLayerNorm| -> FastLayerNorm {
+            let first = f(nets[0]);
+            FastLayerNorm {
+                gamma: avg_vec(nets.iter().map(|m| f(m).gamma.as_slice()).collect()),
+                beta: avg_vec(nets.iter().map(|m| f(m).beta.as_slice()).collect()),
+                eps: first.eps,
+            }
+        };
+        let mut res_blocks = Vec::with_capacity(nets[0].res_blocks.len());
+        for i in 0..nets[0].res_blocks.len() {
+            res_blocks.push(FastResBlock {
+                ln1: FastLayerNorm {
+                    gamma: avg_vec(nets.iter().map(|m| m.res_blocks[i].ln1.gamma.as_slice()).collect()),
+                    beta: avg_vec(nets.iter().map(|m| m.res_blocks[i].ln1.beta.as_slice()).collect()),
+                    eps: nets[0].res_blocks[i].ln1.eps,
+                },
+                fc1: FastLinear {
+                    in_dim: nets[0].res_blocks[i].fc1.in_dim,
+                    out_dim: nets[0].res_blocks[i].fc1.out_dim,
+                    w_t: avg_vec(nets.iter().map(|m| m.res_blocks[i].fc1.w_t.as_slice()).collect()),
+                    b: avg_vec(nets.iter().map(|m| m.res_blocks[i].fc1.b.as_slice()).collect()),
+                },
+                ln2: FastLayerNorm {
+                    gamma: avg_vec(nets.iter().map(|m| m.res_blocks[i].ln2.gamma.as_slice()).collect()),
+                    beta: avg_vec(nets.iter().map(|m| m.res_blocks[i].ln2.beta.as_slice()).collect()),
+                    eps: nets[0].res_blocks[i].ln2.eps,
+                },
+                fc2: FastLinear {
+                    in_dim: nets[0].res_blocks[i].fc2.in_dim,
+                    out_dim: nets[0].res_blocks[i].fc2.out_dim,
+                    w_t: avg_vec(nets.iter().map(|m| m.res_blocks[i].fc2.w_t.as_slice()).collect()),
+                    b: avg_vec(nets.iter().map(|m| m.res_blocks[i].fc2.b.as_slice()).collect()),
+                },
+            });
+        }
+        FastNet {
+            in_fc: avg_lin(|m| &m.in_fc),
+            in_ln: avg_ln(|m| &m.in_ln),
+            res_blocks,
+            trunk_ln: avg_ln(|m| &m.trunk_ln),
+            val_fc1: avg_lin(|m| &m.val_fc1),
+            val_fc2: avg_lin(|m| &m.val_fc2),
+            state_to_act: avg_lin(|m| &m.state_to_act),
+            act_fc1: avg_lin(|m| &m.act_fc1),
+            act_ln1: avg_ln(|m| &m.act_ln1),
+            attn_ln: avg_ln(|m| &m.attn_ln),
+            attn_qkv: avg_lin(|m| &m.attn_qkv),
+            attn_out: avg_lin(|m| &m.attn_out),
+            act_ffn_ln: avg_ln(|m| &m.act_ffn_ln),
+            act_ffn1: avg_lin(|m| &m.act_ffn1),
+            act_ffn2: avg_lin(|m| &m.act_ffn2),
+            act_score: avg_lin(|m| &m.act_score),
+            act_out: avg_lin(|m| &m.act_out),
+        }
+    }
 }
 
 fn read_u32(cursor: &mut &[u8]) -> Result<u32, String> {

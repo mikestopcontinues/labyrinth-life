@@ -116,6 +116,10 @@ pub fn save_checkpoint(model: &LabyrinthNet, path: &Path) {
 }
 
 pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
+    if path.extension().and_then(|e| e.to_str()) == Some("laz") {
+        let bytes = std::fs::read(path).expect("read LAZ3 file");
+        return FastNet::from_bytes(&bytes).expect("parse LAZ3 weights");
+    }
     let device = Device::default();
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device).load_file(path);
@@ -622,7 +626,7 @@ fn train_step(
     let turns_loss = (turns_diff.clone() * turns_diff).mean();
     let aux_loss = rank_loss * 0.30 + margin_loss * 0.20 + turns_loss * 0.10;
 
-    let total_loss = v_loss.clone() + p_loss.clone() * 1.5 + aux_loss.clone();
+    let total_loss = v_loss.clone() * 1.25 + p_loss.clone() + aux_loss.clone();
 
     let v_val: f32 = v_loss.into_scalar();
     let p_val: f32 = p_loss.into_scalar();

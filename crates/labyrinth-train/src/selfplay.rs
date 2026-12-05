@@ -673,12 +673,11 @@ fn play_one_self_play_game(
             let z_ego = abs_to_ego(&abs_outcome, rec.actor, n);
             let mut blended = [0.0f32; MAX_PLAYERS];
             let unif = 1.0 / (n as f32);
-            // TD-lambda value bootstrapping + mild label smoothing prevents value overconfidence
-            // (|V-0.5| saturation) while dramatically reducing 3P..6P outcome variance!
+            // TD-lambda value bootstrapping + light label smoothing keeps |V - 0.5| sharp yet calibrated
             let (q_mix, smooth) = if rec.policy_weight > 0.5 {
-                (0.25f32, 0.04f32)
+                (0.15f32, 0.02f32)
             } else {
-                (0.10f32, 0.06f32)
+                (0.08f32, 0.03f32)
             };
             for p in 0..n {
                 let v = (1.0 - q_mix) * z_ego[p] + q_mix * rec.root_value[p];

@@ -119,6 +119,13 @@ enum Commands {
         #[arg(long, default_value_t = 24)]
         games: usize,
     },
+    /// Average multiple checkpoints via Stochastic Weight Averaging (SWA) and export LAZ3 weights
+    Swa {
+        #[arg(long, required = true)]
+        checkpoints: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -271,6 +278,25 @@ fn main() {
                 })
                 .collect();
             run_search_diagnostics(&loaded, games);
+        }
+        Commands::Swa { checkpoints, out } => {
+            let nets: Vec<labyrinth_ai::FastNet> = checkpoints
+                .iter()
+                .map(|p| load_fast_net_from_checkpoint(p))
+                .collect();
+            let refs: Vec<&labyrinth_ai::FastNet> = nets.iter().collect();
+            let avg = labyrinth_ai::FastNet::average(&refs);
+            let bytes = avg.to_bytes();
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).expect("create SWA output parent dir");
+            }
+            std::fs::write(&out, &bytes).expect("write SWA LAZ3 weights");
+            println!(
+                "SWA-averaged {} checkpoints ({:.2} MB LAZ3 f16) -> {}",
+                checkpoints.len(),
+                (bytes.len() as f64) / (1024.0 * 1024.0),
+                out.display()
+            );
         }
     }
 }

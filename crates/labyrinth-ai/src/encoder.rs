@@ -479,9 +479,9 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
 /// 4) Deterministic strided exploratory coverage across all remaining legal actions.
 pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<GameAction> {
     let raw_limit = if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
-        180
+        360
     } else {
-        72
+        120
     };
     let raw = get_legal_actions(state, raw_limit);
     if raw.len() <= MAX_CANDIDATE_ACTIONS {
@@ -504,19 +504,65 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         }
     }
 
-    // 1. Reserve up to 44 slots for spatial/tactical candidates
-    let tactical_cap = 44usize.min(MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len()));
-    let tactical = prune_candidate_actions(state, raw.clone(), tactical_cap, &mut det_rng, actor_id);
-    for a in tactical {
-        if selected.len() >= MAX_CANDIDATE_ACTIONS {
-            break;
+    // 1. For PlayCard / SetupPlace, stratify fairly across EVERY hand card so all 5 cards
+    //    get equal top explorer-adjacent placement coverage (instead of 1 card hogging all 44 slots)!
+    if matches!(
+        state.phase,
+        GamePhase::PlayCard { .. } | GamePhase::SetupPlace { .. }
+    ) {
+        let mut by_card: Vec<(labyrinth_deck::CardId, Vec<GameAction>)> = Vec::with_capacity(6);
+        for &a in &raw {
+            if let GameAction::PlayCard { card_id, .. } | GameAction::SetupPlace { card_id, .. } = a
+            {
+                if let Some((_, list)) = by_card.iter_mut().find(|(cid, _)| *cid == card_id) {
+                    list.push(a);
+                } else {
+                    by_card.push((card_id, vec![a]));
+                }
+            }
         }
-        if seen.insert(a) {
-            selected.push(a);
+        let n_cards = by_card.len().max(1);
+        let budget = MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len());
+        let per_card = (budget / n_cards).max(1);
+        let mut extra_budget = budget.saturating_sub(per_card * n_cards);
+        for (_, list) in by_card {
+            let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
+            // Since `get_legal_actions` already yields proximity-sorted placements per card,
+            // take the top proximity-sorted slots plus deterministic strided coverage of the rest.
+            let near_take = ((take * 3) / 4).max(1).min(list.len());
+            for &a in &list[..near_take] {
+                if selected.len() < MAX_CANDIDATE_ACTIONS && seen.insert(a) {
+                    selected.push(a);
+                }
+            }
+            let rem_take = take.saturating_sub(near_take);
+            if rem_take > 0 && list.len() > near_take {
+                let tail = &list[near_take..];
+                let step = (tail.len() as f32) / (rem_take as f32);
+                for k in 0..rem_take.min(tail.len()) {
+                    let a = tail[((k as f32) * step).floor() as usize];
+                    if selected.len() < MAX_CANDIDATE_ACTIONS && seen.insert(a) {
+                        selected.push(a);
+                    }
+                }
+            }
+        }
+    } else {
+        // 1b. Non-placement phases: reserve up to 48 slots for spatial/tactical candidates
+        let tactical_cap = 48usize.min(MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len()));
+        let tactical =
+            prune_candidate_actions(state, raw.clone(), tactical_cap, &mut det_rng, actor_id);
+        for a in tactical {
+            if selected.len() >= MAX_CANDIDATE_ACTIONS {
+                break;
+            }
+            if seen.insert(a) {
+                selected.push(a);
+            }
         }
     }
 
-    // 2. Guarantee every distinct hand card has representation
+    // 2. Guarantee every distinct hand card has representation (e.g., PowerCreativity)
     let mut seen_cards = HashSet::new();
     for &a in &selected {
         if let GameAction::PlayCard { card_id, .. }
