@@ -64,6 +64,7 @@ impl AlphaZeroTier {
                 use_gumbel: false,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
             Self::Casual => MctsConfig {
                 simulations: 12,
@@ -76,6 +77,7 @@ impl AlphaZeroTier {
                 use_gumbel: false,
                 gumbel_top_k: 12,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
             Self::Club => MctsConfig {
                 simulations: 48,
@@ -84,10 +86,11 @@ impl AlphaZeroTier {
                 fpu_reduction: 0.24,
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
-                temperature: 0.25,
-                use_gumbel: true,
+                temperature: 0.22,
+                use_gumbel: false,
                 gumbel_top_k: 12,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
             Self::Expert => MctsConfig {
                 simulations: 96,
@@ -97,9 +100,10 @@ impl AlphaZeroTier {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.05,
-                use_gumbel: true,
+                use_gumbel: false,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
             Self::Master => MctsConfig {
                 simulations: 240,
@@ -109,9 +113,10 @@ impl AlphaZeroTier {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: true,
+                use_gumbel: false,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
             Self::Oracle => MctsConfig {
                 simulations: 384,
@@ -121,9 +126,10 @@ impl AlphaZeroTier {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: true,
+                use_gumbel: false,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
         }
     }
@@ -146,6 +152,8 @@ pub struct MctsConfig {
     pub gumbel_top_k: usize,
     /// Add Gumbel(0, 1) exploration noise at root (true in self-play, false in deterministic eval).
     pub gumbel_noise: bool,
+    /// KataGo-style policy target pruning & sharpening for PUCT self-play targets.
+    pub prune_policy_target: bool,
 }
 
 impl Default for MctsConfig {
@@ -158,9 +166,10 @@ impl Default for MctsConfig {
             dirichlet_alpha: 0.35,
             dirichlet_eps: 0.25,
             temperature: 1.0,
-            use_gumbel: true,
+            use_gumbel: false,
             gumbel_top_k: 16,
-            gumbel_noise: true,
+            gumbel_noise: false,
+            prune_policy_target: false,
         }
     }
 }
@@ -170,6 +179,8 @@ pub struct SearchResult {
     pub state_feat: [f32; STATE_DIM],
     pub action_feats: Vec<[f32; ACTION_DIM]>,
     pub visit_policy: Vec<f32>,
+    /// Ego-frame backed-up root win probability vector from MCTS (used for TD-lambda value bootstrapping).
+    pub root_value: [f32; MAX_PLAYERS],
     pub root_actor: PlayerId,
 }
 
@@ -777,11 +788,16 @@ pub fn run_mcts_with_session(
     let root_action_feats = encode_actions(root_state, &root_actions);
 
     if root_actions.len() == 1 {
+        let mut eq = [0.0f32; MAX_PLAYERS];
+        for v in eq.iter_mut().take(n) {
+            *v = 1.0 / (n as f32);
+        }
         return SearchResult {
             chosen_action: root_actions[0],
             state_feat: root_state_feat,
             action_feats: root_action_feats,
             visit_policy: vec![1.0],
+            root_value: eq,
             root_actor,
         };
     }
@@ -797,6 +813,7 @@ pub fn run_mcts_with_session(
             state_feat: root_state_feat,
             action_feats: root_action_feats,
             visit_policy: root_priors,
+            root_value: ego_v,
             root_actor,
         };
     }
@@ -819,6 +836,8 @@ pub fn run_mcts_with_session(
     };
 
     let mut new_trees = Vec::with_capacity(dets);
+    let mut agg_root_abs_val = [0.0f32; MAX_PLAYERS];
+    let mut agg_root_visits = 0.0f32;
     for _ in 0..dets {
         let cached = reusable.pop();
         let det_root = determinize_hidden_info(root_state, root_actor, rng_state);
@@ -839,8 +858,25 @@ pub fn run_mcts_with_session(
             agg_q_sum[i] += qs[i];
             agg_q_cnt[i] += qc[i];
         }
+        let rnode = &tree.nodes[tree.root_idx];
+        if rnode.visits > 0 {
+            agg_root_visits += rnode.visits as f32;
+            for p in 0..n {
+                agg_root_abs_val[p] += rnode.value_sum[p];
+            }
+        }
         new_trees.push(tree);
     }
+
+    let root_value = if agg_root_visits > 0.0 {
+        let mut abs_v = [0.0f32; MAX_PLAYERS];
+        for p in 0..n {
+            abs_v[p] = (agg_root_abs_val[p] / agg_root_visits).clamp(0.0, 1.0);
+        }
+        abs_to_ego(&abs_v, root_actor, n)
+    } else {
+        ego_v
+    };
 
     if let Some(sess) = session {
         sess.trees = new_trees;
@@ -925,7 +961,54 @@ pub fn run_mcts_with_session(
     } else {
         let sum_v: f32 = agg_visits.iter().sum();
         let policy: Vec<f32> = if sum_v > 0.0 {
-            agg_visits.iter().map(|&v| v / sum_v).collect()
+            if cfg.prune_policy_target {
+                // KataGo-style policy target pruning: strip low-Q exploration probes
+                // and gently sharpen visit weights so the policy head learns a crisp prior
+                // across K=40..64 actions without collapsing to one-hot.
+                let mut best_i = 0usize;
+                let mut best_v = -1.0f32;
+                for i in 0..k {
+                    if agg_visits[i] > best_v {
+                        best_v = agg_visits[i];
+                        best_i = i;
+                    }
+                }
+                let best_q = if agg_q_cnt[best_i] > 0.0 {
+                    agg_q_sum[best_i] / agg_q_cnt[best_i]
+                } else {
+                    ego_v[0]
+                };
+                let mut pruned = vec![0.0f32; k];
+                let mut p_sum = 0.0f32;
+                for i in 0..k {
+                    let v = agg_visits[i];
+                    if v <= 0.0 {
+                        continue;
+                    }
+                    let qi = if agg_q_cnt[i] > 0.0 {
+                        agg_q_sum[i] / agg_q_cnt[i]
+                    } else {
+                        0.0
+                    };
+                    // Drop 1-2 visit exploration probes that are clearly worse than the best move
+                    if i != best_i && v <= 2.0 && qi < best_q - 0.015 {
+                        continue;
+                    }
+                    let w = v.powf(1.30);
+                    pruned[i] = w;
+                    p_sum += w;
+                }
+                if p_sum > 0.0 {
+                    for w in &mut pruned {
+                        *w /= p_sum;
+                    }
+                    pruned
+                } else {
+                    agg_visits.iter().map(|&v| v / sum_v).collect()
+                }
+            } else {
+                agg_visits.iter().map(|&v| v / sum_v).collect()
+            }
         } else {
             vec![1.0 / (k as f32); k]
         };
@@ -938,6 +1021,7 @@ pub fn run_mcts_with_session(
         state_feat: root_state_feat,
         action_feats: root_action_feats,
         visit_policy,
+        root_value,
         root_actor,
     }
 }

@@ -1,4 +1,4 @@
-use crate::eval::{evaluate_round_suite, RoundEvalReport};
+use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
     load_replay_buffer, run_expert_warmstart_batch, run_self_play_batch, save_replay_buffer,
@@ -39,6 +39,8 @@ pub struct TrainConfig {
     pub eval_sims: usize,
     pub eval_games: usize,
     pub checkpoint_dir: PathBuf,
+    /// Optional Burn `.bpk` checkpoint to initialize Round 00 weights from (with a fresh replay buffer).
+    pub init_checkpoint: Option<PathBuf>,
     /// `0` by default for pure emergent strategy (Tabula Rasa from Round 0).
     pub warmstart_games: usize,
     pub warmstart_steps: usize,
@@ -53,18 +55,19 @@ impl Default for TrainConfig {
             plateau_min_gain_elo: 15.0,
             plateau_patience: 2,
             resume: false,
-            games_per_round: 240,
+            games_per_round: 200,
             fast_sims: 24,
-            full_sims: 256,
-            full_prob: 0.28,
+            full_sims: 200,
+            full_prob: 0.35,
             batch_size: 256,
-            train_steps_per_round: 360,
-            replay_capacity: 300_000,
-            learning_rate: 1.0e-3,
-            weight_decay: 1e-4,
+            train_steps_per_round: 240,
+            replay_capacity: 260_000,
+            learning_rate: 5.0e-4,
+            weight_decay: 3e-4,
             eval_sims: 64,
-            eval_games: 24,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v4"),
+            eval_games: 20,
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v4-puct"),
+            init_checkpoint: None,
             warmstart_games: 0,
             warmstart_steps: 400,
         }
@@ -208,7 +211,11 @@ pub fn run_training(cfg: &TrainConfig) {
         );
         tr_state.completed_round + 1
     } else {
-        // Fresh Round 0 initialization!
+        // Fresh Round 0 initialization (or initialized from a prior emergent checkpoint with a clean replay buffer)!
+        if let Some(ref init_path) = cfg.init_checkpoint {
+            println!("Initializing Round 00 weights from {} (fresh replay buffer)...", init_path.display());
+            model = model.load_file(init_path);
+        }
         let r0_path = cfg.checkpoint_dir.join("round-00.bpk");
         save_checkpoint(&model, &r0_path);
 
@@ -410,6 +417,7 @@ pub fn run_training(cfg: &TrainConfig) {
         // 3. Per-Round Canonical + OOD Robustness Arena & Anchored Elo Gating
         let eval_t0 = Instant::now();
         let new_fast = model.to_fast_net();
+        let (norm_ent, max_p, v_spread) = measure_network_health(&new_fast);
         let prev_best_net = if best_bpk.exists() {
             Some(load_fast_net_from_checkpoint(&best_bpk))
         } else {
@@ -465,7 +473,7 @@ pub fn run_training(cfg: &TrainConfig) {
             .unwrap_or_else(|| "  -- ".to_string());
 
         println!(
-            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e}) | \
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} maxP:{:.2} |V|:{:.2}) | \
              Eval {:>4.1}s | Canon {:>4.0} (2P E:{:>3.0}% M:{:>3.0}% H:{:>3.0}% Prev:{}) | \
              OOD {:>4.0} (SubA:{:>3.0}% SubB:{:>3.0}% PM:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}, plat {}/{}) | tot {:>5.0}s{}",
             round,
@@ -480,6 +488,9 @@ pub fn run_training(cfg: &TrainConfig) {
             avg_pl,
             avg_al,
             lr,
+            norm_ent,
+            max_p,
+            v_spread,
             eval_sec,
             eval.canon_elo,
             eval.canon_2p_vs_easy * 100.0,
@@ -611,7 +622,7 @@ fn train_step(
     let turns_loss = (turns_diff.clone() * turns_diff).mean();
     let aux_loss = rank_loss * 0.30 + margin_loss * 0.20 + turns_loss * 0.10;
 
-    let total_loss = v_loss.clone() + p_loss.clone() + aux_loss.clone();
+    let total_loss = v_loss.clone() + p_loss.clone() * 1.5 + aux_loss.clone();
 
     let v_val: f32 = v_loss.into_scalar();
     let p_val: f32 = p_loss.into_scalar();

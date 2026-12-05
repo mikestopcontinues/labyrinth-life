@@ -31,9 +31,10 @@ impl<'a> SeatAgent<'a> {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: sims >= 32,
+                use_gumbel: false,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
+                prune_policy_target: false,
             },
         }
     }
@@ -572,7 +573,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
 
     // 1. Search-budget scaling (0 -> 768 total sims)
     println!("[1/5] Search-budget scaling (0..768 sims)...");
-    let mk_cfg = |simulations: usize, determinizations: usize, temperature: f32, use_gumbel: bool| MctsConfig {
+    let mk_cfg = |simulations: usize, determinizations: usize, temperature: f32| MctsConfig {
         simulations,
         determinizations,
         c_puct: 1.4,
@@ -580,18 +581,19 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         dirichlet_alpha: 0.35,
         dirichlet_eps: 0.0,
         temperature,
-        use_gumbel,
+        use_gumbel: false,
         gumbel_top_k: 16,
         gumbel_noise: false,
+        prune_policy_target: false,
     };
     let budgets: Vec<(&str, MctsConfig)> = vec![
-        ("0 (Policy T=1.0)", mk_cfg(0, 1, 1.0, false)),
-        ("0 (Policy Greedy)", mk_cfg(0, 1, 0.0, false)),
-        ("12x1 (12)", mk_cfg(12, 1, 0.0, false)),
-        ("48x1 (48)", mk_cfg(48, 1, 0.0, true)),
-        ("96x2 (192)", mk_cfg(96, 2, 0.0, true)),
-        ("240x2 (480)", mk_cfg(240, 2, 0.0, true)),
-        ("384x2 (768)", mk_cfg(384, 2, 0.0, true)),
+        ("0 (Policy T=1.0)", mk_cfg(0, 1, 1.0)),
+        ("0 (Policy Greedy)", mk_cfg(0, 1, 0.0)),
+        ("12x1 (12)", mk_cfg(12, 1, 0.0)),
+        ("48x1 (48)", mk_cfg(48, 1, 0.0)),
+        ("96x2 (192)", mk_cfg(96, 2, 0.0)),
+        ("240x2 (480)", mk_cfg(240, 2, 0.0)),
+        ("384x2 (768)", mk_cfg(384, 2, 0.0)),
     ];
     let mut search_scaling = Vec::new();
     for (lbl, cfg) in budgets {
@@ -801,9 +803,10 @@ pub fn run_perf_bench(net: &FastNet) {
             dirichlet_alpha: 0.35,
             dirichlet_eps: 0.0,
             temperature: 0.0,
-            use_gumbel: true,
+            use_gumbel: false,
             gumbel_top_k: 16,
             gumbel_noise: false,
+            prune_policy_target: false,
         };
         let _ = run_mcts_with_session(&state, net, &cfg, &mut rng, None);
         let mcts64_ms = t4.elapsed().as_secs_f64() * 1000.0;
@@ -957,4 +960,137 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
     std::fs::write(out_path, serde_json::to_string_pretty(&rows).unwrap())
         .expect("write variants json");
     println!("Saved Strategy & Fun variant report -> {}", out_path.display());
+}
+
+/// Measures raw network policy sharpness (normalized entropy, max prior prob) and mid-game value
+/// calibration (`|V - 0.5|`) in `< 50ms` so training logs catch policy stagnation or value overfitting immediately!
+pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
+    let canon = RulesetConfig::canonical();
+    let mut ent_sum = 0.0f32;
+    let mut maxp_sum = 0.0f32;
+    let mut v_std_sum = 0.0f32;
+    let mut cnt = 0usize;
+    for g in 0..16usize {
+        let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None);
+        let mut rng = hash_seed(&format!("diag-r-{g}"));
+        for _ in 0..32 {
+            if matches!(st.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let a = choose_ai_action(&st, AiDifficulty::Medium, &mut rng);
+            apply_action_mut(&mut st, a).unwrap();
+        }
+        if !matches!(st.phase, GamePhase::GameOver { .. }) {
+            let cand = get_candidate_actions(&st, &mut rng);
+            if cand.len() >= 4 {
+                let sf = encode_state(&st);
+                let af = encode_actions(&st, &cand);
+                let (ev, _, priors) = net.evaluate_with_logits(&sf, &af, 2);
+                let h: f32 = priors.iter().filter(|&&p| p > 1e-6).map(|&p| -p * p.ln()).sum();
+                let norm_h = h / (priors.len() as f32).ln();
+                let mp = priors.iter().copied().fold(0.0f32, f32::max);
+                ent_sum += norm_h;
+                maxp_sum += mp;
+                v_std_sum += (ev[0] - 0.5).abs();
+                cnt += 1;
+            }
+        }
+    }
+    let d = cnt.max(1) as f32;
+    (ent_sum / d, maxp_sum / d, v_std_sum / d)
+}
+
+/// Fast A/B search & network diagnostic: isolates raw policy quality, Gumbel vs FPU-PUCT
+/// search scaling (`64x2` and `240x2`), and head-to-head checkpoint progression!
+pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
+    let canon = RulesetConfig::canonical();
+    let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
+    let med = SeatAgent::Heuristic(AiDifficulty::Medium);
+
+    println!("=== Search & Network Diagnostic ({games}g/match) ===");
+    for (name, net) in checkpoints {
+        let (norm_ent, max_p, v_spread) = measure_network_health(net);
+        println!(
+            "\n--- Checkpoint: {name} (Raw Policy NormEnt={norm_ent:.3}, MaxP={max_p:.3}, |V-0.5|={v_spread:.3}) ---"
+        );
+
+        let mk_cfg = |sims: usize, dets: usize, use_gumbel: bool, top_k: usize| MctsConfig {
+            simulations: sims,
+            determinizations: dets,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.0,
+            use_gumbel,
+            gumbel_top_k: top_k,
+            gumbel_noise: false,
+            prune_policy_target: false,
+        };
+
+        let modes: [(&str, MctsConfig); 5] = [
+            ("Policy-Only (0)", mk_cfg(0, 1, false, 16)),
+            ("Gumbel-16 @ 64x2", mk_cfg(64, 2, true, 16)),
+            ("FPU-PUCT  @ 64x2", mk_cfg(64, 2, false, 16)),
+            ("Gumbel-16 @ 240x2", mk_cfg(240, 2, true, 16)),
+            ("FPU-PUCT  @ 240x2", mk_cfg(240, 2, false, 16)),
+        ];
+
+        for (mlabel, cfg) in &modes {
+            let az = SeatAgent::AlphaZero { net, cfg: *cfg };
+            let r2h = run_arena_match(&format!("dg-{name}-{mlabel}-2h"), &[az, hard], 7, &canon, None, games);
+            let r4h = run_arena_match(
+                &format!("dg-{name}-{mlabel}-4h"),
+                &[az, hard, hard, hard],
+                7,
+                &canon,
+                None,
+                games,
+            );
+            let r2m = run_arena_match(&format!("dg-{name}-{mlabel}-2m"), &[az, med], 7, &canon, None, games);
+            println!(
+                "  {:<18} | 2P vs Med {:>5.1}% | 2P vs Hard {:>5.1}% | 4P vs 3xHard {:>5.1}% (fair 25%)",
+                mlabel,
+                r2m.win_rates[0] * 100.0,
+                r2h.win_rates[0] * 100.0,
+                r4h.win_rates[0] * 100.0,
+            );
+        }
+
+        // Direct head-to-head: FPU-PUCT vs Gumbel-16 on same checkpoint @ 64x2
+        let puct = SeatAgent::AlphaZero { net, cfg: mk_cfg(64, 2, false, 16) };
+        let gumb = SeatAgent::AlphaZero { net, cfg: mk_cfg(64, 2, true, 16) };
+        let h2h = run_arena_match(&format!("dg-{name}-puct-vs-gumb"), &[puct, gumb], 7, &canon, None, games);
+        println!(
+            "  H2H 64x2: FPU-PUCT vs Gumbel-16 = {:>5.1}% vs {:>5.1}%",
+            h2h.win_rates[0] * 100.0,
+            h2h.win_rates[1] * 100.0,
+        );
+    }
+
+    if checkpoints.len() >= 2 {
+        let (n0, net0) = &checkpoints[0];
+        let (n1, net1) = &checkpoints[checkpoints.len() - 1];
+        let cfg = MctsConfig {
+            simulations: 64,
+            determinizations: 2,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.0,
+            use_gumbel: false,
+            gumbel_top_k: 16,
+            gumbel_noise: false,
+            prune_policy_target: false,
+        };
+        let a0 = SeatAgent::AlphaZero { net: net0, cfg };
+        let a1 = SeatAgent::AlphaZero { net: net1, cfg };
+        let r = run_arena_match("dg-ckpt-h2h", &[a1, a0], 7, &canon, None, games);
+        println!(
+            "\n=== Checkpoint H2H (FPU-PUCT 64x2): {n1} vs {n0} = {:>5.1}% vs {:>5.1}% ===",
+            r.win_rates[0] * 100.0,
+            r.win_rates[1] * 100.0,
+        );
+    }
 }

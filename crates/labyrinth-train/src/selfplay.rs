@@ -56,16 +56,16 @@ pub struct SelfPlayConfig {
 impl Default for SelfPlayConfig {
     fn default() -> Self {
         Self {
-            games_per_round: 240,
+            games_per_round: 200,
             fast_sims: 24,
-            full_sims: 256,
-            full_prob: 0.28,
+            full_sims: 200,
+            full_prob: 0.35,
             max_steps_per_game: 1100,
-            temp_drop_turn: 22,
-            canonical_prob: 0.25,
-            rule_variant_prob: 0.45,
-            league_prob: 0.22,
-            use_gumbel: true,
+            temp_drop_turn: 20,
+            canonical_prob: 0.30,
+            rule_variant_prob: 0.40,
+            league_prob: 0.20,
+            use_gumbel: false,
             gumbel_top_k: 16,
         }
     }
@@ -141,6 +141,39 @@ pub fn sample_generalist_game_spec(
 
     let is_power_subset_bucket = bucket >= canonical_prob + rule_variant_prob;
 
+    // 15% clean single-variant spotlights so every extended mechanic gets crisp, unentangled
+    // gradient signal alongside full multi-axis randomized games!
+    if !is_power_subset_bucket && draw() < 0.36 {
+        let spot = (draw() * 7.0).floor() as usize;
+        let mut r = RulesetConfig::canonical();
+        let mut tp = 7i16;
+        match spot {
+            0 => r.turn_order_mode = TurnOrderMode::ChoicePerTurn,
+            1 => r.turn_order_mode = TurnOrderMode::PlayThenMove,
+            2 => r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer,
+            3 => {
+                r.avatar_single_power_goal = true;
+                r.avatar_ability_charges = 1;
+                tp = 7;
+            }
+            4 => r.sabotage_cooldown_turns = 1,
+            5 => r = RulesetConfig::infinite_playmat(),
+            _ => {
+                r.match_points = 3;
+                r.mismatch_points = 0;
+                r.void_points = -1;
+                tp = 9;
+            }
+        }
+        return GameSpec {
+            seed,
+            player_count,
+            target_points: tp,
+            ruleset: r,
+            power_subset: None,
+        };
+    }
+
     // Sample ruleset variations across ALL known & extended v4 RulesetConfig axes
     let targets = if player_count >= 5 {
         [5i16, 6, 7, 7, 7, 8, 9, 9, 10, 11]
@@ -206,9 +239,9 @@ pub fn sample_generalist_game_spec(
     }
 
     let r_conn = draw();
-    if r_conn < 0.16 {
+    if r_conn < 0.14 {
         ruleset.connectivity_mode = ConnectivityMode::AllCards;
-    } else if r_conn < 0.24 {
+    } else if r_conn < 0.18 {
         ruleset.connectivity_mode = ConnectivityMode::SingleComponent;
     }
 
@@ -244,10 +277,10 @@ pub fn sample_generalist_game_spec(
         }
     }
     if ruleset.avatar_single_power_goal {
-        // Single-power avatar goals match half as often; keep match >= 2, mismatch >= -1, target <= 9
+        // Single-power avatar goals match half as often; keep match >= 2, mismatch >= -1, target <= 7
         ruleset.match_points = ruleset.match_points.max(2);
         ruleset.mismatch_points = ruleset.mismatch_points.max(-1);
-        target_points = target_points.min(9);
+        target_points = target_points.min(7);
     }
     if draw() < 0.20 {
         let dep = [0i16, -1, -2];
@@ -537,6 +570,7 @@ fn play_one_self_play_game(
         state_feat: [f32; STATE_DIM],
         action_feats: Vec<[f32; ACTION_DIM]>,
         visit_policy: Vec<f32>,
+        root_value: [f32; MAX_PLAYERS],
         policy_weight: f32,
         actor: PlayerId,
         turn: u32,
@@ -565,7 +599,7 @@ fn play_one_self_play_game(
         let temperature = if state.turn < cfg.temp_drop_turn {
             1.0
         } else {
-            0.12
+            0.10
         };
         let mcts_cfg = MctsConfig {
             simulations: if is_full_search {
@@ -582,6 +616,7 @@ fn play_one_self_play_game(
             use_gumbel: cfg.use_gumbel && is_full_search,
             gumbel_top_k: cfg.gumbel_top_k,
             gumbel_noise: true,
+            prune_policy_target: is_full_search && !cfg.use_gumbel,
         };
         let sr = run_mcts_with_session(&state, seat_net, &mcts_cfg, &mut rng_state, Some(&mut session));
 
@@ -596,6 +631,7 @@ fn play_one_self_play_game(
                 state_feat: sr.state_feat,
                 action_feats: sr.action_feats,
                 visit_policy: sr.visit_policy,
+                root_value: sr.root_value,
                 policy_weight: pw,
                 actor: sr.root_actor,
                 turn: state.turn,
@@ -633,16 +669,32 @@ fn play_one_self_play_game(
 
     let samples: Vec<TrainingSample> = trajectory
         .into_iter()
-        .map(|rec| TrainingSample {
-            state_feat: rec.state_feat,
-            action_feats: rec.action_feats,
-            visit_policy: rec.visit_policy,
-            policy_weight: rec.policy_weight,
-            ego_value_target: abs_to_ego(&abs_outcome, rec.actor, n),
-            ego_rank_target: abs_to_ego(&abs_ranks, rec.actor, n),
-            ego_margin_target: abs_to_ego(&abs_margins, rec.actor, n),
-            rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0).clamp(0.0, 2.0),
-            player_count: n,
+        .map(|rec| {
+            let z_ego = abs_to_ego(&abs_outcome, rec.actor, n);
+            let mut blended = [0.0f32; MAX_PLAYERS];
+            let unif = 1.0 / (n as f32);
+            // TD-lambda value bootstrapping + mild label smoothing prevents value overconfidence
+            // (|V-0.5| saturation) while dramatically reducing 3P..6P outcome variance!
+            let (q_mix, smooth) = if rec.policy_weight > 0.5 {
+                (0.25f32, 0.04f32)
+            } else {
+                (0.10f32, 0.06f32)
+            };
+            for p in 0..n {
+                let v = (1.0 - q_mix) * z_ego[p] + q_mix * rec.root_value[p];
+                blended[p] = (1.0 - smooth) * v + smooth * unif;
+            }
+            TrainingSample {
+                state_feat: rec.state_feat,
+                action_feats: rec.action_feats,
+                visit_policy: rec.visit_policy,
+                policy_weight: rec.policy_weight,
+                ego_value_target: blended,
+                ego_rank_target: abs_to_ego(&abs_ranks, rec.actor, n),
+                ego_margin_target: abs_to_ego(&abs_margins, rec.actor, n),
+                rem_turns_target: ((final_turn.saturating_sub(rec.turn) as f32) / 80.0).clamp(0.0, 2.0),
+                player_count: n,
+            }
         })
         .collect();
 

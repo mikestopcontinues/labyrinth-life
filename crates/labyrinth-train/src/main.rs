@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use labyrinth_train::eval::{
     evaluate_round_suite, run_balance_sweep, run_capability_study, run_perf_bench,
-    run_tier_calibration, run_variant_fun_harness,
+    run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
 };
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
 use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
@@ -30,24 +30,28 @@ enum Commands {
         plateau_patience: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
-        #[arg(long, default_value_t = 240)]
+        #[arg(long, default_value_t = 200)]
         games_per_round: usize,
         #[arg(long, default_value_t = 24)]
         fast_sims: usize,
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default_value_t = 200)]
         full_sims: usize,
-        #[arg(long, default_value_t = 0.28)]
+        #[arg(long, default_value_t = 0.35)]
         full_prob: f64,
         #[arg(long, default_value_t = 256)]
         batch_size: usize,
-        #[arg(long, default_value_t = 360)]
+        #[arg(long, default_value_t = 240)]
         train_steps: usize,
+        #[arg(long, default_value_t = 5.0e-4)]
+        lr: f64,
         #[arg(long, default_value_t = 64)]
         eval_sims: usize,
-        #[arg(long, default_value_t = 24)]
+        #[arg(long, default_value_t = 20)]
         eval_games: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v4")]
+        #[arg(long, default_value = "checkpoints/generalist-v4-puct")]
         checkpoint_dir: PathBuf,
+        #[arg(long)]
+        init_checkpoint: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
         warmstart_games: usize,
         #[arg(long, default_value_t = 400)]
@@ -78,7 +82,7 @@ enum Commands {
         #[arg(long, default_value_t = 40)]
         games: usize,
     },
-    /// Export a Burn .bpk checkpoint into a compact LAZ2 (f16) binary for browser WASM inference
+    /// Export a Burn .bpk checkpoint into a compact LAZ3 (f16) binary for browser WASM inference
     ExportWeights {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -108,6 +112,13 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Diagnose raw policy quality and Gumbel vs FPU-PUCT search scaling on checkpoints
+    Diagnose {
+        #[arg(long, required = true)]
+        checkpoints: Vec<PathBuf>,
+        #[arg(long, default_value_t = 24)]
+        games: usize,
+    },
 }
 
 fn main() {
@@ -126,9 +137,11 @@ fn main() {
             full_prob,
             batch_size,
             train_steps,
+            lr,
             eval_sims,
             eval_games,
             checkpoint_dir,
+            init_checkpoint,
             warmstart_games,
             warmstart_steps,
         } => {
@@ -145,9 +158,11 @@ fn main() {
                 full_prob,
                 batch_size,
                 train_steps_per_round: train_steps,
+                learning_rate: lr,
                 eval_sims,
                 eval_games,
                 checkpoint_dir,
+                init_checkpoint,
                 warmstart_games,
                 warmstart_steps,
                 ..TrainConfig::default()
@@ -210,9 +225,9 @@ fn main() {
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).expect("create output parent dir");
             }
-            std::fs::write(&out, &bytes).expect("write LAZ2 weights");
+            std::fs::write(&out, &bytes).expect("write LAZ3 weights");
             println!(
-                "Exported {} ({:.2} MB LAZ2 f16) -> {}",
+                "Exported {} ({:.2} MB LAZ3 f16) -> {}",
                 checkpoint.display(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
@@ -243,6 +258,19 @@ fn main() {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             run_variant_fun_harness(&net, games, &out);
+        }
+        Commands::Diagnose { checkpoints, games } => {
+            let loaded: Vec<(String, labyrinth_ai::FastNet)> = checkpoints
+                .iter()
+                .map(|p| {
+                    let name = p
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.display().to_string());
+                    (name, load_fast_net_from_checkpoint(p))
+                })
+                .collect();
+            run_search_diagnostics(&loaded, games);
         }
     }
 }
