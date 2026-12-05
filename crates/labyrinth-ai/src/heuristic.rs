@@ -44,7 +44,7 @@ pub fn measure_safe_runway(state: &GameState, explorer: ExplorerState, max_steps
     if max_steps == 0 {
         return 0;
     }
-    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let playmat_radius = state.ruleset.effective_playmat_spec();
     match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
         StepOutcome::DeadEnd | StepOutcome::Void => 0,
         StepOutcome::Move { next, .. } => 1 + measure_safe_runway(state, next, max_steps - 1),
@@ -83,7 +83,7 @@ pub fn evaluate_move_outlook(
     }
 
     let player = &state.players[player_id as usize];
-    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let playmat_radius = state.ruleset.effective_playmat_spec();
     match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
         StepOutcome::DeadEnd => state.ruleset.dead_end_penalty as f32 - 0.9,
         StepOutcome::Void => {
@@ -253,7 +253,10 @@ pub fn evaluate_state_for_player(
 
     for &cid in &me.hand {
         let card = state.card(cid);
-        value += (power_base_utility(card.powers[0]) + power_base_utility(card.powers[1])) * 0.14;
+        let (plist, plen) = card.power_list();
+        for &p in &plist[..plen] {
+            value += power_base_utility(p) * 0.14;
+        }
         if shares_power_with_goal(state, me, cid) {
             value += 0.55;
         }

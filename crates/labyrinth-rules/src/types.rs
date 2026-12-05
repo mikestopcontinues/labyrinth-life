@@ -206,6 +206,7 @@ pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, String
         out.push(CardDef {
             id: c.id,
             powers: [p0, p1],
+            third_power: None,
             tiles: c.tiles,
         });
     }
@@ -236,6 +237,61 @@ pub fn default_canonical_deck(seed: &str, config: DeckGenerationConfig) -> (Arc<
     let delta = deck.power_value_delta;
     let cards = resolve_deck_cards(&deck).expect("canonical powers must resolve");
     (cards, delta)
+}
+
+/// Appends `triad_count` balanced 3-power Triad cards to `base` over `active_powers`.
+/// - When `triad_count == active_powers.len()` (e.g. 16 Triads on 16 powers): exact 3-regular
+///   Steiner-style cyclic cover `(p[i], p[i+1], p[i+4])` where every power appears exactly 3 times
+///   and NO pair of powers repeats across any two Triad cards!
+/// - When `3 * triad_count == active_powers.len()` (e.g. 4 Triads on 12 powers): disjoint partition
+///   where every power appears exactly once!
+/// - Otherwise: balanced near-even cover with 3 distinct powers per Triad card.
+pub fn append_triad_cards(
+    seed: &str,
+    base: &[CardDef],
+    active_powers: &[Power],
+    triad_count: usize,
+) -> Arc<[CardDef]> {
+    if triad_count == 0 || active_powers.len() < 3 {
+        return Arc::from(base.to_vec());
+    }
+    let p_len = active_powers.len();
+    let (perm, rng1) =
+        labyrinth_deck::shuffle_with_rng(active_powers, labyrinth_deck::hash_seed(&format!("triad-p:{seed}")));
+    let base_tiles: Vec<TileLoop> = base.iter().map(|c| c.tiles).collect();
+    let (shuffled_tiles, _) = labyrinth_deck::shuffle_with_rng(&base_tiles, rng1);
+
+    let mut out = Vec::with_capacity(base.len() + triad_count);
+    out.extend_from_slice(base);
+
+    for i in 0..triad_count {
+        let (a, b, c) = if triad_count == p_len && p_len >= 9 {
+            (perm[i], perm[(i + 1) % p_len], perm[(i + 4) % p_len])
+        } else if triad_count * 3 == p_len {
+            (perm[i * 3], perm[i * 3 + 1], perm[i * 3 + 2])
+        } else {
+            let idx0 = (i * 3) % p_len;
+            let mut idx1 = (i * 3 + 1) % p_len;
+            let mut idx2 = (i * 3 + 2) % p_len;
+            if idx1 == idx0 {
+                idx1 = (idx0 + 1) % p_len;
+            }
+            if idx2 == idx0 || idx2 == idx1 {
+                idx2 = (idx1 + 1) % p_len;
+            }
+            (perm[idx0], perm[idx1], perm[idx2])
+        };
+        let id = (out.len() + 1) as CardId;
+        let tiles = shuffled_tiles[i % shuffled_tiles.len()];
+        out.push(CardDef {
+            id,
+            powers: [a, b],
+            third_power: Some(c),
+            tiles,
+        });
+    }
+
+    Arc::from(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -288,18 +344,42 @@ pub struct ExplorerState {
 pub struct CardDef {
     pub id: CardId,
     pub powers: [Power; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_power: Option<Power>,
     pub tiles: TileLoop,
 }
 
 impl CardDef {
     #[inline]
     pub const fn has_power(&self, p: Power) -> bool {
-        self.powers[0] as u8 == p as u8 || self.powers[1] as u8 == p as u8
+        self.powers[0] as u8 == p as u8
+            || self.powers[1] as u8 == p as u8
+            || match self.third_power {
+                Some(p2) => p2 as u8 == p as u8,
+                None => false,
+            }
     }
 
     #[inline]
     pub const fn power_mask(&self) -> u16 {
-        self.powers[0].bit() | self.powers[1].bit()
+        let base = self.powers[0].bit() | self.powers[1].bit();
+        match self.third_power {
+            Some(p2) => base | p2.bit(),
+            None => base,
+        }
+    }
+
+    #[inline]
+    pub const fn is_triad(&self) -> bool {
+        self.third_power.is_some()
+    }
+
+    #[inline]
+    pub fn power_list(&self) -> ([Power; 3], usize) {
+        match self.third_power {
+            Some(p2) => ([self.powers[0], self.powers[1], p2], 3),
+            None => ([self.powers[0], self.powers[1], self.powers[0]], 2),
+        }
     }
 }
 
@@ -347,6 +427,8 @@ pub struct PlayerState {
     pub avatar_charges: u8,
     pub ward_until_turn: u32,
     pub sabotage_immune_until_turn: u32,
+    pub perimeter_shield_coord: Option<HexCoord>,
+    pub perimeter_shield_until_turn: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -435,6 +517,60 @@ pub enum PlacementOverflowMode {
     Stack,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaymatRimMode {
+    Full18Loops,
+    Half9Loops,
+    SixLoops,
+    NoLoops,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverdriveMode {
+    None,
+    BonusMatchPoint,
+    LowerTargetByTwo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DevianceMode {
+    SwapCards,
+    Sanctuary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KnowHowMode {
+    RemoveOnly,
+    RemoveAndDraw,
+    Sanctuary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LuckMode {
+    DiscardAndDraw,
+    DrawKeepBest,
+    DrawKeepTopDiscard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommandMode {
+    Canonical,
+    PositionalOnly,
+    ConsolationDraw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlaymatSpec {
+    pub radius: i16,
+    pub rim_mode: PlaymatRimMode,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesetConfig {
     pub steps_per_move: u8,
@@ -461,6 +597,12 @@ pub struct RulesetConfig {
     pub deadlock_mode: DeadlockMode,
     pub placement_overflow_mode: PlacementOverflowMode,
     pub infinite_playmat: bool,
+    pub playmat_rim_mode: PlaymatRimMode,
+    pub overdrive_mode: OverdriveMode,
+    pub deviance_mode: DevianceMode,
+    pub know_how_mode: KnowHowMode,
+    pub luck_mode: LuckMode,
+    pub command_mode: CommandMode,
     pub board_radius_limit: Option<i16>,
     pub disabled_powers_mask: u16,
     pub turn_order_mode: TurnOrderMode,
@@ -498,6 +640,12 @@ impl RulesetConfig {
             deadlock_mode: DeadlockMode::DrawTie,
             placement_overflow_mode: PlacementOverflowMode::ReplaceToDiscard,
             infinite_playmat: false,
+            playmat_rim_mode: PlaymatRimMode::Full18Loops,
+            overdrive_mode: OverdriveMode::None,
+            deviance_mode: DevianceMode::SwapCards,
+            know_how_mode: KnowHowMode::RemoveOnly,
+            luck_mode: LuckMode::DiscardAndDraw,
+            command_mode: CommandMode::Canonical,
             board_radius_limit: None,
             disabled_powers_mask: 0,
             turn_order_mode: TurnOrderMode::MoveThenPlay,
@@ -512,6 +660,7 @@ impl RulesetConfig {
     pub fn infinite_playmat() -> Self {
         let mut r = Self::canonical();
         r.infinite_playmat = true;
+        r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
         r.board_radius_limit = Some(crate::hex::INFINITE_PLAYMAT_RADIUS);
         r.placement_overflow_mode = PlacementOverflowMode::ReplaceToDiscard;
         r
@@ -527,12 +676,20 @@ impl RulesetConfig {
     }
 
     #[inline]
-    pub fn effective_playmat_radius(&self) -> Option<i16> {
-        if self.infinite_playmat {
-            Some(self.board_radius_limit.unwrap_or(crate::hex::INFINITE_PLAYMAT_RADIUS))
+    pub fn effective_playmat_spec(&self) -> Option<PlaymatSpec> {
+        if self.infinite_playmat && self.playmat_rim_mode != PlaymatRimMode::NoLoops {
+            Some(PlaymatSpec {
+                radius: self.board_radius_limit.unwrap_or(crate::hex::INFINITE_PLAYMAT_RADIUS),
+                rim_mode: self.playmat_rim_mode,
+            })
         } else {
             None
         }
+    }
+
+    #[inline]
+    pub fn effective_playmat_radius(&self) -> Option<i16> {
+        self.effective_playmat_spec().map(|s| s.radius)
     }
 
     #[inline]
@@ -632,7 +789,10 @@ pub enum GameAction {
     PowerDeviance { coord_a: HexCoord, coord_b: HexCoord, rotation_a: EdgeIdx, rotation_b: EdgeIdx },
     PowerCreativity { hand_card_id: CardId, target: HexCoord, rotation: EdgeIdx },
     PowerKnowHow { coord: HexCoord },
+    PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
+    PowerLuckKeep { keep_mask: u16 },
+    PowerLuckTopDeck { keep_idx: u8, top_idx: u8 },
     PowerPhilosophy { new_goal_card_id: CardId },
     PowerFaith { power: Power },
     PowerWit { power: Power },
@@ -652,6 +812,10 @@ pub struct GameTelemetry {
     pub total_powers: u32,
     pub sabotage_powers: u32,
     pub avatar_abilities_used: u32,
+    pub sanctuary_self_uses: u32,
+    pub sanctuary_perimeter_uses: u32,
+    pub triad_goals_picked: u32,
+    pub triad_cards_played: u32,
     pub max_board_cards: u16,
     pub steps_taken: u32,
     pub power_usage: [u32; 16],
@@ -670,6 +834,10 @@ impl Default for GameTelemetry {
             total_powers: 0,
             sabotage_powers: 0,
             avatar_abilities_used: 0,
+            sanctuary_self_uses: 0,
+            sanctuary_perimeter_uses: 0,
+            triad_goals_picked: 0,
+            triad_cards_played: 0,
             max_board_cards: 0,
             steps_taken: 0,
             power_usage: [0; 16],
@@ -704,6 +872,31 @@ impl GameState {
     #[inline]
     pub fn card(&self, id: CardId) -> &CardDef {
         &self.cards[(id as usize) - 1]
+    }
+
+    #[inline]
+    pub fn is_overdrive_active(&self) -> bool {
+        self.ruleset.overdrive_mode != OverdriveMode::None && self.telemetry.reshuffles > 0
+    }
+
+    #[inline]
+    pub fn effective_match_points(&self) -> i16 {
+        if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::BonusMatchPoint
+        {
+            self.ruleset.match_points + 1
+        } else {
+            self.ruleset.match_points
+        }
+    }
+
+    #[inline]
+    pub fn effective_target_points(&self) -> i16 {
+        if self.is_overdrive_active() && self.ruleset.overdrive_mode == OverdriveMode::LowerTargetByTwo
+        {
+            (self.target_points - 2).max(1)
+        } else {
+            self.target_points
+        }
     }
 }
 

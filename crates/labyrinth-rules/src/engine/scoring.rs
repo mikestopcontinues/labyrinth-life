@@ -1,13 +1,13 @@
 use super::actions::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::powers::{enter_greed_play, finish_after_power};
 use super::{
-    get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_player_warded,
-    shares_power_with_goal,
+    get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_command_penalty_shielded,
+    is_player_warded, shares_power_with_goal,
 };
 use crate::types::{
     ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
-    GameOverReason, GamePhase, GameState, HexCoord, PlayerId, PlayerState, TurnOrderMode,
-    VoidOnEmptyDeck,
+    GameOverReason, GamePhase, GameState, HexCoord, LuckMode, PlayerId, PlayerState,
+    TurnOrderMode, VoidOnEmptyDeck,
 };
 use labyrinth_deck::shuffle_with_rng;
 
@@ -38,6 +38,28 @@ pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
     let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
     state.rng_state = next_rng;
     state.draw_pile = shuffled;
+    state.discard_pile.clear();
+    state.telemetry.reshuffles += 1;
+}
+
+pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
+    if state.ruleset.luck_mode == LuckMode::DiscardAndDraw {
+        return;
+    }
+    let needed = (state.ruleset.luck_draw_count as usize).max(3);
+    if state.draw_pile.len() >= needed || state.discard_pile.is_empty() {
+        return;
+    }
+    let allows = matches!(
+        state.ruleset.deck_exhaustion_mode,
+        DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
+    );
+    if !allows {
+        return;
+    }
+    let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
+    state.rng_state = next_rng;
+    state.draw_pile.extend(shuffled);
     state.discard_pile.clear();
     state.telemetry.reshuffles += 1;
 }
@@ -329,7 +351,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
 }
 
 pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {
-    if state.players[player_id as usize].score < state.target_points {
+    if state.players[player_id as usize].score < state.effective_target_points() {
         return false;
     }
     if player_id != state.active_player_index && !state.ruleset.command_can_win_on_other_turn {
@@ -356,11 +378,14 @@ pub(super) fn finish_valid_step(
         let entered_card_id = state.board[&coord].card_id;
         let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
         let raw_delta = if matches {
-            state.ruleset.match_points
+            state.effective_match_points()
         } else {
             state.ruleset.mismatch_points
         };
-        let delta = if is_player_warded(state, mv.target_player_id) && raw_delta < 0 {
+        let delta = if (is_player_warded(state, mv.target_player_id)
+            || is_command_penalty_shielded(state, mv.target_player_id))
+            && raw_delta < 0
+        {
             0
         } else {
             raw_delta

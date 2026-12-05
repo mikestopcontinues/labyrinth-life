@@ -10,8 +10,9 @@ use crate::graph::{
 use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use crate::types::{
     AfterMove, AvatarAbility, BoardModifyScope, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
-    ExhaustionChoice, Facing, GameAction, GamePhase, GameState, HexCoord, PendingPowerContext,
-    Power, PowerChainMode, PowerSourceKey, RulesetConfig, TurnOrderChoice,
+    DevianceMode, ExhaustionChoice, Facing, GameAction, GamePhase, GameState, HexCoord,
+    KnowHowMode, LuckMode, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
+    RulesetConfig, TurnOrderChoice,
 };
 use labyrinth_deck::{CardId, EdgeIdx};
 
@@ -54,7 +55,7 @@ fn is_placement_valid_at(
     if state.board.is_empty() {
         return coord == HexCoord::ORIGIN;
     }
-    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let playmat_radius = state.ruleset.effective_playmat_spec();
     // Adding a new card to an EMPTY hex (`!stack_mode`) on a valid board can never isolate
     // or disconnect any existing card — so TouchedOnly, AllCards, and SingleComponent are
     // mathematically identical to O(1) `has_any_path_connection_at`!
@@ -335,6 +336,32 @@ pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
     any_with_cards
 }
 
+fn emit_luck_keep_masks(
+    total: usize,
+    choose: usize,
+    start: usize,
+    mask: u16,
+    out: &mut Vec<GameAction>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    if choose == 0 {
+        out.push(GameAction::PowerLuckKeep { keep_mask: mask });
+        return;
+    }
+    if start + choose > total {
+        return;
+    }
+    for i in start..=(total - choose) {
+        emit_luck_keep_masks(total, choose - 1, i + 1, mask | (1u16 << i), out, limit);
+        if out.len() >= limit {
+            return;
+        }
+    }
+}
+
 pub(super) fn get_legal_power_actions(
     state: &GameState,
     pending: &PendingPowerContext,
@@ -347,7 +374,7 @@ pub(super) fn get_legal_power_actions(
     let active = &state.players[state.active_player_index as usize];
     let mut actions = Vec::new();
     let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
-    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let playmat_radius = state.ruleset.effective_playmat_spec();
     let effective_radius = state.ruleset.effective_board_radius();
 
     match pending.power {
@@ -538,62 +565,73 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Deviance => {
-            let mut uninhabited = get_modifiable_coords(state);
-            sort_coords_by_explorer_proximity(state, &mut uninhabited);
-            'outer_dev: for i in 0..uninhabited.len() {
-                let ca = uninhabited[i];
-                let pa = &state.board[&ca];
-                for j in (i + 1)..uninhabited.len() {
-                    let cb = uninhabited[j];
-                    let pb = &state.board[&cb];
-                    for rot_a in ALL_EDGES {
-                        for rot_b in ALL_EDGES {
-                            let pre_ok = has_any_path_connection_at(
-                                &state.board,
-                                &state.cards,
-                                pb.card_id,
-                                ca,
-                                rot_a,
-                                None,
-                                Some((cb, pa.card_id, rot_b)),
-                                playmat_radius,
-                            ) && has_any_path_connection_at(
-                                &state.board,
-                                &state.cards,
-                                pa.card_id,
-                                cb,
-                                rot_b,
-                                None,
-                                Some((ca, pb.card_id, rot_a)),
-                                playmat_radius,
-                            );
-                            let valid = if !pre_ok {
-                                false
-                            } else if touched_only {
-                                true
-                            } else {
-                                let mut nb = state.board.clone();
-                                nb.get_mut(&ca).unwrap().card_id = pb.card_id;
-                                nb.get_mut(&ca).unwrap().rotation = rot_a;
-                                nb.get_mut(&cb).unwrap().card_id = pa.card_id;
-                                nb.get_mut(&cb).unwrap().rotation = rot_b;
-                                is_board_connectivity_valid(
-                                    &nb,
+            if state.ruleset.deviance_mode == DevianceMode::Sanctuary {
+                actions.push(GameAction::PowerSanctuary {
+                    protect_perimeter: false,
+                });
+                if active.explorer.is_some() && actions.len() < limit {
+                    actions.push(GameAction::PowerSanctuary {
+                        protect_perimeter: true,
+                    });
+                }
+            } else {
+                let mut uninhabited = get_modifiable_coords(state);
+                sort_coords_by_explorer_proximity(state, &mut uninhabited);
+                'outer_dev: for i in 0..uninhabited.len() {
+                    let ca = uninhabited[i];
+                    let pa = &state.board[&ca];
+                    for j in (i + 1)..uninhabited.len() {
+                        let cb = uninhabited[j];
+                        let pb = &state.board[&cb];
+                        for rot_a in ALL_EDGES {
+                            for rot_b in ALL_EDGES {
+                                let pre_ok = has_any_path_connection_at(
+                                    &state.board,
                                     &state.cards,
-                                    &[ca, cb],
-                                    state.ruleset.connectivity_mode,
+                                    pb.card_id,
+                                    ca,
+                                    rot_a,
+                                    None,
+                                    Some((cb, pa.card_id, rot_b)),
                                     playmat_radius,
-                                )
-                            };
-                            if valid {
-                                actions.push(GameAction::PowerDeviance {
-                                    coord_a: ca,
-                                    coord_b: cb,
-                                    rotation_a: rot_a,
-                                    rotation_b: rot_b,
-                                });
-                                if actions.len() >= limit {
-                                    break 'outer_dev;
+                                ) && has_any_path_connection_at(
+                                    &state.board,
+                                    &state.cards,
+                                    pa.card_id,
+                                    cb,
+                                    rot_b,
+                                    None,
+                                    Some((ca, pb.card_id, rot_a)),
+                                    playmat_radius,
+                                );
+                                let valid = if !pre_ok {
+                                    false
+                                } else if touched_only {
+                                    true
+                                } else {
+                                    let mut nb = state.board.clone();
+                                    nb.get_mut(&ca).unwrap().card_id = pb.card_id;
+                                    nb.get_mut(&ca).unwrap().rotation = rot_a;
+                                    nb.get_mut(&cb).unwrap().card_id = pa.card_id;
+                                    nb.get_mut(&cb).unwrap().rotation = rot_b;
+                                    is_board_connectivity_valid(
+                                        &nb,
+                                        &state.cards,
+                                        &[ca, cb],
+                                        state.ruleset.connectivity_mode,
+                                        playmat_radius,
+                                    )
+                                };
+                                if valid {
+                                    actions.push(GameAction::PowerDeviance {
+                                        coord_a: ca,
+                                        coord_b: cb,
+                                        rotation_a: rot_a,
+                                        rotation_b: rot_b,
+                                    });
+                                    if actions.len() >= limit {
+                                        break 'outer_dev;
+                                    }
                                 }
                             }
                         }
@@ -648,32 +686,80 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::KnowHow => {
-            for coord in get_modifiable_coords(state) {
-                let mut nb = state.board.clone();
-                remove_card_from_board(&mut nb, coord);
-                if is_board_connectivity_valid(
-                    &nb,
-                    &state.cards,
-                    &[coord],
-                    state.ruleset.connectivity_mode,
-                    playmat_radius,
-                ) {
-                    actions.push(GameAction::PowerKnowHow { coord });
-                    if actions.len() >= limit {
-                        break;
+            if state.ruleset.know_how_mode == KnowHowMode::Sanctuary {
+                actions.push(GameAction::PowerSanctuary {
+                    protect_perimeter: false,
+                });
+                if active.explorer.is_some() && actions.len() < limit {
+                    actions.push(GameAction::PowerSanctuary {
+                        protect_perimeter: true,
+                    });
+                }
+            } else {
+                for coord in get_modifiable_coords(state) {
+                    let mut nb = state.board.clone();
+                    remove_card_from_board(&mut nb, coord);
+                    if is_board_connectivity_valid(
+                        &nb,
+                        &state.cards,
+                        &[coord],
+                        state.ruleset.connectivity_mode,
+                        playmat_radius,
+                    ) {
+                        actions.push(GameAction::PowerKnowHow { coord });
+                        if actions.len() >= limit {
+                            break;
+                        }
                     }
                 }
             }
         }
-        Power::Luck => {
-            if !active.hand.is_empty()
-                || !state.draw_pile.is_empty()
-                || !state.discard_pile.is_empty()
-                || !state.sudden_death
-            {
-                actions.push(GameAction::PowerLuck);
+        Power::Luck => match state.ruleset.luck_mode {
+            LuckMode::DiscardAndDraw => {
+                if !active.hand.is_empty()
+                    || !state.draw_pile.is_empty()
+                    || !state.discard_pile.is_empty()
+                    || !state.sudden_death
+                {
+                    actions.push(GameAction::PowerLuck);
+                }
             }
-        }
+            LuckMode::DrawKeepBest => {
+                let n_draw = (state.ruleset.luck_draw_count as usize)
+                    .max(1)
+                    .min(state.draw_pile.len());
+                if n_draw > 0 {
+                    let h = active.hand.len().min(9);
+                    let total = h + n_draw;
+                    let keep_k = (state.ruleset.luck_draw_count as usize).max(1).min(total);
+                    emit_luck_keep_masks(total, keep_k, 0, 0, &mut actions, limit);
+                }
+            }
+            LuckMode::DrawKeepTopDiscard => {
+                let m = 3usize.min(state.draw_pile.len());
+                if m == 1 {
+                    actions.push(GameAction::PowerLuckTopDeck {
+                        keep_idx: 0,
+                        top_idx: 0,
+                    });
+                } else if m >= 2 {
+                    'luck_top: for k in 0..m {
+                        for t in 0..m {
+                            if k == t {
+                                continue;
+                            }
+                            actions.push(GameAction::PowerLuckTopDeck {
+                                keep_idx: k as u8,
+                                top_idx: t as u8,
+                            });
+                            if actions.len() >= limit {
+                                break 'luck_top;
+                            }
+                        }
+                    }
+                }
+            }
+        },
         Power::Philosophy => {
             for &cid in &active.hand {
                 actions.push(GameAction::PowerPhilosophy {
@@ -689,7 +775,8 @@ pub(super) fn get_legal_power_actions(
                 let goal = state.card(goal_id);
                 let src = PowerSourceKey::Faith(goal_id);
                 let goal_mask = active_goal_power_mask(state, active);
-                for p in goal.powers {
+                let (plist, plen) = goal.power_list();
+                for &p in &plist[..plen] {
                     if (goal_mask & p.bit()) != 0
                         && can_chain_into_power(&state.ruleset, pending, src, p)
                     {
@@ -703,7 +790,8 @@ pub(super) fn get_legal_power_actions(
                 if let Some(placed) = state.board.get(&ex.pos.coord) {
                     let card = state.card(placed.card_id);
                     let src = PowerSourceKey::Wit(ex.pos.coord);
-                    for p in card.powers {
+                    let (plist, plen) = card.power_list();
+                    for &p in &plist[..plen] {
                         if can_chain_into_power(&state.ruleset, pending, src, p) {
                             actions.push(GameAction::PowerWit { power: p });
                         }
@@ -736,7 +824,8 @@ pub(super) fn get_legal_power_actions(
             for &cid in &active.hand {
                 let card = state.card(cid);
                 let src = PowerSourceKey::Lust(cid);
-                for p in card.powers {
+                let (plist, plen) = card.power_list();
+                for &p in &plist[..plen] {
                     if can_chain_into_power(&state.ruleset, pending, src, p) {
                         actions.push(GameAction::PowerLust {
                             hand_card_id: cid,
@@ -838,7 +927,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 &state.board,
                 &state.cards,
                 ex,
-                state.ruleset.effective_playmat_radius(),
+                state.ruleset.effective_playmat_spec(),
             ) {
                 StepOutcome::Choice { options } => vec![
                     GameAction::StepMove {
@@ -886,14 +975,12 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
         }
         GamePhase::ChoosePower { played_card_id, .. } => {
             let card = state.card(*played_card_id);
-            vec![
-                GameAction::ChoosePower {
-                    power: card.powers[0],
-                },
-                GameAction::ChoosePower {
-                    power: card.powers[1],
-                },
-            ]
+            let (plist, plen) = card.power_list();
+            plist[..plen]
+                .iter()
+                .take(limit)
+                .map(|&power| GameAction::ChoosePower { power })
+                .collect()
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
         GamePhase::DrawExhausted { .. } => {

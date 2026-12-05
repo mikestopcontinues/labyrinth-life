@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use labyrinth_train::eval::{
-    evaluate_round_suite, run_balance_sweep, run_capability_study, run_perf_bench,
+    evaluate_round_suite, run_balance_lab, run_balance_sweep, run_capability_study, run_perf_bench,
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
 };
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
@@ -123,6 +123,18 @@ enum Commands {
     Swa {
         #[arg(long, required = true)]
         checkpoints: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Run Stage 1 (Scoring/Targets/Mechanisms), Stage 2 (PlayMat Rim/Overdrive), and Stage 3 (Power Reworks/Triads) Balance Lab
+    BalanceLab {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        /// `0` = all stages, `1` = Stage 1, `2` = Stage 2, `3` = Stage 3
+        #[arg(long, default_value_t = 0)]
+        stage: u8,
+        #[arg(long, default_value_t = 16)]
+        games: usize,
         #[arg(long)]
         out: PathBuf,
     },
@@ -297,6 +309,15 @@ fn main() {
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
             );
+        }
+        Commands::BalanceLab {
+            checkpoint,
+            stage,
+            games,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_balance_lab(&net, stage, games, &out);
         }
     }
 }

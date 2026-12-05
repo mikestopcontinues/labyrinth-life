@@ -104,6 +104,8 @@ export function App() {
 
   let aiRng = createAiRng(`ui-ai:${INITIAL_SEED}`);
 
+  const [luckKeepPicks, setLuckKeepPicks] = createSignal<readonly number[]>([]);
+
   const clearDrafts = () => {
     setSelectedSlot(null);
     setSelectedRotation(0);
@@ -112,6 +114,7 @@ export function App() {
     setSelectedBoardKey2(null);
     setRotation2(0);
     setStealthDraft(null);
+    setLuckKeepPicks([]);
     setErrorMsg(null);
   };
 
@@ -128,6 +131,10 @@ export function App() {
     if (s.phase.kind === 'game-over' || !isHumanTurn()) return [];
     return getLegalActions(s);
   });
+
+  const hasSanctuaryActions = createMemo(() =>
+    legalActions().some((a) => a.type === 'power-sanctuary'),
+  );
 
   // Pure derived hand-card selection (auto-defaults to first card in hand during hand-selection phases)
   const selectedHandCardId = createMemo<number | null>(() => {
@@ -1190,14 +1197,140 @@ export function App() {
                             </button>
                           </Show>
 
-                          <Show when={p() === 'luck'}>
-                            <button
-                              type="button"
-                              class="btn-primary"
-                              onClick={() => dispatch({ type: 'power-luck' })}
+                          <Show when={hasSanctuaryActions()}>
+                            <span>Choose Sanctuary shield until your next turn:</span>
+                            <For
+                              each={legalActions().filter(
+                                (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
+                                  a.type === 'power-sanctuary',
+                              )}
                             >
-                              Discard Hand &amp; Draw 3
-                            </button>
+                              {(act) => (
+                                <button
+                                  type="button"
+                                  class="btn-primary"
+                                  onClick={() => dispatch(act)}
+                                >
+                                  {act.protectPerimeter
+                                    ? 'Protect Adjacent Ring (No Board Mutation)'
+                                    : 'Protect Self (Immune to Charm/Command)'}
+                                </button>
+                              )}
+                            </For>
+                          </Show>
+
+                          <Show when={p() === 'luck'}>
+                            <Show when={legalActions().some((a) => a.type === 'power-luck')}>
+                              <button
+                                type="button"
+                                class="btn-primary"
+                                onClick={() => dispatch({ type: 'power-luck' })}
+                              >
+                                Discard Hand &amp; Draw {state().ruleset.luckDrawCount ?? 3}
+                              </button>
+                            </Show>
+                            <Show when={legalActions().some((a) => a.type === 'power-luck-keep')}>
+                              {(() => {
+                                const pool = () => {
+                                  const actor = actingPlayer();
+                                  if (!actor) return [];
+                                  const drawN = Math.min(
+                                    Math.max(1, state().ruleset.luckDrawCount ?? 3),
+                                    state().drawPile.length,
+                                  );
+                                  const h = Math.min(actor.hand.length, 9);
+                                  return [
+                                    ...actor.hand.slice(0, h),
+                                    ...state().drawPile.slice(0, drawN),
+                                  ];
+                                };
+                                const keepTarget = () =>
+                                  Math.min(
+                                    Math.max(1, state().ruleset.luckDrawCount ?? 3),
+                                    pool().length,
+                                  );
+                                const togglePick = (idx: number) => {
+                                  const cur = luckKeepPicks();
+                                  if (cur.includes(idx)) {
+                                    setLuckKeepPicks(cur.filter((i) => i !== idx));
+                                  } else if (cur.length < keepTarget()) {
+                                    setLuckKeepPicks([...cur, idx]);
+                                  }
+                                };
+                                const mask = () =>
+                                  luckKeepPicks().reduce((m, i) => m | (1 << i), 0);
+                                return (
+                                  <>
+                                    <span>
+                                      Pick {keepTarget()} cards to keep ({luckKeepPicks().length}/
+                                      {keepTarget()}):
+                                    </span>
+                                    <For each={pool()}>
+                                      {(cid, idx) => {
+                                        const card = state().cardsById[cid];
+                                        const selected = () => luckKeepPicks().includes(idx());
+                                        return (
+                                          <button
+                                            type="button"
+                                            class={selected() ? 'btn-primary' : 'btn-secondary'}
+                                            onClick={() => togglePick(idx())}
+                                          >
+                                            {card
+                                              ? `${card.powers[0]}/${card.powers[1]}`
+                                              : `#${cid}`}
+                                          </button>
+                                        );
+                                      }}
+                                    </For>
+                                    <button
+                                      type="button"
+                                      class="btn-primary"
+                                      disabled={luckKeepPicks().length !== keepTarget()}
+                                      onClick={() =>
+                                        dispatch({
+                                          type: 'power-luck-keep',
+                                          keepMask: mask(),
+                                        })
+                                      }
+                                    >
+                                      Confirm Keep
+                                    </button>
+                                  </>
+                                );
+                              })()}
+                            </Show>
+                            <Show
+                              when={legalActions().some((a) => a.type === 'power-luck-top-deck')}
+                            >
+                              <span>Draw 3 — choose Keep &amp; Top-Deck (rest discarded):</span>
+                              <For
+                                each={legalActions().filter(
+                                  (a): a is Extract<GameAction, { type: 'power-luck-top-deck' }> =>
+                                    a.type === 'power-luck-top-deck',
+                                )}
+                              >
+                                {(act) => {
+                                  const topCards = state().drawPile.slice(0, 3);
+                                  const kc = state().cardsById[topCards[act.keepIdx]!];
+                                  const tc = state().cardsById[topCards[act.topIdx]!];
+                                  const kLbl = kc
+                                    ? `${kc.powers[0]}/${kc.powers[1]}`
+                                    : `#${act.keepIdx}`;
+                                  const tLbl = tc
+                                    ? `${tc.powers[0]}/${tc.powers[1]}`
+                                    : `#${act.topIdx}`;
+                                  return (
+                                    <button
+                                      type="button"
+                                      class="btn-secondary"
+                                      onClick={() => dispatch(act)}
+                                    >
+                                      Keep {kLbl} · Top {tLbl}
+                                    </button>
+                                  );
+                                }}
+                              </For>
+                            </Show>
                           </Show>
 
                           <Show when={p() === 'greed'}>
@@ -1301,7 +1434,7 @@ export function App() {
                             <span>Click a card in your hand below to become your new Goal.</span>
                           </Show>
 
-                          <Show when={p() === 'know-how'}>
+                          <Show when={p() === 'know-how' && !hasSanctuaryActions()}>
                             <span>
                               Click any glowing uninhabited card on the board to remove it.
                             </span>
@@ -1404,7 +1537,7 @@ export function App() {
                             </Show>
                           </Show>
 
-                          <Show when={p() === 'deviance'}>
+                          <Show when={p() === 'deviance' && !hasSanctuaryActions()}>
                             <span>
                               {selectedBoardKey1() && selectedBoardKey2()
                                 ? `Swap (${selectedBoardKey1()}) ↔ (${selectedBoardKey2()}):`

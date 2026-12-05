@@ -4,20 +4,20 @@ use super::actions::{
 };
 use super::scoring::{
     adjust_score, advance_turn, check_victory_after_score, draw_card_for_active_or_exhaust,
-    end_in_draw, reshuffle_discard_if_needed, start_move_for_active,
+    end_in_draw, ensure_draw_pile_for_luck, reshuffle_discard_if_needed, start_move_for_active,
 };
 use super::{
-    active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_player_sabotage_protected,
-    is_player_warded, place_card_in_board, remove_card_from_board, shares_power_with_goal,
-    update_max_board,
+    active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_coord_perimeter_shielded,
+    is_player_sabotage_protected, is_player_warded, place_card_in_board, remove_card_from_board,
+    shares_power_with_goal, update_max_board,
 };
 use crate::graph::{
     get_candidate_placement_coords, get_stealth_shortcuts, is_board_connectivity_valid,
 };
 use crate::types::{
-    ActiveMoveContext, AfterMove, CommandController, EngineError, ExhaustionResume, ExplorerState,
-    GameAction, GameOverReason, GamePhase, GameState, HexCoord, PendingPowerContext, Power,
-    PowerSourceKey, StealthScoring,
+    ActiveMoveContext, AfterMove, CommandController, CommandMode, DevianceMode, EngineError,
+    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord,
+    KnowHowMode, LuckMode, PendingPowerContext, Power, PowerSourceKey, StealthScoring,
 };
 
 pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
@@ -60,6 +60,33 @@ pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
 }
 
 
+fn apply_sanctuary_action(
+    state: &mut GameState,
+    a_idx: usize,
+    is_greed_bonus: bool,
+    action: GameAction,
+) -> Result<(), EngineError> {
+    let GameAction::PowerSanctuary { protect_perimeter } = action else {
+        return Err(EngineError::InvalidAction("expected PowerSanctuary"));
+    };
+    let n = state.players.len() as u32;
+    if protect_perimeter {
+        let Some(ex) = state.players[a_idx].explorer else {
+            return Err(EngineError::IllegalTarget(
+                "no explorer for perimeter sanctuary",
+            ));
+        };
+        state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+        state.players[a_idx].perimeter_shield_until_turn = state.turn + n;
+        state.telemetry.sanctuary_perimeter_uses += 1;
+    } else {
+        state.players[a_idx].sabotage_immune_until_turn = state.turn + n;
+        state.telemetry.sanctuary_self_uses += 1;
+    }
+    finish_after_power(state, is_greed_bonus);
+    Ok(())
+}
+
 pub(super) fn apply_power_action(
     state: &mut GameState,
     pending: &PendingPowerContext,
@@ -89,7 +116,7 @@ pub(super) fn apply_power_action(
     }
 
     let a_idx = state.active_player_index as usize;
-    let playmat_radius = state.ruleset.effective_playmat_radius();
+    let playmat_radius = state.ruleset.effective_playmat_spec();
     let effective_radius = state.ruleset.effective_board_radius();
 
     match pending.power {
@@ -166,6 +193,13 @@ pub(super) fn apply_power_action(
                 let n = state.players.len() as u32;
                 state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
             }
+            if state.ruleset.command_mode == CommandMode::ConsolationDraw {
+                reshuffle_discard_if_needed(state);
+                if !state.draw_pile.is_empty() {
+                    let drawn = state.draw_pile.remove(0);
+                    state.players[t_idx].hand.push(drawn);
+                }
+            }
             let controller = match state.ruleset.command_controller {
                 CommandController::ActivePlayer => state.active_player_index,
                 CommandController::TargetPlayer => target_player_id,
@@ -205,7 +239,7 @@ pub(super) fn apply_power_action(
                 }
             };
             state.players[a_idx].explorer = Some(ExplorerState { pos: dest, facing });
-            let match_pts = state.ruleset.match_points;
+            let match_pts = state.effective_match_points();
             let mismatch_pts = state.ruleset.mismatch_points;
             let allow_neg = state.ruleset.allow_negative_scores;
             let turn = state.turn;
@@ -231,6 +265,7 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("missing logic card"));
             };
             if inhabited.contains(&coord)
+                || is_coord_perimeter_shielded(state, coord)
                 || placed.rotation == rotation
                 || !is_coord_in_scope(state, coord, state.ruleset.board_modify_scope, &inhabited)
             {
@@ -258,6 +293,7 @@ pub(super) fn apply_power_action(
             let inhabited = get_inhabited_coords(state);
             if !state.board.contains_key(&from)
                 || inhabited.contains(&from)
+                || is_coord_perimeter_shielded(state, from)
                 || from == to
                 || !is_coord_in_scope(state, from, state.ruleset.board_modify_scope, &inhabited)
             {
@@ -302,6 +338,9 @@ pub(super) fn apply_power_action(
             Ok(())
         }
         Power::Deviance => {
+            if state.ruleset.deviance_mode == DevianceMode::Sanctuary {
+                return apply_sanctuary_action(state, a_idx, is_greed_bonus, action);
+            }
             let GameAction::PowerDeviance {
                 coord_a,
                 coord_b,
@@ -318,6 +357,8 @@ pub(super) fn apply_power_action(
                 || !state.board.contains_key(&coord_b)
                 || inhabited.contains(&coord_a)
                 || inhabited.contains(&coord_b)
+                || is_coord_perimeter_shielded(state, coord_a)
+                || is_coord_perimeter_shielded(state, coord_b)
                 || !is_coord_in_scope(state, coord_a, scope, &inhabited)
                 || !is_coord_in_scope(state, coord_b, scope, &inhabited)
             {
@@ -355,6 +396,7 @@ pub(super) fn apply_power_action(
             let inhabited = get_inhabited_coords(state);
             if !state.board.contains_key(&target)
                 || inhabited.contains(&target)
+                || is_coord_perimeter_shielded(state, target)
                 || !is_coord_in_scope(state, target, state.ruleset.board_modify_scope, &inhabited)
             {
                 return Err(EngineError::IllegalTarget("invalid creativity target"));
@@ -387,12 +429,16 @@ pub(super) fn apply_power_action(
             Ok(())
         }
         Power::KnowHow => {
+            if state.ruleset.know_how_mode == KnowHowMode::Sanctuary {
+                return apply_sanctuary_action(state, a_idx, is_greed_bonus, action);
+            }
             let GameAction::PowerKnowHow { coord } = action else {
                 return Err(EngineError::InvalidAction("expected PowerKnowHow"));
             };
             let inhabited = get_inhabited_coords(state);
             if !state.board.contains_key(&coord)
                 || inhabited.contains(&coord)
+                || is_coord_perimeter_shielded(state, coord)
                 || !is_coord_in_scope(state, coord, state.ruleset.board_modify_scope, &inhabited)
             {
                 return Err(EngineError::IllegalTarget("invalid know-how target"));
@@ -410,25 +456,100 @@ pub(super) fn apply_power_action(
             }
             state.board = nb;
             state.discard_pile.push(removed_id);
-            finish_after_power(state, is_greed_bonus);
-            Ok(())
-        }
-        Power::Luck => {
-            if !matches!(action, GameAction::PowerLuck) {
-                return Err(EngineError::InvalidAction("expected PowerLuck"));
+            if state.ruleset.know_how_mode == KnowHowMode::RemoveAndDraw {
+                draw_card_for_active_or_exhaust(
+                    state,
+                    ExhaustionResume::PhilosophyDraw { is_greed_bonus },
+                );
+            } else {
+                finish_after_power(state, is_greed_bonus);
             }
-            let discarded = std::mem::take(&mut state.players[a_idx].hand);
-            state.discard_pile.extend(discarded);
-            let draw_n = state.ruleset.luck_draw_count.max(1);
-            draw_card_for_active_or_exhaust(
-                state,
-                ExhaustionResume::LuckDraw {
-                    remaining: draw_n,
-                    is_greed_bonus,
-                },
-            );
             Ok(())
         }
+        Power::Luck => match state.ruleset.luck_mode {
+            LuckMode::DiscardAndDraw => {
+                if !matches!(action, GameAction::PowerLuck) {
+                    return Err(EngineError::InvalidAction("expected PowerLuck"));
+                }
+                let discarded = std::mem::take(&mut state.players[a_idx].hand);
+                state.discard_pile.extend(discarded);
+                let draw_n = state.ruleset.luck_draw_count.max(1);
+                draw_card_for_active_or_exhaust(
+                    state,
+                    ExhaustionResume::LuckDraw {
+                        remaining: draw_n,
+                        is_greed_bonus,
+                    },
+                );
+                Ok(())
+            }
+            LuckMode::DrawKeepBest => {
+                let GameAction::PowerLuckKeep { keep_mask } = action else {
+                    return Err(EngineError::InvalidAction("expected PowerLuckKeep"));
+                };
+                let n_draw = (state.ruleset.luck_draw_count as usize)
+                    .max(1)
+                    .min(state.draw_pile.len());
+                if n_draw == 0 {
+                    return Err(EngineError::IllegalTarget("no cards to draw for luck"));
+                }
+                let old_hand = std::mem::take(&mut state.players[a_idx].hand);
+                let h = old_hand.len().min(9);
+                let total = h + n_draw;
+                let keep_k = (state.ruleset.luck_draw_count as usize).max(1).min(total);
+                if (keep_mask as u32).count_ones() as usize != keep_k
+                    || (total < 16 && (keep_mask >> total) != 0)
+                {
+                    state.players[a_idx].hand = old_hand;
+                    return Err(EngineError::IllegalTarget("invalid luck keep mask"));
+                }
+                let drawn: Vec<_> = state.draw_pile.drain(0..n_draw).collect();
+                let mut new_hand = Vec::with_capacity(keep_k + old_hand.len().saturating_sub(h));
+                for (i, &cid) in old_hand[..h].iter().chain(drawn.iter()).enumerate() {
+                    if (keep_mask & (1u16 << i)) != 0 {
+                        new_hand.push(cid);
+                    } else {
+                        state.discard_pile.push(cid);
+                    }
+                }
+                if old_hand.len() > h {
+                    new_hand.extend_from_slice(&old_hand[h..]);
+                }
+                state.players[a_idx].hand = new_hand;
+                finish_after_power(state, is_greed_bonus);
+                Ok(())
+            }
+            LuckMode::DrawKeepTopDiscard => {
+                let GameAction::PowerLuckTopDeck { keep_idx, top_idx } = action else {
+                    return Err(EngineError::InvalidAction("expected PowerLuckTopDeck"));
+                };
+                let m = 3usize.min(state.draw_pile.len());
+                if m == 0
+                    || (keep_idx as usize) >= m
+                    || (top_idx as usize) >= m
+                    || (m >= 2 && keep_idx == top_idx)
+                {
+                    return Err(EngineError::IllegalTarget("invalid luck top-deck indices"));
+                }
+                let drawn: Vec<_> = state.draw_pile.drain(0..m).collect();
+                state.players[a_idx].hand.push(drawn[keep_idx as usize]);
+                if m >= 2 {
+                    state.draw_pile.insert(0, drawn[top_idx as usize]);
+                }
+                if m == 3 {
+                    let disc_idx = 3 - (keep_idx as usize) - (top_idx as usize);
+                    state.discard_pile.push(drawn[disc_idx]);
+                }
+                let needs_post_play_move = !state.turn_moved
+                    && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
+                if needs_post_play_move {
+                    start_move_for_active(state, AfterMove::EndTurn);
+                } else {
+                    advance_turn(state);
+                }
+                Ok(())
+            }
+        },
         Power::Philosophy => {
             let GameAction::PowerPhilosophy { new_goal_card_id } = action else {
                 return Err(EngineError::InvalidAction("expected PowerPhilosophy"));
@@ -445,6 +566,9 @@ pub(super) fn apply_power_action(
             }
             state.players[a_idx].hand.remove(hpos);
             state.players[a_idx].goal_card_id = Some(new_goal_card_id);
+            if state.card(new_goal_card_id).is_triad() {
+                state.telemetry.triad_goals_picked += 1;
+            }
             draw_card_for_active_or_exhaust(
                 state,
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus },
@@ -464,6 +588,9 @@ pub(super) fn apply_power_action(
                 || !can_chain_into_power(&state.ruleset, pending, src, power)
             {
                 return Err(EngineError::IllegalTarget("illegal faith chain"));
+            }
+            if power == Power::Luck {
+                ensure_draw_pile_for_luck(state);
             }
             let mut chain_sources = pending.chain_sources.clone();
             chain_sources.push(src);
@@ -494,6 +621,9 @@ pub(super) fn apply_power_action(
                 || !can_chain_into_power(&state.ruleset, pending, src, power)
             {
                 return Err(EngineError::IllegalTarget("illegal wit chain"));
+            }
+            if power == Power::Luck {
+                ensure_draw_pile_for_luck(state);
             }
             let mut chain_sources = pending.chain_sources.clone();
             chain_sources.push(src);
@@ -552,6 +682,9 @@ pub(super) fn apply_power_action(
                 || !can_chain_into_power(&state.ruleset, pending, src, power)
             {
                 return Err(EngineError::IllegalTarget("illegal lust chain"));
+            }
+            if power == Power::Luck {
+                ensure_draw_pile_for_luck(state);
             }
             let mut chain_sources = pending.chain_sources.clone();
             chain_sources.push(src);

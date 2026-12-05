@@ -101,7 +101,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let mut f = [0.0f32; STATE_DIM];
     let n = state.players.len();
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
-    let target = (state.target_points.max(1)) as f32;
+    let target = (state.effective_target_points().max(1)) as f32;
     let rs = &state.ruleset;
     let deck_total = (state.cards.len().max(1)) as f32;
     let board_len = state.board.len() as f32;
@@ -109,8 +109,10 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
 
     let mut deck_power_counts = [0u16; 16];
     for c in state.cards.iter() {
-        deck_power_counts[c.powers[0].index()] += 1;
-        deck_power_counts[c.powers[1].index()] += 1;
+        let (plist, plen) = c.power_list();
+        for &p in &plist[..plen] {
+            deck_power_counts[p.index()] += 1;
+        }
     }
     let mut active_power_count = 0.0f32;
     for p in Power::ALL {
@@ -132,7 +134,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx + 2] = (rs.steps_per_move as f32) / 5.0;
     f[idx + 3] = (rs.gusto_steps as f32) / 5.0;
     f[idx + 4] = (rs.command_steps as f32) / 5.0;
-    f[idx + 5] = (rs.match_points as f32) / 2.0;
+    f[idx + 5] = (state.effective_match_points() as f32) / 2.0;
     f[idx + 6] = (rs.mismatch_points as f32) / 2.0;
     f[idx + 7] = (rs.dead_end_penalty as f32) / 2.0;
     f[idx + 8] = (rs.void_points as f32) / 2.0;
@@ -271,7 +273,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
 
     // --- 3. Ego-Centric 6-Player Tactical & Avatar Block (6 * 18 = 108 dims: 72..180) ---
     let best_score = state.players.iter().map(|p| p.score).max().unwrap_or(0);
-    let playmat_rad = rs.effective_playmat_radius();
+    let playmat_rad = rs.effective_playmat_spec();
     let mut max_opp_outlook = f32::NEG_INFINITY;
     let mut opp_score_sum = 0.0f32;
 
@@ -335,8 +337,10 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let me = &state.players[actor_id as usize];
     for &cid in &me.hand {
         let card = state.card(cid);
-        f[idx + card.powers[0].index()] += 0.25;
-        f[idx + card.powers[1].index()] += 0.25;
+        let (plist, plen) = card.power_list();
+        for &p in &plist[..plen] {
+            f[idx + p.index()] += 0.25;
+        }
     }
     idx += 16;
 
@@ -350,24 +354,32 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let mut seen_counts = [0u16; 16];
     for placed in state.board.values() {
         let c = state.card(placed.card_id);
-        seen_counts[c.powers[0].index()] += 1;
-        seen_counts[c.powers[1].index()] += 1;
+        let (plist, plen) = c.power_list();
+        for &p in &plist[..plen] {
+            seen_counts[p.index()] += 1;
+        }
         for &u in &placed.under_stack {
             let uc = state.card(u);
-            seen_counts[uc.powers[0].index()] += 1;
-            seen_counts[uc.powers[1].index()] += 1;
+            let (uplist, uplen) = uc.power_list();
+            for &p in &uplist[..uplen] {
+                seen_counts[p.index()] += 1;
+            }
         }
     }
     for &cid in &state.discard_pile {
         let c = state.card(cid);
-        seen_counts[c.powers[0].index()] += 1;
-        seen_counts[c.powers[1].index()] += 1;
+        let (plist, plen) = c.power_list();
+        for &p in &plist[..plen] {
+            seen_counts[p.index()] += 1;
+        }
     }
     for p in &state.players {
         if let Some(gid) = p.goal_card_id {
             let g = state.card(gid);
-            seen_counts[g.powers[0].index()] += 1;
-            seen_counts[g.powers[1].index()] += 1;
+            let (plist, plen) = g.power_list();
+            for &pw in &plist[..plen] {
+                seen_counts[pw.index()] += 1;
+            }
         }
     }
     for p in Power::ALL {
@@ -631,7 +643,10 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::PowerDeviance { .. } => 14,
         GameAction::PowerCreativity { .. } => 15,
         GameAction::PowerKnowHow { .. } => 16,
-        GameAction::PowerLuck => 17,
+        GameAction::PowerSanctuary { .. } => 23,
+        GameAction::PowerLuck
+        | GameAction::PowerLuckKeep { .. }
+        | GameAction::PowerLuckTopDeck { .. } => 17,
         GameAction::PowerPhilosophy { .. } => 18,
         GameAction::PowerFaith { .. } => 19,
         GameAction::PowerWit { .. } => 20,
@@ -661,7 +676,8 @@ fn preview_playcard_powers(
     let mut greed_or_fizzle = 0.0f32;
     let mut any_live = false;
 
-    for p in card.powers {
+    let (plist, plen) = card.power_list();
+    for &p in &plist[..plen] {
         if rs.is_power_disabled(p) {
             continue;
         }
@@ -877,7 +893,16 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             ),
             GameAction::PowerGusto => (None, Some(Power::Gusto), my_coord, 0.0, None),
             GameAction::PowerGreed => (None, Some(Power::Greed), None, 0.0, None),
-            GameAction::PowerLuck => (None, Some(Power::Luck), None, 0.0, None),
+            GameAction::PowerSanctuary { protect_perimeter } => (
+                None,
+                None,
+                my_coord,
+                if protect_perimeter { 1.0 } else { 0.0 },
+                None,
+            ),
+            GameAction::PowerLuck
+            | GameAction::PowerLuckKeep { .. }
+            | GameAction::PowerLuckTopDeck { .. } => (None, Some(Power::Luck), None, 0.0, None),
             _ => (None, None, None, 0.0, None),
         };
 
@@ -889,16 +914,25 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             a[64..76].copy_from_slice(&tags);
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
-            a[24] = (power_base_utility(c.powers[0]) + power_base_utility(c.powers[1])) / 10.0;
-            a[25] = if c.powers[0].is_sabotage() || c.powers[1].is_sabotage() {
-                1.0
-            } else {
-                0.0
-            };
-            let t0 = power_semantic_tags(c.powers[0]);
-            let t1 = power_semantic_tags(c.powers[1]);
+            let (plist, plen) = c.power_list();
+            let mut util_sum = 0.0f32;
+            let mut any_sab = false;
+            let mut tag_sum = [0.0f32; 12];
+            for &p in &plist[..plen] {
+                util_sum += power_base_utility(p);
+                if p.is_sabotage() {
+                    any_sab = true;
+                }
+                let t = power_semantic_tags(p);
+                for j in 0..12 {
+                    tag_sum[j] += t[j];
+                }
+            }
+            let inv = 1.0 / (plen as f32);
+            a[24] = (util_sum * inv) / 5.0;
+            a[25] = if any_sab { 1.0 } else { 0.0 };
             for j in 0..12 {
-                a[64 + j] = 0.5 * (t0[j] + t1[j]);
+                a[64 + j] = tag_sum[j] * inv;
             }
         }
 
@@ -1058,6 +1092,9 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 AvatarAbility::CycleHand => a[78] = 1.0,
                 AvatarAbility::Ward => a[79] = 1.0,
             }
+        }
+        if matches!(action, GameAction::PowerSanctuary { .. }) {
+            a[79] = 1.0;
         }
         if matches!(action, GameAction::PowerCuriosity { .. }) {
             a[80] = my_flip_gain;

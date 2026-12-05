@@ -3,10 +3,11 @@ use labyrinth_deck::{
 };
 use labyrinth_rules::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandController,
-    ConnectivityMode, DeadlockMode, DeckExhaustionMode, ExhaustionChoice, ExhaustionResume,
-    ExplorerState, Facing, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry,
-    HexCoord, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
-    PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TilePos, TurnOrderChoice,
+    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
+    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason,
+    GamePhase, GameState, GameTelemetry, HexCoord, KnowHowMode, LuckMode, OverdriveMode,
+    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, PlaymatRimMode,
+    Power, PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TilePos, TurnOrderChoice,
     TurnOrderMode, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,8 @@ pub struct WireCardDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_print_name: Option<String>,
     pub powers: [String; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub third_power: Option<String>,
     pub tiles: TileLoop,
     pub role_spin: u8,
 }
@@ -83,6 +86,7 @@ impl From<&DeckCard> for WireCardDef {
             role_name: c.role_name.clone(),
             role_print_name: Some(c.role_print_name.clone()),
             powers: c.powers.clone(),
+            third_power: None,
             tiles: c.tiles,
             role_spin: c.role_spin,
         }
@@ -95,9 +99,13 @@ impl From<&CardDef> for WireCardDef {
         Self {
             id: c.id,
             role_id: None,
-            role_name: format!("{}/{}", c.powers[0].id(), c.powers[1].id()),
+            role_name: match c.third_power {
+                Some(p2) => format!("{}/{}/{}", c.powers[0].id(), c.powers[1].id(), p2.id()),
+                None => format!("{}/{}", c.powers[0].id(), c.powers[1].id()),
+            },
             role_print_name: None,
             powers: [c.powers[0].id().to_string(), c.powers[1].id().to_string()],
+            third_power: c.third_power.map(|p| p.id().to_string()),
             tiles: c.tiles,
             role_spin: if idx % 2 == 0 { 0 } else { 1 },
         }
@@ -227,6 +235,34 @@ pub struct WirePlayerState {
     pub ward_until_turn: u32,
     #[serde(default)]
     pub sabotage_immune_until_turn: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perimeter_shield_coord: Option<HexCoord>,
+    #[serde(default)]
+    pub perimeter_shield_until_turn: u32,
+}
+
+fn default_playmat_rim_mode() -> PlaymatRimMode {
+    PlaymatRimMode::Full18Loops
+}
+
+fn default_overdrive_mode() -> OverdriveMode {
+    OverdriveMode::None
+}
+
+fn default_deviance_mode() -> DevianceMode {
+    DevianceMode::SwapCards
+}
+
+fn default_know_how_mode() -> KnowHowMode {
+    KnowHowMode::RemoveOnly
+}
+
+fn default_luck_mode() -> LuckMode {
+    LuckMode::DiscardAndDraw
+}
+
+fn default_command_mode() -> CommandMode {
+    CommandMode::Canonical
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +298,18 @@ pub struct WireRulesetConfig {
     pub deadlock_mode: DeadlockMode,
     pub placement_overflow_mode: PlacementOverflowMode,
     pub infinite_playmat: bool,
+    #[serde(default = "default_playmat_rim_mode")]
+    pub playmat_rim_mode: PlaymatRimMode,
+    #[serde(default = "default_overdrive_mode")]
+    pub overdrive_mode: OverdriveMode,
+    #[serde(default = "default_deviance_mode")]
+    pub deviance_mode: DevianceMode,
+    #[serde(default = "default_know_how_mode")]
+    pub know_how_mode: KnowHowMode,
+    #[serde(default = "default_luck_mode")]
+    pub luck_mode: LuckMode,
+    #[serde(default = "default_command_mode")]
+    pub command_mode: CommandMode,
     pub board_radius_limit: Option<i16>,
     pub disabled_powers: Vec<Power>,
     #[serde(default = "default_turn_order_mode")]
@@ -309,6 +357,12 @@ impl WireRulesetConfig {
             deadlock_mode: self.deadlock_mode,
             placement_overflow_mode: self.placement_overflow_mode,
             infinite_playmat: self.infinite_playmat,
+            playmat_rim_mode: self.playmat_rim_mode,
+            overdrive_mode: self.overdrive_mode,
+            deviance_mode: self.deviance_mode,
+            know_how_mode: self.know_how_mode,
+            luck_mode: self.luck_mode,
+            command_mode: self.command_mode,
             board_radius_limit: self.board_radius_limit,
             disabled_powers_mask: disabled_mask,
             turn_order_mode: self.turn_order_mode,
@@ -618,7 +672,13 @@ pub enum WireGameAction {
     PowerCreativity { hand_card_id: CardId, target_key: String, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
     PowerKnowHow { card_key: String },
+    #[serde(rename_all = "camelCase")]
+    PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
+    #[serde(rename_all = "camelCase")]
+    PowerLuckKeep { keep_mask: u16 },
+    #[serde(rename_all = "camelCase")]
+    PowerLuckTopDeck { keep_idx: u8, top_idx: u8 },
     #[serde(rename_all = "camelCase")]
     PowerPhilosophy { new_goal_card_id: CardId },
     #[serde(rename_all = "camelCase")]
@@ -690,7 +750,14 @@ impl WireGameAction {
             GameAction::PowerKnowHow { coord } => Self::PowerKnowHow {
                 card_key: coord_key(coord),
             },
+            GameAction::PowerSanctuary { protect_perimeter } => {
+                Self::PowerSanctuary { protect_perimeter }
+            }
             GameAction::PowerLuck => Self::PowerLuck,
+            GameAction::PowerLuckKeep { keep_mask } => Self::PowerLuckKeep { keep_mask },
+            GameAction::PowerLuckTopDeck { keep_idx, top_idx } => {
+                Self::PowerLuckTopDeck { keep_idx, top_idx }
+            }
             GameAction::PowerPhilosophy { new_goal_card_id } => {
                 Self::PowerPhilosophy { new_goal_card_id }
             }
@@ -771,7 +838,17 @@ impl WireGameAction {
             Self::PowerKnowHow { card_key } => GameAction::PowerKnowHow {
                 coord: parse_coord_key(card_key)?,
             },
+            Self::PowerSanctuary { protect_perimeter } => GameAction::PowerSanctuary {
+                protect_perimeter: *protect_perimeter,
+            },
             Self::PowerLuck => GameAction::PowerLuck,
+            Self::PowerLuckKeep { keep_mask } => GameAction::PowerLuckKeep {
+                keep_mask: *keep_mask,
+            },
+            Self::PowerLuckTopDeck { keep_idx, top_idx } => GameAction::PowerLuckTopDeck {
+                keep_idx: *keep_idx,
+                top_idx: *top_idx,
+            },
             Self::PowerPhilosophy { new_goal_card_id } => GameAction::PowerPhilosophy {
                 new_goal_card_id: *new_goal_card_id,
             },
@@ -802,15 +879,24 @@ pub fn wire_cards_to_slice(cards_by_id: &BTreeMap<String, WireCardDef>) -> Resul
                 .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
             let p1 = Power::from_id(&wc.powers[1])
                 .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
+            let third_power = match &wc.third_power {
+                Some(id_str) => Some(
+                    Power::from_id(id_str)
+                        .ok_or_else(|| format!("Unknown power ID '{id_str}' on card {}", wc.id))?,
+                ),
+                None => None,
+            };
             vec.push(CardDef {
                 id: wc.id,
                 powers: [p0, p1],
+                third_power,
                 tiles: wc.tiles,
             });
         } else {
             vec.push(CardDef {
                 id,
                 powers: [Power::Deviance, Power::Charm],
+                third_power: None,
                 tiles: [TileType::Wall; 6],
             });
         }
@@ -848,6 +934,8 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             avatar_charges: p.avatar_charges,
             ward_until_turn: p.ward_until_turn,
             sabotage_immune_until_turn: p.sabotage_immune_until_turn,
+            perimeter_shield_coord: p.perimeter_shield_coord,
+            perimeter_shield_until_turn: p.perimeter_shield_until_turn,
         });
     }
     let phase = match &ws.phase {
@@ -949,6 +1037,8 @@ pub fn core_state_to_wire(
                 avatar_charges: p.avatar_charges,
                 ward_until_turn: p.ward_until_turn,
                 sabotage_immune_until_turn: p.sabotage_immune_until_turn,
+                perimeter_shield_coord: p.perimeter_shield_coord,
+                perimeter_shield_until_turn: p.perimeter_shield_until_turn,
             }
         })
         .collect();

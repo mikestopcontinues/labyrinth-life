@@ -6,10 +6,11 @@ pub use actions::get_legal_actions;
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
-    default_canonical_deck, AfterMove, AvatarAbility, BoardModifyScope, CardDef, DeadlockMode,
-    DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume, ExplorerState, GameAction,
-    GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord, PendingPowerContext, PlacedCard,
-    PlacementOverflowMode, PlayerId, PlayerState, PowerSourceKey, RulesetConfig, TurnOrderChoice,
+    default_canonical_deck, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandMode,
+    DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume,
+    ExplorerState, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
+    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
+    PowerSourceKey, RulesetConfig, TurnOrderChoice,
 };
 use actions::{
     can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
@@ -18,9 +19,9 @@ use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, 
 use powers::apply_power_action;
 use scoring::{
     adjust_score, can_invoke_armageddon, check_victory_after_score, end_in_draw,
-    finish_move_phase, finish_valid_step, invoke_armageddon, invoke_sudden_death,
-    reshuffle_discard_if_needed, resolve_void_on_empty_deck, start_active_turn,
-    start_move_for_active,
+    ensure_draw_pile_for_luck, finish_move_phase, finish_valid_step, invoke_armageddon,
+    invoke_sudden_death, reshuffle_discard_if_needed, resolve_void_on_empty_deck,
+    start_active_turn, start_move_for_active,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -66,6 +67,8 @@ pub fn create_game(
             avatar_charges: ruleset.avatar_ability_charges,
             ward_until_turn: 0,
             sabotage_immune_until_turn: 0,
+            perimeter_shield_coord: None,
+            perimeter_shield_until_turn: 0,
         });
     }
 
@@ -145,6 +148,15 @@ pub fn is_coord_in_scope(
     }
 }
 
+#[inline]
+pub fn is_coord_perimeter_shielded(state: &GameState, coord: HexCoord) -> bool {
+    state.players.iter().any(|p| {
+        p.perimeter_shield_until_turn > state.turn
+            && p.perimeter_shield_coord
+                .map_or(false, |sc| crate::hex::hex_distance(coord, sc) <= 1)
+    })
+}
+
 pub fn get_modifiable_coords(state: &GameState) -> Vec<HexCoord> {
     let inhabited = get_inhabited_coords(state);
     let scope = state.ruleset.board_modify_scope;
@@ -152,7 +164,11 @@ pub fn get_modifiable_coords(state: &GameState) -> Vec<HexCoord> {
         .board
         .keys()
         .copied()
-        .filter(|&c| !inhabited.contains(&c) && is_coord_in_scope(state, c, scope, &inhabited))
+        .filter(|&c| {
+            !inhabited.contains(&c)
+                && !is_coord_perimeter_shielded(state, c)
+                && is_coord_in_scope(state, c, scope, &inhabited)
+        })
         .collect()
 }
 
@@ -184,6 +200,12 @@ pub fn is_player_warded(state: &GameState, player_id: PlayerId) -> bool {
 pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> bool {
     let p = &state.players[player_id as usize];
     p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn
+}
+
+#[inline]
+pub(super) fn is_command_penalty_shielded(state: &GameState, target_player_id: PlayerId) -> bool {
+    target_player_id != state.active_player_index
+        && state.ruleset.command_mode == CommandMode::PositionalOnly
 }
 
 pub fn get_leader_ids(state: &GameState) -> Vec<PlayerId> {
@@ -342,6 +364,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             };
             state.players[p_idx].hand.remove(pos);
             state.players[p_idx].goal_card_id = Some(card_id);
+            if state.card(card_id).is_triad() {
+                state.telemetry.triad_goals_picked += 1;
+            }
             state.phase = if p_idx + 1 < state.players.len() {
                 GamePhase::SetupGoal {
                     player_index: player_index + 1,
@@ -380,6 +405,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 state.discard_pile.push(disc);
             }
             update_max_board(state);
+            if state.card(card_id).is_triad() {
+                state.telemetry.triad_cards_played += 1;
+            }
             state.players[p_idx].hand.remove(hpos);
             let next_phase = if p_idx + 1 < state.players.len() {
                 GamePhase::SetupPlace {
@@ -467,14 +495,17 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 &state.board,
                 &state.cards,
                 ex,
-                state.ruleset.effective_playmat_radius(),
+                state.ruleset.effective_playmat_spec(),
             );
 
             match step {
                 StepOutcome::DeadEnd => {
                     state.telemetry.dead_ends += 1;
                     let raw_pen = state.ruleset.dead_end_penalty;
-                    let pen = if is_player_warded(state, mv.target_player_id) && raw_pen < 0 {
+                    let pen = if (is_player_warded(state, mv.target_player_id)
+                        || is_command_penalty_shielded(state, mv.target_player_id))
+                        && raw_pen < 0
+                    {
                         0
                     } else {
                         raw_pen
@@ -493,7 +524,10 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     state.telemetry.voids += 1;
                     let raw_vp = state.ruleset.void_points;
                     if raw_vp != 0 {
-                        let vp = if is_player_warded(state, mv.target_player_id) && raw_vp < 0 {
+                        let vp = if (is_player_warded(state, mv.target_player_id)
+                            || is_command_penalty_shielded(state, mv.target_player_id))
+                            && raw_vp < 0
+                        {
                             0
                         } else {
                             raw_vp
@@ -603,6 +637,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 state.discard_pile.push(disc);
             }
             update_max_board(state);
+            if state.card(card_id).is_triad() {
+                state.telemetry.triad_cards_played += 1;
+            }
             state.players[a_idx].hand.remove(hpos);
             state.turn_played_card = true;
             state.phase = GamePhase::ChoosePower {
@@ -622,6 +659,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             };
             if !state.card(played_card_id).has_power(power) {
                 return Err(EngineError::InvalidAction("power not on played card"));
+            }
+            if power == Power::Luck {
+                ensure_draw_pile_for_luck(state);
             }
             let src = PowerSourceKey::Played(played_card_id);
             state.phase = GamePhase::ResolvePower {

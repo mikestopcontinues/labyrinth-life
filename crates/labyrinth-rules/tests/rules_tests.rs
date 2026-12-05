@@ -166,3 +166,160 @@ fn extended_ruleset_variants_preserve_all_invariants() {
         }
     }
 }
+
+#[test]
+fn playmat_rim_modes_and_overdrive_behave_cleanly() {
+    use labyrinth_rules::hex::get_playmat_rim_exit_with_spec;
+    use labyrinth_rules::types::{OverdriveMode, PlaymatRimMode, PlaymatSpec};
+    use std::collections::BTreeSet;
+
+    let coords = get_coords_within_radius(3);
+    for (mode, expected_loops) in [
+        (PlaymatRimMode::Full18Loops, 18usize),
+        (PlaymatRimMode::Half9Loops, 9usize),
+        (PlaymatRimMode::SixLoops, 6usize),
+        (PlaymatRimMode::NoLoops, 0usize),
+    ] {
+        let spec = PlaymatSpec {
+            radius: 3,
+            rim_mode: mode,
+        };
+        let mut unique_outs = BTreeSet::new();
+        for &c in &coords {
+            for e in ALL_EDGES {
+                if let Some(ex) = get_playmat_rim_exit_with_spec(c, e, spec) {
+                    unique_outs.insert((ex.out_coord.q, ex.out_coord.r));
+                    // Bidirectional symmetry check!
+                    let back = get_playmat_rim_exit_with_spec(ex.target_coord, ex.target_edge, spec)
+                        .expect("rim loop must be bidirectional");
+                    assert_eq!(back.target_coord, c);
+                    assert_eq!(back.target_edge, e);
+                }
+            }
+        }
+        assert_eq!(
+            unique_outs.len(),
+            expected_loops,
+            "rim mode {mode:?} expected {expected_loops} unique loops, got {}",
+            unique_outs.len()
+        );
+    }
+
+    // Overdrive activation checks
+    let mut rs = RulesetConfig::canonical();
+    rs.overdrive_mode = OverdriveMode::BonusMatchPoint;
+    let mut st = create_game("od-test", 2, 9, rs, None);
+    assert!(!st.is_overdrive_active());
+    assert_eq!(st.effective_match_points(), 2);
+    st.telemetry.reshuffles = 1;
+    assert!(st.is_overdrive_active());
+    assert_eq!(st.effective_match_points(), 3);
+
+    let mut rs2 = RulesetConfig::canonical();
+    rs2.overdrive_mode = OverdriveMode::LowerTargetByTwo;
+    let mut st2 = create_game("od-test-2", 2, 9, rs2, None);
+    assert_eq!(st2.effective_target_points(), 9);
+    st2.telemetry.reshuffles = 1;
+    assert_eq!(st2.effective_target_points(), 7);
+}
+
+#[test]
+fn stage3_power_reworks_and_triads_preserve_all_invariants() {
+    use labyrinth_rules::{append_triad_cards, CommandMode, DevianceMode, KnowHowMode, LuckMode};
+
+    // 1. Verify exact 3-regular Steiner-like cover on 16 Triad cards over 16 powers
+    let (base, _) = default_canonical_deck("triad-check", DeckGenerationConfig::default());
+    let deck136 = append_triad_cards("triad-check", &base, &Power::ALL, 16);
+    assert_eq!(deck136.len(), 136);
+    let mut triad_counts = [0usize; 16];
+    let mut pair_set = HashSet::new();
+    for card in &deck136[120..] {
+        assert!(card.is_triad());
+        let (plist, plen) = card.power_list();
+        assert_eq!(plen, 3);
+        assert_ne!(plist[0], plist[1]);
+        assert_ne!(plist[1], plist[2]);
+        assert_ne!(plist[0], plist[2]);
+        for &p in &plist[..3] {
+            triad_counts[p.index()] += 1;
+        }
+        for &(x, y) in &[(plist[0], plist[1]), (plist[1], plist[2]), (plist[0], plist[2])] {
+            let pair = if x.index() < y.index() { (x, y) } else { (y, x) };
+            assert!(pair_set.insert(pair), "duplicate pair {pair:?} across 16 triads");
+        }
+    }
+    assert!(triad_counts.iter().all(|&c| c == 3), "every power must appear exactly 3 times");
+
+    // 2. Fuzz-invariant playthroughs across ALL Stage 3 power reworks + Triads
+    let cases: Vec<(&str, RulesetConfig, bool)> = vec![
+        ("sanctuary-dev", {
+            let mut r = RulesetConfig::canonical();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.match_points = 3;
+            r
+        }, false),
+        ("sanctuary-kh", {
+            let mut r = RulesetConfig::canonical();
+            r.know_how_mode = KnowHowMode::Sanctuary;
+            r.match_points = 3;
+            r
+        }, false),
+        ("kh-remove-draw", {
+            let mut r = RulesetConfig::canonical();
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r
+        }, false),
+        ("luck-keep-best", {
+            let mut r = RulesetConfig::canonical();
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r
+        }, false),
+        ("luck-top-deck", {
+            let mut r = RulesetConfig::canonical();
+            r.luck_mode = LuckMode::DrawKeepTopDiscard;
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r
+        }, false),
+        ("cmd-positional", {
+            let mut r = RulesetConfig::canonical();
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        }, false),
+        ("cmd-consolation", {
+            let mut r = RulesetConfig::canonical();
+            r.command_mode = CommandMode::ConsolationDraw;
+            r
+        }, false),
+        ("bundle-triads", {
+            let mut r = RulesetConfig::canonical();
+            r.match_points = 3;
+            r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        }, true),
+    ];
+
+    for (name, rs, with_triads) in cases {
+        let prebuilt = if with_triads { Some(deck136.clone()) } else { None };
+        let mut state = create_game(&format!("s3-{name}"), 4, 9, rs, prebuilt);
+        let mut rng = 0xBEEF_CAFEu32;
+        let mut steps = 0usize;
+        while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 700 {
+            let legal = get_legal_actions(&state, 200);
+            assert!(!legal.is_empty(), "{name} hit 0 legal actions at step {steps}");
+            let (ns, r) = next_rng(rng);
+            rng = ns;
+            let idx = (r * (legal.len() as f64)).floor() as usize;
+            let act = legal[idx.min(legal.len() - 1)];
+            apply_action_mut(&mut state, act)
+                .unwrap_or_else(|e| panic!("{name} rejected legal action {act:?}: {e:?}"));
+            let inv = validate_invariants(&state);
+            assert!(inv.is_empty(), "{name} invariant violation at step {steps}: {inv:?}");
+            steps += 1;
+        }
+    }
+}

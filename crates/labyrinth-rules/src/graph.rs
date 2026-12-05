@@ -1,10 +1,10 @@
 use crate::hex::{
-    ALL_EDGES, ccw_edge, cw_edge, get_coords_within_radius, get_playmat_rim_exit, hex_distance,
-    neighbor_coord, opposite_edge, world_to_local_edge,
+    ALL_EDGES, ccw_edge, cw_edge, get_coords_within_radius, get_playmat_rim_exit_with_spec,
+    hex_distance, neighbor_coord, opposite_edge, world_to_local_edge,
 };
 use crate::types::{
     CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard,
-    Portal, TilePos, TileType,
+    PlaymatSpec, Portal, TilePos, TileType,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -87,10 +87,10 @@ pub fn is_valid_tile_pos(
 pub fn resolve_outer_neighbor(
     coord: HexCoord,
     world_edge: EdgeIdx,
-    playmat_radius: Option<i16>,
+    playmat_spec: Option<PlaymatSpec>,
 ) -> (HexCoord, EdgeIdx) {
-    if let Some(radius) = playmat_radius {
-        if let Some(rim) = get_playmat_rim_exit(coord, world_edge, radius) {
+    if let Some(spec) = playmat_spec {
+        if let Some(rim) = get_playmat_rim_exit_with_spec(coord, world_edge, spec) {
             return (rim.target_coord, rim.target_edge);
         }
     }
@@ -102,7 +102,7 @@ pub fn step_explorer(
     board: &BTreeMap<HexCoord, PlacedCard>,
     cards: &[CardDef],
     explorer: ExplorerState,
-    playmat_radius: Option<i16>,
+    playmat_radius: Option<PlaymatSpec>,
 ) -> StepOutcome {
     let pos = explorer.pos;
     let Some(placed) = board.get(&pos.coord) else {
@@ -216,7 +216,7 @@ pub fn get_path_connected_neighbors(
     board: &BTreeMap<HexCoord, PlacedCard>,
     cards: &[CardDef],
     coord: HexCoord,
-    playmat_radius: Option<i16>,
+    playmat_radius: Option<PlaymatSpec>,
 ) -> Vec<HexCoord> {
     let Some(placed) = board.get(&coord) else {
         return Vec::new();
@@ -249,7 +249,7 @@ pub fn has_any_path_connection_at(
     rotation: EdgeIdx,
     excluded: Option<HexCoord>,
     override_card: Option<(HexCoord, CardId, EdgeIdx)>,
-    playmat_radius: Option<i16>,
+    playmat_radius: Option<PlaymatSpec>,
 ) -> bool {
     let card = &cards[(card_id as usize) - 1];
     for edge in ALL_EDGES {
@@ -290,7 +290,7 @@ pub fn is_board_connectivity_valid(
     cards: &[CardDef],
     touched: &[HexCoord],
     mode: ConnectivityMode,
-    playmat_radius: Option<i16>,
+    playmat_radius: Option<PlaymatSpec>,
 ) -> bool {
     if board.len() <= 1 {
         return true;

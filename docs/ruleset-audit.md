@@ -54,7 +54,36 @@ Evidence-backed findings from formal TLA+ model checking with [`everystate`](htt
 
 ---
 
-## 3. Related Project Knowledge Base
+## 3. 3-Stage AlphaZero v4 Balance & Power Exploration Lab (7,008 Games)
+
+Evaluated `73` configurations × `{2P, 4P}` (`16` games/match across `Exp vs Clb`, `Clb vs Nov`, and symmetric `Clb` = `7,008` games on `alphazero-generalist-v4.laz`) against Tabletop Fun guardrails (`28–75` turns, `2P Clb/Nov 65–82%`, `Exp/Clb 1.25–1.75×`, `3–6+` lead changes, `<15%` Sudden Death + Draws, entropy `≥ 0.67`). Presets are implemented in `packages/engine/src/ruleset.ts`.
+
+### Proposed Playtest Release Candidates (vs. Canonical Flat-7 Baseline `74.9` Avg)
+
+| Candidate Preset (`RULESET_PRESETS`) | Core Rule Changes | 2P / 4P Goldilocks | 2P / 4P Turns | 2P / 4P SD% | 4P `Exp/Clb` · `Clb/Nov` · Ent |
+|---|---|---:|---:|---:|---|
+| `canonical` (baseline) | Move-then-Play, `+2/-1` `T=7` | `74.3 / 75.6` (`74.9`) | `70.1 / 78.9` | `44% / 50%` | `1.06×` · `69%` · `0.67` |
+| **`classic-upgraded`** | Move-then-Play, `+3/-1` `T=10/9`, `Adjacent-Only`, `Know-How → Sanctuary` | **`91.5 / 96.9` (`94.2`)** | `32.9 / 33.0` | **`0% / 0%`** | `1.25×` · `69%` · `0.65` |
+| **`tactical-choice-sanctuary`** | `ChoicePerTurn`, `+3/-1` `T=15/12`, `Adjacent-Only`, `Deviance → Sanctuary` | `82.9* / 100.0` (`91.5`) | `22.8* / 44.1` | `0% / 6%` | **`1.75×` · `63%` · `0.72`** |
+| **`power-rework-bundle`** | `ChoicePerTurn`, `Adjacent-Only`, `+3/-1` `T=15/14`, `Sanctuary(Dev)` + `Know-How(+Draw)` + `Luck(Keep3)` + `Command(Positional)` | **`89.6 / 90.4` (`90.0`)** | `27.5 / 34.0` | **`0% / 0%`** | `1.00×` · `75%` · `0.70` |
+| **`playmat-9loop-rework`** | 37-hex Play Mat (`half9-loops`) + `ChoicePerTurn` + `Adjacent-Only` + `+3/-1` `T=14/12` + 4 Power Reworks | `75.2* / 94.9` (`85.1`) | `20.8* / 42.8` | **`0% / 0%`** | `1.00×` · `63%` · `0.71` |
+
+*\*Measured at `T=12` in 2P; preset raises 2P target to `14–15` to keep 2P inside `28–45` turns.*
+
+### Key Observed Findings Across Stages 1–3
+
+- **Scoring (`+3/-1` > `+2/0`):** Raising matches from `+2 → +3` while keeping `-1` mismatch cures negative-sum stall without removing navigation risk. `+2/0 (haz -1)` still stalls at `80–107` turns in 4P unless paired with `ChoicePerTurn`.
+- **Play Mat Rim Loops & Endgame:** Under Canonical `+2/-1`, reducing rim loops (`18 → 9 → 6 → 0`) *lengthens* 4P games (`171 → 258` turns) via open-rim Void resets; under `+3/-1` or `ChoicePerTurn`, all rim densities achieve `0%` SD and `0%` draws (`85–96` scores). `NoReshuffle` collapses on Canonical 4P (`69%` draws) but scores `96.5` in 4P on `+3/-1 T=9`. `Overdrive (+1 Match on reshuffle)` beats `Overdrive (Target -2)` (`80.2 / 66.7` vs `76.8 / 46.7`), though native `+3/-1` from turn 1 is cleaner.
+- **Power Reworks:**
+  - **`Sanctuary` (Self vs. Perimeter Shield):** Replacing `Know-How` (`94.2` avg, `0%` SD) or `Deviance` (`91.1` avg on Base A, `100.0` in 4P on Base B) is the strongest single power change. Note: AlphaZero v4 chose Self Shield ~97% (`2.1–4.1`/game) vs. Perimeter ~3% (`0.0–0.1`/game) because direct `Charm`/`Command` dominates adjacent board mutation under `AdjModify` and v4's encoder exposes Self-protection directly; Perimeter value should be checked in human playtesting.
+  - **`Luck (Draw 3, Keep Best 3)`:** Lifted Base A from `75.8 → 92.1` avg (`Exp/Clb 1.44× / 1.56×`), cleanly beating `Luck (Keep 1, Top-Deck 1, Discard 1)` (`80.6` avg).
+  - **`Command (Positional-Only)`:** Lifted Base A from `75.8 → 88.5` avg and slashed 4P SD from `44% → 6%`, beating `Consolation Draw` (`83.7` avg).
+- **`16 ± 4` Power Decks:** `14P` dropping `Deviance` + `Know-How` jumped `+11.9` pts (`87.7` vs `75.8`), whereas dropping chain powers (`Lust`, `Faith`) hurt (`77.5`). `12P` decks raise match density `+33%` and finish too fast (`13–24` turns at `T=9`, entropy `0.61`).
+- **3-Power Triad Cards:** Adding `16` balanced 3-power Triads (`11.8%` of a 136-card deck) led players to choose a Triad as their Goal **`25%–39%` of the time per player** (`2–3×` deck share) because 3 powers match `50%` more of the board — creating opening-hand Goal asymmetry in 4P (`Exp/Clb` fell to `0.50×` on Base A). If adopted in print, Triads need a Goal restriction (e.g., Maze/Power wildcards only, or symmetrical Triad Goals for everyone).
+
+---
+
+## 4. Related Project Knowledge Base
 
 - [`docs/research/board-game-fun-kb.md`](./research/board-game-fun-kb.md) — Primary-source tabletop game design knowledge base (Koster, Engelstein, Knizia, Garfield, Rosewater, Wehrle, Daviau, Stegmaier) mapped to Labyrinth Life.
 - [`docs/research/agent-fun-games.md`](./research/agent-fun-games.md) — Research synthesis of papers and agent skills for prompting AI agents to iterate on *fun* games (PlayCraft, Recursive Game Creator, GAVEL, Anthropic's harness design, Claude game-design skills).

@@ -626,7 +626,10 @@ pub fn wasm_step_explorer(
     let pm = if playmat_radius < 0 {
         None
     } else {
-        Some(playmat_radius as i16)
+        Some(labyrinth_rules::types::PlaymatSpec {
+            radius: playmat_radius as i16,
+            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
+        })
     };
 
     let out = match step_explorer(&board, &cards, ex, pm) {
@@ -734,7 +737,10 @@ pub fn wasm_get_path_connected_neighbors(
     let pm = if playmat_radius < 0 {
         None
     } else {
-        Some(playmat_radius as i16)
+        Some(labyrinth_rules::types::PlaymatSpec {
+            radius: playmat_radius as i16,
+            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
+        })
     };
     let out: Vec<String> = get_path_connected_neighbors(&board, &cards, coord, pm)
         .into_iter()
@@ -768,7 +774,10 @@ pub fn wasm_is_board_connectivity_valid(
     let pm = if playmat_radius < 0 {
         None
     } else {
-        Some(playmat_radius as i16)
+        Some(labyrinth_rules::types::PlaymatSpec {
+            radius: playmat_radius as i16,
+            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
+        })
     };
     Ok(is_board_connectivity_valid(&board, &cards, &touched, mode, pm))
 }

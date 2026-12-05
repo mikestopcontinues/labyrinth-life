@@ -6,9 +6,11 @@ use labyrinth_ai::mcts::{run_mcts_with_session, AlphaZeroTier, MctsConfig, MctsS
 use labyrinth_deck::hash_seed;
 use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use labyrinth_rules::types::{
-    BoardModifyScope, ConnectivityMode, DeckExhaustionMode, GamePhase, PlacementOverflowMode,
-    Power, RulesetConfig, TurnOrderMode,
+    append_triad_cards, default_canonical_deck, BoardModifyScope, CommandMode, ConnectivityMode,
+    DeckExhaustionMode, DevianceMode, GamePhase, KnowHowMode, LuckMode, OverdriveMode,
+    PlacementOverflowMode, PlaymatRimMode, Power, RulesetConfig, TurnOrderMode,
 };
+use labyrinth_deck::DeckGenerationConfig;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -51,12 +53,17 @@ pub struct ArenaMatchResult {
     pub win_rates: Vec<f32>,
     pub avg_turns: f32,
     pub sd_rate: f32,
+    pub draw_rate: f32,
     pub avg_spread: f32,
     pub avg_dead_ends: f32,
     pub avg_voids: f32,
     pub avg_sabotage: f32,
     pub avg_lead_changes: f32,
     pub avg_policy_entropy: f32,
+    pub avg_sanctuary_self: f32,
+    pub avg_sanctuary_perimeter: f32,
+    pub avg_triad_goals: f32,
+    pub avg_triad_plays: f32,
     pub power_usage_totals: [u64; 16],
 }
 
@@ -69,12 +76,51 @@ pub fn run_arena_match(
     power_subset: Option<&[Power]>,
     games: usize,
 ) -> ArenaMatchResult {
+    run_arena_match_with_triads(label, agents, target_points, ruleset, power_subset, 0, games)
+}
+
+pub fn run_arena_match_with_triads(
+    label: &str,
+    agents: &[SeatAgent<'_>],
+    target_points: i16,
+    ruleset: &RulesetConfig,
+    power_subset: Option<&[Power]>,
+    triad_count: usize,
+    games: usize,
+) -> ArenaMatchResult {
     let n = agents.len();
-    let results: Vec<(Vec<f32>, u32, bool, f32, u32, u32, u32, u32, f32, [u32; 16])> = (0..games)
+    let results: Vec<(
+        Vec<f32>,
+        u32,
+        bool,
+        bool,
+        f32,
+        u32,
+        u32,
+        u32,
+        u32,
+        f32,
+        [u32; 16],
+        u32,
+        u32,
+        u32,
+        u32,
+    )> = (0..games)
         .into_par_iter()
         .map(|g| {
             let seed = format!("arena-{label}-{n}p-T{target_points}-{g}");
-            let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
+            let prebuilt = match (power_subset, triad_count) {
+                (Some(sub), 0) => Some(build_subset_deck(&seed, sub)),
+                (Some(sub), tc) => {
+                    let base = build_subset_deck(&seed, sub);
+                    Some(append_triad_cards(&seed, &base, sub, tc))
+                }
+                (None, 0) => None,
+                (None, tc) => {
+                    let (base, _) = default_canonical_deck(&seed, DeckGenerationConfig::default());
+                    Some(append_triad_cards(&seed, &base, &Power::ALL, tc))
+                }
+            };
             let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt);
             let mut rng = hash_seed(&format!("play:{seed}"));
             let rot = g % n;
@@ -143,8 +189,10 @@ pub fn run_arena_match(
             }
 
             let mut wins = vec![0.0f32; n];
+            let mut is_draw = true;
             if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
                 if !winner_ids.is_empty() {
+                    is_draw = false;
                     let share = 1.0 / (winner_ids.len() as f32);
                     for &wid in winner_ids {
                         let orig = (wid as usize + rot) % n;
@@ -163,6 +211,7 @@ pub fn run_arena_match(
                 wins,
                 state.turn,
                 state.telemetry.sudden_death_triggered,
+                is_draw,
                 (max_s - min_s) as f32,
                 state.telemetry.dead_ends,
                 state.telemetry.voids,
@@ -170,6 +219,10 @@ pub fn run_arena_match(
                 lead_changes,
                 avg_ent,
                 state.telemetry.power_usage,
+                state.telemetry.sanctuary_self_uses,
+                state.telemetry.sanctuary_perimeter_uses,
+                state.telemetry.triad_goals_picked,
+                state.telemetry.triad_cards_played,
             )
         })
         .collect();
@@ -177,15 +230,20 @@ pub fn run_arena_match(
     let mut total_wins = vec![0.0f32; n];
     let mut turn_sum = 0.0f32;
     let mut sd_sum = 0.0f32;
+    let mut draw_sum = 0.0f32;
     let mut spread_sum = 0.0f32;
     let mut de_sum = 0.0f32;
     let mut void_sum = 0.0f32;
     let mut sab_sum = 0.0f32;
     let mut lc_sum = 0.0f32;
     let mut ent_sum = 0.0f32;
+    let mut sanc_self_sum = 0.0f32;
+    let mut sanc_perim_sum = 0.0f32;
+    let mut triad_goal_sum = 0.0f32;
+    let mut triad_play_sum = 0.0f32;
     let mut pwr_totals = [0u64; 16];
 
-    for (w, t, sd, sp, de, v, sab, lc, ent, pwr) in results {
+    for (w, t, sd, dr, sp, de, v, sab, lc, ent, pwr, ss, spm, tg, tp) in results {
         for i in 0..n {
             total_wins[i] += w[i];
         }
@@ -193,12 +251,19 @@ pub fn run_arena_match(
         if sd {
             sd_sum += 1.0;
         }
+        if dr {
+            draw_sum += 1.0;
+        }
         spread_sum += sp;
         de_sum += de as f32;
         void_sum += v as f32;
         sab_sum += sab as f32;
         lc_sum += lc as f32;
         ent_sum += ent;
+        sanc_self_sum += ss as f32;
+        sanc_perim_sum += spm as f32;
+        triad_goal_sum += tg as f32;
+        triad_play_sum += tp as f32;
         for i in 0..16 {
             pwr_totals[i] += pwr[i] as u64;
         }
@@ -209,12 +274,17 @@ pub fn run_arena_match(
         win_rates: total_wins.into_iter().map(|w| w / denom).collect(),
         avg_turns: turn_sum / denom,
         sd_rate: sd_sum / denom,
+        draw_rate: draw_sum / denom,
         avg_spread: spread_sum / denom,
         avg_dead_ends: de_sum / denom,
         avg_voids: void_sum / denom,
         avg_sabotage: sab_sum / denom,
         avg_lead_changes: lc_sum / denom,
         avg_policy_entropy: ent_sum / denom,
+        avg_sanctuary_self: sanc_self_sum / denom,
+        avg_sanctuary_perimeter: sanc_perim_sum / denom,
+        avg_triad_goals: triad_goal_sum / denom,
+        avg_triad_plays: triad_play_sum / denom,
         power_usage_totals: pwr_totals,
     }
 }
@@ -1093,4 +1163,512 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             r.win_rates[1] * 100.0,
         );
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceLabRow {
+    pub stage: u8,
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub target_points: i16,
+    pub player_count: usize,
+    pub exp_vs_clb_lift: f32,
+    pub clb_vs_nov_lift: f32,
+    pub clb_vs_nov_wr: f32,
+    pub avg_turns: f32,
+    pub avg_lead_changes: f32,
+    pub avg_spread: f32,
+    pub avg_policy_entropy: f32,
+    pub avg_sabotage: f32,
+    pub sd_rate: f32,
+    pub draw_rate: f32,
+    pub power_entropy: f32,
+    pub goldilocks_score: f32,
+    #[serde(default)]
+    pub avg_sanctuary_self: f32,
+    #[serde(default)]
+    pub avg_sanctuary_perimeter: f32,
+    #[serde(default)]
+    pub avg_triad_goals: f32,
+    #[serde(default)]
+    pub avg_triad_plays: f32,
+}
+
+fn compute_goldilocks_score(
+    p: usize,
+    exp_clb: f32,
+    clb_nov: f32,
+    turns: f32,
+    lead_changes: f32,
+    sd_plus_draw: f32,
+    ent: f32,
+) -> f32 {
+    // Mike's Tabletop Fun Guardrails:
+    // - Pacing: 28..75 turns (sweet spot 35..65)
+    // - Mixed-skill 2P Clb/Nov: 65..82% (1.30x..1.64x); 4P: 1.8x..2.6x
+    // - Top-end Exp/Clb: 1.25x..1.75x (rewards mastery without turning into chess)
+    // - Same-level drama: 3..6+ lead changes
+    // - Clean endings: SD + Draw < 15%
+    // - Decision richness: Ent >= 0.67
+    let band_score = |v: f32, lo: f32, hi: f32, slack: f32| -> f32 {
+        if v >= lo && v <= hi {
+            1.0
+        } else if v < lo {
+            (1.0 - (lo - v) / slack).clamp(0.0, 1.0)
+        } else {
+            (1.0 - (v - hi) / slack).clamp(0.0, 1.0)
+        }
+    };
+    let s_turns = band_score(turns, 28.0, 75.0, 35.0);
+    let s_exp = band_score(exp_clb, 1.20, 1.85, 0.70);
+    let s_nov = if p == 2 {
+        band_score(clb_nov, 1.30, 1.72, 0.50)
+    } else {
+        band_score(clb_nov, 1.75, 2.75, 0.90)
+    };
+    let s_lead = band_score(lead_changes, 2.8, 7.5, 2.8);
+    let s_clean = (1.0 - (sd_plus_draw - 0.10).max(0.0) / 0.45).clamp(0.0, 1.0);
+    let s_ent = ((ent - 0.58) / 0.12).clamp(0.0, 1.0);
+
+    s_turns * 24.0 + s_exp * 18.0 + s_nov * 16.0 + s_lead * 16.0 + s_clean * 18.0 + s_ent * 8.0
+}
+
+struct LabConfig {
+    stage: u8,
+    id: String,
+    label: String,
+    category: String,
+    target: i16,
+    ruleset: RulesetConfig,
+    power_subset: Option<Vec<Power>>,
+    triad_count: usize,
+}
+
+/// Stage 1, 2 & 3 Balance Exploration Lab:
+/// - Stage 1: Scoring tiers (`+2/-1`, `+3/-1`, `+2/0`, `+3/0`) × Targets (`7, 9, 12, 15`) ×
+///            Core mechanics (`ChoicePerTurn`, `AdjacentModify`, `SabotageCooldown`, combos)
+/// - Stage 2: Play Mat rim loop density (`18, 9, 6, 0` loops) + Endgame (`NoReshuffle`, `Overdrive`)
+/// - Stage 3: Power reworks (`Sanctuary Self/Perimeter`, `Luck Keep3/TopDeck`, `Command`, `KnowHow`),
+///            `12P/14P/16P` power decks, and 3-Power Triad balanced coverings
+pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: &std::path::Path) {
+    let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
+    let clb_32 = SeatAgent::AlphaZero {
+        net,
+        cfg: MctsConfig {
+            simulations: 32,
+            determinizations: 1,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.20,
+            use_gumbel: false,
+            gumbel_top_k: 16,
+            gumbel_noise: false,
+            prune_policy_target: false,
+        },
+    };
+    let clb = SeatAgent::az_tier(net, AlphaZeroTier::Club);
+    let exp = SeatAgent::AlphaZero {
+        net,
+        cfg: MctsConfig {
+            simulations: 64,
+            determinizations: 2,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.05,
+            use_gumbel: false,
+            gumbel_top_k: 16,
+            gumbel_noise: false,
+            prune_policy_target: false,
+        },
+    };
+
+    let mk_score = |m: i16, mis: i16, de: i16, vp: i16| {
+        let mut r = RulesetConfig::canonical();
+        r.match_points = m;
+        r.mismatch_points = mis;
+        r.dead_end_penalty = de;
+        r.void_points = vp;
+        r
+    };
+
+    let mut configs: Vec<LabConfig> = Vec::new();
+    let mut push_cfg = |stage: u8,
+                        id: String,
+                        label: String,
+                        category: &str,
+                        target: i16,
+                        ruleset: RulesetConfig,
+                        power_subset: Option<Vec<Power>>,
+                        triad_count: usize| {
+        configs.push(LabConfig {
+            stage,
+            id,
+            label,
+            category: category.to_string(),
+            target,
+            ruleset,
+            power_subset,
+            triad_count,
+        });
+    };
+
+    if stage_filter == 0 || stage_filter == 1 {
+        // 1A. Scoring × Target sweep on Canonical base
+        for &t in &[7i16, 9, 12] {
+            push_cfg(1, format!("canon-t{t}"), format!("Canonical (+2/-1) T={t}"), "Scoring×Target", t, mk_score(2, -1, -1, 0), None, 0);
+        }
+        for &t in &[7i16, 9, 12, 15] {
+            push_cfg(1, format!("midA-3m1-t{t}"), format!("In-Between A (+3/-1) T={t}"), "Scoring×Target", t, mk_score(3, -1, -1, 0), None, 0);
+        }
+        for &t in &[7i16, 9, 12, 15] {
+            push_cfg(1, format!("midB-2m0-t{t}"), format!("In-Between B (+2/0, haz-1) T={t}"), "Scoring×Target", t, mk_score(2, 0, -1, -1), None, 0);
+        }
+        for &t in &[9i16, 12, 15] {
+            push_cfg(1, format!("high-3m0-t{t}"), format!("High-Reward (+3/0, haz-1) T={t}"), "Scoring×Target", t, mk_score(3, 0, -1, -1), None, 0);
+        }
+
+        // 1B. Mechanism toggles (alone & combined)
+        let mech_cases: &[(&str, &str, i16, i16, i16, i16, bool, bool, u8)] = &[
+            ("choice-canon-t9", "ChoiceOrder + Canon (+2/-1) T=9", 9, 2, -1, 0, true, false, 0),
+            ("choice-canon-t12", "ChoiceOrder + Canon (+2/-1) T=12", 12, 2, -1, 0, true, false, 0),
+            ("choice-midA-t12", "ChoiceOrder + (+3/-1) T=12", 12, 3, -1, 0, true, false, 0),
+            ("choice-midA-t15", "ChoiceOrder + (+3/-1) T=15", 15, 3, -1, 0, true, false, 0),
+            ("choice-midB-t12", "ChoiceOrder + (+2/0, haz-1) T=12", 12, 2, 0, -1, true, false, 0),
+            ("adj-midA-t9", "AdjModify + (+3/-1) T=9", 9, 3, -1, 0, false, true, 0),
+            ("adj-midB-t9", "AdjModify + (+2/0, haz-1) T=9", 9, 2, 0, -1, false, true, 0),
+            ("adj-high-t12", "AdjModify + (+3/0, haz-1) T=12", 12, 3, 0, -1, false, true, 0),
+            ("choice-adj-midA-t12", "ChoiceOrder + AdjModify + (+3/-1) T=12", 12, 3, -1, 0, true, true, 0),
+            ("choice-adj-midB-t12", "ChoiceOrder + AdjModify + (+2/0, haz-1) T=12", 12, 2, 0, -1, true, true, 0),
+            ("choice-cd-midA-t12", "ChoiceOrder + SabCooldown + (+3/-1) T=12", 12, 3, -1, 0, true, false, 1),
+            ("adj-cd-midA-t9", "AdjModify + SabCooldown + (+3/-1) T=9", 9, 3, -1, 0, false, true, 1),
+            ("combo-all-midA-t12", "Choice+Adj+Cooldown + (+3/-1) T=12", 12, 3, -1, 0, true, true, 1),
+            ("combo-all-high-t15", "Choice+Adj+Cooldown + (+3/0, haz-1) T=15", 15, 3, 0, -1, true, true, 1),
+        ];
+        for &(id, lbl, t, mp, mis, vp, choice, adj, cd) in mech_cases {
+            let mut r = mk_score(mp, mis, -1, vp);
+            if choice {
+                r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            }
+            if adj {
+                r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+            }
+            r.sabotage_cooldown_turns = cd;
+            push_cfg(1, id.into(), lbl.into(), "MechanismCombo", t, r, None, 0);
+        }
+    }
+
+    if stage_filter == 0 || stage_filter == 2 {
+        // 2A. Play Mat Rim Loop Density (18 / 9 / 6 / 0 loops) across 3 economies
+        for (rim_id, rim_lbl, rim_mode) in [
+            ("18L", "18 Loops", PlaymatRimMode::Full18Loops),
+            ("9L", "9 Loops", PlaymatRimMode::Half9Loops),
+            ("6L", "6 Loops", PlaymatRimMode::SixLoops),
+            ("0L", "0 Loops (Open Rim)", PlaymatRimMode::NoLoops),
+        ] {
+            let mut r_c = RulesetConfig::infinite_playmat();
+            r_c.playmat_rim_mode = rim_mode;
+            push_cfg(2, format!("pm-{rim_id}-canon-t7"), format!("PlayMat {rim_lbl} + Canon T=7"), "PlayMatRim", 7, r_c, None, 0);
+
+            let mut r_a = RulesetConfig::infinite_playmat();
+            r_a.playmat_rim_mode = rim_mode;
+            r_a.match_points = 3;
+            r_a.mismatch_points = -1;
+            push_cfg(2, format!("pm-{rim_id}-midA-t9"), format!("PlayMat {rim_lbl} + (+3/-1) T=9"), "PlayMatRim", 9, r_a, None, 0);
+
+            let mut r_ch = RulesetConfig::infinite_playmat();
+            r_ch.playmat_rim_mode = rim_mode;
+            r_ch.match_points = 3;
+            r_ch.mismatch_points = -1;
+            r_ch.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            push_cfg(2, format!("pm-{rim_id}-choice-t12"), format!("PlayMat {rim_lbl} + Choice (+3/-1) T=12"), "PlayMatRim", 12, r_ch, None, 0);
+        }
+
+        // 2B. Endgame & Exhaustion: NoReshuffle vs Overdrive
+        for (ex_id, ex_lbl, ex_mode, od_mode, pm_9l, t) in [
+            ("end-noreshuf-canon-t7", "NoReshuffle + Canon T=7", DeckExhaustionMode::NoReshuffleDraw, OverdriveMode::None, false, 7),
+            ("end-noreshuf-midA-t9", "NoReshuffle + (+3/-1) T=9", DeckExhaustionMode::NoReshuffleDraw, OverdriveMode::None, false, 9),
+            ("end-od-bonus-canon-t9", "Overdrive (+1 Match) + Canon T=9", DeckExhaustionMode::ReshuffleThenSuddenDeath, OverdriveMode::BonusMatchPoint, false, 9),
+            ("end-od-tgt2-canon-t9", "Overdrive (Target -2) + Canon T=9", DeckExhaustionMode::ReshuffleThenSuddenDeath, OverdriveMode::LowerTargetByTwo, false, 9),
+            ("end-od-bonus-pm9-t9", "Overdrive (+1 Match) + PlayMat 9L T=9", DeckExhaustionMode::ReshuffleThenSuddenDeath, OverdriveMode::BonusMatchPoint, true, 9),
+            ("end-noreshuf-pm9-t9", "NoReshuffle + PlayMat 9L (+3/-1) T=9", DeckExhaustionMode::NoReshuffleDraw, OverdriveMode::None, true, 9),
+        ] {
+            let mut r = if pm_9l {
+                let mut pm = RulesetConfig::infinite_playmat();
+                pm.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+                pm
+            } else {
+                RulesetConfig::canonical()
+            };
+            if ex_id.contains("midA") || ex_id.contains("noreshuf-pm9") {
+                r.match_points = 3;
+                r.mismatch_points = -1;
+            }
+            r.deck_exhaustion_mode = ex_mode;
+            r.overdrive_mode = od_mode;
+            push_cfg(2, ex_id.into(), ex_lbl.into(), "EndgameOverdrive", t, r, None, 0);
+        }
+    }
+
+    if stage_filter == 0 || stage_filter == 3 {
+        // Stage 1 Champions as Stage 3 Bases:
+        // Base A: Classic Move-then-Play + AdjModify + (+3/-1) T=9
+        let mk_base_a = || {
+            let mut r = mk_score(3, -1, -1, 0);
+            r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+            r
+        };
+        // Base B: ChoicePerTurn + AdjModify + (+3/-1)
+        let mk_base_b = || {
+            let mut r = mk_base_a();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r
+        };
+
+        // 3A. Power Reworks on Base A (Move-then-Play Champion, T=9)
+        push_cfg(3, "s3A-base".into(), "Base A: AdjModify + (+3/-1) T=9".into(), "PowerRework-A", 9, mk_base_a(), None, 0);
+        push_cfg(3, "s3A-sanc-dev".into(), "Base A + Deviance→Sanctuary (Self/Perim)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-sanc-kh".into(), "Base A + Know-How→Sanctuary (Self/Perim)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.know_how_mode = KnowHowMode::Sanctuary;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-kh-draw".into(), "Base A + Know-How (Remove + Draw 1)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-luck-keep3".into(), "Base A + Luck (Draw 3, Keep Best 3)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-luck-topdeck".into(), "Base A + Luck (Keep 1, Top-Deck 1, Disc 1)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.luck_mode = LuckMode::DrawKeepTopDiscard;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-cmd-pos".into(), "Base A + Command (Positional-Only)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-cmd-draw".into(), "Base A + Command (Consolation Draw 1)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.command_mode = CommandMode::ConsolationDraw;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-bundle-pos".into(), "Bundle A1: Sanc(Dev)+KH(Draw)+Luck(Keep3)+Cmd(Pos)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        }, None, 0);
+        push_cfg(3, "s3A-bundle-top".into(), "Bundle A2: Sanc(Dev)+KH(Draw)+Luck(TopDeck)+Cmd(Draw)".into(), "PowerRework-A", 9, {
+            let mut r = mk_base_a();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.luck_mode = LuckMode::DrawKeepTopDiscard;
+            r.command_mode = CommandMode::ConsolationDraw;
+            r
+        }, None, 0);
+
+        // 3B. Power Reworks & Bundles on Base B (ChoicePerTurn + AdjModify + (+3/-1))
+        push_cfg(3, "s3B-base-t12".into(), "Base B: Choice + Adj + (+3/-1) T=12".into(), "PowerRework-B", 12, mk_base_b(), None, 0);
+        push_cfg(3, "s3B-base-t14".into(), "Base B: Choice + Adj + (+3/-1) T=14".into(), "PowerRework-B", 14, mk_base_b(), None, 0);
+        push_cfg(3, "s3B-sanc-dev".into(), "Base B + Deviance→Sanctuary T=12".into(), "PowerRework-B", 12, {
+            let mut r = mk_base_b();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r
+        }, None, 0);
+        push_cfg(3, "s3B-luck-keep3".into(), "Base B + Luck (Keep Best 3) T=12".into(), "PowerRework-B", 12, {
+            let mut r = mk_base_b();
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r
+        }, None, 0);
+        push_cfg(3, "s3B-luck-topdeck".into(), "Base B + Luck (Top-Deck) T=12".into(), "PowerRework-B", 12, {
+            let mut r = mk_base_b();
+            r.luck_mode = LuckMode::DrawKeepTopDiscard;
+            r
+        }, None, 0);
+        push_cfg(3, "s3B-cmd-pos".into(), "Base B + Command (Positional-Only) T=12".into(), "PowerRework-B", 12, {
+            let mut r = mk_base_b();
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        }, None, 0);
+        let mk_bundle_b = || {
+            let mut r = mk_base_b();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.luck_mode = LuckMode::DrawKeepBest;
+            r.command_mode = CommandMode::PositionalOnly;
+            r
+        };
+        push_cfg(3, "s3B-bundle-t12".into(), "Bundle B: Choice+Adj+Sanc+KH(Draw)+Luck3+CmdPos T=12".into(), "PowerRework-B", 12, mk_bundle_b(), None, 0);
+        push_cfg(3, "s3B-bundle-t14".into(), "Bundle B: Choice+Adj+Sanc+KH(Draw)+Luck3+CmdPos T=14".into(), "PowerRework-B", 14, mk_bundle_b(), None, 0);
+        push_cfg(3, "s3B-bundle-pm9".into(), "PlayMat 9L + Bundle B T=12".into(), "PowerRework-B", 12, {
+            let mut r = mk_bundle_b();
+            r.infinite_playmat = true;
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+            r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+            r
+        }, None, 0);
+
+        // 3C. 16±4 Power Decks on Base A
+        let filter_powers = |drop: &[Power]| -> Vec<Power> {
+            Power::ALL.iter().copied().filter(|p| !drop.contains(p)).collect()
+        };
+        let p14_nomut = filter_powers(&[Power::Deviance, Power::KnowHow]);
+        let p14_nochain = filter_powers(&[Power::Lust, Power::Faith]);
+        let p12_tactical = filter_powers(&[Power::Deviance, Power::KnowHow, Power::Brawn, Power::Command]);
+        let p12_lowsab = filter_powers(&[Power::Charm, Power::Command, Power::Deviance, Power::KnowHow]);
+
+        push_cfg(3, "s3C-14p-nomut".into(), "14P Deck (Drop Deviance, Know-How) + Base A".into(), "PowerCount", 9, mk_base_a(), Some(p14_nomut), 0);
+        push_cfg(3, "s3C-14p-nochain".into(), "14P Deck (Drop Lust, Faith) + Base A".into(), "PowerCount", 9, mk_base_a(), Some(p14_nochain), 0);
+        push_cfg(3, "s3C-12p-tactical".into(), "12P Tactical (Drop Dev, KH, Brawn, Cmd) + Base A".into(), "PowerCount", 9, mk_base_a(), Some(p12_tactical.clone()), 0);
+        push_cfg(3, "s3C-12p-lowsab".into(), "12P Low-Sabotage (Drop Charm, Cmd, Dev, KH) + Base A".into(), "PowerCount", 9, mk_base_a(), Some(p12_lowsab), 0);
+
+        // 3D. 3-Power Triad Cards (Minimum Balanced Covering Sets)
+        push_cfg(3, "s3D-triad16-baseA".into(), "Base A + 16 Balanced 3-Power Triads (136 cards)".into(), "TriadCards", 9, mk_base_a(), None, 16);
+        push_cfg(3, "s3D-triad8-baseA".into(), "Base A + 8 3-Power Triads (128 cards)".into(), "TriadCards", 9, mk_base_a(), None, 8);
+        push_cfg(3, "s3D-triad16-bundleB".into(), "Bundle B T=12 + 16 Balanced 3-Power Triads".into(), "TriadCards", 12, mk_bundle_b(), None, 16);
+        push_cfg(3, "s3D-triad4-12p".into(), "12P Tactical + 4 Disjoint Triads (70 cards)".into(), "TriadCards", 9, mk_base_a(), Some(p12_tactical), 4);
+    }
+
+    println!("=== Balance Exploration Lab (Stage {stage_filter}, {} configs × 2P/4P, {games}g/match) ===", configs.len());
+    let mut rows = Vec::with_capacity(configs.len() * 2);
+
+    for (idx, cfg) in configs.iter().enumerate() {
+        for &p in &[2usize, 4usize] {
+            let mut a_ec = vec![clb_32; p];
+            a_ec[0] = exp;
+            let r_ec = run_arena_match_with_triads(
+                &format!("bl-ec-{}-{p}p", cfg.id),
+                &a_ec,
+                cfg.target,
+                &cfg.ruleset,
+                cfg.power_subset.as_deref(),
+                cfg.triad_count,
+                games,
+            );
+
+            let mut a_cn = vec![nov; p];
+            a_cn[0] = clb;
+            let r_cn = run_arena_match_with_triads(
+                &format!("bl-cn-{}-{p}p", cfg.id),
+                &a_cn,
+                cfg.target,
+                &cfg.ruleset,
+                cfg.power_subset.as_deref(),
+                cfg.triad_count,
+                games,
+            );
+
+            let a_sym = vec![clb; p];
+            let r_sym = run_arena_match_with_triads(
+                &format!("bl-sym-{}-{p}p", cfg.id),
+                &a_sym,
+                cfg.target,
+                &cfg.ruleset,
+                cfg.power_subset.as_deref(),
+                cfg.triad_count,
+                games,
+            );
+
+            let total_p: f32 = r_sym.power_usage_totals.iter().sum::<u64>() as f32;
+            let active_p = r_sym.power_usage_totals.iter().filter(|&&c| c > 0).count().max(2) as f32;
+            let p_ent = if total_p > 0.0 {
+                let h: f32 = r_sym
+                    .power_usage_totals
+                    .iter()
+                    .filter(|&&c| c > 0)
+                    .map(|&c| {
+                        let pr = (c as f32) / total_p;
+                        -pr * pr.ln()
+                    })
+                    .sum();
+                h / active_p.ln()
+            } else {
+                0.0
+            };
+
+            let fair = 1.0 / (p as f32);
+            let exp_lift = r_ec.win_rates[0] / fair;
+            let clb_lift = r_cn.win_rates[0] / fair;
+            let gs = compute_goldilocks_score(
+                p,
+                exp_lift,
+                clb_lift,
+                r_sym.avg_turns,
+                r_sym.avg_lead_changes,
+                r_sym.sd_rate + r_sym.draw_rate,
+                r_sym.avg_policy_entropy,
+            );
+            let extra = if r_sym.avg_sanctuary_self + r_sym.avg_sanctuary_perimeter > 0.0 {
+                format!(" | Sanc S:{:.1}/P:{:.1}", r_sym.avg_sanctuary_self, r_sym.avg_sanctuary_perimeter)
+            } else if cfg.triad_count > 0 {
+                format!(" | Triad G:{:.2}/Pl:{:.1}", r_sym.avg_triad_goals, r_sym.avg_triad_plays)
+            } else {
+                String::new()
+            };
+            println!(
+                "  [{:>2}/{}] {:<22} {p}P | Score {:>4.1} | Exp/C {:>4.2}x | C/N {:>4.2}x ({:>3.0}%) | Turns {:>5.1} | Lead {:>4.1} | SD {:>3.0}% Drw {:>3.0}% | Ent {:>4.2} | Sab {:>4.1}{}",
+                idx + 1,
+                configs.len(),
+                cfg.id,
+                gs,
+                exp_lift,
+                clb_lift,
+                r_cn.win_rates[0] * 100.0,
+                r_sym.avg_turns,
+                r_sym.avg_lead_changes,
+                r_sym.sd_rate * 100.0,
+                r_sym.draw_rate * 100.0,
+                r_sym.avg_policy_entropy,
+                r_sym.avg_sabotage,
+                extra,
+            );
+            rows.push(BalanceLabRow {
+                stage: cfg.stage,
+                id: cfg.id.clone(),
+                label: cfg.label.clone(),
+                category: cfg.category.clone(),
+                target_points: cfg.target,
+                player_count: p,
+                exp_vs_clb_lift: exp_lift,
+                clb_vs_nov_lift: clb_lift,
+                clb_vs_nov_wr: r_cn.win_rates[0],
+                avg_turns: r_sym.avg_turns,
+                avg_lead_changes: r_sym.avg_lead_changes,
+                avg_spread: r_sym.avg_spread,
+                avg_policy_entropy: r_sym.avg_policy_entropy,
+                avg_sabotage: r_sym.avg_sabotage,
+                sd_rate: r_sym.sd_rate,
+                draw_rate: r_sym.draw_rate,
+                power_entropy: p_ent,
+                goldilocks_score: gs,
+                avg_sanctuary_self: r_sym.avg_sanctuary_self,
+                avg_sanctuary_perimeter: r_sym.avg_sanctuary_perimeter,
+                avg_triad_goals: r_sym.avg_triad_goals,
+                avg_triad_plays: r_sym.avg_triad_plays,
+            });
+        }
+    }
+
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create balance-lab parent");
+    }
+    std::fs::write(out_path, serde_json::to_string_pretty(&rows).unwrap())
+        .expect("write balance-lab json");
+    println!("Saved Balance Exploration Lab JSON -> {}", out_path.display());
 }
