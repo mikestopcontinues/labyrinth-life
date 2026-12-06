@@ -575,6 +575,7 @@ pub(super) fn get_legal_power_actions(
                     });
                 }
             } else {
+                let no_rotate = state.ruleset.deviance_mode == DevianceMode::SwapNoRotate;
                 let mut uninhabited = get_modifiable_coords(state);
                 sort_coords_by_explorer_proximity(state, &mut uninhabited);
                 'outer_dev: for i in 0..uninhabited.len() {
@@ -583,8 +584,10 @@ pub(super) fn get_legal_power_actions(
                     for j in (i + 1)..uninhabited.len() {
                         let cb = uninhabited[j];
                         let pb = &state.board[&cb];
-                        for rot_a in ALL_EDGES {
-                            for rot_b in ALL_EDGES {
+                        let rots_a: &[EdgeIdx] = if no_rotate { &[pa.rotation] } else { &ALL_EDGES };
+                        let rots_b: &[EdgeIdx] = if no_rotate { &[pb.rotation] } else { &ALL_EDGES };
+                        for &rot_a in rots_a {
+                            for &rot_b in rots_b {
                                 let pre_ok = has_any_path_connection_at(
                                     &state.board,
                                     &state.cards,
@@ -724,39 +727,14 @@ pub(super) fn get_legal_power_actions(
                     actions.push(GameAction::PowerLuck);
                 }
             }
-            LuckMode::DrawKeepBest => {
-                let n_draw = (state.ruleset.luck_draw_count as usize)
-                    .max(1)
-                    .min(state.draw_pile.len());
+            LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+                let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 { 2 } else { 3 };
+                let n_draw = draw_cnt.min(state.draw_pile.len());
                 if n_draw > 0 {
                     let h = active.hand.len().min(9);
                     let total = h + n_draw;
-                    let keep_k = (state.ruleset.luck_draw_count as usize).max(1).min(total);
+                    let keep_k = 3usize.min(total);
                     emit_luck_keep_masks(total, keep_k, 0, 0, &mut actions, limit);
-                }
-            }
-            LuckMode::DrawKeepTopDiscard => {
-                let m = 3usize.min(state.draw_pile.len());
-                if m == 1 {
-                    actions.push(GameAction::PowerLuckTopDeck {
-                        keep_idx: 0,
-                        top_idx: 0,
-                    });
-                } else if m >= 2 {
-                    'luck_top: for k in 0..m {
-                        for t in 0..m {
-                            if k == t {
-                                continue;
-                            }
-                            actions.push(GameAction::PowerLuckTopDeck {
-                                keep_idx: k as u8,
-                                top_idx: t as u8,
-                            });
-                            if actions.len() >= limit {
-                                break 'luck_top;
-                            }
-                        }
-                    }
                 }
             }
         },
@@ -775,8 +753,7 @@ pub(super) fn get_legal_power_actions(
                 let goal = state.card(goal_id);
                 let src = PowerSourceKey::Faith(goal_id);
                 let goal_mask = active_goal_power_mask(state, active);
-                let (plist, plen) = goal.power_list();
-                for &p in &plist[..plen] {
+                for p in goal.powers {
                     if (goal_mask & p.bit()) != 0
                         && can_chain_into_power(&state.ruleset, pending, src, p)
                     {
@@ -790,8 +767,7 @@ pub(super) fn get_legal_power_actions(
                 if let Some(placed) = state.board.get(&ex.pos.coord) {
                     let card = state.card(placed.card_id);
                     let src = PowerSourceKey::Wit(ex.pos.coord);
-                    let (plist, plen) = card.power_list();
-                    for &p in &plist[..plen] {
+                    for p in card.powers {
                         if can_chain_into_power(&state.ruleset, pending, src, p) {
                             actions.push(GameAction::PowerWit { power: p });
                         }
@@ -824,8 +800,7 @@ pub(super) fn get_legal_power_actions(
             for &cid in &active.hand {
                 let card = state.card(cid);
                 let src = PowerSourceKey::Lust(cid);
-                let (plist, plen) = card.power_list();
-                for &p in &plist[..plen] {
+                for p in card.powers {
                     if can_chain_into_power(&state.ruleset, pending, src, p) {
                         actions.push(GameAction::PowerLust {
                             hand_card_id: cid,
@@ -945,6 +920,14 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             actions.truncate(limit);
             actions
         }
+        GamePhase::ChooseVoidGoal { .. } => {
+            let mut actions = vec![
+                GameAction::ChooseVoidGoal { swap_goal: false },
+                GameAction::ChooseVoidGoal { swap_goal: true },
+            ];
+            actions.truncate(limit);
+            actions
+        }
         GamePhase::PlayCard { .. } => {
             let active = &state.players[state.active_player_index as usize];
             let mut actions = Vec::new();
@@ -975,12 +958,14 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
         }
         GamePhase::ChoosePower { played_card_id, .. } => {
             let card = state.card(*played_card_id);
-            let (plist, plen) = card.power_list();
-            plist[..plen]
-                .iter()
-                .take(limit)
-                .map(|&power| GameAction::ChoosePower { power })
-                .collect()
+            vec![
+                GameAction::ChoosePower {
+                    power: card.powers[0],
+                },
+                GameAction::ChoosePower {
+                    power: card.powers[1],
+                },
+            ]
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
         GamePhase::DrawExhausted { .. } => {

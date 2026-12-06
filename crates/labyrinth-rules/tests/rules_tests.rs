@@ -224,88 +224,74 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
 }
 
 #[test]
-fn stage3_power_reworks_and_triads_preserve_all_invariants() {
-    use labyrinth_rules::{append_triad_cards, CommandMode, DevianceMode, KnowHowMode, LuckMode};
+fn v5_power_reworks_and_void_hazard_modes_preserve_all_invariants() {
+    use labyrinth_rules::{
+        CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode, VoidBehavior,
+    };
 
-    // 1. Verify exact 3-regular Steiner-like cover on 16 Triad cards over 16 powers
-    let (base, _) = default_canonical_deck("triad-check", DeckGenerationConfig::default());
-    let deck136 = append_triad_cards("triad-check", &base, &Power::ALL, 16);
-    assert_eq!(deck136.len(), 136);
-    let mut triad_counts = [0usize; 16];
-    let mut pair_set = HashSet::new();
-    for card in &deck136[120..] {
-        assert!(card.is_triad());
-        let (plist, plen) = card.power_list();
-        assert_eq!(plen, 3);
-        assert_ne!(plist[0], plist[1]);
-        assert_ne!(plist[1], plist[2]);
-        assert_ne!(plist[0], plist[2]);
-        for &p in &plist[..3] {
-            triad_counts[p.index()] += 1;
-        }
-        for &(x, y) in &[(plist[0], plist[1]), (plist[1], plist[2]), (plist[0], plist[2])] {
-            let pair = if x.index() < y.index() { (x, y) } else { (y, x) };
-            assert!(pair_set.insert(pair), "duplicate pair {pair:?} across 16 triads");
-        }
-    }
-    assert!(triad_counts.iter().all(|&c| c == 3), "every power must appear exactly 3 times");
-
-    // 2. Fuzz-invariant playthroughs across ALL Stage 3 power reworks + Triads
-    let cases: Vec<(&str, RulesetConfig, bool)> = vec![
+    let cases: Vec<(&str, RulesetConfig)> = vec![
         ("sanctuary-dev", {
             let mut r = RulesetConfig::canonical();
             r.deviance_mode = DevianceMode::Sanctuary;
             r.match_points = 3;
             r
-        }, false),
+        }),
         ("sanctuary-kh", {
             let mut r = RulesetConfig::canonical();
             r.know_how_mode = KnowHowMode::Sanctuary;
             r.match_points = 3;
             r
-        }, false),
+        }),
+        ("deviance-no-rotate", {
+            let mut r = RulesetConfig::canonical();
+            r.deviance_mode = DevianceMode::SwapNoRotate;
+            r.match_points = 3;
+            r
+        }),
         ("kh-remove-draw", {
             let mut r = RulesetConfig::canonical();
             r.know_how_mode = KnowHowMode::RemoveAndDraw;
             r
-        }, false),
-        ("luck-keep-best", {
+        }),
+        ("luck-draw2-keep3", {
             let mut r = RulesetConfig::canonical();
-            r.luck_mode = LuckMode::DrawKeepBest;
+            r.luck_mode = LuckMode::Draw2Keep3;
             r
-        }, false),
-        ("luck-top-deck", {
+        }),
+        ("luck-draw3-keep3", {
             let mut r = RulesetConfig::canonical();
-            r.luck_mode = LuckMode::DrawKeepTopDiscard;
-            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.luck_mode = LuckMode::Draw3Keep3;
             r
-        }, false),
-        ("cmd-positional", {
-            let mut r = RulesetConfig::canonical();
-            r.command_mode = CommandMode::PositionalOnly;
-            r
-        }, false),
-        ("cmd-consolation", {
-            let mut r = RulesetConfig::canonical();
-            r.command_mode = CommandMode::ConsolationDraw;
-            r
-        }, false),
-        ("bundle-triads", {
+        }),
+        ("void-keep-ricochet", {
             let mut r = RulesetConfig::canonical();
             r.match_points = 3;
+            r.void_points = -1;
+            r.void_behavior = VoidBehavior::KeepGoal;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r
+        }),
+        ("void-optional-ricochet-full", {
+            let mut r = RulesetConfig::canonical();
+            r.match_points = 3;
+            r.mismatch_points = -1;
+            r.dead_end_penalty = -1;
+            r.void_points = -1;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
             r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
             r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
             r.deviance_mode = DevianceMode::Sanctuary;
             r.know_how_mode = KnowHowMode::RemoveAndDraw;
-            r.luck_mode = LuckMode::DrawKeepBest;
+            r.luck_mode = LuckMode::Draw2Keep3;
             r.command_mode = CommandMode::PositionalOnly;
+            r.command_steps = 3;
             r
-        }, true),
+        }),
     ];
 
-    for (name, rs, with_triads) in cases {
-        let prebuilt = if with_triads { Some(deck136.clone()) } else { None };
-        let mut state = create_game(&format!("s3-{name}"), 4, 9, rs, prebuilt);
+    for (name, rs) in cases {
+        let mut state = create_game(&format!("v5-{name}"), 4, 11, rs, None);
         let mut rng = 0xBEEF_CAFEu32;
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 700 {

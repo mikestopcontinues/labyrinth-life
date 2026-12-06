@@ -1,16 +1,20 @@
 use burn::config::Config;
 use burn::module::Module;
-use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::nn::{Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax};
-use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
+use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, RULE_DIM, STATE_DIM};
 pub use labyrinth_ai::fast_net::{
     FastLayerNorm, FastLinear, FastNet, FastResBlock, ACTION_HIDDEN_DIM, ATTN_HEADS, ATTN_HEAD_DIM,
-    HIDDEN_DIM, NUM_RES_BLOCKS,
+    HIDDEN_DIM, NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
 };
 
 #[derive(Config, Debug)]
 pub struct LabyrinthNetConfig {
+    #[config(default = "RULE_DIM")]
+    pub rule_dim: usize,
+    #[config(default = "RULE_HIDDEN_DIM")]
+    pub rule_hidden_dim: usize,
     #[config(default = "STATE_DIM")]
     pub state_dim: usize,
     #[config(default = "ACTION_DIM")]
@@ -23,36 +27,48 @@ pub struct LabyrinthNetConfig {
     pub num_res_blocks: usize,
 }
 
-/// Pre-LN Residual Block: `x + fc2(GELU(ln2(fc1(ln1(x)))))`.
+/// Pre-LN Residual Block with FiLM Rule Conditioning (AdaLN-Zero initialized):
+/// `x + fc2(GELU(ln2(fc1(ln1(x))) * (1 + gamma) + beta))`.
 #[derive(Module, Debug)]
 pub struct ResBlock {
     ln1: LayerNorm,
     fc1: Linear,
     ln2: LayerNorm,
+    film_fc: Linear,
     fc2: Linear,
 }
 
 impl ResBlock {
-    pub fn new(dim: usize, device: &Device) -> Self {
+    pub fn new(dim: usize, rule_hidden_dim: usize, device: &Device) -> Self {
         Self {
             ln1: LayerNormConfig::new(dim).init(device),
             fc1: LinearConfig::new(dim, dim).init(device),
             ln2: LayerNormConfig::new(dim).init(device),
+            // Zero-initialized so FiLM starts as exact identity (1 + 0, + 0) at Step 0!
+            film_fc: LinearConfig::new(rule_hidden_dim, dim * 2)
+                .with_initializer(Initializer::Zeros)
+                .init(device),
             fc2: LinearConfig::new(dim, dim).init(device),
         }
     }
 
-    pub fn forward(&self, x: Tensor<2>) -> Tensor<2> {
+    pub fn forward(&self, x: Tensor<2>, rule_emb: Tensor<2>) -> Tensor<2> {
+        let [b, d] = x.dims();
         let h = self.ln1.forward(x.clone());
-        let h = gelu(self.ln2.forward(self.fc1.forward(h)));
+        let h = self.ln2.forward(self.fc1.forward(h));
+        let film = self.film_fc.forward(rule_emb);
+        let gamma = film.clone().slice([0..b, 0..d]);
+        let beta = film.slice([0..b, d..(2 * d)]);
+        let h = gelu(h * (gamma + 1.0) + beta);
         self.fc2.forward(h) + x
     }
 }
 
-/// v4 `6×512` Pre-LN Residual AlphaZero Network with 4-Head Action-Set Self-Attention
-/// and training-only multiplayer rank / score-margin / remaining-turns auxiliary heads.
+/// v5 `6×512` FiLM-Conditioned Pre-LN Residual AlphaZero Network with 4-Head Action-Set
+/// Self-Attention and training-only multiplayer rank / score-margin / remaining-turns auxiliary heads.
 #[derive(Module, Debug)]
 pub struct LabyrinthNet {
+    rule_fc: Linear,
     in_fc: Linear,
     in_ln: LayerNorm,
     res_blocks: Vec<ResBlock>,
@@ -84,12 +100,14 @@ pub struct LabyrinthNet {
 impl LabyrinthNet {
     pub fn new(config: &LabyrinthNetConfig, device: &Device) -> Self {
         let d = config.hidden_dim;
+        let rd = config.rule_hidden_dim;
         let ad = config.action_hidden_dim;
         let mut res_blocks = Vec::with_capacity(config.num_res_blocks);
         for _ in 0..config.num_res_blocks {
-            res_blocks.push(ResBlock::new(d, device));
+            res_blocks.push(ResBlock::new(d, rd, device));
         }
         Self {
+            rule_fc: LinearConfig::new(config.rule_dim, rd).init(device),
             in_fc: LinearConfig::new(config.state_dim, d).init(device),
             in_ln: LayerNormConfig::new(d).init(device),
             res_blocks,
@@ -117,9 +135,12 @@ impl LabyrinthNet {
     }
 
     fn trunk(&self, states: Tensor<2>) -> Tensor<2> {
+        let [batch, _] = states.dims();
+        let rule_in = states.clone().slice([0..batch, 0..RULE_DIM]);
+        let rule_emb = gelu(self.rule_fc.forward(rule_in));
         let mut h = gelu(self.in_ln.forward(self.in_fc.forward(states)));
         for blk in &self.res_blocks {
-            h = blk.forward(h);
+            h = blk.forward(h, rule_emb.clone());
         }
         self.trunk_ln.forward(h)
     }
@@ -228,6 +249,7 @@ impl LabyrinthNet {
 
     pub fn to_fast_net(&self) -> FastNet {
         FastNet {
+            rule_fc: linear_to_fast(&self.rule_fc),
             in_fc: linear_to_fast(&self.in_fc),
             in_ln: ln_to_fast(&self.in_ln),
             res_blocks: self.res_blocks.iter().map(res_to_fast).collect(),
@@ -247,6 +269,81 @@ impl LabyrinthNet {
             act_out: linear_to_fast(&self.act_out),
         }
     }
+
+    /// Loads every shared inference layer directly from a `FastNet` (either native `LAZ4` or an
+    /// auto-adapted `LAZ3` v4 checkpoint!), preserving fresh training-only auxiliary heads.
+    pub fn load_from_fast_net(mut self, fn_net: &FastNet, device: &Device) -> Self {
+        self.rule_fc = load_linear_from_fast(self.rule_fc, &fn_net.rule_fc, device);
+        self.in_fc = load_linear_from_fast(self.in_fc, &fn_net.in_fc, device);
+        self.in_ln = load_ln_from_fast(self.in_ln, &fn_net.in_ln, device);
+        assert_eq!(self.res_blocks.len(), fn_net.res_blocks.len());
+        self.res_blocks = self
+            .res_blocks
+            .into_iter()
+            .zip(fn_net.res_blocks.iter())
+            .map(|(rb, frb)| ResBlock {
+                ln1: load_ln_from_fast(rb.ln1, &frb.ln1, device),
+                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device),
+                ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device),
+                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device),
+                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device),
+            })
+            .collect();
+        self.trunk_ln = load_ln_from_fast(self.trunk_ln, &fn_net.trunk_ln, device);
+        self.val_fc1 = load_linear_from_fast(self.val_fc1, &fn_net.val_fc1, device);
+        self.val_fc2 = load_linear_from_fast(self.val_fc2, &fn_net.val_fc2, device);
+        self.state_to_act = load_linear_from_fast(self.state_to_act, &fn_net.state_to_act, device);
+        self.act_fc1 = load_linear_from_fast(self.act_fc1, &fn_net.act_fc1, device);
+        self.act_ln1 = load_ln_from_fast(self.act_ln1, &fn_net.act_ln1, device);
+        self.attn_ln = load_ln_from_fast(self.attn_ln, &fn_net.attn_ln, device);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &fn_net.attn_qkv, device);
+        self.attn_out = load_linear_from_fast(self.attn_out, &fn_net.attn_out, device);
+        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &fn_net.act_ffn_ln, device);
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &fn_net.act_ffn1, device);
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &fn_net.act_ffn2, device);
+        self.act_score = load_linear_from_fast(self.act_score, &fn_net.act_score, device);
+        self.act_out = load_linear_from_fast(self.act_out, &fn_net.act_out, device);
+        self
+    }
+}
+
+fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> Linear {
+    let in_dim = src.in_dim;
+    let out_dim = src.out_dim;
+    // Transpose `[out_dim, in_dim]` back to Burn's `[in_dim, out_dim]` layout
+    let mut w_raw = vec![0.0f32; in_dim * out_dim];
+    for o in 0..out_dim {
+        for i in 0..in_dim {
+            w_raw[i * out_dim + o] = src.w_t[o * in_dim + i];
+        }
+    }
+    lin.weight = lin.weight.map(|old| {
+        let req = old.is_require_grad();
+        Tensor::<1>::from_floats(w_raw.as_slice(), device)
+            .reshape([in_dim, out_dim])
+            .set_require_grad(req)
+    });
+    if let Some(bias) = lin.bias {
+        lin.bias = Some(bias.map(|old| {
+            let req = old.is_require_grad();
+            Tensor::<1>::from_floats(src.b.as_slice(), device).set_require_grad(req)
+        }));
+    }
+    lin
+}
+
+fn load_ln_from_fast(mut ln: LayerNorm, src: &FastLayerNorm, device: &Device) -> LayerNorm {
+    ln.gamma = ln.gamma.map(|old| {
+        let req = old.is_require_grad();
+        Tensor::<1>::from_floats(src.gamma.as_slice(), device).set_require_grad(req)
+    });
+    if let Some(beta) = ln.beta {
+        ln.beta = Some(beta.map(|old| {
+            let req = old.is_require_grad();
+            Tensor::<1>::from_floats(src.beta.as_slice(), device).set_require_grad(req)
+        }));
+    }
+    ln
 }
 
 fn linear_to_fast(lin: &Linear) -> FastLinear {
@@ -296,6 +393,7 @@ fn res_to_fast(rb: &ResBlock) -> FastResBlock {
         ln1: ln_to_fast(&rb.ln1),
         fc1: linear_to_fast(&rb.fc1),
         ln2: ln_to_fast(&rb.ln2),
+        film_fc: linear_to_fast(&rb.film_fc),
         fc2: linear_to_fast(&rb.fc2),
     }
 }

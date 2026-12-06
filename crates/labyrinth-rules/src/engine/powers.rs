@@ -15,9 +15,9 @@ use crate::graph::{
     get_candidate_placement_coords, get_stealth_shortcuts, is_board_connectivity_valid,
 };
 use crate::types::{
-    ActiveMoveContext, AfterMove, CommandController, CommandMode, DevianceMode, EngineError,
-    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord,
-    KnowHowMode, LuckMode, PendingPowerContext, Power, PowerSourceKey, StealthScoring,
+    ActiveMoveContext, AfterMove, CommandController, DevianceMode, EngineError, ExhaustionResume,
+    ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord, KnowHowMode,
+    LuckMode, PendingPowerContext, Power, PowerSourceKey, StealthScoring,
 };
 
 pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
@@ -193,13 +193,6 @@ pub(super) fn apply_power_action(
                 let n = state.players.len() as u32;
                 state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
             }
-            if state.ruleset.command_mode == CommandMode::ConsolationDraw {
-                reshuffle_discard_if_needed(state);
-                if !state.draw_pile.is_empty() {
-                    let drawn = state.draw_pile.remove(0);
-                    state.players[t_idx].hand.push(drawn);
-                }
-            }
             let controller = match state.ruleset.command_controller {
                 CommandController::ActivePlayer => state.active_player_index,
                 CommandController::TargetPlayer => target_player_id,
@@ -361,6 +354,9 @@ pub(super) fn apply_power_action(
                 || is_coord_perimeter_shielded(state, coord_b)
                 || !is_coord_in_scope(state, coord_a, scope, &inhabited)
                 || !is_coord_in_scope(state, coord_b, scope, &inhabited)
+                || (state.ruleset.deviance_mode == DevianceMode::SwapNoRotate
+                    && (rotation_a != state.board[&coord_a].rotation
+                        || rotation_b != state.board[&coord_b].rotation))
             {
                 return Err(EngineError::IllegalTarget("invalid deviance targets"));
             }
@@ -483,20 +479,19 @@ pub(super) fn apply_power_action(
                 );
                 Ok(())
             }
-            LuckMode::DrawKeepBest => {
+            LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
                 let GameAction::PowerLuckKeep { keep_mask } = action else {
                     return Err(EngineError::InvalidAction("expected PowerLuckKeep"));
                 };
-                let n_draw = (state.ruleset.luck_draw_count as usize)
-                    .max(1)
-                    .min(state.draw_pile.len());
+                let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 { 2 } else { 3 };
+                let n_draw = draw_cnt.min(state.draw_pile.len());
                 if n_draw == 0 {
                     return Err(EngineError::IllegalTarget("no cards to draw for luck"));
                 }
                 let old_hand = std::mem::take(&mut state.players[a_idx].hand);
                 let h = old_hand.len().min(9);
                 let total = h + n_draw;
-                let keep_k = (state.ruleset.luck_draw_count as usize).max(1).min(total);
+                let keep_k = 3usize.min(total);
                 if (keep_mask as u32).count_ones() as usize != keep_k
                     || (total < 16 && (keep_mask >> total) != 0)
                 {
@@ -519,36 +514,6 @@ pub(super) fn apply_power_action(
                 finish_after_power(state, is_greed_bonus);
                 Ok(())
             }
-            LuckMode::DrawKeepTopDiscard => {
-                let GameAction::PowerLuckTopDeck { keep_idx, top_idx } = action else {
-                    return Err(EngineError::InvalidAction("expected PowerLuckTopDeck"));
-                };
-                let m = 3usize.min(state.draw_pile.len());
-                if m == 0
-                    || (keep_idx as usize) >= m
-                    || (top_idx as usize) >= m
-                    || (m >= 2 && keep_idx == top_idx)
-                {
-                    return Err(EngineError::IllegalTarget("invalid luck top-deck indices"));
-                }
-                let drawn: Vec<_> = state.draw_pile.drain(0..m).collect();
-                state.players[a_idx].hand.push(drawn[keep_idx as usize]);
-                if m >= 2 {
-                    state.draw_pile.insert(0, drawn[top_idx as usize]);
-                }
-                if m == 3 {
-                    let disc_idx = 3 - (keep_idx as usize) - (top_idx as usize);
-                    state.discard_pile.push(drawn[disc_idx]);
-                }
-                let needs_post_play_move = !state.turn_moved
-                    && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
-                if needs_post_play_move {
-                    start_move_for_active(state, AfterMove::EndTurn);
-                } else {
-                    advance_turn(state);
-                }
-                Ok(())
-            }
         },
         Power::Philosophy => {
             let GameAction::PowerPhilosophy { new_goal_card_id } = action else {
@@ -566,9 +531,6 @@ pub(super) fn apply_power_action(
             }
             state.players[a_idx].hand.remove(hpos);
             state.players[a_idx].goal_card_id = Some(new_goal_card_id);
-            if state.card(new_goal_card_id).is_triad() {
-                state.telemetry.triad_goals_picked += 1;
-            }
             draw_card_for_active_or_exhaust(
                 state,
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus },

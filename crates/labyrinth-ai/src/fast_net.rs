@@ -1,12 +1,18 @@
-use crate::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, STATE_DIM};
+use crate::encoder::{
+    v4_to_v5_action_col, v4_to_v5_state_col, ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS,
+    RULE_DIM, STATE_DIM, V4_ACTION_DIM, V4_STATE_DIM,
+};
 
 pub const HIDDEN_DIM: usize = 512;
+pub const RULE_HIDDEN_DIM: usize = 64;
 pub const ACTION_HIDDEN_DIM: usize = 128;
 pub const ATTN_HEADS: usize = 4;
 pub const ATTN_HEAD_DIM: usize = ACTION_HIDDEN_DIM / ATTN_HEADS; // 32
 pub const NUM_RES_BLOCKS: usize = 6;
+pub const MAX_LEAF_BATCH: usize = 8;
 
 const LAZ3_MAGIC: &[u8; 4] = b"LAZ3";
+const LAZ4_MAGIC: &[u8; 4] = b"LAZ4";
 
 /// Pure-Rust IEEE-754 binary16 (f16) encoder for compact WASM weight serialization (~7.5 MB).
 #[inline]
@@ -344,6 +350,56 @@ impl FastLinear {
         }
     }
 
+    pub fn zeros(in_dim: usize, out_dim: usize) -> Self {
+        Self {
+            in_dim,
+            out_dim,
+            w_t: vec![0.0f32; out_dim * in_dim],
+            b: vec![0.0f32; out_dim],
+        }
+    }
+
+    /// Deterministic small Xavier initialization used for newly introduced input encoders (e.g. `rule_fc`
+    /// when warm-starting from a `LAZ3` v4 checkpoint) so downstream zero-initialized FiLM layers
+    /// immediately receive rich gradients on GPU step 1 while preserving exact v4 outputs at step 0.
+    pub fn xavier_deterministic(in_dim: usize, out_dim: usize, seed: u64) -> Self {
+        let scale = (2.0 / ((in_dim + out_dim) as f32)).sqrt();
+        let mut s = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut w_t = Vec::with_capacity(out_dim * in_dim);
+        for _ in 0..(out_dim * in_dim) {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = (((s >> 33) as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+            w_t.push(u * scale);
+        }
+        Self {
+            in_dim,
+            out_dim,
+            w_t,
+            b: vec![0.0f32; out_dim],
+        }
+    }
+
+    /// Widens the input dimension of a linear layer using a column index mapper, zero-filling all new columns.
+    pub fn widen_inputs(&self, new_in_dim: usize, map_col: impl Fn(usize) -> usize) -> Self {
+        let mut new_w_t = vec![0.0f32; self.out_dim * new_in_dim];
+        for o in 0..self.out_dim {
+            let old_row = &self.w_t[o * self.in_dim..(o + 1) * self.in_dim];
+            let new_row = &mut new_w_t[o * new_in_dim..(o + 1) * new_in_dim];
+            for (old_c, &val) in old_row.iter().enumerate() {
+                let new_c = map_col(old_c);
+                if new_c < new_in_dim {
+                    new_row[new_c] = val;
+                }
+            }
+        }
+        Self {
+            in_dim: new_in_dim,
+            out_dim: self.out_dim,
+            w_t: new_w_t,
+            b: self.b.clone(),
+        }
+    }
+
     fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
         buf.extend_from_slice(&(self.in_dim as u32).to_le_bytes());
         buf.extend_from_slice(&(self.out_dim as u32).to_le_bytes());
@@ -414,25 +470,73 @@ impl FastLayerNorm {
     }
 }
 
-/// Pre-LN Residual Block: `x + fc2(GELU(ln2(fc1(ln1(x)))))`.
+/// Pre-LN Residual Block with FiLM Rule Conditioning:
+/// `x + fc2(GELU(ln2(fc1(ln1(x))) * (1 + gamma) + beta))`, where `[gamma, beta] = film_fc(rule_emb)`.
 #[derive(Clone, Debug)]
 pub struct FastResBlock {
     pub ln1: FastLayerNorm,
     pub fc1: FastLinear,
     pub ln2: FastLayerNorm,
+    pub film_fc: FastLinear,
     pub fc2: FastLinear,
 }
 
 impl FastResBlock {
     #[inline]
-    pub fn forward(&self, x: &[f32], out: &mut [f32], s1: &mut [f32], s2: &mut [f32]) {
+    pub fn forward(
+        &self,
+        x: &[f32; HIDDEN_DIM],
+        rule_emb: &[f32; RULE_HIDDEN_DIM],
+        out: &mut [f32; HIDDEN_DIM],
+        s1: &mut [f32; HIDDEN_DIM],
+        s2: &mut [f32; HIDDEN_DIM],
+        film: &mut [f32; HIDDEN_DIM * 2],
+    ) {
         self.ln1.forward_to(x, s1);
         self.fc1.forward(s1, s2);
         self.ln2.forward_in_place(s2);
-        gelu_in_place(s2);
+        self.film_fc.forward(rule_emb, film);
+        for i in 0..HIDDEN_DIM {
+            s2[i] = fast_gelu(s2[i] * (1.0 + film[i]) + film[HIDDEN_DIM + i]);
+        }
         self.fc2.forward(s2, out);
-        for i in 0..out.len() {
+        for i in 0..HIDDEN_DIM {
             out[i] += x[i];
+        }
+    }
+
+    #[inline]
+    pub fn forward_batch(
+        &self,
+        b: usize,
+        xs: &[[f32; HIDDEN_DIM]],
+        rule_embs: &[[f32; RULE_HIDDEN_DIM]],
+        outs: &mut [[f32; HIDDEN_DIM]],
+        s1s: &mut [[f32; HIDDEN_DIM]],
+        s2s: &mut [[f32; HIDDEN_DIM]],
+        films: &mut [[f32; HIDDEN_DIM * 2]],
+    ) {
+        for r in 0..b {
+            self.ln1.forward_to(&xs[r], &mut s1s[r]);
+        }
+        self.fc1
+            .forward_batch::<HIDDEN_DIM, HIDDEN_DIM>(&s1s[..b], &mut s2s[..b]);
+        self.film_fc
+            .forward_batch::<RULE_HIDDEN_DIM, { HIDDEN_DIM * 2 }>(&rule_embs[..b], &mut films[..b]);
+        for r in 0..b {
+            self.ln2.forward_in_place(&mut s2s[r]);
+            let f = &films[r];
+            let s2 = &mut s2s[r];
+            for i in 0..HIDDEN_DIM {
+                s2[i] = fast_gelu(s2[i] * (1.0 + f[i]) + f[HIDDEN_DIM + i]);
+            }
+        }
+        self.fc2
+            .forward_batch::<HIDDEN_DIM, HIDDEN_DIM>(&s2s[..b], &mut outs[..b]);
+        for r in 0..b {
+            for i in 0..HIDDEN_DIM {
+                outs[r][i] += xs[r][i];
+            }
         }
     }
 
@@ -440,14 +544,26 @@ impl FastResBlock {
         self.ln1.write_bytes(buf);
         self.fc1.write_bytes_f16(buf);
         self.ln2.write_bytes(buf);
+        self.film_fc.write_bytes_f16(buf);
         self.fc2.write_bytes_f16(buf);
     }
 
-    fn read_bytes_f16(cursor: &mut &[u8]) -> Result<Self, String> {
+    fn read_bytes_f16_v4(cursor: &mut &[u8]) -> Result<Self, String> {
         Ok(Self {
             ln1: FastLayerNorm::read_bytes(cursor)?,
             fc1: FastLinear::read_bytes_f16(cursor)?,
             ln2: FastLayerNorm::read_bytes(cursor)?,
+            film_fc: FastLinear::zeros(RULE_HIDDEN_DIM, HIDDEN_DIM * 2),
+            fc2: FastLinear::read_bytes_f16(cursor)?,
+        })
+    }
+
+    fn read_bytes_f16_v5(cursor: &mut &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            ln1: FastLayerNorm::read_bytes(cursor)?,
+            fc1: FastLinear::read_bytes_f16(cursor)?,
+            ln2: FastLayerNorm::read_bytes(cursor)?,
+            film_fc: FastLinear::read_bytes_f16(cursor)?,
             fc2: FastLinear::read_bytes_f16(cursor)?,
         })
     }
@@ -473,10 +589,12 @@ pub fn gelu_in_place(x: &mut [f32]) {
     }
 }
 
-/// Pure-Rust f32 inference mirror of the v4 `6×512` Pre-LN ResNet + Action-Set Self-Attention
-/// `LabyrinthNet`. Serializes to compact `LAZ3` (`f16` weights + `f32` biases/LayerNorms, ~7.5 MB).
+/// Pure-Rust f32 inference mirror of the v5 `6×512` FiLM-Conditioned Pre-LN ResNet + Action-Set
+/// Self-Attention `LabyrinthNet`. Serializes to compact `LAZ4` (`f16` weights + `f32` biases/LayerNorms, ~8.2 MB)
+/// and transparently upgrades legacy `LAZ3` v4 checkpoints for zero-regression cross-version warm-starting.
 #[derive(Clone, Debug)]
 pub struct FastNet {
+    pub rule_fc: FastLinear,
     pub in_fc: FastLinear,
     pub in_ln: FastLayerNorm,
     pub res_blocks: Vec<FastResBlock>,
@@ -499,41 +617,8 @@ pub struct FastNet {
 }
 
 impl FastNet {
-    /// Evaluates `(v_probs, raw_policy_logits, policy_priors)` for a state and up to 64 candidate actions.
-    pub fn evaluate_with_logits(
-        &self,
-        state_feat: &[f32; STATE_DIM],
-        action_feats: &[[f32; ACTION_DIM]],
-        player_count: usize,
-    ) -> ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>) {
-        let mut ha = [0.0f32; HIDDEN_DIM];
-        let mut hb = [0.0f32; HIDDEN_DIM];
-        let mut s1 = [0.0f32; HIDDEN_DIM];
-        let mut s2 = [0.0f32; HIDDEN_DIM];
-
-        self.in_fc.forward(state_feat, &mut ha);
-        self.in_ln.forward_in_place(&mut ha);
-        gelu_in_place(&mut ha);
-
-        let mut cur_a = true;
-        for blk in &self.res_blocks {
-            if cur_a {
-                blk.forward(&ha, &mut hb, &mut s1, &mut s2);
-            } else {
-                blk.forward(&hb, &mut ha, &mut s1, &mut s2);
-            }
-            cur_a = !cur_a;
-        }
-        let h_final = if cur_a { &mut ha } else { &mut hb };
-        self.trunk_ln.forward_in_place(h_final);
-
-        // 1. Multiplayer Value Head
-        let mut vh = [0.0f32; ACTION_HIDDEN_DIM];
-        let mut v_logits = [0.0f32; MAX_PLAYERS];
-        self.val_fc1.forward(h_final, &mut vh);
-        gelu_in_place(&mut vh);
-        self.val_fc2.forward(&vh, &mut v_logits);
-
+    #[inline]
+    fn softmax_value(v_logits: &[f32; MAX_PLAYERS], player_count: usize) -> [f32; MAX_PLAYERS] {
         let mut v_probs = [0.0f32; MAX_PLAYERS];
         let mut v_max = f32::NEG_INFINITY;
         for i in 0..player_count {
@@ -547,19 +632,26 @@ impl FastNet {
             v_probs[i] = e;
             v_sum += e;
         }
+        let inv = 1.0 / v_sum.max(1e-12);
         for i in 0..player_count {
-            v_probs[i] /= v_sum.max(1e-12);
+            v_probs[i] *= inv;
         }
+        v_probs
+    }
 
+    /// Evaluates the Action-Set Multi-Head Self-Attention policy head from an already-projected
+    /// state embedding `s_proj` (`ACTION_HIDDEN_DIM`) and `K` candidate action feature vectors.
+    fn evaluate_actions_from_proj(
+        &self,
+        s_proj: &[f32; ACTION_HIDDEN_DIM],
+        action_feats: &[[f32; ACTION_DIM]],
+    ) -> (Vec<f32>, Vec<f32>) {
         let k = action_feats.len();
         if k == 0 {
-            return (v_probs, Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new());
         }
 
-        // 2. Project State + Candidate Actions into Action-Set Token Space (K × 128) via batched GEMM
-        let mut s_proj = [0.0f32; ACTION_HIDDEN_DIM];
-        self.state_to_act.forward(h_final, &mut s_proj);
-
+        // 1. Project Candidate Actions into Action-Set Token Space (K × 128) via batched GEMM
         let mut tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         self.act_fc1
             .forward_batch::<ACTION_DIM, ACTION_HIDDEN_DIM>(action_feats, &mut tokens[..k]);
@@ -570,16 +662,17 @@ impl FastNet {
             }
         }
 
-        // 3. Action-Set Multi-Head Self-Attention (4 heads × 32 dim) with batched QKV & Out projections
+        // 2. Action-Set Multi-Head Self-Attention (4 heads × 32 dim) with batched QKV & Out projections
         let mut ln_tokens = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         for i in 0..k {
             self.attn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
         }
         let mut qkv_buf = [[0.0f32; ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS];
-        self.attn_qkv.forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(
-            &ln_tokens[..k],
-            &mut qkv_buf[..k],
-        );
+        self.attn_qkv
+            .forward_batch::<ACTION_HIDDEN_DIM, { ACTION_HIDDEN_DIM * 3 }>(
+                &ln_tokens[..k],
+                &mut qkv_buf[..k],
+            );
 
         let inv_sqrt_d = 1.0 / (ATTN_HEAD_DIM as f32).sqrt();
         let mut attn_concat = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
@@ -591,7 +684,8 @@ impl FastNet {
                 let q = &qkv_buf[i][h_off..h_off + ATTN_HEAD_DIM];
                 let mut smax = f32::NEG_INFINITY;
                 for j in 0..k {
-                    let k_vec = &qkv_buf[j][ACTION_HIDDEN_DIM + h_off..ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
+                    let k_vec = &qkv_buf[j]
+                        [ACTION_HIDDEN_DIM + h_off..ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
                     let sc = dot_f32(q, k_vec) * inv_sqrt_d;
                     scores[j] = sc;
                     if sc > smax {
@@ -608,7 +702,8 @@ impl FastNet {
                 let out_slice = &mut attn_concat[i][h_off..h_off + ATTN_HEAD_DIM];
                 for j in 0..k {
                     let w = scores[j] * inv_s;
-                    let v_vec = &qkv_buf[j][2 * ACTION_HIDDEN_DIM + h_off..2 * ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
+                    let v_vec = &qkv_buf[j][2 * ACTION_HIDDEN_DIM + h_off
+                        ..2 * ACTION_HIDDEN_DIM + h_off + ATTN_HEAD_DIM];
                     for d in 0..ATTN_HEAD_DIM {
                         out_slice[d] += w * v_vec[d];
                     }
@@ -617,10 +712,11 @@ impl FastNet {
         }
 
         let mut attn_proj = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
-        self.attn_out.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-            &attn_concat[..k],
-            &mut attn_proj[..k],
-        );
+        self.attn_out
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+                &attn_concat[..k],
+                &mut attn_proj[..k],
+            );
         for i in 0..k {
             for d in 0..ACTION_HIDDEN_DIM {
                 tokens[i][d] += attn_proj[i][d];
@@ -628,19 +724,21 @@ impl FastNet {
             self.act_ffn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
         }
 
-        // 4. Batched Action FFN + Final Policy Logits
+        // 3. Batched Action FFN + Final Policy Logits
         let mut ffn_h = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
-        self.act_ffn1.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-            &ln_tokens[..k],
-            &mut ffn_h[..k],
-        );
+        self.act_ffn1
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+                &ln_tokens[..k],
+                &mut ffn_h[..k],
+            );
         for i in 0..k {
             gelu_in_place(&mut ffn_h[i]);
         }
-        self.act_ffn2.forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
-            &ffn_h[..k],
-            &mut attn_proj[..k],
-        );
+        self.act_ffn2
+            .forward_batch::<ACTION_HIDDEN_DIM, ACTION_HIDDEN_DIM>(
+                &ffn_h[..k],
+                &mut attn_proj[..k],
+            );
         for i in 0..k {
             for d in 0..ACTION_HIDDEN_DIM {
                 tokens[i][d] += attn_proj[i][d];
@@ -674,8 +772,162 @@ impl FastNet {
         for p in &mut priors {
             *p *= inv_p;
         }
+        (raw_logits, priors)
+    }
 
+    /// Evaluates `(v_probs, raw_policy_logits, policy_priors)` for a single state and up to 64 candidate actions.
+    pub fn evaluate_with_logits(
+        &self,
+        state_feat: &[f32; STATE_DIM],
+        action_feats: &[[f32; ACTION_DIM]],
+        player_count: usize,
+    ) -> ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>) {
+        let mut rule_emb = [0.0f32; RULE_HIDDEN_DIM];
+        self.rule_fc.forward(&state_feat[0..RULE_DIM], &mut rule_emb);
+        gelu_in_place(&mut rule_emb);
+
+        let mut ha = [0.0f32; HIDDEN_DIM];
+        let mut hb = [0.0f32; HIDDEN_DIM];
+        let mut s1 = [0.0f32; HIDDEN_DIM];
+        let mut s2 = [0.0f32; HIDDEN_DIM];
+        let mut film = [0.0f32; HIDDEN_DIM * 2];
+
+        self.in_fc.forward(state_feat, &mut ha);
+        self.in_ln.forward_in_place(&mut ha);
+        gelu_in_place(&mut ha);
+
+        let mut cur_a = true;
+        for blk in &self.res_blocks {
+            if cur_a {
+                blk.forward(&ha, &rule_emb, &mut hb, &mut s1, &mut s2, &mut film);
+            } else {
+                blk.forward(&hb, &rule_emb, &mut ha, &mut s1, &mut s2, &mut film);
+            }
+            cur_a = !cur_a;
+        }
+        let h_final = if cur_a { &mut ha } else { &mut hb };
+        self.trunk_ln.forward_in_place(h_final);
+
+        let mut vh = [0.0f32; ACTION_HIDDEN_DIM];
+        let mut v_logits = [0.0f32; MAX_PLAYERS];
+        self.val_fc1.forward(h_final, &mut vh);
+        gelu_in_place(&mut vh);
+        self.val_fc2.forward(&vh, &mut v_logits);
+        let v_probs = Self::softmax_value(&v_logits, player_count);
+
+        if action_feats.is_empty() {
+            return (v_probs, Vec::new(), Vec::new());
+        }
+
+        let mut s_proj = [0.0f32; ACTION_HIDDEN_DIM];
+        self.state_to_act.forward(h_final, &mut s_proj);
+        let (raw_logits, priors) = self.evaluate_actions_from_proj(&s_proj, action_feats);
         (v_probs, raw_logits, priors)
+    }
+
+    /// Batched MCTS leaf evaluation: runs the entire `6×512` FiLM-ResNet trunk, value head,
+    /// and `state_to_act` across up to `MAX_LEAF_BATCH` leaves per Apple AMX `cblas_sgemm` call!
+    pub fn evaluate_batch(
+        &self,
+        state_feats: &[[f32; STATE_DIM]],
+        action_slices: &[&[[f32; ACTION_DIM]]],
+        player_count: usize,
+    ) -> Vec<([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>)> {
+        debug_assert_eq!(state_feats.len(), action_slices.len());
+        let total = state_feats.len();
+        if total == 0 {
+            return Vec::new();
+        }
+        if total == 1 {
+            return vec![self.evaluate_with_logits(&state_feats[0], action_slices[0], player_count)];
+        }
+
+        let mut results = Vec::with_capacity(total);
+        let mut rule_in = [[0.0f32; RULE_DIM]; MAX_LEAF_BATCH];
+        let mut rule_embs = [[0.0f32; RULE_HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut ha = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut hb = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut s1 = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut s2 = [[0.0f32; HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut films = [[0.0f32; HIDDEN_DIM * 2]; MAX_LEAF_BATCH];
+        let mut vh = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_LEAF_BATCH];
+        let mut v_logits = [[0.0f32; MAX_PLAYERS]; MAX_LEAF_BATCH];
+        let mut s_projs = [[0.0f32; ACTION_HIDDEN_DIM]; MAX_LEAF_BATCH];
+
+        let mut offset = 0usize;
+        while offset < total {
+            let b = (total - offset).min(MAX_LEAF_BATCH);
+            let sf_chunk = &state_feats[offset..offset + b];
+
+            for r in 0..b {
+                rule_in[r].copy_from_slice(&sf_chunk[r][0..RULE_DIM]);
+            }
+            self.rule_fc
+                .forward_batch::<RULE_DIM, RULE_HIDDEN_DIM>(&rule_in[..b], &mut rule_embs[..b]);
+            for r in 0..b {
+                gelu_in_place(&mut rule_embs[r]);
+            }
+
+            self.in_fc
+                .forward_batch::<STATE_DIM, HIDDEN_DIM>(sf_chunk, &mut ha[..b]);
+            for r in 0..b {
+                self.in_ln.forward_in_place(&mut ha[r]);
+                gelu_in_place(&mut ha[r]);
+            }
+
+            let mut cur_a = true;
+            for blk in &self.res_blocks {
+                if cur_a {
+                    blk.forward_batch(
+                        b,
+                        &ha[..b],
+                        &rule_embs[..b],
+                        &mut hb[..b],
+                        &mut s1[..b],
+                        &mut s2[..b],
+                        &mut films[..b],
+                    );
+                } else {
+                    blk.forward_batch(
+                        b,
+                        &hb[..b],
+                        &rule_embs[..b],
+                        &mut ha[..b],
+                        &mut s1[..b],
+                        &mut s2[..b],
+                        &mut films[..b],
+                    );
+                }
+                cur_a = !cur_a;
+            }
+            let h_final = if cur_a { &mut ha[..b] } else { &mut hb[..b] };
+            for r in 0..b {
+                self.trunk_ln.forward_in_place(&mut h_final[r]);
+            }
+
+            self.val_fc1
+                .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut vh[..b]);
+            for r in 0..b {
+                gelu_in_place(&mut vh[r]);
+            }
+            self.val_fc2
+                .forward_batch::<ACTION_HIDDEN_DIM, MAX_PLAYERS>(&vh[..b], &mut v_logits[..b]);
+            self.state_to_act
+                .forward_batch::<HIDDEN_DIM, ACTION_HIDDEN_DIM>(h_final, &mut s_projs[..b]);
+
+            for r in 0..b {
+                let v_probs = Self::softmax_value(&v_logits[r], player_count);
+                let af = action_slices[offset + r];
+                if af.is_empty() {
+                    results.push((v_probs, Vec::new(), Vec::new()));
+                } else {
+                    let (raw_logits, priors) = self.evaluate_actions_from_proj(&s_projs[r], af);
+                    results.push((v_probs, raw_logits, priors));
+                }
+            }
+            offset += b;
+        }
+        results
     }
 
     /// Convenience wrapper returning `(v_probs, policy_priors)`.
@@ -690,15 +942,18 @@ impl FastNet {
         (v, p)
     }
 
-    /// Serialize to compact `LAZ3` binary format (`f16` linear weights + `f32` biases/LayerNorms).
+    /// Serialize to self-describing `LAZ4` binary format (`f16` linear weights + `f32` biases/LayerNorms).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(8_000_000);
-        buf.extend_from_slice(LAZ3_MAGIC);
+        let mut buf = Vec::with_capacity(9_000_000);
+        buf.extend_from_slice(LAZ4_MAGIC);
+        buf.extend_from_slice(&(RULE_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(HIDDEN_DIM as u32).to_le_bytes());
+        buf.extend_from_slice(&(RULE_HIDDEN_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(ACTION_HIDDEN_DIM as u32).to_le_bytes());
         buf.extend_from_slice(&(self.res_blocks.len() as u32).to_le_bytes());
+        self.rule_fc.write_bytes_f16(&mut buf);
         self.in_fc.write_bytes_f16(&mut buf);
         self.in_ln.write_bytes(&mut buf);
         for blk in &self.res_blocks {
@@ -721,51 +976,118 @@ impl FastNet {
         buf
     }
 
+    /// Loads native `LAZ4` weights OR transparently adapts a `LAZ3` v4 checkpoint (`352/84`) into
+    /// v5 (`384/96` + FiLM) with zero-regression column mapping and AdaLN-Zero FiLM initialization.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 24 || &bytes[..4] != LAZ3_MAGIC {
-            return Err("Invalid LAZ3 weights header".to_string());
+        if bytes.len() < 24 {
+            return Err("LAZ weights buffer too short".to_string());
         }
-        let mut cursor = &bytes[4..];
-        let s_dim = read_u32(&mut cursor)? as usize;
-        let a_dim = read_u32(&mut cursor)? as usize;
-        let h_dim = read_u32(&mut cursor)? as usize;
-        let ah_dim = read_u32(&mut cursor)? as usize;
-        let n_blocks = read_u32(&mut cursor)? as usize;
-        if s_dim != STATE_DIM
-            || a_dim != ACTION_DIM
-            || h_dim != HIDDEN_DIM
-            || ah_dim != ACTION_HIDDEN_DIM
-            || n_blocks != NUM_RES_BLOCKS
-        {
-            return Err(format!(
-                "LAZ3 dimension mismatch: file has ({s_dim},{a_dim},{h_dim},{ah_dim},{n_blocks}), expected ({STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
-            ));
+        if &bytes[..4] == LAZ4_MAGIC {
+            if bytes.len() < 32 {
+                return Err("Invalid LAZ4 weights header".to_string());
+            }
+            let mut cursor = &bytes[4..];
+            let r_dim = read_u32(&mut cursor)? as usize;
+            let s_dim = read_u32(&mut cursor)? as usize;
+            let a_dim = read_u32(&mut cursor)? as usize;
+            let h_dim = read_u32(&mut cursor)? as usize;
+            let rh_dim = read_u32(&mut cursor)? as usize;
+            let ah_dim = read_u32(&mut cursor)? as usize;
+            let n_blocks = read_u32(&mut cursor)? as usize;
+            if r_dim != RULE_DIM
+                || s_dim != STATE_DIM
+                || a_dim != ACTION_DIM
+                || h_dim != HIDDEN_DIM
+                || rh_dim != RULE_HIDDEN_DIM
+                || ah_dim != ACTION_HIDDEN_DIM
+                || n_blocks != NUM_RES_BLOCKS
+            {
+                return Err(format!(
+                    "LAZ4 dimension mismatch: file has ({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks}), expected ({RULE_DIM},{STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
+                ));
+            }
+            let rule_fc = FastLinear::read_bytes_f16(&mut cursor)?;
+            let in_fc = FastLinear::read_bytes_f16(&mut cursor)?;
+            let in_ln = FastLayerNorm::read_bytes(&mut cursor)?;
+            let mut res_blocks = Vec::with_capacity(n_blocks);
+            for _ in 0..n_blocks {
+                res_blocks.push(FastResBlock::read_bytes_f16_v5(&mut cursor)?);
+            }
+            return Ok(Self {
+                rule_fc,
+                in_fc,
+                in_ln,
+                res_blocks,
+                trunk_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+                val_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
+                val_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
+                state_to_act: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
+                attn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+                attn_qkv: FastLinear::read_bytes_f16(&mut cursor)?,
+                attn_out: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_ffn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+                act_ffn1: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_ffn2: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_score: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_out: FastLinear::read_bytes_f16(&mut cursor)?,
+            });
         }
-        let in_fc = FastLinear::read_bytes_f16(&mut cursor)?;
-        let in_ln = FastLayerNorm::read_bytes(&mut cursor)?;
-        let mut res_blocks = Vec::with_capacity(n_blocks);
-        for _ in 0..n_blocks {
-            res_blocks.push(FastResBlock::read_bytes_f16(&mut cursor)?);
+
+        if &bytes[..4] == LAZ3_MAGIC {
+            let mut cursor = &bytes[4..];
+            let s_dim = read_u32(&mut cursor)? as usize;
+            let a_dim = read_u32(&mut cursor)? as usize;
+            let h_dim = read_u32(&mut cursor)? as usize;
+            let ah_dim = read_u32(&mut cursor)? as usize;
+            let n_blocks = read_u32(&mut cursor)? as usize;
+            if s_dim != V4_STATE_DIM
+                || a_dim != V4_ACTION_DIM
+                || h_dim != HIDDEN_DIM
+                || ah_dim != ACTION_HIDDEN_DIM
+                || n_blocks != NUM_RES_BLOCKS
+            {
+                return Err(format!(
+                    "LAZ3 dimension mismatch: file has ({s_dim},{a_dim},{h_dim},{ah_dim},{n_blocks}), expected ({V4_STATE_DIM},{V4_ACTION_DIM},{HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
+                ));
+            }
+            let in_fc_v4 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let in_fc = in_fc_v4.widen_inputs(STATE_DIM, v4_to_v5_state_col);
+            let in_ln = FastLayerNorm::read_bytes(&mut cursor)?;
+            let mut res_blocks = Vec::with_capacity(n_blocks);
+            for _ in 0..n_blocks {
+                res_blocks.push(FastResBlock::read_bytes_f16_v4(&mut cursor)?);
+            }
+            let trunk_ln = FastLayerNorm::read_bytes(&mut cursor)?;
+            let val_fc1 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let val_fc2 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let state_to_act = FastLinear::read_bytes_f16(&mut cursor)?;
+            let act_fc1_v4 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let act_fc1 = act_fc1_v4.widen_inputs(ACTION_DIM, v4_to_v5_action_col);
+            return Ok(Self {
+                rule_fc: FastLinear::xavier_deterministic(RULE_DIM, RULE_HIDDEN_DIM, 2026_05),
+                in_fc,
+                in_ln,
+                res_blocks,
+                trunk_ln,
+                val_fc1,
+                val_fc2,
+                state_to_act,
+                act_fc1,
+                act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
+                attn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+                attn_qkv: FastLinear::read_bytes_f16(&mut cursor)?,
+                attn_out: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_ffn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
+                act_ffn1: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_ffn2: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_score: FastLinear::read_bytes_f16(&mut cursor)?,
+                act_out: FastLinear::read_bytes_f16(&mut cursor)?,
+            });
         }
-        Ok(Self {
-            in_fc,
-            in_ln,
-            res_blocks,
-            trunk_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-            val_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
-            val_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
-            state_to_act: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
-            attn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-            attn_qkv: FastLinear::read_bytes_f16(&mut cursor)?,
-            attn_out: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_ffn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-            act_ffn1: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_ffn2: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_score: FastLinear::read_bytes_f16(&mut cursor)?,
-            act_out: FastLinear::read_bytes_f16(&mut cursor)?,
-        })
+
+        Err("Invalid LAZ weights header (expected LAZ4 or LAZ3)".to_string())
     }
 
     /// Stochastic Weight Averaging (SWA): averages weights across multiple converged checkpoints
@@ -822,6 +1144,12 @@ impl FastNet {
                     beta: avg_vec(nets.iter().map(|m| m.res_blocks[i].ln2.beta.as_slice()).collect()),
                     eps: nets[0].res_blocks[i].ln2.eps,
                 },
+                film_fc: FastLinear {
+                    in_dim: nets[0].res_blocks[i].film_fc.in_dim,
+                    out_dim: nets[0].res_blocks[i].film_fc.out_dim,
+                    w_t: avg_vec(nets.iter().map(|m| m.res_blocks[i].film_fc.w_t.as_slice()).collect()),
+                    b: avg_vec(nets.iter().map(|m| m.res_blocks[i].film_fc.b.as_slice()).collect()),
+                },
                 fc2: FastLinear {
                     in_dim: nets[0].res_blocks[i].fc2.in_dim,
                     out_dim: nets[0].res_blocks[i].fc2.out_dim,
@@ -831,6 +1159,7 @@ impl FastNet {
             });
         }
         FastNet {
+            rule_fc: avg_lin(|m| &m.rule_fc),
             in_fc: avg_lin(|m| &m.in_fc),
             in_ln: avg_ln(|m| &m.in_ln),
             res_blocks,

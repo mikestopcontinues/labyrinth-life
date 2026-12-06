@@ -191,6 +191,7 @@ struct MctsNode {
     priors: Vec<f32>,
     children: Vec<Option<usize>>,
     visits: u32,
+    in_flight: u16,
     /// Cumulative backed-up win probability for each absolute seat `0..N-1`.
     value_sum: [f32; MAX_PLAYERS],
     expanded: bool,
@@ -208,6 +209,7 @@ impl MctsNode {
             priors: Vec::new(),
             children: Vec::new(),
             visits: 0,
+            in_flight: 0,
             value_sum: [0.0; MAX_PLAYERS],
             expanded: terminal_values.is_some(),
             terminal_values,
@@ -479,6 +481,186 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameSta
     next_state
 }
 
+#[inline]
+fn select_puct_slot(
+    nodes: &[MctsNode],
+    node_idx: usize,
+    actor: usize,
+    c_puct: f32,
+    fpu_reduction: f32,
+) -> usize {
+    let node = &nodes[node_idx];
+    let total_v = (node.visits + node.in_flight as u32).max(1) as f32;
+    let parent_sqrt = total_v.sqrt();
+    let parent_q = if node.visits > 0 {
+        node.value_sum[actor] / (node.visits as f32)
+    } else {
+        1.0 / (node.state.players.len().max(1) as f32)
+    };
+    let fpu_q = (parent_q - fpu_reduction).clamp(0.0, 1.0);
+
+    let mut best_slot = 0usize;
+    let mut best_ucb = f32::NEG_INFINITY;
+    for (i, &prior) in node.priors.iter().enumerate() {
+        let (q, cv) = match node.children[i] {
+            Some(c_idx) => {
+                let cn = &nodes[c_idx];
+                let eff_v = cn.visits + cn.in_flight as u32;
+                // Visit-only virtual loss: keep real Q uncorrupted (avoid slashing winning moves to 0!)
+                // while adding `in_flight` to the PUCT exploration denominator (1 + eff_v) + gentle
+                // small penalty (-0.04 * in_flight) so batched leaves spread across top moves cleanly.
+                if cn.visits > 0 {
+                    let base_q = cn.value_sum[actor] / (cn.visits as f32);
+                    let vl_q = (base_q - 0.04 * (cn.in_flight as f32)).max(0.0);
+                    (vl_q, eff_v)
+                } else {
+                    let vl_q = (fpu_q - 0.04 * (cn.in_flight as f32)).max(0.0);
+                    (vl_q, eff_v)
+                }
+            }
+            None => (fpu_q, 0),
+        };
+        let u = c_puct * prior * parent_sqrt / (1.0 + cv as f32);
+        let sc = q + u;
+        if sc > best_ucb {
+            best_ucb = sc;
+            best_slot = i;
+        }
+    }
+    best_slot
+}
+
+/// Runs `batch_size` parallel PUCT descents using virtual loss, evaluates all unique unexpanded
+/// leaves in a single batched `FastNet::evaluate_batch` AMX GEMM call, and backs up all paths.
+fn simulate_puct_batch(
+    nodes: &mut Vec<MctsNode>,
+    root_idx: usize,
+    root_actor: usize,
+    batch_size: usize,
+    n: usize,
+    net: &FastNet,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+) {
+    let mut paths: Vec<(Vec<usize>, usize)> = Vec::with_capacity(batch_size);
+    let mut unique_leaves: Vec<usize> = Vec::with_capacity(batch_size);
+
+    for _ in 0..batch_size {
+        let mut path: Vec<usize> = Vec::with_capacity(16);
+        path.push(root_idx);
+        let first_slot = select_puct_slot(
+            nodes,
+            root_idx,
+            root_actor,
+            cfg.c_puct,
+            cfg.fpu_reduction * 0.75,
+        );
+        let mut curr = if let Some(child_idx) = nodes[root_idx].children[first_slot] {
+            child_idx
+        } else {
+            let action = nodes[root_idx].actions[first_slot];
+            let next_state = advance_forced_child(&nodes[root_idx].state, action);
+            let new_idx = nodes.len();
+            nodes.push(MctsNode::new(next_state));
+            nodes[root_idx].children[first_slot] = Some(new_idx);
+            new_idx
+        };
+
+        loop {
+            path.push(curr);
+            if nodes[curr].terminal_values.is_some()
+                || !nodes[curr].expanded
+                || nodes[curr].actions.is_empty()
+            {
+                break;
+            }
+            let actor = nodes[curr].actor_id.unwrap() as usize;
+            let best_slot = select_puct_slot(nodes, curr, actor, cfg.c_puct, cfg.fpu_reduction);
+            if let Some(next_idx) = nodes[curr].children[best_slot] {
+                curr = next_idx;
+            } else {
+                let action = nodes[curr].actions[best_slot];
+                let next_state = advance_forced_child(&nodes[curr].state, action);
+                let new_idx = nodes.len();
+                nodes.push(MctsNode::new(next_state));
+                nodes[curr].children[best_slot] = Some(new_idx);
+                curr = new_idx;
+                path.push(curr);
+                break;
+            }
+        }
+
+        // Apply virtual loss along path
+        for &node_idx in &path {
+            nodes[node_idx].in_flight += 1;
+        }
+        if nodes[curr].terminal_values.is_none()
+            && !nodes[curr].expanded
+            && !unique_leaves.contains(&curr)
+        {
+            unique_leaves.push(curr);
+        }
+        paths.push((path, curr));
+    }
+
+    // Batched leaf encoding & neural network evaluation (single AMX SGEMM pass!)
+    let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
+        Vec::with_capacity(unique_leaves.len());
+    if !unique_leaves.is_empty() {
+        let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::with_capacity(unique_leaves.len());
+        let mut cand_lists: Vec<Vec<GameAction>> = Vec::with_capacity(unique_leaves.len());
+        let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::with_capacity(unique_leaves.len());
+
+        for &leaf_idx in &unique_leaves {
+            let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
+            let sf = encode_state(&nodes[leaf_idx].state);
+            let af = encode_actions(&nodes[leaf_idx].state, &cand);
+            state_feats.push(sf);
+            cand_lists.push(cand);
+            action_vecs.push(af);
+        }
+        let action_slices: Vec<&[[f32; ACTION_DIM]]> =
+            action_vecs.iter().map(|v| v.as_slice()).collect();
+        let batch_out = net.evaluate_batch(&state_feats, &action_slices, n);
+
+        for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
+            .iter()
+            .zip(cand_lists.into_iter())
+            .zip(batch_out.into_iter())
+        {
+            let leaf_actor = nodes[leaf_idx].actor_id.unwrap();
+            nodes[leaf_idx].actions = cand;
+            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].priors = priors;
+            nodes[leaf_idx].expanded = true;
+            evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
+        }
+    }
+
+    // Clear virtual loss and perform multiplayer backup for all paths
+    for (path, leaf_idx) in paths {
+        let leaf_vals = if let Some(tv) = nodes[leaf_idx].terminal_values {
+            tv
+        } else if let Some(&(_, vals)) = evaluated_vals.iter().find(|&&(idx, _)| idx == leaf_idx) {
+            vals
+        } else {
+            // Fallback for rare expanded action-less node
+            let mut eq = [0.0f32; MAX_PLAYERS];
+            for v in eq.iter_mut().take(n) {
+                *v = 1.0 / (n as f32);
+            }
+            eq
+        };
+        for &node_idx in &path {
+            nodes[node_idx].in_flight -= 1;
+            nodes[node_idx].visits += 1;
+            for p in 0..n {
+                nodes[node_idx].value_sum[p] += leaf_vals[p];
+            }
+        }
+    }
+}
+
 fn simulate_from_child(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
@@ -722,35 +904,31 @@ fn run_single_determinized_tree(
             sims_used += 1;
         }
     } else {
-        // Standard Multiplayer PUCT with Parent-Value FPU Reduction
-        for _ in 0..cfg.simulations {
-            let visits = nodes[root_idx].visits.max(1) as f32;
-            let parent_sqrt = visits.sqrt();
-            let parent_q = nodes[root_idx].value_sum[actor_u] / visits;
-            let fpu_q = (parent_q - cfg.fpu_reduction * 0.75).clamp(0.0, 1.0);
-
-            let mut best_slot = 0usize;
-            let mut best_ucb = f32::NEG_INFINITY;
-            for (i, &prior) in nodes[root_idx].priors.iter().enumerate() {
-                let (q, cv) = match nodes[root_idx].children[i] {
-                    Some(c_idx) => {
-                        let cn = &nodes[c_idx];
-                        if cn.visits > 0 {
-                            (cn.value_sum[actor_u] / (cn.visits as f32), cn.visits)
-                        } else {
-                            (fpu_q, 0)
-                        }
-                    }
-                    None => (fpu_q, 0),
-                };
-                let u = cfg.c_puct * prior * parent_sqrt / (1.0 + cv as f32);
-                let sc = q + u;
-                if sc > best_ucb {
-                    best_ucb = sc;
-                    best_slot = i;
-                }
+        // Gentle Visit-Only Virtual-Loss Batched PUCT (B=4 for >=48 sims, B=2 for >=16 sims):
+        // preserves full tree depth and sharp policy targets while accelerating leaves via AMX SGEMM!
+        let leaf_batch = if cfg.simulations >= 48 {
+            4usize
+        } else if cfg.simulations >= 16 {
+            2usize
+        } else {
+            1usize
+        };
+        let mut remaining = cfg.simulations;
+        while remaining > 0 {
+            let b = remaining.min(leaf_batch);
+            if b > 1 {
+                simulate_puct_batch(&mut nodes, root_idx, actor_u, b, n, net, cfg, rng_state);
+            } else {
+                let best_slot = select_puct_slot(
+                    &nodes,
+                    root_idx,
+                    actor_u,
+                    cfg.c_puct,
+                    cfg.fpu_reduction * 0.75,
+                );
+                simulate_from_child(&mut nodes, root_idx, best_slot, n, net, cfg, rng_state);
             }
-            simulate_from_child(&mut nodes, root_idx, best_slot, n, net, cfg, rng_state);
+            remaining -= b;
         }
     }
 

@@ -206,7 +206,6 @@ pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, String
         out.push(CardDef {
             id: c.id,
             powers: [p0, p1],
-            third_power: None,
             tiles: c.tiles,
         });
     }
@@ -237,61 +236,6 @@ pub fn default_canonical_deck(seed: &str, config: DeckGenerationConfig) -> (Arc<
     let delta = deck.power_value_delta;
     let cards = resolve_deck_cards(&deck).expect("canonical powers must resolve");
     (cards, delta)
-}
-
-/// Appends `triad_count` balanced 3-power Triad cards to `base` over `active_powers`.
-/// - When `triad_count == active_powers.len()` (e.g. 16 Triads on 16 powers): exact 3-regular
-///   Steiner-style cyclic cover `(p[i], p[i+1], p[i+4])` where every power appears exactly 3 times
-///   and NO pair of powers repeats across any two Triad cards!
-/// - When `3 * triad_count == active_powers.len()` (e.g. 4 Triads on 12 powers): disjoint partition
-///   where every power appears exactly once!
-/// - Otherwise: balanced near-even cover with 3 distinct powers per Triad card.
-pub fn append_triad_cards(
-    seed: &str,
-    base: &[CardDef],
-    active_powers: &[Power],
-    triad_count: usize,
-) -> Arc<[CardDef]> {
-    if triad_count == 0 || active_powers.len() < 3 {
-        return Arc::from(base.to_vec());
-    }
-    let p_len = active_powers.len();
-    let (perm, rng1) =
-        labyrinth_deck::shuffle_with_rng(active_powers, labyrinth_deck::hash_seed(&format!("triad-p:{seed}")));
-    let base_tiles: Vec<TileLoop> = base.iter().map(|c| c.tiles).collect();
-    let (shuffled_tiles, _) = labyrinth_deck::shuffle_with_rng(&base_tiles, rng1);
-
-    let mut out = Vec::with_capacity(base.len() + triad_count);
-    out.extend_from_slice(base);
-
-    for i in 0..triad_count {
-        let (a, b, c) = if triad_count == p_len && p_len >= 9 {
-            (perm[i], perm[(i + 1) % p_len], perm[(i + 4) % p_len])
-        } else if triad_count * 3 == p_len {
-            (perm[i * 3], perm[i * 3 + 1], perm[i * 3 + 2])
-        } else {
-            let idx0 = (i * 3) % p_len;
-            let mut idx1 = (i * 3 + 1) % p_len;
-            let mut idx2 = (i * 3 + 2) % p_len;
-            if idx1 == idx0 {
-                idx1 = (idx0 + 1) % p_len;
-            }
-            if idx2 == idx0 || idx2 == idx1 {
-                idx2 = (idx1 + 1) % p_len;
-            }
-            (perm[idx0], perm[idx1], perm[idx2])
-        };
-        let id = (out.len() + 1) as CardId;
-        let tiles = shuffled_tiles[i % shuffled_tiles.len()];
-        out.push(CardDef {
-            id,
-            powers: [a, b],
-            third_power: Some(c),
-            tiles,
-        });
-    }
-
-    Arc::from(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -344,42 +288,18 @@ pub struct ExplorerState {
 pub struct CardDef {
     pub id: CardId,
     pub powers: [Power; 2],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub third_power: Option<Power>,
     pub tiles: TileLoop,
 }
 
 impl CardDef {
     #[inline]
     pub const fn has_power(&self, p: Power) -> bool {
-        self.powers[0] as u8 == p as u8
-            || self.powers[1] as u8 == p as u8
-            || match self.third_power {
-                Some(p2) => p2 as u8 == p as u8,
-                None => false,
-            }
+        self.powers[0] as u8 == p as u8 || self.powers[1] as u8 == p as u8
     }
 
     #[inline]
     pub const fn power_mask(&self) -> u16 {
-        let base = self.powers[0].bit() | self.powers[1].bit();
-        match self.third_power {
-            Some(p2) => base | p2.bit(),
-            None => base,
-        }
-    }
-
-    #[inline]
-    pub const fn is_triad(&self) -> bool {
-        self.third_power.is_some()
-    }
-
-    #[inline]
-    pub fn power_list(&self) -> ([Power; 3], usize) {
-        match self.third_power {
-            Some(p2) => ([self.powers[0], self.powers[1], p2], 3),
-            None => ([self.powers[0], self.powers[1], self.powers[0]], 2),
-        }
+        self.powers[0].bit() | self.powers[1].bit()
     }
 }
 
@@ -538,6 +458,7 @@ pub enum OverdriveMode {
 #[serde(rename_all = "kebab-case")]
 pub enum DevianceMode {
     SwapCards,
+    SwapNoRotate,
     Sanctuary,
 }
 
@@ -553,8 +474,8 @@ pub enum KnowHowMode {
 #[serde(rename_all = "kebab-case")]
 pub enum LuckMode {
     DiscardAndDraw,
-    DrawKeepBest,
-    DrawKeepTopDiscard,
+    Draw2Keep3,
+    Draw3Keep3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -562,7 +483,21 @@ pub enum LuckMode {
 pub enum CommandMode {
     Canonical,
     PositionalOnly,
-    ConsolationDraw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VoidBehavior {
+    ReplaceGoal,
+    KeepGoal,
+    OptionalSwap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HazardMoveMode {
+    StopOnHazard,
+    Ricochet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -603,6 +538,8 @@ pub struct RulesetConfig {
     pub know_how_mode: KnowHowMode,
     pub luck_mode: LuckMode,
     pub command_mode: CommandMode,
+    pub void_behavior: VoidBehavior,
+    pub hazard_move_mode: HazardMoveMode,
     pub board_radius_limit: Option<i16>,
     pub disabled_powers_mask: u16,
     pub turn_order_mode: TurnOrderMode,
@@ -646,6 +583,8 @@ impl RulesetConfig {
             know_how_mode: KnowHowMode::RemoveOnly,
             luck_mode: LuckMode::DiscardAndDraw,
             command_mode: CommandMode::Canonical,
+            void_behavior: VoidBehavior::ReplaceGoal,
+            hazard_move_mode: HazardMoveMode::StopOnHazard,
             board_radius_limit: None,
             disabled_powers_mask: 0,
             turn_order_mode: TurnOrderMode::MoveThenPlay,
@@ -753,6 +692,7 @@ pub enum GamePhase {
     SetupExplorer { player_index: PlayerId },
     ChooseTurnOrder,
     Move(ActiveMoveContext),
+    ChooseVoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
     ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
@@ -776,6 +716,7 @@ pub enum GameAction {
     ChooseTurnOrder { order: TurnOrderChoice },
     UseAvatarAbility,
     StepMove { branch: Option<Portal> },
+    ChooseVoidGoal { swap_goal: bool },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     ChoosePower { power: Power },
     PowerFizzle,
@@ -792,7 +733,6 @@ pub enum GameAction {
     PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
     PowerLuckKeep { keep_mask: u16 },
-    PowerLuckTopDeck { keep_idx: u8, top_idx: u8 },
     PowerPhilosophy { new_goal_card_id: CardId },
     PowerFaith { power: Power },
     PowerWit { power: Power },
@@ -814,8 +754,8 @@ pub struct GameTelemetry {
     pub avatar_abilities_used: u32,
     pub sanctuary_self_uses: u32,
     pub sanctuary_perimeter_uses: u32,
-    pub triad_goals_picked: u32,
-    pub triad_cards_played: u32,
+    pub void_goal_swaps: u32,
+    pub void_goal_keeps: u32,
     pub max_board_cards: u16,
     pub steps_taken: u32,
     pub power_usage: [u32; 16],
@@ -836,8 +776,8 @@ impl Default for GameTelemetry {
             avatar_abilities_used: 0,
             sanctuary_self_uses: 0,
             sanctuary_perimeter_uses: 0,
-            triad_goals_picked: 0,
-            triad_cards_played: 0,
+            void_goal_swaps: 0,
+            void_goal_keeps: 0,
             max_board_cards: 0,
             steps_taken: 0,
             power_usage: [0; 16],

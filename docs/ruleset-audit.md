@@ -83,7 +83,34 @@ Evaluated `73` configurations × `{2P, 4P}` (`16` games/match across `Exp vs Clb
 
 ---
 
-## 4. Related Project Knowledge Base
+## 4. AlphaZero v5 FiLM Architecture & 2P–6P Deep Permutation Lab (11,520 Games)
+
+Trained **AlphaZero v5** (`6×512` FiLM-conditioned Pre-LN ResNet + 4-head Action-Set Self-Attention + Visit-Only Virtual-Loss Batched AMX MCTS, `LAZ4` f16 `7.72 MB`, `apps/playtest/public/models/alphazero-generalist-v5.laz`) warm-started from v4 with AdaLN-Zero FiLM initialization across equal `2P, 3P, 4P, 5P, 6P` coverage and the pruned 16-power v5 ruleset (Triads, power-count changes, `Luck` Top-Deck, `Command` Consolation Draw, and Classic `+2` scoring permanently removed).
+
+- **Model strength (`alphazero-generalist-v5.laz`, SWA R05–R08):** **Canonical Elo `1795`** (`+21` over v4 `1774`; `2P vs Med 96.9%`, `4P vs 3×Hard 37.5%` — double v4's `18.8%`), **OOD Elo `1646`** (`+10` over v4), **Combined Elo `1728`**.
+- **Staged Gen-1 Early-Abort Screen (`19 configs × {2P, 4P, 6P}`, 1,710 games):** Caught Move-First `-1/-1/-1` `T=11` pacing overrun early (recalibrated to `T=9`), verified zero degenerate exploits in `OptionalSwap` and `Ricochet`.
+- **Stage 2 Deep Permutation Matrix (`51 configs × {2P, 3P, 4P, 5P, 6P}`, 7,650 games) + Stage 3 Play Mat Tiebreaker (`18 configs × {2P, 3P, 4P, 5P, 6P}`, 2,160 games, 100% identical base rules):**
+
+### v5 Playtest Release Candidates (`RULESET_PRESETS`, 2P–6P Averages)
+
+| Preset (`RULESET_PRESETS`) | Core Rules (All 16 Powers, `+3` Match, `-1/-1/-1` Hazards) | Open 2P–6P Avg (Min) | Play Mat Tiebreaker (18L / 9L / 0L) | Avg Turns · Lead · SD% · `Exp/Clb` |
+|---|---|---:|---:|---|
+| **`v5-classic-opt-ricochet`** (#1 Overall) | Move-First, Adj-Only, `T=9`, `Sanctuary(KH)`, `Deviance(SwapNoRotate)`, `Luck(Draw2Keep3)`, `Command(Pos 3-step)`, **Voluntary Void Swap + Ricochet** | **`96.4` (`90.9`)** (`91/99/96/99/97`) | `80.3 / 87.0 / 78.2` (**`91.7`** Open+PM9) | `45.0t · 3.6 · 10% · 1.73×` |
+| **`v5-classic-clean`** (Minimal Rules) | Same Move-First power reworks (`T=9`) with standard Stop-on-Hazard & Replace-Goal | **`90.8` (`79.9`)** (`86/80/95/93/100`) | **`94.0 / 92.3`** `/ 81.5` (`0%` SD on PM!) | `43.5t · 3.2 · 10% · 1.72×` |
+| **`v5-choice-tactical`** (Choice #1) | `ChoicePerTurn`, Adj-Only, `T=13`, `Sanctuary(Dev)`, `Know-How(Remove+Draw)`, `Luck(Draw3Keep3)`, `Command(Pos 3-step)` | **`89.3` (`83.5`)** (`91/93/84/84/95`) | **`92.1 / 86.3`** `/ 81.2` (`0%` SD on PM!) | `41.3t · 3.0 · 4% · 2.02×` |
+| **`v5-playmat-9loop`** (Play Mat Parity) | 37-hex 9-loop Play Mat with **100% identical rules** to `v5-classic-clean` | — | **`92.3` (`85.9`)** (`86/91/87/98/100`) | `53.9t · 4.0 · 0% · 1.60×` |
+
+### Key Empirical Findings Across 2P–6P
+
+- **`{0, -1}^3` Hazard Cube (`+3` Match, Move-First `T=11`):** Zero penalties (`0/0/0`) flattens drama (`1.4` lead changes, `84.0`). Mismatch `-1` alone (`-1/0/0`) leads the raw `T=11` cube (`89.4`, `4.0` lead changes). All-`-1` (`-1/-1/-1`) stalls at `T=11` (`78t`, `44%` SD), but at `T=9` (Move-First) or `T=13` (Choice-Per-Turn) delivers the richest pacing, drama, and clean endings (`96.4` and `89.3`).
+- **Void & Dead-End Mechanics (vs. `-1/-1/-1 T=11` baseline `74.0`):** `Void = KeepGoal (Void=DeadEnd)` drops to `71.6` (`52%` SD). **Voluntary Void Swap (`OptionalSwap`)** jumps `+9.4` pts (`83.4`, `1.85×` `Exp/Clb`, players swap ~32% and keep ~68%). **Ricochet Bounce** jumps `+6.4` pts (`80.4`). Combined on `T=9` Move-First they hit **`96.4` avg (`min 90.9`)** across all 5 player counts.
+- **`Luck` Draw 2 Keep 3 vs. Draw 3 Keep 3:** **`Draw 2, Keep 3` beat `Draw 3, Keep 3`** in both Move-First (`90.8` vs. `88.0`) and Choice-Per-Turn (`87.9` vs. `86.9`) and produced sharper top-end skill lift (`1.72×/1.87×` vs. `0.91×/1.22×`), because 5-card filtering rewards craft without guaranteeing combos.
+- **`Sanctuary` Placement & Play Mat Tiebreaker:** Under Move-First, replacing **`Know-How`** with `Sanctuary` beat replacing `Deviance` on both Open Table (`90.8` vs. `85.4`) and Play Mat (`94.0/92.3` vs. `80.0/91.4`). Under Choice-Per-Turn, replacing **`Deviance`** (+ `Know-How Remove+Draw`) edged the Open-Table tie (`89.3` vs. `89.1`) and won the Play Mat tiebreaker cleanly (`92.1` on 18L / `86.5` PM avg). Even after native v5 training with Perimeter features, `Sanctuary` still favored Self (~80–85%) over Perimeter (~15–20%, up from ~3% in v4) — Perimeter is a situational tool while Self carries the power.
+- **Play Mat Rim Loops Interact with Turn Order:** Under Move-First, rim loops (`18L`/`9L`) decisively beat Open Rim (`0L`) (`94.0/92.3` vs. `81.5`), whereas under Choice-Per-Turn (where you can place before moving), `0L` Open Rim actually shone (`90.2` / `88.0`, `0%` SD).
+
+---
+
+## 5. Related Project Knowledge Base
 
 - [`docs/research/board-game-fun-kb.md`](./research/board-game-fun-kb.md) — Primary-source tabletop game design knowledge base (Koster, Engelstein, Knizia, Garfield, Rosewater, Wehrle, Daviau, Stegmaier) mapped to Labyrinth Life.
 - [`docs/research/agent-fun-games.md`](./research/agent-fun-games.md) — Research synthesis of papers and agent skills for prompting AI agents to iterate on *fun* games (PlayCraft, Recursive Game Creator, GAVEL, Anthropic's harness design, Claude game-design skills).

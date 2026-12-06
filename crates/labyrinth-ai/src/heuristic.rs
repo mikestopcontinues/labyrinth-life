@@ -253,10 +253,7 @@ pub fn evaluate_state_for_player(
 
     for &cid in &me.hand {
         let card = state.card(cid);
-        let (plist, plen) = card.power_list();
-        for &p in &plist[..plen] {
-            value += power_base_utility(p) * 0.14;
-        }
+        value += (power_base_utility(card.powers[0]) + power_base_utility(card.powers[1])) * 0.14;
         if shares_power_with_goal(state, me, cid) {
             value += 0.55;
         }

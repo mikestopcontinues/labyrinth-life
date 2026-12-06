@@ -85,6 +85,8 @@ export const getActingPlayerIndex = (state: GameState): number => {
       return state.phase.playerIndex;
     case 'move':
       return state.phase.move.controllerPlayerId;
+    case 'choose-void-goal':
+      return state.phase.playerId;
     case 'choose-turn-order':
     case 'play-card':
     case 'choose-power':

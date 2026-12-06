@@ -822,6 +822,8 @@ export function App() {
         const targetName = s.players[m.targetPlayerId]!.name;
         return `Turn ${s.turn} · Move ${targetName} (${m.stepsRemaining} left)`;
       }
+      case 'choose-void-goal':
+        return `Turn ${s.turn} · Void Hit — Keep or Swap Goal?`;
       case 'play-card':
         return `Turn ${s.turn} · ${s.phase.isGreedBonus ? 'GREED Bonus Play' : 'Play a Card'}`;
       case 'choose-power':
@@ -1135,6 +1137,27 @@ export function App() {
                   })()}
                 </Show>
 
+                {/* CHOOSE VOID GOAL */}
+                <Show when={state().phase.kind === 'choose-void-goal'}>
+                  <div class="btn-group">
+                    <span>You hit the Void! Keep your current Goal or draw a new one?</span>
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      onClick={() => dispatch({ type: 'choose-void-goal', swapGoal: false })}
+                    >
+                      Keep Current Goal
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-secondary"
+                      onClick={() => dispatch({ type: 'choose-void-goal', swapGoal: true })}
+                    >
+                      Swap for New Goal
+                    </button>
+                  </div>
+                </Show>
+
                 {/* CHOOSE POWER */}
                 <Show when={state().phase.kind === 'choose-power'}>
                   <div class="btn-group">
@@ -1234,21 +1257,16 @@ export function App() {
                                 const pool = () => {
                                   const actor = actingPlayer();
                                   if (!actor) return [];
-                                  const drawN = Math.min(
-                                    Math.max(1, state().ruleset.luckDrawCount ?? 3),
-                                    state().drawPile.length,
-                                  );
+                                  const drawCnt =
+                                    state().ruleset.luckMode === 'draw2-keep3' ? 2 : 3;
+                                  const drawN = Math.min(drawCnt, state().drawPile.length);
                                   const h = Math.min(actor.hand.length, 9);
                                   return [
                                     ...actor.hand.slice(0, h),
                                     ...state().drawPile.slice(0, drawN),
                                   ];
                                 };
-                                const keepTarget = () =>
-                                  Math.min(
-                                    Math.max(1, state().ruleset.luckDrawCount ?? 3),
-                                    pool().length,
-                                  );
+                                const keepTarget = () => Math.min(3, pool().length);
                                 const togglePick = (idx: number) => {
                                   const cur = luckKeepPicks();
                                   if (cur.includes(idx)) {
@@ -1298,38 +1316,6 @@ export function App() {
                                   </>
                                 );
                               })()}
-                            </Show>
-                            <Show
-                              when={legalActions().some((a) => a.type === 'power-luck-top-deck')}
-                            >
-                              <span>Draw 3 — choose Keep &amp; Top-Deck (rest discarded):</span>
-                              <For
-                                each={legalActions().filter(
-                                  (a): a is Extract<GameAction, { type: 'power-luck-top-deck' }> =>
-                                    a.type === 'power-luck-top-deck',
-                                )}
-                              >
-                                {(act) => {
-                                  const topCards = state().drawPile.slice(0, 3);
-                                  const kc = state().cardsById[topCards[act.keepIdx]!];
-                                  const tc = state().cardsById[topCards[act.topIdx]!];
-                                  const kLbl = kc
-                                    ? `${kc.powers[0]}/${kc.powers[1]}`
-                                    : `#${act.keepIdx}`;
-                                  const tLbl = tc
-                                    ? `${tc.powers[0]}/${tc.powers[1]}`
-                                    : `#${act.topIdx}`;
-                                  return (
-                                    <button
-                                      type="button"
-                                      class="btn-secondary"
-                                      onClick={() => dispatch(act)}
-                                    >
-                                      Keep {kLbl} · Top {tLbl}
-                                    </button>
-                                  );
-                                }}
-                              </For>
                             </Show>
                           </Show>
 

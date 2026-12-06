@@ -10,7 +10,7 @@ use crate::types::{
     DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
     PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
-    PowerSourceKey, RulesetConfig, TurnOrderChoice,
+    PowerSourceKey, RulesetConfig, TurnOrderChoice, VoidBehavior,
 };
 use actions::{
     can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
@@ -19,7 +19,7 @@ use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, 
 use powers::apply_power_action;
 use scoring::{
     adjust_score, can_invoke_armageddon, check_victory_after_score, end_in_draw,
-    ensure_draw_pile_for_luck, finish_move_phase, finish_valid_step, invoke_armageddon,
+    ensure_draw_pile_for_luck, finish_hazard_step, finish_valid_step, invoke_armageddon,
     invoke_sudden_death, reshuffle_discard_if_needed, resolve_void_on_empty_deck,
     start_active_turn, start_move_for_active,
 };
@@ -100,6 +100,7 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         | GamePhase::SetupPlace { player_index }
         | GamePhase::SetupExplorer { player_index } => Some(*player_index),
         GamePhase::Move(mv) => Some(mv.controller_player_id),
+        GamePhase::ChooseVoidGoal { player_id, .. } => Some(*player_id),
         GamePhase::ChooseTurnOrder
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
@@ -339,6 +340,53 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
     Ok(())
 }
 
+fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
+    let m_idx = mv.target_player_id as usize;
+    reshuffle_discard_if_needed(state);
+
+    if !state.draw_pile.is_empty() {
+        let new_goal = state.draw_pile.remove(0);
+        if let Some(old) = state.players[m_idx].goal_card_id {
+            state.discard_pile.push(old);
+        }
+        state.players[m_idx].goal_card_id = Some(new_goal);
+        finish_hazard_step(state, mv);
+        return;
+    }
+
+    let void_resume = ExhaustionResume::VoidGoal {
+        player_id: mv.target_player_id,
+        mv,
+    };
+    if !state.sudden_death {
+        let decider = get_exhaustion_decider_id(state);
+        match state.ruleset.deck_exhaustion_mode {
+            DeckExhaustionMode::SuddenDeathOnly | DeckExhaustionMode::ReshuffleThenSuddenDeath => {
+                invoke_sudden_death(state, void_resume);
+                return;
+            }
+            DeckExhaustionMode::ArmageddonOnly => {
+                if can_invoke_armageddon(state) {
+                    invoke_armageddon(state, void_resume);
+                } else {
+                    invoke_sudden_death(state, void_resume);
+                }
+                return;
+            }
+            DeckExhaustionMode::SuddenDeathOrArmageddon => {
+                state.phase = GamePhase::DrawExhausted {
+                    decider_player_id: decider,
+                    resume: void_resume,
+                };
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    resolve_void_on_empty_deck(state, mv.target_player_id, mv);
+}
+
 pub fn apply_action(state: &GameState, action: GameAction) -> Result<GameState, EngineError> {
     let mut next = state.clone();
     apply_action_mut(&mut next, action)?;
@@ -364,9 +412,6 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             };
             state.players[p_idx].hand.remove(pos);
             state.players[p_idx].goal_card_id = Some(card_id);
-            if state.card(card_id).is_triad() {
-                state.telemetry.triad_goals_picked += 1;
-            }
             state.phase = if p_idx + 1 < state.players.len() {
                 GamePhase::SetupGoal {
                     player_index: player_index + 1,
@@ -405,9 +450,6 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 state.discard_pile.push(disc);
             }
             update_max_board(state);
-            if state.card(card_id).is_triad() {
-                state.telemetry.triad_cards_played += 1;
-            }
             state.players[p_idx].hand.remove(hpos);
             let next_phase = if p_idx + 1 < state.players.len() {
                 GamePhase::SetupPlace {
@@ -517,7 +559,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         pos: ex.pos,
                         facing: ex.facing.flip(),
                     });
-                    finish_move_phase(state, mv);
+                    finish_hazard_step(state, mv);
                     Ok(())
                 }
                 StepOutcome::Void => {
@@ -543,51 +585,29 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         pos: ex.pos,
                         facing: ex.facing.flip(),
                     });
-                    reshuffle_discard_if_needed(state);
-
-                    if !state.draw_pile.is_empty() {
-                        let new_goal = state.draw_pile.remove(0);
-                        if let Some(old) = state.players[m_idx].goal_card_id {
-                            state.discard_pile.push(old);
+                    match state.ruleset.void_behavior {
+                        VoidBehavior::KeepGoal => {
+                            finish_hazard_step(state, mv);
+                            Ok(())
                         }
-                        state.players[m_idx].goal_card_id = Some(new_goal);
-                        finish_move_phase(state, mv);
-                        return Ok(());
-                    }
-
-                    let void_resume = ExhaustionResume::VoidGoal {
-                        player_id: mv.target_player_id,
-                        mv,
-                    };
-                    if !state.sudden_death {
-                        let decider = get_exhaustion_decider_id(state);
-                        match state.ruleset.deck_exhaustion_mode {
-                            DeckExhaustionMode::SuddenDeathOnly
-                            | DeckExhaustionMode::ReshuffleThenSuddenDeath => {
-                                invoke_sudden_death(state, void_resume);
-                                return Ok(());
-                            }
-                            DeckExhaustionMode::ArmageddonOnly => {
-                                if can_invoke_armageddon(state) {
-                                    invoke_armageddon(state, void_resume);
-                                } else {
-                                    invoke_sudden_death(state, void_resume);
-                                }
-                                return Ok(());
-                            }
-                            DeckExhaustionMode::SuddenDeathOrArmageddon => {
-                                state.phase = GamePhase::DrawExhausted {
-                                    decider_player_id: decider,
-                                    resume: void_resume,
+                        VoidBehavior::OptionalSwap => {
+                            reshuffle_discard_if_needed(state);
+                            if !state.draw_pile.is_empty() || !state.sudden_death {
+                                state.phase = GamePhase::ChooseVoidGoal {
+                                    player_id: mv.target_player_id,
+                                    mv,
                                 };
-                                return Ok(());
+                            } else {
+                                state.telemetry.void_goal_keeps += 1;
+                                finish_hazard_step(state, mv);
                             }
-                            _ => {}
+                            Ok(())
+                        }
+                        VoidBehavior::ReplaceGoal => {
+                            perform_void_goal_swap(state, mv);
+                            Ok(())
                         }
                     }
-
-                    resolve_void_on_empty_deck(state, mv.target_player_id, mv);
-                    Ok(())
                 }
                 StepOutcome::Move {
                     next,
@@ -601,6 +621,19 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     finish_valid_step(state, mv, chosen.next, chosen.entered_coord)
                 }
             }
+        }
+        GamePhase::ChooseVoidGoal { mv, .. } => {
+            let GameAction::ChooseVoidGoal { swap_goal } = action else {
+                return Err(EngineError::InvalidPhase("expected ChooseVoidGoal"));
+            };
+            if swap_goal {
+                state.telemetry.void_goal_swaps += 1;
+                perform_void_goal_swap(state, mv);
+            } else {
+                state.telemetry.void_goal_keeps += 1;
+                finish_hazard_step(state, mv);
+            }
+            Ok(())
         }
         GamePhase::PlayCard {
             is_greed_bonus,
@@ -637,9 +670,6 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 state.discard_pile.push(disc);
             }
             update_max_board(state);
-            if state.card(card_id).is_triad() {
-                state.telemetry.triad_cards_played += 1;
-            }
             state.players[a_idx].hand.remove(hpos);
             state.turn_played_card = true;
             state.phase = GamePhase::ChoosePower {

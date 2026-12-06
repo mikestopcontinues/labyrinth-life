@@ -84,7 +84,6 @@ export type CardDef = {
   readonly roleName: string;
   readonly rolePrintName?: string;
   readonly powers: readonly [PowerName, PowerName];
-  readonly thirdPower?: PowerName;
   /** Card-local tile types indexed 0..5 (nn, ne, se, ss, sw, nw) at rotation 0. */
   readonly tiles: TileLoop;
   /** Which power sits at vertices 0, 2, 4 (0 = powers[0], 1 = powers[1]). */
@@ -177,6 +176,11 @@ export type GamePhase =
   | { readonly kind: 'choose-turn-order' }
   | { readonly kind: 'move'; readonly move: ActiveMoveContext }
   | {
+      readonly kind: 'choose-void-goal';
+      readonly playerId: number;
+      readonly move: ActiveMoveContext;
+    }
+  | {
       readonly kind: 'play-card';
       /** True when playing an extra card granted by GREED (turn ends without another draw). */
       readonly isGreedBonus: boolean;
@@ -224,6 +228,7 @@ export type GameAction =
   | { readonly type: 'choose-turn-order'; readonly order: TurnOrderChoice }
   | { readonly type: 'use-avatar-ability' }
   | { readonly type: 'step-move'; readonly branch?: Portal }
+  | { readonly type: 'choose-void-goal'; readonly swapGoal: boolean }
   | {
       readonly type: 'play-card';
       readonly cardId: number;
@@ -265,7 +270,6 @@ export type GameAction =
   | { readonly type: 'power-sanctuary'; readonly protectPerimeter: boolean }
   | { readonly type: 'power-luck' }
   | { readonly type: 'power-luck-keep'; readonly keepMask: number }
-  | { readonly type: 'power-luck-top-deck'; readonly keepIdx: number; readonly topIdx: number }
   | { readonly type: 'power-philosophy'; readonly newGoalCardId: number }
   | { readonly type: 'power-faith'; readonly power: PowerName }
   | { readonly type: 'power-wit'; readonly power: PowerName }
@@ -369,10 +373,12 @@ export type RulesetConfig = {
   readonly playmatRimMode?: 'full18-loops' | 'half9-loops' | 'six-loops' | 'no-loops';
   /** Endgame acceleration triggered on first deck reshuffle (`none`, `bonus-match-point`, `lower-target-by-two`). */
   readonly overdriveMode?: 'none' | 'bonus-match-point' | 'lower-target-by-two';
-  readonly devianceMode?: 'swap-cards' | 'sanctuary';
+  readonly devianceMode?: 'swap-cards' | 'swap-no-rotate' | 'sanctuary';
   readonly knowHowMode?: 'remove-only' | 'remove-and-draw' | 'sanctuary';
-  readonly luckMode?: 'discard-and-draw' | 'draw-keep-best' | 'draw-keep-top-discard';
-  readonly commandMode?: 'canonical' | 'positional-only' | 'consolation-draw';
+  readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3';
+  readonly commandMode?: 'canonical' | 'positional-only';
+  readonly voidBehavior?: 'replace-goal' | 'keep-goal' | 'optional-swap';
+  readonly hazardMoveMode?: 'stop-on-hazard' | 'ricochet';
   /** Optional board radius cap (e.g. 2 or 3) to test bounded / skyscraper play. */
   readonly boardRadiusLimit: number | null;
   /** Optional list of disabled powers (forced to fizzle) for A/B balance experiments. */

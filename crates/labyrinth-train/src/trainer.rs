@@ -66,7 +66,7 @@ impl Default for TrainConfig {
             weight_decay: 3e-4,
             eval_sims: 64,
             eval_games: 20,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v4-puct"),
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v5-film"),
             init_checkpoint: None,
             warmstart_games: 0,
             warmstart_steps: 400,
@@ -215,10 +215,23 @@ pub fn run_training(cfg: &TrainConfig) {
         );
         tr_state.completed_round + 1
     } else {
-        // Fresh Round 0 initialization (or initialized from a prior emergent checkpoint with a clean replay buffer)!
+        // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
-            println!("Initializing Round 00 weights from {} (fresh replay buffer)...", init_path.display());
-            model = model.load_file(init_path);
+            if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
+                println!(
+                    "Warm-starting Round 00 Burn weights from LAZ {} (auto-widening + AdaLN-Zero FiLM)...",
+                    init_path.display()
+                );
+                let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
+                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+                model = model.load_from_fast_net(&init_fast, &device);
+            } else {
+                println!(
+                    "Initializing Round 00 weights from {} (fresh replay buffer)...",
+                    init_path.display()
+                );
+                model = model.load_file(init_path);
+            }
         }
         let r0_path = cfg.checkpoint_dir.join("round-00.bpk");
         save_checkpoint(&model, &r0_path);
@@ -315,9 +328,9 @@ pub fn run_training(cfg: &TrainConfig) {
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU Emergent AlphaZero v4 (6x512 Pre-LN + 4H Action-Attention, LAZ3 f16) ===\n\
+        "=== Burn 0.22.1 Metal/WGPU AlphaZero v5 (6x512 FiLM-ResNet + 4H Action-Attention + Batched AMX MCTS, LAZ4 f16) ===\n\
          Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
-         Self-Play: {} games/round | Gumbel Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
+         Self-Play: {} games/round | Batched FPU-PUCT Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
          Checkpoints: {}",
         device,
         start_round,
@@ -376,8 +389,9 @@ pub fn run_training(cfg: &TrainConfig) {
         tr_state.total_games_played += sp.games;
         tr_state.total_samples_seen += new_samples;
 
-        // 2. Metal GPU Optimization with smooth cosine schedule from full LR on Round 1 -> floor on final round
-        let denom_r = (target_end_round.saturating_sub(1)).max(1) as f64;
+        // 2. Metal GPU Optimization with smooth cosine schedule across max_rounds (supports staged Gen-1 -> Gen-2!)
+        let sched_end = cfg.max_rounds.max(target_end_round);
+        let denom_r = (sched_end.saturating_sub(1)).max(1) as f64;
         let progress = (((round.saturating_sub(1)) as f64) / denom_r).clamp(0.0, 1.0);
         let lr = cfg.learning_rate
             * (0.12 + 0.88 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
@@ -386,19 +400,32 @@ pub fn run_training(cfg: &TrainConfig) {
         let mut v_loss_sum = 0.0f32;
         let mut p_loss_sum = 0.0f32;
         let mut aux_loss_sum = 0.0f32;
+        // Scale optimization steps proportionally to replay buffer size so Round 1 never overfits
+        // a small 1-round buffer, and apply linear LR warmup on Round 1 when warm-starting!
+        let max_steps_for_buf = ((replay.len() / cfg.batch_size.max(1)) * 3 / 4).max(80);
         let steps_run = if replay.len() >= cfg.batch_size {
-            cfg.train_steps_per_round
+            cfg.train_steps_per_round.min(max_steps_for_buf)
         } else {
             (cfg.train_steps_per_round / 2).max(16)
         };
+        let warmup_steps = if round == 1 && cfg.init_checkpoint.is_some() {
+            60usize
+        } else {
+            0usize
+        };
 
-        for _ in 0..steps_run {
+        for step_idx in 0..steps_run {
+            let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
+                lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
+            } else {
+                lr
+            };
             let (vl, pl, al) = train_step(
                 &mut model,
                 &mut optim,
                 &replay,
                 cfg.batch_size.min(replay.len()),
-                lr,
+                step_lr,
                 &device,
                 &mut rng,
             );
@@ -418,9 +445,17 @@ pub fn run_training(cfg: &TrainConfig) {
             println!("Warning: failed saving replay.bin: {e}");
         }
 
-        // 3. Per-Round Canonical + OOD Robustness Arena & Anchored Elo Gating
+        // 3. Export round LAZ4 immediately (for staged Gen-1 playtesting / early-abort screening) & evaluate
         let eval_t0 = Instant::now();
         let new_fast = model.to_fast_net();
+        let round_laz_bytes = new_fast.to_bytes();
+        let round_laz = cfg.checkpoint_dir.join(format!("round-{round:02}.laz"));
+        std::fs::write(&round_laz, &round_laz_bytes).expect("write round LAZ4");
+        if round == 2 {
+            let gen1_laz = cfg.checkpoint_dir.join("gen1.laz");
+            std::fs::write(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
+            println!("  >>> Exported Staged Gen-1 model -> {}", gen1_laz.display());
+        }
         let (norm_ent, max_p, v_spread) = measure_network_health(&new_fast);
         let prev_best_net = if best_bpk.exists() {
             Some(load_fast_net_from_checkpoint(&best_bpk))
@@ -436,7 +471,7 @@ pub fn run_training(cfg: &TrainConfig) {
             tr_state.best_round = round;
             tr_state.best_combined_elo = eval.combined_elo;
             save_checkpoint(&model, &best_bpk);
-            std::fs::write(&best_laz, new_fast.to_bytes()).expect("write best.laz");
+            std::fs::write(&best_laz, &round_laz_bytes).expect("write best.laz");
         }
         if elo_gain >= cfg.plateau_min_gain_elo {
             tr_state.plateau_streak = 0;

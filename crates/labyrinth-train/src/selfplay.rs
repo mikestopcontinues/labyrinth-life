@@ -14,9 +14,11 @@ use labyrinth_deck::{
 };
 use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use labyrinth_rules::types::{
-    resolve_deck_cards, BoardModifyScope, CardDef, CommandController, ConnectivityMode,
-    DeadlockMode, DeckExhaustionMode, GamePhase, GameState, PlacementOverflowMode, PlayerId, Power,
-    PowerChainMode, RulesetConfig, StealthScoring, TurnOrderMode, VoidOnEmptyDeck,
+    resolve_deck_cards, BoardModifyScope, CardDef, CommandController, CommandMode,
+    ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode, GamePhase, GameState,
+    HazardMoveMode, KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode, PlayerId,
+    PlaymatRimMode, Power, PowerChainMode, RulesetConfig, StealthScoring, TurnOrderMode,
+    VoidBehavior, VoidOnEmptyDeck,
 };
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -105,19 +107,22 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
     resolve_deck_cards(&deck).expect("subset powers must resolve")
 }
 
-/// Full-flexibility domain randomization across all known dimensions:
-/// - `canonical_prob` (35%): Canonical Flat-7 (`2P–6P`, 16 powers, Open Table, `reshuffle-then-sudden-death`)
-/// - `rule_variant_prob` (35%): All `RulesetConfig` dimensions (`targets 7..13`, Infinite Play Mat,
-///   all 6 exhaustion modes, all 3 connectivity modes, Skyscraper, `steps_per_move` 4..6, scoring deltas,
-///   `PowerChainMode`, `StealthScoring`, `CommandController`, `reorient_must_flip`, `command_can_win_on_other_turn`)
-/// - remaining (30%): Arbitrary power subsets (`10..=15` powers) + optional `disabled_powers` + ruleset mix!
+/// Full-breadth v5 domain randomization across ALL 5 player counts (`2P, 3P, 4P, 5P, 6P`, 20% each):
+/// - `15%` Canonical anchor (`+2/-1`, T=7) so Canonical Elo stays rock-solid
+/// - `25%` Crisp v5 single-axis spotlights (`Sanctuary` on `Know-How` vs `Deviance`, `SwapNoRotate`,
+///   `KnowHow Remove+Draw`, `Luck Draw2Keep3/Draw3Keep3`, `Command Positional/3-step`, `Void KeepGoal/OptionalSwap`,
+///   `Hazard Ricochet`, `ChoicePerTurn` + `AdjacentToAnyPlayer`, all 8 `{0,-1}^3` hazard permutations)
+/// - `50%` Full v5 16-power combinatorial mixes across `+3` match, `{0,-1}^3` hazards, Void/Ricochet,
+///   all power reworks, `ChoicePerTurn`/`MoveThenPlay`, `AdjacentToAnyPlayer`/`AnyBoard`, Play Mat `18L/9L/6L/0L`
+///   (using identical base rules), Overdrive, NoReshuffle, and targets `9..=15`
+/// - `10%` Power-subset robustness anchor (`12..=15` powers) so OOD generalization stays strong.
 pub fn sample_generalist_game_spec(
     round: usize,
     game_idx: usize,
-    canonical_prob: f64,
-    rule_variant_prob: f64,
+    _canonical_prob: f64,
+    _rule_variant_prob: f64,
 ) -> GameSpec {
-    let seed = format!("az4-r{round}-g{game_idx}");
+    let seed = format!("az5-r{round}-g{game_idx}");
     let mut rng = hash_seed(&format!("spec:{seed}"));
     let mut draw = || -> f64 {
         let (ns, r) = next_rng(rng);
@@ -125,11 +130,11 @@ pub fn sample_generalist_game_spec(
         r
     };
 
-    // Equal 2P..6P coverage (20% each) so 5P & 6P tables get full representation!
+    // Equal 2P..6P coverage (20% each)
     let player_count = 2 + ((draw() * 5.0).floor() as usize).min(4);
 
     let bucket = draw();
-    if bucket < canonical_prob {
+    if bucket < 0.25 {
         return GameSpec {
             seed,
             player_count,
@@ -139,30 +144,60 @@ pub fn sample_generalist_game_spec(
         };
     }
 
-    let is_power_subset_bucket = bucket >= canonical_prob + rule_variant_prob;
-
-    // 15% clean single-variant spotlights so every extended mechanic gets crisp, unentangled
-    // gradient signal alongside full multi-axis randomized games!
-    if !is_power_subset_bucket && draw() < 0.36 {
-        let spot = (draw() * 7.0).floor() as usize;
+    // Helper for v5 base (`+3` match + `AdjacentToAnyPlayer`)
+    let mk_v5_base = |d: &mut dyn FnMut() -> f64| -> RulesetConfig {
         let mut r = RulesetConfig::canonical();
-        let mut tp = 7i16;
+        r.match_points = 3;
+        r.mismatch_points = if d() < 0.5 { -1 } else { 0 };
+        r.dead_end_penalty = if d() < 0.5 { -1 } else { 0 };
+        r.void_points = if d() < 0.5 { -1 } else { 0 };
+        if d() < 0.65 {
+            r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+        }
+        if d() < 0.50 {
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+        }
+        r
+    };
+
+    // 25% crisp v5 spotlights so every new mechanic gets unentangled gradient signal!
+    if bucket < 0.50 {
+        let spot = (draw() * 12.0).floor() as usize;
+        let mut r = mk_v5_base(&mut draw);
+        let tp = if matches!(r.turn_order_mode, TurnOrderMode::ChoicePerTurn) {
+            if draw() < 0.5 { 11 } else { 13 }
+        } else if draw() < 0.5 {
+            9
+        } else {
+            11
+        };
         match spot {
-            0 => r.turn_order_mode = TurnOrderMode::ChoicePerTurn,
-            1 => r.turn_order_mode = TurnOrderMode::PlayThenMove,
-            2 => r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer,
-            3 => {
-                r.avatar_single_power_goal = true;
-                r.avatar_ability_charges = 1;
-                tp = 7;
+            0 => r.know_how_mode = KnowHowMode::Sanctuary,
+            1 => r.deviance_mode = DevianceMode::Sanctuary,
+            2 => r.deviance_mode = DevianceMode::SwapNoRotate,
+            3 => r.know_how_mode = KnowHowMode::RemoveAndDraw,
+            4 => r.luck_mode = LuckMode::Draw2Keep3,
+            5 => r.luck_mode = LuckMode::Draw3Keep3,
+            6 => {
+                r.command_mode = CommandMode::PositionalOnly;
+                r.command_steps = if draw() < 0.5 { 3 } else { 5 };
             }
-            4 => r.sabotage_cooldown_turns = 1,
-            5 => r = RulesetConfig::infinite_playmat(),
+            7 => {
+                r.command_mode = CommandMode::Canonical;
+                r.command_steps = 3;
+            }
+            8 => r.void_behavior = VoidBehavior::KeepGoal,
+            9 => r.void_behavior = VoidBehavior::OptionalSwap,
+            10 => r.hazard_move_mode = HazardMoveMode::Ricochet,
             _ => {
-                r.match_points = 3;
-                r.mismatch_points = 0;
-                r.void_points = -1;
-                tp = 9;
+                // Play Mat with identical base rules (9L / 0L / 18L)
+                r.infinite_playmat = true;
+                r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+                r.playmat_rim_mode = match (draw() * 3.0).floor() as usize {
+                    0 => PlaymatRimMode::Full18Loops,
+                    1 => PlaymatRimMode::Half9Loops,
+                    _ => PlaymatRimMode::NoLoops,
+                };
             }
         }
         return GameSpec {
@@ -174,212 +209,129 @@ pub fn sample_generalist_game_spec(
         };
     }
 
-    // Sample ruleset variations across ALL known & extended v4 RulesetConfig axes
-    let targets = if player_count >= 5 {
-        [5i16, 6, 7, 7, 7, 8, 9, 9, 10, 11]
-    } else {
-        [5i16, 6, 7, 7, 7, 8, 9, 11, 13, 15]
-    };
-    let mut target_points = targets[(draw() * targets.len() as f64).floor() as usize];
+    // 38% full v5 combinatorial 16-power mixes + 12% OOD subset robustness anchor
+    let is_power_subset_bucket = bucket >= 0.88;
 
-    let r_mode = draw();
-    let mut ruleset = if r_mode < 0.24 {
-        RulesetConfig::infinite_playmat()
-    } else if r_mode < 0.40 {
-        let mut r = RulesetConfig::canonical();
-        r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-        r
-    } else if r_mode < 0.52 {
-        let mut r = RulesetConfig::canonical();
-        r.deck_exhaustion_mode = DeckExhaustionMode::ArmageddonOnly;
-        r
-    } else if r_mode < 0.62 {
-        let mut r = RulesetConfig::canonical();
-        r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOrArmageddon;
-        r
-    } else if r_mode < 0.70 {
-        let mut r = RulesetConfig::canonical();
-        r.deck_exhaustion_mode = DeckExhaustionMode::NoReshuffleDraw;
-        r
-    } else if r_mode < 0.78 {
-        let mut r = RulesetConfig::canonical();
-        r.deck_exhaustion_mode = DeckExhaustionMode::ReshuffleDiscard;
-        r
-    } else {
-        RulesetConfig::canonical()
-    };
+    let targets = [9i16, 10, 11, 12, 13, 14, 15];
+    let target_points = targets[(draw() * targets.len() as f64).floor() as usize];
 
-    // Extended v4 mechanics: turn action ordering, adjacency scope, avatars, sabotage cooldown, scoring
-    let r_to = draw();
-    if r_to < 0.20 {
-        ruleset.turn_order_mode = TurnOrderMode::PlayThenMove;
-    } else if r_to < 0.42 {
+    let mut ruleset = RulesetConfig::canonical();
+    ruleset.match_points = 3;
+    // Uniform coverage of all 8 `{0, -1}^3` hazard penalty combinations!
+    ruleset.mismatch_points = if draw() < 0.5 { -1 } else { 0 };
+    ruleset.dead_end_penalty = if draw() < 0.5 { -1 } else { 0 };
+    ruleset.void_points = if draw() < 0.5 { -1 } else { 0 };
+
+    // Turn order & board modification scope
+    if draw() < 0.50 {
         ruleset.turn_order_mode = TurnOrderMode::ChoicePerTurn;
     }
-
-    let r_scope = draw();
-    if r_scope < 0.22 {
+    if draw() < 0.65 {
         ruleset.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
-    } else if r_scope < 0.34 {
-        ruleset.board_modify_scope = BoardModifyScope::AdjacentToSelf;
     }
-    if draw() < 0.16 {
-        ruleset.placement_scope = BoardModifyScope::AdjacentToAnyPlayer;
+    if draw() < 0.15 {
+        ruleset.sabotage_cooldown_turns = 1;
     }
 
-    if draw() < 0.26 {
-        ruleset.avatar_single_power_goal = true;
-        ruleset.avatar_ability_charges = if draw() < 0.7 { 1 } else { 2 };
-    } else if draw() < 0.16 {
-        ruleset.avatar_ability_charges = 1;
+    // Dead-end & Void mechanics
+    let vb = draw();
+    if vb < 0.34 {
+        ruleset.void_behavior = VoidBehavior::KeepGoal;
+    } else if vb < 0.68 {
+        ruleset.void_behavior = VoidBehavior::OptionalSwap;
+    }
+    if draw() < 0.45 {
+        ruleset.hazard_move_mode = HazardMoveMode::Ricochet;
     }
 
-    if draw() < 0.22 {
-        ruleset.sabotage_cooldown_turns = if draw() < 0.65 { 1 } else { 2 };
-    }
-
-    let r_conn = draw();
-    if r_conn < 0.14 {
-        ruleset.connectivity_mode = ConnectivityMode::AllCards;
-    } else if r_conn < 0.18 {
-        ruleset.connectivity_mode = ConnectivityMode::SingleComponent;
-    }
-
-    if !ruleset.infinite_playmat && draw() < 0.16 {
-        ruleset.board_radius_limit = Some(if draw() < 0.4 { 2 } else { 3 });
-        ruleset.placement_overflow_mode = if draw() < 0.5 {
-            PlacementOverflowMode::Stack
-        } else {
-            PlacementOverflowMode::ReplaceToDiscard
-        };
-    }
-
-    if draw() < 0.20 {
-        ruleset.allow_negative_scores = true;
-    }
-    if draw() < 0.28 {
-        let steps_choices = [3u8, 4u8, 5u8, 6u8];
-        ruleset.steps_per_move = steps_choices[(draw() * 4.0).floor() as usize];
-    }
-    if draw() < 0.22 {
-        let p_steps = [3u8, 4u8, 5u8, 6u8];
-        ruleset.gusto_steps = p_steps[(draw() * 4.0).floor() as usize];
-        ruleset.command_steps = p_steps[(draw() * 4.0).floor() as usize];
-    }
-    if draw() < 0.24 {
-        let match_opts = [1i16, 2, 3];
-        let mis_opts = [0i16, -1, -2];
-        ruleset.match_points = match_opts[(draw() * 3.0).floor() as usize];
-        ruleset.mismatch_points = mis_opts[(draw() * 3.0).floor() as usize];
-        // Keep scoring playable (avoid impossible negative-EV grinds where match < |mismatch|)
-        if ruleset.match_points + ruleset.mismatch_points < 0 {
-            ruleset.mismatch_points = -ruleset.match_points;
+    // 16-Power Reworks (ensure Sanctuary is never duplicated on both Deviance and Know-How simultaneously)
+    let sanc_roll = draw();
+    if sanc_roll < 0.35 {
+        ruleset.know_how_mode = KnowHowMode::Sanctuary;
+        if draw() < 0.50 {
+            ruleset.deviance_mode = DevianceMode::SwapNoRotate;
+        }
+    } else if sanc_roll < 0.70 {
+        ruleset.deviance_mode = DevianceMode::Sanctuary;
+        if draw() < 0.50 {
+            ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
+        }
+    } else {
+        if draw() < 0.50 {
+            ruleset.deviance_mode = DevianceMode::SwapNoRotate;
+        }
+        if draw() < 0.50 {
+            ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
         }
     }
-    if ruleset.avatar_single_power_goal {
-        // Single-power avatar goals match half as often; keep match >= 2, mismatch >= -1, target <= 7
-        ruleset.match_points = ruleset.match_points.max(2);
-        ruleset.mismatch_points = ruleset.mismatch_points.max(-1);
-        target_points = target_points.min(7);
+
+    let luck_roll = draw();
+    if luck_roll < 0.35 {
+        ruleset.luck_mode = LuckMode::Draw2Keep3;
+    } else if luck_roll < 0.72 {
+        ruleset.luck_mode = LuckMode::Draw3Keep3;
     }
-    if draw() < 0.20 {
-        let dep = [0i16, -1, -2];
-        ruleset.dead_end_penalty = dep[(draw() * 3.0).floor() as usize];
+
+    if draw() < 0.50 {
+        ruleset.command_mode = CommandMode::PositionalOnly;
     }
-    if draw() < 0.18 {
-        let vp = [-1i16, 0, 1];
-        ruleset.void_points = vp[(draw() * 3.0).floor() as usize];
+    if draw() < 0.50 {
+        ruleset.command_steps = 3;
     }
-    if draw() < 0.22 {
-        let hs = [3u8, 4u8, 5u8, 6u8];
-        let picked_hs = hs[(draw() * 4.0).floor() as usize];
-        // Keep initial hand safe for smaller subset decks
-        ruleset.initial_hand_size = if is_power_subset_bucket {
-            picked_hs.min(5)
-        } else {
-            picked_hs
+
+    // Play Mat (25% of mixes — identical base rules, varying only rim loop density)
+    if draw() < 0.25 {
+        ruleset.infinite_playmat = true;
+        ruleset.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+        ruleset.playmat_rim_mode = match (draw() * 4.0).floor() as usize {
+            0 => PlaymatRimMode::Full18Loops,
+            1 => PlaymatRimMode::Half9Loops,
+            2 => PlaymatRimMode::SixLoops,
+            _ => PlaymatRimMode::NoLoops,
         };
     }
-    if draw() < 0.18 {
-        let ld = [2u8, 3, 4, 5];
-        ruleset.luck_draw_count = ld[(draw() * 4.0).floor() as usize];
+
+    // Occasional exhaustion & overdrive diversity
+    let ex_roll = draw();
+    if ex_roll < 0.12 {
+        ruleset.deck_exhaustion_mode = DeckExhaustionMode::NoReshuffleDraw;
+    } else if ex_roll < 0.20 {
+        ruleset.overdrive_mode = OverdriveMode::BonusMatchPoint;
+    } else if ex_roll < 0.26 {
+        ruleset.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
     }
-    if draw() < 0.14 {
-        ruleset.power_chain_mode = if draw() < 0.5 {
-            PowerChainMode::NoRepeatSource
-        } else {
-            PowerChainMode::MaxDepth
-        };
+
+    // Light auxiliary coverage for remaining OOD ruleset knobs (omit slow AllCards connectivity)
+    if !ruleset.infinite_playmat && draw() < 0.08 {
+        ruleset.board_radius_limit = Some(3);
+        ruleset.placement_overflow_mode = PlacementOverflowMode::Stack;
     }
-    if draw() < 0.14 {
+    if draw() < 0.08 {
+        ruleset.power_chain_mode = PowerChainMode::NoRepeatSource;
+    }
+    if draw() < 0.08 {
         ruleset.stealth_scoring = StealthScoring::DestinationOnly;
     }
-    if draw() < 0.12 {
+    if draw() < 0.08 {
         ruleset.command_controller = CommandController::TargetPlayer;
     }
-    if draw() < 0.12 {
-        ruleset.reorient_must_flip = false;
-    }
-    if draw() < 0.12 {
-        ruleset.command_can_win_on_other_turn = false;
-    }
-    if draw() < 0.10 {
+    if draw() < 0.08 {
         ruleset.deadlock_mode = DeadlockMode::FallbackPlace;
     }
-    if draw() < 0.10 {
-        ruleset.void_on_empty_deck = if draw() < 0.5 {
-            VoidOnEmptyDeck::DrawDiscard
-        } else {
-            VoidOnEmptyDeck::NoGoal
-        };
+    if draw() < 0.08 {
+        ruleset.void_on_empty_deck = VoidOnEmptyDeck::DrawDiscard;
     }
 
     let power_subset = if is_power_subset_bucket {
-        // Include dedicated low-sabotage/sabotage-free subsets + arbitrary 9..=15 power decks!
-        let min_k = if player_count >= 5 { 11usize } else { 9usize };
-        if draw() < 0.25 && player_count <= 4 {
-            // Sabotage-free (all 9 non-sabotage powers + 0..3 extra)
-            let mut non_sab: Vec<Power> = Power::ALL
-                .iter()
-                .copied()
-                .filter(|p| !p.is_sabotage())
-                .collect();
-            let mut sab: Vec<Power> = Power::ALL
-                .iter()
-                .copied()
-                .filter(|p| p.is_sabotage())
-                .collect();
-            let extra = ((draw() * 3.0).floor() as usize).min(sab.len());
-            shuffle_in_place(&mut sab, &mut rng);
-            non_sab.extend_from_slice(&sab[..extra]);
-            Some(non_sab)
-        } else {
-            let k = min_k + ((draw() * ((16 - min_k) as f64)).floor() as usize);
-            let mut all_p = Power::ALL.to_vec();
-            shuffle_in_place(&mut all_p, &mut rng);
-            all_p.truncate(k.clamp(min_k, 15));
-            Some(all_p)
-        }
-    } else if draw() < 0.15 {
-        // Also occasionally disable 1..=3 powers on a full 16-power deck
-        let cnt = 1 + ((draw() * 3.0).floor() as usize).min(2);
-        for _ in 0..cnt {
-            let p = Power::ALL[(draw() * 16.0).floor() as usize];
-            ruleset.disabled_powers_mask |= p.bit();
-        }
-        None
+        let min_k = 12usize;
+        let k = min_k + ((draw() * ((16 - min_k) as f64)).floor() as usize);
+        let mut all_p = Power::ALL.to_vec();
+        shuffle_in_place(&mut all_p, &mut rng);
+        all_p.truncate(k.clamp(min_k, 15));
+        Some(all_p)
     } else {
         None
     };
-
-    // Guard deck size vs initial hand size for safety (need >= player_count * hand + 6 cards)
-    if let Some(ref sub) = power_subset {
-        let deck_cards = sub.len() * (sub.len() - 1) / 2;
-        let max_hand = ((deck_cards.saturating_sub(8)) / player_count).clamp(3, 6) as u8;
-        if ruleset.initial_hand_size > max_hand {
-            ruleset.initial_hand_size = max_hand;
-        }
-    }
 
     GameSpec {
         seed,
@@ -859,7 +811,7 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
 
 // --- Compact binary replay buffer persistence for resumable Round 0 -> Round N training ---
 
-const REPLAY_MAGIC: &[u8; 4] = b"LRB3";
+const REPLAY_MAGIC: &[u8; 4] = b"LRB4";
 
 pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std::io::Result<()> {
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);

@@ -48,7 +48,7 @@ enum Commands {
         eval_sims: usize,
         #[arg(long, default_value_t = 20)]
         eval_games: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v4-puct")]
+        #[arg(long, default_value = "checkpoints/generalist-v5-film")]
         checkpoint_dir: PathBuf,
         #[arg(long)]
         init_checkpoint: Option<PathBuf>,
@@ -244,9 +244,9 @@ fn main() {
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).expect("create output parent dir");
             }
-            std::fs::write(&out, &bytes).expect("write LAZ3 weights");
+            std::fs::write(&out, &bytes).expect("write LAZ4 weights");
             println!(
-                "Exported {} ({:.2} MB LAZ3 f16) -> {}",
+                "Exported {} ({:.2} MB LAZ4 f16) -> {}",
                 checkpoint.display(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
@@ -302,9 +302,9 @@ fn main() {
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).expect("create SWA output parent dir");
             }
-            std::fs::write(&out, &bytes).expect("write SWA LAZ3 weights");
+            std::fs::write(&out, &bytes).expect("write SWA LAZ4 weights");
             println!(
-                "SWA-averaged {} checkpoints ({:.2} MB LAZ3 f16) -> {}",
+                "SWA-averaged {} checkpoints ({:.2} MB LAZ4 f16) -> {}",
                 checkpoints.len(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()

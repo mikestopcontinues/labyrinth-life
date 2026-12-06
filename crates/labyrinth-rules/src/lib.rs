@@ -9,11 +9,11 @@ pub use labyrinth_deck::{
     RoleCandidate, TileLoop, TileType,
 };
 pub use types::{
-    append_triad_cards, default_canonical_deck, resolve_deck_cards, ActiveMoveContext, AfterMove,
-    CardDef, CommandController, CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
+    default_canonical_deck, resolve_deck_cards, ActiveMoveContext, AfterMove, CardDef,
+    CommandController, CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
     DevianceMode, EngineError, ExhaustionChoice, ExhaustionResume, ExplorerState, Facing,
-    GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord, KnowHowMode,
-    LuckMode, OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId,
-    PlayerState, PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec, RulesetConfig,
-    StealthScoring, TilePos, VoidOnEmptyDeck,
+    GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord,
+    KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode,
+    PlayerId, PlayerState, PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec,
+    RulesetConfig, StealthScoring, TilePos, VoidBehavior, VoidOnEmptyDeck,
 };

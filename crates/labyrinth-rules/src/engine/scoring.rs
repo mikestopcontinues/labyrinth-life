@@ -6,8 +6,8 @@ use super::{
 };
 use crate::types::{
     ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
-    GameOverReason, GamePhase, GameState, HexCoord, LuckMode, PlayerId, PlayerState,
-    TurnOrderMode, VoidOnEmptyDeck,
+    GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode, PlayerId,
+    PlayerState, TurnOrderMode, VoidOnEmptyDeck,
 };
 use labyrinth_deck::shuffle_with_rng;
 
@@ -43,10 +43,11 @@ pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
 }
 
 pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
-    if state.ruleset.luck_mode == LuckMode::DiscardAndDraw {
-        return;
-    }
-    let needed = (state.ruleset.luck_draw_count as usize).max(3);
+    let needed = match state.ruleset.luck_mode {
+        LuckMode::DiscardAndDraw => return,
+        LuckMode::Draw2Keep3 => 2,
+        LuckMode::Draw3Keep3 => 3,
+    };
     if state.draw_pile.len() >= needed || state.discard_pile.is_empty() {
         return;
     }
@@ -62,6 +63,17 @@ pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
     state.draw_pile.extend(shuffled);
     state.discard_pile.clear();
     state.telemetry.reshuffles += 1;
+}
+
+pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext) {
+    if state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet && mv.steps_remaining > 1 {
+        state.phase = GamePhase::Move(ActiveMoveContext {
+            steps_remaining: mv.steps_remaining - 1,
+            ..mv
+        });
+    } else {
+        finish_move_phase(state, mv);
+    }
 }
 
 pub(super) fn end_in_draw(state: &mut GameState, reason: GameOverReason) {
@@ -193,7 +205,7 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
     let p_idx = player_id as usize;
     match state.ruleset.void_on_empty_deck {
         VoidOnEmptyDeck::KeepGoal => {
-            finish_move_phase(state, mv);
+            finish_hazard_step(state, mv);
         }
         VoidOnEmptyDeck::DrawDiscard if !state.discard_pile.is_empty() => {
             let (mut shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
@@ -204,13 +216,13 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
             }
             state.discard_pile = shuffled;
             state.players[p_idx].goal_card_id = Some(new_goal);
-            finish_move_phase(state, mv);
+            finish_hazard_step(state, mv);
         }
         _ => {
             if let Some(old) = state.players[p_idx].goal_card_id.take() {
                 state.discard_pile.push(old);
             }
-            finish_move_phase(state, mv);
+            finish_hazard_step(state, mv);
         }
     }
 }
@@ -225,7 +237,7 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
                     state.discard_pile.push(old);
                 }
                 state.players[p_idx].goal_card_id = Some(new_goal);
-                finish_move_phase(state, mv);
+                finish_hazard_step(state, mv);
             } else {
                 resolve_void_on_empty_deck(state, player_id, mv);
             }
