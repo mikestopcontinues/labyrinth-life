@@ -126,15 +126,18 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Run Stage 1 (Scoring/Targets/Mechanisms), Stage 2 (PlayMat Rim/Overdrive), and Stage 3 (Power Reworks/Triads) Balance Lab
+    /// Run v6 Sanctuary 5-Variant Lab (Stage 1) and True 384-Config Full Factorial Matrix (Stage 2)
     BalanceLab {
         #[arg(long)]
         checkpoint: PathBuf,
-        /// `0` = all stages, `1` = Stage 1, `2` = Stage 2, `3` = Stage 3
-        #[arg(long, default_value_t = 0)]
+        /// `1` = 5-Variant Sanctuary Lab (40 configs), `2` = Full 384-Config Factorial (192 Open + 192 PlayMat)
+        #[arg(long, default_value_t = 1)]
         stage: u8,
-        #[arg(long, default_value_t = 16)]
+        #[arg(long, default_value_t = 8)]
         games: usize,
+        /// Sanctuary variant for Stage 2 full factorial (`self-or-perimeter`, `self-and-perimeter`, `perimeter-and-inhabitants`, `self-only`, `perimeter-only`)
+        #[arg(long, default_value = "self-and-perimeter")]
+        sanctuary_mode: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -314,10 +317,11 @@ fn main() {
             checkpoint,
             stage,
             games,
+            sanctuary_mode,
             out,
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
-            run_balance_lab(&net, stage, games, &out);
+            run_balance_lab(&net, stage, games, &sanctuary_mode, &out);
         }
     }
 }

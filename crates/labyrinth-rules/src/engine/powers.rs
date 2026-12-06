@@ -4,7 +4,8 @@ use super::actions::{
 };
 use super::scoring::{
     adjust_score, advance_turn, check_victory_after_score, draw_card_for_active_or_exhaust,
-    end_in_draw, ensure_draw_pile_for_luck, reshuffle_discard_if_needed, start_move_for_active,
+    end_in_draw, ensure_draw_pile_for_luck, finish_or_trim_hand, reshuffle_discard_if_needed,
+    start_move_for_active,
 };
 use super::{
     active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_coord_perimeter_shielded,
@@ -17,7 +18,7 @@ use crate::graph::{
 use crate::types::{
     ActiveMoveContext, AfterMove, CommandController, DevianceMode, EngineError, ExhaustionResume,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord, KnowHowMode,
-    LuckMode, PendingPowerContext, Power, PowerSourceKey, StealthScoring,
+    LuckMode, PendingPowerContext, Power, PowerSourceKey, SanctuaryMode, StealthScoring,
 };
 
 pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
@@ -43,14 +44,24 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
     }
 }
 
+pub(super) fn finish_after_power_no_draw(state: &mut GameState) {
+    let needs_post_play_move = !state.turn_moved
+        && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
+    if needs_post_play_move {
+        finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
+    } else {
+        finish_or_trim_hand(state, ExhaustionResume::EndTurn);
+    }
+}
+
 pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
     let needs_post_play_move = !state.turn_moved
         && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
     if is_greed_bonus {
         if needs_post_play_move {
-            start_move_for_active(state, AfterMove::EndTurn);
+            finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
         } else {
-            advance_turn(state);
+            finish_or_trim_hand(state, ExhaustionResume::EndTurn);
         }
     } else if needs_post_play_move {
         draw_card_for_active_or_exhaust(state, ExhaustionResume::AfterPlayMove);
@@ -70,18 +81,60 @@ fn apply_sanctuary_action(
         return Err(EngineError::InvalidAction("expected PowerSanctuary"));
     };
     let n = state.players.len() as u32;
-    if protect_perimeter {
-        let Some(ex) = state.players[a_idx].explorer else {
-            return Err(EngineError::IllegalTarget(
-                "no explorer for perimeter sanctuary",
-            ));
-        };
-        state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-        state.players[a_idx].perimeter_shield_until_turn = state.turn + n;
-        state.telemetry.sanctuary_perimeter_uses += 1;
-    } else {
-        state.players[a_idx].sabotage_immune_until_turn = state.turn + n;
-        state.telemetry.sanctuary_self_uses += 1;
+    let until = state.turn + n;
+    match state.ruleset.sanctuary_mode {
+        SanctuaryMode::SelfOrPerimeter => {
+            if protect_perimeter {
+                let Some(ex) = state.players[a_idx].explorer else {
+                    return Err(EngineError::IllegalTarget(
+                        "no explorer for perimeter sanctuary",
+                    ));
+                };
+                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+                state.players[a_idx].perimeter_shield_until_turn = until;
+                state.players[a_idx].perimeter_protects_inhabitants = false;
+                state.telemetry.sanctuary_perimeter_uses += 1;
+            } else {
+                state.players[a_idx].sabotage_immune_until_turn = until;
+                state.telemetry.sanctuary_self_uses += 1;
+            }
+        }
+        SanctuaryMode::SelfOnly => {
+            state.players[a_idx].sabotage_immune_until_turn = until;
+            state.telemetry.sanctuary_self_uses += 1;
+        }
+        SanctuaryMode::PerimeterOnly => {
+            let Some(ex) = state.players[a_idx].explorer else {
+                return Err(EngineError::IllegalTarget(
+                    "no explorer for perimeter sanctuary",
+                ));
+            };
+            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+            state.players[a_idx].perimeter_shield_until_turn = until;
+            state.players[a_idx].perimeter_protects_inhabitants = false;
+            state.telemetry.sanctuary_perimeter_uses += 1;
+        }
+        SanctuaryMode::SelfAndPerimeter => {
+            state.players[a_idx].sabotage_immune_until_turn = until;
+            state.telemetry.sanctuary_self_uses += 1;
+            if let Some(ex) = state.players[a_idx].explorer {
+                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+                state.players[a_idx].perimeter_shield_until_turn = until;
+                state.players[a_idx].perimeter_protects_inhabitants = false;
+                state.telemetry.sanctuary_perimeter_uses += 1;
+            }
+        }
+        SanctuaryMode::PerimeterAndInhabitants => {
+            let Some(ex) = state.players[a_idx].explorer else {
+                return Err(EngineError::IllegalTarget(
+                    "no explorer for perimeter sanctuary",
+                ));
+            };
+            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+            state.players[a_idx].perimeter_shield_until_turn = until;
+            state.players[a_idx].perimeter_protects_inhabitants = true;
+            state.telemetry.sanctuary_perimeter_uses += 1;
+        }
     }
     finish_after_power(state, is_greed_bonus);
     Ok(())
@@ -354,9 +407,6 @@ pub(super) fn apply_power_action(
                 || is_coord_perimeter_shielded(state, coord_b)
                 || !is_coord_in_scope(state, coord_a, scope, &inhabited)
                 || !is_coord_in_scope(state, coord_b, scope, &inhabited)
-                || (state.ruleset.deviance_mode == DevianceMode::SwapNoRotate
-                    && (rotation_a != state.board[&coord_a].rotation
-                        || rotation_b != state.board[&coord_b].rotation))
             {
                 return Err(EngineError::IllegalTarget("invalid deviance targets"));
             }
@@ -453,6 +503,9 @@ pub(super) fn apply_power_action(
             state.board = nb;
             state.discard_pile.push(removed_id);
             if state.ruleset.know_how_mode == KnowHowMode::RemoveAndDraw {
+                // Respect the 3-card hand cap: draw 1 bonus card now, and trim back to 3 after
+                // the normal end-of-turn / post-play draw!
+                state.pending_hand_trim = true;
                 draw_card_for_active_or_exhaust(
                     state,
                     ExhaustionResume::PhilosophyDraw { is_greed_bonus },
@@ -511,7 +564,8 @@ pub(super) fn apply_power_action(
                     new_hand.extend_from_slice(&old_hand[h..]);
                 }
                 state.players[a_idx].hand = new_hand;
-                finish_after_power(state, is_greed_bonus);
+                // Keep-3 already refilled the player's hand to 3 — skip the duplicate end-of-turn draw!
+                finish_after_power_no_draw(state);
                 Ok(())
             }
         },

@@ -91,6 +91,7 @@ export const getActingPlayerIndex = (state: GameState): number => {
     case 'play-card':
     case 'choose-power':
     case 'resolve-power':
+    case 'trim-hand':
       return state.activePlayerIndex;
     case 'draw-exhausted':
       return state.phase.deciderPlayerId;

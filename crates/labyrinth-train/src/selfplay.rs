@@ -17,8 +17,8 @@ use labyrinth_rules::types::{
     resolve_deck_cards, BoardModifyScope, CardDef, CommandController, CommandMode,
     ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode, GamePhase, GameState,
     HazardMoveMode, KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode, PlayerId,
-    PlaymatRimMode, Power, PowerChainMode, RulesetConfig, StealthScoring, TurnOrderMode,
-    VoidBehavior, VoidOnEmptyDeck,
+    PlaymatRimMode, Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring,
+    TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -144,14 +144,28 @@ pub fn sample_generalist_game_spec(
         };
     }
 
-    // Helper for v5 base (`+3` match + `AdjacentToAnyPlayer`)
-    let mk_v5_base = |d: &mut dyn FnMut() -> f64| -> RulesetConfig {
+    // Helper to sample one of the 5 Sanctuary variants uniformly
+    let pick_sanc = |d: &mut dyn FnMut() -> f64| -> SanctuaryMode {
+        match (d() * 5.0).floor() as usize {
+            0 => SanctuaryMode::SelfOrPerimeter,
+            1 => SanctuaryMode::SelfAndPerimeter,
+            2 => SanctuaryMode::PerimeterAndInhabitants,
+            3 => SanctuaryMode::SelfOnly,
+            _ => SanctuaryMode::PerimeterOnly,
+        }
+    };
+
+    // Helper for v6 base (`+3` match + Mike's 4 focal hazard profiles)
+    let mk_v6_base = |d: &mut dyn FnMut() -> f64| -> RulesetConfig {
         let mut r = RulesetConfig::canonical();
         r.match_points = 3;
-        r.mismatch_points = if d() < 0.5 { -1 } else { 0 };
-        r.dead_end_penalty = if d() < 0.5 { -1 } else { 0 };
-        r.void_points = if d() < 0.5 { -1 } else { 0 };
-        if d() < 0.65 {
+        match (d() * 4.0).floor() as usize {
+            0 => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = 0; }
+            1 => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = -1; }
+            2 => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = 0; }
+            _ => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = -1; }
+        }
+        if d() < 0.50 {
             r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
         }
         if d() < 0.50 {
@@ -160,44 +174,42 @@ pub fn sample_generalist_game_spec(
         r
     };
 
-    // 25% crisp v5 spotlights so every new mechanic gets unentangled gradient signal!
+    // 25% crisp v6 spotlights across all 5 Sanctuary modes, 3-card Know-How, Void/Ricochet, PlayMat
     if bucket < 0.50 {
-        let spot = (draw() * 12.0).floor() as usize;
-        let mut r = mk_v5_base(&mut draw);
+        let spot = (draw() * 11.0).floor() as usize;
+        let mut r = mk_v6_base(&mut draw);
         let tp = if matches!(r.turn_order_mode, TurnOrderMode::ChoicePerTurn) {
-            if draw() < 0.5 { 11 } else { 13 }
-        } else if draw() < 0.5 {
+            13
+        } else if r.dead_end_penalty < 0 {
             9
         } else {
             11
         };
         match spot {
-            0 => r.know_how_mode = KnowHowMode::Sanctuary,
-            1 => r.deviance_mode = DevianceMode::Sanctuary,
-            2 => r.deviance_mode = DevianceMode::SwapNoRotate,
-            3 => r.know_how_mode = KnowHowMode::RemoveAndDraw,
-            4 => r.luck_mode = LuckMode::Draw2Keep3,
-            5 => r.luck_mode = LuckMode::Draw3Keep3,
-            6 => {
-                r.command_mode = CommandMode::PositionalOnly;
-                r.command_steps = if draw() < 0.5 { 3 } else { 5 };
+            0 | 1 => {
+                r.know_how_mode = KnowHowMode::Sanctuary;
+                r.sanctuary_mode = pick_sanc(&mut draw);
             }
+            2 | 3 => {
+                r.deviance_mode = DevianceMode::Sanctuary;
+                r.sanctuary_mode = pick_sanc(&mut draw);
+                r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            }
+            4 => r.know_how_mode = KnowHowMode::RemoveAndDraw,
+            5 => r.luck_mode = LuckMode::Draw2Keep3,
+            6 => r.luck_mode = LuckMode::Draw3Keep3,
             7 => {
-                r.command_mode = CommandMode::Canonical;
+                r.command_mode = CommandMode::PositionalOnly;
                 r.command_steps = 3;
             }
-            8 => r.void_behavior = VoidBehavior::KeepGoal,
-            9 => r.void_behavior = VoidBehavior::OptionalSwap,
-            10 => r.hazard_move_mode = HazardMoveMode::Ricochet,
+            8 => r.void_behavior = VoidBehavior::OptionalSwap,
+            9 => r.hazard_move_mode = HazardMoveMode::Ricochet,
             _ => {
-                // Play Mat with identical base rules (9L / 0L / 18L)
                 r.infinite_playmat = true;
                 r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
-                r.playmat_rim_mode = match (draw() * 3.0).floor() as usize {
-                    0 => PlaymatRimMode::Full18Loops,
-                    1 => PlaymatRimMode::Half9Loops,
-                    _ => PlaymatRimMode::NoLoops,
-                };
+                r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+                r.know_how_mode = KnowHowMode::Sanctuary;
+                r.sanctuary_mode = pick_sanc(&mut draw);
             }
         }
         return GameSpec {
@@ -209,84 +221,60 @@ pub fn sample_generalist_game_spec(
         };
     }
 
-    // 38% full v5 combinatorial 16-power mixes + 12% OOD subset robustness anchor
-    let is_power_subset_bucket = bucket >= 0.88;
+    // 40% full v6 combinatorial 16-power mixes + 10% OOD subset robustness anchor
+    let is_power_subset_bucket = bucket >= 0.90;
 
-    let targets = [9i16, 10, 11, 12, 13, 14, 15];
-    let target_points = targets[(draw() * targets.len() as f64).floor() as usize];
-
-    let mut ruleset = RulesetConfig::canonical();
-    ruleset.match_points = 3;
-    // Uniform coverage of all 8 `{0, -1}^3` hazard penalty combinations!
-    ruleset.mismatch_points = if draw() < 0.5 { -1 } else { 0 };
-    ruleset.dead_end_penalty = if draw() < 0.5 { -1 } else { 0 };
-    ruleset.void_points = if draw() < 0.5 { -1 } else { 0 };
-
-    // Turn order & board modification scope
-    if draw() < 0.50 {
-        ruleset.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    }
-    if draw() < 0.65 {
-        ruleset.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
-    }
-    if draw() < 0.15 {
-        ruleset.sabotage_cooldown_turns = 1;
-    }
+    let mut ruleset = mk_v6_base(&mut draw);
+    let target_points = if ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn {
+        [11i16, 13, 13, 15][(draw() * 4.0).floor() as usize]
+    } else if ruleset.dead_end_penalty < 0 {
+        [9i16, 9, 10, 11][(draw() * 4.0).floor() as usize]
+    } else {
+        [9i16, 11, 11, 13][(draw() * 4.0).floor() as usize]
+    };
 
     // Dead-end & Void mechanics
-    let vb = draw();
-    if vb < 0.34 {
-        ruleset.void_behavior = VoidBehavior::KeepGoal;
-    } else if vb < 0.68 {
+    if draw() < 0.50 {
         ruleset.void_behavior = VoidBehavior::OptionalSwap;
     }
-    if draw() < 0.45 {
+    if draw() < 0.50 {
         ruleset.hazard_move_mode = HazardMoveMode::Ricochet;
     }
 
-    // 16-Power Reworks (ensure Sanctuary is never duplicated on both Deviance and Know-How simultaneously)
+    // 16-Power Reworks across all 5 Sanctuary modes (never duplicate Sanctuary on both powers)
     let sanc_roll = draw();
-    if sanc_roll < 0.35 {
+    if sanc_roll < 0.40 {
         ruleset.know_how_mode = KnowHowMode::Sanctuary;
-        if draw() < 0.50 {
-            ruleset.deviance_mode = DevianceMode::SwapNoRotate;
-        }
-    } else if sanc_roll < 0.70 {
+        ruleset.sanctuary_mode = pick_sanc(&mut draw);
+    } else if sanc_roll < 0.80 {
         ruleset.deviance_mode = DevianceMode::Sanctuary;
-        if draw() < 0.50 {
+        ruleset.sanctuary_mode = pick_sanc(&mut draw);
+        if draw() < 0.70 {
             ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
         }
-    } else {
-        if draw() < 0.50 {
-            ruleset.deviance_mode = DevianceMode::SwapNoRotate;
-        }
-        if draw() < 0.50 {
-            ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
-        }
+    } else if draw() < 0.50 {
+        ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
     }
 
     let luck_roll = draw();
-    if luck_roll < 0.35 {
+    if luck_roll < 0.60 {
         ruleset.luck_mode = LuckMode::Draw2Keep3;
-    } else if luck_roll < 0.72 {
+    } else if luck_roll < 0.80 {
         ruleset.luck_mode = LuckMode::Draw3Keep3;
     }
 
-    if draw() < 0.50 {
+    if draw() < 0.65 {
         ruleset.command_mode = CommandMode::PositionalOnly;
-    }
-    if draw() < 0.50 {
         ruleset.command_steps = 3;
     }
 
-    // Play Mat (25% of mixes — identical base rules, varying only rim loop density)
-    if draw() < 0.25 {
+    // Play Mat (40% of mixes — identical base rules, focused on 9L + 18L + 0L)
+    if draw() < 0.40 {
         ruleset.infinite_playmat = true;
         ruleset.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
         ruleset.playmat_rim_mode = match (draw() * 4.0).floor() as usize {
             0 => PlaymatRimMode::Full18Loops,
-            1 => PlaymatRimMode::Half9Loops,
-            2 => PlaymatRimMode::SixLoops,
+            1 | 2 => PlaymatRimMode::Half9Loops,
             _ => PlaymatRimMode::NoLoops,
         };
     }

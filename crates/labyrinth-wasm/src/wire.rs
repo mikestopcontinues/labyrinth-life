@@ -7,8 +7,8 @@ use labyrinth_rules::types::{
     ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason,
     GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord, KnowHowMode, LuckMode,
     OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState,
-    PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, RulesetConfig, StealthScoring, TilePos,
-    TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode,
+    StealthScoring, TilePos, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -232,6 +232,8 @@ pub struct WirePlayerState {
     pub perimeter_shield_coord: Option<HexCoord>,
     #[serde(default)]
     pub perimeter_shield_until_turn: u32,
+    #[serde(default)]
+    pub perimeter_protects_inhabitants: bool,
 }
 
 fn default_playmat_rim_mode() -> PlaymatRimMode {
@@ -248,6 +250,10 @@ fn default_deviance_mode() -> DevianceMode {
 
 fn default_know_how_mode() -> KnowHowMode {
     KnowHowMode::RemoveOnly
+}
+
+fn default_sanctuary_mode() -> SanctuaryMode {
+    SanctuaryMode::SelfOrPerimeter
 }
 
 fn default_luck_mode() -> LuckMode {
@@ -307,6 +313,8 @@ pub struct WireRulesetConfig {
     pub deviance_mode: DevianceMode,
     #[serde(default = "default_know_how_mode")]
     pub know_how_mode: KnowHowMode,
+    #[serde(default = "default_sanctuary_mode")]
+    pub sanctuary_mode: SanctuaryMode,
     #[serde(default = "default_luck_mode")]
     pub luck_mode: LuckMode,
     #[serde(default = "default_command_mode")]
@@ -366,6 +374,7 @@ impl WireRulesetConfig {
             overdrive_mode: self.overdrive_mode,
             deviance_mode: self.deviance_mode,
             know_how_mode: self.know_how_mode,
+            sanctuary_mode: self.sanctuary_mode,
             luck_mode: self.luck_mode,
             command_mode: self.command_mode,
             void_behavior: self.void_behavior,
@@ -588,6 +597,8 @@ pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     ResolvePower { pending: WirePendingPowerContext, is_greed_bonus: bool },
     #[serde(rename_all = "camelCase")]
+    TrimHand { max_hand: u8, resume: WireExhaustionResume },
+    #[serde(rename_all = "camelCase")]
     DrawExhausted { decider_player_id: PlayerId, resume: WireExhaustionResume },
     #[serde(rename_all = "camelCase")]
     GameOver { winner_ids: Vec<PlayerId>, reason: String },
@@ -630,6 +641,8 @@ pub struct WireGameState {
     pub turn_played_card: bool,
     #[serde(default)]
     pub turn_used_avatar: bool,
+    #[serde(default)]
+    pub pending_hand_trim: bool,
     #[serde(default)]
     pub bonus_move_steps: u8,
     pub phase: WireGamePhase,
@@ -697,6 +710,8 @@ pub enum WireGameAction {
     PowerGreed,
     #[serde(rename_all = "camelCase")]
     PowerLust { hand_card_id: CardId, power: Power },
+    #[serde(rename_all = "camelCase")]
+    DiscardHandCard { card_id: CardId },
     #[serde(rename_all = "camelCase")]
     ChooseExhaustion { mode: WireExhaustionModeChoice },
 }
@@ -774,6 +789,7 @@ impl WireGameAction {
             GameAction::PowerLust { hand_card_id, power } => {
                 Self::PowerLust { hand_card_id, power }
             }
+            GameAction::DiscardHandCard { card_id } => Self::DiscardHandCard { card_id },
             GameAction::ChooseExhaustion { mode } => Self::ChooseExhaustion {
                 mode: match mode {
                     ExhaustionChoice::SuddenDeath => WireExhaustionModeChoice::SuddenDeath,
@@ -865,6 +881,7 @@ impl WireGameAction {
                 hand_card_id: *hand_card_id,
                 power: *power,
             },
+            Self::DiscardHandCard { card_id } => GameAction::DiscardHandCard { card_id: *card_id },
             Self::ChooseExhaustion { mode } => GameAction::ChooseExhaustion {
                 mode: match mode {
                     WireExhaustionModeChoice::SuddenDeath => ExhaustionChoice::SuddenDeath,
@@ -933,6 +950,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             sabotage_immune_until_turn: p.sabotage_immune_until_turn,
             perimeter_shield_coord: p.perimeter_shield_coord,
             perimeter_shield_until_turn: p.perimeter_shield_until_turn,
+            perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
         });
     }
     let phase = match &ws.phase {
@@ -971,6 +989,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             pending: pending.to_core()?,
             is_greed_bonus: *is_greed_bonus,
         },
+        WireGamePhase::TrimHand { max_hand, resume } => GamePhase::TrimHand {
+            max_hand: *max_hand,
+            resume: resume.to_core(),
+        },
         WireGamePhase::DrawExhausted {
             decider_player_id,
             resume,
@@ -999,6 +1021,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         turn_moved: ws.turn_moved,
         turn_played_card: ws.turn_played_card,
         turn_used_avatar: ws.turn_used_avatar,
+        pending_hand_trim: ws.pending_hand_trim,
         bonus_move_steps: ws.bonus_move_steps,
         phase,
         telemetry: GameTelemetry::default(),
@@ -1040,6 +1063,7 @@ pub fn core_state_to_wire(
                 sabotage_immune_until_turn: p.sabotage_immune_until_turn,
                 perimeter_shield_coord: p.perimeter_shield_coord,
                 perimeter_shield_until_turn: p.perimeter_shield_until_turn,
+                perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
             }
         })
         .collect();
@@ -1081,6 +1105,10 @@ pub fn core_state_to_wire(
         } => WireGamePhase::ResolvePower {
             pending: WirePendingPowerContext::from_core(pending),
             is_greed_bonus: *is_greed_bonus,
+        },
+        GamePhase::TrimHand { max_hand, resume } => WireGamePhase::TrimHand {
+            max_hand: *max_hand,
+            resume: WireExhaustionResume::from_core(*resume),
         },
         GamePhase::DrawExhausted {
             decider_player_id,
@@ -1133,6 +1161,7 @@ pub fn core_state_to_wire(
         turn_moved: core.turn_moved,
         turn_played_card: core.turn_played_card,
         turn_used_avatar: core.turn_used_avatar,
+        pending_hand_trim: core.pending_hand_trim,
         bonus_move_steps: core.bonus_move_steps,
         phase,
         events,

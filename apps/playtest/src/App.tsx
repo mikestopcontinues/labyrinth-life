@@ -830,6 +830,8 @@ export function App() {
         return `Turn ${s.turn} · Choose Power`;
       case 'resolve-power':
         return `Turn ${s.turn} · Resolve ${s.phase.pending.power.toUpperCase()}`;
+      case 'trim-hand':
+        return `Turn ${s.turn} · Trim Hand to ${s.phase.maxHand} Cards`;
       case 'draw-exhausted':
         return `Turn ${s.turn} · Deck Empty!`;
       case 'game-over':
@@ -1158,6 +1160,29 @@ export function App() {
                   </div>
                 </Show>
 
+                {/* TRIM HAND */}
+                <Show when={state().phase.kind === 'trim-hand'}>
+                  <div class="btn-group">
+                    <span>Hand limit reached — choose 1 card to discard:</span>
+                    <For
+                      each={legalActions().filter(
+                        (a): a is Extract<GameAction, { type: 'discard-hand-card' }> =>
+                          a.type === 'discard-hand-card',
+                      )}
+                    >
+                      {(act) => {
+                        const card = state().cardsById[act.cardId];
+                        return (
+                          <button type="button" class="btn-secondary" onClick={() => dispatch(act)}>
+                            Discard {card?.roleName ?? `#${act.cardId}`} (
+                            {card ? `${card.powers[0]}/${card.powers[1]}` : ''})
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+
                 {/* CHOOSE POWER */}
                 <Show when={state().phase.kind === 'choose-power'}>
                   <div class="btn-group">
@@ -1221,24 +1246,37 @@ export function App() {
                           </Show>
 
                           <Show when={hasSanctuaryActions()}>
-                            <span>Choose Sanctuary shield until your next turn:</span>
+                            <span>Activate Sanctuary shield until your next turn:</span>
                             <For
                               each={legalActions().filter(
                                 (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
                                   a.type === 'power-sanctuary',
                               )}
                             >
-                              {(act) => (
-                                <button
-                                  type="button"
-                                  class="btn-primary"
-                                  onClick={() => dispatch(act)}
-                                >
-                                  {act.protectPerimeter
-                                    ? 'Protect Adjacent Ring (No Board Mutation)'
-                                    : 'Protect Self (Immune to Charm/Command)'}
-                                </button>
-                              )}
+                              {(act) => {
+                                const sm = state().ruleset.sanctuaryMode ?? 'self-or-perimeter';
+                                const label =
+                                  sm === 'self-and-perimeter'
+                                    ? 'Protect Self + 7-Card Perimeter'
+                                    : sm === 'perimeter-and-inhabitants'
+                                      ? 'Protect 7-Card Perimeter + All Inhabitants'
+                                      : sm === 'self-only'
+                                        ? 'Protect Self (Immune to Charm/Command)'
+                                        : sm === 'perimeter-only'
+                                          ? 'Protect 7-Card Perimeter (No Board Mutation)'
+                                          : act.protectPerimeter
+                                            ? 'Protect Adjacent Ring (No Board Mutation)'
+                                            : 'Protect Self (Immune to Charm/Command)';
+                                return (
+                                  <button
+                                    type="button"
+                                    class="btn-primary"
+                                    onClick={() => dispatch(act)}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              }}
                             </For>
                           </Show>
 

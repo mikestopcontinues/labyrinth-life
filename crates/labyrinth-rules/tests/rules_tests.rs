@@ -224,51 +224,57 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
 }
 
 #[test]
-fn v5_power_reworks_and_void_hazard_modes_preserve_all_invariants() {
+fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
     use labyrinth_rules::{
-        CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode, VoidBehavior,
+        CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode, SanctuaryMode,
+        VoidBehavior,
     };
 
     let cases: Vec<(&str, RulesetConfig)> = vec![
-        ("sanctuary-dev", {
+        ("sanc-self-or-perim", {
             let mut r = RulesetConfig::canonical();
             r.deviance_mode = DevianceMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::SelfOrPerimeter;
             r.match_points = 3;
             r
         }),
-        ("sanctuary-kh", {
+        ("sanc-self-and-perim", {
             let mut r = RulesetConfig::canonical();
             r.know_how_mode = KnowHowMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
             r.match_points = 3;
             r
         }),
-        ("deviance-no-rotate", {
+        ("sanc-perim-inhabitants", {
             let mut r = RulesetConfig::canonical();
-            r.deviance_mode = DevianceMode::SwapNoRotate;
+            r.know_how_mode = KnowHowMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
             r.match_points = 3;
             r
         }),
-        ("kh-remove-draw", {
+        ("sanc-self-only", {
+            let mut r = RulesetConfig::canonical();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::SelfOnly;
+            r.match_points = 3;
+            r
+        }),
+        ("sanc-perim-only", {
+            let mut r = RulesetConfig::canonical();
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::PerimeterOnly;
+            r.match_points = 3;
+            r
+        }),
+        ("kh-remove-draw-keep3", {
             let mut r = RulesetConfig::canonical();
             r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.luck_mode = LuckMode::Draw2Keep3;
             r
         }),
         ("luck-draw2-keep3", {
             let mut r = RulesetConfig::canonical();
             r.luck_mode = LuckMode::Draw2Keep3;
-            r
-        }),
-        ("luck-draw3-keep3", {
-            let mut r = RulesetConfig::canonical();
-            r.luck_mode = LuckMode::Draw3Keep3;
-            r
-        }),
-        ("void-keep-ricochet", {
-            let mut r = RulesetConfig::canonical();
-            r.match_points = 3;
-            r.void_points = -1;
-            r.void_behavior = VoidBehavior::KeepGoal;
-            r.hazard_move_mode = HazardMoveMode::Ricochet;
             r
         }),
         ("void-optional-ricochet-full", {
@@ -282,6 +288,7 @@ fn v5_power_reworks_and_void_hazard_modes_preserve_all_invariants() {
             r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
             r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
             r.deviance_mode = DevianceMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
             r.know_how_mode = KnowHowMode::RemoveAndDraw;
             r.luck_mode = LuckMode::Draw2Keep3;
             r.command_mode = CommandMode::PositionalOnly;
@@ -291,7 +298,8 @@ fn v5_power_reworks_and_void_hazard_modes_preserve_all_invariants() {
     ];
 
     for (name, rs) in cases {
-        let mut state = create_game(&format!("v5-{name}"), 4, 11, rs, None);
+        let check_3_cap = rs.know_how_mode == KnowHowMode::RemoveAndDraw;
+        let mut state = create_game(&format!("v6-{name}"), 4, 11, rs, None);
         let mut rng = 0xBEEF_CAFEu32;
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 700 {
@@ -305,6 +313,26 @@ fn v5_power_reworks_and_void_hazard_modes_preserve_all_invariants() {
                 .unwrap_or_else(|e| panic!("{name} rejected legal action {act:?}: {e:?}"));
             let inv = validate_invariants(&state);
             assert!(inv.is_empty(), "{name} invariant violation at step {steps}: {inv:?}");
+            // Verify Know-How RemoveAndDraw strictly respects the 3-card hand cap once setup completes!
+            if check_3_cap
+                && state.turn > 0
+                && !matches!(
+                    state.phase,
+                    GamePhase::TrimHand { .. }
+                        | GamePhase::ResolvePower { .. }
+                        | GamePhase::PlayCard { is_greed_bonus: true, .. }
+                )
+            {
+                for p in &state.players {
+                    assert!(
+                        p.hand.len() <= 3,
+                        "{name} exceeded 3-card hand cap at turn {} phase {:?}: hand.len()={}",
+                        state.turn,
+                        state.phase,
+                        p.hand.len()
+                    );
+                }
+            }
             steps += 1;
         }
     }

@@ -12,7 +12,7 @@ use crate::types::{
     AfterMove, AvatarAbility, BoardModifyScope, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
     DevianceMode, ExhaustionChoice, Facing, GameAction, GamePhase, GameState, HexCoord,
     KnowHowMode, LuckMode, PendingPowerContext, Power, PowerChainMode, PowerSourceKey,
-    RulesetConfig, TurnOrderChoice,
+    RulesetConfig, SanctuaryMode, TurnOrderChoice,
 };
 use labyrinth_deck::{CardId, EdgeIdx};
 
@@ -362,6 +362,46 @@ fn emit_luck_keep_masks(
     }
 }
 
+fn push_sanctuary_actions(
+    state: &GameState,
+    has_explorer: bool,
+    actions: &mut Vec<GameAction>,
+    limit: usize,
+) {
+    if actions.len() >= limit {
+        return;
+    }
+    match state.ruleset.sanctuary_mode {
+        SanctuaryMode::SelfOrPerimeter => {
+            actions.push(GameAction::PowerSanctuary {
+                protect_perimeter: false,
+            });
+            if has_explorer && actions.len() < limit {
+                actions.push(GameAction::PowerSanctuary {
+                    protect_perimeter: true,
+                });
+            }
+        }
+        SanctuaryMode::SelfOnly => {
+            actions.push(GameAction::PowerSanctuary {
+                protect_perimeter: false,
+            });
+        }
+        SanctuaryMode::PerimeterOnly | SanctuaryMode::PerimeterAndInhabitants => {
+            if has_explorer {
+                actions.push(GameAction::PowerSanctuary {
+                    protect_perimeter: true,
+                });
+            }
+        }
+        SanctuaryMode::SelfAndPerimeter => {
+            actions.push(GameAction::PowerSanctuary {
+                protect_perimeter: has_explorer,
+            });
+        }
+    }
+}
+
 pub(super) fn get_legal_power_actions(
     state: &GameState,
     pending: &PendingPowerContext,
@@ -566,16 +606,8 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Deviance => {
             if state.ruleset.deviance_mode == DevianceMode::Sanctuary {
-                actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: false,
-                });
-                if active.explorer.is_some() && actions.len() < limit {
-                    actions.push(GameAction::PowerSanctuary {
-                        protect_perimeter: true,
-                    });
-                }
+                push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             } else {
-                let no_rotate = state.ruleset.deviance_mode == DevianceMode::SwapNoRotate;
                 let mut uninhabited = get_modifiable_coords(state);
                 sort_coords_by_explorer_proximity(state, &mut uninhabited);
                 'outer_dev: for i in 0..uninhabited.len() {
@@ -584,10 +616,8 @@ pub(super) fn get_legal_power_actions(
                     for j in (i + 1)..uninhabited.len() {
                         let cb = uninhabited[j];
                         let pb = &state.board[&cb];
-                        let rots_a: &[EdgeIdx] = if no_rotate { &[pa.rotation] } else { &ALL_EDGES };
-                        let rots_b: &[EdgeIdx] = if no_rotate { &[pb.rotation] } else { &ALL_EDGES };
-                        for &rot_a in rots_a {
-                            for &rot_b in rots_b {
+                        for rot_a in ALL_EDGES {
+                            for rot_b in ALL_EDGES {
                                 let pre_ok = has_any_path_connection_at(
                                     &state.board,
                                     &state.cards,
@@ -690,14 +720,7 @@ pub(super) fn get_legal_power_actions(
         }
         Power::KnowHow => {
             if state.ruleset.know_how_mode == KnowHowMode::Sanctuary {
-                actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: false,
-                });
-                if active.explorer.is_some() && actions.len() < limit {
-                    actions.push(GameAction::PowerSanctuary {
-                        protect_perimeter: true,
-                    });
-                }
+                push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             } else {
                 for coord in get_modifiable_coords(state) {
                     let mut nb = state.board.clone();
@@ -968,6 +991,15 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             ]
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
+        GamePhase::TrimHand { .. } => {
+            let active = &state.players[state.active_player_index as usize];
+            active
+                .hand
+                .iter()
+                .take(limit)
+                .map(|&card_id| GameAction::DiscardHandCard { card_id })
+                .collect()
+        }
         GamePhase::DrawExhausted { .. } => {
             let mut actions = vec![GameAction::ChooseExhaustion {
                 mode: ExhaustionChoice::SuddenDeath,

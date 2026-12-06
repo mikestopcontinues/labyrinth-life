@@ -115,6 +115,12 @@ export type AvatarAbility = 'quick-step' | 'free-reorient' | 'cycle-hand' | 'war
 export type TurnOrderMode = 'move-then-play' | 'play-then-move' | 'choice-per-turn';
 export type TurnOrderChoice = 'move-first' | 'play-first';
 export type BoardModifyScope = 'any-board' | 'adjacent-to-any-player' | 'adjacent-to-self';
+export type SanctuaryMode =
+  | 'self-or-perimeter'
+  | 'self-and-perimeter'
+  | 'perimeter-and-inhabitants'
+  | 'self-only'
+  | 'perimeter-only';
 
 export type PlayerConfig = {
   readonly name: string;
@@ -139,6 +145,7 @@ export type PlayerState = {
   readonly sabotageImmuneUntilTurn?: number;
   readonly perimeterShieldCoord?: HexCoord | null;
   readonly perimeterShieldUntilTurn?: number;
+  readonly perimeterProtectsInhabitants?: boolean;
 };
 
 export type PowerSourceKey =
@@ -196,6 +203,21 @@ export type GamePhase =
       readonly kind: 'resolve-power';
       readonly pending: PendingPowerContext;
       readonly isGreedBonus: boolean;
+    }
+  | {
+      readonly kind: 'trim-hand';
+      readonly maxHand: number;
+      readonly resume:
+        | { readonly kind: 'end-turn' }
+        | { readonly kind: 'after-play-move' }
+        | { readonly kind: 'greed-bonus'; readonly greedDepth: number }
+        | {
+            readonly kind: 'void-goal';
+            readonly playerId: number;
+            readonly move: ActiveMoveContext;
+          }
+        | { readonly kind: 'luck-draw'; readonly remaining: number; readonly isGreedBonus: boolean }
+        | { readonly kind: 'philosophy-draw'; readonly isGreedBonus: boolean };
     }
   | {
       readonly kind: 'draw-exhausted';
@@ -275,6 +297,7 @@ export type GameAction =
   | { readonly type: 'power-wit'; readonly power: PowerName }
   | { readonly type: 'power-greed' }
   | { readonly type: 'power-lust'; readonly handCardId: number; readonly power: PowerName }
+  | { readonly type: 'discard-hand-card'; readonly cardId: number }
   | { readonly type: 'choose-exhaustion'; readonly mode: 'sudden-death' | 'armageddon' };
 
 export type GameEvent = {
@@ -373,8 +396,9 @@ export type RulesetConfig = {
   readonly playmatRimMode?: 'full18-loops' | 'half9-loops' | 'six-loops' | 'no-loops';
   /** Endgame acceleration triggered on first deck reshuffle (`none`, `bonus-match-point`, `lower-target-by-two`). */
   readonly overdriveMode?: 'none' | 'bonus-match-point' | 'lower-target-by-two';
-  readonly devianceMode?: 'swap-cards' | 'swap-no-rotate' | 'sanctuary';
+  readonly devianceMode?: 'swap-cards' | 'sanctuary';
   readonly knowHowMode?: 'remove-only' | 'remove-and-draw' | 'sanctuary';
+  readonly sanctuaryMode?: SanctuaryMode;
   readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3';
   readonly commandMode?: 'canonical' | 'positional-only';
   readonly voidBehavior?: 'replace-goal' | 'keep-goal' | 'optional-swap';
@@ -410,6 +434,7 @@ export type GameState = {
   readonly turnPlayedCard?: boolean;
   readonly turnUsedAvatar?: boolean;
   readonly bonusMoveSteps?: number;
+  readonly pendingHandTrim?: boolean;
   readonly phase: GamePhase;
   readonly events: readonly GameEvent[];
 };

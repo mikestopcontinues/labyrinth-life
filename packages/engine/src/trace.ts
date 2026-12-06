@@ -36,6 +36,7 @@ const mapPhaseToSpec = (state: GameState): string => {
       return 'play';
     case 'choose-power':
     case 'resolve-power':
+    case 'trim-hand':
       return 'power';
     case 'draw-exhausted':
       return 'exhausted';

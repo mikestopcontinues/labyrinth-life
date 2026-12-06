@@ -69,6 +69,7 @@ pub fn create_game(
             sabotage_immune_until_turn: 0,
             perimeter_shield_coord: None,
             perimeter_shield_until_turn: 0,
+            perimeter_protects_inhabitants: false,
         });
     }
 
@@ -87,6 +88,7 @@ pub fn create_game(
         turn_moved: false,
         turn_played_card: false,
         turn_used_avatar: false,
+        pending_hand_trim: false,
         bonus_move_steps: 0,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
@@ -104,7 +106,8 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         GamePhase::ChooseTurnOrder
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
-        | GamePhase::ResolvePower { .. } => Some(state.active_player_index),
+        | GamePhase::ResolvePower { .. }
+        | GamePhase::TrimHand { .. } => Some(state.active_player_index),
         GamePhase::DrawExhausted {
             decider_player_id, ..
         } => Some(*decider_player_id),
@@ -200,7 +203,21 @@ pub fn is_player_warded(state: &GameState, player_id: PlayerId) -> bool {
 #[inline]
 pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> bool {
     let p = &state.players[player_id as usize];
-    p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn
+    if p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn {
+        return true;
+    }
+    if let Some(ex) = p.explorer {
+        if state.players.iter().any(|sp| {
+            sp.perimeter_protects_inhabitants
+                && sp.perimeter_shield_until_turn > state.turn
+                && sp
+                    .perimeter_shield_coord
+                    .map_or(false, |sc| crate::hex::hex_distance(ex.pos.coord, sc) <= 1)
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 #[inline]
@@ -710,6 +727,21 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             pending,
             is_greed_bonus,
         } => apply_power_action(state, &pending, is_greed_bonus, action),
+        GamePhase::TrimHand { max_hand, resume } => {
+            let GameAction::DiscardHandCard { card_id } = action else {
+                return Err(EngineError::InvalidPhase("expected DiscardHandCard"));
+            };
+            let a_idx = state.active_player_index as usize;
+            let Some(hpos) = state.players[a_idx].hand.iter().position(|&c| c == card_id) else {
+                return Err(EngineError::IllegalTarget("discard card not in hand"));
+            };
+            state.players[a_idx].hand.remove(hpos);
+            state.discard_pile.push(card_id);
+            if state.players[a_idx].hand.len() <= max_hand as usize {
+                scoring::complete_post_draw_resume(state, resume);
+            }
+            Ok(())
+        }
         GamePhase::DrawExhausted { resume, .. } => {
             let GameAction::ChooseExhaustion { mode } = action else {
                 return Err(EngineError::InvalidPhase("expected ChooseExhaustion"));

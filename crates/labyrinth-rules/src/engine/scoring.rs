@@ -105,6 +105,7 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     state.turn_moved = false;
     state.turn_played_card = false;
     state.turn_used_avatar = false;
+    state.pending_hand_trim = false;
     state.bonus_move_steps = 0;
 
     let active_idx = state.active_player_index as usize;
@@ -247,6 +248,28 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
 }
 
 
+pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: ExhaustionResume) {
+    match resume {
+        ExhaustionResume::EndTurn => advance_turn(state),
+        ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
+        ExhaustionResume::GreedBonus { greed_depth } => enter_greed_play(state, greed_depth),
+        _ => advance_turn(state),
+    }
+}
+
+pub(super) fn finish_or_trim_hand(state: &mut GameState, resume: ExhaustionResume) {
+    if state.pending_hand_trim {
+        state.pending_hand_trim = false;
+        let active_idx = state.active_player_index as usize;
+        let max_hand = 3u8;
+        if state.players[active_idx].hand.len() > max_hand as usize {
+            state.phase = GamePhase::TrimHand { max_hand, resume };
+            return;
+        }
+    }
+    complete_post_draw_resume(state, resume);
+}
+
 pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: ExhaustionResume) {
     reshuffle_discard_if_needed(state);
 
@@ -260,16 +283,14 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 
         if skip {
             match resume {
-                ExhaustionResume::EndTurn => advance_turn(state),
-                ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
+                ExhaustionResume::EndTurn
+                | ExhaustionResume::AfterPlayMove
+                | ExhaustionResume::GreedBonus { .. } => finish_or_trim_hand(state, resume),
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
                     finish_after_power(state, is_greed_bonus);
                 }
                 ExhaustionResume::LuckDraw { is_greed_bonus, .. } => {
                     finish_after_power(state, is_greed_bonus);
-                }
-                ExhaustionResume::GreedBonus { greed_depth } => {
-                    enter_greed_play(state, greed_depth);
                 }
                 ExhaustionResume::VoidGoal { .. } => advance_turn(state),
             }
@@ -294,7 +315,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
                     resume,
                 };
             }
-            _ => advance_turn(state),
+            _ => finish_or_trim_hand(state, ExhaustionResume::EndTurn),
         }
         return;
     }
@@ -305,8 +326,9 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
         .push(drawn);
 
     match resume {
-        ExhaustionResume::EndTurn => advance_turn(state),
-        ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
+        ExhaustionResume::EndTurn
+        | ExhaustionResume::AfterPlayMove
+        | ExhaustionResume::GreedBonus { .. } => finish_or_trim_hand(state, resume),
         ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
             finish_after_power(state, is_greed_bonus);
         }
@@ -326,7 +348,6 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
                 finish_after_power(state, is_greed_bonus);
             }
         }
-        ExhaustionResume::GreedBonus { greed_depth } => enter_greed_play(state, greed_depth),
         ExhaustionResume::VoidGoal { .. } => advance_turn(state),
     }
 }

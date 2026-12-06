@@ -15,5 +15,5 @@ pub use types::{
     GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord,
     KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode,
     PlayerId, PlayerState, PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec,
-    RulesetConfig, StealthScoring, TilePos, VoidBehavior, VoidOnEmptyDeck,
+    RulesetConfig, SanctuaryMode, StealthScoring, TilePos, VoidBehavior, VoidOnEmptyDeck,
 };

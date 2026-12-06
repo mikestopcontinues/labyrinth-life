@@ -349,6 +349,7 @@ pub struct PlayerState {
     pub sabotage_immune_until_turn: u32,
     pub perimeter_shield_coord: Option<HexCoord>,
     pub perimeter_shield_until_turn: u32,
+    pub perimeter_protects_inhabitants: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -458,8 +459,17 @@ pub enum OverdriveMode {
 #[serde(rename_all = "kebab-case")]
 pub enum DevianceMode {
     SwapCards,
-    SwapNoRotate,
     Sanctuary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SanctuaryMode {
+    SelfOrPerimeter,
+    SelfAndPerimeter,
+    PerimeterAndInhabitants,
+    SelfOnly,
+    PerimeterOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -536,6 +546,7 @@ pub struct RulesetConfig {
     pub overdrive_mode: OverdriveMode,
     pub deviance_mode: DevianceMode,
     pub know_how_mode: KnowHowMode,
+    pub sanctuary_mode: SanctuaryMode,
     pub luck_mode: LuckMode,
     pub command_mode: CommandMode,
     pub void_behavior: VoidBehavior,
@@ -581,6 +592,7 @@ impl RulesetConfig {
             overdrive_mode: OverdriveMode::None,
             deviance_mode: DevianceMode::SwapCards,
             know_how_mode: KnowHowMode::RemoveOnly,
+            sanctuary_mode: SanctuaryMode::SelfOrPerimeter,
             luck_mode: LuckMode::DiscardAndDraw,
             command_mode: CommandMode::Canonical,
             void_behavior: VoidBehavior::ReplaceGoal,
@@ -696,6 +708,7 @@ pub enum GamePhase {
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
     ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
+    TrimHand { max_hand: u8, resume: ExhaustionResume },
     DrawExhausted { decider_player_id: PlayerId, resume: ExhaustionResume },
     GameOver { winner_ids: Vec<PlayerId>, reason: GameOverReason },
 }
@@ -738,6 +751,7 @@ pub enum GameAction {
     PowerWit { power: Power },
     PowerGreed,
     PowerLust { hand_card_id: CardId, power: Power },
+    DiscardHandCard { card_id: CardId },
     ChooseExhaustion { mode: ExhaustionChoice },
 }
 
@@ -803,6 +817,7 @@ pub struct GameState {
     pub turn_moved: bool,
     pub turn_played_card: bool,
     pub turn_used_avatar: bool,
+    pub pending_hand_trim: bool,
     pub bonus_move_steps: u8,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,

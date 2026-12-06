@@ -13,7 +13,7 @@ use labyrinth_rules::types::{
     AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
     DeadlockMode, DeckExhaustionMode, DevianceMode, Facing, GameAction, GamePhase, GameState,
     HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode,
-    PlayerId, PlaymatRimMode, Power, PowerChainMode, RulesetConfig, StealthScoring,
+    PlayerId, PlaymatRimMode, Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring,
     TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use std::collections::HashSet;
@@ -62,7 +62,6 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
     match p {
         Power::Deviance => match rs.deviance_mode {
             DevianceMode::Sanctuary => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            DevianceMode::SwapNoRotate => [0.0, 0.0, 0.0, 0.0, 0.7, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.7],
             DevianceMode::SwapCards => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         },
         Power::KnowHow => match rs.know_how_mode {
@@ -255,13 +254,15 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx + 10] = (rs.avatar_ability_charges as f32 / 2.0).clamp(0.0, 1.5);
     idx += 11;
 
-    // v5 Extended Rule Conditioning (9 dims: 55..64)
-    f[idx] = match rs.deviance_mode {
-        DevianceMode::SwapCards => 0.0,
-        DevianceMode::SwapNoRotate => 0.5,
-        DevianceMode::Sanctuary => 1.0,
+    // v6 Extended Rule Conditioning (9 dims: 55..64)
+    f[idx] = if rs.deviance_mode == DevianceMode::Sanctuary { 1.0 } else { 0.0 };
+    f[idx + 1] = match rs.sanctuary_mode {
+        SanctuaryMode::SelfOrPerimeter => 0.0,
+        SanctuaryMode::SelfAndPerimeter => 0.25,
+        SanctuaryMode::PerimeterAndInhabitants => 0.50,
+        SanctuaryMode::SelfOnly => 0.75,
+        SanctuaryMode::PerimeterOnly => 1.0,
     };
-    f[idx + 1] = if rs.deviance_mode == DevianceMode::SwapNoRotate { 1.0 } else { 0.0 };
     f[idx + 2] = match rs.know_how_mode {
         KnowHowMode::RemoveOnly => 0.0,
         KnowHowMode::RemoveAndDraw => 0.5,
@@ -346,8 +347,9 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
             0.0,
             0.0,
         ),
+        GamePhase::TrimHand { .. } => (10, 0.0, 0.0, 0.0),
     };
-    // Preserve exact v4 phase indices 0..9 at 68..77, plus ChooseVoidGoal at 81 (after v4's 4 scalars)
+    // Preserve exact v4 phase indices 0..9 at 68..77, plus ChooseVoidGoal/TrimHand at 81
     if phase_i < 9 {
         f[idx + phase_i] = 1.0;
     }
@@ -359,13 +361,17 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx + 3] = if state.turn_used_avatar { 1.0 } else { 0.0 };
     idx += 4;
 
-    // 7 new v5 phase/status flags (81..88)
+    // 7 new v5/v6 phase/status flags (81..88)
     let me = &state.players[actor_id as usize];
     let any_perim = state
         .players
         .iter()
         .any(|p| p.perimeter_shield_until_turn > state.turn);
-    f[idx] = if phase_i == 9 { 1.0 } else { 0.0 };
+    f[idx] = match phase_i {
+        9 => 1.0,
+        10 => -1.0,
+        _ => 0.0,
+    };
     f[idx + 1] = if state.is_overdrive_active() { 1.0 } else { 0.0 };
     f[idx + 2] = if any_perim { 1.0 } else { 0.0 };
     f[idx + 3] = if me.perimeter_shield_until_turn > state.turn { 1.0 } else { 0.0 };
@@ -756,7 +762,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::UseAvatarAbility => 23,
         GameAction::PowerSanctuary { protect_perimeter: false } => 24,
         GameAction::PowerSanctuary { protect_perimeter: true } => 25,
-        GameAction::PowerLuckKeep { .. } => 26,
+        GameAction::PowerLuckKeep { .. } | GameAction::DiscardHandCard { .. } => 26,
         GameAction::ChooseVoidGoal { .. } => 27,
     }
 }
@@ -1033,6 +1039,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 if swap_goal { 1.0 } else { 0.0 },
                 None,
             ),
+            GameAction::DiscardHandCard { card_id } => (Some(card_id), None, None, -1.0, None),
             _ => (None, None, None, 0.0, None),
         };
 
@@ -1209,8 +1216,12 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 a[67] = -1.0;
             }
 
-            // v5 Luck-Keep hand-quality features (91..94)
-            if matches!(action, GameAction::PowerLuckKeep { .. }) && !me_after.hand.is_empty() {
+            // v5/v6 Luck-Keep & TrimHand remaining-hand quality features (91..94)
+            if matches!(
+                action,
+                GameAction::PowerLuckKeep { .. } | GameAction::DiscardHandCard { .. }
+            ) && !me_after.hand.is_empty()
+            {
                 let mut hm = 0.0f32;
                 let mut hu = 0.0f32;
                 let mut hexits = 0.0f32;

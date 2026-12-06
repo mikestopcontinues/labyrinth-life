@@ -110,7 +110,44 @@ Trained **AlphaZero v5** (`6×512` FiLM-conditioned Pre-LN ResNet + 4-head Actio
 
 ---
 
-## 5. Related Project Knowledge Base
+## 5. AlphaZero v6, 5-Variant Sanctuary Lab & True 384-Config Full Factorial (16,704 Games)
+
+Built **AlphaZero v6** (`apps/playtest/public/models/alphazero-generalist-v6.laz`, `LAZ4 f16 7.72 MB`, SWA `round-03..06` warm-started from v5 `best.bpk` at gentle `lr=1.0e-4`) after three clean ruleset updates:
+1. Added all 5 `SanctuaryMode` variants (`SelfOrPerimeter`, `SelfAndPerimeter`, `PerimeterAndInhabitants`, `SelfOnly`, `PerimeterOnly`).
+2. Enforced a strict **3-card hand cap** (`GamePhase::TrimHand` / `GameAction::DiscardHandCard`) on both `Know-How Remove + Draw 1` and `Luck Draw 2/3 Keep 3`.
+3. Removed `Deviance` Swap-No-Rotate (harder for humans to read than canonical rotation swaps).
+
+- **Model strength (`alphazero-generalist-v6.laz`, 48-sim Arena vs `v5.laz`):** **Canonical Elo `1669` (`+92` over v5 `1577`)**, **OOD Elo `1650` (`+53` over v5 `1597`)**, **Combined Elo `1660` (`+74` over v5 `1586`)**.
+- **Empirical `3P/5P` Value Check (from 69 v5 configs / 345 table runs):** `3P` and `5P` interpolate monotonically between `2P/4P` and `4P/6P` on every physical metric (Turns `47.8 → 58.1 → 60.6 → 59.5 → 63.0`, Lead Changes `2.90 → 3.81 → 4.50 → 4.22 → 4.16`, SD `10.3% → 14.6% → 19.6% → 20.7% → 23.9%`; `Pearson r(2/4/6 vs all 5) = 0.884`). Odd player counts added sample-size variance reduction rather than structural odd-player anomalies, so v6 trains equally across `2P–6P` while running the complete 384-config factorial on `{2P, 4P, 6P}`.
+
+### Stage 1: 5-Variant Sanctuary Lab (`40 configs × {2P, 4P, 6P} = 2,880 games`)
+
+| Rank | Sanctuary Variant | Overall | Std Play | Play Mat (9L) | Turns (Open / PM) | SD% | `Exp/Clb` |
+|---|---|---:|---:|---:|---|---:|---:|
+| **#1** | **Protect 7-Card Perimeter Only** | **`86.0`** | **`88.6`** | `83.4` | **`54.0t`** (`40t / 68t`) | **`4.7%`** | `1.45×` |
+| #2 | 7-Card Perimeter + All Inhabitants | `84.2` | `82.4` | **`86.0`** | `55.3t` (`46t / 64t`) | `5.7%` | `1.17×` |
+| #3 | Protect Self + 7-Card Perimeter | `84.0` | `84.5` | `83.5` | `56.6t` (`47t / 67t`) | `7.8%` | **`1.50×`** |
+| #4 | Protect Self OR Perimeter (Choice) | `83.9` | `88.4` | `79.3` | `62.2t` (`49t / 76t`) | `5.2%` | `1.18×` |
+| #5 | Protect Self Only | `83.8` | `86.6` | `80.9` | `65.3t` (`50t / 80t`) | `8.3%` | `1.27×` |
+
+- Protecting the **7-card perimeter around your explorer** prevents opponents from breaking the runway you just built (slashing Play Mat bloat and Sudden Death), while leaving explorers interactive to `Charm`/`Command` avoids slow turtle stalemates (`Self Only`: `80t` PM, `8.3%` SD).
+
+### Stage 2: TRUE 100% Full Factorial (`384 configs = 192 Open + 192 PlayMat × {2P, 4P, 6P} = 13,824 games`)
+
+Exact ANOVA variance explained (`η²`) across all 192 base rulesets separates the **3 high-impact structural levers** from the **3 near-neutral taste/simplicity levers**:
+
+| Rule Axis | Balance `η²` (Open / PM) | Turns `η²` | SD% `η²` | Empirical Main-Effect Takeaway |
+|---|---:|---:|---:|---|
+| **1. Turn Order** | `1.7%` / **`11.6%`** | `2.8%` | `5.7%` | **`Choice Per Turn`** aligns Standard Play & Play Mat (`44.6t / 44.5t`, `80.3 / 80.4`, `0.0%` PM SD) vs `Move-First` Play Mat bloat (`71.9t`, up to `99t` on All-3). |
+| **2. Hazard Penalties** | `1.0%` / **`5.7%`** | **`26.0%`** | **`26.4%`** | Strongest pacing/SD lever: `Void -1` (`38–41t`, `1.6%/0%` SD, low `1.8` leads) → `Mismatch -1` (`45–53t`, #1 PM `80.2`) → `Canonical (-1/-1/0)` (#1 Open `1.39×` skill, `3.5–3.8` leads) → `All 3 (-1)` (richest `3.8–4.7` leads, #1 on Choice Open `81.1`, bloats Move-First PM to `99t`). |
+| **3. Power Package** | `0.6%` / `0.7%` | **`13.8%`** | **`9.5%`** | **Rework A (`Sanctuary→Know-How`)** leads both boards (`80.2 / 78.6`) and cuts Open SD more than in half (`13.5% → 5.5%`, `-9.5t`). **Rework B (`Sanctuary→Deviance` + 3-card `KH Draw1/Keep3`)** is #2 (`79.4 / 78.2`) with highest entropy (`0.715`). |
+| 4. Board Scope | `0.3%` / `0.1%` | `0.4%` | `0.2%` | Near-neutral (`Any Board` `79.8/78.2` vs `Adjacent Only` `79.2/77.8`, `Δ < 0.6`). |
+| 5. Void Goal Rule | `0.1%` / `0.0%` | `0.8%` | `0.2%` | Near-neutral (`Auto-Replace` `79.7/78.1` vs `Optional Swap` `79.3/77.9`, `Δ < 0.4`). |
+| 6. Hazard Movement | `0.3%` / `0.0%` | `0.5%` | `0.3%` | Near-neutral (`Ricochet` `79.8/77.9` vs `Stop` `79.2/78.1`, `Δ < 0.7`). |
+
+---
+
+## 6. Related Project Knowledge Base
 
 - [`docs/research/board-game-fun-kb.md`](./research/board-game-fun-kb.md) — Primary-source tabletop game design knowledge base (Koster, Engelstein, Knizia, Garfield, Rosewater, Wehrle, Daviau, Stegmaier) mapped to Labyrinth Life.
 - [`docs/research/agent-fun-games.md`](./research/agent-fun-games.md) — Research synthesis of papers and agent skills for prompting AI agents to iterate on *fun* games (PlayCraft, Recursive Game Creator, GAVEL, Anthropic's harness design, Claude game-design skills).

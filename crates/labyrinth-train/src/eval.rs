@@ -8,7 +8,7 @@ use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_i
 use labyrinth_rules::types::{
     BoardModifyScope, CommandMode, ConnectivityMode, DeckExhaustionMode, DevianceMode, GamePhase,
     HazardMoveMode, KnowHowMode, LuckMode, PlacementOverflowMode, PlaymatRimMode, Power,
-    RulesetConfig, TurnOrderMode, VoidBehavior,
+    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1160,6 +1160,23 @@ pub struct BalanceLabRow {
     pub category: String,
     pub target_points: i16,
     pub player_count: usize,
+    // Structured axis labels for exact ANOVA / Decision-Tree / Interactive Explorer UI
+    #[serde(default)]
+    pub board_type: String,
+    #[serde(default)]
+    pub turn_order: String,
+    #[serde(default)]
+    pub board_scope: String,
+    #[serde(default)]
+    pub hazards: String,
+    #[serde(default)]
+    pub void_rule: String,
+    #[serde(default)]
+    pub hazard_move: String,
+    #[serde(default)]
+    pub power_pkg: String,
+    #[serde(default)]
+    pub sanctuary_mode: String,
     pub exp_vs_clb_lift: f32,
     pub clb_vs_nov_lift: f32,
     pub clb_vs_nov_wr: f32,
@@ -1193,13 +1210,6 @@ fn compute_goldilocks_score(
     sd_plus_draw: f32,
     ent: f32,
 ) -> f32 {
-    // Mike's Tabletop Fun Guardrails scaled across 2P..6P:
-    // - Pacing: 28..75 turns (sweet spot 35..65)
-    // - Mixed-skill Clb/Nov: Club wins meaningfully over Novice without shutting them out
-    // - Top-end Exp/Clb: rewards mastery without turning into chess
-    // - Same-level drama: 2.8..7.5+ lead changes
-    // - Clean endings: SD + Draw <= 10%
-    // - Decision richness: Ent >= 0.67
     let band_score = |v: f32, lo: f32, hi: f32, slack: f32| -> f32 {
         if v >= lo && v <= hi {
             1.0
@@ -1220,6 +1230,17 @@ fn compute_goldilocks_score(
     s_turns * 24.0 + s_exp * 18.0 + s_nov * 16.0 + s_lead * 16.0 + s_clean * 18.0 + s_ent * 8.0
 }
 
+struct LabAxes {
+    board_type: String,
+    turn_order: String,
+    board_scope: String,
+    hazards: String,
+    void_rule: String,
+    hazard_move: String,
+    power_pkg: String,
+    sanctuary_mode: String,
+}
+
 struct LabConfig {
     stage: u8,
     id: String,
@@ -1228,492 +1249,254 @@ struct LabConfig {
     target: i16,
     ruleset: RulesetConfig,
     player_counts: Vec<usize>,
+    axes: LabAxes,
 }
 
-/// v5 Deep Permutation Balance Lab (16 Powers Locked, +3 Match Locked):
-/// - `--stage 1`: Gen-1 Fast Early-Abort Screen across `2P, 4P, 6P` (all 8 `{0,-1}^3` hazards, Void/Ricochet,
-///                Sanctuary on Know-How vs Deviance, SwapNoRotate, Luck Draw2/Draw3, Command Pos/3-step, ChoicePerTurn)
-/// - `--stage 2`: Gen-2 Full Deep Permutation Matrix across ALL 5 player counts (`2P, 3P, 4P, 5P, 6P`)
-/// - `--stage 3`: Play Mat Tiebreaker (`Open vs 18L / 9L / 0L` with identical base rules) across ALL 5 player counts (`2P..6P`)
-pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: &std::path::Path) {
+fn parse_sanctuary_mode(s: &str) -> SanctuaryMode {
+    match s {
+        "self-or-perimeter" => SanctuaryMode::SelfOrPerimeter,
+        "self-and-perimeter" => SanctuaryMode::SelfAndPerimeter,
+        "perimeter-and-inhabitants" => SanctuaryMode::PerimeterAndInhabitants,
+        "self-only" => SanctuaryMode::SelfOnly,
+        "perimeter-only" => SanctuaryMode::PerimeterOnly,
+        other => panic!("Unknown sanctuary_mode: {other}"),
+    }
+}
+
+/// v6 Balance Exploration Lab:
+/// - `--stage 1`: Complete 5-Variant Sanctuary Lab (5 Sanctuary modes × 2 slots × 2 turn orders × 2 boards = 40 configs × {2P, 4P, 6P})
+/// - `--stage 2`: TRUE 100% Full-Factorial Matrix (2 TurnOrder × 2 Scope × 4 Hazards × 2 Void × 2 HazardMove × 3 PowerPkg × 2 Boards = 384 configs × {2P, 4P, 6P})
+pub fn run_balance_lab(
+    net: &FastNet,
+    stage_filter: u8,
+    games: usize,
+    sanctuary_mode_str: &str,
+    out_path: &std::path::Path,
+) {
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
-    let clb_32 = SeatAgent::AlphaZero {
+    let mk_az = |sims: usize, dets: usize, temp: f32| SeatAgent::AlphaZero {
         net,
         cfg: MctsConfig {
-            simulations: 32,
-            determinizations: 1,
+            simulations: sims,
+            determinizations: dets,
             c_puct: 1.4,
             fpu_reduction: 0.24,
             dirichlet_alpha: 0.35,
             dirichlet_eps: 0.0,
-            temperature: 0.20,
+            temperature: temp,
             use_gumbel: false,
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
         },
     };
-    let clb = SeatAgent::az_tier(net, AlphaZeroTier::Club);
-    let exp = SeatAgent::AlphaZero {
-        net,
-        cfg: MctsConfig {
-            simulations: 64,
-            determinizations: 2,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: 0.05,
-            use_gumbel: false,
-            gumbel_top_k: 16,
-            gumbel_noise: false,
-            prune_policy_target: false,
-        },
+    // Stage 1 (40 configs) uses high-budget MCTS; Stage 2 (384 full-factorial configs) uses crisp
+    // calibrated MCTS so all 1,152 table runs complete cleanly in ~100 min with massive cross-cell power!
+    let (exp, clb_vs_exp, clb) = if stage_filter == 2 {
+        (mk_az(32, 1, 0.05), mk_az(16, 1, 0.20), mk_az(24, 1, 0.20))
+    } else {
+        (mk_az(48, 2, 0.05), mk_az(24, 1, 0.20), mk_az(36, 1, 0.20))
     };
 
-    let mk_v5 = |mis: i16, de: i16, vp: i16, choice: bool, adj: bool| {
-        let mut r = RulesetConfig::canonical();
-        r.match_points = 3;
-        r.mismatch_points = mis;
-        r.dead_end_penalty = de;
-        r.void_points = vp;
-        if choice {
-            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-        }
-        if adj {
-            r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
-        }
-        r
-    };
-
-    let p_screen = vec![2usize, 4, 6];
-    let p_all = vec![2usize, 3, 4, 5, 6];
-
+    let p_counts = vec![2usize, 4, 6];
     let mut configs: Vec<LabConfig> = Vec::new();
-    let mut push_cfg = |stage: u8,
-                        id: String,
-                        label: String,
-                        category: &str,
-                        target: i16,
-                        ruleset: RulesetConfig,
-                        player_counts: Vec<usize>| {
-        configs.push(LabConfig {
-            stage,
-            id,
-            label,
-            category: category.to_string(),
-            target,
-            ruleset,
-            player_counts,
-        });
-    };
 
-    // STAGE 1: Gen-1 Fast Early-Abort Screen across 2P, 4P, 6P
     if stage_filter == 1 {
-        // Complete {0, -1}^3 hazard grid on +3 Match + AdjModify T=11
-        for &(mis, de, vp) in &[
-            (0i16, 0i16, 0i16),
-            (0, 0, -1),
-            (0, -1, 0),
-            (0, -1, -1),
-            (-1, 0, 0),
-            (-1, 0, -1),
-            (-1, -1, 0),
-            (-1, -1, -1),
-        ] {
-            push_cfg(
-                1,
-                format!("g1-haz-{mis}_{de}_{vp}"),
-                format!("+3 Match | Mis:{mis} DE:{de} Void:{vp} (Adj T=11)"),
-                "HazardGrid",
-                11,
-                mk_v5(mis, de, vp, false, true),
-                p_screen.clone(),
-            );
-        }
-        // Void & Hazard Navigation checks (on -1/-1/-1)
-        push_cfg(1, "g1-void-keep".into(), "Void = KeepGoal (DeadEnd) (-1/-1/-1 T=11)".into(), "VoidHazard", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.void_behavior = VoidBehavior::KeepGoal;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-void-optswap".into(), "Void = Optional Swap (-1/-1/-1 T=11)".into(), "VoidHazard", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.void_behavior = VoidBehavior::OptionalSwap;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-ricochet".into(), "Hazard = Ricochet Bounce (-1/-1/-1 T=11)".into(), "VoidHazard", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.hazard_move_mode = HazardMoveMode::Ricochet;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-rico-optswap".into(), "Ricochet + Optional Void Swap (-1/-1/-1 T=11)".into(), "VoidHazard", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.void_behavior = VoidBehavior::OptionalSwap;
-            r.hazard_move_mode = HazardMoveMode::Ricochet;
-            r
-        }, p_screen.clone());
-
-        // Power Rework Early-Abort Checks (on -1/-1/-1 + AdjModify T=11)
-        push_cfg(1, "g1-sanc-kh".into(), "Know-How -> Sanctuary (Self/Perim) T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-sanc-dev".into(), "Deviance -> Sanctuary (Self/Perim) T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.deviance_mode = DevianceMode::Sanctuary;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-dev-norot".into(), "Deviance = SwapNoRotate T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.deviance_mode = DevianceMode::SwapNoRotate;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-luck-d2k3".into(), "Luck = Draw 2, Keep 3 T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.luck_mode = LuckMode::Draw2Keep3;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-luck-d3k3".into(), "Luck = Draw 3, Keep 3 T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.luck_mode = LuckMode::Draw3Keep3;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-cmd-pos3".into(), "Command = Positional 3-step T=11".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-            r
-        }, p_screen.clone());
-        push_cfg(1, "g1-choice-bundle".into(), "Choice + Adj + Sanc(KH) + Luck3 + CmdPos3 T=13".into(), "ChoiceBundle", 13, {
-            let mut r = mk_v5(-1, -1, -1, true, true);
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r.deviance_mode = DevianceMode::SwapNoRotate;
-            r.luck_mode = LuckMode::Draw3Keep3;
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-            r
-        }, p_screen.clone());
-    }
-
-    // STAGE 2: Full Deep Permutation Matrix across ALL 5 Player Counts (2P, 3P, 4P, 5P, 6P)
-    if stage_filter == 0 || stage_filter == 2 {
-        // 2A. Complete {0, -1}^3 Hazard Penalty Cube (all 8 permutations on +3 Match + AdjModify T=11)
-        for &(mis, de, vp) in &[
-            (0i16, 0i16, 0i16),
-            (0, 0, -1),
-            (0, -1, 0),
-            (0, -1, -1),
-            (-1, 0, 0),
-            (-1, 0, -1),
-            (-1, -1, 0),
-            (-1, -1, -1),
-        ] {
-            push_cfg(
-                2,
-                format!("haz-{mis}_{de}_{vp}-t11"),
-                format!("+3 Match | Mis:{mis} DE:{de} Void:{vp} (Move-First T=11)"),
-                "HazardCube",
-                11,
-                mk_v5(mis, de, vp, false, true),
-                p_all.clone(),
-            );
-        }
-
-        // 2B. Point Target Sweep across Top Hazard Profiles × Move-First vs Choice-Per-Turn
-        for &(tag, lbl, mis, de, vp) in &[
-            ("all1", "All-Haz -1 (-1/-1/-1)", -1i16, -1i16, -1i16),
-            ("mde1", "Mis/DE -1, Void 0 (-1/-1/0)", -1, -1, 0),
-            ("dev1", "Mis 0, DE/Void -1 (0/-1/-1)", 0, -1, -1),
-        ] {
-            for &t in &[9i16, 13] {
-                push_cfg(
-                    2,
-                    format!("tgt-mp-{tag}-t{t}"),
-                    format!("Move-First + {lbl} T={t}"),
-                    "TargetSweep",
-                    t,
-                    mk_v5(mis, de, vp, false, true),
-                    p_all.clone(),
-                );
-            }
-            for &t in &[11i16, 13, 15] {
-                push_cfg(
-                    2,
-                    format!("tgt-ch-{tag}-t{t}"),
-                    format!("Choice-Per-Turn + {lbl} T={t}"),
-                    "TargetSweep",
-                    t,
-                    mk_v5(mis, de, vp, true, true),
-                    p_all.clone(),
-                );
-            }
-        }
-
-        // 2C. Dead-End & Void Mechanics Factorial (3 VoidBehavior × 2 HazardMoveMode on -1/-1/-1 T=11)
-        for &(vid, vlbl, vb) in &[
-            ("rep", "ReplaceGoal", VoidBehavior::ReplaceGoal),
-            ("keep", "KeepGoal (Void=DE)", VoidBehavior::KeepGoal),
-            ("opt", "OptionalSwap", VoidBehavior::OptionalSwap),
-        ] {
-            for &(hid, hlbl, hm) in &[
-                ("stop", "StopOnHazard", HazardMoveMode::StopOnHazard),
-                ("rico", "Ricochet", HazardMoveMode::Ricochet),
-            ] {
-                if vid == "rep" && hid == "stop" {
-                    continue; // already covered in 2A as haz--1_-1_-1-t11
-                }
-                let mut r = mk_v5(-1, -1, -1, false, true);
-                r.void_behavior = vb;
-                r.hazard_move_mode = hm;
-                push_cfg(
-                    2,
-                    format!("vh-{vid}-{hid}-t11"),
-                    format!("Void:{vlbl} + {hlbl} (-1/-1/-1 T=11)"),
-                    "VoidHazard",
-                    11,
-                    r,
-                    p_all.clone(),
-                );
-            }
-        }
-        // Also test Ricochet + OptionalSwap on Choice-Per-Turn (T=13)
-        {
-            let mut r = mk_v5(-1, -1, -1, true, true);
-            r.void_behavior = VoidBehavior::OptionalSwap;
-            r.hazard_move_mode = HazardMoveMode::Ricochet;
-            push_cfg(2, "vh-ch-opt-rico-t13".into(), "Choice + Void:OptionalSwap + Ricochet T=13".into(), "VoidHazard", 13, r, p_all.clone());
-        }
-
-        // 2D. 16-Power Rework Factorial (isolated & paired on -1/-1/-1 + AdjModify T=11)
-        push_cfg(2, "pw-sanc-kh".into(), "Know-How -> Sanctuary (keep Deviance)".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-sanc-kh-norot".into(), "Know-How -> Sanctuary + Deviance SwapNoRotate".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r.deviance_mode = DevianceMode::SwapNoRotate;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-sanc-dev".into(), "Deviance -> Sanctuary (keep Know-How)".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.deviance_mode = DevianceMode::Sanctuary;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-sanc-dev-khdraw".into(), "Deviance -> Sanctuary + Know-How Remove+Draw".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.deviance_mode = DevianceMode::Sanctuary;
-            r.know_how_mode = KnowHowMode::RemoveAndDraw;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-dev-norot".into(), "Deviance = SwapNoRotate (solo)".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.deviance_mode = DevianceMode::SwapNoRotate;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-kh-draw".into(), "Know-How = Remove+Draw (solo)".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.know_how_mode = KnowHowMode::RemoveAndDraw;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-luck-d2k3".into(), "Luck = Draw 2, Keep 3".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.luck_mode = LuckMode::Draw2Keep3;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-luck-d3k3".into(), "Luck = Draw 3, Keep 3".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.luck_mode = LuckMode::Draw3Keep3;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-cmd-c3".into(), "Command = Canonical 3-step".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.command_steps = 3;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-cmd-p5".into(), "Command = Positional-Only 5-step".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.command_mode = CommandMode::PositionalOnly;
-            r
-        }, p_all.clone());
-        push_cfg(2, "pw-cmd-p3".into(), "Command = Positional-Only 3-step".into(), "PowerRework", 11, {
-            let mut r = mk_v5(-1, -1, -1, false, true);
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-            r
-        }, p_all.clone());
-
-        // 2E. Complete Integrated Candidate Bundles (Move-First & Choice-Per-Turn × Adj vs AnyBoard)
-        let mk_bundle_kh = |choice: bool, adj: bool, mis: i16, de: i16, vp: i16, luck: LuckMode, vb: VoidBehavior, hm: HazardMoveMode| {
-            let mut r = mk_v5(mis, de, vp, choice, adj);
-            r.know_how_mode = KnowHowMode::Sanctuary;
-            r.deviance_mode = DevianceMode::SwapNoRotate;
-            r.luck_mode = luck;
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-            r.void_behavior = vb;
-            r.hazard_move_mode = hm;
-            r
-        };
-        let mk_bundle_dev = |choice: bool, adj: bool, mis: i16, de: i16, vp: i16, luck: LuckMode, vb: VoidBehavior, hm: HazardMoveMode| {
-            let mut r = mk_v5(mis, de, vp, choice, adj);
-            r.deviance_mode = DevianceMode::Sanctuary;
-            r.know_how_mode = KnowHowMode::RemoveAndDraw;
-            r.luck_mode = luck;
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-            r.void_behavior = vb;
-            r.hazard_move_mode = hm;
-            r
-        };
-
-        push_cfg(2, "bnd-mp-sancKH-d3-t9".into(), "Bundle MP-KH: Adj + (-1/-1/-1) + Sanc(KH)+NoRot+Luck3+CmdP3 T=9".into(), "ChampionBundle", 9, mk_bundle_kh(false, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-mp-sancKH-d2-t9".into(), "Bundle MP-KH-D2: Adj + (-1/-1/-1) + Sanc(KH)+NoRot+Luck2+CmdP3 T=9".into(), "ChampionBundle", 9, mk_bundle_kh(false, true, -1, -1, -1, LuckMode::Draw2Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-mp-sancDev-d3-t9".into(), "Bundle MP-Dev: Adj + (-1/-1/-1) + Sanc(Dev)+KHDraw+Luck3+CmdP3 T=9".into(), "ChampionBundle", 9, mk_bundle_dev(false, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-mp-sancKH-optRico-t9".into(), "Bundle MP-KH + OptVoid + Ricochet T=9".into(), "ChampionBundle", 9, mk_bundle_kh(false, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::OptionalSwap, HazardMoveMode::Ricochet), p_all.clone());
-        push_cfg(2, "bnd-mp-sancKH-0m11-t11".into(), "Bundle MP-KH + (0/-1/-1) T=11".into(), "ChampionBundle", 11, mk_bundle_kh(false, true, 0, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-mp-sancKH-any-t9".into(), "Bundle MP-KH (AnyBoard control) T=9".into(), "ChampionBundle", 9, mk_bundle_kh(false, false, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-ch-sancKH-d3-t13".into(), "Bundle Choice-KH: Choice+Adj+(-1/-1/-1)+Sanc(KH)+NoRot+Luck3+CmdP3 T=13".into(), "ChampionBundle", 13, mk_bundle_kh(true, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-ch-sancDev-d3-t13".into(), "Bundle Choice-Dev: Choice+Adj+(-1/-1/-1)+Sanc(Dev)+KHDraw+Luck3+CmdP3 T=13".into(), "ChampionBundle", 13, mk_bundle_dev(true, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-ch-sancKH-optRico-t13".into(), "Bundle Choice-KH + OptVoid + Ricochet T=13".into(), "ChampionBundle", 13, mk_bundle_kh(true, true, -1, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::OptionalSwap, HazardMoveMode::Ricochet), p_all.clone());
-        push_cfg(2, "bnd-ch-sancKH-0m11-t13".into(), "Bundle Choice-KH + (0/-1/-1) T=13".into(), "ChampionBundle", 13, mk_bundle_kh(true, true, 0, -1, -1, LuckMode::Draw3Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-        push_cfg(2, "bnd-ch-sancKH-d2-t13".into(), "Bundle Choice-KH + Luck Draw2Keep3 T=13".into(), "ChampionBundle", 13, mk_bundle_kh(true, true, -1, -1, -1, LuckMode::Draw2Keep3, VoidBehavior::ReplaceGoal, HazardMoveMode::StopOnHazard), p_all.clone());
-    }
-
-    // STAGE 3: Play Mat Tiebreaker across ALL 5 Player Counts (2P..6P) — IDENTICAL BASE RULES ONLY!
-    if stage_filter == 0 || stage_filter == 3 {
-        let tiebreak_bases: Vec<(&str, &str, i16, RulesetConfig)> = vec![
-            (
-                "tb-mp-kh",
-                "Move-First + Adj + (-1/-1/-1) + Sanc(KH)+NoRot+Luck3+CmdP3",
-                9,
-                {
-                    let mut r = mk_v5(-1, -1, -1, false, true);
-                    r.know_how_mode = KnowHowMode::Sanctuary;
-                    r.deviance_mode = DevianceMode::SwapNoRotate;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r
-                },
-            ),
-            (
-                "tb-mp-dev",
-                "Move-First + Adj + (-1/-1/-1) + Sanc(Dev)+KHDraw+Luck3+CmdP3",
-                9,
-                {
-                    let mut r = mk_v5(-1, -1, -1, false, true);
-                    r.deviance_mode = DevianceMode::Sanctuary;
-                    r.know_how_mode = KnowHowMode::RemoveAndDraw;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r
-                },
-            ),
-            (
-                "tb-mp-optRico",
-                "Move-First + Adj + (-1/-1/-1) + Sanc(KH)+OptVoid+Ricochet",
-                9,
-                {
-                    let mut r = mk_v5(-1, -1, -1, false, true);
-                    r.know_how_mode = KnowHowMode::Sanctuary;
-                    r.deviance_mode = DevianceMode::SwapNoRotate;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r.void_behavior = VoidBehavior::OptionalSwap;
-                    r.hazard_move_mode = HazardMoveMode::Ricochet;
-                    r
-                },
-            ),
-            (
-                "tb-ch-kh",
-                "Choice + Adj + (-1/-1/-1) + Sanc(KH)+NoRot+Luck3+CmdP3",
-                13,
-                {
-                    let mut r = mk_v5(-1, -1, -1, true, true);
-                    r.know_how_mode = KnowHowMode::Sanctuary;
-                    r.deviance_mode = DevianceMode::SwapNoRotate;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r
-                },
-            ),
-            (
-                "tb-ch-dev",
-                "Choice + Adj + (-1/-1/-1) + Sanc(Dev)+KHDraw+Luck3+CmdP3",
-                13,
-                {
-                    let mut r = mk_v5(-1, -1, -1, true, true);
-                    r.deviance_mode = DevianceMode::Sanctuary;
-                    r.know_how_mode = KnowHowMode::RemoveAndDraw;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r
-                },
-            ),
-            (
-                "tb-ch-optRico",
-                "Choice + Adj + (-1/-1/-1) + Sanc(KH)+OptVoid+Ricochet",
-                13,
-                {
-                    let mut r = mk_v5(-1, -1, -1, true, true);
-                    r.know_how_mode = KnowHowMode::Sanctuary;
-                    r.deviance_mode = DevianceMode::SwapNoRotate;
-                    r.luck_mode = LuckMode::Draw3Keep3;
-                    r.command_mode = CommandMode::PositionalOnly;
-                    r.command_steps = 3;
-                    r.void_behavior = VoidBehavior::OptionalSwap;
-                    r.hazard_move_mode = HazardMoveMode::Ricochet;
-                    r
-                },
-            ),
+        let sanc_variants: &[(&str, &str, SanctuaryMode)] = &[
+            ("self-and-perim", "Self + Perimeter", SanctuaryMode::SelfAndPerimeter),
+            ("perim-inhab", "7-Card Perimeter + Inhabitants", SanctuaryMode::PerimeterAndInhabitants),
+            ("self-only", "Self Only", SanctuaryMode::SelfOnly),
+            ("perim-only", "Perimeter Only", SanctuaryMode::PerimeterOnly),
+            ("self-or-perim", "Self OR Perimeter (Choice)", SanctuaryMode::SelfOrPerimeter),
         ];
-
-        for (bid, blbl, t, base_r) in tiebreak_bases {
-            for (pm_id, pm_lbl, rim_opt) in [
-                ("pm18", "PlayMat 18L", Some(PlaymatRimMode::Full18Loops)),
-                ("pm9", "PlayMat 9L", Some(PlaymatRimMode::Half9Loops)),
-                ("pm0", "PlayMat 0L", Some(PlaymatRimMode::NoLoops)),
+        for &(sid, slbl, smode) in sanc_variants {
+            for &(slot_id, slot_lbl, is_kh) in &[
+                ("kh", "Sanctuary→Know-How", true),
+                ("dev", "Sanctuary→Deviance (+KH Draw1/Keep3)", false),
             ] {
-                let mut r = base_r.clone();
-                if let Some(rim) = rim_opt {
-                    r.infinite_playmat = true;
-                    r.playmat_rim_mode = rim;
-                    r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+                for &(to_id, to_lbl, is_choice, tgt) in &[
+                    ("mp", "Move-First", false, 9i16),
+                    ("ch", "Choice-Per-Turn", true, 13i16),
+                ] {
+                    for &(bd_id, bd_lbl, is_pm) in &[
+                        ("open", "Standard Play", false),
+                        ("pm9", "Play Mat (9L)", true),
+                    ] {
+                        let mut r = RulesetConfig::canonical();
+                        r.match_points = 3;
+                        r.mismatch_points = -1;
+                        r.dead_end_penalty = -1;
+                        r.void_points = -1;
+                        r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+                        if is_choice {
+                            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+                        }
+                        if is_kh {
+                            r.know_how_mode = KnowHowMode::Sanctuary;
+                        } else {
+                            r.deviance_mode = DevianceMode::Sanctuary;
+                            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+                        }
+                        r.sanctuary_mode = smode;
+                        r.luck_mode = LuckMode::Draw2Keep3;
+                        r.command_mode = CommandMode::PositionalOnly;
+                        r.command_steps = 3;
+                        if is_pm {
+                            r.infinite_playmat = true;
+                            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+                            r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+                        }
+                        configs.push(LabConfig {
+                            stage: 1,
+                            id: format!("sanc-{sid}-{slot_id}-{to_id}-{bd_id}"),
+                            label: format!("{slbl} · {slot_lbl} · {to_lbl} · {bd_lbl}"),
+                            category: "SanctuaryLab".to_string(),
+                            target: tgt,
+                            ruleset: r,
+                            player_counts: p_counts.clone(),
+                            axes: LabAxes {
+                                board_type: bd_id.to_string(),
+                                turn_order: to_id.to_string(),
+                                board_scope: "adj".to_string(),
+                                hazards: "all-3".to_string(),
+                                void_rule: "auto-replace".to_string(),
+                                hazard_move: "stop".to_string(),
+                                power_pkg: if is_kh { "rework-kh" } else { "rework-dev" }.to_string(),
+                                sanctuary_mode: sid.to_string(),
+                            },
+                        });
+                    }
                 }
-                push_cfg(
-                    3,
-                    format!("{bid}-{pm_id}"),
-                    format!("{pm_lbl} | {blbl} T={t}"),
-                    "PlayMatTiebreaker",
-                    t,
-                    r,
-                    p_all.clone(),
-                );
+            }
+        }
+    }
+
+    if stage_filter == 2 {
+        let smode = parse_sanctuary_mode(sanctuary_mode_str);
+        // TRUE 100% FULL FACTORIAL: 2 × 2 × 4 × 2 × 2 × 3 × 2 = 384 exact configs!
+        for &(to_id, to_lbl, is_choice) in &[
+            ("move-first", "Move-First", false),
+            ("choice", "Choice-Per-Turn", true),
+        ] {
+            for &(sc_id, sc_lbl, is_adj) in &[
+                ("any-board", "Any Board", false),
+                ("adjacent", "Adjacent Only", true),
+            ] {
+                for &(hz_id, hz_lbl, mis, de, vp) in &[
+                    ("mismatch-only", "Mismatch -1 Only", -1i16, 0i16, 0i16),
+                    ("void-only", "Void -1 Only", 0, 0, -1),
+                    ("canonical", "Canonical (-1/-1/0)", -1, -1, 0),
+                    ("all-three", "All Three -1 (-1/-1/-1)", -1, -1, -1),
+                ] {
+                    let tgt = if is_choice {
+                        13i16
+                    } else if de < 0 {
+                        9i16
+                    } else {
+                        11i16
+                    };
+                    for &(vd_id, vd_lbl, vb) in &[
+                        ("auto-replace", "Auto-Replace Goal", VoidBehavior::ReplaceGoal),
+                        ("optional-swap", "Voluntary Void Swap", VoidBehavior::OptionalSwap),
+                    ] {
+                        for &(hm_id, hm_lbl, hm) in &[
+                            ("stop", "Stop on Hazard", HazardMoveMode::StopOnHazard),
+                            ("ricochet", "Ricochet Bounce", HazardMoveMode::Ricochet),
+                        ] {
+                            for &(pw_id, pw_lbl) in &[
+                                ("canonical", "Canonical 16 Powers"),
+                                ("rework-kh", "Rework A (Sanctuary→KH + Luck D2K3 + Cmd Pos3)"),
+                                ("rework-dev", "Rework B (Sanctuary→Dev + KH Draw1/Keep3 + Luck D2K3 + Cmd Pos3)"),
+                            ] {
+                                for &(bd_id, bd_lbl, is_pm) in &[
+                                    ("open", "Standard Play", false),
+                                    ("playmat", "Play Mat (9L)", true),
+                                ] {
+                                    let mut r = RulesetConfig::canonical();
+                                    r.match_points = 3;
+                                    r.mismatch_points = mis;
+                                    r.dead_end_penalty = de;
+                                    r.void_points = vp;
+                                    if is_choice {
+                                        r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+                                    }
+                                    if is_adj {
+                                        r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+                                    }
+                                    r.void_behavior = vb;
+                                    r.hazard_move_mode = hm;
+                                    match pw_id {
+                                        "rework-kh" => {
+                                            r.know_how_mode = KnowHowMode::Sanctuary;
+                                            r.sanctuary_mode = smode;
+                                            r.luck_mode = LuckMode::Draw2Keep3;
+                                            r.command_mode = CommandMode::PositionalOnly;
+                                            r.command_steps = 3;
+                                        }
+                                        "rework-dev" => {
+                                            r.deviance_mode = DevianceMode::Sanctuary;
+                                            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+                                            r.sanctuary_mode = smode;
+                                            r.luck_mode = LuckMode::Draw2Keep3;
+                                            r.command_mode = CommandMode::PositionalOnly;
+                                            r.command_steps = 3;
+                                        }
+                                        _ => {}
+                                    }
+                                    if is_pm {
+                                        r.infinite_playmat = true;
+                                        r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+                                        r.board_radius_limit =
+                                            Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+                                    }
+                                    configs.push(LabConfig {
+                                        stage: 2,
+                                        id: format!(
+                                            "ff-{to_id}-{sc_id}-{hz_id}-{vd_id}-{hm_id}-{pw_id}-{bd_id}"
+                                        ),
+                                        label: format!(
+                                            "{to_lbl} · {sc_lbl} · {hz_lbl} · {vd_lbl} · {hm_lbl} · {pw_lbl} · {bd_lbl}"
+                                        ),
+                                        category: "FullFactorial".to_string(),
+                                        target: tgt,
+                                        ruleset: r,
+                                        player_counts: p_counts.clone(),
+                                        axes: LabAxes {
+                                            board_type: bd_id.to_string(),
+                                            turn_order: to_id.to_string(),
+                                            board_scope: sc_id.to_string(),
+                                            hazards: hz_id.to_string(),
+                                            void_rule: vd_id.to_string(),
+                                            hazard_move: hm_id.to_string(),
+                                            power_pkg: pw_id.to_string(),
+                                            sanctuary_mode: sanctuary_mode_str.to_string(),
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     let total_runs: usize = configs.iter().map(|c| c.player_counts.len()).sum();
     println!(
-        "=== v5 Balance Exploration Lab (Stage {stage_filter}, {} configs / {total_runs} table runs, {games}g/match) ===",
+        "=== v6 Balance Exploration Lab (Stage {stage_filter}, {} configs / {total_runs} table runs, {games}g/match, sanc={sanctuary_mode_str}) ===",
         configs.len()
     );
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create balance-lab parent");
+    }
     let mut rows = Vec::with_capacity(total_runs);
 
     for (idx, cfg) in configs.iter().enumerate() {
         for &p in &cfg.player_counts {
-            let mut a_ec = vec![clb_32; p];
+            let mut a_ec = vec![clb_vs_exp; p];
             a_ec[0] = exp;
             let r_ec = run_arena_match(
-                &format!("v5-ec-{}-{p}p", cfg.id),
+                &format!("v6-ec-{}-{p}p", cfg.id),
                 &a_ec,
                 cfg.target,
                 &cfg.ruleset,
@@ -1724,7 +1507,7 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
             let mut a_cn = vec![nov; p];
             a_cn[0] = clb;
             let r_cn = run_arena_match(
-                &format!("v5-cn-{}-{p}p", cfg.id),
+                &format!("v6-cn-{}-{p}p", cfg.id),
                 &a_cn,
                 cfg.target,
                 &cfg.ruleset,
@@ -1734,7 +1517,7 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
 
             let a_sym = vec![clb; p];
             let r_sym = run_arena_match(
-                &format!("v5-sym-{}-{p}p", cfg.id),
+                &format!("v6-sym-{}-{p}p", cfg.id),
                 &a_sym,
                 cfg.target,
                 &cfg.ruleset,
@@ -1743,7 +1526,12 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
             );
 
             let total_p: f32 = r_sym.power_usage_totals.iter().sum::<u64>() as f32;
-            let active_p = r_sym.power_usage_totals.iter().filter(|&&c| c > 0).count().max(2) as f32;
+            let active_p = r_sym
+                .power_usage_totals
+                .iter()
+                .filter(|&&c| c > 0)
+                .count()
+                .max(2) as f32;
             let p_ent = if total_p > 0.0 {
                 let h: f32 = r_sym
                     .power_usage_totals
@@ -1785,20 +1573,17 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
                 ));
             }
             println!(
-                "  [{:>2}/{}] {:<26} {p}P | Score {:>4.1} | Exp/C {:>4.2}x | C/N {:>4.2}x ({:>3.0}%) | Turns {:>5.1} | Lead {:>4.1} | SD {:>3.0}% Drw {:>3.0}% | Ent {:>4.2} | Sab {:>4.1}{}",
+                "  [{:>3}/{}] {:<42} {p}P | Sc {:>4.1} | E/C {:>4.2}x | C/N {:>3.0}% | {:>4.1}t | LC {:>3.1} | SD {:>3.0}% | Ent {:>4.2}{}",
                 idx + 1,
                 configs.len(),
-                cfg.id,
+                &cfg.id[..cfg.id.len().min(42)],
                 gs,
                 exp_lift,
-                clb_lift,
                 r_cn.win_rates[0] * 100.0,
                 r_sym.avg_turns,
                 r_sym.avg_lead_changes,
                 r_sym.sd_rate * 100.0,
-                r_sym.draw_rate * 100.0,
                 r_sym.avg_policy_entropy,
-                r_sym.avg_sabotage,
                 extra,
             );
             rows.push(BalanceLabRow {
@@ -1808,6 +1593,14 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
                 category: cfg.category.clone(),
                 target_points: cfg.target,
                 player_count: p,
+                board_type: cfg.axes.board_type.clone(),
+                turn_order: cfg.axes.turn_order.clone(),
+                board_scope: cfg.axes.board_scope.clone(),
+                hazards: cfg.axes.hazards.clone(),
+                void_rule: cfg.axes.void_rule.clone(),
+                hazard_move: cfg.axes.hazard_move.clone(),
+                power_pkg: cfg.axes.power_pkg.clone(),
+                sanctuary_mode: cfg.axes.sanctuary_mode.clone(),
                 exp_vs_clb_lift: exp_lift,
                 clb_vs_nov_lift: clb_lift,
                 clb_vs_nov_wr: r_cn.win_rates[0],
@@ -1828,12 +1621,12 @@ pub fn run_balance_lab(net: &FastNet, stage_filter: u8, games: usize, out_path: 
                 avg_void_keeps: r_sym.avg_void_keeps,
             });
         }
+        // Crash-safe incremental flush every 16 configs
+        if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
+            std::fs::write(out_path, serde_json::to_string(&rows).unwrap())
+                .expect("flush balance-lab json");
+        }
     }
 
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).expect("create balance-lab parent");
-    }
-    std::fs::write(out_path, serde_json::to_string_pretty(&rows).unwrap())
-        .expect("write balance-lab json");
-    println!("Saved v5 Balance Exploration Lab JSON -> {}", out_path.display());
+    println!("Saved v6 Balance Exploration Lab JSON -> {}", out_path.display());
 }
