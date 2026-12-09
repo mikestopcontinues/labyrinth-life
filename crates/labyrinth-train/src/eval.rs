@@ -4,7 +4,9 @@ use labyrinth_ai::encoder::{encode_actions, encode_state, get_candidate_actions}
 use labyrinth_ai::heuristic::{choose_ai_action, evaluate_move_outlook, AiDifficulty};
 use labyrinth_ai::mcts::{run_mcts_with_session, AlphaZeroTier, MctsConfig, MctsSession};
 use labyrinth_deck::hash_seed;
-use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
+use labyrinth_rules::engine::{
+    apply_action, apply_action_mut, create_game, get_acting_player_index, get_legal_actions,
+};
 use labyrinth_rules::types::{
     BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode, GameAction,
     GamePhase, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig,
@@ -87,6 +89,8 @@ pub struct ArenaMatchResult {
     pub pure_grief_turn_rate: f32,
     pub power_usage_totals: [u64; 16],
     pub power_fizzle_totals: [u64; 16],
+    /// Involuntary fizzles only (both card powers dead, or dead chained power — excludes voluntary tactical no-op passes!).
+    pub forced_power_fizzle_totals: [u64; 16],
     pub power_offered_totals: [u64; 16],
     pub power_chosen_totals: [u64; 16],
     pub hand_turns_held_totals: [u64; 16],
@@ -135,6 +139,7 @@ struct SingleGameStats {
     spatial_classified: u32,
     power_usage: [u32; 16],
     power_fizzles: [u32; 16],
+    forced_power_fizzles: [u32; 16],
     power_offered: [u32; 16],
     power_chosen: [u32; 16],
     hand_turns_held: [u32; 16],
@@ -187,6 +192,8 @@ pub fn run_arena_match(
             let mut midgame_preds: Vec<(usize, f32)> = Vec::new();
             let mut last_brier_turn = 0u32;
             let mut power_pair_wins = [[0u32; 16]; 16];
+            let mut forced_power_fizzles = [0u32; 16];
+            let mut last_choose_other_was_live = false;
             let mut constructive = 0u32;
             let mut dual_purpose = 0u32;
             let mut pure_grief = 0u32;
@@ -236,13 +243,31 @@ pub fn run_arena_match(
                     }
                 };
 
-                // Record Bradley-Terry power pair choices & spatial turn classification
+                // Record Bradley-Terry power pair choices & involuntary fizzle tracking
                 if let GamePhase::ChoosePower { played_card_id, .. } = state.phase {
                     if let GameAction::ChoosePower { power } = action {
                         let ps = state.card(played_card_id).powers;
                         let other = if ps[0] == power { ps[1] } else { ps[0] };
                         power_pair_wins[power.index()][other.index()] += 1;
+                        last_choose_other_was_live = apply_action(
+                            &state,
+                            GameAction::ChoosePower { power: other },
+                        )
+                        .ok()
+                        .map_or(false, |alt| {
+                            let la = get_legal_actions(&alt, 2);
+                            !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
+                        });
                     }
+                } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
+                    if matches!(action, GameAction::PowerFizzle) {
+                        if pending.chain_sources.len() > 1 || !last_choose_other_was_live {
+                            forced_power_fizzles[pending.power.index()] += 1;
+                        }
+                    }
+                    last_choose_other_was_live = false;
+                } else {
+                    last_choose_other_was_live = false;
                 }
                 let track_spatial = matches!(
                     action,
@@ -518,6 +543,7 @@ pub fn run_arena_match(
                 spatial_classified,
                 power_usage: state.telemetry.power_usage,
                 power_fizzles: state.telemetry.power_fizzles,
+                forced_power_fizzles,
                 power_offered: state.telemetry.power_offered,
                 power_chosen: state.telemetry.power_chosen,
                 hand_turns_held: state.telemetry.hand_turns_held,
@@ -568,6 +594,7 @@ pub fn run_arena_match(
     let mut sp_tot = 0u64;
     let mut pwr_totals = [0u64; 16];
     let mut pwr_fizzle_totals = [0u64; 16];
+    let mut forced_pwr_fizzle_totals = [0u64; 16];
     let mut pwr_off_totals = [0u64; 16];
     let mut pwr_cho_totals = [0u64; 16];
     let mut h_held_totals = [0u64; 16];
@@ -623,6 +650,7 @@ pub fn run_arena_match(
         for i in 0..16 {
             pwr_totals[i] += r.power_usage[i] as u64;
             pwr_fizzle_totals[i] += r.power_fizzles[i] as u64;
+            forced_pwr_fizzle_totals[i] += r.forced_power_fizzles[i] as u64;
             pwr_off_totals[i] += r.power_offered[i] as u64;
             pwr_cho_totals[i] += r.power_chosen[i] as u64;
             h_held_totals[i] += r.hand_turns_held[i] as u64;
@@ -699,6 +727,7 @@ pub fn run_arena_match(
         pure_grief_turn_rate: (grief_tot as f32) / (sp_tot.max(1) as f32),
         power_usage_totals: pwr_totals,
         power_fizzle_totals: pwr_fizzle_totals,
+        forced_power_fizzle_totals: forced_pwr_fizzle_totals,
         power_offered_totals: pwr_off_totals,
         power_chosen_totals: pwr_cho_totals,
         hand_turns_held_totals: h_held_totals,

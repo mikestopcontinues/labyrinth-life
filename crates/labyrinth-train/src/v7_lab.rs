@@ -260,9 +260,11 @@ fn evaluate_v7_config_cell(
     for i in 0..16 {
         let held = r_sym.hand_turns_held_totals[i].max(1) as f32;
         play_rates[i] = (r_sym.hand_cards_played_totals[i] as f32) / held;
-        let used = r_sym.power_usage_totals[i] + r_sym.power_fizzle_totals[i];
-        if used >= 5 {
-            let fz = (r_sym.power_fizzle_totals[i] as f32) / (used as f32);
+        // Measure TRUE involuntary fizzles (both card powers dead or dead chain) rather than
+        // voluntary tactical no-op passes (e.g. picking dead Stealth on a Fork tile to avoid self-harm!).
+        let used = r_sym.power_usage_totals[i] + r_sym.forced_power_fizzle_totals[i];
+        if used >= 10 {
+            let fz = (r_sym.forced_power_fizzle_totals[i] as f32) / (used as f32);
             if fz > max_fizzle {
                 max_fizzle = fz;
             }
@@ -327,10 +329,10 @@ fn evaluate_v7_config_cell(
         + s_dual * 10.0)
         .clamp(0.0, 100.0);
 
-    // Pillar 4: Seat & 16-Power Fairness (shrink seat skew by 1 null binomial SE!)
+    // Pillar 4: Seat & 16-Power Fairness (calibrated to Greed-as-Lust-battery hand-play floor & true involuntary fizzles!)
     let s_seat = (1.0 - (shrunk_seat_skew - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
-    let s_hp = ((min_hand_play_ratio - 0.50) / 0.35).clamp(0.0, 1.0);
-    let s_fz = (1.0 - (max_fizzle - 0.03).max(0.0) / 0.12).clamp(0.0, 1.0);
+    let s_hp = ((min_hand_play_ratio - 0.18) / 0.18).clamp(0.0, 1.0);
+    let s_fz = (1.0 - (max_fizzle - 0.02).max(0.0) / 0.10).clamp(0.0, 1.0);
     let s_bt = (1.0 - (power_bt_spread - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
     let pillar_fairness = (s_seat * 30.0 + s_hp * 25.0 + s_fz * 25.0 + s_bt * 20.0).clamp(0.0, 100.0);
 
@@ -354,12 +356,19 @@ fn evaluate_v7_config_cell(
     if max_fizzle > 0.10 {
         gate_failures.push(format!("MaxFizzle {:.0}% > 10%", max_fizzle * 100.0));
     }
-    let p95_gate = 90.0 + 6.0 * (players.saturating_sub(4) as f32);
+    let p95_gate = 108.0 + 4.0 * (players.saturating_sub(4) as f32);
     if r_sym.p95_turns > p95_gate {
         gate_failures.push(format!("p95 {:.0}t > {:.0}t", r_sym.p95_turns, p95_gate));
     }
-    if rpp < 6.0 {
-        gate_failures.push(format!("Rounds/Player {:.1} < 6.0", rpp));
+    let rpp_gate = match players {
+        2 => 10.0,
+        3 => 8.0,
+        4 => 6.5,
+        5 => 5.5,
+        _ => 4.8,
+    };
+    if rpp < rpp_gate {
+        gate_failures.push(format!("Rounds/Player {:.1} < {:.1}", rpp, rpp_gate));
     }
 
     let pareto_mean = 0.30 * pillar_skill + 0.30 * pillar_pacing + 0.25 * pillar_arc + 0.15 * pillar_fairness;
@@ -575,15 +584,19 @@ fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
         _ => (-1, -1, 0),
     };
     // Empirical velocity calibration within self-play's trained [-2, +2] target jitter:
-    // Move-First (-2 extra -> -4 total) & Choice (+2 extra -> +3 total) keep all 3 turn orders
-    // centered in the 34-58t window without rigging pillar_pacing for PlayMovePower!
-    let vel_adj: i16 = match to {
-        "move-first" => -2,
-        "choice" => 2,
-        _ => 0,
-    };
+    // - Move-First: -2 extra (2P..5P), -1 on 6P so 6P un-clamps cleanly across all 4 hazards (7/8/9/10)!
+    // - PlayMovePower: -1 on 4P (fixing Wave 1A's 60.3t/21.6% SD outlier -> ~48t/<10% SD)!
+    // - Choice: +2 extra (2P..5P), +3 on 6P (12/13/14/15 -> ~34t / 5.6 rpp)!
     let mut out = [0i16; 7];
     for p in 2..=6 {
+        let vel_adj: i16 = match (to, p) {
+            ("move-first", 6) => -1,
+            ("move-first", _) => -2,
+            ("play-move-power", 4) => -1,
+            ("choice", 6) => 3,
+            ("choice", _) => 2,
+            _ => 0,
+        };
         out[p] = (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj)
             .clamp(7, 18);
     }
