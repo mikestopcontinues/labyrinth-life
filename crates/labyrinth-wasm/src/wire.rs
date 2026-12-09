@@ -398,55 +398,75 @@ pub struct WireActiveMoveContext {
     pub controller_player_id: PlayerId,
     pub steps_remaining: u8,
     pub after_move: WireAfterMove,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_move_card_id: Option<CardId>,
+    #[serde(default)]
+    pub after_move_is_greed: bool,
+    #[serde(default)]
+    pub after_move_greed_depth: u8,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WireAfterMove {
     PlayCard,
+    ChoosePower,
     FinishPower,
     FinishGreedPower,
     EndTurn,
 }
 
-impl From<AfterMove> for WireAfterMove {
-    fn from(a: AfterMove) -> Self {
-        match a {
-            AfterMove::PlayCard => WireAfterMove::PlayCard,
-            AfterMove::FinishPower { is_greed_bonus: false } => WireAfterMove::FinishPower,
-            AfterMove::FinishPower { is_greed_bonus: true } => WireAfterMove::FinishGreedPower,
-            AfterMove::EndTurn => WireAfterMove::EndTurn,
-        }
-    }
-}
-
-impl From<WireAfterMove> for AfterMove {
-    fn from(a: WireAfterMove) -> Self {
-        match a {
-            WireAfterMove::PlayCard => AfterMove::PlayCard,
-            WireAfterMove::FinishPower => AfterMove::FinishPower { is_greed_bonus: false },
-            WireAfterMove::FinishGreedPower => AfterMove::FinishPower { is_greed_bonus: true },
-            WireAfterMove::EndTurn => AfterMove::EndTurn,
-        }
-    }
-}
-
 impl WireActiveMoveContext {
     pub fn from_core(m: ActiveMoveContext) -> Self {
+        let (after_move, after_move_card_id, after_move_is_greed, after_move_greed_depth) =
+            match m.after_move {
+                AfterMove::PlayCard => (WireAfterMove::PlayCard, None, false, 0),
+                AfterMove::ChoosePower {
+                    played_card_id,
+                    is_greed_bonus,
+                    greed_depth,
+                } => (
+                    WireAfterMove::ChoosePower,
+                    Some(played_card_id),
+                    is_greed_bonus,
+                    greed_depth,
+                ),
+                AfterMove::FinishPower { is_greed_bonus: false } => {
+                    (WireAfterMove::FinishPower, None, false, 0)
+                }
+                AfterMove::FinishPower { is_greed_bonus: true } => {
+                    (WireAfterMove::FinishGreedPower, None, false, 0)
+                }
+                AfterMove::EndTurn => (WireAfterMove::EndTurn, None, false, 0),
+            };
         Self {
             target_player_id: m.target_player_id,
             controller_player_id: m.controller_player_id,
             steps_remaining: m.steps_remaining,
-            after_move: m.after_move.into(),
+            after_move,
+            after_move_card_id,
+            after_move_is_greed,
+            after_move_greed_depth,
         }
     }
 
     pub fn to_core(&self) -> ActiveMoveContext {
+        let after_move = match self.after_move {
+            WireAfterMove::PlayCard => AfterMove::PlayCard,
+            WireAfterMove::ChoosePower => AfterMove::ChoosePower {
+                played_card_id: self.after_move_card_id.unwrap_or(1),
+                is_greed_bonus: self.after_move_is_greed,
+                greed_depth: self.after_move_greed_depth,
+            },
+            WireAfterMove::FinishPower => AfterMove::FinishPower { is_greed_bonus: false },
+            WireAfterMove::FinishGreedPower => AfterMove::FinishPower { is_greed_bonus: true },
+            WireAfterMove::EndTurn => AfterMove::EndTurn,
+        };
         ActiveMoveContext {
             target_player_id: self.target_player_id,
             controller_player_id: self.controller_player_id,
             steps_remaining: self.steps_remaining,
-            after_move: self.after_move.into(),
+            after_move,
         }
     }
 }
@@ -700,8 +720,6 @@ pub enum WireGameAction {
     PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
     #[serde(rename_all = "camelCase")]
-    PowerLuckKeep { keep_mask: u16 },
-    #[serde(rename_all = "camelCase")]
     PowerPhilosophy { new_goal_card_id: CardId },
     #[serde(rename_all = "camelCase")]
     PowerFaith { power: Power },
@@ -779,7 +797,6 @@ impl WireGameAction {
                 Self::PowerSanctuary { protect_perimeter }
             }
             GameAction::PowerLuck => Self::PowerLuck,
-            GameAction::PowerLuckKeep { keep_mask } => Self::PowerLuckKeep { keep_mask },
             GameAction::PowerPhilosophy { new_goal_card_id } => {
                 Self::PowerPhilosophy { new_goal_card_id }
             }
@@ -868,9 +885,6 @@ impl WireGameAction {
                 protect_perimeter: *protect_perimeter,
             },
             Self::PowerLuck => GameAction::PowerLuck,
-            Self::PowerLuckKeep { keep_mask } => GameAction::PowerLuckKeep {
-                keep_mask: *keep_mask,
-            },
             Self::PowerPhilosophy { new_goal_card_id } => GameAction::PowerPhilosophy {
                 new_goal_card_id: *new_goal_card_id,
             },
@@ -1023,6 +1037,10 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         turn_used_avatar: ws.turn_used_avatar,
         pending_hand_trim: ws.pending_hand_trim,
         bonus_move_steps: ws.bonus_move_steps,
+        turn_start_score: 0,
+        turn_raw_score_delta: 0,
+        move_start_had_safe_path: false,
+        move_start_had_safe_neg_path: false,
         phase,
         telemetry: GameTelemetry::default(),
     })

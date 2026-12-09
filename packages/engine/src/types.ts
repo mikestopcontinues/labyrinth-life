@@ -112,7 +112,11 @@ export type AiDifficulty =
 export type PlayerControl = 'human' | AiDifficulty;
 
 export type AvatarAbility = 'quick-step' | 'free-reorient' | 'cycle-hand' | 'ward';
-export type TurnOrderMode = 'move-then-play' | 'play-then-move' | 'choice-per-turn';
+export type TurnOrderMode =
+  | 'move-then-play'
+  | 'play-then-move'
+  | 'play-move-power'
+  | 'choice-per-turn';
 export type TurnOrderChoice = 'move-first' | 'play-first';
 export type BoardModifyScope = 'any-board' | 'adjacent-to-any-player' | 'adjacent-to-self';
 export type SanctuaryMode =
@@ -161,7 +165,15 @@ export type ActiveMoveContext = {
   readonly controllerPlayerId: number;
   readonly stepsRemaining: number;
   /** What phase to resume once movement finishes. */
-  readonly afterMove: 'play-card' | 'finish-power' | 'finish-greed-power' | 'end-turn';
+  readonly afterMove:
+    | 'play-card'
+    | 'choose-power'
+    | 'finish-power'
+    | 'finish-greed-power'
+    | 'end-turn';
+  readonly afterMoveCardId?: number;
+  readonly afterMoveIsGreed?: boolean;
+  readonly afterMoveGreedDepth?: number;
 };
 
 export type PendingPowerContext = {
@@ -291,7 +303,6 @@ export type GameAction =
   | { readonly type: 'power-know-how'; readonly cardKey: CoordKey }
   | { readonly type: 'power-sanctuary'; readonly protectPerimeter: boolean }
   | { readonly type: 'power-luck' }
-  | { readonly type: 'power-luck-keep'; readonly keepMask: number }
   | { readonly type: 'power-philosophy'; readonly newGoalCardId: number }
   | { readonly type: 'power-faith'; readonly power: PowerName }
   | { readonly type: 'power-wit'; readonly power: PowerName }

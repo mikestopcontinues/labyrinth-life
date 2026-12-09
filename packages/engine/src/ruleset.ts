@@ -77,7 +77,9 @@ export const rulesetSchema = v.object({
   disabledPowers: v.array(v.picklist(POWER_NAMES)),
   voidPoints: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-5), v.maxValue(5))),
   luckDrawCount: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(7))),
-  turnOrderMode: v.optional(v.picklist(['move-then-play', 'play-then-move', 'choice-per-turn'])),
+  turnOrderMode: v.optional(
+    v.picklist(['move-then-play', 'play-then-move', 'play-move-power', 'choice-per-turn']),
+  ),
   boardModifyScope: v.optional(
     v.picklist(['any-board', 'adjacent-to-any-player', 'adjacent-to-self']),
   ),

@@ -66,6 +66,15 @@ describe('everystate formal TLA+ verification', () => {
       { seed: 'conform-canonical', ruleset: undefined, targetPoints: 12 },
       { seed: 'conform-playmat', ruleset: playmatPreset, targetPoints: 12 },
       { seed: 'conform-classic', ruleset: pdfClassicPreset, targetPoints: 12 },
+      {
+        seed: 'conform-v7-play-move-power',
+        ruleset: {
+          turnOrderMode: 'play-move-power' as const,
+          luckMode: 'draw2-keep3' as const,
+          matchPoints: 3,
+        },
+        targetPoints: 14,
+      },
     ];
 
     for (const c of cases) {

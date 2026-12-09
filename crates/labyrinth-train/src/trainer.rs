@@ -1,5 +1,5 @@
 use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
-use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
+use crate::model::{zero_repurposed_v7_cols, FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
     load_replay_buffer, run_expert_warmstart_batch, run_self_play_batch, save_replay_buffer,
     SelfPlayConfig, TrainingSample,
@@ -60,13 +60,13 @@ impl Default for TrainConfig {
             full_sims: 200,
             full_prob: 0.35,
             batch_size: 256,
-            train_steps_per_round: 240,
-            replay_capacity: 260_000,
-            learning_rate: 5.0e-4,
+            train_steps_per_round: 480,
+            replay_capacity: 240_000,
+            learning_rate: 1.8e-4,
             weight_decay: 3e-4,
-            eval_sims: 64,
+            eval_sims: 48,
             eval_games: 20,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v5-film"),
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v7-film"),
             init_checkpoint: None,
             warmstart_games: 0,
             warmstart_steps: 400,
@@ -219,11 +219,12 @@ pub fn run_training(cfg: &TrainConfig) {
         if let Some(ref init_path) = cfg.init_checkpoint {
             if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
                 println!(
-                    "Warm-starting Round 00 Burn weights from LAZ {} (auto-widening + AdaLN-Zero FiLM)...",
+                    "Warm-starting Round 00 Burn weights from LAZ {} (zeroing repurposed v7 FiLM cols 47..64)...",
                     init_path.display()
                 );
                 let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
-                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+                let mut init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+                zero_repurposed_v7_cols(&mut init_fast);
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
@@ -256,6 +257,7 @@ pub fn run_training(cfg: &TrainConfig) {
                     &replay,
                     cfg.batch_size.min(replay.len()),
                     lr,
+                    1.0,
                     &device,
                     &mut rng_ws,
                 );
@@ -420,12 +422,20 @@ pub fn run_training(cfg: &TrainConfig) {
             } else {
                 lr
             };
+            // Ramp cold-started auxiliary head loss 0 -> 1 across Round 1 when warm-starting
+            // from a `.laz` checkpoint so random aux gradients never shock the pretrained trunk!
+            let aux_scale = if round == 1 && cfg.init_checkpoint.is_some() {
+                ((step_idx + 1) as f32 / (steps_run.max(1) as f32)).clamp(0.05, 1.0)
+            } else {
+                1.0
+            };
             let (vl, pl, al) = train_step(
                 &mut model,
                 &mut optim,
                 &replay,
                 cfg.batch_size.min(replay.len()),
                 step_lr,
+                aux_scale,
                 &device,
                 &mut rng,
             );
@@ -571,6 +581,7 @@ fn train_step(
     replay: &VecDeque<TrainingSample>,
     batch_size: usize,
     lr: f64,
+    aux_scale: f32,
     device: &Device,
     rng: &mut StdRng,
 ) -> (f32, f32, f32) {
@@ -661,7 +672,7 @@ fn train_step(
     let turns_loss = (turns_diff.clone() * turns_diff).mean();
     let aux_loss = rank_loss * 0.30 + margin_loss * 0.20 + turns_loss * 0.10;
 
-    let total_loss = v_loss.clone() * 1.25 + p_loss.clone() + aux_loss.clone();
+    let total_loss = v_loss.clone() * 1.25 + p_loss.clone() + aux_loss.clone() * aux_scale;
 
     let v_val: f32 = v_loss.into_scalar();
     let p_val: f32 = p_loss.into_scalar();

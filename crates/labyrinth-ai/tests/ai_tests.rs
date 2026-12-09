@@ -115,3 +115,140 @@ fn hard_beats_easy_decisively_in_rust() {
         "expected hard to dominate easy (>=13/16), got {hard_wins}/{games}"
     );
 }
+
+#[test]
+fn encoder_never_peeks_at_hidden_draw_pile_and_gates_film_features() {
+    use labyrinth_ai::encoder::{encode_actions, encode_state};
+    use labyrinth_rules::{ActiveMoveContext, AfterMove, GameAction, VoidBehavior};
+
+    let mut r = RulesetConfig::canonical();
+    r.void_behavior = VoidBehavior::OptionalSwap;
+    let mut s1 = create_game("blind-check", 2, 11, r.clone(), None);
+    let mut rng = hash_seed("ai:blind-check");
+    // Advance past setup into active play
+    while s1.turn == 0 && !matches!(s1.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&s1, AiDifficulty::Medium, &mut rng);
+        apply_action_mut(&mut s1, act).unwrap();
+    }
+    // Synthesize a ChooseVoidGoal phase and verify swapping draw_pile[0] never alters encoded features!
+    s1.phase = GamePhase::ChooseVoidGoal {
+        player_id: 0,
+        mv: ActiveMoveContext {
+            target_player_id: 0,
+            controller_player_id: 0,
+            steps_remaining: 2,
+            after_move: AfterMove::PlayCard,
+        },
+    };
+    let mut s2 = s1.clone();
+    s2.draw_pile.reverse();
+    assert_ne!(s1.draw_pile[0], s2.draw_pile[0]);
+
+    let acts = vec![
+        GameAction::ChooseVoidGoal { swap_goal: false },
+        GameAction::ChooseVoidGoal { swap_goal: true },
+    ];
+    let f1 = encode_actions(&s1, &acts);
+    let f2 = encode_actions(&s2, &acts);
+    assert_eq!(f1, f2, "ChooseVoidGoal encoding must be 100% invariant to hidden draw_pile order");
+
+    // Verify Open Table strictly gates PlaymatRimMode (f[62..64] == 0.0) and inactive SanctuaryMode (f[48..53] == 0.0)
+    let st = encode_state(&s1);
+    assert_eq!(st[62], 0.0, "Open Table must not leak playmat_rim_mode into f[62]");
+    assert_eq!(st[63], 0.0, "Open Table must not leak playmat NoLoops flag into f[63]");
+    for i in 48..53 {
+        assert_eq!(st[i], 0.0, "Inactive Sanctuary must zero gated SanctuaryMode dim f[{i}]");
+    }
+
+    // P0-3: StepMove into a ReplaceGoal Void must ALSO be 100% invariant to hidden draw_pile order!
+    let mut r_rep = RulesetConfig::canonical();
+    r_rep.void_behavior = VoidBehavior::ReplaceGoal;
+    let mut sv1 = create_game("blind-void-step", 2, 11, r_rep, None);
+    let mut rng_v = hash_seed("ai:blind-void-step");
+    while sv1.turn == 0 && !matches!(sv1.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&sv1, AiDifficulty::Medium, &mut rng_v);
+        apply_action_mut(&mut sv1, act).unwrap();
+    }
+    // Find an explorer position/facing that steps immediately into Void
+    let mut found_void = false;
+    'find_void: for pos in labyrinth_rules::graph::get_all_board_tiles(&sv1.board, &sv1.cards) {
+        for &facing in &[labyrinth_rules::Facing::Out, labyrinth_rules::Facing::In] {
+            let ex = labyrinth_rules::ExplorerState { pos, facing };
+            if matches!(
+                labyrinth_rules::graph::step_explorer(&sv1.board, &sv1.cards, ex, None),
+                labyrinth_rules::graph::StepOutcome::Void
+            ) {
+                sv1.players[0].explorer = Some(ex);
+                sv1.active_player_index = 0;
+                sv1.phase = GamePhase::Move(ActiveMoveContext {
+                    target_player_id: 0,
+                    controller_player_id: 0,
+                    steps_remaining: 3,
+                    after_move: AfterMove::PlayCard,
+                });
+                found_void = true;
+                break 'find_void;
+            }
+        }
+    }
+    assert!(found_void, "expected a board tile stepping into Void");
+    let mut sv2 = sv1.clone();
+    sv2.draw_pile.reverse();
+    let step_acts = vec![GameAction::StepMove { branch: None }];
+    assert_eq!(
+        encode_actions(&sv1, &step_acts),
+        encode_actions(&sv2, &step_acts),
+        "StepMove into ReplaceGoal Void must never leak hidden draw_pile[0] into encode_actions!"
+    );
+}
+
+#[test]
+fn positional_command_shield_only_applies_during_active_command_move() {
+    use labyrinth_ai::heuristic::evaluate_move_outlook;
+    use labyrinth_rules::{ActiveMoveContext, AfterMove, CommandMode};
+
+    let mut r = RulesetConfig::canonical();
+    r.command_mode = CommandMode::PositionalOnly;
+    r.mismatch_points = -1;
+    r.dead_end_penalty = -1;
+    let mut state = create_game("pos3-shield-check", 2, 11, r, None);
+    let mut rng = hash_seed("ai:pos3-shield-check");
+    while state.turn == 0 && !matches!(state.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
+        apply_action_mut(&mut state, act).unwrap();
+    }
+    // Position opponent (player 1) facing directly into a Void/DeadEnd or Mismatch during P0's PlayCard phase
+    let opp_id = 1u8;
+    state.active_player_index = 0;
+    state.phase = GamePhase::PlayCard {
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let mut r_canon = (*state.ruleset).clone();
+    r_canon.command_mode = CommandMode::Canonical;
+    let mut state_canon = state.clone();
+    state_canon.ruleset = std::sync::Arc::new(r_canon);
+
+    let opp_ex = state.players[opp_id as usize].explorer.unwrap();
+    let out_pos3_play = evaluate_move_outlook(&state, opp_id, opp_ex, 5, true, 2);
+    let out_canon_play = evaluate_move_outlook(&state_canon, opp_id, opp_ex, 5, true, 2);
+    assert!(
+        (out_pos3_play - out_canon_play).abs() < 1e-5,
+        "PositionalOnly must NOT shield opponent during non-Command phases ({out_pos3_play} vs {out_canon_play})"
+    );
+
+    // During an active Command move targeting opponent, PositionalOnly SHOULD shield negative penalties
+    state.phase = GamePhase::Move(ActiveMoveContext {
+        target_player_id: opp_id,
+        controller_player_id: 0,
+        steps_remaining: 3,
+        after_move: AfterMove::EndTurn,
+    });
+    state_canon.phase = state.phase.clone();
+    let out_pos3_cmd = evaluate_move_outlook(&state, opp_id, opp_ex, 3, false, 0);
+    let out_canon_cmd = evaluate_move_outlook(&state_canon, opp_id, opp_ex, 3, false, 0);
+    assert!(
+        out_pos3_cmd >= out_canon_cmd - 1e-5,
+        "PositionalOnly during Command move should shield opponent penalties ({out_pos3_cmd} vs {out_canon_cmd})"
+    );
+}

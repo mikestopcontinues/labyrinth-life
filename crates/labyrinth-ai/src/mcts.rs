@@ -182,6 +182,12 @@ pub struct SearchResult {
     /// Ego-frame backed-up root win probability vector from MCTS (used for TD-lambda value bootstrapping).
     pub root_value: [f32; MAX_PLAYERS],
     pub root_actor: PlayerId,
+    /// Search discovery gain: KL(pi_MCTS || pi_prior) across root actions.
+    pub kl_policy_prior: f32,
+    /// True when MCTS top-1 action differs from 0-sim policy prior top-1.
+    pub prior_top1_overthrown: bool,
+    /// Spread between best visited child Q and median visited child Q (proving choice matters).
+    pub q_spread: f32,
 }
 
 struct MctsNode {
@@ -470,6 +476,25 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameSta
     let mut next_state = apply_action(parent_state, action).expect("candidate action must be legal");
     let mut auto_steps = 0u8;
     while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
+        // Interior ChooseVoidGoal must NOT peek at determinized draw_pile[0] via hindsight branching!
+        // Resolve interior ChooseVoidGoal via blind public board-match expectation instead.
+        if let GamePhase::ChooseVoidGoal { player_id, .. } = next_state.phase {
+            let p = &next_state.players[player_id as usize];
+            let cur_m = crate::heuristic::count_board_goal_matches(&next_state, p) as f32;
+            let exp_rand = 0.2353 * (next_state.board.len() as f32);
+            let want_swap = cur_m + 0.5 < exp_rand;
+            let forced = get_legal_actions(&next_state, 4);
+            let chosen = if want_swap
+                && forced.contains(&GameAction::ChooseVoidGoal { swap_goal: true })
+            {
+                GameAction::ChooseVoidGoal { swap_goal: true }
+            } else {
+                GameAction::ChooseVoidGoal { swap_goal: false }
+            };
+            apply_action_mut(&mut next_state, chosen).expect("interior void goal choice legal");
+            auto_steps += 1;
+            continue;
+        }
         let forced = get_legal_actions(&next_state, 2);
         if forced.len() == 1 {
             apply_action_mut(&mut next_state, forced[0]).expect("forced action must be legal");
@@ -977,6 +1002,9 @@ pub fn run_mcts_with_session(
             visit_policy: vec![1.0],
             root_value: eq,
             root_actor,
+            kl_policy_prior: 0.0,
+            prior_top1_overthrown: false,
+            q_spread: 0.0,
         };
     }
 
@@ -993,17 +1021,37 @@ pub fn run_mcts_with_session(
             visit_policy: root_priors,
             root_value: ego_v,
             root_actor,
+            kl_policy_prior: 0.0,
+            prior_top1_overthrown: false,
+            q_spread: 0.0,
         };
     }
 
     let k = root_actions.len();
-    let dets = cfg.determinizations.max(1);
+    // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
+    // automatically split the simulation budget across >= 8 independent determinizations so
+    // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
+    let is_blind_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
+        || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
+            let ps = root_state.card(played_card_id).powers;
+            ps.contains(&labyrinth_rules::types::Power::Luck)
+                || ps.contains(&labyrinth_rules::types::Power::Greed)
+        });
+    let mut eff_cfg = *cfg;
+    let dets = if is_blind_root && cfg.simulations >= 16 && cfg.determinizations < 8 {
+        let d = 8usize;
+        eff_cfg.determinizations = d;
+        eff_cfg.simulations = (cfg.simulations / d).max(2);
+        d
+    } else {
+        cfg.determinizations.max(1)
+    };
     let mut agg_visits = vec![0.0f32; k];
     let mut agg_q_sum = vec![0.0f32; k];
     let mut agg_q_cnt = vec![0.0f32; k];
 
     let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
-        if sess.matches_state(root_state, root_actor) {
+        if !is_blind_root && sess.matches_state(root_state, root_actor) {
             std::mem::take(&mut sess.trees)
         } else {
             sess.clear();
@@ -1028,7 +1076,7 @@ pub fn run_mcts_with_session(
             &root_logits,
             root_priors.clone(),
             net,
-            cfg,
+            &eff_cfg,
             rng_state,
         );
         for i in 0..k {
@@ -1057,12 +1105,16 @@ pub fn run_mcts_with_session(
     };
 
     if let Some(sess) = session {
-        sess.trees = new_trees;
-        sess.last_actor = Some(root_actor);
-        sess.last_turn = root_state.turn;
-        sess.last_draw_len = root_state.draw_pile.len();
-        sess.last_discard_len = root_state.discard_pile.len();
-        sess.last_goal = root_state.players[root_actor as usize].goal_card_id;
+        if is_blind_root {
+            sess.clear();
+        } else {
+            sess.trees = new_trees;
+            sess.last_actor = Some(root_actor);
+            sess.last_turn = root_state.turn;
+            sess.last_draw_len = root_state.draw_pile.len();
+            sess.last_discard_len = root_state.discard_pile.len();
+            sess.last_goal = root_state.players[root_actor as usize].goal_card_id;
+        }
     }
 
     // Compute completed-Q improved policy target when Gumbel is enabled, or visit-distribution otherwise
@@ -1194,6 +1246,37 @@ pub fn run_mcts_with_session(
         (policy, chosen)
     };
 
+    let mut prior_top = 0usize;
+    let mut prior_max = f32::NEG_INFINITY;
+    let mut search_top = 0usize;
+    let mut search_max = f32::NEG_INFINITY;
+    let mut kl_policy_prior = 0.0f32;
+    let mut visited_qs: Vec<f32> = Vec::with_capacity(k);
+    for i in 0..k {
+        if root_priors[i] > prior_max {
+            prior_max = root_priors[i];
+            prior_top = i;
+        }
+        if visit_policy[i] > search_max {
+            search_max = visit_policy[i];
+            search_top = i;
+        }
+        if visit_policy[i] > 1e-6 {
+            kl_policy_prior += visit_policy[i] * (visit_policy[i] / root_priors[i].max(1e-6)).ln();
+        }
+        if agg_q_cnt[i] > 0.0 {
+            visited_qs.push(agg_q_sum[i] / agg_q_cnt[i]);
+        }
+    }
+    let q_spread = if visited_qs.len() >= 2 {
+        visited_qs.sort_by(|a, b| a.total_cmp(b));
+        let q_max = *visited_qs.last().unwrap();
+        let q_med = visited_qs[visited_qs.len() / 2];
+        (q_max - q_med).max(0.0)
+    } else {
+        0.0
+    };
+
     SearchResult {
         chosen_action: root_actions[chosen_idx],
         state_feat: root_state_feat,
@@ -1201,6 +1284,9 @@ pub fn run_mcts_with_session(
         visit_policy,
         root_value,
         root_actor,
+        kl_policy_prior: kl_policy_prior.max(0.0),
+        prior_top1_overthrown: search_top != prior_top,
+        q_spread,
     }
 }
 

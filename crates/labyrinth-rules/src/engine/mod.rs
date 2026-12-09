@@ -10,7 +10,7 @@ use crate::types::{
     DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
     PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
-    PowerSourceKey, RulesetConfig, TurnOrderChoice, VoidBehavior,
+    PowerSourceKey, RulesetConfig, TurnOrderChoice, TurnOrderMode, VoidBehavior,
 };
 use actions::{
     can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
@@ -90,6 +90,10 @@ pub fn create_game(
         turn_used_avatar: false,
         pending_hand_trim: false,
         bonus_move_steps: 0,
+        turn_start_score: 0,
+        turn_raw_score_delta: 0,
+        move_start_had_safe_path: false,
+        move_start_had_safe_neg_path: false,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
     }
@@ -560,6 +564,14 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             match step {
                 StepOutcome::DeadEnd => {
                     state.telemetry.dead_ends += 1;
+                    if mv.target_player_id == state.active_player_index
+                        && mv.controller_player_id == mv.target_player_id
+                        && state.move_start_had_safe_neg_path
+                        && state.ruleset.dead_end_penalty == 0
+                    {
+                        state.telemetry.dead_end_dodges += 1;
+                        state.move_start_had_safe_neg_path = false;
+                    }
                     let raw_pen = state.ruleset.dead_end_penalty;
                     let pen = if (is_player_warded(state, mv.target_player_id)
                         || is_command_penalty_shielded(state, mv.target_player_id))
@@ -569,6 +581,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     } else {
                         raw_pen
                     };
+                    if mv.target_player_id == state.active_player_index {
+                        state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(pen);
+                    } else if pen < 0 {
+                        state.telemetry.command_damage_pts += (-pen) as u32;
+                    }
                     let allow_neg = state.ruleset.allow_negative_scores;
                     let turn = state.turn;
                     adjust_score(&mut state.players[m_idx], pen, turn, allow_neg);
@@ -581,6 +598,21 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 }
                 StepOutcome::Void => {
                     state.telemetry.voids += 1;
+                    if state.move_start_had_safe_path
+                        && mv.target_player_id == state.active_player_index
+                        && mv.controller_player_id == mv.target_player_id
+                    {
+                        let goal_matches = state
+                            .board
+                            .values()
+                            .filter(|p| {
+                                shares_power_with_goal(state, &state.players[m_idx], p.card_id)
+                            })
+                            .count();
+                        if goal_matches >= 2 {
+                            state.telemetry.voluntary_voids_live_goal += 1;
+                        }
+                    }
                     let raw_vp = state.ruleset.void_points;
                     if raw_vp != 0 {
                         let vp = if (is_player_warded(state, mv.target_player_id)
@@ -591,6 +623,12 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         } else {
                             raw_vp
                         };
+                        if mv.target_player_id == state.active_player_index {
+                            state.turn_raw_score_delta =
+                                state.turn_raw_score_delta.saturating_add(vp);
+                        } else if vp < 0 {
+                            state.telemetry.command_damage_pts += (-vp) as u32;
+                        }
                         let allow_neg = state.ruleset.allow_negative_scores;
                         let turn = state.turn;
                         adjust_score(&mut state.players[m_idx], vp, turn, allow_neg);
@@ -688,12 +726,29 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             }
             update_max_board(state);
             state.players[a_idx].hand.remove(hpos);
+            let played_powers = state.card(card_id).powers;
+            state.telemetry.hand_cards_played[played_powers[0].index()] += 1;
+            state.telemetry.hand_cards_played[played_powers[1].index()] += 1;
             state.turn_played_card = true;
-            state.phase = GamePhase::ChoosePower {
-                played_card_id: card_id,
-                is_greed_bonus,
-                greed_depth,
-            };
+            if state.ruleset.turn_order_mode == TurnOrderMode::PlayMovePower
+                && !is_greed_bonus
+                && !state.turn_moved
+            {
+                start_move_for_active(
+                    state,
+                    AfterMove::ChoosePower {
+                        played_card_id: card_id,
+                        is_greed_bonus,
+                        greed_depth,
+                    },
+                );
+            } else {
+                state.phase = GamePhase::ChoosePower {
+                    played_card_id: card_id,
+                    is_greed_bonus,
+                    greed_depth,
+                };
+            }
             Ok(())
         }
         GamePhase::ChoosePower {
@@ -704,9 +759,13 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             let GameAction::ChoosePower { power } = action else {
                 return Err(EngineError::InvalidPhase("expected ChoosePower"));
             };
+            let card_powers = state.card(played_card_id).powers;
             if !state.card(played_card_id).has_power(power) {
                 return Err(EngineError::InvalidAction("power not on played card"));
             }
+            state.telemetry.power_offered[card_powers[0].index()] += 1;
+            state.telemetry.power_offered[card_powers[1].index()] += 1;
+            state.telemetry.power_chosen[power.index()] += 1;
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }

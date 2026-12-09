@@ -4,6 +4,7 @@ use super::{
     get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_command_penalty_shielded,
     is_player_warded, shares_power_with_goal,
 };
+use crate::graph::{step_explorer, StepOutcome};
 use crate::types::{
     ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
     GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode, PlayerId,
@@ -32,7 +33,7 @@ pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
         state.ruleset.deck_exhaustion_mode,
         DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
     );
-    if !allows || !state.draw_pile.is_empty() || state.discard_pile.is_empty() {
+    if state.sudden_death || !allows || !state.draw_pile.is_empty() || state.discard_pile.is_empty() {
         return;
     }
     let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
@@ -48,7 +49,7 @@ pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
         LuckMode::Draw2Keep3 => 2,
         LuckMode::Draw3Keep3 => 3,
     };
-    if state.draw_pile.len() >= needed || state.discard_pile.is_empty() {
+    if state.sudden_death || state.draw_pile.len() >= needed || state.discard_pile.is_empty() {
         return;
     }
     let allows = matches!(
@@ -86,6 +87,52 @@ pub(super) fn end_in_draw(state: &mut GameState, reason: GameOverReason) {
     };
 }
 
+fn best_safe_full_path_delta(
+    state: &GameState,
+    player_id: PlayerId,
+    explorer: ExplorerState,
+    steps: u8,
+) -> Option<i16> {
+    if steps == 0 {
+        return Some(0);
+    }
+    let player = &state.players[player_id as usize];
+    let playmat = state.ruleset.effective_playmat_spec();
+    match step_explorer(&state.board, &state.cards, explorer, playmat) {
+        StepOutcome::DeadEnd | StepOutcome::Void => None,
+        StepOutcome::Move {
+            next,
+            entered_coord,
+        } => {
+            let gain = entered_coord.map_or(0, |c| {
+                if shares_power_with_goal(state, player, state.board[&c].card_id) {
+                    state.effective_match_points()
+                } else {
+                    state.ruleset.mismatch_points
+                }
+            });
+            best_safe_full_path_delta(state, player_id, next, steps - 1).map(|rem| gain + rem)
+        }
+        StepOutcome::Choice { options } => {
+            let mut best: Option<i16> = None;
+            for opt in options {
+                let gain = opt.entered_coord.map_or(0, |c| {
+                    if shares_power_with_goal(state, player, state.board[&c].card_id) {
+                        state.effective_match_points()
+                    } else {
+                        state.ruleset.mismatch_points
+                    }
+                });
+                if let Some(rem) = best_safe_full_path_delta(state, player_id, opt.next, steps - 1) {
+                    let tot = gain + rem;
+                    best = Some(best.map_or(tot, |b| b.max(tot)));
+                }
+            }
+            best
+        }
+    }
+}
+
 pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove) {
     let active = state.active_player_index;
     let steps = state
@@ -93,6 +140,15 @@ pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove
         .steps_per_move
         .saturating_add(state.bonus_move_steps);
     state.bonus_move_steps = 0;
+    state.telemetry.total_move_turns += 1;
+    let best_safe = state.players[active as usize]
+        .explorer
+        .and_then(|ex| best_safe_full_path_delta(state, active, ex, steps));
+    state.move_start_had_safe_path = best_safe.is_some();
+    state.move_start_had_safe_neg_path = state.ruleset.dead_end_penalty == 0
+        && state.ruleset.mismatch_points < 0
+        && (state.players[active as usize].score > 0 || state.ruleset.allow_negative_scores)
+        && best_safe.map_or(false, |d| d < 0);
     state.phase = GamePhase::Move(ActiveMoveContext {
         target_player_id: active,
         controller_player_id: active,
@@ -107,13 +163,23 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     state.turn_used_avatar = false;
     state.pending_hand_trim = false;
     state.bonus_move_steps = 0;
+    state.move_start_had_safe_path = false;
+    state.move_start_had_safe_neg_path = false;
 
     let active_idx = state.active_player_index as usize;
+    state.turn_start_score = state.players[active_idx].score;
+    state.turn_raw_score_delta = 0;
+    for &cid in &state.players[active_idx].hand {
+        let p = state.card(cid).powers;
+        state.telemetry.hand_turns_held[p[0].index()] += 1;
+        state.telemetry.hand_turns_held[p[1].index()] += 1;
+    }
+
     match state.ruleset.turn_order_mode {
         TurnOrderMode::MoveThenPlay => {
             start_move_for_active(state, AfterMove::PlayCard);
         }
-        TurnOrderMode::PlayThenMove => {
+        TurnOrderMode::PlayThenMove | TurnOrderMode::PlayMovePower => {
             let hand = state.players[active_idx].hand.clone();
             if !hand.is_empty() && has_any_placement_for_hand(state, &hand) {
                 state.phase = GamePhase::PlayCard {
@@ -140,6 +206,14 @@ pub(super) fn start_active_turn(state: &mut GameState) {
 }
 
 pub(super) fn advance_turn(state: &mut GameState) {
+    let prev_idx = state.active_player_index as usize;
+    state.telemetry.total_player_turns += 1;
+    if state.players[prev_idx].score < state.turn_start_score {
+        state.telemetry.endowment_loss_turns += 1;
+    }
+    if state.turn_raw_score_delta < 0 {
+        state.telemetry.unclamped_punished_turns += 1;
+    }
     if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ReshuffleDiscard
         && state.draw_pile.is_empty()
         && state.discard_pile.is_empty()
@@ -353,6 +427,8 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 }
 
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
+    state.move_start_had_safe_path = false;
+    state.move_start_had_safe_neg_path = false;
     match mv.after_move {
         AfterMove::PlayCard => {
             state.turn_moved = true;
@@ -373,6 +449,18 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
             state.phase = GamePhase::PlayCard {
                 is_greed_bonus: false,
                 greed_depth: 0,
+            };
+        }
+        AfterMove::ChoosePower {
+            played_card_id,
+            is_greed_bonus,
+            greed_depth,
+        } => {
+            state.turn_moved = true;
+            state.phase = GamePhase::ChoosePower {
+                played_card_id,
+                is_greed_bonus,
+                greed_depth,
             };
         }
         AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
@@ -425,6 +513,14 @@ pub(super) fn finish_valid_step(
         };
         let allow_neg = state.ruleset.allow_negative_scores;
         let turn = state.turn;
+        if mv.target_player_id == state.active_player_index {
+            state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
+            if delta > 0 {
+                state.telemetry.self_move_gain_pts += delta as u32;
+            }
+        } else if delta < 0 {
+            state.telemetry.command_damage_pts += (-delta) as u32;
+        }
         adjust_score(&mut state.players[m_idx], delta, turn, allow_neg);
     }
 

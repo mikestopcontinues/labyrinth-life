@@ -5,7 +5,8 @@ use labyrinth_rules::engine::{
 use labyrinth_rules::graph::{StepOutcome, step_explorer};
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_rules::types::{
-    ExplorerState, GameAction, GamePhase, GameState, HexCoord, PlayerId, PlayerState, Power,
+    CommandMode, ExplorerState, GameAction, GamePhase, GameState, HazardMoveMode, HexCoord,
+    PlayerId, PlayerState, Power, VoidBehavior,
 };
 use std::collections::HashMap;
 
@@ -65,6 +66,26 @@ pub fn evaluate_move_outlook(
     maximize: bool,
     post_move_runway_steps: u8,
 ) -> f32 {
+    evaluate_move_outlook_inner(
+        state,
+        player_id,
+        explorer,
+        steps,
+        maximize,
+        post_move_runway_steps,
+        false,
+    )
+}
+
+fn evaluate_move_outlook_inner(
+    state: &GameState,
+    player_id: PlayerId,
+    explorer: ExplorerState,
+    steps: u8,
+    maximize: bool,
+    post_move_runway_steps: u8,
+    goal_invalidated: bool,
+) -> f32 {
     if steps == 0 {
         if post_move_runway_steps == 0 {
             return 0.0;
@@ -84,32 +105,100 @@ pub fn evaluate_move_outlook(
 
     let player = &state.players[player_id as usize];
     let playmat_radius = state.ruleset.effective_playmat_spec();
+    let in_command_move = matches!(
+        &state.phase,
+        GamePhase::Move(mv)
+            if mv.target_player_id == player_id && player_id != state.active_player_index
+    );
+    let shielded = (in_command_move && state.ruleset.command_mode == CommandMode::PositionalOnly)
+        || labyrinth_rules::engine::is_player_warded(state, player_id);
+    let is_ricochet = state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet;
+    let match_pts = state.effective_match_points() as f32;
+    let mismatch_pts = if shielded && state.ruleset.mismatch_points < 0 {
+        0.0
+    } else {
+        state.ruleset.mismatch_points as f32
+    };
+    let dead_end_pts = if shielded && state.ruleset.dead_end_penalty < 0 {
+        0.0
+    } else {
+        state.ruleset.dead_end_penalty as f32
+    };
+    let void_pts = if shielded && state.ruleset.void_points < 0 {
+        0.0
+    } else {
+        state.ruleset.void_points as f32
+    };
+    let step_tile_ev = |cid: labyrinth_deck::CardId| -> f32 {
+        if goal_invalidated {
+            0.2353 * match_pts + 0.7647 * mismatch_pts
+        } else if shares_power_with_goal(state, player, cid) {
+            match_pts
+        } else {
+            mismatch_pts
+        }
+    };
+    let flipped = ExplorerState {
+        pos: explorer.pos,
+        facing: explorer.facing.flip(),
+    };
     match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
-        StepOutcome::DeadEnd => state.ruleset.dead_end_penalty as f32 - 0.9,
+        StepOutcome::DeadEnd => {
+            let rem = if is_ricochet && steps > 1 { steps - 1 } else { 0 };
+            let after = evaluate_move_outlook_inner(
+                state,
+                player_id,
+                flipped,
+                rem,
+                maximize,
+                post_move_runway_steps,
+                goal_invalidated,
+            );
+            dead_end_pts + after
+        }
         StepOutcome::Void => {
-            let goal_matches = count_board_goal_matches(state, player);
-            if goal_matches <= 1 { 0.25 } else { -0.85 }
+            let goal_ev = if goal_invalidated {
+                0.0
+            } else {
+                match state.ruleset.void_behavior {
+                    VoidBehavior::KeepGoal => 0.0,
+                    VoidBehavior::OptionalSwap => {
+                        let goal_matches = count_board_goal_matches(state, player);
+                        if goal_matches <= 1 { 0.25 } else { 0.0 }
+                    }
+                    VoidBehavior::ReplaceGoal => {
+                        let goal_matches = count_board_goal_matches(state, player);
+                        if goal_matches <= 1 { 0.25 } else { -0.85 }
+                    }
+                }
+            };
+            let next_invalid =
+                goal_invalidated || state.ruleset.void_behavior == VoidBehavior::ReplaceGoal;
+            let rem = if is_ricochet && steps > 1 { steps - 1 } else { 0 };
+            let after = evaluate_move_outlook_inner(
+                state,
+                player_id,
+                flipped,
+                rem,
+                maximize,
+                post_move_runway_steps,
+                next_invalid,
+            );
+            void_pts + goal_ev + after
         }
         StepOutcome::Move {
             next,
             entered_coord,
         } => {
-            let mut gain = 0.0;
-            if let Some(c) = entered_coord {
-                let cid = state.board[&c].card_id;
-                gain = if shares_power_with_goal(state, player, cid) {
-                    state.ruleset.match_points as f32
-                } else {
-                    state.ruleset.mismatch_points as f32
-                };
-            }
-            gain + evaluate_move_outlook(
+            let gain = entered_coord.map_or(0.0, |c| step_tile_ev(state.board[&c].card_id));
+            gain + evaluate_move_outlook_inner(
                 state,
                 player_id,
                 next,
                 steps - 1,
                 maximize,
                 post_move_runway_steps,
+                goal_invalidated,
             )
         }
         StepOutcome::Choice { options } => {
@@ -119,23 +208,18 @@ pub fn evaluate_move_outlook(
                 f32::INFINITY
             };
             for opt in options {
-                let mut gain = 0.0;
-                if let Some(c) = opt.entered_coord {
-                    let cid = state.board[&c].card_id;
-                    gain = if shares_power_with_goal(state, player, cid) {
-                        state.ruleset.match_points as f32
-                    } else {
-                        state.ruleset.mismatch_points as f32
-                    };
-                }
+                let gain = opt
+                    .entered_coord
+                    .map_or(0.0, |c| step_tile_ev(state.board[&c].card_id));
                 let total = gain
-                    + evaluate_move_outlook(
+                    + evaluate_move_outlook_inner(
                         state,
                         player_id,
                         opt.next,
                         steps - 1,
                         maximize,
                         post_move_runway_steps,
+                        goal_invalidated,
                     );
                 if (maximize && total > best) || (!maximize && total < best) {
                     best = total;
@@ -251,13 +335,24 @@ pub fn evaluate_state_for_player(
 
     value += (count_board_goal_matches(state, me) as f32) * 1.0;
 
-    for &cid in &me.hand {
-        let card = state.card(cid);
-        value += (power_base_utility(card.powers[0]) + power_base_utility(card.powers[1])) * 0.14;
-        if shares_power_with_goal(state, me, cid) {
-            value += 0.55;
-        }
+    // Cap hand evaluation to top-3 cards so TrimHand / Draw2Keep3 / Draw3Keep3 / Greed
+    // never double-count temporary 4-5 card hands, and score cards without hardcoded power bias!
+    let mut card_vals: Vec<f32> = me
+        .hand
+        .iter()
+        .map(|&cid| {
+            let mut cv = 0.45f32;
+            if shares_power_with_goal(state, me, cid) {
+                cv += 0.55;
+            }
+            cv
+        })
+        .collect();
+    if card_vals.len() > 3 {
+        card_vals.sort_by(|a, b| b.total_cmp(a));
+        card_vals.truncate(3);
     }
+    value += card_vals.iter().sum::<f32>();
 
     value
 }
@@ -425,26 +520,45 @@ fn evaluate_state_after_resolution(
                 base - outlook * (7.0 + threat * 2.5)
             }
         }
-        GamePhase::ResolvePower { pending, .. } => {
-            evaluate_state_for_player(state, actor_id, difficulty)
-                + power_base_utility(pending.power) * 1.4
+        GamePhase::ResolvePower { .. } => {
+            evaluate_state_for_player(state, actor_id, difficulty) + 1.5
         }
         _ => evaluate_state_for_player(state, actor_id, difficulty),
     }
 }
 
 pub fn choose_ai_action(
-    state: &GameState,
+    raw_state: &GameState,
     difficulty: AiDifficulty,
     rng_state: &mut u32,
 ) -> GameAction {
-    let actions = get_legal_actions(state, 250);
-    assert!(!actions.is_empty(), "No legal actions in {:?}", state.phase);
+    let actions = get_legal_actions(raw_state, 250);
+    assert!(
+        !actions.is_empty(),
+        "No legal actions in {:?}",
+        raw_state.phase
+    );
     if actions.len() == 1 {
         return actions[0];
     }
 
-    let actor_id = get_acting_player_index(state).expect("active player in non-terminal state");
+    let actor_id =
+        get_acting_player_index(raw_state).expect("active player in non-terminal state");
+
+    // Scrub hidden draw_pile order (fair determinization) so Heuristic AI can never peek
+    // at top-of-deck cards during Move-into-Void, Luck, Greed, or PlayCard lookahead!
+    let mut scrubbed = raw_state.clone();
+    if scrubbed.draw_pile.len() > 1 {
+        let mut s = *rng_state;
+        for i in (1..scrubbed.draw_pile.len()).rev() {
+            let (ns, r) = next_rng(s);
+            s = ns;
+            let j = ((r * ((i + 1) as f64)).floor() as usize).min(i);
+            scrubbed.draw_pile.swap(i, j);
+        }
+        *rng_state = s;
+    }
+    let state = &scrubbed;
 
     if difficulty == AiDifficulty::Easy {
         let (ns, r) = next_rng(*rng_state);
@@ -516,6 +630,20 @@ pub fn choose_ai_action(
                 temp,
             )
         }
+        GamePhase::ChooseVoidGoal { player_id, .. } => {
+            // Blind decision using ONLY public board matches (never peek at hidden draw_pile!).
+            let p = &state.players[*player_id as usize];
+            let current_matches = count_board_goal_matches(state, p) as f32;
+            let expected_random = 0.2353 * (state.board.len() as f32);
+            let want_swap = current_matches + 0.5 < expected_random;
+            if want_swap
+                && actions.contains(&GameAction::ChooseVoidGoal { swap_goal: true })
+            {
+                GameAction::ChooseVoidGoal { swap_goal: true }
+            } else {
+                GameAction::ChooseVoidGoal { swap_goal: false }
+            }
+        }
         GamePhase::SetupGoal { .. } => {
             let player = &state.players[actor_id as usize];
             let temp = if difficulty == AiDifficulty::Medium {
@@ -539,9 +667,6 @@ pub fn choose_ai_action(
                             syn += 3.0;
                         }
                     }
-                    syn +=
-                        (power_base_utility(goal.powers[0]) + power_base_utility(goal.powers[1]))
-                            * 0.4;
                     syn
                 },
                 rng_state,

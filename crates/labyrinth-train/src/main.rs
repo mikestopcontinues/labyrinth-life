@@ -5,6 +5,7 @@ use labyrinth_train::eval::{
 };
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
 use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
+use labyrinth_train::v7_lab::{run_v7_calibration, run_v7_lab};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -20,8 +21,8 @@ enum Commands {
     Train {
         #[arg(long, default_value_t = 12)]
         rounds: usize,
-        #[arg(long, default_value_t = 24)]
-        max_rounds: usize,
+        #[arg(long)]
+        max_rounds: Option<usize>,
         #[arg(long, default_value_t = false)]
         stop_on_plateau: bool,
         #[arg(long, default_value_t = 15.0)]
@@ -40,11 +41,13 @@ enum Commands {
         full_prob: f64,
         #[arg(long, default_value_t = 256)]
         batch_size: usize,
-        #[arg(long, default_value_t = 240)]
+        #[arg(long, default_value_t = 480)]
         train_steps: usize,
-        #[arg(long, default_value_t = 5.0e-4)]
+        #[arg(long, default_value_t = 240_000)]
+        replay_capacity: usize,
+        #[arg(long, default_value_t = 1.8e-4)]
         lr: f64,
-        #[arg(long, default_value_t = 64)]
+        #[arg(long, default_value_t = 48)]
         eval_sims: usize,
         #[arg(long, default_value_t = 20)]
         eval_games: usize,
@@ -141,6 +144,31 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Run v7 Per-Slice Evaluator Calibration Audit (AZ-32 T=0 vs debiased Hard + Brier across all 11 v7 slices)
+    CalibrateV7 {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value_t = 24)]
+        games: usize,
+    },
+    /// Run v7 Base-Game-First High-Precision Lab (Wave 10=Power Factorial, Wave 1=Core Mechanics, Wave 2=Top 36, Wave 3=Top 8 Crucible)
+    V7Lab {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        /// `10` = Wave 1A Power Factorial (126 configs), `1` = Wave 1B Core Factorial (144 configs), `2` = Top 36, `3` = Top 8 Crucible (2P..6P x 4 Boards)
+        #[arg(long, default_value_t = 1)]
+        wave: u8,
+        #[arg(long, default_value_t = 24)]
+        games: usize,
+        /// Previous wave JSON for Wave 2 / Wave 3 promotion
+        #[arg(long)]
+        from_wave: Option<PathBuf>,
+        /// Optional comma-separated `luck:slot:sm:cmd` power packages for Wave 1B
+        #[arg(long)]
+        power_pkgs: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -159,6 +187,7 @@ fn main() {
             full_prob,
             batch_size,
             train_steps,
+            replay_capacity,
             lr,
             eval_sims,
             eval_games,
@@ -167,9 +196,14 @@ fn main() {
             warmstart_games,
             warmstart_steps,
         } => {
+            let resolved_max_rounds = max_rounds.unwrap_or(if stop_on_plateau {
+                rounds.max(24)
+            } else {
+                rounds
+            });
             let cfg = TrainConfig {
                 rounds,
-                max_rounds,
+                max_rounds: resolved_max_rounds,
                 stop_on_plateau,
                 plateau_min_gain_elo,
                 plateau_patience,
@@ -180,6 +214,7 @@ fn main() {
                 full_prob,
                 batch_size,
                 train_steps_per_round: train_steps,
+                replay_capacity,
                 learning_rate: lr,
                 eval_sims,
                 eval_games,
@@ -322,6 +357,28 @@ fn main() {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             run_balance_lab(&net, stage, games, &sanctuary_mode, &out);
+        }
+        Commands::CalibrateV7 { checkpoint, games } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_v7_calibration(&net, games);
+        }
+        Commands::V7Lab {
+            checkpoint,
+            wave,
+            games,
+            from_wave,
+            power_pkgs,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_v7_lab(
+                &net,
+                wave,
+                games,
+                from_wave.as_deref(),
+                power_pkgs.as_deref(),
+                &out,
+            );
         }
     }
 }

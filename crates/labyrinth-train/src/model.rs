@@ -307,6 +307,46 @@ impl LabyrinthNet {
     }
 }
 
+/// Folds v6's Canonical constant-`1.0` columns (`[47, 50, 62]`) into `rule_fc.b` and `in_fc.b`,
+/// then zeroes every repurposed v7 state/FiLM/action column when warm-starting from a pre-v7
+/// `.laz` checkpoint so stale weights never fight new gated one-hots or removed utility priors.
+pub fn zero_repurposed_v7_cols(net: &mut FastNet) {
+    let fold_const_ones = |lin: &mut FastLinear, cols: &[usize]| {
+        for o in 0..lin.out_dim {
+            let row_off = o * lin.in_dim;
+            let mut delta = 0.0f32;
+            for &c in cols {
+                if c < lin.in_dim {
+                    delta += lin.w_t[row_off + c];
+                }
+            }
+            lin.b[o] += delta;
+        }
+    };
+    let zero_cols = |lin: &mut FastLinear, cols: std::ops::Range<usize>| {
+        for o in 0..lin.out_dim {
+            let row_off = o * lin.in_dim;
+            for c in cols.clone() {
+                if c < lin.in_dim {
+                    lin.w_t[row_off + c] = 0.0;
+                }
+            }
+        }
+    };
+    // Preserve v6's Canonical Open-Table bias before zeroing repurposed FiLM columns
+    fold_const_ones(&mut net.rule_fc, &[47, 50, 62]);
+    fold_const_ones(&mut net.in_fc, &[47, 50, 62]);
+
+    zero_cols(&mut net.rule_fc, 47..64);
+    zero_cols(&mut net.in_fc, 47..64);
+    zero_cols(&mut net.in_fc, 364..365);
+    zero_cols(&mut net.in_fc, 367..370);
+    zero_cols(&mut net.in_fc, 383..384);
+    zero_cols(&mut net.act_fc1, 28..29);
+    zero_cols(&mut net.act_fc1, 64..65);
+    zero_cols(&mut net.act_fc1, 92..93);
+}
+
 fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> Linear {
     let in_dim = src.in_dim;
     let out_dim = src.out_dim;

@@ -33,7 +33,10 @@ pub(super) fn can_chain_into_power(
     match ruleset.power_chain_mode {
         PowerChainMode::NoRepeatSource => !pending.chain_sources.contains(&next_source),
         PowerChainMode::NoRepeatPower => (pending.chain_powers_mask & next_power.bit()) == 0,
-        PowerChainMode::MaxDepth => true,
+        PowerChainMode::MaxDepth => {
+            let cap = ruleset.max_chain_depth.unwrap_or(4).min(6) as usize;
+            pending.chain_sources.len() < cap
+        }
     }
 }
 
@@ -336,30 +339,9 @@ pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
     any_with_cards
 }
 
-fn emit_luck_keep_masks(
-    total: usize,
-    choose: usize,
-    start: usize,
-    mask: u16,
-    out: &mut Vec<GameAction>,
-    limit: usize,
-) {
-    if out.len() >= limit {
-        return;
-    }
-    if choose == 0 {
-        out.push(GameAction::PowerLuckKeep { keep_mask: mask });
-        return;
-    }
-    if start + choose > total {
-        return;
-    }
-    for i in start..=(total - choose) {
-        emit_luck_keep_masks(total, choose - 1, i + 1, mask | (1u16 << i), out, limit);
-        if out.len() >= limit {
-            return;
-        }
-    }
+fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
+    let acts = get_legal_power_actions(state, pending, 1);
+    !acts.is_empty() && !matches!(acts[0], GameAction::PowerFizzle)
 }
 
 fn push_sanctuary_actions(
@@ -751,13 +733,15 @@ pub(super) fn get_legal_power_actions(
                 }
             }
             LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
-                let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 { 2 } else { 3 };
-                let n_draw = draw_cnt.min(state.draw_pile.len());
-                if n_draw > 0 {
-                    let h = active.hand.len().min(9);
-                    let total = h + n_draw;
-                    let keep_k = 3usize.min(total);
-                    emit_luck_keep_masks(total, keep_k, 0, 0, &mut actions, limit);
+                let allows_reshuffle = matches!(
+                    state.ruleset.deck_exhaustion_mode,
+                    DeckExhaustionMode::ReshuffleDiscard
+                        | DeckExhaustionMode::ReshuffleThenSuddenDeath
+                );
+                if !state.draw_pile.is_empty()
+                    || (!state.sudden_death && allows_reshuffle && !state.discard_pile.is_empty())
+                {
+                    actions.push(GameAction::PowerLuck);
                 }
             }
         },
@@ -780,7 +764,18 @@ pub(super) fn get_legal_power_actions(
                     if (goal_mask & p.bit()) != 0
                         && can_chain_into_power(&state.ruleset, pending, src, p)
                     {
-                        actions.push(GameAction::PowerFaith { power: p });
+                        let mut child_sources = pending.chain_sources.clone();
+                        child_sources.push(src);
+                        let child = PendingPowerContext {
+                            power: p,
+                            source_key: src,
+                            chain_sources: child_sources,
+                            chain_powers_mask: pending.chain_powers_mask | p.bit(),
+                            greed_depth: pending.greed_depth,
+                        };
+                        if power_is_live(state, &child) {
+                            actions.push(GameAction::PowerFaith { power: p });
+                        }
                     }
                 }
             }
@@ -792,7 +787,18 @@ pub(super) fn get_legal_power_actions(
                     let src = PowerSourceKey::Wit(ex.pos.coord);
                     for p in card.powers {
                         if can_chain_into_power(&state.ruleset, pending, src, p) {
-                            actions.push(GameAction::PowerWit { power: p });
+                            let mut child_sources = pending.chain_sources.clone();
+                            child_sources.push(src);
+                            let child = PendingPowerContext {
+                                power: p,
+                                source_key: src,
+                                chain_sources: child_sources,
+                                chain_powers_mask: pending.chain_powers_mask | p.bit(),
+                                greed_depth: pending.greed_depth,
+                            };
+                            if power_is_live(state, &child) {
+                                actions.push(GameAction::PowerWit { power: p });
+                            }
                         }
                     }
                 }
@@ -801,11 +807,13 @@ pub(super) fn get_legal_power_actions(
         Power::Greed => {
             let can_play = !active.hand.is_empty()
                 || !state.draw_pile.is_empty()
-                || (matches!(
-                    state.ruleset.deck_exhaustion_mode,
-                    DeckExhaustionMode::ReshuffleDiscard
-                        | DeckExhaustionMode::ReshuffleThenSuddenDeath
-                ) && !state.discard_pile.is_empty())
+                || (!state.sudden_death
+                    && matches!(
+                        state.ruleset.deck_exhaustion_mode,
+                        DeckExhaustionMode::ReshuffleDiscard
+                            | DeckExhaustionMode::ReshuffleThenSuddenDeath
+                    )
+                    && !state.discard_pile.is_empty())
                 || (state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ArmageddonOnly
                     && can_invoke_armageddon(state))
                 || (state.ruleset.deck_exhaustion_mode
@@ -825,12 +833,23 @@ pub(super) fn get_legal_power_actions(
                 let src = PowerSourceKey::Lust(cid);
                 for p in card.powers {
                     if can_chain_into_power(&state.ruleset, pending, src, p) {
-                        actions.push(GameAction::PowerLust {
-                            hand_card_id: cid,
+                        let mut child_sources = pending.chain_sources.clone();
+                        child_sources.push(src);
+                        let child = PendingPowerContext {
                             power: p,
-                        });
-                        if actions.len() >= limit {
-                            break;
+                            source_key: src,
+                            chain_sources: child_sources,
+                            chain_powers_mask: pending.chain_powers_mask | p.bit(),
+                            greed_depth: pending.greed_depth,
+                        };
+                        if power_is_live(state, &child) {
+                            actions.push(GameAction::PowerLust {
+                                hand_card_id: cid,
+                                power: p,
+                            });
+                            if actions.len() >= limit {
+                                break;
+                            }
                         }
                     }
                 }
@@ -979,7 +998,9 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             }
             actions
         }
-        GamePhase::ChoosePower { played_card_id, .. } => {
+        GamePhase::ChoosePower {
+            played_card_id, ..
+        } => {
             let card = state.card(*played_card_id);
             vec![
                 GameAction::ChoosePower {

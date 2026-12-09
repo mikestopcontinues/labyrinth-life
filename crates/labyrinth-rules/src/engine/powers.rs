@@ -3,9 +3,8 @@ use super::actions::{
     is_maze_sealed_deadlock,
 };
 use super::scoring::{
-    adjust_score, advance_turn, check_victory_after_score, draw_card_for_active_or_exhaust,
-    end_in_draw, ensure_draw_pile_for_luck, finish_or_trim_hand, reshuffle_discard_if_needed,
-    start_move_for_active,
+    adjust_score, check_victory_after_score, draw_card_for_active_or_exhaust, end_in_draw,
+    ensure_draw_pile_for_luck, finish_or_trim_hand, reshuffle_discard_if_needed,
 };
 use super::{
     active_goal_power_mask, get_inhabited_coords, is_coord_in_scope, is_coord_perimeter_shielded,
@@ -37,10 +36,11 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
             return;
         }
     }
+    state.pending_hand_trim = true;
     if !state.turn_moved {
-        start_move_for_active(state, AfterMove::EndTurn);
+        finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
     } else {
-        advance_turn(state);
+        finish_or_trim_hand(state, ExhaustionResume::EndTurn);
     }
 }
 
@@ -295,6 +295,10 @@ pub(super) fn apply_power_action(
                 let matches = shares_power_with_goal(state, &state.players[a_idx], cid);
                 let raw_delta = if matches { match_pts } else { mismatch_pts };
                 let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
+                state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
+                if delta > 0 {
+                    state.telemetry.self_move_gain_pts += delta as u32;
+                }
                 adjust_score(&mut state.players[a_idx], delta, turn, allow_neg);
             }
             if !check_victory_after_score(state, state.active_player_index) {
@@ -533,38 +537,19 @@ pub(super) fn apply_power_action(
                 Ok(())
             }
             LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
-                let GameAction::PowerLuckKeep { keep_mask } = action else {
-                    return Err(EngineError::InvalidAction("expected PowerLuckKeep"));
-                };
+                if !matches!(action, GameAction::PowerLuck) {
+                    return Err(EngineError::InvalidAction("expected PowerLuck"));
+                }
+                ensure_draw_pile_for_luck(state);
                 let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 { 2 } else { 3 };
                 let n_draw = draw_cnt.min(state.draw_pile.len());
                 if n_draw == 0 {
                     return Err(EngineError::IllegalTarget("no cards to draw for luck"));
                 }
-                let old_hand = std::mem::take(&mut state.players[a_idx].hand);
-                let h = old_hand.len().min(9);
-                let total = h + n_draw;
-                let keep_k = 3usize.min(total);
-                if (keep_mask as u32).count_ones() as usize != keep_k
-                    || (total < 16 && (keep_mask >> total) != 0)
-                {
-                    state.players[a_idx].hand = old_hand;
-                    return Err(EngineError::IllegalTarget("invalid luck keep mask"));
-                }
                 let drawn: Vec<_> = state.draw_pile.drain(0..n_draw).collect();
-                let mut new_hand = Vec::with_capacity(keep_k + old_hand.len().saturating_sub(h));
-                for (i, &cid) in old_hand[..h].iter().chain(drawn.iter()).enumerate() {
-                    if (keep_mask & (1u16 << i)) != 0 {
-                        new_hand.push(cid);
-                    } else {
-                        state.discard_pile.push(cid);
-                    }
-                }
-                if old_hand.len() > h {
-                    new_hand.extend_from_slice(&old_hand[h..]);
-                }
-                state.players[a_idx].hand = new_hand;
-                // Keep-3 already refilled the player's hand to 3 — skip the duplicate end-of-turn draw!
+                state.players[a_idx].hand.extend(drawn);
+                state.pending_hand_trim = true;
+                // Keep-3 trims hand back to 3 via GamePhase::TrimHand (no duplicate end-of-turn draw!).
                 finish_after_power_no_draw(state);
                 Ok(())
             }

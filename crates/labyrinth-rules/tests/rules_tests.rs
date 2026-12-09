@@ -277,6 +277,18 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
             r.luck_mode = LuckMode::Draw2Keep3;
             r
         }),
+        ("luck-draw3-keep3-play-move-power", {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::PlayMovePower;
+            r.luck_mode = LuckMode::Draw3Keep3;
+            r.match_points = 3;
+            r.mismatch_points = 0;
+            r.dead_end_penalty = -1;
+            r.void_points = -1;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r
+        }),
         ("void-optional-ricochet-full", {
             let mut r = RulesetConfig::canonical();
             r.match_points = 3;
@@ -298,7 +310,8 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
     ];
 
     for (name, rs) in cases {
-        let check_3_cap = rs.know_how_mode == KnowHowMode::RemoveAndDraw;
+        let check_3_cap = rs.know_how_mode == KnowHowMode::RemoveAndDraw
+            || matches!(rs.luck_mode, LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3);
         let mut state = create_game(&format!("v6-{name}"), 4, 11, rs, None);
         let mut rng = 0xBEEF_CAFEu32;
         let mut steps = 0usize;
@@ -336,4 +349,36 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
             steps += 1;
         }
     }
+}
+
+#[test]
+fn max_depth_chain_mode_with_none_never_overflows_and_choose_power_keeps_both_choices() {
+    use labyrinth_rules::types::PowerChainMode;
+
+    let mut rs = RulesetConfig::canonical();
+    rs.power_chain_mode = PowerChainMode::MaxDepth;
+    rs.max_chain_depth = None;
+    let mut state = create_game("maxdepth-none", 2, 11, rs, None);
+    let mut rng = 0x1234_5678u32;
+    let mut saw_choose_power = false;
+    for _ in 0..400 {
+        if matches!(state.phase, GamePhase::GameOver { .. }) {
+            break;
+        }
+        let legal = get_legal_actions(&state, 200);
+        assert!(!legal.is_empty());
+        if matches!(state.phase, GamePhase::ChoosePower { .. }) {
+            saw_choose_power = true;
+            assert_eq!(
+                legal.len(),
+                2,
+                "ChoosePower must preserve both printed powers so players are never forced into self-harming live powers"
+            );
+        }
+        let (ns, r) = next_rng(rng);
+        rng = ns;
+        let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
+        apply_action_mut(&mut state, legal[idx]).unwrap();
+    }
+    assert!(saw_choose_power, "expected to exercise ChoosePower");
 }

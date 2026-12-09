@@ -357,6 +357,7 @@ pub struct PlayerState {
 pub enum TurnOrderMode {
     MoveThenPlay,
     PlayThenMove,
+    PlayMovePower,
     ChoicePerTurn,
 }
 
@@ -660,6 +661,11 @@ pub enum PowerSourceKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AfterMove {
     PlayCard,
+    ChoosePower {
+        played_card_id: CardId,
+        is_greed_bonus: bool,
+        greed_depth: u8,
+    },
     FinishPower { is_greed_bonus: bool },
     EndTurn,
 }
@@ -745,7 +751,6 @@ pub enum GameAction {
     PowerKnowHow { coord: HexCoord },
     PowerSanctuary { protect_perimeter: bool },
     PowerLuck,
-    PowerLuckKeep { keep_mask: u16 },
     PowerPhilosophy { new_goal_card_id: CardId },
     PowerFaith { power: Power },
     PowerWit { power: Power },
@@ -774,6 +779,18 @@ pub struct GameTelemetry {
     pub steps_taken: u32,
     pub power_usage: [u32; 16],
     pub power_fizzles: [u32; 16],
+    pub power_offered: [u32; 16],
+    pub power_chosen: [u32; 16],
+    pub hand_turns_held: [u32; 16],
+    pub hand_cards_played: [u32; 16],
+    pub total_move_turns: u32,
+    pub voluntary_voids_live_goal: u32,
+    pub dead_end_dodges: u32,
+    pub total_player_turns: u32,
+    pub endowment_loss_turns: u32,
+    pub unclamped_punished_turns: u32,
+    pub command_damage_pts: u32,
+    pub self_move_gain_pts: u32,
 }
 
 impl Default for GameTelemetry {
@@ -796,6 +813,18 @@ impl Default for GameTelemetry {
             steps_taken: 0,
             power_usage: [0; 16],
             power_fizzles: [0; 16],
+            power_offered: [0; 16],
+            power_chosen: [0; 16],
+            hand_turns_held: [0; 16],
+            hand_cards_played: [0; 16],
+            total_move_turns: 0,
+            voluntary_voids_live_goal: 0,
+            dead_end_dodges: 0,
+            total_player_turns: 0,
+            endowment_loss_turns: 0,
+            unclamped_punished_turns: 0,
+            command_damage_pts: 0,
+            self_move_gain_pts: 0,
         }
     }
 }
@@ -819,6 +848,10 @@ pub struct GameState {
     pub turn_used_avatar: bool,
     pub pending_hand_trim: bool,
     pub bonus_move_steps: u8,
+    pub turn_start_score: i16,
+    pub turn_raw_score_delta: i16,
+    pub move_start_had_safe_path: bool,
+    pub move_start_had_safe_neg_path: bool,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }

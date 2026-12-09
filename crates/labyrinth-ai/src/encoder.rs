@@ -1,6 +1,6 @@
 use crate::heuristic::{
     count_board_goal_matches, evaluate_move_outlook, measure_safe_runway, opponent_threat_weight,
-    power_base_utility, prune_candidate_actions,
+    prune_candidate_actions,
 };
 use labyrinth_deck::TileType;
 use labyrinth_rules::engine::{
@@ -10,11 +10,11 @@ use labyrinth_rules::engine::{
 use labyrinth_rules::graph::{step_explorer, StepOutcome};
 use labyrinth_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES, INFINITE_PLAYMAT_RADIUS};
 use labyrinth_rules::types::{
-    AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
-    DeadlockMode, DeckExhaustionMode, DevianceMode, Facing, GameAction, GamePhase, GameState,
-    HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode,
-    PlayerId, PlaymatRimMode, Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring,
-    TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    AvatarAbility, CommandController, CommandMode, ConnectivityMode, DeadlockMode,
+    DeckExhaustionMode, DevianceMode, Facing, GameAction, GamePhase, GameState, HazardMoveMode,
+    HexCoord, KnowHowMode, LuckMode, PlacedCard, PlacementOverflowMode, PlayerId, PlaymatRimMode,
+    Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice,
+    TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use std::collections::HashSet;
 
@@ -235,62 +235,49 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
         .unwrap_or(0.0);
     idx += 10;
 
+    // v7 Gated One-Hot Rule Conditioning (20 dims: 44..64)
+    // TurnOrderMode one-hot (44..48)
     match rs.turn_order_mode {
         TurnOrderMode::MoveThenPlay => f[idx] = 1.0,
         TurnOrderMode::PlayThenMove => f[idx + 1] = 1.0,
         TurnOrderMode::ChoicePerTurn => f[idx + 2] = 1.0,
+        TurnOrderMode::PlayMovePower => f[idx + 3] = 1.0,
     }
-    match rs.board_modify_scope {
-        BoardModifyScope::AnyBoard => f[idx + 3] = 1.0,
-        BoardModifyScope::AdjacentToAnyPlayer => f[idx + 4] = 1.0,
-        BoardModifyScope::AdjacentToSelf => f[idx + 5] = 1.0,
+    // Gated SanctuaryMode one-hot (48..53): strictly 0.0 when Sanctuary is inactive!
+    let sanc_active = rs.deviance_mode == DevianceMode::Sanctuary
+        || rs.know_how_mode == KnowHowMode::Sanctuary;
+    if sanc_active {
+        match rs.sanctuary_mode {
+            SanctuaryMode::PerimeterOnly => f[idx + 4] = 1.0,
+            SanctuaryMode::PerimeterAndInhabitants => f[idx + 5] = 1.0,
+            SanctuaryMode::SelfAndPerimeter => f[idx + 6] = 1.0,
+            SanctuaryMode::SelfOrPerimeter => f[idx + 7] = 1.0,
+            SanctuaryMode::SelfOnly => f[idx + 8] = 1.0,
+        }
     }
-    match rs.placement_scope {
-        BoardModifyScope::AnyBoard => f[idx + 6] = 1.0,
-        BoardModifyScope::AdjacentToAnyPlayer => f[idx + 7] = 1.0,
-        BoardModifyScope::AdjacentToSelf => f[idx + 8] = 1.0,
-    }
-    f[idx + 9] = if rs.avatar_single_power_goal { 1.0 } else { 0.0 };
-    f[idx + 10] = (rs.avatar_ability_charges as f32 / 2.0).clamp(0.0, 1.5);
+    // LuckMode one-hot (53..55; DiscardAndDraw = [0, 0])
+    f[idx + 9] = if rs.luck_mode == LuckMode::Draw2Keep3 { 1.0 } else { 0.0 };
+    f[idx + 10] = if rs.luck_mode == LuckMode::Draw3Keep3 { 1.0 } else { 0.0 };
     idx += 11;
 
-    // v6 Extended Rule Conditioning (9 dims: 55..64)
+    // Extended Rule Conditioning (9 dims: 55..64)
     f[idx] = if rs.deviance_mode == DevianceMode::Sanctuary { 1.0 } else { 0.0 };
-    f[idx + 1] = match rs.sanctuary_mode {
-        SanctuaryMode::SelfOrPerimeter => 0.0,
-        SanctuaryMode::SelfAndPerimeter => 0.25,
-        SanctuaryMode::PerimeterAndInhabitants => 0.50,
-        SanctuaryMode::SelfOnly => 0.75,
-        SanctuaryMode::PerimeterOnly => 1.0,
-    };
-    f[idx + 2] = match rs.know_how_mode {
-        KnowHowMode::RemoveOnly => 0.0,
-        KnowHowMode::RemoveAndDraw => 0.5,
-        KnowHowMode::Sanctuary => 1.0,
-    };
-    f[idx + 3] = match rs.luck_mode {
-        LuckMode::DiscardAndDraw => 0.0,
-        LuckMode::Draw2Keep3 => 0.5,
-        LuckMode::Draw3Keep3 => 1.0,
-    };
-    f[idx + 4] = if rs.command_mode == CommandMode::PositionalOnly { 1.0 } else { 0.0 };
-    f[idx + 5] = match rs.void_behavior {
-        VoidBehavior::ReplaceGoal => 0.0,
-        VoidBehavior::OptionalSwap => 0.5,
-        VoidBehavior::KeepGoal => 1.0,
-    };
+    f[idx + 1] = if rs.know_how_mode == KnowHowMode::Sanctuary { 1.0 } else { 0.0 };
+    f[idx + 2] = if rs.know_how_mode == KnowHowMode::RemoveAndDraw { 1.0 } else { 0.0 };
+    f[idx + 3] = if rs.command_mode == CommandMode::PositionalOnly { 1.0 } else { 0.0 };
+    f[idx + 4] = if rs.void_behavior == VoidBehavior::OptionalSwap { 1.0 } else { 0.0 };
+    f[idx + 5] = if rs.void_behavior == VoidBehavior::KeepGoal { 1.0 } else { 0.0 };
     f[idx + 6] = if rs.hazard_move_mode == HazardMoveMode::Ricochet { 1.0 } else { 0.0 };
-    f[idx + 7] = match rs.playmat_rim_mode {
-        PlaymatRimMode::Full18Loops => 1.0,
-        PlaymatRimMode::Half9Loops => 0.5,
-        PlaymatRimMode::SixLoops => 0.33,
-        PlaymatRimMode::NoLoops => 0.0,
-    };
-    f[idx + 8] = match rs.overdrive_mode {
-        OverdriveMode::None => 0.0,
-        OverdriveMode::BonusMatchPoint => 0.5,
-        OverdriveMode::LowerTargetByTwo => 1.0,
-    };
+    // Gated PlaymatRimMode (62..64): strictly 0.0 on Open Table!
+    if rs.infinite_playmat {
+        f[idx + 7] = match rs.playmat_rim_mode {
+            PlaymatRimMode::Full18Loops => 1.0,
+            PlaymatRimMode::Half9Loops => 0.5,
+            PlaymatRimMode::SixLoops => 0.33,
+            PlaymatRimMode::NoLoops => 0.0,
+        };
+        f[idx + 8] = if rs.playmat_rim_mode == PlaymatRimMode::NoLoops { 1.0 } else { 0.0 };
+    }
     idx += 9;
     debug_assert_eq!(idx, RULE_DIM);
 
@@ -544,15 +531,15 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
 
     match &state.phase {
         GamePhase::ResolvePower { pending, .. } => {
-            f[idx] = power_base_utility(pending.power) / 5.0;
+            f[idx] = 1.0;
             f[idx + 1] = if pending.power.is_sabotage() { 1.0 } else { 0.0 };
             f[idx + 2] = (pending.chain_sources.len() as f32 / 4.0).clamp(0.0, 1.0);
-            f[idx + 3] = (pending.power.index() as f32) / 15.0;
+            f[idx + 3] = 0.0;
         }
         GamePhase::ChoosePower { played_card_id, .. } => {
             let c = state.card(*played_card_id);
-            f[idx + 4] = power_base_utility(c.powers[0]) / 5.0;
-            f[idx + 5] = power_base_utility(c.powers[1]) / 5.0;
+            f[idx + 4] = 0.0;
+            f[idx + 5] = 0.0;
             f[idx + 1] = if c.powers[0].is_sabotage() || c.powers[1].is_sabotage() {
                 1.0
             } else {
@@ -589,15 +576,11 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx] = my_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
     f[idx + 1] = t1_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
     f[idx + 2] = (count_board_goal_matches(state, me) as f32) / board_denom;
-    let hand_util: f32 = me
-        .hand
-        .iter()
-        .map(|&cid| {
-            let c = state.card(cid);
-            power_base_utility(c.powers[0]) + power_base_utility(c.powers[1])
-        })
-        .sum();
-    f[idx + 3] = (hand_util / (me.hand.len().max(1) as f32 * 10.0)).clamp(0.0, 1.0);
+    let mut hand_pmask = 0u16;
+    for &cid in &me.hand {
+        hand_pmask |= state.card(cid).power_mask();
+    }
+    f[idx + 3] = (hand_pmask.count_ones() as f32 / 6.0).clamp(0.0, 1.0);
     idx += 4;
     debug_assert_eq!(idx, STATE_DIM);
 
@@ -762,7 +745,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::UseAvatarAbility => 23,
         GameAction::PowerSanctuary { protect_perimeter: false } => 24,
         GameAction::PowerSanctuary { protect_perimeter: true } => 25,
-        GameAction::PowerLuckKeep { .. } | GameAction::DiscardHandCard { .. } => 26,
+        GameAction::DiscardHandCard { .. } => 26,
         GameAction::ChooseVoidGoal { .. } => 27,
     }
 }
@@ -773,15 +756,15 @@ fn preview_playcard_powers(
     actor_id: PlayerId,
     card_id: labyrinth_deck::CardId,
     t1_opt: Option<PlayerId>,
+    hand_len_after: usize,
 ) -> [f32; 4] {
     let card = next.card(card_id);
     let me = &next.players[actor_id as usize];
     let rs = &next.ruleset;
-    let mut best_util = 0.0f32;
+    let mut live_cnt = 0.0f32;
     let mut move_or_reorient = 0.0f32;
     let mut sabotage_live = 0.0f32;
     let mut greed_or_fizzle = 0.0f32;
-    let mut any_live = false;
 
     for p in card.powers {
         if rs.is_power_disabled(p) {
@@ -799,28 +782,34 @@ fn preview_playcard_powers(
                         && !is_player_sabotage_protected(next, o.id)
                 }),
                 Power::Gusto | Power::Curiosity | Power::Stealth => me.explorer.is_some(),
-                Power::Philosophy | Power::Creativity | Power::Lust => !me.hand.is_empty(),
+                Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
                 Power::Faith => me.goal_card_id.is_some(),
                 Power::Wit => me.explorer.is_some(),
                 Power::Logic | Power::Brawn | Power::KnowHow => {
                     next.board.len() > next.players.len()
                 }
                 Power::Deviance => next.board.len() > next.players.len() + 1,
-                Power::Greed | Power::Luck => !me.hand.is_empty() || !next.draw_pile.is_empty(),
+                Power::Greed => {
+                    !next.draw_pile.is_empty()
+                        || (!next.sudden_death && !next.discard_pile.is_empty())
+                }
+                Power::Luck => match rs.luck_mode {
+                    LuckMode::DiscardAndDraw => {
+                        hand_len_after > 0
+                            || !next.draw_pile.is_empty()
+                            || (!next.sudden_death && !next.discard_pile.is_empty())
+                    }
+                    LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+                        !next.draw_pile.is_empty()
+                            || (!next.sudden_death && !next.discard_pile.is_empty())
+                    }
+                },
             }
         };
         if !live {
             continue;
         }
-        any_live = true;
-        let u = if is_sanctuary {
-            3.2 / 5.0
-        } else {
-            power_base_utility(p) / 5.0
-        };
-        if u > best_util {
-            best_util = u;
-        }
+        live_cnt += 1.0;
         if matches!(p, Power::Gusto | Power::Stealth | Power::Curiosity) {
             move_or_reorient = 1.0;
         }
@@ -839,10 +828,10 @@ fn preview_playcard_powers(
             greed_or_fizzle = 1.0;
         }
     }
-    if !any_live {
+    if live_cnt == 0.0 {
         greed_or_fizzle = -1.0;
     }
-    [best_util, move_or_reorient, sabotage_live, greed_or_fizzle]
+    [live_cnt / 2.0, move_or_reorient, sabotage_live, greed_or_fizzle]
 }
 
 /// Extracts a 96-dim v5 feature vector for every candidate action, including multi-opponent
@@ -915,6 +904,9 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
 
     let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
     let mut out = Vec::with_capacity(actions.len());
+    // Single reusable scratch state for zero-clone incremental fast-path on PlayCard / SetupPlace / PowerLogic
+    let mut scratch_opt: Option<GameState> = None;
+    let max_reach = (steps as i16) + 2;
 
     for &action in actions {
         let mut a = [0.0f32; ACTION_DIM];
@@ -1029,9 +1021,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 if protect_perimeter { 1.0 } else { 0.0 },
                 None,
             ),
-            GameAction::PowerLuck | GameAction::PowerLuckKeep { .. } => {
-                (None, Some(Power::Luck), None, 0.0, None)
-            }
+            GameAction::PowerLuck => (None, Some(Power::Luck), None, 0.0, None),
             GameAction::ChooseVoidGoal { swap_goal } => (
                 me.goal_card_id,
                 None,
@@ -1044,14 +1034,13 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
         };
 
         // 2. Card & Power features (10 dims: 28..38) + Semantic tags (12 dims: 68..80)
+        // Unbiased: a[28] = 0.0 (removed hardcoded v4 power_base_utility prior!)
         if let Some(p) = power_opt {
-            a[28] = power_base_utility(p) / 5.0;
             a[29] = if p.is_sabotage() { 1.0 } else { 0.0 };
             let tags = power_semantic_tags_for_ruleset(p, rs);
             a[68..80].copy_from_slice(&tags);
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
-            a[28] = (power_base_utility(c.powers[0]) + power_base_utility(c.powers[1])) / 10.0;
             a[29] = if c.powers[0].is_sabotage() || c.powers[1].is_sabotage() {
                 1.0
             } else {
@@ -1136,111 +1125,282 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
         a[45] = rot_or_face;
 
         // 4. Multi-opponent exact 1-step post-action deltas (22 dims: 46..68)
-        if let Ok(next) = apply_action(state, action) {
-            if let GamePhase::GameOver { winner_ids, .. } = &next.phase {
-                if winner_ids.contains(&actor_id) {
-                    a[46] = 1.0;
-                } else if winner_ids.is_empty() {
-                    a[48] = 1.0;
-                } else {
-                    a[47] = 1.0;
-                }
-            }
-            let ai = actor_id as usize;
-            let me_after = &next.players[ai];
-            a[49] = ((me_after.score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
-            let my_out_after = me_after
-                .explorer
-                .map(|ex| evaluate_move_outlook(&next, actor_id, ex, steps, true, 2))
-                .unwrap_or(0.0);
-            let my_rw_after = me_after
-                .explorer
-                .map(|ex| measure_safe_runway(&next, ex, steps) as f32)
-                .unwrap_or(0.0);
-            let my_m_after = count_board_goal_matches(&next, me_after) as f32;
-            a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
-            a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
-            a[52] = ((my_m_after - matches_before[ai]) / 5.0).clamp(-1.0, 1.0);
+        // P0.1: NEVER peek at hidden draw_pile on blind-draw actions (ChooseVoidGoal swap_goal=true, PowerLuck)!
+        let is_blind_draw = matches!(
+            action,
+            GameAction::ChooseVoidGoal { swap_goal: true } | GameAction::PowerLuck
+        );
 
-            let mut w_score_d = 0.0f32;
-            let mut w_out_d = 0.0f32;
-            let mut w_rw_d = 0.0f32;
-            for p_after in &next.players {
-                if p_after.id == actor_id {
-                    continue;
+        let fast_handled = match action {
+            GameAction::PlayCard {
+                card_id,
+                coord,
+                rotation,
+            } if !state.board.contains_key(&coord) => {
+                let scratch = scratch_opt.get_or_insert_with(|| state.clone());
+                scratch.board.insert(
+                    coord,
+                    PlacedCard {
+                        card_id,
+                        coord,
+                        rotation,
+                        under_stack: Vec::new(),
+                    },
+                );
+                let ai = actor_id as usize;
+                let my_matches_card = shares_power_with_goal(state, &state.players[ai], card_id);
+                if let Some(ex) = state.players[ai].explorer {
+                    if hex_distance(ex.pos.coord, coord) <= max_reach
+                        || (matches_before[ai] <= 1.0 && my_matches_card)
+                    {
+                        let my_out_after =
+                            evaluate_move_outlook(scratch, actor_id, ex, steps, true, 2);
+                        let my_rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                        a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                        a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                    }
                 }
-                let pi = p_after.id as usize;
-                let sd = ((p_after.score - scores_before[pi]) as f32 / target).clamp(-1.0, 1.0);
-                let out_after = p_after
-                    .explorer
-                    .map(|ex| evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2))
-                    .unwrap_or(0.0);
-                let rw_after = p_after
+                if my_matches_card {
+                    a[52] = 0.2; // +1.0 / 5.0
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let opp_matches_card = shares_power_with_goal(state, p, card_id);
+                    let (od, rd) = if let Some(ex) = p.explorer {
+                        if hex_distance(ex.pos.coord, coord) <= max_reach
+                            || (matches_before[pi] <= 1.0 && opp_matches_card)
+                        {
+                            let out_after =
+                                evaluate_move_outlook(scratch, p.id, ex, steps, true, 2);
+                            let rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                            (
+                                ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                                ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                        a[56] = if opp_matches_card { 0.2 } else { 0.0 };
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                        a[60] = if opp_matches_card { 0.2 } else { 0.0 };
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                let pv = preview_playcard_powers(
+                    scratch,
+                    actor_id,
+                    card_id,
+                    t1_opt,
+                    me.hand.len().saturating_sub(1),
+                );
+                a[64..68].copy_from_slice(&pv);
+                scratch.board.remove(&coord);
+                true
+            }
+            GameAction::PowerLogic { coord, rotation }
+                if state.board.contains_key(&coord)
+                    && !state.sudden_death
+                    && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
+            {
+                let scratch = scratch_opt.get_or_insert_with(|| state.clone());
+                let old_rot = scratch.board[&coord].rotation;
+                scratch.board.get_mut(&coord).unwrap().rotation = rotation;
+                let ai = actor_id as usize;
+                if let Some(ex) = state.players[ai].explorer {
+                    if hex_distance(ex.pos.coord, coord) <= max_reach {
+                        let my_out_after =
+                            evaluate_move_outlook(scratch, actor_id, ex, steps, true, 2);
+                        let my_rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                        a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                        a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                    }
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let (od, rd) = if let Some(ex) = p.explorer {
+                        if hex_distance(ex.pos.coord, coord) <= max_reach {
+                            let out_after =
+                                evaluate_move_outlook(scratch, p.id, ex, steps, true, 2);
+                            let rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                            (
+                                ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                                ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                scratch.board.get_mut(&coord).unwrap().rotation = old_rot;
+                true
+            }
+            _ => false,
+        };
+
+        if !fast_handled && !is_blind_draw {
+            if let Ok(next) = apply_action(state, action) {
+                if let GamePhase::GameOver { winner_ids, .. } = &next.phase {
+                    if winner_ids.contains(&actor_id) {
+                        a[46] = 1.0;
+                    } else if winner_ids.is_empty() {
+                        a[48] = 1.0;
+                    } else {
+                        a[47] = 1.0;
+                    }
+                }
+                let ai = actor_id as usize;
+                let me_after = &next.players[ai];
+                let known_goal_action = matches!(
+                    action,
+                    GameAction::SetupGoal { .. } | GameAction::PowerPhilosophy { .. }
+                );
+                let my_goal_blind = !known_goal_action
+                    && me_after.goal_card_id != state.players[ai].goal_card_id;
+                a[49] = ((me_after.score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
+                let my_rw_after = me_after
                     .explorer
                     .map(|ex| measure_safe_runway(&next, ex, steps) as f32)
                     .unwrap_or(0.0);
-                let od = ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5);
-                let rd = ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0);
-
-                let w = opp_weights[pi];
-                w_score_d += w * sd;
-                w_out_d += w * od;
-                w_rw_d += w * rd;
-
-                if Some(p_after.id) == t1_opt {
-                    let md = ((count_board_goal_matches(&next, p_after) as f32 - matches_before[pi])
-                        / 5.0)
-                        .clamp(-1.0, 1.0);
-                    a[53] = sd;
-                    a[54] = od;
-                    a[55] = rd;
-                    a[56] = md;
-                } else if Some(p_after.id) == t2_opt {
-                    let md = ((count_board_goal_matches(&next, p_after) as f32 - matches_before[pi])
-                        / 5.0)
-                        .clamp(-1.0, 1.0);
-                    a[57] = sd;
-                    a[58] = od;
-                    a[59] = rd;
-                    a[60] = md;
+                a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                if !my_goal_blind {
+                    let my_out_after = me_after
+                        .explorer
+                        .map(|ex| evaluate_move_outlook(&next, actor_id, ex, steps, true, 2))
+                        .unwrap_or(0.0);
+                    let my_m_after = count_board_goal_matches(&next, me_after) as f32;
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[52] = ((my_m_after - matches_before[ai]) / 5.0).clamp(-1.0, 1.0);
                 }
-            }
-            a[61] = (w_score_d * inv_opp_w).clamp(-1.0, 1.0);
-            a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
-            a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
 
-            if let GameAction::PlayCard { card_id, .. } = action {
-                let pv = preview_playcard_powers(&next, actor_id, card_id, t1_opt);
-                a[64..68].copy_from_slice(&pv);
-            } else if matches!(action, GameAction::PowerFizzle) {
-                a[67] = -1.0;
-            }
-
-            // v5/v6 Luck-Keep & TrimHand remaining-hand quality features (91..94)
-            if matches!(
-                action,
-                GameAction::PowerLuckKeep { .. } | GameAction::DiscardHandCard { .. }
-            ) && !me_after.hand.is_empty()
-            {
-                let mut hm = 0.0f32;
-                let mut hu = 0.0f32;
-                let mut hexits = 0.0f32;
-                for &cid in &me_after.hand {
-                    if shares_power_with_goal(&next, me_after, cid) {
-                        hm += 1.0;
+                let mut w_score_d = 0.0f32;
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p_after in &next.players {
+                    if p_after.id == actor_id {
+                        continue;
                     }
-                    let c = next.card(cid);
-                    hu += power_base_utility(c.powers[0]) + power_base_utility(c.powers[1]);
-                    for t in c.tiles {
-                        if t.has_outer_portal() {
-                            hexits += 1.0;
+                    let pi = p_after.id as usize;
+                    let opp_goal_blind = !known_goal_action
+                        && p_after.goal_card_id != state.players[pi].goal_card_id;
+                    let sd =
+                        ((p_after.score - scores_before[pi]) as f32 / target).clamp(-1.0, 1.0);
+                    let rw_after = p_after
+                        .explorer
+                        .map(|ex| measure_safe_runway(&next, ex, steps) as f32)
+                        .unwrap_or(0.0);
+                    let rd = ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0);
+                    let od = if opp_goal_blind {
+                        0.0
+                    } else {
+                        let out_after = p_after
+                            .explorer
+                            .map(|ex| evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2))
+                            .unwrap_or(0.0);
+                        ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5)
+                    };
+
+                    let w = opp_weights[pi];
+                    w_score_d += w * sd;
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+
+                    if Some(p_after.id) == t1_opt {
+                        let md = if opp_goal_blind {
+                            0.0
+                        } else {
+                            ((count_board_goal_matches(&next, p_after) as f32 - matches_before[pi])
+                                / 5.0)
+                                .clamp(-1.0, 1.0)
+                        };
+                        a[53] = sd;
+                        a[54] = od;
+                        a[55] = rd;
+                        a[56] = md;
+                    } else if Some(p_after.id) == t2_opt {
+                        let md = if opp_goal_blind {
+                            0.0
+                        } else {
+                            ((count_board_goal_matches(&next, p_after) as f32 - matches_before[pi])
+                                / 5.0)
+                                .clamp(-1.0, 1.0)
+                        };
+                        a[57] = sd;
+                        a[58] = od;
+                        a[59] = rd;
+                        a[60] = md;
+                    }
+                }
+                a[61] = (w_score_d * inv_opp_w).clamp(-1.0, 1.0);
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+
+                if let GameAction::PlayCard { card_id, .. } = action {
+                    let pv =
+                        preview_playcard_powers(&next, actor_id, card_id, t1_opt, me_after.hand.len());
+                    a[64..68].copy_from_slice(&pv);
+                } else if matches!(action, GameAction::PowerFizzle) {
+                    a[67] = -1.0;
+                }
+
+                // v7 TrimHand remaining-hand quality features (91..94) — unbiased power diversity!
+                if matches!(action, GameAction::DiscardHandCard { .. }) && !me_after.hand.is_empty()
+                {
+                    let mut hm = 0.0f32;
+                    let mut pmask = 0u16;
+                    let mut hexits = 0.0f32;
+                    for &cid in &me_after.hand {
+                        if shares_power_with_goal(&next, me_after, cid) {
+                            hm += 1.0;
+                        }
+                        let c = next.card(cid);
+                        pmask |= c.power_mask();
+                        for t in c.tiles {
+                            if t.has_outer_portal() {
+                                hexits += 1.0;
+                            }
                         }
                     }
+                    let hlen = me_after.hand.len() as f32;
+                    a[91] = (hm / hlen).clamp(0.0, 1.0);
+                    a[92] = (pmask.count_ones() as f32 / (hlen * 2.0)).clamp(0.0, 1.0);
+                    a[93] = (hexits / (hlen * 6.0)).clamp(0.0, 1.0);
                 }
-                let hlen = me_after.hand.len() as f32;
-                a[91] = (hm / hlen).clamp(0.0, 1.0);
-                a[92] = (hu / (hlen * 10.0)).clamp(0.0, 1.0);
-                a[93] = (hexits / (hlen * 6.0)).clamp(0.0, 1.0);
             }
         }
 

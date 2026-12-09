@@ -104,8 +104,6 @@ export function App() {
 
   let aiRng = createAiRng(`ui-ai:${INITIAL_SEED}`);
 
-  const [luckKeepPicks, setLuckKeepPicks] = createSignal<readonly number[]>([]);
-
   const clearDrafts = () => {
     setSelectedSlot(null);
     setSelectedRotation(0);
@@ -114,7 +112,6 @@ export function App() {
     setSelectedBoardKey2(null);
     setRotation2(0);
     setStealthDraft(null);
-    setLuckKeepPicks([]);
     setErrorMsg(null);
   };
 
@@ -1287,73 +1284,12 @@ export function App() {
                                 class="btn-primary"
                                 onClick={() => dispatch({ type: 'power-luck' })}
                               >
-                                Discard Hand &amp; Draw {state().ruleset.luckDrawCount ?? 3}
+                                {state().ruleset.luckMode === 'draw2-keep3'
+                                  ? 'Draw 2 Cards (Keep 3)'
+                                  : state().ruleset.luckMode === 'draw3-keep3'
+                                    ? 'Draw 3 Cards (Keep 3)'
+                                    : `Discard Hand & Draw ${state().ruleset.luckDrawCount ?? 3}`}
                               </button>
-                            </Show>
-                            <Show when={legalActions().some((a) => a.type === 'power-luck-keep')}>
-                              {(() => {
-                                const pool = () => {
-                                  const actor = actingPlayer();
-                                  if (!actor) return [];
-                                  const drawCnt =
-                                    state().ruleset.luckMode === 'draw2-keep3' ? 2 : 3;
-                                  const drawN = Math.min(drawCnt, state().drawPile.length);
-                                  const h = Math.min(actor.hand.length, 9);
-                                  return [
-                                    ...actor.hand.slice(0, h),
-                                    ...state().drawPile.slice(0, drawN),
-                                  ];
-                                };
-                                const keepTarget = () => Math.min(3, pool().length);
-                                const togglePick = (idx: number) => {
-                                  const cur = luckKeepPicks();
-                                  if (cur.includes(idx)) {
-                                    setLuckKeepPicks(cur.filter((i) => i !== idx));
-                                  } else if (cur.length < keepTarget()) {
-                                    setLuckKeepPicks([...cur, idx]);
-                                  }
-                                };
-                                const mask = () =>
-                                  luckKeepPicks().reduce((m, i) => m | (1 << i), 0);
-                                return (
-                                  <>
-                                    <span>
-                                      Pick {keepTarget()} cards to keep ({luckKeepPicks().length}/
-                                      {keepTarget()}):
-                                    </span>
-                                    <For each={pool()}>
-                                      {(cid, idx) => {
-                                        const card = state().cardsById[cid];
-                                        const selected = () => luckKeepPicks().includes(idx());
-                                        return (
-                                          <button
-                                            type="button"
-                                            class={selected() ? 'btn-primary' : 'btn-secondary'}
-                                            onClick={() => togglePick(idx())}
-                                          >
-                                            {card
-                                              ? `${card.powers[0]}/${card.powers[1]}`
-                                              : `#${cid}`}
-                                          </button>
-                                        );
-                                      }}
-                                    </For>
-                                    <button
-                                      type="button"
-                                      class="btn-primary"
-                                      disabled={luckKeepPicks().length !== keepTarget()}
-                                      onClick={() =>
-                                        dispatch({
-                                          type: 'power-luck-keep',
-                                          keepMask: mask(),
-                                        })
-                                      }
-                                    >
-                                      Confirm Keep
-                                    </button>
-                                  </>
-                                );
-                              })()}
                             </Show>
                           </Show>
 

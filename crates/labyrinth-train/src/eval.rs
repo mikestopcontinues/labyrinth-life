@@ -1,14 +1,14 @@
 use crate::model::FastNet;
 use crate::selfplay::build_subset_deck;
 use labyrinth_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
-use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
+use labyrinth_ai::heuristic::{choose_ai_action, evaluate_move_outlook, AiDifficulty};
 use labyrinth_ai::mcts::{run_mcts_with_session, AlphaZeroTier, MctsConfig, MctsSession};
 use labyrinth_deck::hash_seed;
 use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandMode, ConnectivityMode, DeckExhaustionMode, DevianceMode, GamePhase,
-    HazardMoveMode, KnowHowMode, LuckMode, PlacementOverflowMode, PlaymatRimMode, Power,
-    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode, GameAction,
+    GamePhase, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig,
+    SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -50,23 +50,101 @@ impl<'a> SeatAgent<'a> {
 
 pub struct ArenaMatchResult {
     pub win_rates: Vec<f32>,
+    /// Physical seat win rates (`seat 0 .. N-1`, NOT un-rotated by agent index!).
+    pub physical_seat_win_rates: Vec<f32>,
+    /// Continuous finishing-rank score per agent (`1.0` = 1st, `0.0` = last; lower variance than binary WR in 4P/6P).
+    pub avg_rank_scores: Vec<f32>,
     pub avg_turns: f32,
+    pub p95_turns: f32,
+    pub turns_cv: f32,
     pub sd_rate: f32,
     pub draw_rate: f32,
     pub avg_spread: f32,
+    pub avg_runner_up_margin: f32,
     pub avg_dead_ends: f32,
     pub avg_voids: f32,
     pub avg_sabotage: f32,
     pub avg_lead_changes: f32,
+    pub avg_late_lead_changes: f32,
+    pub second_half_close_tension: f32,
+    pub midpoint_leader_conversion_lift: f32,
     pub avg_policy_entropy: f32,
+    pub avg_kl_policy_prior: f32,
+    pub prior_top1_overthrown_rate: f32,
+    pub avg_q_spread: f32,
+    pub midgame_value_brier: f32,
     pub avg_sanctuary_self: f32,
     pub avg_sanctuary_perimeter: f32,
     pub avg_void_swaps: f32,
     pub avg_void_keeps: f32,
+    pub void_rate_when_goal_live: f32,
+    pub dead_end_dodge_rate: f32,
+    pub endowment_loss_turn_rate: f32,
+    pub unclamped_punished_turn_rate: f32,
+    pub command_damage_ratio: f32,
+    pub constructive_turn_rate: f32,
+    pub dual_purpose_turn_rate: f32,
+    pub pure_grief_turn_rate: f32,
     pub power_usage_totals: [u64; 16],
+    pub power_fizzle_totals: [u64; 16],
+    pub power_offered_totals: [u64; 16],
+    pub power_chosen_totals: [u64; 16],
+    pub hand_turns_held_totals: [u64; 16],
+    pub hand_cards_played_totals: [u64; 16],
+    pub power_pair_wins: [[u32; 16]; 16],
+}
+
+struct SingleGameStats {
+    wins: Vec<f32>,
+    phys_wins: Vec<f32>,
+    rank_scores: Vec<f32>,
+    turns: u32,
+    sd: bool,
+    is_draw: bool,
+    spread: f32,
+    runner_up_margin: f32,
+    dead_ends: u32,
+    voids: u32,
+    sabotage: u32,
+    lead_changes: u32,
+    late_lead_changes: u32,
+    close_tension_2nd: f32,
+    mid_leader_won: f32,
+    has_mid: bool,
+    avg_ent: f32,
+    avg_kl: f32,
+    overthrow_rate: f32,
+    avg_q_spread: f32,
+    brier_sum: f32,
+    brier_cnt: u32,
+    sanc_self: u32,
+    sanc_perim: u32,
+    void_swaps: u32,
+    void_keeps: u32,
+    voluntary_voids_live: u32,
+    dead_end_dodges: u32,
+    total_move_turns: u32,
+    endowment_loss_turns: u32,
+    unclamped_punished_turns: u32,
+    total_player_turns: u32,
+    command_damage_pts: u32,
+    self_move_gain_pts: u32,
+    constructive: u32,
+    dual_purpose: u32,
+    pure_grief: u32,
+    spatial_classified: u32,
+    power_usage: [u32; 16],
+    power_fizzles: [u32; 16],
+    power_offered: [u32; 16],
+    power_chosen: [u32; 16],
+    hand_turns_held: [u32; 16],
+    hand_cards_played: [u32; 16],
+    power_pair_wins: [[u32; 16]; 16],
 }
 
 /// Plays `games` seat-rotated matches in parallel across all CPU cores (optionally on a custom power subset).
+/// When `label` starts with `"crn"`, uses Common Random Numbers (`crn-{n}p-g{g}`) so every ruleset shares
+/// identical deck shuffles and opening hands.
 pub fn run_arena_match(
     label: &str,
     agents: &[SeatAgent<'_>],
@@ -76,26 +154,15 @@ pub fn run_arena_match(
     games: usize,
 ) -> ArenaMatchResult {
     let n = agents.len();
-    let results: Vec<(
-        Vec<f32>,
-        u32,
-        bool,
-        bool,
-        f32,
-        u32,
-        u32,
-        u32,
-        u32,
-        f32,
-        [u32; 16],
-        u32,
-        u32,
-        u32,
-        u32,
-    )> = (0..games)
+    let use_crn = label.starts_with("crn");
+    let results: Vec<SingleGameStats> = (0..games)
         .into_par_iter()
         .map(|g| {
-            let seed = format!("arena-{label}-{n}p-T{target_points}-{g}");
+            let seed = if use_crn {
+                format!("crn-{n}p-g{g}")
+            } else {
+                format!("arena-{label}-{n}p-T{target_points}-{g}")
+            };
             let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
             let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt);
             let mut rng = hash_seed(&format!("play:{seed}"));
@@ -104,9 +171,26 @@ pub fn run_arena_match(
 
             let mut steps = 0usize;
             let mut lead_changes = 0u32;
+            let mut late_lead_changes = 0u32;
             let mut last_sole_leader: Option<usize> = None;
+            let mut last_late_leader: Option<usize> = None;
+            let late_threshold = ((target_points as f32) * 0.35).ceil().max(1.0) as i16;
+            let mut turn_scores_history: Vec<(u32, Vec<i16>)> = Vec::with_capacity(80);
+            let mut last_recorded_turn = 0u32;
+
             let mut entropy_sum = 0.0f32;
             let mut entropy_cnt = 0u32;
+            let mut kl_sum = 0.0f32;
+            let mut overthrow_sum = 0u32;
+            let mut q_spread_sum = 0.0f32;
+            let mut search_cnt = 0u32;
+            let mut midgame_preds: Vec<(usize, f32)> = Vec::new();
+            let mut last_brier_turn = 0u32;
+            let mut power_pair_wins = [[0u32; 16]; 16];
+            let mut constructive = 0u32;
+            let mut dual_purpose = 0u32;
+            let mut pure_grief = 0u32;
+            let mut spatial_classified = 0u32;
 
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
                 let actor = get_acting_player_index(&state).unwrap() as usize;
@@ -130,10 +214,86 @@ pub fn run_arena_match(
                                 .sum();
                             entropy_sum += h / (sr.visit_policy.len() as f32).ln().max(1e-6);
                             entropy_cnt += 1;
+                            if cfg.simulations > 0 {
+                                kl_sum += sr.kl_policy_prior;
+                                if sr.prior_top1_overthrown {
+                                    overthrow_sum += 1;
+                                }
+                                q_spread_sum += sr.q_spread;
+                                search_cnt += 1;
+                            }
+                        }
+                        if state.turn >= 6
+                            && state.turn <= 42
+                            && (state.turn - 6) % (n as u32 + 1) == 0
+                            && state.turn != last_brier_turn
+                            && midgame_preds.len() < 12
+                        {
+                            last_brier_turn = state.turn;
+                            midgame_preds.push((actor, sr.root_value[0]));
                         }
                         sr.chosen_action
                     }
                 };
+
+                // Record Bradley-Terry power pair choices & spatial turn classification
+                if let GamePhase::ChoosePower { played_card_id, .. } = state.phase {
+                    if let GameAction::ChoosePower { power } = action {
+                        let ps = state.card(played_card_id).powers;
+                        let other = if ps[0] == power { ps[1] } else { ps[0] };
+                        power_pair_wins[power.index()][other.index()] += 1;
+                    }
+                }
+                let track_spatial = matches!(
+                    action,
+                    GameAction::PlayCard { .. }
+                        | GameAction::PowerLogic { .. }
+                        | GameAction::PowerBrawn { .. }
+                        | GameAction::PowerDeviance { .. }
+                        | GameAction::PowerCreativity { .. }
+                        | GameAction::PowerKnowHow { .. }
+                );
+                let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
+                    let s_out = state.players[actor]
+                        .explorer
+                        .map(|ex| {
+                            evaluate_move_outlook(
+                                &state,
+                                actor as u8,
+                                ex,
+                                state.ruleset.steps_per_move,
+                                true,
+                                0,
+                            )
+                        })
+                        .unwrap_or(0.0);
+                    let mut best_opp = None;
+                    let mut best_sc = i16::MIN;
+                    for p in &state.players {
+                        if p.id as usize != actor && p.explorer.is_some() && p.score > best_sc {
+                            best_sc = p.score;
+                            best_opp = Some(p.id);
+                        }
+                    }
+                    let o_out = best_opp
+                        .and_then(|oid| {
+                            state.players[oid as usize].explorer.map(|ex| {
+                                evaluate_move_outlook(
+                                    &state,
+                                    oid,
+                                    ex,
+                                    state.ruleset.steps_per_move,
+                                    true,
+                                    0,
+                                )
+                            })
+                        })
+                        .unwrap_or(0.0);
+                    (s_out, o_out, best_opp)
+                } else {
+                    (0.0, 0.0, None)
+                };
+
                 let prev_snap = state.clone();
                 apply_action_mut(&mut state, action).expect("arena action legal");
                 sessions[actor].advance_after_action(&prev_snap, action, &state);
@@ -143,7 +303,53 @@ pub fn run_arena_match(
                     }
                 }
 
-                // Track sole-leader changes for comeback tension telemetry
+                if track_spatial {
+                    let post_self_out = state.players[actor]
+                        .explorer
+                        .map(|ex| {
+                            evaluate_move_outlook(
+                                &state,
+                                actor as u8,
+                                ex,
+                                state.ruleset.steps_per_move,
+                                true,
+                                0,
+                            )
+                        })
+                        .unwrap_or(0.0);
+                    let post_opp_out = top_opp_id
+                        .and_then(|oid| {
+                            state.players[oid as usize].explorer.map(|ex| {
+                                evaluate_move_outlook(
+                                    &state,
+                                    oid,
+                                    ex,
+                                    state.ruleset.steps_per_move,
+                                    true,
+                                    0,
+                                )
+                            })
+                        })
+                        .unwrap_or(0.0);
+                    let d_self = post_self_out - pre_self_out;
+                    let d_opp = post_opp_out - pre_opp_out;
+                    spatial_classified += 1;
+                    if d_self > 0.15 && d_opp < -0.15 {
+                        dual_purpose += 1;
+                    } else if d_self > 0.15 {
+                        constructive += 1;
+                    } else if d_opp < -0.15 {
+                        pure_grief += 1;
+                    }
+                }
+
+                if state.turn > last_recorded_turn {
+                    last_recorded_turn = state.turn;
+                    turn_scores_history
+                        .push((state.turn, state.players.iter().map(|p| p.score).collect()));
+                }
+
+                // Track sole-leader changes (both all-game and late-game >= 35% target!)
                 let max_sc = state.players.iter().map(|p| p.score).max().unwrap_or(0);
                 if max_sc > 0 {
                     let leaders: Vec<usize> = state
@@ -159,109 +365,343 @@ pub fn run_arena_match(
                             lead_changes += 1;
                         }
                         last_sole_leader = sole;
+                        if max_sc >= late_threshold {
+                            if last_late_leader.is_some() && last_late_leader != sole {
+                                late_lead_changes += 1;
+                            }
+                            last_late_leader = sole;
+                        }
                     }
                 }
                 steps += 1;
             }
 
             let mut wins = vec![0.0f32; n];
+            let mut phys_wins = vec![0.0f32; n];
             let mut is_draw = true;
             if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
                 if !winner_ids.is_empty() {
                     is_draw = false;
                     let share = 1.0 / (winner_ids.len() as f32);
                     for &wid in winner_ids {
-                        let orig = (wid as usize + rot) % n;
+                        let seat = wid as usize;
+                        phys_wins[seat] += share;
+                        let orig = (seat + rot) % n;
                         wins[orig] += share;
                     }
                 }
             }
-            let max_s = state.players.iter().map(|p| p.score).max().unwrap_or(0);
-            let min_s = state.players.iter().map(|p| p.score).min().unwrap_or(0);
-            let avg_ent = if entropy_cnt > 0 {
-                entropy_sum / (entropy_cnt as f32)
-            } else {
-                0.0
-            };
-            (
+
+            // Continuous finishing-rank score per original agent (1.0 = 1st, 0.0 = last; ties split evenly)
+            let mut rank_scores = vec![0.0f32; n];
+            if n > 1 {
+                let mut scores_by_seat: Vec<(usize, i16, bool)> = state
+                    .players
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (i, p.score, phys_wins[i] > 0.0))
+                    .collect();
+                scores_by_seat.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+                let mut idx = 0usize;
+                while idx < n {
+                    let mut end = idx + 1;
+                    while end < n
+                        && scores_by_seat[end].2 == scores_by_seat[idx].2
+                        && scores_by_seat[end].1 == scores_by_seat[idx].1
+                    {
+                        end += 1;
+                    }
+                    let avg_pos = ((idx + end - 1) as f32) * 0.5;
+                    let r_score = 1.0 - (avg_pos / ((n - 1) as f32));
+                    for &(seat, _, _) in &scores_by_seat[idx..end] {
+                        let orig = (seat + rot) % n;
+                        rank_scores[orig] = r_score;
+                    }
+                    idx = end;
+                }
+            }
+
+            // 2nd-half close tension & midpoint leader conversion
+            let mut close_tension_2nd = 0.0f32;
+            let mut mid_leader_won = 0.0f32;
+            let mut has_mid = false;
+            if turn_scores_history.len() >= 4 {
+                let mid_i = turn_scores_history.len() / 2;
+                let half_slice = &turn_scores_history[mid_i..];
+                let mp = state.ruleset.match_points.max(1);
+                let mut close_cnt = 0u32;
+                for (_, scs) in half_slice {
+                    let mut s_sorted = scs.clone();
+                    s_sorted.sort_by(|a, b| b.cmp(a));
+                    if s_sorted.len() >= 2 && (s_sorted[0] - s_sorted[1]) <= mp {
+                        close_cnt += 1;
+                    }
+                }
+                close_tension_2nd = (close_cnt as f32) / (half_slice.len() as f32);
+
+                let mid_scs = &turn_scores_history[mid_i].1;
+                let mid_max = *mid_scs.iter().max().unwrap_or(&0);
+                if mid_max > 0 && !is_draw {
+                    let mid_tied = mid_scs.iter().filter(|&&sc| sc == mid_max).count() as f32;
+                    has_mid = true;
+                    for (seat, &sc) in mid_scs.iter().enumerate() {
+                        if sc == mid_max && phys_wins[seat] > 0.0 {
+                            mid_leader_won += phys_wins[seat] / mid_tied;
+                        }
+                    }
+                }
+            }
+
+            let mut brier_sum = 0.0f32;
+            let mut brier_cnt = 0u32;
+            for (seat, pred) in midgame_preds {
+                let actual = phys_wins[seat];
+                let err = pred - actual;
+                brier_sum += err * err;
+                brier_cnt += 1;
+            }
+
+            let mut sorted_final: Vec<i16> = state.players.iter().map(|p| p.score).collect();
+            sorted_final.sort_by(|a, b| b.cmp(a));
+            let max_s = sorted_final.first().copied().unwrap_or(0);
+            let second_s = sorted_final.get(1).copied().unwrap_or(max_s);
+            let min_s = sorted_final.last().copied().unwrap_or(0);
+            let runner_up_margin =
+                ((max_s - second_s) as f32) / (target_points.max(1) as f32);
+
+            SingleGameStats {
                 wins,
-                state.turn,
-                state.telemetry.sudden_death_triggered,
+                phys_wins,
+                rank_scores,
+                turns: state.turn,
+                sd: state.telemetry.sudden_death_triggered,
                 is_draw,
-                (max_s - min_s) as f32,
-                state.telemetry.dead_ends,
-                state.telemetry.voids,
-                state.telemetry.sabotage_powers,
+                spread: (max_s - min_s) as f32,
+                runner_up_margin,
+                dead_ends: state.telemetry.dead_ends,
+                voids: state.telemetry.voids,
+                sabotage: state.telemetry.sabotage_powers,
                 lead_changes,
-                avg_ent,
-                state.telemetry.power_usage,
-                state.telemetry.sanctuary_self_uses,
-                state.telemetry.sanctuary_perimeter_uses,
-                state.telemetry.void_goal_swaps,
-                state.telemetry.void_goal_keeps,
-            )
+                late_lead_changes,
+                close_tension_2nd,
+                mid_leader_won,
+                has_mid,
+                avg_ent: if entropy_cnt > 0 { entropy_sum / entropy_cnt as f32 } else { 0.0 },
+                avg_kl: if search_cnt > 0 { kl_sum / search_cnt as f32 } else { 0.0 },
+                overthrow_rate: if search_cnt > 0 {
+                    overthrow_sum as f32 / search_cnt as f32
+                } else {
+                    0.0
+                },
+                avg_q_spread: if search_cnt > 0 {
+                    q_spread_sum / search_cnt as f32
+                } else {
+                    0.0
+                },
+                brier_sum,
+                brier_cnt,
+                sanc_self: state.telemetry.sanctuary_self_uses,
+                sanc_perim: state.telemetry.sanctuary_perimeter_uses,
+                void_swaps: state.telemetry.void_goal_swaps,
+                void_keeps: state.telemetry.void_goal_keeps,
+                voluntary_voids_live: state.telemetry.voluntary_voids_live_goal,
+                dead_end_dodges: state.telemetry.dead_end_dodges,
+                total_move_turns: state.telemetry.total_move_turns,
+                endowment_loss_turns: state.telemetry.endowment_loss_turns,
+                unclamped_punished_turns: state.telemetry.unclamped_punished_turns,
+                total_player_turns: state.telemetry.total_player_turns,
+                command_damage_pts: state.telemetry.command_damage_pts,
+                self_move_gain_pts: state.telemetry.self_move_gain_pts,
+                constructive,
+                dual_purpose,
+                pure_grief,
+                spatial_classified,
+                power_usage: state.telemetry.power_usage,
+                power_fizzles: state.telemetry.power_fizzles,
+                power_offered: state.telemetry.power_offered,
+                power_chosen: state.telemetry.power_chosen,
+                hand_turns_held: state.telemetry.hand_turns_held,
+                hand_cards_played: state.telemetry.hand_cards_played,
+                power_pair_wins,
+            }
         })
         .collect();
 
     let mut total_wins = vec![0.0f32; n];
+    let mut total_phys_wins = vec![0.0f32; n];
+    let mut total_ranks = vec![0.0f32; n];
+    let mut turns_vec: Vec<u32> = Vec::with_capacity(results.len());
     let mut turn_sum = 0.0f32;
     let mut sd_sum = 0.0f32;
     let mut draw_sum = 0.0f32;
     let mut spread_sum = 0.0f32;
+    let mut ru_margin_sum = 0.0f32;
     let mut de_sum = 0.0f32;
     let mut void_sum = 0.0f32;
     let mut sab_sum = 0.0f32;
     let mut lc_sum = 0.0f32;
+    let mut late_lc_sum = 0.0f32;
+    let mut close_2nd_sum = 0.0f32;
+    let mut mid_won_sum = 0.0f32;
+    let mut mid_cnt = 0.0f32;
     let mut ent_sum = 0.0f32;
+    let mut kl_sum = 0.0f32;
+    let mut overthrow_sum = 0.0f32;
+    let mut q_spread_sum = 0.0f32;
+    let mut brier_sum = 0.0f32;
+    let mut brier_cnt = 0u64;
     let mut sanc_self_sum = 0.0f32;
     let mut sanc_perim_sum = 0.0f32;
     let mut void_swap_sum = 0.0f32;
     let mut void_keep_sum = 0.0f32;
+    let mut vvl_tot = 0u64;
+    let mut ded_tot = 0u64;
+    let mut mv_tot = 0u64;
+    let mut end_loss_tot = 0u64;
+    let mut unclamp_tot = 0u64;
+    let mut pturn_tot = 0u64;
+    let mut cmd_dmg_tot = 0u64;
+    let mut self_gain_tot = 0u64;
+    let mut const_tot = 0u64;
+    let mut dual_tot = 0u64;
+    let mut grief_tot = 0u64;
+    let mut sp_tot = 0u64;
     let mut pwr_totals = [0u64; 16];
+    let mut pwr_fizzle_totals = [0u64; 16];
+    let mut pwr_off_totals = [0u64; 16];
+    let mut pwr_cho_totals = [0u64; 16];
+    let mut h_held_totals = [0u64; 16];
+    let mut h_play_totals = [0u64; 16];
+    let mut pair_wins_totals = [[0u32; 16]; 16];
 
-    for (w, t, sd, dr, sp, de, v, sab, lc, ent, pwr, ss, spm, vs, vk) in results {
+    for r in results {
         for i in 0..n {
-            total_wins[i] += w[i];
+            total_wins[i] += r.wins[i];
+            total_phys_wins[i] += r.phys_wins[i];
+            total_ranks[i] += r.rank_scores[i];
         }
-        turn_sum += t as f32;
-        if sd {
-            sd_sum += 1.0;
+        turns_vec.push(r.turns);
+        turn_sum += r.turns as f32;
+        if r.sd { sd_sum += 1.0; }
+        if r.is_draw { draw_sum += 1.0; }
+        spread_sum += r.spread;
+        ru_margin_sum += r.runner_up_margin;
+        de_sum += r.dead_ends as f32;
+        void_sum += r.voids as f32;
+        sab_sum += r.sabotage as f32;
+        lc_sum += r.lead_changes as f32;
+        late_lc_sum += r.late_lead_changes as f32;
+        close_2nd_sum += r.close_tension_2nd;
+        if r.has_mid {
+            mid_won_sum += r.mid_leader_won;
+            mid_cnt += 1.0;
         }
-        if dr {
-            draw_sum += 1.0;
-        }
-        spread_sum += sp;
-        de_sum += de as f32;
-        void_sum += v as f32;
-        sab_sum += sab as f32;
-        lc_sum += lc as f32;
-        ent_sum += ent;
-        sanc_self_sum += ss as f32;
-        sanc_perim_sum += spm as f32;
-        void_swap_sum += vs as f32;
-        void_keep_sum += vk as f32;
+        ent_sum += r.avg_ent;
+        kl_sum += r.avg_kl;
+        overthrow_sum += r.overthrow_rate;
+        q_spread_sum += r.avg_q_spread;
+        brier_sum += r.brier_sum;
+        brier_cnt += r.brier_cnt as u64;
+        sanc_self_sum += r.sanc_self as f32;
+        sanc_perim_sum += r.sanc_perim as f32;
+        void_swap_sum += r.void_swaps as f32;
+        void_keep_sum += r.void_keeps as f32;
+        vvl_tot += r.voluntary_voids_live as u64;
+        ded_tot += r.dead_end_dodges as u64;
+        mv_tot += r.total_move_turns as u64;
+        end_loss_tot += r.endowment_loss_turns as u64;
+        unclamp_tot += r.unclamped_punished_turns as u64;
+        pturn_tot += r.total_player_turns as u64;
+        cmd_dmg_tot += r.command_damage_pts as u64;
+        self_gain_tot += r.self_move_gain_pts as u64;
+        const_tot += r.constructive as u64;
+        dual_tot += r.dual_purpose as u64;
+        grief_tot += r.pure_grief as u64;
+        sp_tot += r.spatial_classified as u64;
         for i in 0..16 {
-            pwr_totals[i] += pwr[i] as u64;
+            pwr_totals[i] += r.power_usage[i] as u64;
+            pwr_fizzle_totals[i] += r.power_fizzles[i] as u64;
+            pwr_off_totals[i] += r.power_offered[i] as u64;
+            pwr_cho_totals[i] += r.power_chosen[i] as u64;
+            h_held_totals[i] += r.hand_turns_held[i] as u64;
+            h_play_totals[i] += r.hand_cards_played[i] as u64;
+            for j in 0..16 {
+                pair_wins_totals[i][j] += r.power_pair_wins[i][j];
+            }
         }
     }
 
     let denom = games.max(1) as f32;
+    let avg_turns = turn_sum / denom;
+    turns_vec.sort_unstable();
+    let p95_idx = (((turns_vec.len() as f32) * 0.95).floor() as usize)
+        .min(turns_vec.len().saturating_sub(1));
+    let p95_turns = turns_vec.get(p95_idx).copied().unwrap_or(0) as f32;
+    let var_turns = turns_vec
+        .iter()
+        .map(|&t| {
+            let d = (t as f32) - avg_turns;
+            d * d
+        })
+        .sum::<f32>()
+        / denom;
+    let turns_cv = if avg_turns > 1e-3 {
+        var_turns.sqrt() / avg_turns
+    } else {
+        0.0
+    };
+    let mid_conv_lift = if mid_cnt > 0.0 {
+        (mid_won_sum / mid_cnt) * (n as f32)
+    } else {
+        1.0
+    };
+
     ArenaMatchResult {
         win_rates: total_wins.into_iter().map(|w| w / denom).collect(),
-        avg_turns: turn_sum / denom,
+        physical_seat_win_rates: total_phys_wins.into_iter().map(|w| w / denom).collect(),
+        avg_rank_scores: total_ranks.into_iter().map(|r| r / denom).collect(),
+        avg_turns,
+        p95_turns,
+        turns_cv,
         sd_rate: sd_sum / denom,
         draw_rate: draw_sum / denom,
         avg_spread: spread_sum / denom,
+        avg_runner_up_margin: ru_margin_sum / denom,
         avg_dead_ends: de_sum / denom,
         avg_voids: void_sum / denom,
         avg_sabotage: sab_sum / denom,
         avg_lead_changes: lc_sum / denom,
+        avg_late_lead_changes: late_lc_sum / denom,
+        second_half_close_tension: close_2nd_sum / denom,
+        midpoint_leader_conversion_lift: mid_conv_lift,
         avg_policy_entropy: ent_sum / denom,
+        avg_kl_policy_prior: kl_sum / denom,
+        prior_top1_overthrown_rate: overthrow_sum / denom,
+        avg_q_spread: q_spread_sum / denom,
+        midgame_value_brier: if brier_cnt > 0 {
+            brier_sum / (brier_cnt as f32)
+        } else {
+            0.0
+        },
         avg_sanctuary_self: sanc_self_sum / denom,
         avg_sanctuary_perimeter: sanc_perim_sum / denom,
         avg_void_swaps: void_swap_sum / denom,
         avg_void_keeps: void_keep_sum / denom,
+        void_rate_when_goal_live: (vvl_tot as f32) / (mv_tot.max(1) as f32) * 100.0,
+        dead_end_dodge_rate: (ded_tot as f32) / (mv_tot.max(1) as f32) * 100.0,
+        endowment_loss_turn_rate: (end_loss_tot as f32) / (pturn_tot.max(1) as f32),
+        unclamped_punished_turn_rate: (unclamp_tot as f32) / (pturn_tot.max(1) as f32),
+        command_damage_ratio: (cmd_dmg_tot as f32) / (self_gain_tot.max(1) as f32),
+        constructive_turn_rate: (const_tot as f32) / (sp_tot.max(1) as f32),
+        dual_purpose_turn_rate: (dual_tot as f32) / (sp_tot.max(1) as f32),
+        pure_grief_turn_rate: (grief_tot as f32) / (sp_tot.max(1) as f32),
         power_usage_totals: pwr_totals,
+        power_fizzle_totals: pwr_fizzle_totals,
+        power_offered_totals: pwr_off_totals,
+        power_chosen_totals: pwr_cho_totals,
+        hand_turns_held_totals: h_held_totals,
+        hand_cards_played_totals: h_play_totals,
+        power_pair_wins: pair_wins_totals,
     }
 }
 
@@ -337,75 +777,120 @@ pub fn evaluate_round_suite(
     sims: usize,
     games_per_match: usize,
 ) -> RoundEvalReport {
-    let az = SeatAgent::az_eval(net, sims, if sims >= 64 { 2 } else { 1 });
+    let az = SeatAgent::az_eval(net, sims, 1);
     let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
 
     let canon = RulesetConfig::canonical();
-    let playmat = RulesetConfig::infinite_playmat();
-    let mut sd_only = RulesetConfig::canonical();
-    sd_only.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-    let mut skyscraper = RulesetConfig::canonical();
-    skyscraper.board_radius_limit = Some(3);
-    skyscraper.placement_overflow_mode = PlacementOverflowMode::Stack;
-    skyscraper.connectivity_mode = ConnectivityMode::AllCards;
+    // v7-Stratified Anchor Suite (100% active v7 mechanics — zero legacy v4/12-power noise!)
+    let mut v7_pm9 = RulesetConfig::canonical();
+    v7_pm9.match_points = 3;
+    v7_pm9.infinite_playmat = true;
+    v7_pm9.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+    v7_pm9.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+    v7_pm9.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v7_pm9.know_how_mode = KnowHowMode::Sanctuary;
+    v7_pm9.sanctuary_mode = SanctuaryMode::PerimeterOnly;
+    v7_pm9.luck_mode = LuckMode::Draw2Keep3;
 
-    let mut choice_adj = RulesetConfig::canonical();
-    choice_adj.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    choice_adj.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
+    let mut v7_pmp = RulesetConfig::canonical();
+    v7_pmp.match_points = 3;
+    v7_pmp.turn_order_mode = TurnOrderMode::PlayMovePower;
+    v7_pmp.mismatch_points = 0;
+    v7_pmp.dead_end_penalty = -1;
+    v7_pmp.void_points = -1;
+    v7_pmp.luck_mode = LuckMode::Draw3Keep3;
+    v7_pmp.deviance_mode = DevianceMode::Sanctuary;
+    v7_pmp.know_how_mode = KnowHowMode::RemoveAndDraw;
+    v7_pmp.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
 
-    let mut avatar_mode = RulesetConfig::canonical();
-    avatar_mode.avatar_single_power_goal = true;
-    avatar_mode.avatar_ability_charges = 1;
-    avatar_mode.sabotage_cooldown_turns = 1;
+    let mut v7_choice_all3 = RulesetConfig::canonical();
+    v7_choice_all3.match_points = 3;
+    v7_choice_all3.mismatch_points = -1;
+    v7_choice_all3.dead_end_penalty = -1;
+    v7_choice_all3.void_points = -1;
+    v7_choice_all3.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v7_choice_all3.void_behavior = VoidBehavior::OptionalSwap;
+    v7_choice_all3.hazard_move_mode = HazardMoveMode::Ricochet;
+    v7_choice_all3.know_how_mode = KnowHowMode::Sanctuary;
+    v7_choice_all3.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
+    v7_choice_all3.command_mode = CommandMode::PositionalOnly;
+    v7_choice_all3.command_steps = 3;
+    v7_choice_all3.luck_mode = LuckMode::Draw2Keep3;
 
-    let sub_a = ood_power_subset_a();
-    let sub_b = ood_power_subset_b();
+    let mut v7_pm0_tc = RulesetConfig::canonical();
+    v7_pm0_tc.match_points = 3;
+    v7_pm0_tc.infinite_playmat = true;
+    v7_pm0_tc.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+    v7_pm0_tc.playmat_rim_mode = PlaymatRimMode::NoLoops;
+    v7_pm0_tc.command_controller = CommandController::TargetPlayer;
+    v7_pm0_tc.void_behavior = VoidBehavior::OptionalSwap;
 
-    // Canonical suite (2P..5P)
+    let mut v7_phys_ric = RulesetConfig::canonical();
+    v7_phys_ric.match_points = 3;
+    v7_phys_ric.mismatch_points = 0;
+    v7_phys_ric.dead_end_penalty = -1;
+    v7_phys_ric.void_points = -1;
+    v7_phys_ric.hazard_move_mode = HazardMoveMode::Ricochet;
+    v7_phys_ric.void_behavior = VoidBehavior::OptionalSwap;
+    v7_phys_ric.luck_mode = LuckMode::Draw2Keep3;
+
+    let mut v7_dev_sanc = RulesetConfig::canonical();
+    v7_dev_sanc.match_points = 3;
+    v7_dev_sanc.turn_order_mode = TurnOrderMode::PlayMovePower;
+    v7_dev_sanc.deviance_mode = DevianceMode::Sanctuary;
+    v7_dev_sanc.know_how_mode = KnowHowMode::RemoveAndDraw;
+    v7_dev_sanc.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
+    v7_dev_sanc.command_controller = CommandController::TargetPlayer;
+    v7_dev_sanc.luck_mode = LuckMode::Draw3Keep3;
+
+    // Canonical suite (2P..5P) — exact seat-divisible game counts!
+    let games_4p = ((games_per_match + 3) / 4) * 4;
+    let games_5p = ((games_per_match.max(15) + 4) / 5) * 5;
     let r_2e = run_arena_match("eval-2e", &[az, easy], 7, &canon, None, games_per_match);
     let r_2m = run_arena_match("eval-2m", &[az, med], 7, &canon, None, games_per_match);
     let r_2h = run_arena_match("eval-2h", &[az, hard], 7, &canon, None, games_per_match);
-    let r_4m = run_arena_match(
-        "eval-4m",
-        &[az, med, med, med],
-        7,
-        &canon,
-        None,
-        games_per_match,
-    );
-    let r_4h = run_arena_match(
-        "eval-4h",
-        &[az, hard, hard, hard],
-        7,
-        &canon,
-        None,
-        games_per_match,
-    );
+    let r_4m = run_arena_match("eval-4m", &[az, med, med, med], 7, &canon, None, games_4p);
+    let r_4h = run_arena_match("eval-4h", &[az, hard, hard, hard], 7, &canon, None, games_4p);
     let r_5h = run_arena_match(
         "eval-5h",
         &[az, hard, hard, hard, hard],
         7,
         &canon,
         None,
-        (games_per_match * 2 / 3).max(12),
+        games_5p,
     );
 
     let vs_prev_best_2p = prev_best.map(|pb| {
-        let pb_agent = SeatAgent::az_eval(pb, sims, if sims >= 64 { 2 } else { 1 });
-        run_arena_match("eval-prev", &[az, pb_agent], 7, &canon, None, games_per_match).win_rates[0]
+        let pb_agent = SeatAgent::az_eval(pb, sims, 1);
+        run_arena_match("eval-prev", &[az, pb_agent], 14, &v7_choice_all3, None, games_per_match)
+            .win_rates[0]
     });
 
-    // Held-out OOD Robustness suite (subsets + classic variants + new v4 mechanics!)
-    let ood_games = (games_per_match * 3 / 4).max(12);
-    let r_suba = run_arena_match("ood-suba", &[az, hard], 7, &canon, Some(&sub_a), ood_games);
-    let r_subb = run_arena_match("ood-subb", &[az, hard], 7, &canon, Some(&sub_b), ood_games);
-    let r_pm = run_arena_match("ood-pm3", &[az, hard, hard], 7, &playmat, None, ood_games);
-    let r_sd = run_arena_match("ood-sd4", &[az, med, med, med], 7, &sd_only, None, ood_games);
-    let r_sky = run_arena_match("ood-sky3", &[az, med, med], 7, &skyscraper, None, ood_games);
-    let r_ca = run_arena_match("ood-ca2", &[az, hard], 7, &choice_adj, None, ood_games);
-    let r_av = run_arena_match("ood-av3", &[az, hard, hard], 7, &avatar_mode, None, ood_games);
+    // v7-Stratified Anchor Suite — multiples of 12 for exact 2P/3P/4P seat balance!
+    let ood_games = (((games_per_match * 3 / 4).max(12) + 11) / 12) * 12;
+    let r_suba = run_arena_match("v7-pmp2", &[az, hard], 16, &v7_pmp, None, ood_games);
+    let r_subb = run_arena_match("v7-phys2", &[az, hard], 14, &v7_phys_ric, None, ood_games);
+    let r_pm = run_arena_match("v7-pm9-3p", &[az, hard, hard], 14, &v7_pm9, None, ood_games);
+    let r_sd = run_arena_match(
+        "v7-ch-4p",
+        &[az, hard, hard, hard],
+        12,
+        &v7_choice_all3,
+        None,
+        ood_games,
+    );
+    let r_sky = run_arena_match("v7-pm0-3p", &[az, hard, hard], 11, &v7_pm0_tc, None, ood_games);
+    let r_ca = run_arena_match("v7-ch-2p", &[az, hard], 14, &v7_choice_all3, None, ood_games);
+    let r_av = run_arena_match(
+        "v7-dev-4p",
+        &[az, hard, hard, hard],
+        12,
+        &v7_dev_sanc,
+        None,
+        ood_games,
+    );
 
     // Anchored Elo calculation
     let elo_2e = ANCHOR_EASY_ELO + win_rate_to_elo_delta(r_2e.win_rates[0]);
@@ -424,19 +909,19 @@ pub fn evaluate_round_suite(
     let elo_suba = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_suba.win_rates[0]);
     let elo_subb = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_subb.win_rates[0]);
     let elo_pm = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_pm.win_rates[0], 3);
-    let elo_sd = ANCHOR_MED_ELO + multiplayer_win_rate_to_elo_delta(r_sd.win_rates[0], 4);
-    let elo_sky = ANCHOR_MED_ELO + multiplayer_win_rate_to_elo_delta(r_sky.win_rates[0], 3);
+    let elo_sd = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_sd.win_rates[0], 4);
+    let elo_sky = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_sky.win_rates[0], 3);
     let elo_ca = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_ca.win_rates[0]);
-    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_av.win_rates[0], 3);
-    let ood_elo = 0.18 * elo_suba
-        + 0.18 * elo_subb
-        + 0.14 * elo_pm
-        + 0.10 * elo_sd
-        + 0.10 * elo_sky
-        + 0.15 * elo_ca
-        + 0.15 * elo_av;
+    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_av.win_rates[0], 4);
+    let ood_elo = 0.20 * elo_suba
+        + 0.10 * elo_subb
+        + 0.18 * elo_pm
+        + 0.18 * elo_sd
+        + 0.12 * elo_sky
+        + 0.12 * elo_ca
+        + 0.10 * elo_av;
 
-    let combined_elo = 0.55 * canon_elo + 0.45 * ood_elo;
+    let combined_elo = 0.35 * canon_elo + 0.65 * ood_elo;
 
     RoundEvalReport {
         canon_2p_vs_easy: r_2e.win_rates[0],
