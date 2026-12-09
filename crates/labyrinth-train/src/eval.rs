@@ -32,7 +32,7 @@ impl<'a> SeatAgent<'a> {
                 dirichlet_alpha: 0.35,
                 dirichlet_eps: 0.0,
                 temperature: 0.0,
-                use_gumbel: false,
+                use_gumbel: sims >= 4,
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
@@ -600,8 +600,10 @@ pub fn run_arena_match(
         kl_sum += r.avg_kl;
         overthrow_sum += r.overthrow_rate;
         q_spread_sum += r.avg_q_spread;
-        brier_sum += r.brier_sum;
-        brier_cnt += r.brier_cnt as u64;
+        if r.brier_cnt > 0 {
+            brier_sum += r.brier_sum / (r.brier_cnt as f32);
+            brier_cnt += 1;
+        }
         sanc_self_sum += r.sanc_self as f32;
         sanc_perim_sum += r.sanc_perim as f32;
         void_swap_sum += r.void_swaps as f32;
@@ -1512,30 +1514,31 @@ pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
     let mut maxp_sum = 0.0f32;
     let mut v_std_sum = 0.0f32;
     let mut cnt = 0usize;
-    for g in 0..16usize {
+    for g in 0..32usize {
         let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None);
         let mut rng = hash_seed(&format!("diag-r-{g}"));
-        for _ in 0..32 {
+        for _ in 0..160 {
             if matches!(st.phase, GamePhase::GameOver { .. }) {
                 break;
             }
+            if st.turn >= 6 {
+                let cand = get_candidate_actions(&st, &mut rng);
+                if cand.len() >= 4 {
+                    let sf = encode_state(&st);
+                    let af = encode_actions(&st, &cand);
+                    let (ev, _, priors) = net.evaluate_with_logits(&sf, &af, 2);
+                    let h: f32 = priors.iter().filter(|&&p| p > 1e-6).map(|&p| -p * p.ln()).sum();
+                    let norm_h = h / (priors.len() as f32).ln();
+                    let mp = priors.iter().copied().fold(0.0f32, f32::max);
+                    ent_sum += norm_h;
+                    maxp_sum += mp;
+                    v_std_sum += (ev[0] - 0.5).abs();
+                    cnt += 1;
+                    break;
+                }
+            }
             let a = choose_ai_action(&st, AiDifficulty::Medium, &mut rng);
             apply_action_mut(&mut st, a).unwrap();
-        }
-        if !matches!(st.phase, GamePhase::GameOver { .. }) {
-            let cand = get_candidate_actions(&st, &mut rng);
-            if cand.len() >= 4 {
-                let sf = encode_state(&st);
-                let af = encode_actions(&st, &cand);
-                let (ev, _, priors) = net.evaluate_with_logits(&sf, &af, 2);
-                let h: f32 = priors.iter().filter(|&&p| p > 1e-6).map(|&p| -p * p.ln()).sum();
-                let norm_h = h / (priors.len() as f32).ln();
-                let mp = priors.iter().copied().fold(0.0f32, f32::max);
-                ent_sum += norm_h;
-                maxp_sum += mp;
-                v_std_sum += (ev[0] - 0.5).abs();
-                cnt += 1;
-            }
         }
     }
     let d = cnt.max(1) as f32;

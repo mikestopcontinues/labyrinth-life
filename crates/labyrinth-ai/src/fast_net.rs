@@ -1,6 +1,6 @@
 use crate::encoder::{
     v4_to_v5_action_col, v4_to_v5_state_col, ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS,
-    RULE_DIM, STATE_DIM, V4_ACTION_DIM, V4_STATE_DIM,
+    RULE_DIM, STATE_DIM, V4_ACTION_DIM, V4_STATE_DIM, V6_ACTION_DIM,
 };
 
 pub const HIDDEN_DIM: usize = 512;
@@ -996,14 +996,14 @@ impl FastNet {
             let n_blocks = read_u32(&mut cursor)? as usize;
             if r_dim != RULE_DIM
                 || s_dim != STATE_DIM
-                || a_dim != ACTION_DIM
+                || (a_dim != ACTION_DIM && a_dim != V6_ACTION_DIM)
                 || h_dim != HIDDEN_DIM
                 || rh_dim != RULE_HIDDEN_DIM
                 || ah_dim != ACTION_HIDDEN_DIM
                 || n_blocks != NUM_RES_BLOCKS
             {
                 return Err(format!(
-                    "LAZ4 dimension mismatch: file has ({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks}), expected ({RULE_DIM},{STATE_DIM},{ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
+                    "LAZ4 dimension mismatch: file has ({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks}), expected ({RULE_DIM},{STATE_DIM},{ACTION_DIM}|{V6_ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
                 ));
             }
             let rule_fc = FastLinear::read_bytes_f16(&mut cursor)?;
@@ -1013,16 +1013,26 @@ impl FastNet {
             for _ in 0..n_blocks {
                 res_blocks.push(FastResBlock::read_bytes_f16_v5(&mut cursor)?);
             }
+            let trunk_ln = FastLayerNorm::read_bytes(&mut cursor)?;
+            let val_fc1 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let val_fc2 = FastLinear::read_bytes_f16(&mut cursor)?;
+            let state_to_act = FastLinear::read_bytes_f16(&mut cursor)?;
+            let act_fc1_raw = FastLinear::read_bytes_f16(&mut cursor)?;
+            let act_fc1 = if a_dim == V6_ACTION_DIM {
+                act_fc1_raw.widen_inputs(ACTION_DIM, |c| c)
+            } else {
+                act_fc1_raw
+            };
             return Ok(Self {
                 rule_fc,
                 in_fc,
                 in_ln,
                 res_blocks,
-                trunk_ln: FastLayerNorm::read_bytes(&mut cursor)?,
-                val_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
-                val_fc2: FastLinear::read_bytes_f16(&mut cursor)?,
-                state_to_act: FastLinear::read_bytes_f16(&mut cursor)?,
-                act_fc1: FastLinear::read_bytes_f16(&mut cursor)?,
+                trunk_ln,
+                val_fc1,
+                val_fc2,
+                state_to_act,
+                act_fc1,
                 act_ln1: FastLayerNorm::read_bytes(&mut cursor)?,
                 attn_ln: FastLayerNorm::read_bytes(&mut cursor)?,
                 attn_qkv: FastLinear::read_bytes_f16(&mut cursor)?,

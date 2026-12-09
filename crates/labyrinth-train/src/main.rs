@@ -41,11 +41,11 @@ enum Commands {
         full_prob: f64,
         #[arg(long, default_value_t = 256)]
         batch_size: usize,
-        #[arg(long, default_value_t = 480)]
+        #[arg(long, default_value_t = 220)]
         train_steps: usize,
         #[arg(long, default_value_t = 240_000)]
         replay_capacity: usize,
-        #[arg(long, default_value_t = 1.8e-4)]
+        #[arg(long, default_value_t = 1.6e-4)]
         lr: f64,
         #[arg(long, default_value_t = 48)]
         eval_sims: usize,

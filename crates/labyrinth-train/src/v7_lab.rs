@@ -97,7 +97,7 @@ fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> SeatAgent<'_> {
             dirichlet_alpha: 0.35,
             dirichlet_eps: 0.0,
             temperature: temp,
-            use_gumbel: false,
+            use_gumbel: sims >= 4,
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
@@ -417,10 +417,10 @@ fn evaluate_v7_config_cell(
     }
 }
 
-/// Per-axis Evaluator Calibration Gate: verifies AlphaZero v7 (`Club 32 sims, T=0`) beats debiased
-/// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error across EVERY active v7 slice.
+/// Per-axis Evaluator Calibration Gate: verifies AlphaZero v7 (`Club 48 sims Gumbel-16, T=0`) beats debiased
+/// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error (`< 0.18`) across EVERY active v7 slice.
 pub fn run_v7_calibration(net: &FastNet, games: usize) {
-    let az32 = az_det(net, 32, 1, 0.0);
+    let az32 = az_det(net, 48, 1, 0.0);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
 
     let mk = |f: fn(&mut RulesetConfig)| -> RulesetConfig {
@@ -518,7 +518,7 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
         ),
         (
             "11. Play Mat 0-Loop Open Rim (Move-First)",
-            11,
+            9,
             mk(|r| {
                 r.infinite_playmat = true;
                 r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
@@ -527,7 +527,7 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
         ),
     ];
 
-    println!("=== AlphaZero v7 Per-Slice Evaluator Calibration Audit (AZ-32 T=0 vs Hard, {games}g/slice) ===");
+    println!("=== AlphaZero v7 Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ===");
     let mut pass_cnt = 0usize;
     for (name, tgt, rs) in &slices {
         let r_vs_h = run_arena_match("cal-h", &[az32, hard], *tgt, rs, None, games);
@@ -661,7 +661,12 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
 }
 
 fn make_spec(axes: V7Axes) -> V7Spec {
-    let targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards);
+    let mut targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards);
+    if axes.board == "pm0" {
+        for p in 2..=6 {
+            targets_by_p[p] = (targets_by_p[p] - 2).clamp(7, 18);
+        }
+    }
     let ruleset = build_ruleset_from_axes(&axes);
     let id = format!(
         "{}-{}-{}-{}-{}-{}-{}-{}-{}",

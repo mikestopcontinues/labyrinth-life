@@ -252,3 +252,45 @@ fn positional_command_shield_only_applies_during_active_command_move() {
         "PositionalOnly during Command move should shield opponent penalties ({out_pos3_cmd} vs {out_canon_cmd})"
     );
 }
+
+#[test]
+fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
+    use labyrinth_ai::encoder::{encode_actions, encode_state};
+    use labyrinth_rules::{GameAction, KnowHowMode, Power};
+
+    let mut r = RulesetConfig::canonical();
+    r.know_how_mode = KnowHowMode::Sanctuary;
+    let mut state = create_game("power-id-check", 2, 11, r, None);
+    let mut rng = hash_seed("ai:power-id-check");
+    while state.turn == 0 && !matches!(state.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
+        apply_action_mut(&mut state, act).unwrap();
+    }
+
+    // 1. Opponent raw goal-power fingerprint cols 224..288 must be 0.0!
+    let sf = encode_state(&state);
+    for i in 224..288 {
+        assert_eq!(sf[i], 0.0, "Opponent static goal col f[{i}] must be zeroed");
+    }
+
+    // 2. ChoosePower action encodings for colliding pairs must be strictly distinct
+    //    and Sanctuary (KnowHow) must carry shield tag a[28]=1.0, sabotage a[29]=0.0!
+    let acts = vec![
+        GameAction::ChoosePower { power: Power::Faith },
+        GameAction::ChoosePower { power: Power::Wit },
+        GameAction::ChoosePower { power: Power::Lust },
+        GameAction::ChoosePower { power: Power::Philosophy },
+        GameAction::ChoosePower { power: Power::Luck },
+        GameAction::ChoosePower { power: Power::Brawn },
+        GameAction::ChoosePower { power: Power::Logic },
+        GameAction::ChoosePower { power: Power::KnowHow },
+    ];
+    let af = encode_actions(&state, &acts);
+    assert_ne!(af[0], af[1], "Faith and Wit must have distinct action encodings");
+    assert_ne!(af[1], af[2], "Wit and Lust must have distinct action encodings");
+    assert_ne!(af[3], af[4], "Philosophy and Luck must have distinct action encodings");
+    assert_ne!(af[5], af[6], "Brawn and Logic must have distinct action encodings");
+    assert_eq!(af[7][28], 1.0, "Active Sanctuary power must set shield flag a[28]=1.0");
+    assert_eq!(af[7][29], 0.0, "Active Sanctuary power must NOT set sabotage flag a[29]");
+    assert_eq!(af[7][96 + Power::KnowHow.index()], 1.0, "a[96..112] must set power identity one-hot");
+}

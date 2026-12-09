@@ -66,7 +66,7 @@ impl Default for SelfPlayConfig {
             canonical_prob: 0.30,
             rule_variant_prob: 0.40,
             league_prob: 0.20,
-            use_gumbel: false,
+            use_gumbel: true,
             gumbel_top_k: 16,
         }
     }
@@ -136,9 +136,9 @@ pub fn sample_generalist_game_spec(
     // Equal 2P..6P coverage (20% each)
     let player_count = 2 + ((draw() * 5.0).floor() as usize).min(4);
 
-    // 10% Canonical anchor
+    // 18% Canonical anchor so Move-First spatial/tactical skill stays rock-solid
     let bucket = draw();
-    if bucket < 0.10 {
+    if bucket < 0.18 {
         return GameSpec {
             seed,
             player_count,
@@ -232,14 +232,14 @@ pub fn sample_generalist_game_spec(
         }
     }
 
-    // Boards: 50% Open Table, 20% PM9, 15% PM18, 15% PM0
+    // Boards: 52% Open Table, 24% PM9, 16% PM18, 8% PM0
     let bd_roll = draw();
-    if bd_roll >= 0.50 {
+    if bd_roll >= 0.52 {
         ruleset.infinite_playmat = true;
         ruleset.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
-        ruleset.playmat_rim_mode = if bd_roll < 0.70 {
+        ruleset.playmat_rim_mode = if bd_roll < 0.76 {
             PlaymatRimMode::Half9Loops
-        } else if bd_roll < 0.85 {
+        } else if bd_roll < 0.92 {
             PlaymatRimMode::Full18Loops
         } else {
             PlaymatRimMode::NoLoops
@@ -247,13 +247,19 @@ pub fn sample_generalist_game_spec(
     }
 
     // Player-count-aware target ladder T(N) shared identically with `v7_lab.rs`!
-    let base_t = v7_target_points(
+    let pm0_adj: i16 = if ruleset.infinite_playmat && ruleset.playmat_rim_mode == PlaymatRimMode::NoLoops {
+        -2
+    } else {
+        0
+    };
+    let base_t = (v7_target_points(
         player_count,
         ruleset.turn_order_mode,
         ruleset.mismatch_points,
         ruleset.dead_end_penalty,
         ruleset.void_points,
-    );
+    ) + pm0_adj)
+        .clamp(7, 18);
     let jitter: i16 = [-2, -1, 0, 0, 1, 2][(draw() * 6.0).floor() as usize];
     let target_points = (base_t + jitter).clamp(7, 18);
 
@@ -570,37 +576,78 @@ fn play_one_self_play_game(
     let n = state.players.len();
     let final_turn = state.turn;
     let abs_margins = compute_margin_targets(&state);
-    let (finished, abs_outcome) = if let Some(tv) = terminal_outcome(&state) {
-        (true, tv)
-    } else {
-        let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
-        let leaders: Vec<usize> = state
-            .players
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.score == best)
-            .map(|(i, _)| i)
-            .collect();
-        let mut vals = [0.0f32; MAX_PLAYERS];
-        let share = 1.0 / (leaders.len().max(1) as f32);
-        for i in leaders {
-            vals[i] = share;
-        }
-        (false, vals)
+    let Some(abs_outcome) = terminal_outcome(&state) else {
+        // Drop unfinished/stalled trajectories rather than polluting replay.bin with fake tie labels!
+        return (
+            Vec::new(),
+            0,
+            false,
+            final_turn,
+            state.telemetry.sudden_death_triggered,
+        );
     };
+    let finished = true;
     let abs_ranks = compute_rank_targets(&state, &abs_outcome);
 
-    let samples: Vec<TrainingSample> = trajectory
+    // Uniformly subsample at most 64 states per finished game (4x distinct game diversity in replay
+    // buffer, preventing static-trajectory value memorization while keeping up to 44 full-policy targets!)
+    const MAX_SAMPLES_PER_GAME: usize = 64;
+    const MAX_FULL_PER_GAME: usize = 44;
+    let selected_recs: Vec<PendingRec> = if trajectory.len() <= MAX_SAMPLES_PER_GAME {
+        trajectory
+    } else {
+        let mut full_recs = Vec::new();
+        let mut fast_recs = Vec::new();
+        for rec in trajectory {
+            if rec.policy_weight > 0.5 {
+                full_recs.push(rec);
+            } else {
+                fast_recs.push(rec);
+            }
+        }
+        let take_spaced = |mut v: Vec<PendingRec>, cap: usize| -> Vec<PendingRec> {
+            if v.len() <= cap {
+                return v;
+            }
+            if cap == 0 {
+                return Vec::new();
+            }
+            let len = v.len();
+            let mut keep = vec![false; len];
+            for k in 0..cap {
+                let idx = (k * len) / cap;
+                keep[idx] = true;
+            }
+            let mut out = Vec::with_capacity(cap);
+            for (i, item) in v.drain(..).enumerate() {
+                if keep[i] {
+                    out.push(item);
+                }
+            }
+            out
+        };
+        let kept_full = take_spaced(full_recs, MAX_FULL_PER_GAME);
+        let rem_cap = MAX_SAMPLES_PER_GAME.saturating_sub(kept_full.len());
+        let kept_fast = take_spaced(fast_recs, rem_cap);
+        let mut combined = Vec::with_capacity(kept_full.len() + kept_fast.len());
+        combined.extend(kept_full);
+        combined.extend(kept_fast);
+        combined
+    };
+
+    let mut kept_full_policy = 0usize;
+    let samples: Vec<TrainingSample> = selected_recs
         .into_iter()
         .map(|rec| {
             let z_ego = abs_to_ego(&abs_outcome, rec.actor, n);
             let mut blended = [0.0f32; MAX_PLAYERS];
             let unif = 1.0 / (n as f32);
-            // TD-lambda value bootstrapping + light label smoothing keeps |V - 0.5| sharp yet calibrated
+            // Stronger MCTS Q-bootstrapping + 0.04 smoothing prevents early/mid-game 0-0 overfitting
             let (q_mix, smooth) = if rec.policy_weight > 0.5 {
-                (0.15f32, 0.02f32)
+                kept_full_policy += 1;
+                (0.35f32, 0.04f32)
             } else {
-                (0.08f32, 0.03f32)
+                (0.20f32, 0.04f32)
             };
             for p in 0..n {
                 let v = (1.0 - q_mix) * z_ego[p] + q_mix * rec.root_value[p];
@@ -620,9 +667,10 @@ fn play_one_self_play_game(
         })
         .collect();
 
+    let _ = full_policy_count;
     (
         samples,
-        full_policy_count,
+        kept_full_policy,
         finished,
         final_turn,
         state.telemetry.sudden_death_triggered,

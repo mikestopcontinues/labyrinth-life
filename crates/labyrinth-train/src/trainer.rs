@@ -60,10 +60,10 @@ impl Default for TrainConfig {
             full_sims: 200,
             full_prob: 0.35,
             batch_size: 256,
-            train_steps_per_round: 480,
+            train_steps_per_round: 220,
             replay_capacity: 240_000,
-            learning_rate: 1.8e-4,
-            weight_decay: 3e-4,
+            learning_rate: 1.6e-4,
+            weight_decay: 1e-3,
             eval_sims: 48,
             eval_games: 20,
             checkpoint_dir: PathBuf::from("checkpoints/generalist-v7-film"),
@@ -382,6 +382,31 @@ pub fn run_training(cfg: &TrainConfig) {
         let sp_sec = sp_t0.elapsed().as_secs_f32();
         let new_samples = sp.samples.len();
 
+        // Pre-insertion out-of-sample validation (catches value memorization immediately!)
+        let (val_v_loss, val_brier) = {
+            let probe_n = sp.samples.len().min(256);
+            let mut vl_s = 0.0f32;
+            let mut br_s = 0.0f32;
+            let mut cnt = 0usize;
+            if probe_n > 0 {
+                let stride = (sp.samples.len() / probe_n).max(1);
+                for s in sp.samples.iter().step_by(stride).take(probe_n) {
+                    let (ev, _, _) =
+                        fast_net.evaluate_with_logits(&s.state_feat, &s.action_feats, s.player_count);
+                    let mut ce = 0.0f32;
+                    for p in 0..s.player_count {
+                        ce -= s.ego_value_target[p] * ev[p].max(1e-6).ln();
+                    }
+                    let err = ev[0] - s.ego_value_target[0];
+                    vl_s += ce;
+                    br_s += err * err;
+                    cnt += 1;
+                }
+            }
+            let d = cnt.max(1) as f32;
+            (vl_s / d, br_s / d)
+        };
+
         for sample in sp.samples {
             if replay.len() >= cfg.replay_capacity {
                 replay.pop_front();
@@ -522,7 +547,7 @@ pub fn run_training(cfg: &TrainConfig) {
             .unwrap_or_else(|| "  -- ".to_string());
 
         println!(
-            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} maxP:{:.2} |V|:{:.2}) | \
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} maxP:{:.2} |V|:{:.2}) | \
              Eval {:>4.1}s | Canon {:>4.0} (2P E:{:>3.0}% M:{:>3.0}% H:{:>3.0}% Prev:{}) | \
              OOD {:>4.0} (SubA:{:>3.0}% SubB:{:>3.0}% PM:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}, plat {}/{}) | tot {:>5.0}s{}",
             round,
@@ -532,6 +557,8 @@ pub fn run_training(cfg: &TrainConfig) {
             new_samples,
             sp.full_policy_samples,
             sp.avg_turns,
+            val_v_loss,
+            val_brier,
             gpu_sec,
             avg_vl,
             avg_pl,
@@ -599,10 +626,9 @@ fn train_step(
 
     let mut pw_sum = 0.0f32;
     for b in 0..batch_size {
-        // Gentle recency bias (u^0.75 from end of buffer) keeps newer strong rounds prioritized
-        // while still sampling across the entire 6-7 round replay window to prevent forgetting!
+        // Mild recency bias (1.10) keeps newer rounds gently favored across the entire replay buffer!
         let u: f64 = rng.random_range(0.0f64..1.0f64);
-        let biased = 1.0 - (1.0 - u).powf(1.35);
+        let biased = 1.0 - (1.0 - u).powf(1.10);
         let idx = ((biased * (n_buf as f64)).floor() as usize).min(n_buf - 1);
         let s = &replay[idx];
         state_flat[b * STATE_DIM..(b + 1) * STATE_DIM].copy_from_slice(&s.state_feat);

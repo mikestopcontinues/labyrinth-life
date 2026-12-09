@@ -154,7 +154,14 @@ fn evaluate_move_outlook_inner(
                 post_move_runway_steps,
                 goal_invalidated,
             );
-            dead_end_pts + after
+            // Under StopOnHazard, forfeiting remaining movement steps carries a real tempo cost
+            // so step-1 DeadEnd crashes never outscore safe forward movement!
+            let tempo_pen = if !is_ricochet {
+                -0.50 - 0.22 * (steps.saturating_sub(1) as f32)
+            } else {
+                0.0
+            };
+            dead_end_pts + tempo_pen + after
         }
         StepOutcome::Void => {
             let goal_ev = if goal_invalidated {
@@ -184,7 +191,12 @@ fn evaluate_move_outlook_inner(
                 post_move_runway_steps,
                 next_invalid,
             );
-            void_pts + goal_ev + after
+            let tempo_pen = if !is_ricochet {
+                -0.22 * (steps.saturating_sub(1) as f32)
+            } else {
+                0.0
+            };
+            void_pts + goal_ev + tempo_pen + after
         }
         StepOutcome::Move {
             next,

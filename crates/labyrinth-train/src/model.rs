@@ -1,6 +1,6 @@
 use burn::config::Config;
 use burn::module::Module;
-use burn::nn::{Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::nn::{Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax};
 use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, RULE_DIM, STATE_DIM};
@@ -74,6 +74,7 @@ pub struct LabyrinthNet {
     res_blocks: Vec<ResBlock>,
     trunk_ln: LayerNorm,
     val_fc1: Linear,
+    val_dropout: Dropout,
     val_fc2: Linear,
     state_to_act: Linear,
     act_fc1: Linear,
@@ -113,6 +114,7 @@ impl LabyrinthNet {
             res_blocks,
             trunk_ln: LayerNormConfig::new(d).init(device),
             val_fc1: LinearConfig::new(d, ad).init(device),
+            val_dropout: DropoutConfig::new(0.15).init(),
             val_fc2: LinearConfig::new(ad, MAX_PLAYERS).init(device),
             state_to_act: LinearConfig::new(d, ad).init(device),
             act_fc1: LinearConfig::new(config.action_dim, ad).init(device),
@@ -205,7 +207,8 @@ impl LabyrinthNet {
     ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
         let h = self.trunk(states);
 
-        let v_raw = self.val_fc2.forward(gelu(self.val_fc1.forward(h.clone())));
+        let v_h = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let v_raw = self.val_fc2.forward(v_h);
         let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
         let v_log_probs = log_softmax(v_raw + neg_large_p, 1);
 
@@ -307,17 +310,17 @@ impl LabyrinthNet {
     }
 }
 
-/// Folds v6's Canonical constant-`1.0` columns (`[47, 50, 62]`) into `rule_fc.b` and `in_fc.b`,
-/// then zeroes every repurposed v7 state/FiLM/action column when warm-starting from a pre-v7
-/// `.laz` checkpoint so stale weights never fight new gated one-hots or removed utility priors.
+/// Folds v6's Canonical constant/mean columns into biases before zeroing every repurposed v7
+/// state/FiLM/action column when warm-starting from a pre-v7 `.laz` checkpoint so stale weights
+/// preserve v6's LayerNorm operating point and never fight new gated one-hots or removed utility priors.
 pub fn zero_repurposed_v7_cols(net: &mut FastNet) {
-    let fold_const_ones = |lin: &mut FastLinear, cols: &[usize]| {
+    let fold_scaled_cols = |lin: &mut FastLinear, cols: &[(usize, f32)]| {
         for o in 0..lin.out_dim {
             let row_off = o * lin.in_dim;
             let mut delta = 0.0f32;
-            for &c in cols {
+            for &(c, scale) in cols {
                 if c < lin.in_dim {
-                    delta += lin.w_t[row_off + c];
+                    delta += lin.w_t[row_off + c] * scale;
                 }
             }
             lin.b[o] += delta;
@@ -333,18 +336,21 @@ pub fn zero_repurposed_v7_cols(net: &mut FastNet) {
             }
         }
     };
-    // Preserve v6's Canonical Open-Table bias before zeroing repurposed FiLM columns
-    fold_const_ones(&mut net.rule_fc, &[47, 50, 62]);
-    fold_const_ones(&mut net.in_fc, &[47, 50, 62]);
+    // Preserve v6's Canonical Open-Table bias + removed-utility feature means before zeroing
+    fold_scaled_cols(&mut net.rule_fc, &[(47, 1.0), (50, 1.0), (62, 1.0)]);
+    fold_scaled_cols(&mut net.in_fc, &[(47, 1.0), (50, 1.0), (62, 1.0), (383, 0.52)]);
+    fold_scaled_cols(&mut net.act_fc1, &[(28, 0.52), (64, 0.52)]);
 
     zero_cols(&mut net.rule_fc, 47..64);
     zero_cols(&mut net.in_fc, 47..64);
+    zero_cols(&mut net.in_fc, 224..304);
     zero_cols(&mut net.in_fc, 364..365);
     zero_cols(&mut net.in_fc, 367..370);
     zero_cols(&mut net.in_fc, 383..384);
     zero_cols(&mut net.act_fc1, 28..29);
     zero_cols(&mut net.act_fc1, 64..65);
     zero_cols(&mut net.act_fc1, 92..93);
+    zero_cols(&mut net.act_fc1, 96..112);
 }
 
 fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> Linear {

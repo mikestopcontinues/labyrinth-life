@@ -20,7 +20,8 @@ use std::collections::HashSet;
 
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
-pub const ACTION_DIM: usize = 96;
+pub const ACTION_DIM: usize = 112;
+pub const V6_ACTION_DIM: usize = 96;
 pub const V4_STATE_DIM: usize = 352;
 pub const V4_ACTION_DIM: usize = 84;
 pub const MAX_CANDIDATE_ACTIONS: usize = 64;
@@ -51,6 +52,17 @@ pub fn v4_to_v5_action_col(v4_col: usize) -> usize {
     } else {
         28 + (v4_col - 24)
     }
+}
+
+#[inline]
+pub fn is_power_sanctuary(p: Power, rs: &RulesetConfig) -> bool {
+    (p == Power::Deviance && rs.deviance_mode == DevianceMode::Sanctuary)
+        || (p == Power::KnowHow && rs.know_how_mode == KnowHowMode::Sanctuary)
+}
+
+#[inline]
+pub fn is_effective_sabotage(p: Power, rs: &RulesetConfig) -> bool {
+    !is_power_sanctuary(p, rs) && p.is_sabotage()
 }
 
 /// 12-dim semantic effect descriptor for any Labyrinth Life power, ruleset-aware so Sanctuary,
@@ -422,19 +434,31 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     }
     debug_assert_eq!(idx, 208);
 
-    // --- 4. Per-Seat Public Goal Power Matrix (6 * 16 = 96 dims: 208..304) ---
-    for rel in 0..MAX_PLAYERS {
-        if rel < n {
-            let pid = ((actor_id as usize + rel) % n) as PlayerId;
-            let mask = active_goal_power_mask(state, &state.players[pid as usize]);
-            for p in Power::ALL {
-                if (mask & p.bit()) != 0 {
-                    f[idx + p.index()] = 1.0;
-                }
+    // --- 4. Own Goal Power Mask (208..224), Zeroed Opponent Goal IDs (224..288, prevents static
+    //        trajectory memorization!), and Active Phase Power Vector (288..304) ---
+    {
+        let mask = active_goal_power_mask(state, &state.players[actor_id as usize]);
+        for p in Power::ALL {
+            if (mask & p.bit()) != 0 {
+                f[idx + p.index()] = 1.0;
             }
         }
-        idx += 16;
     }
+    // 224..288 intentionally left 0.0 (opponent goal match counts & outlooks live at 88..208)
+    idx += 16 * 5;
+    // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
+    match &state.phase {
+        GamePhase::ResolvePower { pending, .. } => {
+            f[idx + pending.power.index()] = 1.0;
+        }
+        GamePhase::ChoosePower { played_card_id, .. } => {
+            let c = state.card(*played_card_id);
+            f[idx + c.powers[0].index()] += 0.5;
+            f[idx + c.powers[1].index()] += 0.5;
+        }
+        _ => {}
+    }
+    idx += 16;
     debug_assert_eq!(idx, 304);
 
     // --- 5. Power Histograms (48 dims: 304..352) ---
@@ -532,15 +556,25 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     match &state.phase {
         GamePhase::ResolvePower { pending, .. } => {
             f[idx] = 1.0;
-            f[idx + 1] = if pending.power.is_sabotage() { 1.0 } else { 0.0 };
+            f[idx + 1] = if is_effective_sabotage(pending.power, rs) {
+                1.0
+            } else {
+                0.0
+            };
             f[idx + 2] = (pending.chain_sources.len() as f32 / 4.0).clamp(0.0, 1.0);
-            f[idx + 3] = 0.0;
+            f[idx + 3] = if is_power_sanctuary(pending.power, rs) {
+                1.0
+            } else {
+                0.0
+            };
         }
         GamePhase::ChoosePower { played_card_id, .. } => {
             let c = state.card(*played_card_id);
-            f[idx + 4] = 0.0;
-            f[idx + 5] = 0.0;
-            f[idx + 1] = if c.powers[0].is_sabotage() || c.powers[1].is_sabotage() {
+            f[idx + 4] = if is_power_sanctuary(c.powers[0], rs) { 1.0 } else { 0.0 };
+            f[idx + 5] = if is_power_sanctuary(c.powers[1], rs) { 1.0 } else { 0.0 };
+            f[idx + 1] = if is_effective_sabotage(c.powers[0], rs)
+                || is_effective_sabotage(c.powers[1], rs)
+            {
                 1.0
             } else {
                 0.0
@@ -1033,15 +1067,20 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             _ => (None, None, None, 0.0, None),
         };
 
-        // 2. Card & Power features (10 dims: 28..38) + Semantic tags (12 dims: 68..80)
-        // Unbiased: a[28] = 0.0 (removed hardcoded v4 power_base_utility prior!)
+        // 2. Card & Power features (10 dims: 28..38) + Semantic tags (12 dims: 68..80) + 16-Power ID (96..112)
         if let Some(p) = power_opt {
-            a[29] = if p.is_sabotage() { 1.0 } else { 0.0 };
+            a[28] = if is_power_sanctuary(p, rs) { 1.0 } else { 0.0 };
+            a[29] = if is_effective_sabotage(p, rs) { 1.0 } else { 0.0 };
             let tags = power_semantic_tags_for_ruleset(p, rs);
             a[68..80].copy_from_slice(&tags);
+            a[96 + p.index()] = 1.0;
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
-            a[29] = if c.powers[0].is_sabotage() || c.powers[1].is_sabotage() {
+            a[28] = (if is_power_sanctuary(c.powers[0], rs) { 0.5 } else { 0.0 })
+                + (if is_power_sanctuary(c.powers[1], rs) { 0.5 } else { 0.0 });
+            a[29] = if is_effective_sabotage(c.powers[0], rs)
+                || is_effective_sabotage(c.powers[1], rs)
+            {
                 1.0
             } else {
                 0.0
@@ -1051,6 +1090,16 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             for j in 0..12 {
                 a[68 + j] = 0.5 * (t0[j] + t1[j]);
             }
+            a[96 + c.powers[0].index()] += 0.5;
+            a[96 + c.powers[1].index()] += 0.5;
+        } else if matches!(action, GameAction::PowerSanctuary { .. }) {
+            a[28] = 1.0;
+            let sp = if rs.know_how_mode == KnowHowMode::Sanctuary {
+                Power::KnowHow
+            } else {
+                Power::Deviance
+            };
+            a[96 + sp.index()] = 1.0;
         }
 
         if let Some(cid) = card_opt {
