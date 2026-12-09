@@ -98,7 +98,7 @@ fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> SeatAgent<'_> {
             dirichlet_eps: 0.0,
             temperature: temp,
             use_gumbel: sims >= 4,
-            gumbel_top_k: 16,
+            gumbel_top_k: if sims <= 40 { 8 } else { 16 },
             gumbel_noise: false,
             prune_policy_target: false,
         },
@@ -170,12 +170,12 @@ fn evaluate_v7_config_cell(
     target: i16,
     games: usize,
 ) -> V7LabRow {
-    let club_sym = az_det(net, 28, 1, 0.05);
+    let club_sym = az_det(net, 32, 1, 0.05);
     let sym_agents = vec![club_sym; players];
     let r_sym = run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games);
 
-    let exp0 = az_det(net, 96, 1, 0.0);
-    let clb0 = az_det(net, 24, 1, 0.0);
+    let exp0 = az_det(net, 112, 1, 0.0);
+    let clb0 = az_det(net, 32, 1, 0.0);
     let pol0 = az_det(net, 0, 1, 0.0);
 
     let (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr) =
@@ -288,7 +288,8 @@ fn evaluate_v7_config_cell(
     let s_ec = ((exp_minus_clb - 0.08) / 0.42).clamp(0.0, 1.0);
     let s_cp = ((clb_minus_pol - 0.12) / 0.48).clamp(0.0, 1.0);
     let s_kl = band(r_sym.avg_kl_policy_prior, 0.08, 0.55, 0.15);
-    let s_qs = band(r_sym.avg_q_spread, 0.03, 0.25, 0.04);
+    let norm_qs = r_sym.avg_q_spread * (players as f32) * 0.5;
+    let s_qs = band(norm_qs, 0.025, 0.25, 0.025);
     let pillar_skill = (s_ec * 35.0 + s_cp * 25.0 + s_kl * 20.0 + s_qs * 20.0).clamp(0.0, 100.0);
 
     // Pillar 2: Duration, Rounds/Player & Tail Stability
@@ -301,7 +302,8 @@ fn evaluate_v7_config_cell(
     };
     let s_tot_t = band(r_sym.avg_turns, 34.0, 58.0, 24.0);
     let s_rpp = band(rpp, rpp_lo, rpp_hi, 6.0);
-    let s_p95 = (1.0 - (r_sym.p95_turns - 72.0).max(0.0) / 40.0).clamp(0.0, 1.0);
+    let p95_knee = 72.0 + 5.0 * (players.saturating_sub(4) as f32);
+    let s_p95 = (1.0 - (r_sym.p95_turns - p95_knee).max(0.0) / 40.0).clamp(0.0, 1.0);
     let s_cv = (1.0 - (r_sym.turns_cv - 0.32).max(0.0) / 0.30).clamp(0.0, 1.0);
     let s_clean = (1.0 - (sd_plus_draw - 0.05).max(0.0) / 0.25).clamp(0.0, 1.0);
     let pillar_pacing =
@@ -352,8 +354,9 @@ fn evaluate_v7_config_cell(
     if max_fizzle > 0.10 {
         gate_failures.push(format!("MaxFizzle {:.0}% > 10%", max_fizzle * 100.0));
     }
-    if r_sym.p95_turns > 90.0 {
-        gate_failures.push(format!("p95 {:.0}t > 90t", r_sym.p95_turns));
+    let p95_gate = 90.0 + 6.0 * (players.saturating_sub(4) as f32);
+    if r_sym.p95_turns > p95_gate {
+        gate_failures.push(format!("p95 {:.0}t > {:.0}t", r_sym.p95_turns, p95_gate));
     }
     if rpp < 6.0 {
         gate_failures.push(format!("Rounds/Player {:.1} < 6.0", rpp));
@@ -571,9 +574,18 @@ fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
         "all-three" => (-1, -1, -1),
         _ => (-1, -1, 0),
     };
+    // Empirical velocity calibration within self-play's trained [-2, +2] target jitter:
+    // Move-First (-2 extra -> -4 total) & Choice (+2 extra -> +3 total) keep all 3 turn orders
+    // centered in the 34-58t window without rigging pillar_pacing for PlayMovePower!
+    let vel_adj: i16 = match to {
+        "move-first" => -2,
+        "choice" => 2,
+        _ => 0,
+    };
     let mut out = [0i16; 7];
     for p in 2..=6 {
-        out[p] = crate::selfplay::v7_target_points(p, turn_order, mp, de, vp);
+        out[p] = (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj)
+            .clamp(7, 18);
     }
     out
 }
@@ -863,9 +875,29 @@ pub fn run_v7_lab(
         std::fs::create_dir_all(parent).expect("create v7 out dir");
     }
 
-    let mut rows: Vec<V7LabRow> = Vec::with_capacity(total_runs);
+    // Crash-safe resume: load any already-completed (id, players) rows from out_path!
+    let mut rows: Vec<V7LabRow> = if out_path.exists() {
+        std::fs::read_to_string(out_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<V7LabRow>>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::with_capacity(total_runs)
+    };
+    let mut done_keys: std::collections::HashSet<(String, usize)> = rows
+        .iter()
+        .map(|r| (r.id.clone(), r.players))
+        .collect();
+    if !done_keys.is_empty() {
+        println!("  Resuming Wave {wave}: skipping {} already-completed cells from {}", done_keys.len(), out_path.display());
+    }
     for (ci, spec) in specs.iter().enumerate() {
+        let mut ran_any = false;
         for &p in &p_counts {
+            if done_keys.contains(&(spec.id.clone(), p)) {
+                continue;
+            }
+            ran_any = true;
             let tgt = spec.targets_by_p[p];
             let row = evaluate_v7_config_cell(
                 net,
@@ -899,10 +931,11 @@ pub fn run_v7_lab(
                 row.dead_end_dodge_rate,
                 row.unclamped_punished_turn_rate * 100.0
             );
+            done_keys.insert((spec.id.clone(), p));
             rows.push(row);
         }
-        // Crash-safe incremental flush every 8 configs!
-        if (ci + 1) % 8 == 0 || ci + 1 == specs.len() {
+        // Crash-safe incremental flush every 4 configs!
+        if ran_any && ((ci + 1) % 4 == 0 || ci + 1 == specs.len()) {
             let json = serde_json::to_string_pretty(&rows).expect("serialize v7 lab json");
             std::fs::write(out_path, json).expect("write v7 lab json");
         }

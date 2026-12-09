@@ -785,6 +785,130 @@ fn simulate_from_child(
     }
 }
 
+/// Batched Gumbel root-sweep over up to `MAX_LEAF_BATCH` distinct active root slots in a single
+/// AMX `cblas_sgemm` forward pass (zero root collision, mathematically identical to serial sweep!).
+fn simulate_batch_from_children(
+    nodes: &mut Vec<MctsNode>,
+    root_idx: usize,
+    slots: &[usize],
+    n: usize,
+    net: &FastNet,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+) {
+    if slots.len() <= 1 {
+        if let Some(&s) = slots.first() {
+            simulate_from_child(nodes, root_idx, s, n, net, cfg, rng_state);
+        }
+        return;
+    }
+
+    let mut paths: Vec<(Vec<usize>, usize)> = Vec::with_capacity(slots.len());
+    let mut unique_leaves: Vec<usize> = Vec::with_capacity(slots.len());
+
+    for &first_slot in slots {
+        let mut path: Vec<usize> = Vec::with_capacity(16);
+        path.push(root_idx);
+
+        let mut curr = if let Some(child_idx) = nodes[root_idx].children[first_slot] {
+            child_idx
+        } else {
+            let action = nodes[root_idx].actions[first_slot];
+            let next_state = advance_forced_child(&nodes[root_idx].state, action);
+            let new_idx = nodes.len();
+            nodes.push(MctsNode::new(next_state));
+            nodes[root_idx].children[first_slot] = Some(new_idx);
+            new_idx
+        };
+
+        loop {
+            path.push(curr);
+            if nodes[curr].terminal_values.is_some()
+                || !nodes[curr].expanded
+                || nodes[curr].actions.is_empty()
+            {
+                break;
+            }
+            let actor = nodes[curr].actor_id.unwrap() as usize;
+            let best_slot = select_puct_slot(nodes, curr, actor, cfg.c_puct, cfg.fpu_reduction);
+            if let Some(next_idx) = nodes[curr].children[best_slot] {
+                curr = next_idx;
+            } else {
+                let action = nodes[curr].actions[best_slot];
+                let next_state = advance_forced_child(&nodes[curr].state, action);
+                let new_idx = nodes.len();
+                nodes.push(MctsNode::new(next_state));
+                nodes[curr].children[best_slot] = Some(new_idx);
+                curr = new_idx;
+                path.push(curr);
+                break;
+            }
+        }
+
+        if nodes[curr].terminal_values.is_none()
+            && !nodes[curr].expanded
+            && !unique_leaves.contains(&curr)
+        {
+            unique_leaves.push(curr);
+        }
+        paths.push((path, curr));
+    }
+
+    let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
+        Vec::with_capacity(unique_leaves.len());
+    if !unique_leaves.is_empty() {
+        let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::with_capacity(unique_leaves.len());
+        let mut cand_lists: Vec<Vec<GameAction>> = Vec::with_capacity(unique_leaves.len());
+        let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::with_capacity(unique_leaves.len());
+
+        for &leaf_idx in &unique_leaves {
+            let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
+            let sf = encode_state(&nodes[leaf_idx].state);
+            let af = encode_actions(&nodes[leaf_idx].state, &cand);
+            state_feats.push(sf);
+            cand_lists.push(cand);
+            action_vecs.push(af);
+        }
+        let action_slices: Vec<&[[f32; ACTION_DIM]]> =
+            action_vecs.iter().map(|v| v.as_slice()).collect();
+        let batch_out = net.evaluate_batch(&state_feats, &action_slices, n);
+
+        for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
+            .iter()
+            .zip(cand_lists.into_iter())
+            .zip(batch_out.into_iter())
+        {
+            let leaf_actor = nodes[leaf_idx].actor_id.unwrap();
+            nodes[leaf_idx].actions = cand;
+            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].priors = priors;
+            nodes[leaf_idx].expanded = true;
+            evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
+        }
+    }
+
+    for (path, leaf_idx) in paths {
+        let leaf_vals = if let Some(tv) = nodes[leaf_idx].terminal_values {
+            tv
+        } else if let Some(&(_, v)) = evaluated_vals.iter().find(|&&(id, _)| id == leaf_idx) {
+            v
+        } else {
+            let v = nodes[leaf_idx].visits.max(1) as f32;
+            let mut avg = [0.0f32; MAX_PLAYERS];
+            for p in 0..n {
+                avg[p] = nodes[leaf_idx].value_sum[p] / v;
+            }
+            avg
+        };
+        for node_idx in path {
+            nodes[node_idx].visits += 1;
+            for p in 0..n {
+                nodes[node_idx].value_sum[p] += leaf_vals[p];
+            }
+        }
+    }
+}
+
 #[inline]
 fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
     // Multiplayer-normalized Gumbel AlphaZero transformation (Danihelka et al., ICLR 2022):
@@ -881,12 +1005,22 @@ fn run_single_determinized_tree(
             let visits_per_cand = (phase_budget / active.len()).max(1);
 
             for _ in 0..visits_per_cand {
-                for &slot in &active {
-                    if sims_used >= cfg.simulations {
+                for chunk in active.chunks(crate::fast_net::MAX_LEAF_BATCH) {
+                    let rem = cfg.simulations.saturating_sub(sims_used);
+                    if rem == 0 {
                         break;
                     }
-                    simulate_from_child(&mut nodes, root_idx, slot, n, net, cfg, rng_state);
-                    sims_used += 1;
+                    let take = chunk.len().min(rem);
+                    simulate_batch_from_children(
+                        &mut nodes,
+                        root_idx,
+                        &chunk[..take],
+                        n,
+                        net,
+                        cfg,
+                        rng_state,
+                    );
+                    sims_used += take;
                 }
             }
 

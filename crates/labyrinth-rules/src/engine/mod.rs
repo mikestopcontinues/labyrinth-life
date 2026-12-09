@@ -611,6 +611,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                             .count();
                         if goal_matches >= 2 {
                             state.telemetry.voluntary_voids_live_goal += 1;
+                            state.move_start_had_safe_path = false;
                         }
                     }
                     let raw_vp = state.ruleset.void_points;
