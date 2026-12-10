@@ -687,12 +687,7 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
 }
 
 fn make_spec(axes: V7Axes) -> V7Spec {
-    let mut targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards);
-    if axes.board == "pm0" {
-        for p in 2..=6 {
-            targets_by_p[p] = (targets_by_p[p] - 2).clamp(7, 18);
-        }
-    }
+    let targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards);
     let ruleset = build_ruleset_from_axes(&axes);
     let id = format!(
         "{}-{}-{}-{}-{}-{}-{}-{}-{}",
@@ -837,6 +832,22 @@ pub fn run_v7_lab(
                 "  Promoted {} Open-Table configs to Wave {wave} (choice={ch_cnt}, play-move-power={pmp_cnt}, move-first={mf_cnt})",
                 promoted.len()
             );
+            if wave == 3 {
+                for (fi, ax) in promoted.iter().enumerate() {
+                    println!(
+                        "    Finalist #{}: {} | {} | {} | {} | {}:{}/{}:{}",
+                        fi + 1,
+                        ax.turn_order,
+                        ax.hazards,
+                        ax.void_rule,
+                        ax.hazard_move,
+                        ax.luck,
+                        ax.sanctuary_slot,
+                        ax.sanctuary_mode,
+                        ax.command
+                    );
+                }
+            }
 
             let boards: &[&str] = if wave == 2 {
                 &["open"]
@@ -977,8 +988,13 @@ fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
                 .iter()
                 .map(|r| r.pareto_mean)
                 .fold(f32::INFINITY, f32::min);
-            let promo_score =
-                0.70 * mean_p + 0.30 * min_p - 0.15 * (arr[0].axes.rules_weight as f32);
+            let mean_sk = arr.iter().map(|r| r.pillar_skill).sum::<f32>() / (arr.len() as f32);
+            let promo_score = if wave == 3 {
+                0.75 * mean_p + 0.15 * min_p + 0.10 * mean_sk
+                    - 0.15 * (arr[0].axes.rules_weight as f32)
+            } else {
+                0.70 * mean_p + 0.30 * min_p - 0.15 * (arr[0].axes.rules_weight as f32)
+            };
             Candidate {
                 id,
                 eligible,
@@ -1003,17 +1019,31 @@ fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
     let keep_k: usize = quotas.iter().map(|(_, q)| *q).sum();
 
     let mut picked_ids = std::collections::HashSet::new();
+    let mut picked_spatial = std::collections::HashSet::new();
     let mut selected: Vec<V7Axes> = Vec::with_capacity(keep_k);
 
     // 1) Fill each turn-order stratum quota from eligible coherent candidates.
+    //    In Wave 3, deduplicate by core spatial mechanics `(turn_order, hazards, void_rule, hazard_move)`
+    //    so power-package clones never consume finalist slots.
     for &(to, quota) in quotas {
         let mut taken = 0usize;
         for c in &all {
             if taken >= quota {
                 break;
             }
-            if c.eligible && c.axes.turn_order == to && !picked_ids.contains(&c.id) {
+            let spatial_key = (
+                c.axes.turn_order.as_str(),
+                c.axes.hazards.as_str(),
+                c.axes.void_rule.as_str(),
+                c.axes.hazard_move.as_str(),
+            );
+            if c.eligible
+                && c.axes.turn_order == to
+                && !picked_ids.contains(&c.id)
+                && (wave != 3 || !picked_spatial.contains(&spatial_key))
+            {
                 picked_ids.insert(c.id.clone());
+                picked_spatial.insert(spatial_key);
                 selected.push(c.axes.clone());
                 taken += 1;
             }
@@ -1072,5 +1102,27 @@ mod tests {
         assert!(is_coherent_void(&make_ax("physical-only", "optional-swap")));
         assert!(is_coherent_void(&make_ax("canonical", "auto-replace")));
         assert!(is_coherent_void(&make_ax("mismatch-only", "auto-replace")));
+    }
+
+    #[test]
+    fn playmat_boards_share_identical_targets_with_open_table() {
+        let base = V7Axes {
+            board: "open".into(),
+            turn_order: "choice".into(),
+            hazards: "physical-only".into(),
+            void_rule: "optional-swap".into(),
+            hazard_move: "ricochet".into(),
+            luck: "replace-hand".into(),
+            sanctuary_slot: "know-how".into(),
+            sanctuary_mode: "self-and-perim".into(),
+            command: "target5".into(),
+            rules_weight: 6,
+        };
+        let open_t = make_spec(base.clone()).targets_by_p;
+        for bd in ["pm9", "pm18", "pm0"] {
+            let mut ax = base.clone();
+            ax.board = bd.into();
+            assert_eq!(make_spec(ax).targets_by_p, open_t, "board {bd} must match Open Table targets");
+        }
     }
 }
