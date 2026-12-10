@@ -11,6 +11,7 @@ import {
   getAllBoardTiles,
   getDefaultTargetPoints,
   getEffectivePlaymatRadius,
+  getEffectivePlaymatRimMode,
   getLegalActions,
   getStealthShortcuts,
   PLAYER_COLORS,
@@ -25,6 +26,7 @@ import {
   type GameState,
   type HexCoord,
   type PlayerConfig,
+  type PowerName,
   type RulesetConfig,
   type TilePos,
 } from '@labyrinth-life/engine';
@@ -63,6 +65,103 @@ const INITIAL_PLAYERS: readonly PlayerConfig[] = [
 ];
 
 const pluralSteps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
+
+const getSanctuaryCopy = (
+  mode: RulesetConfig['sanctuaryMode'],
+): { readonly blurb: string; readonly description: string } => {
+  switch (mode) {
+    case 'self-and-perimeter':
+      return {
+        blurb: 'Sanctuary: shield self OR 7-card ring',
+        description:
+          'Protect your explorer from movement/rotation OR protect the 7-card neighborhood around you until your next turn.',
+      };
+    case 'perimeter-and-inhabitants':
+      return {
+        blurb: 'Sanctuary: shield 7-card ring & explorers',
+        description:
+          'Protect the 7-card neighborhood around you AND every explorer standing inside it until your next turn.',
+      };
+    case 'perimeter-only':
+      return {
+        blurb: 'Sanctuary: shield 7-card ring',
+        description:
+          'Protect the 7-card neighborhood around your explorer from card mutations until your next turn.',
+      };
+    case 'self-only':
+      return {
+        blurb: 'Sanctuary: shield self',
+        description: 'Protect your explorer from opponent powers until your next turn.',
+      };
+    default:
+      return {
+        blurb: 'Sanctuary: shield self OR ring',
+        description:
+          'Choose to protect your explorer or the 7-card neighborhood around you until your next turn.',
+      };
+  }
+};
+
+const getActivePowerCopy = (
+  power: PowerName,
+  rs: RulesetConfig,
+): { readonly label: string; readonly blurb: string; readonly description: string } => {
+  const base = POWER_META[power];
+  if (power === 'know-how') {
+    if (rs.knowHowMode === 'sanctuary') {
+      const s = getSanctuaryCopy(rs.sanctuaryMode);
+      return { label: 'KNOW-HOW → SANCTUARY', ...s };
+    }
+    if (rs.knowHowMode === 'remove-and-draw') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: 'Remove card & draw 1 (keep 3)',
+        description: 'Remove an unoccupied board card, then draw 1 card and trim down to 3.',
+      };
+    }
+  }
+  if (power === 'deviance' && rs.devianceMode === 'sanctuary') {
+    const s = getSanctuaryCopy(rs.sanctuaryMode);
+    return { label: 'DEVIANCE → SANCTUARY', ...s };
+  }
+  if (power === 'luck') {
+    if (rs.luckMode === 'draw2-keep3') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: 'Draw 2, keep 3',
+        description: 'Draw 2 cards from the deck, then discard back down to 3 cards.',
+      };
+    }
+    if (rs.luckMode === 'draw3-keep3') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: 'Draw 3, keep 3',
+        description: 'Draw 3 cards from the deck, then discard back down to 3 cards.',
+      };
+    }
+  }
+  if (power === 'command') {
+    if (rs.commandMode === 'positional-only') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: `Move foe ${rs.commandSteps} steps (0 pts)`,
+        description: `Move another player ${rs.commandSteps} steps purely for position (0 points gained or lost).`,
+      };
+    }
+    if (rs.commandController === 'target-player') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: `Move foe ${rs.commandSteps} (target picks forks)`,
+        description: `Choose an opponent to move ${rs.commandSteps} steps; they choose their own turns at forks.`,
+      };
+    }
+  }
+  return {
+    label: base.name.toUpperCase(),
+    blurb: base.blurb,
+    description: base.description,
+  };
+};
 
 export function App() {
   const [seed, setSeed] = createSignal(INITIAL_SEED);
@@ -269,6 +368,7 @@ export function App() {
         s.cardsById,
         mover.explorer,
         getEffectivePlaymatRadius(s.ruleset),
+        getEffectivePlaymatRimMode(s.ruleset),
       ),
     };
   });
@@ -1188,16 +1288,17 @@ export function App() {
                       {(act) => {
                         const pName = (act as Extract<GameAction, { type: 'choose-power' }>).power;
                         const meta = POWER_META[pName];
+                        const copy = getActivePowerCopy(pName, state().ruleset);
                         return (
                           <button
                             type="button"
                             class="power-action-btn"
                             style={{ background: meta.hex }}
-                            title={meta.description}
+                            title={copy.description}
                             onClick={() => dispatch(act)}
                           >
-                            <strong>{meta.name.toUpperCase()}</strong>
-                            <span>{meta.blurb}</span>
+                            <strong>{copy.label}</strong>
+                            <span>{copy.blurb}</span>
                           </button>
                         );
                       }}
@@ -1320,7 +1421,11 @@ export function App() {
                           </Show>
 
                           <Show when={p() === 'charm' || p() === 'command'}>
-                            <span>Choose target player:</span>
+                            <span>
+                              {p() === 'command'
+                                ? `${getActivePowerCopy('command', state().ruleset).blurb} — choose target:`
+                                : 'Choose target player:'}
+                            </span>
                             <For each={legalActions()}>
                               {(act) => {
                                 const typed = act as Extract<
@@ -1353,15 +1458,17 @@ export function App() {
                                 const pn = (
                                   act as Extract<GameAction, { type: 'power-faith' | 'power-wit' }>
                                 ).power;
+                                const copy = getActivePowerCopy(pn, state().ruleset);
                                 return (
                                   <button
                                     type="button"
                                     class="power-action-btn"
                                     style={{ background: POWER_META[pn].hex }}
+                                    title={copy.description}
                                     onClick={() => dispatch(act)}
                                   >
-                                    <strong>{pn.toUpperCase()}</strong>
-                                    <span>{POWER_META[pn].blurb}</span>
+                                    <strong>{copy.label}</strong>
+                                    <span>{copy.blurb}</span>
                                   </button>
                                 );
                               }}

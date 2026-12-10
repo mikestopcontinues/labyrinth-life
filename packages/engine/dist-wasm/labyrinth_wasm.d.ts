@@ -21,7 +21,7 @@ export function wasm_get_card_tiles(placed_json: string, cards_json: string): st
 
 export function wasm_get_legal_actions(state_json: string, limit: number): string;
 
-export function wasm_get_path_connected_neighbors(board_json: string, cards_json: string, key: string, playmat_radius: number): string;
+export function wasm_get_path_connected_neighbors(board_json: string, cards_json: string, key: string, playmat_radius: number, playmat_rim_mode?: string | null): string;
 
 export function wasm_get_power_specs(): string;
 
@@ -29,13 +29,13 @@ export function wasm_get_stealth_shortcuts(board_json: string, cards_json: strin
 
 export function wasm_has_alphazero_weights(): boolean;
 
-export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number): boolean;
+export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
 
 export function wasm_load_alphazero_weights(bytes: Uint8Array | number[]): void;
 
 export function wasm_run_simulation(options_json: string): string;
 
-export function wasm_step_explorer(board_json: string, cards_json: string, explorer_json: string, playmat_radius: number): string;
+export function wasm_step_explorer(board_json: string, cards_json: string, explorer_json: string, playmat_radius: number, playmat_rim_mode?: string | null): string;
 
 export function wasm_validate_invariants(state_json: string): string;
 
@@ -53,14 +53,14 @@ export interface InitOutput {
     readonly wasm_get_all_board_tiles: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_get_card_tiles: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasm_get_legal_actions: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly wasm_get_path_connected_neighbors: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasm_get_path_connected_neighbors: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_get_power_specs: () => [number, number, number, number];
     readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasm_has_alphazero_weights: () => number;
-    readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
+    readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
     readonly wasm_run_simulation: (a: number, b: number) => [number, number, number, number];
-    readonly wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasm_step_explorer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_validate_invariants: (a: number, b: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

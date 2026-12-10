@@ -147,7 +147,40 @@ Exact ANOVA variance explained (`η²`) across all 192 base rulesets separates t
 
 ---
 
-## 6. Related Project Knowledge Base
+## 6. AlphaZero v7, Forensic ML Overhaul & 164,664-Game CRN Exploration
+
+Built **AlphaZero v7** (`apps/playtest/public/models/alphazero-generalist-v7.laz`, `LAZ4 f16`, `7.73 MB`, 5-round SWA of `round-08..12.bpk`) after resolving five structural training & rules issues:
+1. **Engine & Fairness Fixes:** Added `PlayMovePower` turn order, fixed `Luck` 3-card-hand cap (`TrimHand`), pruned non-productive dead loops in `Faith`/`Wit`/`Lust` while keeping `ChoosePower` unpruned, closed `sudden_death` reshuffle & legality gaps (verified by `everystate conform`), removed hidden-info leaks in heuristic/MCTS/encoder, and aligned Rust WASM + TS `<HexBoard>` across all 4 Play Mat rim modes (`full18-loops`, `half9-loops`, `six-loops`, `no-loops`).
+2. **ML Overhaul (`ACTION_DIM=112` + `Gumbel-16`):** Zeroed opponent goal-ID fingerprints (`f[224..288]`), unblinded active-phase powers (`f[288..304]`) and 16-power action identities (`a[96..112]`), fixed Sanctuary shield/sabotage tags, enabled `Gumbel-16` search, added value-head `Dropout(0.15)` + `weight_decay=1e-3` + `<=64` states/game sampling, and dropped unfinished games from replay.
+3. **Model Strength (`alphazero-generalist-v7.laz`):** Peak **1881 Combined Elo** (`1933` OOD / `1832` Canonical), **`68.8% vs 31.2%`** H2H over `v6.laz`, **`OOS Brier = 0.097–0.106`**, **`100%`** vs Medium and **`83.3%`** vs debiased Hard.
+
+### 4-Wave Base-Game-First CRN Funnel (`164,664` Total Paired Games)
+
+- **Wave 1A (`31,752` games, `189` Open-Table power combos × `{2,4,6}P`, `N=24` CRN):** Confirmed **Sanctuary** as a `+3.8 to +7.8` pt step-function fix (every Sanctuary variant crushed `none/none = 65.07`, `9.9%` SD). Post 3-card-cap fix, all 3 **Luck** modes sit on a flat `0.56`-pt plateau (`Replace Hand = 67.68`, `Draw 2 Keep 3 = 67.24`, `Draw 3 Keep 3 = 67.12`). **Command** `Target Picks Forks (5 steps)` led (`67.80`, `4.3%` SD).
+- **Wave 1B (`48,384` games, `192` Open-Table core configs × `{2,4,6}P`, `N=36` CRN):** **`Choice Per Turn`** (`79.91`, `188/192` pass) beat `Play-Move-Power` (`73.69`) and `Move-First` (`71.82`). **`Physical Hazards Only (0/-1/-1)`** led overall (`77.05`, half the loss sting of Canonical, `0.00` dead-end dodges). Confirmed **Void Coherence**: `Optional-Swap` on `0-pt` Void caused `3.2×` live-goal voiding (`1.51/100t` vs `0.47–0.60/100t` under `-1pt` Void) and was excluded from Waves 2–3.
+- **Wave 2 (`21,168` games, `36` Open-Table survivors × `{2,4,6}P`, `N=84` CRN):** `108/108` (`100.0%`) hard-gate pass rate; tight Wave 1B → Wave 2 reproducibility (`-0.40` mean shift). Confirmed top 4 Sanctuary power packages sit on a flat `~0.8–1.4` pt plateau.
+- **Wave 3 (`63,360` games, `8` zero-clone finalists × `4` boards `{Open, PM9, PM18, PM0}` × `5` player counts `{2P..6P}`, `N=180` CRN, `180 % lcm(2..6) == 0`, 100% identical targets across all boards, Board SE `±0.65` pts / 95% CI `±1.27` pts):**
+  - All 4 `Choice` finalists passed **`80/80` (`100%`)** of hard gates across every board & player count, with **`0.00%` Sudden Death** on every Play Mat and zero Play Mat cannibalization (`|PM − Open| <= 1.80` pts; board means `Open 83.23`, `PM9 83.58`, `PM0 83.39`, `PM18 83.06`).
+  - `Choice` beat every `Move-First` (`78.70–78.80`) and `Play-Move-Power` (`76.21–77.57`) finalist by `+4.6 to +7.4` pts on Open Table (`> 7σ`).
+  - Removing `PM0`'s legacy `-2` target offset exposed a genuine bounded-board pinball collapse in `Move-First + Ricochet` (`p95 = 280–316t`, `1/15` Play Mat pass).
+  - **Companion Play Mat Verdict:** **`PM9` (`half9-loops` — 9 alternating rim U-turn loops + 15 open rim voids)** wins over `PM18` (which seals all 6 sides and drops Choice Skill `-6` pts) and `PM0` (which turns all 24 outer edges into Voids with no printed rim pathways).
+
+### Final 4 Shipped Human Playtesting Kits
+
+On Open Table, **Kits 1–3 sit in a statistical tie within 95% CI (`83.34–83.61`)** — human playtesting should decide on table feel (`Loss%`, dead-end dodging, Void-swap agency, and turn-start AP vs Kit 4):
+
+| Kit / Preset ID | Role | Core Rules | Power Spine | Targets (`2P..6P`) | Open (2–6P / 3–6P) | PM9 (`9L`) | Skill · Loss% · DEd · SD% |
+|---|---|---|---|---|---:|---:|---|
+| **Kit 1** `v7-choice-canonical` | **Tactical Purist** | `Choice · Canonical (-1/-1/0) · Auto-Replace · Stop` | `D2K3 · Dev→Sanc(Perim+Inhab) + KH(Rem+Draw) · Cmd(Pos3)` | `17/16/15/14/13` (`19-P`) | **`83.61`** / `83.42` | `83.47` (`-0.14`) | `Sk 74.8 · 24.9% · 0.00 · 0.8%` |
+| **Kit 2** `v7-choice-spatial-ricochet` | **Spatial Crowd-Pleaser** | `Choice · Physical (0/-1/-1) · Optional-Swap · Ricochet` | `Replace-Hand · KH→Sanc(Self+Perim) · Cmd(Target5)` | `18/18/17/16/15` (`min(18,21-P)`) | `83.34` / **`85.72`** | `82.13` (`-1.21`) | `Sk 72.5 · 11.9% · 0.00 · 0.0%` |
+| **Kit 3** `v7-choice-mismatch-flow` | **Fast-Flow Race** | `Choice · Mismatch (-1/0/0) · Auto-Replace · Stop` | `Replace-Hand · KH→Sanc(Self+Perim) · Cmd(Target5)` | `18/17/16/15/14` (`20-P`) | `83.41` / `85.24` | **`84.50`** (`+1.09`) | `Sk 71.5 · 16.0% · 0.96 · 0.3%` |
+| **Kit 4** `v7-classic-move-first` | **Open-Table Control** | `Move-First · Physical (0/-1/-1) · Optional-Swap · Stop` | `Replace-Hand · KH→Sanc(Self+Perim) · Cmd(Target5)` | `12/11/10/10/10` (`max(10,14-P)`) | `78.70` / `78.84` | `75.49` (`3/5 OK`) | `Sk 62.1 · 18.3% · 0.00 · 2.6%` |
+
+*(Plus `v7-playmat-9loop` as a 1-click PM9 Companion preset running Kit 2 on the 37-hex 9-loop Play Mat; note for Kit 2 in 2P: `T=18` is a brisk ~15-min duel — play to `19` or `20` for a full-length 2P match.)*
+
+---
+
+## 7. Related Project Knowledge Base
 
 - [`docs/research/board-game-fun-kb.md`](./research/board-game-fun-kb.md) — Primary-source tabletop game design knowledge base (Koster, Engelstein, Knizia, Garfield, Rosewater, Wehrle, Daviau, Stegmaier) mapped to Labyrinth Life.
 - [`docs/research/agent-fun-games.md`](./research/agent-fun-games.md) — Research synthesis of papers and agent skills for prompting AI agents to iterate on *fun* games (PlayCraft, Recursive Game Creator, GAVEL, Anthropic's harness design, Claude game-design skills).

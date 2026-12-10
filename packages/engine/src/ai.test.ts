@@ -38,43 +38,50 @@ describe('AI difficulty levels and headless simulation', () => {
     expect(report.seatWinRates[1]!).toBeGreaterThan(report.seatWinRates[0]!);
   }, 30_000);
 
-  test('supports ruleset preset simulations (floor 0, all-cards connected, skyscraper)', () => {
+  test('supports v7 human playtesting kit presets with 0 invariant failures', () => {
     for (const presetId of [
-      'no-negative-scores',
+      'v7-choice-canonical',
+      'v7-choice-spatial-ricochet',
+      'v7-choice-mismatch-flow',
+      'v7-classic-move-first',
+      'v7-playmat-9loop',
       'all-cards-connected',
-      'tight-board-skyscraper',
     ]) {
-      const preset = RULESET_PRESETS.find((p) => p.id === presetId)!;
+      const preset = RULESET_PRESETS.find((p) => p.id === presetId);
+      expect(preset, `preset ${presetId} must exist`).toBeDefined();
       const report = runSimulation({
         games: 2,
         seedPrefix: `preset-${presetId}`,
         playerCount: 2,
         difficulties: ['medium', 'medium'],
         targetPoints: 10,
-        ruleset: preset,
+        ruleset: preset!,
         checkInvariants: true,
       });
       expect(report.gamesCompleted).toBe(2);
       expect(report.invariantFailures).toBe(0);
     }
-  }, 30_000);
+  }, 45_000);
 
-  test('loads trained Burn LAZ3 weights and runs calibrated AlphaZero tiers inside Rust WASM', async () => {
+  test('loads trained Burn LAZ4 v7 weights and runs calibrated AlphaZero tiers inside Rust WASM', async () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const modelPath = path.resolve(
       here,
-      '../../../apps/playtest/public/models/alphazero-generalist-v6.laz',
+      '../../../apps/playtest/public/models/alphazero-generalist-v7.laz',
     );
     expect(fs.existsSync(modelPath)).toBe(true);
     await initEngine({ alphazeroWeightsPath: modelPath });
     expect(hasAlphaZeroWeights()).toBe(true);
 
+    const kit2 = RULESET_PRESETS.find((p) => p.id === 'v7-choice-spatial-ricochet');
+    expect(kit2).toBeDefined();
     const report = runSimulation({
       games: 4,
-      seedPrefix: 'wasm-az-test',
+      seedPrefix: 'wasm-az-v7-test',
       playerCount: 2,
       difficulties: ['az-club', 'az-novice'],
-      targetPoints: 7,
+      targetPoints: 9,
+      ruleset: kit2!,
       alphazeroSims: 16,
       checkInvariants: true,
     });

@@ -1,4 +1,5 @@
 import { ensureWasmReady } from '#wasm-runtime';
+import type { PlaymatRimMode } from './hex';
 import { parseWasmJson } from './wasmJson';
 import type {
   CardDef,
@@ -50,12 +51,14 @@ export const stepExplorer = (
   cardsById: Readonly<Record<number, CardDef>>,
   explorer: ExplorerState,
   playmatRadius: number | null = null,
+  playmatRimMode?: PlaymatRimMode,
 ): StepOutcome => {
   const raw = ensureWasmReady().wasm_step_explorer(
     JSON.stringify(board),
     JSON.stringify(cardsById),
     JSON.stringify(explorer),
     playmatRadius ?? -1,
+    playmatRimMode,
   );
   return parseWasmJson<StepOutcome>(raw);
 };
@@ -102,12 +105,14 @@ export const getPathConnectedNeighbors = (
   cardsById: Readonly<Record<number, CardDef>>,
   key: CoordKey,
   playmatRadius: number | null = null,
+  playmatRimMode?: PlaymatRimMode,
 ): CoordKey[] => {
   const raw = ensureWasmReady().wasm_get_path_connected_neighbors(
     JSON.stringify(board),
     JSON.stringify(cardsById),
     key,
     playmatRadius ?? -1,
+    playmatRimMode,
   );
   return parseWasmJson<CoordKey[]>(raw);
 };
@@ -118,6 +123,7 @@ export const isBoardConnectivityValid = (
   touchedKeys: readonly CoordKey[],
   mode: RulesetConfig['connectivityMode'],
   playmatRadius: number | null = null,
+  playmatRimMode?: PlaymatRimMode,
 ): boolean =>
   ensureWasmReady().wasm_is_board_connectivity_valid(
     JSON.stringify(board),
@@ -125,6 +131,7 @@ export const isBoardConnectivityValid = (
     JSON.stringify(touchedKeys),
     JSON.stringify(mode),
     playmatRadius ?? -1,
+    playmatRimMode,
   );
 
 /**

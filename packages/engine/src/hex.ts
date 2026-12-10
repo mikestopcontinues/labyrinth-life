@@ -122,16 +122,12 @@ const clockwiseAngleFromNorth = (c: HexCoord): number => {
 
 const SIDE_LOOP_COLOR_CYCLE: readonly PlaymatColorIndex[] = [1, 2, 3, 5, 6, 7];
 
-/**
- * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius:
- * - Each of the 6*R side boundary hexes touches 2 mat hexes, forming a smooth perimeter U-turn loop.
- * - Each of the 6 corner-tip boundary hexes has NO connector and returns `null`, leaving open
- *   corner voids so players can still enter the void to escape an unfavorable goal!
- */
-export const getPlaymatRimExit = (
+export type PlaymatRimMode = 'full18-loops' | 'half9-loops' | 'six-loops' | 'no-loops';
+
+const resolveRawPlaymatRimExit = (
   coord: HexCoord,
   edge: EdgeIdx,
-  radius: number = INFINITE_PLAYMAT_RADIUS,
+  radius: number,
 ): PlaymatRimExit | null => {
   const outCoord = neighborCoord(coord, edge);
   if (hexDistance(ORIGIN, outCoord) <= radius) {
@@ -156,22 +152,90 @@ export const getPlaymatRimExit = (
 };
 
 /**
- * Enumerates all perimeter U-turn connector loops (18 for radius 3), ordered clockwise from North
- * and colored across 6 bold power colors (orange, gold, green, blue, orchid, rose — 3× each with
- * 120° 3-fold rotational symmetry). The 6 corner tips remain open voids.
+ * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius and
+ * rim loop density (exact parity with Rust `labyrinth_rules::hex::get_playmat_rim_exit_with_spec`):
+ * - `'full18-loops'`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
+ * - `'half9-loops'`: 9 evenly-alternating rim U-turn loops + 15 open rim voids.
+ * - `'six-loops'`: 6 centered side-boundary U-turn loops (1 per hex side).
+ * - `'no-loops'`: all outer edges exit into open voids (`null`).
+ */
+export const getPlaymatRimExit = (
+  coord: HexCoord,
+  edge: EdgeIdx,
+  radius: number = INFINITE_PLAYMAT_RADIUS,
+  rimMode: PlaymatRimMode = 'full18-loops',
+): PlaymatRimExit | null => {
+  if (rimMode === 'no-loops') {
+    return null;
+  }
+  const exit = resolveRawPlaymatRimExit(coord, edge, radius);
+  if (!exit) {
+    return null;
+  }
+  if (rimMode === 'full18-loops') {
+    return exit;
+  }
+
+  const o = exit.outCoord;
+  const ring = radius + 1;
+  const s = -o.q - o.r;
+
+  if (rimMode === 'six-loops') {
+    const half = Math.trunc(ring / 2);
+    const countHalf =
+      (Math.abs(o.q) === half ? 1 : 0) +
+      (Math.abs(o.r) === half ? 1 : 0) +
+      (Math.abs(s) === half ? 1 : 0);
+    return countHalf >= 2 ? exit : null;
+  }
+
+  // half9-loops: keep even global perimeter slot indices 0..(6 * (ring - 1))
+  const sideSlots = ring - 1;
+  let side: number;
+  let pos: number;
+  if (o.q === ring && o.r < 0) {
+    side = 0;
+    pos = o.r + ring - 1;
+  } else if (s === -ring && o.q > 0) {
+    side = 1;
+    pos = ring - 1 - o.q;
+  } else if (o.r === ring && o.q < 0) {
+    side = 2;
+    pos = -o.q - 1;
+  } else if (o.q === -ring && o.r > 0) {
+    side = 3;
+    pos = ring - 1 - o.r;
+  } else if (s === ring && o.q < 0) {
+    side = 4;
+    pos = o.q + ring - 1;
+  } else {
+    side = 5;
+    pos = o.q - 1;
+  }
+  const globalSlot = side * sideSlots + pos;
+  return ((globalSlot % 2) + 2) % 2 === 0 ? exit : null;
+};
+
+/**
+ * Enumerates active perimeter U-turn connector loops for the given Play Mat radius and rim mode,
+ * ordered clockwise from North and colored across 6 bold power colors.
  */
 export const getPlaymatRimFeatures = (
   radius: number = INFINITE_PLAYMAT_RADIUS,
+  rimMode: PlaymatRimMode = 'full18-loops',
 ): {
   readonly loops: readonly PlaymatRimLoop[];
 } => {
+  if (rimMode === 'no-loops') {
+    return { loops: [] };
+  }
   const rawLoops: Array<Omit<PlaymatRimLoop, 'colorIndex'>> = [];
   const seenOut = new Set<CoordKey>();
 
   for (const coord of getCoordsWithinRadius(radius)) {
     if (hexDistance(ORIGIN, coord) !== radius) continue;
     for (const edge of ALL_EDGES) {
-      const exit = getPlaymatRimExit(coord, edge, radius);
+      const exit = getPlaymatRimExit(coord, edge, radius, rimMode);
       if (!exit) continue;
       const outKey = coordKey(exit.outCoord);
       if (seenOut.has(outKey)) continue;

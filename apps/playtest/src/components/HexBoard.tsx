@@ -5,6 +5,7 @@ import {
   coordKey,
   getCoordsWithinRadius,
   getEffectivePlaymatRadius,
+  getEffectivePlaymatRimMode,
   getPlaymatRimFeatures,
   getThemeBoldColors,
   getTileVisualAnchor,
@@ -117,9 +118,10 @@ export function HexBoard(props: HexBoardProps) {
   const boardKeys = createMemo(() => Object.keys(props.state.board) as CoordKey[]);
   const placedCards = createMemo(() => Object.values(props.state.board));
   const playmatRadius = createMemo(() => getEffectivePlaymatRadius(props.state.ruleset));
+  const playmatRimMode = createMemo(() => getEffectivePlaymatRimMode(props.state.ruleset));
   const playmatRim = createMemo(() => {
     const r = playmatRadius();
-    return r !== null ? getPlaymatRimFeatures(r) : null;
+    return r !== null ? getPlaymatRimFeatures(r, playmatRimMode()) : null;
   });
 
   const fitBoard = (maxZoom = 1.5) => {

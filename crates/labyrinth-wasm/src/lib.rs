@@ -606,12 +606,37 @@ struct WireStepOption {
     entered_card_key: Option<String>,
 }
 
+fn parse_playmat_spec(
+    playmat_radius: i32,
+    playmat_rim_mode: Option<String>,
+) -> Result<Option<labyrinth_rules::types::PlaymatSpec>, JsValue> {
+    if playmat_radius < 0 {
+        return Ok(None);
+    }
+    let rim_mode = match playmat_rim_mode.as_deref() {
+        None | Some("") | Some("full18-loops") => labyrinth_rules::types::PlaymatRimMode::Full18Loops,
+        Some("half9-loops") => labyrinth_rules::types::PlaymatRimMode::Half9Loops,
+        Some("six-loops") => labyrinth_rules::types::PlaymatRimMode::SixLoops,
+        Some("no-loops") => labyrinth_rules::types::PlaymatRimMode::NoLoops,
+        Some(other) => {
+            return Err(JsValue::from_str(&format!(
+                "unknown playmatRimMode: {other}"
+            )));
+        }
+    };
+    Ok(Some(labyrinth_rules::types::PlaymatSpec {
+        radius: playmat_radius as i16,
+        rim_mode,
+    }))
+}
+
 #[wasm_bindgen]
 pub fn wasm_step_explorer(
     board_json: &str,
     cards_json: &str,
     explorer_json: &str,
     playmat_radius: i32,
+    playmat_rim_mode: Option<String>,
 ) -> Result<String, JsValue> {
     let wb: BTreeMap<String, WirePlacedCard> =
         serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -623,14 +648,7 @@ pub fn wasm_step_explorer(
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
-    let pm = if playmat_radius < 0 {
-        None
-    } else {
-        Some(labyrinth_rules::types::PlaymatSpec {
-            radius: playmat_radius as i16,
-            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
-        })
-    };
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
 
     let out = match step_explorer(&board, &cards, ex, pm) {
         StepOutcome::Move {
@@ -726,6 +744,7 @@ pub fn wasm_get_path_connected_neighbors(
     cards_json: &str,
     key: &str,
     playmat_radius: i32,
+    playmat_rim_mode: Option<String>,
 ) -> Result<String, JsValue> {
     let wb: BTreeMap<String, WirePlacedCard> =
         serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -734,14 +753,7 @@ pub fn wasm_get_path_connected_neighbors(
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let coord = parse_coord_key(key).map_err(|e| JsValue::from_str(&e))?;
-    let pm = if playmat_radius < 0 {
-        None
-    } else {
-        Some(labyrinth_rules::types::PlaymatSpec {
-            radius: playmat_radius as i16,
-            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
-        })
-    };
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
     let out: Vec<String> = get_path_connected_neighbors(&board, &cards, coord, pm)
         .into_iter()
         .map(coord_key)
@@ -756,6 +768,7 @@ pub fn wasm_is_board_connectivity_valid(
     touched_json: &str,
     mode_json: &str,
     playmat_radius: i32,
+    playmat_rim_mode: Option<String>,
 ) -> Result<bool, JsValue> {
     let wb: BTreeMap<String, WirePlacedCard> =
         serde_json::from_str(board_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -771,14 +784,7 @@ pub fn wasm_is_board_connectivity_valid(
     for k in touched_keys {
         touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
     }
-    let pm = if playmat_radius < 0 {
-        None
-    } else {
-        Some(labyrinth_rules::types::PlaymatSpec {
-            radius: playmat_radius as i16,
-            rim_mode: labyrinth_rules::types::PlaymatRimMode::Full18Loops,
-        })
-    };
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
     Ok(is_board_connectivity_valid(&board, &cards, &touched, mode, pm))
 }
 

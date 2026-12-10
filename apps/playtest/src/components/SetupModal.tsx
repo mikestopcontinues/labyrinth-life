@@ -2,11 +2,13 @@ import { createSignal, For, untrack } from 'solid-js';
 import {
   CANONICAL_RULESET,
   getDefaultTargetPoints,
+  getEffectivePlaymatRimMode,
   INFINITE_PLAYMAT_RADIUS,
   PLAYER_COLORS,
   RULESET_PRESETS,
   type PlayerConfig,
   type PlayerControl,
+  type PlaymatRimMode,
   type RulesetConfig,
 } from '@labyrinth-life/engine';
 
@@ -37,6 +39,9 @@ export function SetupModal(props: {
   const [seed, setSeed] = createSignal(init.seed);
   const [presetId, setPresetId] = createSignal(init.ruleset.id);
   const [infinitePlaymat, setInfinitePlaymat] = createSignal(init.ruleset.infinitePlaymat);
+  const [playmatRimMode, setPlaymatRimMode] = createSignal<PlaymatRimMode>(
+    init.ruleset.infinitePlaymat ? getEffectivePlaymatRimMode(init.ruleset) : 'half9-loops',
+  );
   const [allowNegative, setAllowNegative] = createSignal(init.ruleset.allowNegativeScores);
   const [stealthAllowRevisit, setStealthAllowRevisit] = createSignal(
     init.ruleset.stealthAllowRevisitCard,
@@ -67,6 +72,7 @@ export function SetupModal(props: {
     setPresetId(id);
     const p = RULESET_PRESETS.find((r) => r.id === id) ?? CANONICAL_RULESET;
     setInfinitePlaymat(p.infinitePlaymat);
+    setPlaymatRimMode(p.infinitePlaymat ? getEffectivePlaymatRimMode(p) : 'half9-loops');
     setAllowNegative(p.allowNegativeScores);
     setStealthAllowRevisit(p.stealthAllowRevisitCard);
     setConnectivity(p.connectivityMode);
@@ -80,6 +86,7 @@ export function SetupModal(props: {
   const handleInfinitePlaymatToggle = (checked: boolean) => {
     setInfinitePlaymat(checked);
     if (checked) {
+      setPlaymatRimMode((prev) => prev || 'half9-loops');
       setBoardRadius(String(INFINITE_PLAYMAT_RADIUS));
       setOverflowMode('replace-to-discard');
     } else if (boardRadius() === String(INFINITE_PLAYMAT_RADIUS)) {
@@ -105,6 +112,7 @@ export function SetupModal(props: {
     const ruleset: RulesetConfig = {
       ...base,
       infinitePlaymat: infinitePlaymat(),
+      playmatRimMode: infinitePlaymat() ? playmatRimMode() : base.playmatRimMode,
       allowNegativeScores: allowNegative(),
       stealthAllowRevisitCard: stealthAllowRevisit(),
       connectivityMode: connectivity(),
@@ -345,6 +353,22 @@ export function SetupModal(props: {
                   onChange={(e) => handleInfinitePlaymatToggle(e.currentTarget.checked)}
                 />
                 <span>Infinite Play Mat (37 hexes + rim loops)</span>
+              </label>
+
+              <label class="field" for="setup-playmat-rim">
+                <span>Play Mat Rim Loops</span>
+                <select
+                  id="setup-playmat-rim"
+                  name="playmatRimMode"
+                  disabled={!infinitePlaymat()}
+                  value={playmatRimMode()}
+                  onChange={(e) => setPlaymatRimMode(e.currentTarget.value as PlaymatRimMode)}
+                >
+                  <option value="half9-loops">9 Alternating Loops (PM9 · Recommended)</option>
+                  <option value="full18-loops">18 Rim Loops (PM18 · Full Side Loops)</option>
+                  <option value="no-loops">0 Loops (PM0 · Open Rim Voids)</option>
+                  <option value="six-loops">6 Centered Loops (1 per Side)</option>
+                </select>
               </label>
 
               <label class="field checkbox-field" for="setup-stealth-revisit">

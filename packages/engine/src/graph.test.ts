@@ -18,6 +18,7 @@ import {
   tilePosKey,
 } from './graph';
 import {
+  ALL_EDGES,
   ccwEdge,
   coordKey,
   cwEdge,
@@ -33,6 +34,7 @@ import {
   parseCoordKey,
   pixelToHex,
   worldToLocalEdge,
+  type PlaymatRimMode,
 } from './hex';
 import type { CardDef, CoordKey, PlacedCard } from './types';
 
@@ -253,5 +255,53 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'touched-only')).toBe(true);
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'all-cards')).toBe(true);
     expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'single-component')).toBe(true);
+  });
+
+  test('TS Play Mat rim geometry matches Rust WASM stepExplorer on every outer edge across all 4 rim modes', () => {
+    const allCoords = getCoordsWithinRadius(INFINITE_PLAYMAT_RADIUS);
+    const forkCard = makeCard(1, ['fork', 'fork', 'fork', 'fork', 'fork', 'fork']);
+    const cardsById: Record<number, CardDef> = { 1: forkCard };
+    const board: Record<CoordKey, PlacedCard> = {};
+    for (const coord of allCoords) {
+      board[coordKey(coord)] = { cardId: 1, coord, rotation: 0, underStack: [] };
+    }
+
+    const expectedCounts: readonly [PlaymatRimMode, number][] = [
+      ['full18-loops', 18],
+      ['half9-loops', 9],
+      ['six-loops', 6],
+      ['no-loops', 0],
+    ];
+
+    for (const [mode, expectedLoopCount] of expectedCounts) {
+      expect(getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, mode).loops).toHaveLength(
+        expectedLoopCount,
+      );
+      for (const coord of allCoords) {
+        if (hexDistance({ q: 0, r: 0 }, coord) !== INFINITE_PLAYMAT_RADIUS) continue;
+        for (const edge of ALL_EDGES) {
+          const out = neighborCoord(coord, edge);
+          if (hexDistance({ q: 0, r: 0 }, out) <= INFINITE_PLAYMAT_RADIUS) continue;
+          const tsExit = getPlaymatRimExit(coord, edge, INFINITE_PLAYMAT_RADIUS, mode);
+          const wasmStep = stepExplorer(
+            board,
+            cardsById,
+            { pos: { cardKey: coordKey(coord), worldEdge: edge, portal: 'outer' }, facing: 'out' },
+            INFINITE_PLAYMAT_RADIUS,
+            mode,
+          );
+          if (tsExit === null) {
+            expect(wasmStep.kind).toBe('void');
+          } else {
+            expect(wasmStep.kind).toBe('move');
+            if (wasmStep.kind === 'move') {
+              expect(wasmStep.enteredCardKey).toBe(coordKey(tsExit.targetCoord));
+              expect(wasmStep.next.pos.worldEdge).toBe(tsExit.targetEdge);
+              expect(wasmStep.next.facing).toBe('in');
+            }
+          }
+        }
+      }
+    }
   });
 });
