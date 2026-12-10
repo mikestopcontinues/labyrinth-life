@@ -584,13 +584,14 @@ fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
         _ => (-1, -1, 0),
     };
     // Empirical velocity calibration within self-play's trained [-2, +2] target jitter:
-    // - Move-First: -2 extra (2P..5P), -1 on 6P so 6P un-clamps cleanly across all 4 hazards (7/8/9/10)!
+    // - Move-First: -2 on 2P..4P, -1 on 5P (7/8/9/10), +1 on 6P (8/8/9/10) so 5P/6P clear rpp_gate cleanly!
     // - PlayMovePower: -1 on 4P (fixing Wave 1A's 60.3t/21.6% SD outlier -> ~48t/<10% SD)!
     // - Choice: +2 extra (2P..5P), +3 on 6P (12/13/14/15 -> ~34t / 5.6 rpp)!
     let mut out = [0i16; 7];
     for p in 2..=6 {
         let vel_adj: i16 = match (to, p) {
-            ("move-first", 6) => -1,
+            ("move-first", 6) => 1,
+            ("move-first", 5) => -1,
             ("move-first", _) => -2,
             ("play-move-power", 4) => -1,
             ("choice", 6) => 3,
@@ -828,46 +829,21 @@ pub fn run_v7_lab(
             let src_path = from_wave_path.expect("Wave 2/3 requires --from-wave <json>");
             let raw = std::fs::read_to_string(src_path).expect("read --from-wave JSON");
             let prev_rows: Vec<V7LabRow> = serde_json::from_str(&raw).expect("parse prev wave JSON");
-            // Aggregate previous Open-Table rows by config id and rank by gate pass + pareto_mean!
-            let mut by_id: std::collections::BTreeMap<String, Vec<&V7LabRow>> =
-                std::collections::BTreeMap::new();
-            for r in &prev_rows {
-                if r.axes.board == "open" {
-                    by_id.entry(r.id.clone()).or_default().push(r);
-                }
-            }
-            let mut ranked: Vec<(bool, f32, V7Axes)> = by_id
-                .into_values()
-                .map(|arr| {
-                    let pass_cnt = arr.iter().filter(|r| r.hard_gate_passed).count();
-                    let catastrophic = arr
-                        .iter()
-                        .any(|r| (r.sd_rate + r.draw_rate) > 0.30 || r.max_power_fizzle_rate > 0.15);
-                    let eligible = if wave == 3 {
-                        pass_cnt == arr.len() && !catastrophic
-                    } else {
-                        // In Wave 1 -> Wave 2, tolerate at most 1 noisy tail-gate miss at small N
-                        pass_cnt + 1 >= arr.len() && !catastrophic
-                    };
-                    let mean_p = arr.iter().map(|r| r.pareto_mean).sum::<f32>() / (arr.len() as f32);
-                    let min_p = arr
-                        .iter()
-                        .map(|r| r.pareto_mean)
-                        .fold(f32::INFINITY, f32::min);
-                    let promo_score =
-                        0.70 * mean_p + 0.30 * min_p - 0.15 * (arr[0].axes.rules_weight as f32);
-                    (eligible, promo_score, arr[0].axes.clone())
-                })
-                .collect();
-            ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+            let promoted = select_promoted_axes(&prev_rows, wave);
+            let ch_cnt = promoted.iter().filter(|a| a.turn_order == "choice").count();
+            let pmp_cnt = promoted.iter().filter(|a| a.turn_order == "play-move-power").count();
+            let mf_cnt = promoted.iter().filter(|a| a.turn_order == "move-first").count();
+            println!(
+                "  Promoted {} Open-Table configs to Wave {wave} (choice={ch_cnt}, play-move-power={pmp_cnt}, move-first={mf_cnt})",
+                promoted.len()
+            );
 
-            let keep_k = if wave == 2 { 36 } else { 8 };
             let boards: &[&str] = if wave == 2 {
                 &["open"]
             } else {
                 &["open", "pm9", "pm18", "pm0"]
             };
-            for (_, _, base_ax) in ranked.into_iter().take(keep_k) {
+            for base_ax in promoted {
                 for &bd in boards {
                     let mut ax = base_ax.clone();
                     ax.board = bd.into();
@@ -954,4 +930,147 @@ pub fn run_v7_lab(
         }
     }
     println!("Saved v7 Lab JSON -> {}", out_path.display());
+}
+
+fn is_coherent_void(ax: &V7Axes) -> bool {
+    !(ax.void_rule == "optional-swap"
+        && (ax.hazards == "canonical" || ax.hazards == "mismatch-only"))
+}
+
+/// Promotes Open-Table configs to Wave 2 (`36`: `20 Choice + 8 Play-Move-Power + 8 Move-First`)
+/// or Wave 3 (`8`: `4 Choice + 2 Play-Move-Power + 2 Move-First`), excluding empirically incoherent
+/// `0-pt Void + Optional-Swap` configs. If a stratum has fewer eligible configs than its quota,
+/// remaining slots spill over to the highest-ranked remaining eligible configs globally.
+fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
+    let mut by_id: std::collections::BTreeMap<String, Vec<&V7LabRow>> =
+        std::collections::BTreeMap::new();
+    for r in prev_rows {
+        if r.axes.board == "open" {
+            by_id.entry(r.id.clone()).or_default().push(r);
+        }
+    }
+
+    #[derive(Clone)]
+    struct Candidate {
+        id: String,
+        eligible: bool,
+        promo_score: f32,
+        axes: V7Axes,
+    }
+
+    let mut all: Vec<Candidate> = by_id
+        .into_iter()
+        .filter(|(_, arr)| is_coherent_void(&arr[0].axes))
+        .map(|(id, arr)| {
+            let pass_cnt = arr.iter().filter(|r| r.hard_gate_passed).count();
+            let catastrophic = arr
+                .iter()
+                .any(|r| (r.sd_rate + r.draw_rate) > 0.30 || r.max_power_fizzle_rate > 0.15);
+            let eligible = if wave == 3 {
+                pass_cnt == arr.len() && !catastrophic
+            } else {
+                // In Wave 1 -> Wave 2, tolerate at most 1 noisy tail-gate miss at small N
+                pass_cnt + 1 >= arr.len() && !catastrophic
+            };
+            let mean_p = arr.iter().map(|r| r.pareto_mean).sum::<f32>() / (arr.len() as f32);
+            let min_p = arr
+                .iter()
+                .map(|r| r.pareto_mean)
+                .fold(f32::INFINITY, f32::min);
+            let promo_score =
+                0.70 * mean_p + 0.30 * min_p - 0.15 * (arr[0].axes.rules_weight as f32);
+            Candidate {
+                id,
+                eligible,
+                promo_score,
+                axes: arr[0].axes.clone(),
+            }
+        })
+        .collect();
+
+    all.sort_by(|a, b| {
+        b.eligible
+            .cmp(&a.eligible)
+            .then(b.promo_score.total_cmp(&a.promo_score))
+            .then(a.id.cmp(&b.id))
+    });
+
+    let quotas: &[(&str, usize)] = if wave == 2 {
+        &[("choice", 20), ("play-move-power", 8), ("move-first", 8)]
+    } else {
+        &[("choice", 4), ("play-move-power", 2), ("move-first", 2)]
+    };
+    let keep_k: usize = quotas.iter().map(|(_, q)| *q).sum();
+
+    let mut picked_ids = std::collections::HashSet::new();
+    let mut selected: Vec<V7Axes> = Vec::with_capacity(keep_k);
+
+    // 1) Fill each turn-order stratum quota from eligible coherent candidates.
+    for &(to, quota) in quotas {
+        let mut taken = 0usize;
+        for c in &all {
+            if taken >= quota {
+                break;
+            }
+            if c.eligible && c.axes.turn_order == to && !picked_ids.contains(&c.id) {
+                picked_ids.insert(c.id.clone());
+                selected.push(c.axes.clone());
+                taken += 1;
+            }
+        }
+    }
+
+    // 2) Spill over any unfilled slots to the highest-ranked remaining coherent candidates globally.
+    if selected.len() < keep_k {
+        for c in &all {
+            if selected.len() >= keep_k {
+                break;
+            }
+            if !picked_ids.contains(&c.id) {
+                picked_ids.insert(c.id.clone());
+                selected.push(c.axes.clone());
+            }
+        }
+    }
+
+    selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_first_5p_6p_targets_are_unclamped() {
+        let all3 = schedule_targets("move-first", "all-three");
+        let canon = schedule_targets("move-first", "canonical");
+        let mis = schedule_targets("move-first", "mismatch-only");
+        let phys = schedule_targets("move-first", "physical-only");
+        // 5P: 7 / 8 / 9 / 10
+        assert_eq!([all3[5], canon[5], mis[5], phys[5]], [7, 8, 9, 10]);
+        // 6P: 8 / 8 / 9 / 10 (clears 4.8 rounds/player gate without clamping to 7)
+        assert_eq!([all3[6], canon[6], mis[6], phys[6]], [8, 8, 9, 10]);
+    }
+
+    #[test]
+    fn incoherent_zero_pt_void_optional_swap_is_excluded() {
+        let make_ax = |hz: &str, vr: &str| V7Axes {
+            board: "open".into(),
+            turn_order: "choice".into(),
+            hazards: hz.into(),
+            void_rule: vr.into(),
+            hazard_move: "stop".into(),
+            luck: "replace-hand".into(),
+            sanctuary_slot: "know-how".into(),
+            sanctuary_mode: "self-and-perim".into(),
+            command: "target5".into(),
+            rules_weight: 2,
+        };
+        assert!(!is_coherent_void(&make_ax("canonical", "optional-swap")));
+        assert!(!is_coherent_void(&make_ax("mismatch-only", "optional-swap")));
+        assert!(is_coherent_void(&make_ax("all-three", "optional-swap")));
+        assert!(is_coherent_void(&make_ax("physical-only", "optional-swap")));
+        assert!(is_coherent_void(&make_ax("canonical", "auto-replace")));
+        assert!(is_coherent_void(&make_ax("mismatch-only", "auto-replace")));
+    }
 }
