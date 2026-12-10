@@ -163,7 +163,7 @@ Built **AlphaZero v7** (`apps/playtest/public/models/alphazero-generalist-v7.laz
   - All 4 `Choice` finalists passed **`80/80` (`100%`)** of hard gates across every board & player count, with **`0.00%` Sudden Death** on every Play Mat and zero Play Mat cannibalization (`|PM − Open| <= 1.80` pts; board means `Open 83.23`, `PM9 83.58`, `PM0 83.39`, `PM18 83.06`).
   - `Choice` beat every `Move-First` (`78.70–78.80`) and `Play-Move-Power` (`76.21–77.57`) finalist by `+4.6 to +7.4` pts on Open Table (`> 7σ`).
   - Removing `PM0`'s legacy `-2` target offset exposed a genuine bounded-board pinball collapse in `Move-First + Ricochet` (`p95 = 280–316t`, `1/15` Play Mat pass).
-  - **Companion Play Mat Verdict:** **`PM9` (`half9-loops` — 9 alternating rim U-turn loops + 15 open rim voids)** wins over `PM18` (which seals all 6 sides and drops Choice Skill `-6` pts) and `PM0` (which turns all 24 outer edges into Voids with no printed rim pathways).
+  - **Companion Play Mat Verdict:** **`PM9` (`half9-loops` — 9 alternating rim U-turn loops + 15 open rim voids)** wins over `PM18` (which seals all 6 sides and drops Stop-on-Hazard Choice Skill on Kits 1 & 3 by `-6` pts) and `PM0` (which turns all 24 outer edges into Voids with no printed rim pathways).
 
 ### Final 4 Shipped Human Playtesting Kits
 

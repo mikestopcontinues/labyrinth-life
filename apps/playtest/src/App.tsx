@@ -72,9 +72,9 @@ const getSanctuaryCopy = (
   switch (mode) {
     case 'self-and-perimeter':
       return {
-        blurb: 'Sanctuary: shield self OR 7-card ring',
+        blurb: 'Sanctuary: shield self & 7-card ring',
         description:
-          'Protect your explorer from movement/rotation OR protect the 7-card neighborhood around you until your next turn.',
+          'Protect your explorer from movement/rotation AND protect the 7-card neighborhood around you until your next turn.',
       };
     case 'perimeter-and-inhabitants':
       return {
@@ -1314,8 +1314,12 @@ export function App() {
                         .pending.power;
                     return (
                       <div class="btn-group">
-                        <span class="power-pill" style={{ background: POWER_META[p()].hex }}>
-                          {p().toUpperCase()}
+                        <span
+                          class="power-pill"
+                          style={{ background: POWER_META[p()].hex }}
+                          title={getActivePowerCopy(p(), state().ruleset).description}
+                        >
+                          {getActivePowerCopy(p(), state().ruleset).label}
                         </span>
 
                         <Show
@@ -1483,17 +1487,21 @@ export function App() {
                                   a.type === 'power-lust' && a.handCardId === selectedHandCardId(),
                               )}
                             >
-                              {(act) => (
-                                <button
-                                  type="button"
-                                  class="power-action-btn"
-                                  style={{ background: POWER_META[act.power].hex }}
-                                  onClick={() => dispatch(act)}
-                                >
-                                  <strong>{act.power.toUpperCase()}</strong>
-                                  <span>{POWER_META[act.power].blurb}</span>
-                                </button>
-                              )}
+                              {(act) => {
+                                const copy = getActivePowerCopy(act.power, state().ruleset);
+                                return (
+                                  <button
+                                    type="button"
+                                    class="power-action-btn"
+                                    style={{ background: POWER_META[act.power].hex }}
+                                    title={copy.description}
+                                    onClick={() => dispatch(act)}
+                                  >
+                                    <strong>{copy.label}</strong>
+                                    <span>{copy.blurb}</span>
+                                  </button>
+                                );
+                              }}
                             </For>
                           </Show>
 
