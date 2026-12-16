@@ -1091,8 +1091,8 @@ pub fn run_v7_lab(
             );
         }
         14 => {
-            // Gap 4: 100% Exact Power x Core Cross-Combos for Choice Per Turn (600 missing coherent Sanctuary configs)
-            let existing_ids = load_existing_ids_from_csv(from_wave_path);
+            // Gap 4: 100% Exact Power x Core Cross-Combos for Choice Per Turn (all 7 Sanctuary states = 63 power combos x 12 coherent cores)
+            let existing_cells = load_existing_cells_from_csv(from_wave_path);
             let coherent_hz_vr: &[(&str, &str)] = &[
                 ("canonical", "auto-replace"),
                 ("mismatch-only", "auto-replace"),
@@ -1102,6 +1102,7 @@ pub fn run_v7_lab(
                 ("all-three", "optional-swap"),
             ];
             let sanc_states: &[(&str, &str)] = &[
+                ("none", "none"),
                 ("know-how", "perim-only"),
                 ("know-how", "perim-inhab"),
                 ("know-how", "self-and-perim"),
@@ -1131,7 +1132,10 @@ pub fn run_v7_lab(
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 let sp = make_spec(ax);
-                                if !existing_ids.contains(&sp.id) {
+                                if p_counts
+                                    .iter()
+                                    .any(|&p| !existing_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p])))
+                                {
                                     specs.push(sp);
                                 }
                             }
@@ -1140,14 +1144,15 @@ pub fn run_v7_lab(
                 }
             }
             println!(
-                "  Gap 4 Choice Exact Powers: skipped {} existing -> {} missing specs",
-                existing_ids.len(),
+                "  Gap 4 Choice Exact Powers: loaded {} existing (id,p,target) cells -> {} specs needing runs",
+                existing_cells.len(),
                 specs.len()
             );
         }
         15 => {
             // Gap 5: Remaining Full 3 TurnOrder x 4 Hazards x 2 Void x 2 Move x 63 Powers Matrix!
-            let existing_ids = load_existing_ids_from_csv(from_wave_path);
+            // Sorted coherent-first so all 100% coherent 3-Turn-Order configs finish ~22h before the incoherent tail.
+            let existing_cells = load_existing_cells_from_csv(from_wave_path);
             let sanc_states: &[(&str, &str)] = &[
                 ("none", "none"),
                 ("know-how", "perim-only"),
@@ -1181,7 +1186,9 @@ pub fn run_v7_lab(
                                         };
                                         ax.rules_weight = count_rules_weight(&ax);
                                         let sp = make_spec(ax);
-                                        if !existing_ids.contains(&sp.id) {
+                                        if p_counts.iter().any(|&p| {
+                                            !existing_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p]))
+                                        }) {
                                             specs.push(sp);
                                         }
                                     }
@@ -1191,18 +1198,37 @@ pub fn run_v7_lab(
                     }
                 }
             }
+            specs.sort_by_key(|sp| !is_coherent_void(&sp.axes));
+            let coherent_specs = specs.iter().filter(|sp| is_coherent_void(&sp.axes)).count();
             println!(
-                "  Gap 5 Full Matrix: skipped {} existing IDs -> {} remaining specs",
-                existing_ids.len(),
-                specs.len()
+                "  Gap 5 Full Matrix: loaded {} existing (id,p,target) cells -> {} remaining specs ({} coherent first, {} incoherent tail)",
+                existing_cells.len(),
+                specs.len(),
+                coherent_specs,
+                specs.len() - coherent_specs
             );
         }
         other => panic!("Unsupported v7 wave {other} (expected 10, 1, 2, 3, or 11..=15)"),
     }
 
-    let total_runs = specs.len() * p_counts.len();
+    let existing_from_cells: std::collections::HashSet<(String, usize, i16)> =
+        if matches!(wave, 14 | 15) {
+            load_existing_cells_from_csv(from_wave_path)
+        } else {
+            std::collections::HashSet::new()
+        };
+
+    let planned_cells: usize = specs
+        .iter()
+        .map(|sp| {
+            p_counts
+                .iter()
+                .filter(|&&p| !existing_from_cells.contains(&(sp.id.clone(), p, sp.targets_by_p[p])))
+                .count()
+        })
+        .sum();
     println!(
-        "=== v7 High-Precision Lab (Wave {wave}, {} configs / {total_runs} table runs, {games}g CRN/match, players={p_counts:?}) ===",
+        "=== v7 High-Precision Lab (Wave {wave}, {} configs / {planned_cells} table runs, {games}g CRN/match, players={p_counts:?}) ===",
         specs.len()
     );
 
@@ -1210,30 +1236,56 @@ pub fn run_v7_lab(
         std::fs::create_dir_all(parent).expect("create v7 out dir");
     }
 
-    // Crash-safe resume: load any already-completed (id, players) rows from out_path!
-    let mut rows: Vec<V7LabRow> = if out_path.exists() {
-        std::fs::read_to_string(out_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<V7LabRow>>(&raw).ok())
-            .unwrap_or_default()
+    // Crash-safe strict resume: abort loudly on corrupt non-empty JSON instead of silently wiping prior work!
+    let mut rows: Vec<V7LabRow> = if out_path.exists()
+        && std::fs::metadata(out_path)
+            .unwrap_or_else(|e| panic!("stat resume file {}: {e}", out_path.display()))
+            .len()
+            > 0
+    {
+        let raw = std::fs::read_to_string(out_path)
+            .unwrap_or_else(|e| panic!("read resume file {}: {e}", out_path.display()));
+        let parsed: Vec<V7LabRow> = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("corrupt resume JSON at {} (refusing to overwrite): {e}", out_path.display()));
+        // Deduplicate by (id, players), keeping latest entry.
+        let mut dedup_idx: std::collections::HashMap<(String, usize), usize> =
+            std::collections::HashMap::with_capacity(parsed.len());
+        let mut clean = Vec::with_capacity(parsed.len());
+        for r in parsed {
+            let key = (r.id.clone(), r.players);
+            if let Some(&idx) = dedup_idx.get(&key) {
+                clean[idx] = r;
+            } else {
+                dedup_idx.insert(key, clean.len());
+                clean.push(r);
+            }
+        }
+        clean
     } else {
-        Vec::with_capacity(total_runs)
+        Vec::with_capacity(planned_cells)
     };
     let mut done_keys: std::collections::HashSet<(String, usize)> = rows
         .iter()
         .map(|r| (r.id.clone(), r.players))
         .collect();
     if !done_keys.is_empty() {
-        println!("  Resuming Wave {wave}: skipping {} already-completed cells from {}", done_keys.len(), out_path.display());
+        println!(
+            "  Resuming Wave {wave}: skipping {} already-completed cells from {}",
+            done_keys.len(),
+            out_path.display()
+        );
     }
+    let mut unsaved_configs = 0usize;
     for (ci, spec) in specs.iter().enumerate() {
         let mut ran_any = false;
         for &p in &p_counts {
-            if done_keys.contains(&(spec.id.clone(), p)) {
+            let tgt = spec.targets_by_p[p];
+            if done_keys.contains(&(spec.id.clone(), p))
+                || existing_from_cells.contains(&(spec.id.clone(), p, tgt))
+            {
                 continue;
             }
             ran_any = true;
-            let tgt = spec.targets_by_p[p];
             let row = evaluate_v7_config_cell(
                 net,
                 wave,
@@ -1269,11 +1321,17 @@ pub fn run_v7_lab(
             done_keys.insert((spec.id.clone(), p));
             rows.push(row);
         }
-        // Crash-safe incremental flush every 4 configs!
-        if ran_any && ((ci + 1) % 4 == 0 || ci + 1 == specs.len()) {
-            let json = serde_json::to_string_pretty(&rows).expect("serialize v7 lab json");
-            std::fs::write(out_path, json).expect("write v7 lab json");
+        if ran_any {
+            unsaved_configs += 1;
         }
+        // Crash-safe atomic incremental flush every 4 completed configs (and at end)!
+        if unsaved_configs >= 4 || (unsaved_configs > 0 && ci + 1 == specs.len()) {
+            atomic_write_json(out_path, &rows);
+            unsaved_configs = 0;
+        }
+    }
+    if unsaved_configs > 0 || !out_path.exists() {
+        atomic_write_json(out_path, &rows);
     }
     println!("Saved v7 Lab JSON -> {}", out_path.display());
 }
@@ -1425,11 +1483,39 @@ fn default_top4_power_pkgs(
     }
 }
 
-/// Loads already-simulated config IDs from one or more comma-separated JSON wave paths.
-fn load_existing_ids_from_csv(from_wave_path: Option<&Path>) -> std::collections::HashSet<String> {
-    let mut ids = std::collections::HashSet::new();
+/// Atomically writes serialized JSON to `out_path` via a sibling temp file, fsync, and rename.
+fn atomic_write_json<T: Serialize>(out_path: &Path, value: &T) {
+    use std::io::Write;
+    let json = serde_json::to_string_pretty(value).expect("serialize v7 lab json");
+    let file_name = out_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("v7-lab.json");
+    let tmp_path = out_path.with_file_name(format!(".{file_name}.tmp"));
+    {
+        let mut f = std::fs::File::create(&tmp_path)
+            .unwrap_or_else(|e| panic!("create temp file {}: {e}", tmp_path.display()));
+        f.write_all(json.as_bytes())
+            .unwrap_or_else(|e| panic!("write temp file {}: {e}", tmp_path.display()));
+        f.sync_all()
+            .unwrap_or_else(|e| panic!("sync temp file {}: {e}", tmp_path.display()));
+    }
+    std::fs::rename(&tmp_path, out_path).unwrap_or_else(|e| {
+        panic!(
+            "atomic rename {} -> {}: {e}",
+            tmp_path.display(),
+            out_path.display()
+        )
+    });
+}
+
+/// Loads already-simulated `(id, players, target)` cells from one or more comma-separated JSON wave paths.
+fn load_existing_cells_from_csv(
+    from_wave_path: Option<&Path>,
+) -> std::collections::HashSet<(String, usize, i16)> {
+    let mut cells = std::collections::HashSet::new();
     let Some(path) = from_wave_path else {
-        return ids;
+        return cells;
     };
     let s = path.to_string_lossy();
     for part in s.split(',') {
@@ -1442,10 +1528,10 @@ fn load_existing_ids_from_csv(from_wave_path: Option<&Path>) -> std::collections
         let rows: Vec<V7LabRow> = serde_json::from_str(&raw)
             .unwrap_or_else(|e| panic!("parse existing wave JSON {trimmed}: {e}"));
         for r in rows {
-            ids.insert(r.id);
+            cells.insert((r.id, r.players, r.target));
         }
     }
-    ids
+    cells
 }
 
 #[cfg(test)]
