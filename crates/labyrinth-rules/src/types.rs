@@ -509,6 +509,7 @@ pub enum VoidBehavior {
 pub enum HazardMoveMode {
     StopOnHazard,
     Ricochet,
+    RicochetWallsStopVoid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -112,7 +112,11 @@ fn evaluate_move_outlook_inner(
     );
     let shielded = (in_command_move && state.ruleset.command_mode == CommandMode::PositionalOnly)
         || labyrinth_rules::engine::is_player_warded(state, player_id);
-    let is_ricochet = state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet;
+    let ricochet_wall = matches!(
+        state.ruleset.hazard_move_mode,
+        HazardMoveMode::Ricochet | HazardMoveMode::RicochetWallsStopVoid
+    );
+    let ricochet_void = state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet;
     let match_pts = state.effective_match_points() as f32;
     let mismatch_pts = if shielded && state.ruleset.mismatch_points < 0 {
         0.0
@@ -144,7 +148,7 @@ fn evaluate_move_outlook_inner(
     };
     match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
         StepOutcome::DeadEnd => {
-            let rem = if is_ricochet && steps > 1 { steps - 1 } else { 0 };
+            let rem = if ricochet_wall && steps > 1 { steps - 1 } else { 0 };
             let after = evaluate_move_outlook_inner(
                 state,
                 player_id,
@@ -156,7 +160,7 @@ fn evaluate_move_outlook_inner(
             );
             // Under StopOnHazard, forfeiting remaining movement steps carries a real tempo cost
             // so step-1 DeadEnd crashes never outscore safe forward movement!
-            let tempo_pen = if !is_ricochet {
+            let tempo_pen = if !ricochet_wall {
                 -0.50 - 0.22 * (steps.saturating_sub(1) as f32)
             } else {
                 0.0
@@ -181,7 +185,7 @@ fn evaluate_move_outlook_inner(
             };
             let next_invalid =
                 goal_invalidated || state.ruleset.void_behavior == VoidBehavior::ReplaceGoal;
-            let rem = if is_ricochet && steps > 1 { steps - 1 } else { 0 };
+            let rem = if ricochet_void && steps > 1 { steps - 1 } else { 0 };
             let after = evaluate_move_outlook_inner(
                 state,
                 player_id,
@@ -191,7 +195,7 @@ fn evaluate_move_outlook_inner(
                 post_move_runway_steps,
                 next_invalid,
             );
-            let tempo_pen = if !is_ricochet {
+            let tempo_pen = if !ricochet_void {
                 -0.22 * (steps.saturating_sub(1) as f32)
             } else {
                 0.0

@@ -279,7 +279,11 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     f[idx + 3] = if rs.command_mode == CommandMode::PositionalOnly { 1.0 } else { 0.0 };
     f[idx + 4] = if rs.void_behavior == VoidBehavior::OptionalSwap { 1.0 } else { 0.0 };
     f[idx + 5] = if rs.void_behavior == VoidBehavior::KeepGoal { 1.0 } else { 0.0 };
-    f[idx + 6] = if rs.hazard_move_mode == HazardMoveMode::Ricochet { 1.0 } else { 0.0 };
+    f[idx + 6] = match rs.hazard_move_mode {
+        HazardMoveMode::StopOnHazard => 0.0,
+        HazardMoveMode::RicochetWallsStopVoid => 0.5,
+        HazardMoveMode::Ricochet => 1.0,
+    };
     // Gated PlaymatRimMode (62..64): strictly 0.0 on Open Table!
     if rs.infinite_playmat {
         f[idx + 7] = match rs.playmat_rim_mode {

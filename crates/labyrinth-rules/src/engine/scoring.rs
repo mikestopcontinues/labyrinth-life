@@ -66,8 +66,13 @@ pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
     state.telemetry.reshuffles += 1;
 }
 
-pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext) {
-    if state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet && mv.steps_remaining > 1 {
+pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext, is_void: bool) {
+    let should_ricochet = match state.ruleset.hazard_move_mode {
+        HazardMoveMode::StopOnHazard => false,
+        HazardMoveMode::Ricochet => true,
+        HazardMoveMode::RicochetWallsStopVoid => !is_void,
+    };
+    if should_ricochet && mv.steps_remaining > 1 {
         state.phase = GamePhase::Move(ActiveMoveContext {
             steps_remaining: mv.steps_remaining - 1,
             ..mv
@@ -280,7 +285,7 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
     let p_idx = player_id as usize;
     match state.ruleset.void_on_empty_deck {
         VoidOnEmptyDeck::KeepGoal => {
-            finish_hazard_step(state, mv);
+            finish_hazard_step(state, mv, true);
         }
         VoidOnEmptyDeck::DrawDiscard if !state.discard_pile.is_empty() => {
             let (mut shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
@@ -291,13 +296,13 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
             }
             state.discard_pile = shuffled;
             state.players[p_idx].goal_card_id = Some(new_goal);
-            finish_hazard_step(state, mv);
+            finish_hazard_step(state, mv, true);
         }
         _ => {
             if let Some(old) = state.players[p_idx].goal_card_id.take() {
                 state.discard_pile.push(old);
             }
-            finish_hazard_step(state, mv);
+            finish_hazard_step(state, mv, true);
         }
     }
 }
@@ -312,7 +317,7 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
                     state.discard_pile.push(old);
                 }
                 state.players[p_idx].goal_card_id = Some(new_goal);
-                finish_hazard_step(state, mv);
+                finish_hazard_step(state, mv, true);
             } else {
                 resolve_void_on_empty_deck(state, player_id, mv);
             }

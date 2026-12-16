@@ -72,7 +72,9 @@ export const rulesetSchema = v.object({
   luckMode: v.optional(v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3'])),
   commandMode: v.optional(v.picklist(['canonical', 'positional-only'])),
   voidBehavior: v.optional(v.picklist(['replace-goal', 'keep-goal', 'optional-swap'])),
-  hazardMoveMode: v.optional(v.picklist(['stop-on-hazard', 'ricochet'])),
+  hazardMoveMode: v.optional(
+    v.picklist(['stop-on-hazard', 'ricochet', 'ricochet-walls-stop-void']),
+  ),
   boardRadiusLimit: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10))),
   disabledPowers: v.array(v.picklist(POWER_NAMES)),
   voidPoints: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-5), v.maxValue(5))),

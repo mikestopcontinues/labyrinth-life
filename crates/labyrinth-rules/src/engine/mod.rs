@@ -371,7 +371,7 @@ fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveCon
             state.discard_pile.push(old);
         }
         state.players[m_idx].goal_card_id = Some(new_goal);
-        finish_hazard_step(state, mv);
+        finish_hazard_step(state, mv, true);
         return;
     }
 
@@ -593,7 +593,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         pos: ex.pos,
                         facing: ex.facing.flip(),
                     });
-                    finish_hazard_step(state, mv);
+                    finish_hazard_step(state, mv, false);
                     Ok(())
                 }
                 StepOutcome::Void => {
@@ -643,7 +643,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     });
                     match state.ruleset.void_behavior {
                         VoidBehavior::KeepGoal => {
-                            finish_hazard_step(state, mv);
+                            finish_hazard_step(state, mv, true);
                             Ok(())
                         }
                         VoidBehavior::OptionalSwap => {
@@ -655,7 +655,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                                 };
                             } else {
                                 state.telemetry.void_goal_keeps += 1;
-                                finish_hazard_step(state, mv);
+                                finish_hazard_step(state, mv, true);
                             }
                             Ok(())
                         }
@@ -687,7 +687,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 perform_void_goal_swap(state, mv);
             } else {
                 state.telemetry.void_goal_keeps += 1;
-                finish_hazard_step(state, mv);
+                finish_hazard_step(state, mv, true);
             }
             Ok(())
         }

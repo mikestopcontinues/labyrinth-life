@@ -382,3 +382,84 @@ fn max_depth_chain_mode_with_none_never_overflows_and_choose_power_keeps_both_ch
     }
     assert!(saw_choose_power, "expected to exercise ChoosePower");
 }
+
+#[test]
+fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
+    use labyrinth_rules::types::{
+        ActiveMoveContext, AfterMove, ExplorerState, Facing, GameAction, HazardMoveMode,
+        PlacedCard, Portal, TilePos, VoidBehavior,
+    };
+
+    let mut rs = RulesetConfig::canonical();
+    rs.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
+    rs.void_behavior = VoidBehavior::ReplaceGoal;
+    let mut state = create_game("rwsv-test", 2, 11, rs, None);
+
+    // Find a card that has a Wall tile on edge 0 and a non-Wall tile on some other edge
+    let card_idx = (0..state.cards.len())
+        .find(|&i| {
+            state.cards[i].tiles[0] == labyrinth_deck::TileType::Wall
+                && state.cards[i].tiles[3] != labyrinth_deck::TileType::Wall
+        })
+        .expect("canonical deck contains card with Wall on edge 0 and open tile on edge 3");
+    let cid = state.cards[card_idx].id;
+
+    // Place a single card at origin so edge 3 facing Out hits Void, and edge 0 facing In hits DeadEnd!
+    state.board.clear();
+    state.board.insert(
+        HexCoord::ORIGIN,
+        PlacedCard {
+            card_id: cid,
+            coord: HexCoord::ORIGIN,
+            rotation: 0,
+            under_stack: Vec::new(),
+        },
+    );
+
+    // 1) DeadEnd step: facing In toward Wall on edge 0 must ricochet (flip facing & decrement steps_remaining: 4 -> 3)
+    state.players[0].explorer = Some(ExplorerState {
+        pos: TilePos {
+            coord: HexCoord::ORIGIN,
+            world_edge: 0,
+            portal: Portal::Outer,
+        },
+        facing: Facing::In,
+    });
+    state.phase = GamePhase::Move(ActiveMoveContext {
+        target_player_id: 0,
+        controller_player_id: 0,
+        steps_remaining: 4,
+        after_move: AfterMove::EndTurn,
+    });
+    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).unwrap();
+    match &state.phase {
+        GamePhase::Move(mv) => {
+            assert_eq!(mv.steps_remaining, 3, "DeadEnd must ricochet and continue remaining steps");
+        }
+        other => panic!("expected Move phase after DeadEnd ricochet, got {other:?}"),
+    }
+    assert_eq!(state.players[0].explorer.unwrap().facing, Facing::Out);
+
+    // 2) Void step: facing Out on edge 3 into empty neighbor must STOP immediately (end Move phase -> EndTurn)
+    state.players[0].explorer = Some(ExplorerState {
+        pos: TilePos {
+            coord: HexCoord::ORIGIN,
+            world_edge: 3,
+            portal: Portal::Outer,
+        },
+        facing: Facing::Out,
+    });
+    state.phase = GamePhase::Move(ActiveMoveContext {
+        target_player_id: 0,
+        controller_player_id: 0,
+        steps_remaining: 4,
+        after_move: AfterMove::EndTurn,
+    });
+    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).unwrap();
+    assert_eq!(
+        state.active_player_index, 1,
+        "Void must stop movement and advance turn under RicochetWallsStopVoid, got phase={:?}",
+        state.phase
+    );
+    assert_eq!(state.players[0].explorer.unwrap().facing, Facing::In);
+}

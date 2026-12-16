@@ -4,8 +4,9 @@ use labyrinth_ai::heuristic::AiDifficulty;
 use labyrinth_ai::mcts::MctsConfig;
 use labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandController, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode,
-    LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode,
+    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
+    TurnOrderMode, VoidBehavior,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -22,6 +23,16 @@ pub struct V7Axes {
     pub sanctuary_mode: String,
     pub command: String,
     pub rules_weight: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub know_how_override: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deck_exhaustion: String,
+    #[serde(default, skip_serializing_if = "is_zero_i16")]
+    pub target_offset: i16,
+}
+
+fn is_zero_i16(v: &i16) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -571,7 +582,7 @@ struct V7Spec {
     targets_by_p: [i16; 7], // indexed by player count 2..=6
 }
 
-fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
+fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     let turn_order = match to {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
@@ -581,8 +592,13 @@ fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
         "physical-only" => (0, -1, -1),
         "mismatch-only" => (-1, 0, 0),
         "all-three" => (-1, -1, -1),
+        "dead-end-only" => (0, -1, 0),
+        "mismatch-void" => (-1, 0, -1),
+        "void-only" => (0, 0, -1),
+        "zero-stakes" => (0, 0, 0),
         _ => (-1, -1, 0),
     };
+    let max_t = if target_offset > 0 { 20 } else { 18 };
     // Empirical velocity calibration within self-play's trained [-2, +2] target jitter:
     // - Move-First: -2 on 2P..4P, -1 on 5P (7/8/9/10), +1 on 6P (8/8/9/10) so 5P/6P clear rpp_gate cleanly!
     // - PlayMovePower: -1 on 4P (fixing Wave 1A's 60.3t/21.6% SD outlier -> ~48t/<10% SD)!
@@ -598,8 +614,9 @@ fn schedule_targets(to: &str, hz: &str) -> [i16; 7] {
             ("choice", _) => 2,
             _ => 0,
         };
-        out[p] = (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj)
+        let base_t = (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj)
             .clamp(7, 18);
+        out[p] = (base_t + target_offset).clamp(7, max_t);
     }
     out
 }
@@ -618,6 +635,10 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         "all-three" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = -1; }
         "mismatch-only" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = 0; }
         "physical-only" => { r.mismatch_points = 0; r.dead_end_penalty = -1; r.void_points = -1; }
+        "dead-end-only" => { r.mismatch_points = 0; r.dead_end_penalty = -1; r.void_points = 0; }
+        "mismatch-void" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = -1; }
+        "void-only" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = -1; }
+        "zero-stakes" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = 0; }
         other => panic!("unknown hazards: {other}"),
     }
     r.void_behavior = match axes.void_rule.as_str() {
@@ -626,6 +647,7 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
     };
     r.hazard_move_mode = match axes.hazard_move.as_str() {
         "ricochet" => HazardMoveMode::Ricochet,
+        "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
         _ => HazardMoveMode::StopOnHazard,
     };
     r.luck_mode = match axes.luck.as_str() {
@@ -646,20 +668,49 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         }
         "deviance" => {
             r.deviance_mode = DevianceMode::Sanctuary;
-            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.know_how_mode = if axes.know_how_override == "remove-only" {
+                KnowHowMode::RemoveOnly
+            } else {
+                KnowHowMode::RemoveAndDraw
+            };
             r.sanctuary_mode = sm;
         }
         _ => {}
     }
     match axes.command.as_str() {
+        "canon3" => {
+            r.command_steps = 3;
+        }
         "pos3" => {
             r.command_mode = CommandMode::PositionalOnly;
             r.command_steps = 3;
         }
+        "pos5" => {
+            r.command_mode = CommandMode::PositionalOnly;
+            r.command_steps = 5;
+        }
         "target5" => {
             r.command_controller = CommandController::TargetPlayer;
+            r.command_steps = 5;
+        }
+        "target3" => {
+            r.command_controller = CommandController::TargetPlayer;
+            r.command_steps = 3;
+        }
+        "target-pos3" => {
+            r.command_controller = CommandController::TargetPlayer;
+            r.command_mode = CommandMode::PositionalOnly;
+            r.command_steps = 3;
+        }
+        "target-pos5" => {
+            r.command_controller = CommandController::TargetPlayer;
+            r.command_mode = CommandMode::PositionalOnly;
+            r.command_steps = 5;
         }
         _ => {}
+    }
+    if axes.deck_exhaustion == "no-reshuffle-sd" {
+        r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
     }
     if axes.board != "open" {
         r.infinite_playmat = true;
@@ -683,13 +734,14 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.luck != "replace-hand" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
     if a.command != "canon5" { w += 1; }
+    if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
     w
 }
 
 fn make_spec(axes: V7Axes) -> V7Spec {
-    let targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards);
+    let targets_by_p = schedule_targets(&axes.turn_order, &axes.hazards, axes.target_offset);
     let ruleset = build_ruleset_from_axes(&axes);
-    let id = format!(
+    let mut id = format!(
         "{}-{}-{}-{}-{}-{}-{}-{}-{}",
         axes.board,
         axes.turn_order,
@@ -701,7 +753,16 @@ fn make_spec(axes: V7Axes) -> V7Spec {
         axes.sanctuary_mode,
         axes.command
     );
-    let label = format!(
+    if !axes.know_how_override.is_empty() {
+        id.push_str(&format!("-kh{}", axes.know_how_override));
+    }
+    if !axes.deck_exhaustion.is_empty() {
+        id.push_str(&format!("-{}", axes.deck_exhaustion));
+    }
+    if axes.target_offset != 0 {
+        id.push_str(&format!("-t{:+}", axes.target_offset));
+    }
+    let mut label = format!(
         "{} · {} · {} · {} · {} · Luck:{} · Sanc:{}/{} · Cmd:{}",
         axes.board,
         axes.turn_order,
@@ -713,6 +774,15 @@ fn make_spec(axes: V7Axes) -> V7Spec {
         axes.sanctuary_mode,
         axes.command
     );
+    if !axes.know_how_override.is_empty() {
+        label.push_str(&format!(" · KH:{}", axes.know_how_override));
+    }
+    if !axes.deck_exhaustion.is_empty() {
+        label.push_str(&format!(" · Deck:{}", axes.deck_exhaustion));
+    }
+    if axes.target_offset != 0 {
+        label.push_str(&format!(" · T{:+}", axes.target_offset));
+    }
     V7Spec {
         id,
         label,
@@ -769,6 +839,9 @@ pub fn run_v7_lab(
                                 sanctuary_mode: sm.into(),
                                 command: cmd.into(),
                                 rules_weight: 0,
+                                know_how_override: String::new(),
+                                deck_exhaustion: String::new(),
+                                target_offset: 0,
                             };
                             ax.rules_weight = count_rules_weight(&ax);
                             specs.push(make_spec(ax));
@@ -811,6 +884,9 @@ pub fn run_v7_lab(
                                     sanctuary_mode: sm.clone(),
                                     command: cmd.clone(),
                                     rules_weight: 0,
+                                    know_how_override: String::new(),
+                                    deck_exhaustion: String::new(),
+                                    target_offset: 0,
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 specs.push(make_spec(ax));
@@ -862,7 +938,266 @@ pub fn run_v7_lab(
                 }
             }
         }
-        other => panic!("Unsupported v7 wave {other} (expected 10, 1, 2, or 3)"),
+        11 => {
+            // Gap 1: The 5 Newly Decoupled Standard-Play Engine Mechanics across our top Open-Table archetypes!
+            let make_ax = |to: &str,
+                           hz: &str,
+                           vr: &str,
+                           hm: &str,
+                           lk: &str,
+                           ss: &str,
+                           sm: &str,
+                           cmd: &str,
+                           kho: &str,
+                           de: &str,
+                           toff: i16| {
+                let mut ax = V7Axes {
+                    board: "open".into(),
+                    turn_order: to.into(),
+                    hazards: hz.into(),
+                    void_rule: vr.into(),
+                    hazard_move: hm.into(),
+                    luck: lk.into(),
+                    sanctuary_slot: ss.into(),
+                    sanctuary_mode: sm.into(),
+                    command: cmd.into(),
+                    rules_weight: 0,
+                    know_how_override: kho.into(),
+                    deck_exhaustion: de.into(),
+                    target_offset: toff,
+                };
+                ax.rules_weight = count_rules_weight(&ax);
+                ax
+            };
+
+            let mut seen = std::collections::HashSet::new();
+            let mut push_unique = |ax: V7Axes| {
+                let sp = make_spec(ax);
+                if seen.insert(sp.id.clone()) {
+                    specs.push(sp);
+                }
+            };
+
+            // 4 core archetypes (Kit 2, Kit 1, Kit 3, Kit 4)
+            let kit2 = ("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5");
+            let kit1 = ("choice", "canonical", "auto-replace", "stop", "draw2-keep3", "deviance", "perim-inhab", "pos3");
+            let kit3 = ("choice", "mismatch-only", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "target5");
+            let kit4 = ("move-first", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "target5");
+            let arch4 = [kit2, kit1, kit3, kit4];
+            let arch3 = [kit2, kit1, kit3];
+
+            // 1A. Wall-Ricochet + Void-Stop (`ricochet-walls-stop-void`) across 6 spatial contexts
+            for (to, hz, vr, _, lk, ss, sm, cmd) in arch4 {
+                push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
+            }
+            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 0));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 0));
+
+            // 1B. Decoupled Command (Controller x Scoring x Steps) across top 3 Choice archetypes
+            for (to, hz, vr, hm, lk, ss, sm, _) in arch3 {
+                for cmd in ["target-pos3", "target-pos5", "target3", "canon3", "pos5"] {
+                    push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 0));
+                }
+            }
+
+            // 1C. 1-Edit Deviance->Sanctuary + Printed Know-How (RemoveOnly) across 3 scopes x 4 archetypes
+            for (to, hz, vr, hm, lk, _, _, cmd) in arch4 {
+                for sm in ["self-and-perim", "perim-inhab", "perim-only"] {
+                    push_unique(make_ax(to, hz, vr, hm, lk, "deviance", sm, cmd, "remove-only", "", 0));
+                }
+            }
+
+            // 1D. Target Point Ladder (T-2 and T+2; plus T+1/+2 on Choice Physical-Only to test 2P T=19/20!)
+            for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
+                push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", -2));
+                push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 2));
+            }
+            push_unique(make_ax("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 1));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", -2));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 2));
+
+            // 1E. No-Reshuffle Deck Exhaustion (SuddenDeathOnly) across 8 contexts
+            for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
+                push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "no-reshuffle-sd", 0));
+            }
+            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("play-move-power", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("move-first", "canonical", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
+
+            // 1F. High-value cross-interactions (Wall-Ricochet/Void-Stop x Decoupled Command; No-Reshuffle x T-2)
+            for (to, hz, vr, _, lk, ss, sm, _) in [kit2, kit1] {
+                for cmd in ["target-pos3", "target-pos5", "target3"] {
+                    push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
+                }
+            }
+            for (to, hz, vr, hm, lk, ss, sm, cmd) in arch3 {
+                push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "no-reshuffle-sd", -2));
+            }
+        }
+        12 => {
+            // Gap 2: All 4 Missing Hazard-Cube Corners on Standard Play (192 configs = 4 Hz x 3 TO x 2 VR x 2 HM x 4 Pkgs)
+            let pkgs = default_top4_power_pkgs(top_power_pkgs_csv);
+            for &to in &["move-first", "play-move-power", "choice"] {
+                for &hz in &["dead-end-only", "mismatch-void", "void-only", "zero-stakes"] {
+                    for &vd in &["auto-replace", "optional-swap"] {
+                        for &hm in &["stop", "ricochet"] {
+                            for (luck, slot, sm, cmd) in &pkgs {
+                                let mut ax = V7Axes {
+                                    board: "open".into(),
+                                    turn_order: to.into(),
+                                    hazards: hz.into(),
+                                    void_rule: vd.into(),
+                                    hazard_move: hm.into(),
+                                    luck: luck.clone(),
+                                    sanctuary_slot: slot.clone(),
+                                    sanctuary_mode: sm.clone(),
+                                    command: cmd.clone(),
+                                    rules_weight: 0,
+                                    know_how_override: String::new(),
+                                    deck_exhaustion: String::new(),
+                                    target_offset: 0,
+                                };
+                                ax.rules_weight = count_rules_weight(&ax);
+                                specs.push(make_spec(ax));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        13 => {
+            // Gap 3: Expanded Play Mat (PM9 / PM18 / PM0) on the 28 remaining Wave 2 configs not in Wave 3!
+            let src_path = from_wave_path.expect("Wave 13 requires --from-wave <v7-wave2-top36.json>");
+            let raw = std::fs::read_to_string(src_path).expect("read Wave 2 JSON");
+            let prev_rows: Vec<V7LabRow> = serde_json::from_str(&raw).expect("parse Wave 2 JSON");
+            let w3_axes = select_promoted_axes(&prev_rows, 3);
+            let w3_ids: std::collections::HashSet<String> =
+                w3_axes.into_iter().map(|ax| make_spec(ax).id).collect();
+            let mut seen_open = std::collections::HashSet::new();
+            for r in &prev_rows {
+                if r.axes.board == "open" && !w3_ids.contains(&r.id) && seen_open.insert(r.id.clone()) {
+                    for &bd in &["pm9", "pm18", "pm0"] {
+                        let mut ax = r.axes.clone();
+                        ax.board = bd.into();
+                        specs.push(make_spec(ax));
+                    }
+                }
+            }
+            println!(
+                "  Gap 3 Play Mat expansion: {} remaining Wave 2 configs -> {} Play Mat specs",
+                seen_open.len(),
+                specs.len()
+            );
+        }
+        14 => {
+            // Gap 4: 100% Exact Power x Core Cross-Combos for Choice Per Turn (600 missing coherent Sanctuary configs)
+            let existing_ids = load_existing_ids_from_csv(from_wave_path);
+            let coherent_hz_vr: &[(&str, &str)] = &[
+                ("canonical", "auto-replace"),
+                ("mismatch-only", "auto-replace"),
+                ("physical-only", "auto-replace"),
+                ("physical-only", "optional-swap"),
+                ("all-three", "auto-replace"),
+                ("all-three", "optional-swap"),
+            ];
+            let sanc_states: &[(&str, &str)] = &[
+                ("know-how", "perim-only"),
+                ("know-how", "perim-inhab"),
+                ("know-how", "self-and-perim"),
+                ("deviance", "perim-only"),
+                ("deviance", "perim-inhab"),
+                ("deviance", "self-and-perim"),
+            ];
+            for &(hz, vr) in coherent_hz_vr {
+                for &hm in &["stop", "ricochet"] {
+                    for &luck in &["replace-hand", "draw2-keep3", "draw3-keep3"] {
+                        for &(slot, sm) in sanc_states {
+                            for &cmd in &["canon5", "pos3", "target5"] {
+                                let mut ax = V7Axes {
+                                    board: "open".into(),
+                                    turn_order: "choice".into(),
+                                    hazards: hz.into(),
+                                    void_rule: vr.into(),
+                                    hazard_move: hm.into(),
+                                    luck: luck.into(),
+                                    sanctuary_slot: slot.into(),
+                                    sanctuary_mode: sm.into(),
+                                    command: cmd.into(),
+                                    rules_weight: 0,
+                                    know_how_override: String::new(),
+                                    deck_exhaustion: String::new(),
+                                    target_offset: 0,
+                                };
+                                ax.rules_weight = count_rules_weight(&ax);
+                                let sp = make_spec(ax);
+                                if !existing_ids.contains(&sp.id) {
+                                    specs.push(sp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            println!(
+                "  Gap 4 Choice Exact Powers: skipped {} existing -> {} missing specs",
+                existing_ids.len(),
+                specs.len()
+            );
+        }
+        15 => {
+            // Gap 5: Remaining Full 3 TurnOrder x 4 Hazards x 2 Void x 2 Move x 63 Powers Matrix!
+            let existing_ids = load_existing_ids_from_csv(from_wave_path);
+            let sanc_states: &[(&str, &str)] = &[
+                ("none", "none"),
+                ("know-how", "perim-only"),
+                ("know-how", "perim-inhab"),
+                ("know-how", "self-and-perim"),
+                ("deviance", "perim-only"),
+                ("deviance", "perim-inhab"),
+                ("deviance", "self-and-perim"),
+            ];
+            for &to in &["choice", "play-move-power", "move-first"] {
+                for &hz in &["physical-only", "canonical", "mismatch-only", "all-three"] {
+                    for &vr in &["auto-replace", "optional-swap"] {
+                        for &hm in &["stop", "ricochet"] {
+                            for &luck in &["replace-hand", "draw2-keep3", "draw3-keep3"] {
+                                for &(slot, sm) in sanc_states {
+                                    for &cmd in &["canon5", "pos3", "target5"] {
+                                        let mut ax = V7Axes {
+                                            board: "open".into(),
+                                            turn_order: to.into(),
+                                            hazards: hz.into(),
+                                            void_rule: vr.into(),
+                                            hazard_move: hm.into(),
+                                            luck: luck.into(),
+                                            sanctuary_slot: slot.into(),
+                                            sanctuary_mode: sm.into(),
+                                            command: cmd.into(),
+                                            rules_weight: 0,
+                                            know_how_override: String::new(),
+                                            deck_exhaustion: String::new(),
+                                            target_offset: 0,
+                                        };
+                                        ax.rules_weight = count_rules_weight(&ax);
+                                        let sp = make_spec(ax);
+                                        if !existing_ids.contains(&sp.id) {
+                                            specs.push(sp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            println!(
+                "  Gap 5 Full Matrix: skipped {} existing IDs -> {} remaining specs",
+                existing_ids.len(),
+                specs.len()
+            );
+        }
+        other => panic!("Unsupported v7 wave {other} (expected 10, 1, 2, 3, or 11..=15)"),
     }
 
     let total_runs = specs.len() * p_counts.len();
@@ -1066,16 +1401,60 @@ fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
     selected
 }
 
+fn default_top4_power_pkgs(
+    top_power_pkgs_csv: Option<&str>,
+) -> Vec<(String, String, String, String)> {
+    if let Some(csv) = top_power_pkgs_csv {
+        csv.split(',')
+            .map(|entry| {
+                let p: Vec<&str> = entry.split(':').collect();
+                assert_eq!(p.len(), 4, "expected luck:slot:sm:cmd in --power-pkgs");
+                (p[0].into(), p[1].into(), p[2].into(), p[3].into())
+            })
+            .collect()
+    } else {
+        vec![
+            ("replace-hand".into(), "know-how".into(), "self-and-perim".into(), "target5".into()),
+            ("draw2-keep3".into(), "deviance".into(), "self-and-perim".into(), "target5".into()),
+            ("draw2-keep3".into(), "deviance".into(), "perim-inhab".into(), "pos3".into()),
+            ("draw2-keep3".into(), "know-how".into(), "perim-inhab".into(), "canon5".into()),
+        ]
+    }
+}
+
+/// Loads already-simulated config IDs from one or more comma-separated JSON wave paths.
+fn load_existing_ids_from_csv(from_wave_path: Option<&Path>) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    let Some(path) = from_wave_path else {
+        return ids;
+    };
+    let s = path.to_string_lossy();
+    for part in s.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(trimmed)
+            .unwrap_or_else(|e| panic!("read existing wave JSON {trimmed}: {e}"));
+        let rows: Vec<V7LabRow> = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("parse existing wave JSON {trimmed}: {e}"));
+        for r in rows {
+            ids.insert(r.id);
+        }
+    }
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn move_first_5p_6p_targets_are_unclamped() {
-        let all3 = schedule_targets("move-first", "all-three");
-        let canon = schedule_targets("move-first", "canonical");
-        let mis = schedule_targets("move-first", "mismatch-only");
-        let phys = schedule_targets("move-first", "physical-only");
+        let all3 = schedule_targets("move-first", "all-three", 0);
+        let canon = schedule_targets("move-first", "canonical", 0);
+        let mis = schedule_targets("move-first", "mismatch-only", 0);
+        let phys = schedule_targets("move-first", "physical-only", 0);
         // 5P: 7 / 8 / 9 / 10
         assert_eq!([all3[5], canon[5], mis[5], phys[5]], [7, 8, 9, 10]);
         // 6P: 8 / 8 / 9 / 10 (clears 4.8 rounds/player gate without clamping to 7)
@@ -1095,6 +1474,9 @@ mod tests {
             sanctuary_mode: "self-and-perim".into(),
             command: "target5".into(),
             rules_weight: 2,
+            know_how_override: String::new(),
+            deck_exhaustion: String::new(),
+            target_offset: 0,
         };
         assert!(!is_coherent_void(&make_ax("canonical", "optional-swap")));
         assert!(!is_coherent_void(&make_ax("mismatch-only", "optional-swap")));
@@ -1117,6 +1499,9 @@ mod tests {
             sanctuary_mode: "self-and-perim".into(),
             command: "target5".into(),
             rules_weight: 6,
+            know_how_override: String::new(),
+            deck_exhaustion: String::new(),
+            target_offset: 0,
         };
         let open_t = make_spec(base.clone()).targets_by_p;
         for bd in ["pm9", "pm18", "pm0"] {
@@ -1124,5 +1509,35 @@ mod tests {
             ax.board = bd.into();
             assert_eq!(make_spec(ax).targets_by_p, open_t, "board {bd} must match Open Table targets");
         }
+    }
+
+    #[test]
+    fn gap1_decoupled_axes_build_expected_rulesets_and_targets() {
+        let ax = V7Axes {
+            board: "open".into(),
+            turn_order: "choice".into(),
+            hazards: "physical-only".into(),
+            void_rule: "optional-swap".into(),
+            hazard_move: "ricochet-walls-stop-void".into(),
+            luck: "replace-hand".into(),
+            sanctuary_slot: "deviance".into(),
+            sanctuary_mode: "self-and-perim".into(),
+            command: "target-pos3".into(),
+            rules_weight: 6,
+            know_how_override: "remove-only".into(),
+            deck_exhaustion: "no-reshuffle-sd".into(),
+            target_offset: 2,
+        };
+        let sp = make_spec(ax);
+        assert_eq!(sp.ruleset.hazard_move_mode, HazardMoveMode::RicochetWallsStopVoid);
+        assert_eq!(sp.ruleset.command_controller, CommandController::TargetPlayer);
+        assert_eq!(sp.ruleset.command_mode, CommandMode::PositionalOnly);
+        assert_eq!(sp.ruleset.command_steps, 3);
+        assert_eq!(sp.ruleset.deviance_mode, DevianceMode::Sanctuary);
+        assert_eq!(sp.ruleset.know_how_mode, KnowHowMode::RemoveOnly);
+        assert_eq!(sp.ruleset.deck_exhaustion_mode, DeckExhaustionMode::SuddenDeathOnly);
+        assert_eq!(sp.targets_by_p[2], 20);
+        assert_eq!(sp.targets_by_p[4], 19);
+        assert_eq!(sp.targets_by_p[6], 17);
     }
 }

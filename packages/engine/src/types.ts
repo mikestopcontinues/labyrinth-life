@@ -413,7 +413,7 @@ export type RulesetConfig = {
   readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3';
   readonly commandMode?: 'canonical' | 'positional-only';
   readonly voidBehavior?: 'replace-goal' | 'keep-goal' | 'optional-swap';
-  readonly hazardMoveMode?: 'stop-on-hazard' | 'ricochet';
+  readonly hazardMoveMode?: 'stop-on-hazard' | 'ricochet' | 'ricochet-walls-stop-void';
   /** Optional board radius cap (e.g. 2 or 3) to test bounded / skyscraper play. */
   readonly boardRadiusLimit: number | null;
   /** Optional list of disabled powers (forced to fizzle) for A/B balance experiments. */
