@@ -293,15 +293,13 @@ pub fn v7_target_points(
         TurnOrderMode::PlayMovePower | TurnOrderMode::PlayThenMove => 0,
         TurnOrderMode::ChoicePerTurn => 1,
     };
-    let haz_adj: i16 = if mismatch_points == 0 {
-        2 // physical-only
-    } else if dead_end_penalty == 0 {
-        1 // mismatch-only
+    let haz_adj: i16 = (if mismatch_points == 0 {
+        2 // no mismatch tax (physical-only / dead-end-only base)
     } else if void_points < 0 {
-        -1 // all-three
+        -1 // all-three (-1) or mismatch-void (-1 + 1 = 0)
     } else {
-        0 // canonical
-    };
+        0 // canonical (0) or mismatch-only (0 + 1 = +1)
+    }) + if dead_end_penalty == 0 { 1 } else { 0 };
     (base + turn_adj + haz_adj).clamp(7, 18)
 }
 

@@ -1280,7 +1280,10 @@ pub fn run_v7_lab(
 
 fn is_coherent_void(ax: &V7Axes) -> bool {
     !(ax.void_rule == "optional-swap"
-        && (ax.hazards == "canonical" || ax.hazards == "mismatch-only"))
+        && matches!(
+            ax.hazards.as_str(),
+            "canonical" | "mismatch-only" | "dead-end-only" | "zero-stakes"
+        ))
 }
 
 /// Promotes Open-Table configs to Wave 2 (`36`: `20 Choice + 8 Play-Move-Power + 8 Move-First`)
