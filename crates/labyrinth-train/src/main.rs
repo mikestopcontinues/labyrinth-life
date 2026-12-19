@@ -160,6 +160,9 @@ enum Commands {
         wave: u8,
         #[arg(long, default_value_t = 24)]
         games: usize,
+        /// Optional override game count for empirically incoherent (0-pt Void + Optional Swap) configs
+        #[arg(long)]
+        incoherent_games: Option<usize>,
         /// Previous wave JSON for Wave 2 / Wave 3 promotion
         #[arg(long)]
         from_wave: Option<PathBuf>,
@@ -366,6 +369,7 @@ fn main() {
             checkpoint,
             wave,
             games,
+            incoherent_games,
             from_wave,
             power_pkgs,
             out,
@@ -375,6 +379,7 @@ fn main() {
                 &net,
                 wave,
                 games,
+                incoherent_games,
                 from_wave.as_deref(),
                 power_pkgs.as_deref(),
                 &out,

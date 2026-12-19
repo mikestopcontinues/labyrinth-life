@@ -8,6 +8,7 @@ use labyrinth_rules::types::{
     HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
     TurnOrderMode, VoidBehavior,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -183,78 +184,101 @@ fn evaluate_v7_config_cell(
 ) -> V7LabRow {
     let club_sym = az_det(net, 32, 1, 0.05);
     let sym_agents = vec![club_sym; players];
-    let r_sym = run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games);
 
     let exp0 = az_det(net, 112, 1, 0.0);
     let clb0 = az_det(net, 32, 1, 0.0);
     let pol0 = az_det(net, 0, 1, 0.0);
 
-    let (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr) =
-        if players == 2 {
-            // Direct head-to-head full-N CRN matches so Expert vs Club and Club vs Policy
-            // are measured cleanly on [-1, 1] without cross-match algebraic cancellation!
-            let r_ec = run_arena_match("crn-ec", &[exp0, clb0], target, ruleset, None, games);
-            let r_cp = run_arena_match("crn-cp", &[clb0, pol0], target, ruleset, None, games);
-            let er = r_ec.avg_rank_scores[0];
-            let cr = 0.5 * (r_ec.avg_rank_scores[1] + r_cp.avg_rank_scores[0]);
-            let pr = r_cp.avg_rank_scores[1];
-            let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
-            let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
-            (er, cr, pr, ec_gap, cp_gap, r_ec.win_rates[0])
-        } else {
-            let mixed_agents: Vec<SeatAgent<'_>> = match players {
-                3 => vec![exp0, clb0, pol0],
-                4 => vec![exp0, clb0, clb0, pol0],
-                5 => vec![exp0, clb0, clb0, pol0, pol0],
-                _ => vec![exp0, exp0, clb0, clb0, pol0, pol0],
-            };
-            let r_mix = run_arena_match("crn-mix", &mixed_agents, target, ruleset, None, games);
-            let (er, cr, pr, wr_ec, max_ec, max_cp) = match players {
-                3 => (
-                    r_mix.avg_rank_scores[0],
-                    r_mix.avg_rank_scores[1],
-                    r_mix.avg_rank_scores[2],
-                    r_mix.win_rates[0] / (r_mix.win_rates[0] + r_mix.win_rates[1]).max(1e-6),
-                    0.50f32,
-                    0.50f32,
-                ),
-                4 => {
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
-                    (
-                        r_mix.avg_rank_scores[0],
-                        c_avg,
-                        r_mix.avg_rank_scores[3],
-                        r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
-                        0.50f32,
-                        0.50f32,
-                    )
+    // Expose symmetric + skill matches concurrently to Rayon's work-stealing pool
+    // (zero change to seeds, RNGs, or aggregation — bit-for-bit identical to serial calls!).
+    let (r_sym, (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr)) =
+        rayon::join(
+            || run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games),
+            || {
+                if players == 2 {
+                    // Direct head-to-head full-N CRN matches so Expert vs Club and Club vs Policy
+                    // are measured cleanly on [-1, 1] without cross-match algebraic cancellation!
+                    let (r_ec, r_cp) = rayon::join(
+                        || run_arena_match("crn-ec", &[exp0, clb0], target, ruleset, None, games),
+                        || run_arena_match("crn-cp", &[clb0, pol0], target, ruleset, None, games),
+                    );
+                    let er = r_ec.avg_rank_scores[0];
+                    let cr = 0.5 * (r_ec.avg_rank_scores[1] + r_cp.avg_rank_scores[0]);
+                    let pr = r_cp.avg_rank_scores[1];
+                    let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
+                    let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
+                    (er, cr, pr, ec_gap, cp_gap, r_ec.win_rates[0])
+                } else {
+                    let mixed_agents: Vec<SeatAgent<'_>> = match players {
+                        3 => vec![exp0, clb0, pol0],
+                        4 => vec![exp0, clb0, clb0, pol0],
+                        5 => vec![exp0, clb0, clb0, pol0, pol0],
+                        _ => vec![exp0, exp0, clb0, clb0, pol0, pol0],
+                    };
+                    let r_mix =
+                        run_arena_match("crn-mix", &mixed_agents, target, ruleset, None, games);
+                    let (er, cr, pr, wr_ec, max_ec, max_cp) = match players {
+                        3 => (
+                            r_mix.avg_rank_scores[0],
+                            r_mix.avg_rank_scores[1],
+                            r_mix.avg_rank_scores[2],
+                            r_mix.win_rates[0]
+                                / (r_mix.win_rates[0] + r_mix.win_rates[1]).max(1e-6),
+                            0.50f32,
+                            0.50f32,
+                        ),
+                        4 => {
+                            let c_avg =
+                                0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
+                            let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                            (
+                                r_mix.avg_rank_scores[0],
+                                c_avg,
+                                r_mix.avg_rank_scores[3],
+                                r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
+                                0.50f32,
+                                0.50f32,
+                            )
+                        }
+                        5 => {
+                            let c_avg =
+                                0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
+                            let p_avg =
+                                0.5 * (r_mix.avg_rank_scores[3] + r_mix.avg_rank_scores[4]);
+                            let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                            (
+                                r_mix.avg_rank_scores[0],
+                                c_avg,
+                                p_avg,
+                                r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
+                                0.375f32,
+                                0.50f32,
+                            )
+                        }
+                        _ => {
+                            let e_avg =
+                                0.5 * (r_mix.avg_rank_scores[0] + r_mix.avg_rank_scores[1]);
+                            let c_avg =
+                                0.5 * (r_mix.avg_rank_scores[2] + r_mix.avg_rank_scores[3]);
+                            let p_avg =
+                                0.5 * (r_mix.avg_rank_scores[4] + r_mix.avg_rank_scores[5]);
+                            let e_wr = 0.5 * (r_mix.win_rates[0] + r_mix.win_rates[1]);
+                            let c_wr = 0.5 * (r_mix.win_rates[2] + r_mix.win_rates[3]);
+                            (
+                                e_avg,
+                                c_avg,
+                                p_avg,
+                                e_wr / (e_wr + c_wr).max(1e-6),
+                                0.40f32,
+                                0.40f32,
+                            )
+                        }
+                    };
+                    // Scale-invariant normalized rank gap in [-1, 1] matching 2P head-to-head scale!
+                    (er, cr, pr, (er - cr) / max_ec, (cr - pr) / max_cp, wr_ec)
                 }
-                5 => {
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                    let p_avg = 0.5 * (r_mix.avg_rank_scores[3] + r_mix.avg_rank_scores[4]);
-                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
-                    (
-                        r_mix.avg_rank_scores[0],
-                        c_avg,
-                        p_avg,
-                        r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
-                        0.375f32,
-                        0.50f32,
-                    )
-                }
-                _ => {
-                    let e_avg = 0.5 * (r_mix.avg_rank_scores[0] + r_mix.avg_rank_scores[1]);
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[2] + r_mix.avg_rank_scores[3]);
-                    let p_avg = 0.5 * (r_mix.avg_rank_scores[4] + r_mix.avg_rank_scores[5]);
-                    let e_wr = 0.5 * (r_mix.win_rates[0] + r_mix.win_rates[1]);
-                    let c_wr = 0.5 * (r_mix.win_rates[2] + r_mix.win_rates[3]);
-                    (e_avg, c_avg, p_avg, e_wr / (e_wr + c_wr).max(1e-6), 0.40f32, 0.40f32)
-                }
-            };
-            // Scale-invariant normalized rank gap in [-1, 1] matching 2P head-to-head scale!
-            (er, cr, pr, (er - cr) / max_ec, (cr - pr) / max_cp, wr_ec)
-        };
+            },
+        );
 
     let fair = 1.0 / (players as f32);
     let max_seat_skew = r_sym
@@ -801,6 +825,7 @@ pub fn run_v7_lab(
     net: &FastNet,
     wave: u8,
     games: usize,
+    incoherent_games: Option<usize>,
     from_wave_path: Option<&Path>,
     top_power_pkgs_csv: Option<&str>,
     out_path: &Path,
@@ -1275,34 +1300,82 @@ pub fn run_v7_lab(
             out_path.display()
         );
     }
-    let mut unsaved_configs = 0usize;
-    for (ci, spec) in specs.iter().enumerate() {
-        let mut ran_any = false;
-        for &p in &p_counts {
-            let tgt = spec.targets_by_p[p];
-            if done_keys.contains(&(spec.id.clone(), p))
-                || existing_from_cells.contains(&(spec.id.clone(), p, tgt))
-            {
-                continue;
-            }
-            ran_any = true;
-            let row = evaluate_v7_config_cell(
-                net,
-                wave,
-                &spec.id,
-                &spec.label,
-                &spec.axes,
-                &spec.ruleset,
-                p,
-                tgt,
-                games,
-            );
+
+    // Flatten remaining `(spec, players)` cells into a worklist and process in parallel chunks
+    // of 24 cells (~8 configs / ~1,200 games in flight) so Rayon work-stealing eliminates
+    // per-match straggler tail stalls while keeping deterministic order & frequent atomic flushes!
+    const PARALLEL_CELL_CHUNK: usize = 24;
+    let pending_jobs: Vec<(usize, usize, i16, usize)> = specs
+        .iter()
+        .enumerate()
+        .flat_map(|(ci, spec)| {
+            let cell_games = effective_cell_games(&spec.axes, games, incoherent_games);
+            p_counts
+                .iter()
+                .filter_map(|&p| {
+                    let tgt = spec.targets_by_p[p];
+                    if done_keys.contains(&(spec.id.clone(), p))
+                        || existing_from_cells.contains(&(spec.id.clone(), p, tgt))
+                    {
+                        None
+                    } else {
+                        Some((ci, p, tgt, cell_games))
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    if let Some(ig) = incoherent_games {
+        let incoh_jobs = pending_jobs
+            .iter()
+            .filter(|&&(ci, _, _, _)| !is_coherent_void(&specs[ci].axes))
+            .count();
+        println!(
+            "  Flattened parallel scheduler: {} pending cells (chunk={}, coherent={}g, incoherent={}g on {} cells)",
+            pending_jobs.len(),
+            PARALLEL_CELL_CHUNK,
+            games,
+            ig,
+            incoh_jobs
+        );
+    } else {
+        println!(
+            "  Flattened parallel scheduler: {} pending cells (chunk={}, {}g/match)",
+            pending_jobs.len(),
+            PARALLEL_CELL_CHUNK,
+            games
+        );
+    }
+
+    for chunk in pending_jobs.chunks(PARALLEL_CELL_CHUNK) {
+        let chunk_rows: Vec<(usize, i16, V7LabRow)> = chunk
+            .par_iter()
+            .map(|&(ci, p, tgt, cell_games)| {
+                let spec = &specs[ci];
+                let row = evaluate_v7_config_cell(
+                    net,
+                    wave,
+                    &spec.id,
+                    &spec.label,
+                    &spec.axes,
+                    &spec.ruleset,
+                    p,
+                    tgt,
+                    cell_games,
+                );
+                (ci, tgt, row)
+            })
+            .collect();
+
+        for (ci, tgt, row) in chunk_rows {
+            let spec = &specs[ci];
             println!(
                 "  [{:>3}/{}] {:<48} {}P T={:<2} | P:{:>4.1} [Sk:{:>2.0} Pc:{:>2.0} Ar:{:>2.0} Fr:{:>2.0}] {} | {:>4.1}t(p95:{:>2.0}) SD:{:>2.0}% | ΔE/C:{:+.2} | VLive:{:.1} DEd:{:.1} Loss:{:.0}%",
                 ci + 1,
                 specs.len(),
                 &spec.id[..spec.id.len().min(48)],
-                p,
+                row.players,
                 tgt,
                 row.pareto_mean,
                 row.pillar_skill,
@@ -1318,22 +1391,23 @@ pub fn run_v7_lab(
                 row.dead_end_dodge_rate,
                 row.unclamped_punished_turn_rate * 100.0
             );
-            done_keys.insert((spec.id.clone(), p));
+            done_keys.insert((row.id.clone(), row.players));
             rows.push(row);
         }
-        if ran_any {
-            unsaved_configs += 1;
-        }
-        // Crash-safe atomic incremental flush every 4 completed configs (and at end)!
-        if unsaved_configs >= 4 || (unsaved_configs > 0 && ci + 1 == specs.len()) {
-            atomic_write_json(out_path, &rows);
-            unsaved_configs = 0;
-        }
+        // Crash-safe atomic flush after every parallel chunk!
+        atomic_write_json(out_path, &rows);
     }
-    if unsaved_configs > 0 || !out_path.exists() {
+    if !out_path.exists() {
         atomic_write_json(out_path, &rows);
     }
     println!("Saved v7 Lab JSON -> {}", out_path.display());
+}
+
+fn effective_cell_games(ax: &V7Axes, games: usize, incoherent_games: Option<usize>) -> usize {
+    match incoherent_games {
+        Some(ig) if !is_coherent_void(ax) => ig.max(1),
+        _ => games,
+    }
 }
 
 fn is_coherent_void(ax: &V7Axes) -> bool {
@@ -1628,5 +1702,33 @@ mod tests {
         assert_eq!(sp.targets_by_p[2], 20);
         assert_eq!(sp.targets_by_p[4], 19);
         assert_eq!(sp.targets_by_p[6], 17);
+    }
+
+    #[test]
+    fn incoherent_games_override_only_applies_to_incoherent_configs() {
+        let mut ax = V7Axes {
+            board: "open".into(),
+            turn_order: "choice".into(),
+            hazards: "canonical".into(),
+            void_rule: "optional-swap".into(),
+            hazard_move: "stop".into(),
+            luck: "draw2-keep3".into(),
+            sanctuary_slot: "none".into(),
+            sanctuary_mode: "none".into(),
+            command: "canon5".into(),
+            rules_weight: 0,
+            know_how_override: String::new(),
+            deck_exhaustion: String::new(),
+            target_offset: 0,
+        };
+        assert_eq!(effective_cell_games(&ax, 24, None), 24);
+        assert_eq!(effective_cell_games(&ax, 24, Some(8)), 8);
+
+        ax.void_rule = "auto-replace".into();
+        assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
+
+        ax.void_rule = "optional-swap".into();
+        ax.hazards = "physical-only".into();
+        assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
     }
 }
