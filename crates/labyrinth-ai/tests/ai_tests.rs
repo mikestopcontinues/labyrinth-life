@@ -294,3 +294,250 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
     assert_eq!(af[7][29], 0.0, "Active Sanctuary power must NOT set sabotage flag a[29]");
     assert_eq!(af[7][96 + Power::KnowHow.index()], 1.0, "a[96..112] must set power identity one-hot");
 }
+
+#[test]
+fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
+    use labyrinth_ai::encoder::{encode_actions, get_candidate_actions};
+    use labyrinth_ai::heuristic::{
+        count_board_goal_matches, evaluate_move_outlook, measure_safe_runway,
+        opponent_threat_weight,
+    };
+    use labyrinth_rules::engine::{
+        apply_action, create_game, get_acting_player_index, get_legal_actions,
+    };
+    use labyrinth_rules::types::{
+        DevianceMode, GameAction, GamePhase, HazardMoveMode, KnowHowMode, LuckMode, PlacedCard,
+        PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    };
+
+    let configs: Vec<(usize, RulesetConfig)> = vec![
+        (2, {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r
+        }),
+        (4, {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
+            r.void_behavior = VoidBehavior::ReplaceGoal;
+            r.deviance_mode = DevianceMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
+            r.luck_mode = LuckMode::Draw2Keep3;
+            r
+        }),
+        (6, {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r.know_how_mode = KnowHowMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
+            r
+        }),
+        (4, {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
+            r.hazard_move_mode = HazardMoveMode::StopOnHazard;
+            r.void_behavior = VoidBehavior::KeepGoal;
+            r
+        }),
+        (6, {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.playmat_rim_mode = PlaymatRimMode::NoLoops;
+            r.turn_order_mode = TurnOrderMode::PlayThenMove;
+            r.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
+            r
+        }),
+    ];
+
+    let mut checked_states = 0usize;
+    let mut checked_playcard_actions = 0usize;
+    let mut checked_logic_actions = 0usize;
+    let mut rng = 0x1234_5678u32;
+
+    for (ci, (np, rs)) in configs.into_iter().enumerate() {
+        for game_i in 0..4 {
+            let mut state = create_game(
+                &format!("layer2a-parity-{ci}-{game_i}"),
+                np,
+                7,
+                rs.clone(),
+                None,
+            );
+            for _step in 0..160 {
+                if matches!(state.phase, GamePhase::GameOver { .. }) {
+                    break;
+                }
+                let mut r_copy = rng;
+                let cands = get_candidate_actions(&state, &mut r_copy);
+                assert!(!cands.is_empty());
+                // Check uniqueness of candidate actions
+                for i in 0..cands.len() {
+                    for j in (i + 1)..cands.len() {
+                        assert_ne!(cands[i], cands[j], "duplicate candidate action");
+                    }
+                }
+                let enc_fast = encode_actions(&state, &cands);
+
+                // Verify PlayCard (empty hex) and PowerLogic fast-paths match unpruned board-clone reference bit-for-bit!
+                let actor_id =
+                    get_acting_player_index(&state).unwrap_or(state.active_player_index);
+                let steps = state.ruleset.steps_per_move;
+                let mut out_before = [0.0f32; 6];
+                let mut rw_before = [0.0f32; 6];
+                let mut opp_w = [0.0f32; 6];
+                let mut opp_w_sum = 0.0f32;
+                let my_score = state.players[actor_id as usize].score;
+                for p in &state.players {
+                    let i = p.id as usize;
+                    if let Some(ex) = p.explorer {
+                        out_before[i] = evaluate_move_outlook(&state, p.id, ex, steps, true, 2);
+                        rw_before[i] = measure_safe_runway(&state, ex, steps) as f32;
+                    }
+                    if p.id != actor_id {
+                        let w = opponent_threat_weight(&state, p, my_score);
+                        opp_w[i] = w;
+                        opp_w_sum += w;
+                    }
+                }
+                let inv_opp_w = if opp_w_sum > 1e-6 { 1.0 / opp_w_sum } else { 0.0 };
+
+                for (ai_idx, &act) in cands.iter().enumerate() {
+                    match act {
+                        GameAction::PlayCard {
+                            card_id,
+                            coord,
+                            rotation,
+                        } if !state.board.contains_key(&coord) => {
+                            checked_playcard_actions += 1;
+                            let mut ref_state = state.clone();
+                            ref_state.board.insert(
+                                coord,
+                                PlacedCard {
+                                    card_id,
+                                    coord,
+                                    rotation,
+                                    under_stack: Vec::new(),
+                                },
+                            );
+                            let mut w_od = 0.0f32;
+                            let mut w_rd = 0.0f32;
+                            for p in &state.players {
+                                let pi = p.id as usize;
+                                let (od, rd) = if let Some(ex) = p.explorer {
+                                    let oa =
+                                        evaluate_move_outlook(&ref_state, p.id, ex, steps, true, 2);
+                                    let ra = measure_safe_runway(&ref_state, ex, steps) as f32;
+                                    (
+                                        ((oa - out_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                                        ((ra - rw_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                                    )
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                if p.id == actor_id {
+                                    assert_eq!(
+                                        enc_fast[ai_idx][50], od,
+                                        "PlayCard actor outlook delta mismatch at {coord:?}"
+                                    );
+                                    assert_eq!(
+                                        enc_fast[ai_idx][51], rd,
+                                        "PlayCard actor runway delta mismatch at {coord:?}"
+                                    );
+                                } else {
+                                    w_od += opp_w[pi] * od;
+                                    w_rd += opp_w[pi] * rd;
+                                }
+                            }
+                            assert_eq!(
+                                enc_fast[ai_idx][62],
+                                (w_od * inv_opp_w).clamp(-1.5, 1.5),
+                                "PlayCard weighted opp outlook mismatch"
+                            );
+                            assert_eq!(
+                                enc_fast[ai_idx][63],
+                                (w_rd * inv_opp_w).clamp(-1.0, 1.0),
+                                "PlayCard weighted opp runway mismatch"
+                            );
+                            let _ = count_board_goal_matches(&ref_state, &ref_state.players[actor_id as usize]);
+                        }
+                        GameAction::PowerLogic { coord, rotation }
+                            if state.board.contains_key(&coord)
+                                && !state.sudden_death
+                                && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
+                        {
+                            checked_logic_actions += 1;
+                            let mut ref_state = state.clone();
+                            ref_state.board.get_mut(&coord).unwrap().rotation = rotation;
+                            let mut w_od = 0.0f32;
+                            let mut w_rd = 0.0f32;
+                            for p in &state.players {
+                                let pi = p.id as usize;
+                                let (od, rd) = if let Some(ex) = p.explorer {
+                                    let oa =
+                                        evaluate_move_outlook(&ref_state, p.id, ex, steps, true, 2);
+                                    let ra = measure_safe_runway(&ref_state, ex, steps) as f32;
+                                    (
+                                        ((oa - out_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                                        ((ra - rw_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                                    )
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                if p.id == actor_id {
+                                    assert_eq!(
+                                        enc_fast[ai_idx][50], od,
+                                        "PowerLogic actor outlook delta mismatch"
+                                    );
+                                    assert_eq!(
+                                        enc_fast[ai_idx][51], rd,
+                                        "PowerLogic actor runway delta mismatch"
+                                    );
+                                } else {
+                                    w_od += opp_w[pi] * od;
+                                    w_rd += opp_w[pi] * rd;
+                                }
+                            }
+                            assert_eq!(
+                                enc_fast[ai_idx][62],
+                                (w_od * inv_opp_w).clamp(-1.5, 1.5),
+                                "PowerLogic weighted opp outlook mismatch"
+                            );
+                            assert_eq!(
+                                enc_fast[ai_idx][63],
+                                (w_rd * inv_opp_w).clamp(-1.0, 1.0),
+                                "PowerLogic weighted opp runway mismatch"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+
+                checked_states += 1;
+                let (ns, r) = labyrinth_deck::next_rng(rng);
+                rng = ns;
+                let legal = get_legal_actions(&state, 360);
+                // Prefer PowerLogic if available to guarantee coverage
+                let pick = legal
+                    .iter()
+                    .copied()
+                    .find(|a| matches!(a, GameAction::ChoosePower { power: Power::Logic }))
+                    .unwrap_or_else(|| cands[((r * cands.len() as f64) as usize).min(cands.len() - 1)]);
+                state = apply_action(&state, pick).expect("valid action");
+            }
+        }
+    }
+
+    assert!(checked_states >= 1000, "checked only {checked_states} states");
+    assert!(
+        checked_playcard_actions >= 2000,
+        "checked only {checked_playcard_actions} PlayCard actions"
+    );
+    assert!(
+        checked_logic_actions >= 50,
+        "checked only {checked_logic_actions} PowerLogic actions"
+    );
+}

@@ -2,7 +2,9 @@ use labyrinth_deck::next_rng;
 use labyrinth_rules::engine::{
     apply_action, get_acting_player_index, get_legal_actions, shares_power_with_goal,
 };
-use labyrinth_rules::graph::{StepOutcome, step_explorer};
+use labyrinth_rules::graph::{
+    BoardOverlay, HexFootprint, StepOutcome, step_explorer_with_overlay,
+};
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_rules::types::{
     CommandMode, ExplorerState, GameAction, GamePhase, GameState, HazardMoveMode, HexCoord,
@@ -42,16 +44,48 @@ pub fn power_base_utility(power: Power) -> f32 {
 /// Measures how many safe steps (0..=max_steps) an explorer can advance without hitting
 /// a dead-end or void along their best branch.
 pub fn measure_safe_runway(state: &GameState, explorer: ExplorerState, max_steps: u8) -> u8 {
+    measure_safe_runway_with_overlay(state, explorer, max_steps, None, None)
+}
+
+/// Overlay- and footprint-aware variant of `measure_safe_runway`.
+pub fn measure_safe_runway_with_overlay(
+    state: &GameState,
+    explorer: ExplorerState,
+    max_steps: u8,
+    overlay: Option<BoardOverlay>,
+    mut footprint: Option<&mut HexFootprint>,
+) -> u8 {
     if max_steps == 0 {
         return 0;
     }
     let playmat_radius = state.ruleset.effective_playmat_spec();
-    match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
+    match step_explorer_with_overlay(
+        &state.board,
+        &state.cards,
+        explorer,
+        playmat_radius,
+        overlay,
+        footprint.as_deref_mut(),
+    ) {
         StepOutcome::DeadEnd | StepOutcome::Void => 0,
-        StepOutcome::Move { next, .. } => 1 + measure_safe_runway(state, next, max_steps - 1),
+        StepOutcome::Move { next, .. } => {
+            1 + measure_safe_runway_with_overlay(state, next, max_steps - 1, overlay, footprint)
+        }
         StepOutcome::Choice { options } => {
-            let a = measure_safe_runway(state, options[0].next, max_steps - 1);
-            let b = measure_safe_runway(state, options[1].next, max_steps - 1);
+            let a = measure_safe_runway_with_overlay(
+                state,
+                options[0].next,
+                max_steps - 1,
+                overlay,
+                footprint.as_deref_mut(),
+            );
+            let b = measure_safe_runway_with_overlay(
+                state,
+                options[1].next,
+                max_steps - 1,
+                overlay,
+                footprint,
+            );
             1 + a.max(b)
         }
     }
@@ -74,9 +108,42 @@ pub fn evaluate_move_outlook(
         maximize,
         post_move_runway_steps,
         false,
+        None,
+        None,
+        None,
     )
 }
 
+/// Zero-clone overlay & footprint-recording variant of `evaluate_move_outlook`.
+/// When `board_goal_matches` is `Some(m)`, uses `m` for `VoidBehavior` checks without
+/// re-scanning `state.board` (required when `overlay` adds a new card to an empty hex).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_move_outlook_with_overlay(
+    state: &GameState,
+    player_id: PlayerId,
+    explorer: ExplorerState,
+    steps: u8,
+    maximize: bool,
+    post_move_runway_steps: u8,
+    overlay: Option<BoardOverlay>,
+    board_goal_matches: Option<u32>,
+    footprint: Option<&mut HexFootprint>,
+) -> f32 {
+    evaluate_move_outlook_inner(
+        state,
+        player_id,
+        explorer,
+        steps,
+        maximize,
+        post_move_runway_steps,
+        false,
+        overlay,
+        board_goal_matches,
+        footprint,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn evaluate_move_outlook_inner(
     state: &GameState,
     player_id: PlayerId,
@@ -85,12 +152,21 @@ fn evaluate_move_outlook_inner(
     maximize: bool,
     post_move_runway_steps: u8,
     goal_invalidated: bool,
+    overlay: Option<BoardOverlay>,
+    board_goal_matches: Option<u32>,
+    mut footprint: Option<&mut HexFootprint>,
 ) -> f32 {
     if steps == 0 {
         if post_move_runway_steps == 0 {
             return 0.0;
         }
-        let runway = measure_safe_runway(state, explorer, post_move_runway_steps) as f32;
+        let runway = measure_safe_runway_with_overlay(
+            state,
+            explorer,
+            post_move_runway_steps,
+            overlay,
+            footprint,
+        ) as f32;
         let max_r = post_move_runway_steps as f32;
         let safety_ratio = runway / max_r;
         let hazard_penalty = if runway < 2.0 {
@@ -142,11 +218,24 @@ fn evaluate_move_outlook_inner(
             mismatch_pts
         }
     };
+    let card_id_at = |c: HexCoord| -> labyrinth_deck::CardId {
+        match overlay {
+            Some(ov) if ov.coord == c => ov.card_id,
+            _ => state.board[&c].card_id,
+        }
+    };
     let flipped = ExplorerState {
         pos: explorer.pos,
         facing: explorer.facing.flip(),
     };
-    match step_explorer(&state.board, &state.cards, explorer, playmat_radius) {
+    match step_explorer_with_overlay(
+        &state.board,
+        &state.cards,
+        explorer,
+        playmat_radius,
+        overlay,
+        footprint.as_deref_mut(),
+    ) {
         StepOutcome::DeadEnd => {
             let rem = if ricochet_wall && steps > 1 { steps - 1 } else { 0 };
             let after = evaluate_move_outlook_inner(
@@ -157,6 +246,9 @@ fn evaluate_move_outlook_inner(
                 maximize,
                 post_move_runway_steps,
                 goal_invalidated,
+                overlay,
+                board_goal_matches,
+                footprint,
             );
             // Under StopOnHazard, forfeiting remaining movement steps carries a real tempo cost
             // so step-1 DeadEnd crashes never outscore safe forward movement!
@@ -174,11 +266,13 @@ fn evaluate_move_outlook_inner(
                 match state.ruleset.void_behavior {
                     VoidBehavior::KeepGoal => 0.0,
                     VoidBehavior::OptionalSwap => {
-                        let goal_matches = count_board_goal_matches(state, player);
+                        let goal_matches = board_goal_matches
+                            .unwrap_or_else(|| count_board_goal_matches(state, player));
                         if goal_matches <= 1 { 0.25 } else { 0.0 }
                     }
                     VoidBehavior::ReplaceGoal => {
-                        let goal_matches = count_board_goal_matches(state, player);
+                        let goal_matches = board_goal_matches
+                            .unwrap_or_else(|| count_board_goal_matches(state, player));
                         if goal_matches <= 1 { 0.25 } else { -0.85 }
                     }
                 }
@@ -194,6 +288,9 @@ fn evaluate_move_outlook_inner(
                 maximize,
                 post_move_runway_steps,
                 next_invalid,
+                overlay,
+                board_goal_matches,
+                footprint,
             );
             let tempo_pen = if !ricochet_void {
                 -0.22 * (steps.saturating_sub(1) as f32)
@@ -206,7 +303,7 @@ fn evaluate_move_outlook_inner(
             next,
             entered_coord,
         } => {
-            let gain = entered_coord.map_or(0.0, |c| step_tile_ev(state.board[&c].card_id));
+            let gain = entered_coord.map_or(0.0, |c| step_tile_ev(card_id_at(c)));
             gain + evaluate_move_outlook_inner(
                 state,
                 player_id,
@@ -215,6 +312,9 @@ fn evaluate_move_outlook_inner(
                 maximize,
                 post_move_runway_steps,
                 goal_invalidated,
+                overlay,
+                board_goal_matches,
+                footprint,
             )
         }
         StepOutcome::Choice { options } => {
@@ -226,7 +326,7 @@ fn evaluate_move_outlook_inner(
             for opt in options {
                 let gain = opt
                     .entered_coord
-                    .map_or(0.0, |c| step_tile_ev(state.board[&c].card_id));
+                    .map_or(0.0, |c| step_tile_ev(card_id_at(c)));
                 let total = gain
                     + evaluate_move_outlook_inner(
                         state,
@@ -236,6 +336,9 @@ fn evaluate_move_outlook_inner(
                         maximize,
                         post_move_runway_steps,
                         goal_invalidated,
+                        overlay,
+                        board_goal_matches,
+                        footprint.as_deref_mut(),
                     );
                 if (maximize && total > best) || (!maximize && total < best) {
                     best = total;
@@ -373,15 +476,17 @@ pub fn evaluate_state_for_player(
     value
 }
 
-pub fn prune_candidate_actions(
+/// Index-returning variant of `prune_candidate_actions` (avoids cloning `actions` when
+/// `get_candidate_actions` scores non-placement phases). Bit-identical RNG & sort order.
+pub fn prune_candidate_indices(
     state: &GameState,
-    actions: Vec<GameAction>,
+    actions: &[GameAction],
     limit: usize,
     rng_state: &mut u32,
     actor_id: PlayerId,
-) -> Vec<GameAction> {
+) -> Vec<usize> {
     if actions.len() <= limit {
-        return actions;
+        return (0..actions.len()).collect();
     }
 
     let my_coord = state.players[actor_id as usize]
@@ -402,29 +507,34 @@ pub fn prune_candidate_actions(
         }
     }
 
-    let mut anchors: Vec<HexCoord> = Vec::with_capacity(6);
+    let mut anchors = [HexCoord::ORIGIN; 6];
+    let mut n_anchors = 0usize;
     if let Some(c) = my_coord {
-        anchors.push(c);
+        anchors[n_anchors] = c;
+        n_anchors += 1;
     }
     if let Some(c) = leader_coord {
-        if !anchors.contains(&c) {
-            anchors.push(c);
+        if !anchors[..n_anchors].contains(&c) {
+            anchors[n_anchors] = c;
+            n_anchors += 1;
         }
     }
     for p in &state.players {
         if let Some(ex) = p.explorer {
-            if !anchors.contains(&ex.pos.coord) {
-                anchors.push(ex.pos.coord);
+            if n_anchors < 6 && !anchors[..n_anchors].contains(&ex.pos.coord) {
+                anchors[n_anchors] = ex.pos.coord;
+                n_anchors += 1;
             }
         }
     }
+    let anchor_slice = &anchors[..n_anchors];
 
     let min_dist = |coord: HexCoord| -> f32 {
-        if anchors.is_empty() {
+        if anchor_slice.is_empty() {
             return 5.0;
         }
         let mut best = f32::INFINITY;
-        for (i, &a) in anchors.iter().enumerate() {
+        for (i, &a) in anchor_slice.iter().enumerate() {
             let d = (hex_distance(coord, a) as f32) + if i >= 2 { 0.6 } else { 0.0 };
             if d < best {
                 best = d;
@@ -433,9 +543,10 @@ pub fn prune_candidate_actions(
         best
     };
 
-    let mut scored: Vec<(GameAction, f32)> = actions
-        .into_iter()
-        .map(|a| {
+    let mut scored: Vec<(usize, f32)> = actions
+        .iter()
+        .enumerate()
+        .map(|(idx, &a)| {
             let (ns, r) = next_rng(*rng_state);
             *rng_state = ns;
             let mut priority = (r as f32) * 0.45;
@@ -457,13 +568,27 @@ pub fn prune_candidate_actions(
                 }
                 _ => {}
             }
-            (a, priority)
+            (idx, priority)
         })
         .collect();
 
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     scored.truncate(limit);
-    scored.into_iter().map(|(a, _)| a).collect()
+    scored.into_iter().map(|(idx, _)| idx).collect()
+}
+
+pub fn prune_candidate_actions(
+    state: &GameState,
+    actions: Vec<GameAction>,
+    limit: usize,
+    rng_state: &mut u32,
+    actor_id: PlayerId,
+) -> Vec<GameAction> {
+    if actions.len() <= limit {
+        return actions;
+    }
+    let indices = prune_candidate_indices(state, &actions, limit, rng_state, actor_id);
+    indices.into_iter().map(|i| actions[i]).collect()
 }
 
 fn pick_best_by_score<F>(

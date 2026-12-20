@@ -1,22 +1,22 @@
 use crate::heuristic::{
-    count_board_goal_matches, evaluate_move_outlook, measure_safe_runway, opponent_threat_weight,
-    prune_candidate_actions,
+    count_board_goal_matches, evaluate_move_outlook, evaluate_move_outlook_with_overlay,
+    measure_safe_runway, measure_safe_runway_with_overlay, opponent_threat_weight,
+    prune_candidate_indices,
 };
 use labyrinth_deck::TileType;
 use labyrinth_rules::engine::{
     active_goal_power_mask, apply_action, get_acting_player_index, get_legal_actions,
     is_coord_perimeter_shielded, is_player_sabotage_protected, shares_power_with_goal,
 };
-use labyrinth_rules::graph::{step_explorer, StepOutcome};
-use labyrinth_rules::hex::{hex_distance, neighbor_coord, ALL_EDGES, INFINITE_PLAYMAT_RADIUS};
+use labyrinth_rules::graph::{BoardOverlay, HexFootprint, StepOutcome, step_explorer};
+use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
 use labyrinth_rules::types::{
     AvatarAbility, CommandController, CommandMode, ConnectivityMode, DeadlockMode,
     DeckExhaustionMode, DevianceMode, Facing, GameAction, GamePhase, GameState, HazardMoveMode,
-    HexCoord, KnowHowMode, LuckMode, PlacedCard, PlacementOverflowMode, PlayerId, PlaymatRimMode,
-    Power, PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice,
-    TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    HexCoord, KnowHowMode, LuckMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power,
+    PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
+    VoidBehavior, VoidOnEmptyDeck,
 };
-use std::collections::HashSet;
 
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
@@ -636,17 +636,30 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
     if raw.len() <= MAX_CANDIDATE_ACTIONS {
         return raw;
     }
+    debug_assert!(raw.len() <= 384, "raw_limit must fit in [u64; 6] bitmask");
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
     let mut det_rng = 0x9E37_79B9u32 ^ state.turn.wrapping_mul(0x85EB_CA6B);
 
     let mut selected = Vec::with_capacity(MAX_CANDIDATE_ACTIONS);
-    let mut seen: HashSet<GameAction> = HashSet::with_capacity(MAX_CANDIDATE_ACTIONS * 2);
+    // Stack bitmask over `raw` indices (6 * 64 = 384 >= raw_limit = 360) — zero heap allocation!
+    let mut seen_idx = [0u64; 6];
+    let mark_idx = |seen: &mut [u64; 6], idx: usize| -> bool {
+        let word = idx >> 6;
+        let bit = 1u64 << (idx & 63);
+        if (seen[word] & bit) != 0 {
+            false
+        } else {
+            seen[word] |= bit;
+            true
+        }
+    };
+    let is_seen = |seen: &[u64; 6], idx: usize| -> bool { (seen[idx >> 6] & (1u64 << (idx & 63))) != 0 };
 
-    for &a in &raw {
+    for (idx, &a) in raw.iter().enumerate() {
         if matches!(
             a,
             GameAction::UseAvatarAbility | GameAction::ChooseTurnOrder { .. }
-        ) && seen.insert(a)
+        ) && mark_idx(&mut seen_idx, idx)
         {
             selected.push(a);
         }
@@ -656,56 +669,127 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         state.phase,
         GamePhase::PlayCard { .. } | GamePhase::SetupPlace { .. }
     ) {
-        let mut by_card: Vec<(labyrinth_deck::CardId, Vec<GameAction>)> = Vec::with_capacity(6);
-        for &a in &raw {
+        // `get_legal_actions` emits all placements for each hand card contiguously.
+        // Track contiguous ranges on the stack (up to 8 hand cards); fall back only if non-contiguous.
+        let mut ranges = [(0u16, 0usize, 0usize); 8];
+        let mut n_ranges = 0usize;
+        let mut contiguous = true;
+        for (idx, &a) in raw.iter().enumerate() {
             if let GameAction::PlayCard { card_id, .. } | GameAction::SetupPlace { card_id, .. } = a
             {
-                if let Some((_, list)) = by_card.iter_mut().find(|(cid, _)| *cid == card_id) {
-                    list.push(a);
+                if n_ranges > 0 && ranges[n_ranges - 1].0 == card_id && ranges[n_ranges - 1].2 == idx
+                {
+                    ranges[n_ranges - 1].2 = idx + 1;
+                } else if n_ranges < 8 && !ranges[..n_ranges].iter().any(|r| r.0 == card_id) {
+                    ranges[n_ranges] = (card_id, idx, idx + 1);
+                    n_ranges += 1;
                 } else {
-                    by_card.push((card_id, vec![a]));
+                    contiguous = false;
+                    break;
                 }
             }
         }
-        let n_cards = by_card.len().max(1);
-        let budget = MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len());
-        let per_card = (budget / n_cards).max(1);
-        let mut extra_budget = budget.saturating_sub(per_card * n_cards);
-        for (_, list) in by_card {
-            let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
-            let near_take = ((take * 3) / 4).max(1).min(list.len());
-            for &a in &list[..near_take] {
-                if selected.len() < MAX_CANDIDATE_ACTIONS && seen.insert(a) {
-                    selected.push(a);
+
+        if contiguous {
+            let n_cards = n_ranges.max(1);
+            let budget = MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len());
+            let per_card = (budget / n_cards).max(1);
+            let mut extra_budget = budget.saturating_sub(per_card * n_cards);
+            for &(_, start, end) in &ranges[..n_ranges] {
+                let len = end - start;
+                let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
+                let near_take = ((take * 3) / 4).max(1).min(len);
+                for idx in start..(start + near_take) {
+                    if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
+                        selected.push(raw[idx]);
+                    }
+                }
+                let rem_take = take.saturating_sub(near_take);
+                if rem_take > 0 && len > near_take {
+                    let tail_start = start + near_take;
+                    let tail_len = len - near_take;
+                    let step = (tail_len as f32) / (rem_take as f32);
+                    for k in 0..rem_take.min(tail_len) {
+                        let idx = tail_start + ((k as f32) * step).floor() as usize;
+                        if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
+                            selected.push(raw[idx]);
+                        }
+                    }
                 }
             }
-            let rem_take = take.saturating_sub(near_take);
-            if rem_take > 0 && list.len() > near_take {
-                let tail = &list[near_take..];
-                let step = (tail.len() as f32) / (rem_take as f32);
-                for k in 0..rem_take.min(tail.len()) {
-                    let a = tail[((k as f32) * step).floor() as usize];
-                    if selected.len() < MAX_CANDIDATE_ACTIONS && seen.insert(a) {
-                        selected.push(a);
+        } else {
+            let mut by_card: Vec<(labyrinth_deck::CardId, Vec<usize>)> = Vec::with_capacity(6);
+            for (idx, &a) in raw.iter().enumerate() {
+                if let GameAction::PlayCard { card_id, .. }
+                | GameAction::SetupPlace { card_id, .. } = a
+                {
+                    if let Some((_, list)) = by_card.iter_mut().find(|(cid, _)| *cid == card_id) {
+                        list.push(idx);
+                    } else {
+                        by_card.push((card_id, vec![idx]));
+                    }
+                }
+            }
+            let n_cards = by_card.len().max(1);
+            let budget = MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len());
+            let per_card = (budget / n_cards).max(1);
+            let mut extra_budget = budget.saturating_sub(per_card * n_cards);
+            for (_, list) in by_card {
+                let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
+                let near_take = ((take * 3) / 4).max(1).min(list.len());
+                for &idx in &list[..near_take] {
+                    if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
+                        selected.push(raw[idx]);
+                    }
+                }
+                let rem_take = take.saturating_sub(near_take);
+                if rem_take > 0 && list.len() > near_take {
+                    let tail = &list[near_take..];
+                    let step = (tail.len() as f32) / (rem_take as f32);
+                    for k in 0..rem_take.min(tail.len()) {
+                        let idx = tail[((k as f32) * step).floor() as usize];
+                        if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
+                            selected.push(raw[idx]);
+                        }
                     }
                 }
             }
         }
     } else {
         let tactical_cap = 48usize.min(MAX_CANDIDATE_ACTIONS.saturating_sub(selected.len()));
-        let tactical =
-            prune_candidate_actions(state, raw.clone(), tactical_cap, &mut det_rng, actor_id);
-        for a in tactical {
+        let tactical_indices =
+            prune_candidate_indices(state, &raw, tactical_cap, &mut det_rng, actor_id);
+        for idx in tactical_indices {
             if selected.len() >= MAX_CANDIDATE_ACTIONS {
                 break;
             }
-            if seen.insert(a) {
-                selected.push(a);
+            if mark_idx(&mut seen_idx, idx) {
+                selected.push(raw[idx]);
             }
         }
     }
 
-    let mut seen_cards = HashSet::new();
+    // Stack bitmask for CardId < 256 (standard deck is 1..=120)
+    let mut seen_cards = [0u64; 4];
+    let mut extra_seen_cards: Vec<labyrinth_deck::CardId> = Vec::new();
+    let mut mark_card = |cid: labyrinth_deck::CardId| -> bool {
+        let c = cid as usize;
+        if c < 256 {
+            let w = c >> 6;
+            let b = 1u64 << (c & 63);
+            if (seen_cards[w] & b) != 0 {
+                false
+            } else {
+                seen_cards[w] |= b;
+                true
+            }
+        } else if extra_seen_cards.contains(&cid) {
+            false
+        } else {
+            extra_seen_cards.push(cid);
+            true
+        }
+    };
     for &a in &selected {
         if let GameAction::PlayCard { card_id, .. }
         | GameAction::SetupPlace { card_id, .. }
@@ -714,10 +798,10 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             ..
         } = a
         {
-            seen_cards.insert(card_id);
+            mark_card(card_id);
         }
     }
-    for &a in &raw {
+    for (idx, &a) in raw.iter().enumerate() {
         if selected.len() >= MAX_CANDIDATE_ACTIONS {
             break;
         }
@@ -728,22 +812,29 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             ..
         } = a
         {
-            if seen_cards.insert(card_id) && seen.insert(a) {
+            if mark_card(card_id) && mark_idx(&mut seen_idx, idx) {
                 selected.push(a);
             }
         }
     }
 
     if selected.len() < MAX_CANDIDATE_ACTIONS {
-        let remaining: Vec<GameAction> = raw.into_iter().filter(|a| !seen.contains(a)).collect();
+        let mut rem_indices = [0u16; 384];
+        let mut rem_len = 0usize;
+        for idx in 0..raw.len() {
+            if !is_seen(&seen_idx, idx) {
+                rem_indices[rem_len] = idx as u16;
+                rem_len += 1;
+            }
+        }
         let need = MAX_CANDIDATE_ACTIONS - selected.len();
-        if !remaining.is_empty() {
-            let step = (remaining.len() as f32) / (need as f32);
-            for k in 0..need.min(remaining.len()) {
+        if rem_len > 0 {
+            let step = (rem_len as f32) / (need as f32);
+            for k in 0..need.min(rem_len) {
                 let pick = ((k as f32) * step).floor() as usize;
-                let a = remaining[pick.min(remaining.len() - 1)];
-                if seen.insert(a) {
-                    selected.push(a);
+                let idx = rem_indices[pick.min(rem_len - 1)] as usize;
+                if mark_idx(&mut seen_idx, idx) {
+                    selected.push(raw[idx]);
                 }
             }
         }
@@ -790,15 +881,16 @@ fn action_kind_index(action: GameAction) -> usize {
 
 #[inline]
 fn preview_playcard_powers(
-    next: &GameState,
+    state: &GameState,
     actor_id: PlayerId,
     card_id: labyrinth_deck::CardId,
     t1_opt: Option<PlayerId>,
     hand_len_after: usize,
+    board_len_after: usize,
 ) -> [f32; 4] {
-    let card = next.card(card_id);
-    let me = &next.players[actor_id as usize];
-    let rs = &next.ruleset;
+    let card = state.card(card_id);
+    let me = &state.players[actor_id as usize];
+    let rs = &state.ruleset;
     let mut live_cnt = 0.0f32;
     let mut move_or_reorient = 0.0f32;
     let mut sabotage_live = 0.0f32;
@@ -814,32 +906,32 @@ fn preview_playcard_powers(
             true
         } else {
             match p {
-                Power::Charm | Power::Command => next.players.iter().any(|o| {
+                Power::Charm | Power::Command => state.players.iter().any(|o| {
                     o.id != actor_id
                         && o.explorer.is_some()
-                        && !is_player_sabotage_protected(next, o.id)
+                        && !is_player_sabotage_protected(state, o.id)
                 }),
                 Power::Gusto | Power::Curiosity | Power::Stealth => me.explorer.is_some(),
                 Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
                 Power::Faith => me.goal_card_id.is_some(),
                 Power::Wit => me.explorer.is_some(),
                 Power::Logic | Power::Brawn | Power::KnowHow => {
-                    next.board.len() > next.players.len()
+                    board_len_after > state.players.len()
                 }
-                Power::Deviance => next.board.len() > next.players.len() + 1,
+                Power::Deviance => board_len_after > state.players.len() + 1,
                 Power::Greed => {
-                    !next.draw_pile.is_empty()
-                        || (!next.sudden_death && !next.discard_pile.is_empty())
+                    !state.draw_pile.is_empty()
+                        || (!state.sudden_death && !state.discard_pile.is_empty())
                 }
                 Power::Luck => match rs.luck_mode {
                     LuckMode::DiscardAndDraw => {
                         hand_len_after > 0
-                            || !next.draw_pile.is_empty()
-                            || (!next.sudden_death && !next.discard_pile.is_empty())
+                            || !state.draw_pile.is_empty()
+                            || (!state.sudden_death && !state.discard_pile.is_empty())
                     }
                     LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
-                        !next.draw_pile.is_empty()
-                            || (!next.sudden_death && !next.discard_pile.is_empty())
+                        !state.draw_pile.is_empty()
+                            || (!state.sudden_death && !state.discard_pile.is_empty())
                     }
                 },
             }
@@ -854,7 +946,7 @@ fn preview_playcard_powers(
         if !is_sanctuary && p.is_sabotage() {
             let targets_threat = match p {
                 Power::Charm | Power::Command => {
-                    t1_opt.map_or(false, |tid| !is_player_sabotage_protected(next, tid))
+                    t1_opt.map_or(false, |tid| !is_player_sabotage_protected(state, tid))
                 }
                 _ => true,
             };
@@ -892,18 +984,38 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
     let mut scores_before = [0i16; MAX_PLAYERS];
     let mut outlook_before = [0.0f32; MAX_PLAYERS];
     let mut runway_before = [0.0f32; MAX_PLAYERS];
+    let mut matches_before_u32 = [0u32; MAX_PLAYERS];
     let mut matches_before = [0.0f32; MAX_PLAYERS];
+    let mut footprints = [HexFootprint::new(); MAX_PLAYERS];
     let mut opp_weights = [0.0f32; MAX_PLAYERS];
     let mut opp_weight_sum = 0.0f32;
 
     for p in &state.players {
         let i = p.id as usize;
         scores_before[i] = p.score;
+        let mb = count_board_goal_matches(state, p);
+        matches_before_u32[i] = mb;
+        matches_before[i] = mb as f32;
         if let Some(ex) = p.explorer {
-            outlook_before[i] = evaluate_move_outlook(state, p.id, ex, steps, true, 2);
-            runway_before[i] = measure_safe_runway(state, ex, steps) as f32;
+            outlook_before[i] = evaluate_move_outlook_with_overlay(
+                state,
+                p.id,
+                ex,
+                steps,
+                true,
+                2,
+                None,
+                Some(mb),
+                Some(&mut footprints[i]),
+            );
+            runway_before[i] = measure_safe_runway_with_overlay(
+                state,
+                ex,
+                steps,
+                None,
+                Some(&mut footprints[i]),
+            ) as f32;
         }
-        matches_before[i] = count_board_goal_matches(state, p) as f32;
         if p.id != actor_id {
             let w = opponent_threat_weight(state, p, me.score);
             opp_weights[i] = w;
@@ -923,7 +1035,17 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 pos: ex.pos,
                 facing: ex.facing.flip(),
             };
-            let flip_out = evaluate_move_outlook(state, actor_id, flipped, steps, true, 2);
+            let flip_out = evaluate_move_outlook_with_overlay(
+                state,
+                actor_id,
+                flipped,
+                steps,
+                true,
+                2,
+                None,
+                Some(matches_before_u32[actor_id as usize]),
+                None,
+            );
             ((flip_out - outlook_before[actor_id as usize]) / 5.0).clamp(-1.5, 1.5)
         })
         .unwrap_or(0.0);
@@ -942,9 +1064,6 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
 
     let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
     let mut out = Vec::with_capacity(actions.len());
-    // Single reusable scratch state for zero-clone incremental fast-path on PlayCard / SetupPlace / PowerLogic
-    let mut scratch_opt: Option<GameState> = None;
-    let max_reach = (steps as i16) + 2;
 
     for &action in actions {
         let mut a = [0.0f32; ACTION_DIM];
@@ -1190,25 +1309,36 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 coord,
                 rotation,
             } if !state.board.contains_key(&coord) => {
-                let scratch = scratch_opt.get_or_insert_with(|| state.clone());
-                scratch.board.insert(
+                let overlay = Some(BoardOverlay {
                     coord,
-                    PlacedCard {
-                        card_id,
-                        coord,
-                        rotation,
-                        under_stack: Vec::new(),
-                    },
-                );
+                    card_id,
+                    rotation,
+                });
                 let ai = actor_id as usize;
                 let my_matches_card = shares_power_with_goal(state, &state.players[ai], card_id);
                 if let Some(ex) = state.players[ai].explorer {
-                    if hex_distance(ex.pos.coord, coord) <= max_reach
-                        || (matches_before[ai] <= 1.0 && my_matches_card)
+                    if footprints[ai].contains(coord)
+                        || (matches_before_u32[ai] <= 1 && my_matches_card)
                     {
-                        let my_out_after =
-                            evaluate_move_outlook(scratch, actor_id, ex, steps, true, 2);
-                        let my_rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                        let matches_after = matches_before_u32[ai] + u32::from(my_matches_card);
+                        let my_out_after = evaluate_move_outlook_with_overlay(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_after),
+                            None,
+                        );
+                        let my_rw_after = measure_safe_runway_with_overlay(
+                            state,
+                            ex,
+                            steps,
+                            overlay,
+                            None,
+                        ) as f32;
                         a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                         a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                     }
@@ -1225,12 +1355,29 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     let pi = p.id as usize;
                     let opp_matches_card = shares_power_with_goal(state, p, card_id);
                     let (od, rd) = if let Some(ex) = p.explorer {
-                        if hex_distance(ex.pos.coord, coord) <= max_reach
-                            || (matches_before[pi] <= 1.0 && opp_matches_card)
+                        if footprints[pi].contains(coord)
+                            || (matches_before_u32[pi] <= 1 && opp_matches_card)
                         {
-                            let out_after =
-                                evaluate_move_outlook(scratch, p.id, ex, steps, true, 2);
-                            let rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                            let matches_after =
+                                matches_before_u32[pi] + u32::from(opp_matches_card);
+                            let out_after = evaluate_move_outlook_with_overlay(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_after),
+                                None,
+                            );
+                            let rw_after = measure_safe_runway_with_overlay(
+                                state,
+                                ex,
+                                steps,
+                                overlay,
+                                None,
+                            ) as f32;
                             (
                                 ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
                                 ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
@@ -1257,14 +1404,14 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
                 let pv = preview_playcard_powers(
-                    scratch,
+                    state,
                     actor_id,
                     card_id,
                     t1_opt,
                     me.hand.len().saturating_sub(1),
+                    state.board.len() + 1,
                 );
                 a[64..68].copy_from_slice(&pv);
-                scratch.board.remove(&coord);
                 true
             }
             GameAction::PowerLogic { coord, rotation }
@@ -1272,15 +1419,32 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     && !state.sudden_death
                     && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
             {
-                let scratch = scratch_opt.get_or_insert_with(|| state.clone());
-                let old_rot = scratch.board[&coord].rotation;
-                scratch.board.get_mut(&coord).unwrap().rotation = rotation;
+                let overlay = Some(BoardOverlay {
+                    coord,
+                    card_id: state.board[&coord].card_id,
+                    rotation,
+                });
                 let ai = actor_id as usize;
                 if let Some(ex) = state.players[ai].explorer {
-                    if hex_distance(ex.pos.coord, coord) <= max_reach {
-                        let my_out_after =
-                            evaluate_move_outlook(scratch, actor_id, ex, steps, true, 2);
-                        let my_rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                    if footprints[ai].contains(coord) {
+                        let my_out_after = evaluate_move_outlook_with_overlay(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_before_u32[ai]),
+                            None,
+                        );
+                        let my_rw_after = measure_safe_runway_with_overlay(
+                            state,
+                            ex,
+                            steps,
+                            overlay,
+                            None,
+                        ) as f32;
                         a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                         a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                     }
@@ -1293,10 +1457,25 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     }
                     let pi = p.id as usize;
                     let (od, rd) = if let Some(ex) = p.explorer {
-                        if hex_distance(ex.pos.coord, coord) <= max_reach {
-                            let out_after =
-                                evaluate_move_outlook(scratch, p.id, ex, steps, true, 2);
-                            let rw_after = measure_safe_runway(scratch, ex, steps) as f32;
+                        if footprints[pi].contains(coord) {
+                            let out_after = evaluate_move_outlook_with_overlay(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_before_u32[pi]),
+                                None,
+                            );
+                            let rw_after = measure_safe_runway_with_overlay(
+                                state,
+                                ex,
+                                steps,
+                                overlay,
+                                None,
+                            ) as f32;
                             (
                                 ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
                                 ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
@@ -1320,7 +1499,6 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 }
                 a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
-                scratch.board.get_mut(&coord).unwrap().rotation = old_rot;
                 true
             }
             _ => false,
@@ -1424,8 +1602,14 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
 
                 if let GameAction::PlayCard { card_id, .. } = action {
-                    let pv =
-                        preview_playcard_powers(&next, actor_id, card_id, t1_opt, me_after.hand.len());
+                    let pv = preview_playcard_powers(
+                        &next,
+                        actor_id,
+                        card_id,
+                        t1_opt,
+                        me_after.hand.len(),
+                        next.board.len(),
+                    );
                     a[64..68].copy_from_slice(&pv);
                 } else if matches!(action, GameAction::PowerFizzle) {
                     a[67] = -1.0;

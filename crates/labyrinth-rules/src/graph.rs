@@ -34,6 +34,69 @@ pub struct StealthDestination {
     pub entered_coords: Vec<HexCoord>,
 }
 
+/// Stack-allocated set of hex coordinates probed during a bounded movement/runway traversal.
+/// If more than 48 unique coordinates are visited, `overflow` flips to `true` and `contains()`
+/// conservatively returns `true` for every coordinate.
+#[derive(Debug, Clone, Copy)]
+pub struct HexFootprint {
+    coords: [HexCoord; 48],
+    len: u8,
+    overflow: bool,
+}
+
+impl Default for HexFootprint {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HexFootprint {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            coords: [HexCoord::ORIGIN; 48],
+            len: 0,
+            overflow: false,
+        }
+    }
+
+    #[inline]
+    pub fn record(&mut self, coord: HexCoord) {
+        if self.overflow {
+            return;
+        }
+        let n = self.len as usize;
+        for &c in &self.coords[..n] {
+            if c == coord {
+                return;
+            }
+        }
+        if n < 48 {
+            self.coords[n] = coord;
+            self.len += 1;
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, coord: HexCoord) -> bool {
+        if self.overflow {
+            return true;
+        }
+        self.coords[..(self.len as usize)].contains(&coord)
+    }
+}
+
+/// Zero-allocation single-card board override used by action-feature lookahead (`PlayCard` / `PowerLogic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardOverlay {
+    pub coord: HexCoord,
+    pub card_id: CardId,
+    pub rotation: EdgeIdx,
+}
+
 #[inline]
 pub fn get_world_tile_type(
     placed: &PlacedCard,
@@ -98,28 +161,46 @@ pub fn resolve_outer_neighbor(
 }
 
 #[inline]
-pub fn step_explorer(
+pub fn step_explorer_with_overlay(
     board: &BTreeMap<HexCoord, PlacedCard>,
     cards: &[CardDef],
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
+    overlay: Option<BoardOverlay>,
+    mut footprint: Option<&mut HexFootprint>,
 ) -> StepOutcome {
     let pos = explorer.pos;
-    let Some(placed) = board.get(&pos.coord) else {
-        return StepOutcome::Void;
+    if let Some(fp) = footprint.as_deref_mut() {
+        fp.record(pos.coord);
+    }
+    let (card_id, rotation) = match overlay {
+        Some(ov) if ov.coord == pos.coord => (ov.card_id, ov.rotation),
+        _ => match board.get(&pos.coord) {
+            Some(placed) => (placed.card_id, placed.rotation),
+            None => return StepOutcome::Void,
+        },
     };
 
-    let tile_type = get_world_tile_type(placed, cards, pos.world_edge);
+    let tile_type =
+        cards[(card_id as usize) - 1].tiles[world_to_local_edge(pos.world_edge, rotation) as usize];
 
     if explorer.facing == Facing::Out {
         match pos.portal {
             Portal::Outer => {
                 let (next_coord, target_edge) =
-                    resolve_outer_neighbor(placed.coord, pos.world_edge, playmat_radius);
-                let Some(neighbor) = board.get(&next_coord) else {
-                    return StepOutcome::Void;
+                    resolve_outer_neighbor(pos.coord, pos.world_edge, playmat_radius);
+                if let Some(fp) = footprint {
+                    fp.record(next_coord);
+                }
+                let (n_card_id, n_rotation) = match overlay {
+                    Some(ov) if ov.coord == next_coord => (ov.card_id, ov.rotation),
+                    _ => match board.get(&next_coord) {
+                        Some(neighbor) => (neighbor.card_id, neighbor.rotation),
+                        None => return StepOutcome::Void,
+                    },
                 };
-                let n_type = get_world_tile_type(neighbor, cards, target_edge);
+                let n_type = cards[(n_card_id as usize) - 1].tiles
+                    [world_to_local_edge(target_edge, n_rotation) as usize];
                 if !n_type.has_outer_portal() {
                     return StepOutcome::DeadEnd;
                 }
@@ -210,6 +291,16 @@ pub fn step_explorer(
             _ => StepOutcome::DeadEnd,
         }
     }
+}
+
+#[inline]
+pub fn step_explorer(
+    board: &BTreeMap<HexCoord, PlacedCard>,
+    cards: &[CardDef],
+    explorer: ExplorerState,
+    playmat_radius: Option<PlaymatSpec>,
+) -> StepOutcome {
+    step_explorer_with_overlay(board, cards, explorer, playmat_radius, None, None)
 }
 
 pub fn get_path_connected_neighbors(

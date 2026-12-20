@@ -188,25 +188,58 @@ fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut [HexCoord])
     });
 }
 
-pub(super) fn get_legal_placements_for_card(
+struct PlacementFrontier {
+    inhabited: std::collections::HashSet<HexCoord>,
+    coords: Vec<HexCoord>,
+    is_skyscraper: bool,
+    scoped_coords: Option<Vec<HexCoord>>,
+    effective_radius: Option<i16>,
+    scope: BoardModifyScope,
+}
+
+impl PlacementFrontier {
+    fn compute(state: &GameState) -> Self {
+        let inhabited = get_inhabited_coords(state);
+        let effective_radius = state.ruleset.effective_board_radius();
+        let (mut coords, is_skyscraper) =
+            get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
+        sort_coords_by_explorer_proximity(state, &mut coords);
+        let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
+        let scope = if is_setup {
+            BoardModifyScope::AnyBoard
+        } else {
+            state.ruleset.placement_scope
+        };
+        let scoped_coords = if scope != BoardModifyScope::AnyBoard && !state.board.is_empty() {
+            Some(
+                coords
+                    .iter()
+                    .copied()
+                    .filter(|&c| is_coord_in_scope(state, c, scope, &inhabited))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Self {
+            inhabited,
+            coords,
+            is_skyscraper,
+            scoped_coords,
+            effective_radius,
+            scope,
+        }
+    }
+}
+
+fn get_legal_placements_for_card_with_frontier(
     state: &GameState,
+    frontier: &PlacementFrontier,
     card_id: CardId,
     limit: usize,
 ) -> Vec<PlacementSlot> {
-    let inhabited = get_inhabited_coords(state);
-    let effective_radius = state.ruleset.effective_board_radius();
-    let (mut coords, is_skyscraper) =
-        get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
-    sort_coords_by_explorer_proximity(state, &mut coords);
-    let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
-    let scope = if is_setup {
-        BoardModifyScope::AnyBoard
-    } else {
-        state.ruleset.placement_scope
-    };
-
     let evaluate_coords = |candidate_coords: &[HexCoord], stack_mode: bool| -> Vec<PlacementSlot> {
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(limit.min(candidate_coords.len() * 6));
         for &coord in candidate_coords {
             for rotation in ALL_EDGES {
                 if is_placement_valid_at(state, card_id, coord, rotation, stack_mode) {
@@ -224,14 +257,9 @@ pub(super) fn get_legal_placements_for_card(
         found
     };
 
-    if scope != BoardModifyScope::AnyBoard && !state.board.is_empty() {
-        let scoped_coords: Vec<HexCoord> = coords
-            .iter()
-            .copied()
-            .filter(|&c| is_coord_in_scope(state, c, scope, &inhabited))
-            .collect();
+    if let Some(scoped_coords) = &frontier.scoped_coords {
         if !scoped_coords.is_empty() {
-            let scoped_primary = evaluate_coords(&scoped_coords, is_skyscraper);
+            let scoped_primary = evaluate_coords(scoped_coords, frontier.is_skyscraper);
             if !scoped_primary.is_empty() {
                 return scoped_primary;
             }
@@ -240,7 +268,10 @@ pub(super) fn get_legal_placements_for_card(
             .board
             .keys()
             .copied()
-            .filter(|&c| !inhabited.contains(&c) && is_coord_in_scope(state, c, scope, &inhabited))
+            .filter(|&c| {
+                !frontier.inhabited.contains(&c)
+                    && is_coord_in_scope(state, c, frontier.scope, &frontier.inhabited)
+            })
             .collect();
         if !scoped_stackable.is_empty() {
             let scoped_stacked = evaluate_coords(&scoped_stackable, true);
@@ -250,17 +281,17 @@ pub(super) fn get_legal_placements_for_card(
         }
     }
 
-    let primary = evaluate_coords(&coords, is_skyscraper);
-    if !primary.is_empty() || is_skyscraper {
+    let primary = evaluate_coords(&frontier.coords, frontier.is_skyscraper);
+    if !primary.is_empty() || frontier.is_skyscraper {
         return primary;
     }
 
-    if effective_radius.is_some() {
+    if frontier.effective_radius.is_some() {
         let stackable: Vec<HexCoord> = state
             .board
             .keys()
             .copied()
-            .filter(|c| !inhabited.contains(c))
+            .filter(|c| !frontier.inhabited.contains(c))
             .collect();
         let stacked = evaluate_coords(&stackable, true);
         if !stacked.is_empty() {
@@ -268,9 +299,9 @@ pub(super) fn get_legal_placements_for_card(
         }
     }
 
-    if state.ruleset.deadlock_mode == DeadlockMode::FallbackPlace && !coords.is_empty() {
+    if state.ruleset.deadlock_mode == DeadlockMode::FallbackPlace && !frontier.coords.is_empty() {
         let mut reopen = Vec::new();
-        for &coord in &coords {
+        for &coord in &frontier.coords {
             for rotation in ALL_EDGES {
                 reopen.push(PlacementSlot {
                     coord,
@@ -286,6 +317,15 @@ pub(super) fn get_legal_placements_for_card(
     }
 
     Vec::new()
+}
+
+pub(super) fn get_legal_placements_for_card(
+    state: &GameState,
+    card_id: CardId,
+    limit: usize,
+) -> Vec<PlacementSlot> {
+    let frontier = PlacementFrontier::compute(state);
+    get_legal_placements_for_card_with_frontier(state, &frontier, card_id, limit)
 }
 
 pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
@@ -319,8 +359,12 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
 }
 
 pub(super) fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
+    if hand.is_empty() {
+        return false;
+    }
+    let frontier = PlacementFrontier::compute(state);
     hand.iter()
-        .any(|&cid| !get_legal_placements_for_card(state, cid, 1).is_empty())
+        .any(|&cid| !get_legal_placements_for_card_with_frontier(state, &frontier, cid, 1).is_empty())
 }
 
 pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
@@ -879,6 +923,10 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             let player = &state.players[*player_index as usize];
             let mut actions = Vec::new();
             let hand_len = player.hand.len();
+            if hand_len == 0 || limit == 0 {
+                return actions;
+            }
+            let frontier = PlacementFrontier::compute(state);
             for (idx, &card_id) in player.hand.iter().enumerate() {
                 let rem = limit.saturating_sub(actions.len());
                 if rem == 0 {
@@ -890,7 +938,9 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 } else {
                     (rem + rem_cards - 1) / rem_cards
                 };
-                for slot in get_legal_placements_for_card(state, card_id, card_quota) {
+                for slot in
+                    get_legal_placements_for_card_with_frontier(state, &frontier, card_id, card_quota)
+                {
                     actions.push(GameAction::SetupPlace {
                         card_id,
                         coord: slot.coord,
@@ -977,6 +1027,10 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 actions.push(GameAction::UseAvatarAbility);
             }
             let hand_len = active.hand.len();
+            if hand_len == 0 || actions.len() >= limit {
+                return actions;
+            }
+            let frontier = PlacementFrontier::compute(state);
             for (idx, &card_id) in active.hand.iter().enumerate() {
                 let rem = limit.saturating_sub(actions.len());
                 if rem == 0 {
@@ -988,7 +1042,9 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 } else {
                     (rem + rem_cards - 1) / rem_cards
                 };
-                for slot in get_legal_placements_for_card(state, card_id, card_quota) {
+                for slot in
+                    get_legal_placements_for_card_with_frontier(state, &frontier, card_id, card_quota)
+                {
                     actions.push(GameAction::PlayCard {
                         card_id,
                         coord: slot.coord,
