@@ -123,10 +123,7 @@
 {:else}
   <div class="tuner">
     <header class="tuner-head">
-      <div>
-        <span class="eyebrow">Rules &amp; Counterfactual Landscape · {data.records.length.toLocaleString()} exact configs</span>
-        <h1 class="tuner-title">Start from a working ruleset, then inspect its observed 1-edit neighborhood</h1>
-      </div>
+      <h1 class="tuner-title">Start from a working ruleset, then inspect its observed 1-edit neighborhood</h1>
 
       <div class="filter-strip" aria-label="Eligibility filters">
         <button
@@ -220,9 +217,9 @@
     <div class="upper-split">
       <section class="plate">
         <PlateHeader
-          figure="FIG. 01 · Dial Ladder (1-Edit Counterfactuals)"
+          number="#01"
           title="Every dot is a real observed single-axis edit — click to step"
-          caption="Zero line = current config · dot opacity tracks N · empty right-hand ticks = unsimulated values · ringed dot = best passing edit"
+          caption="Zero line = current config · dot opacity tracks N · ringed dot = best passing edit"
         >
           {#snippet controls()}
             {#each deltaOptions as opt (opt.key)}
@@ -250,9 +247,9 @@
     <div class="mid-split">
       <section class="plate">
         <PlateHeader
-          figure="FIG. 02 · Landscape Position"
+          number="#02"
           title="AI × BGG Audience space with live eligibility ghosts"
-          caption="{eligibleRecords.length.toLocaleString()} eligible · frontier has {frontier.length} non-dominated configs under active filters"
+          caption="{eligibleRecords.length.toLocaleString()} eligible · {frontier.length} non-dominated under active filters"
         >
           {#snippet controls()}
             <select
@@ -291,7 +288,7 @@
 
       <section class="plate">
         <PlateHeader
-          figure="FIG. 03 · 1-Edit Neighborhood Table"
+          number="#03"
           title="{neighbors.length} observed single-axis alternatives"
           caption="Click any row to step · press Backspace to return"
         />
@@ -301,9 +298,9 @@
 
     <section class="plate">
       <PlateHeader
-        figure="TABLE 01 · Eligible Configuration Ledger"
+        number="#04"
         title="Search and sort all {eligibleRecords.length.toLocaleString()} eligible rulesets"
-        caption="Default order: EB246 descending · raw scores shown beside N so low-sample runs stay visible"
+        caption="Default order: EB246 descending · raw scores shown beside N"
       />
       <LedgerTable
         records={eligibleRecords}

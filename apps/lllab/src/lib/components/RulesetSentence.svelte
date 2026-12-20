@@ -194,7 +194,7 @@
 <style>
   .sentence-bar {
     position: sticky;
-    top: 46px;
+    top: 0;
     z-index: 25;
     padding: 10px 14px 9px;
     display: grid;

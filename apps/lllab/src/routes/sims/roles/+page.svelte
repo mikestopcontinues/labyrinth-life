@@ -2,7 +2,6 @@
   import { Dialog } from 'bits-ui';
   import { Search, Download, Copy, Check, X } from '@lucide/svelte';
   import CardN from '$lib/components/CardN.svelte';
-  import SimsSubnav from '$lib/components/SimsSubnav.svelte';
   import { POWER_HUES } from '$lib/domain/ruleset';
   import type { PageData } from './$types';
 
@@ -288,11 +287,11 @@
 <div class="role-studio">
   <header class="page-head">
     <div class="head-top">
-      <div>
-        <span class="eyebrow">
-          Card_N Role Satire Studio · {roles.length} canonical roles · {writersRoomMap.size > 0 ? `Writers' Room hydrated (${writersRoomMap.size} cards)` : "Awaiting role-writers-room-32.json drop"}
-        </span>
-        <h1 class="page-title">Zero-priming 120-role Card_N explorer &amp; live copy editor</h1>
+      <div class="head-title-wrap">
+        <h1 class="page-title">Role Explorer (120)</h1>
+        {#if writersRoomMap.size > 0}
+          <span class="mark-tag mark-tag-select">Writers' Room ({writersRoomMap.size})</span>
+        {/if}
       </div>
       <div class="head-actions">
         <button
@@ -309,8 +308,6 @@
       </div>
     </div>
   </header>
-
-  <SimsSubnav />
 
   <section class="plate controls-bar" aria-label="Role filters and sorting">
     <div class="chip-row">
@@ -585,11 +582,17 @@
     flex-wrap: wrap;
   }
 
+  .head-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
   .page-title {
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 600;
     letter-spacing: -0.02em;
-    margin-top: 3px;
   }
 
   .head-actions {
@@ -602,7 +605,7 @@
     display: grid;
     gap: 10px;
     position: sticky;
-    top: 46px;
+    top: 0;
     z-index: 20;
   }
 

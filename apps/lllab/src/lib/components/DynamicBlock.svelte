@@ -10,7 +10,7 @@
 
   let { block, index }: Props = $props();
 
-  const figLabel = $derived(`FIG. ${String(index + 1).padStart(2, '0')}`);
+  const figLabel = $derived(`#${String(index + 1).padStart(2, '0')}`);
 
   const barOption = $derived.by<EChartsCoreOption | null>(() => {
     if (block.type !== 'bar') return null;
@@ -125,8 +125,7 @@
 {:else if block.type === 'table'}
   <section class="plate">
     <div class="blk-head">
-      <span class="eyebrow">{figLabel}</span>
-      <h2 class="blk-title">{block.title}</h2>
+      <h2 class="blk-title"><span class="mono blk-num">{figLabel}</span><span class="blk-sep">·</span>{block.title}</h2>
       {#if block.caption}<p class="blk-cap mono">{block.caption}</p>{/if}
     </div>
     <div class="tbl-scroll">
@@ -153,8 +152,7 @@
 {:else if block.type === 'bar' && barOption}
   <section class="plate">
     <div class="blk-head">
-      <span class="eyebrow">{figLabel}</span>
-      <h2 class="blk-title">{block.title}</h2>
+      <h2 class="blk-title"><span class="mono blk-num">{figLabel}</span><span class="blk-sep">·</span>{block.title}</h2>
       {#if block.caption}<p class="blk-cap mono">{block.caption}</p>{/if}
     </div>
     <div class="chart-pad">
@@ -164,8 +162,7 @@
 {:else if block.type === 'scatter' && scatterOption}
   <section class="plate">
     <div class="blk-head">
-      <span class="eyebrow">{figLabel}</span>
-      <h2 class="blk-title">{block.title}</h2>
+      <h2 class="blk-title"><span class="mono blk-num">{figLabel}</span><span class="blk-sep">·</span>{block.title}</h2>
       {#if block.caption}<p class="blk-cap mono">{block.caption}</p>{/if}
     </div>
     <div class="chart-pad">
@@ -189,9 +186,20 @@
   }
 
   .blk-title {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
     letter-spacing: -0.015em;
+  }
+
+  .blk-num {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .blk-sep {
+    margin: 0 7px;
+    color: var(--border-strong);
+    font-weight: 400;
   }
 
   .blk-body {

@@ -30,18 +30,13 @@
 
 <div class="explore-page">
   <header class="page-head">
-    <span class="eyebrow">Extensible Peer Surface · Zero-merge research publishing</span>
-    <h1 class="page-title">Peers publish new datasets and pages directly into <code>lllab-data/</code></h1>
-    <p class="prose-muted">
-      Drop a validated JSON page spec in <span class="mono">lllab-data/pages/&lt;slug&gt;.json</span> (or register it in <span class="mono">manifest.json</span>) and it immediately appears here and renders at <span class="mono">/explore/&lt;slug&gt;</span>.
-    </p>
+    <h1 class="page-title">Explore Peer Pages</h1>
   </header>
 
   <section class="plate">
     <PlateHeader
-      figure="Peer Pages Registry"
       title="{data.manifest.pages.length} dynamic peer page{data.manifest.pages.length === 1 ? '' : 's'} registered"
-      caption="Source: {data.manifest.dataDir}"
+      caption={data.manifest.dataDir}
     />
 
     {#if data.manifest.pages.length === 0}
@@ -72,18 +67,16 @@
   <div class="two-col">
     <section class="plate">
       <PlateHeader
-        figure="Schema Contract · manifest.json"
-        title="Optional registry for datasets and peer pages"
-        caption="Auto-discovery still finds root *.json and pages/*.json even without manifest.json"
+        title="Optional manifest.json registry"
+        caption="Auto-discovery still finds root *.json and pages/*.json without manifest.json"
       />
       <pre class="code-box mono">{exampleManifest}</pre>
     </section>
 
     <section class="plate">
       <PlateHeader
-        figure="Supported Dynamic Blocks"
-        title="Declarative page blocks rendered at /explore/[slug]"
-        caption="Validated strictly via Valibot before rendering"
+        title="Supported dynamic page blocks"
+        caption="Validated via Valibot before rendering"
       />
       <ul class="block-guide">
         <li><span class="mono">prose</span> — Editorial text block (<span class="mono">title?</span>, <span class="mono">body</span>)</li>

@@ -4,7 +4,6 @@
   import CardN from '$lib/components/CardN.svelte';
   import CornerPentagon from '$lib/components/CornerPentagon.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
-  import SimsSubnav from '$lib/components/SimsSubnav.svelte';
   import {
     CANONICAL_POWER_META,
     EIGHT_SHOWCASE_PAIRS,
@@ -186,12 +185,7 @@
 <div class="icon-studio">
   <header class="page-head">
     <div class="head-top">
-      <div>
-        <span class="eyebrow">
-          Card_N 16-Power Icon Studio · {candidates.length} vetted glyphs · {rankedSets.length} ranked sets · Locked r=0.022 baseline
-        </span>
-        <h1 class="page-title">4×4 hue-paired pentagon matrix &amp; live 8-card spread</h1>
-      </div>
+      <h1 class="page-title">4×4 hue-paired pentagon matrix &amp; live 8-card spread</h1>
       <div class="head-actions">
         <button
           type="button"
@@ -218,8 +212,6 @@
       </div>
     </div>
   </header>
-
-  <SimsSubnav />
 
   <section class="plate preset-bar" aria-label="16-icon set presets">
     <div class="preset-head">
@@ -265,9 +257,9 @@
   <div class="main-split">
     <section class="plate">
       <PlateHeader
-        figure="FIG. 01 · 4×4 Hue-Paired Card_N Corner Pentagons"
+        number="#01"
         title="Matching OKLCH hues side-by-side at exact 120° geometry"
-        caption="Click any corner pentagon to inspect and swap all candidate glyphs for that power"
+        caption="Click any corner pentagon to inspect and swap candidate glyphs"
       />
       <div class="pent-grid">
         {#each HUE_PAIRED_ORDER as power (power)}
@@ -298,9 +290,9 @@
 
     <section class="plate">
       <PlateHeader
-        figure="FIG. 02 · Live 8-Card Full-16-Power Spread"
+        number="#02"
         title="All 16 powers rendered inside full micro-rounded Card_N geometry"
-        caption="Paired symmetrically by OKLCH hue family · mirrors live icon swaps and corner-fillet toggle"
+        caption="Paired by OKLCH hue family · mirrors live icon swaps and corner-fillet toggle"
       />
       <div class="spread-grid">
         {#each EIGHT_SHOWCASE_PAIRS as pair, idx (idx)}
@@ -320,7 +312,7 @@
 
   <section class="plate">
     <PlateHeader
-      figure="FIG. 03 · Per-Power Candidate Drawer ({activeMeta?.displayName.toUpperCase() ?? activePower})"
+      number="#03"
       title="{activeCandidates.length} vetted glyphs for {activeMeta?.displayName ?? activePower} — click to swap live"
       caption="Blurb: {activeMeta?.blurb ?? ''} · Ranked by composite multi-model + empirical BGG player score"
     />

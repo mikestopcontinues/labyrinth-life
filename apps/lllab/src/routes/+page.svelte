@@ -73,9 +73,6 @@
   <div class="deck">
     <header class="editorial-lead">
       <div class="lead-main">
-        <span class="eyebrow">
-          Loop {data.meta.latestLoopNumber} · {data.meta.cumulativeGames.toLocaleString()} CRN games · {data.meta.totalConfigs.toLocaleString()} rulesets{#if data.meta.audienceModelCommit} · BGG {data.meta.audienceModelCommit}{/if}
-        </span>
         <h1 class="lead-title">
           {formatAxisValue('hazards', data.meta.leadingHazard)} sweeps {data.meta.leadingHazardTop15Count}/15 top BGG configs and anchors the joint frontier.
         </h1>
@@ -92,9 +89,9 @@
     <div class="hero-grid">
       <section class="plate">
         <PlateHeader
-          figure="FIG. 01 · Joint Pareto Landscape"
+          number="#01"
           title="Standard-play frontier spans {activeFrontier.length} non-dominated Open-Table configs"
-          caption="{data.meta.passingCount.toLocaleString()} coherent & passing of {data.meta.totalConfigs.toLocaleString()} configs · N={data.meta.minAvgN}–{data.meta.maxAvgN} games/match · {excludeZeroTension ? 'zero-tension excluded' : 'zero-tension visible as hollow ochre rings'}"
+          caption="{data.meta.passingCount.toLocaleString()} coherent & passing of {data.meta.totalConfigs.toLocaleString()} configs · N={data.meta.minAvgN}–{data.meta.maxAvgN} games/match"
         >
           {#snippet controls()}
             <select
@@ -176,7 +173,7 @@
 
     <section class="plate">
       <PlateHeader
-        figure="FIG. 02 · Standard-Play Frontier Table"
+        number="#02"
         title="The {activeFrontier.length} non-dominated Open-Table configurations"
         caption="Maximizing AI EB246 and active audience lens simultaneously · click any row to inspect dossier"
       />
@@ -228,7 +225,7 @@
     <div class="lower-grid">
       <section class="plate">
         <PlateHeader
-          figure="FIG. 03 · Shrinkage Dumbbell"
+          number="#03"
           title="Empirical-Bayes shrinkage separates sturdy N=180 winners from noisy peaks"
           caption="Top local peaks (beating every observed coherent 1-edit neighbor on EB246)"
         />
@@ -241,9 +238,9 @@
 
       <section class="plate discoveries-plate">
         <PlateHeader
-          figure="Loop {data.meta.latestLoopNumber} Findings"
+          number="Loop {data.meta.latestLoopNumber}"
           title="Headline discoveries feeding Loop {data.meta.latestLoopNumber + 1}"
-          caption={data.meta.latestLoopName ?? 'Latest recorded loop'}
+          caption={data.meta.latestLoopName ?? undefined}
         />
         <ul class="disc-list">
           {#each data.keyDiscoveries as item (item)}

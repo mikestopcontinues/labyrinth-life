@@ -11,11 +11,7 @@
 
 <div class="loops-page">
   <header class="page-head">
-    <span class="eyebrow">Auto-refreshing live feed · lllab-data/loops.json</span>
-    <h1 class="page-title">Discovery loops record each iteration, breakthrough, and queued hypothesis</h1>
-    <p class="prose-muted">
-      Labyrinth Life Rules writes updated snapshots to <span class="mono">lllab-data/</span> after every loop. LLLab polls the file fingerprint every 8 seconds and reloads cleanly without Git conflicts.
-    </p>
+    <h1 class="page-title">Discovery Loops</h1>
   </header>
 
   {#if !data.loops || sortedLoops.length === 0}
@@ -78,9 +74,8 @@
 
   <section class="plate">
     <PlateHeader
-      figure="LIVE DROP INVENTORY"
       title="Files currently served from lllab-data/"
-      caption="Directory: {data.dataDir}"
+      caption={data.dataDir}
     />
     <div class="tbl-scroll">
       <table class="ledger">

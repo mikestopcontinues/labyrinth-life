@@ -15,11 +15,6 @@
   </div>
 
   <header class="page-head">
-    <span class="eyebrow">
-      {data.spec.eyebrow ?? 'Peer Research Plate'}
-      {#if data.spec.owner} · {data.spec.owner}{/if}
-      {#if data.spec.updatedAt} · {data.spec.updatedAt.slice(0, 10)}{/if}
-    </span>
     <h1 class="page-title">{data.spec.title}</h1>
     <p class="prose-muted">{data.spec.lead}</p>
   </header>

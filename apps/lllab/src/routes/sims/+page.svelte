@@ -4,7 +4,6 @@
   import type { EChartsCoreOption } from 'echarts';
   import EChart from '$lib/components/EChart.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
-  import SimsSubnav from '$lib/components/SimsSubnav.svelte';
   import { POWER_HUES } from '$lib/domain/ruleset';
   import type { PageData } from './$types';
 
@@ -240,13 +239,10 @@
 
 <div class="sims-page">
   <header class="page-head">
-    <span class="eyebrow">Audience &amp; Market Simulations · Cohort-matrix r={Number(bt.unseenCohortRatingPearsonR ?? 0).toFixed(3)} · Twin holdout r=0.512 (oracle 0.515)</span>
     <h1 class="page-title">
-      Six BGG cohorts anchor rules, Card_N geometry, and 120 roles
+      Six BGG cohorts (r={Number(bt.unseenCohortRatingPearsonR ?? 0).toFixed(3)} cohort-matrix) anchor rules, Card_N geometry, and 120 roles
     </h1>
   </header>
-
-  <SimsSubnav />
 
   <Tabs.Root value="cohorts" class="tabs-shell">
     <Tabs.List class="tabs-list" aria-label="Audience study sections">
@@ -260,7 +256,7 @@
       <div class="two-col">
         <section class="plate">
           <PlateHeader
-            figure="FIG. 01 · Longitudinal BGG Cohorts"
+            number="#01"
             title="Core target accounts for {((Number(data.bundle.avatarCohorts?.coreTargetShare ?? 0)) * 100).toFixed(1)}%, addressable coalition {((Number(data.bundle.avatarCohorts?.addressableCoalitionShare ?? 0)) * 100).toFixed(1)}%"
             caption="{Number(data.bundle.avatarCohorts?.totalLongitudinalUsers ?? 0).toLocaleString()} clustered users · {Number(data.bundle.avatarCohorts?.totalRatingsGrounded ?? 0).toLocaleString()} ratings · dark = core, slate = swing, muted = guardrail"
           />
@@ -271,9 +267,9 @@
 
         <section class="plate">
           <PlateHeader
-            figure="TABLE 01 · Zero-Leakage Twin Backtest"
-            title="Holdout validation across {String(twin.twinsEvaluated ?? 120)} longitudinal twins"
-            caption="Test-game ratings and cohort labels masked at inference time · {String(twin.heldOutRatingsEvaluated ?? 0)} held-out ratings"
+            number="#02"
+            title="Zero-leakage holdout validation across {String(twin.twinsEvaluated ?? 120)} longitudinal twins"
+            caption="Test-game ratings and cohort labels masked at inference · {String(twin.heldOutRatingsEvaluated ?? 0)} held-out ratings"
           />
           <div class="tbl-scroll">
             <table class="ledger">
@@ -308,7 +304,7 @@
 
       <section class="plate">
         <PlateHeader
-          figure="TABLE 02 · Cohort Definitions"
+          number="#03"
           title="Functional table roles and BGG rating baselines"
           caption="Derived from two-way fixed-effects residual clustering"
         />
@@ -344,8 +340,8 @@
     <Tabs.Content value="top50" class="tab-panel">
       <section class="plate">
         <PlateHeader
-          figure="TABLE 03 · BGG Calibration Universe"
-          title="Top 50 comparable games anchoring audience scoring"
+          number="#01"
+          title="Top 50 comparable BGG games anchoring audience scoring"
           caption="{Number(data.bundle.bggTop50?.totalWrittenComments ?? 0).toLocaleString()} written comments analyzed across {Number(data.bundle.bggTop50?.catalogRowsEvaluated ?? 0).toLocaleString()} catalog rows"
         />
         <div class="tbl-scroll">
@@ -385,8 +381,8 @@
       <div class="two-col">
         <section class="plate">
           <PlateHeader
-            figure="FIG. 02 · Card_N Micro-Rounding Arms"
-            title="Ranked blind card-geometry & corner-fillet studies"
+            number="#01"
+            title="Ranked blind Card_N geometry & corner-fillet studies"
             caption="Rounded card win share holding icons constant: {String(data.bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct ?? '—')}%"
           >
             {#snippet controls()}
@@ -400,8 +396,8 @@
 
         <section class="plate">
           <PlateHeader
-            figure="TABLE 04 · Color-Vision Legibility (OKLCH)"
-            title="Zero indistinguishable pairs across CVD modes"
+            number="#02"
+            title="Zero indistinguishable pairs across color-vision modes"
             caption="16 canonical corner power fills evaluated in ΔE2000"
           />
           <div class="tbl-scroll">
@@ -431,9 +427,9 @@
 
       <section class="plate">
         <PlateHeader
-          figure="TABLE 05 · Locked 16-Glyph Pre-Attentive Audit"
-          title="Max rotational IoU {Number(iconSummary.maxPairwiseRotationalIou ?? 0).toFixed(3)} · min WCAG black contrast {Number(iconSummary.minWcagBlackContrastAcross16Colors ?? 0).toFixed(2)}:1"
-          caption="{String(iconSummary.totalRotatedComparisons ?? 720)} rotated pairwise comparisons · power hues shown solely as swatches beside power names"
+          number="#03"
+          title="Locked 16-glyph audit · max rotational IoU {Number(iconSummary.maxPairwiseRotationalIou ?? 0).toFixed(3)} · min black contrast {Number(iconSummary.minWcagBlackContrastAcross16Colors ?? 0).toFixed(2)}:1"
+          caption="{String(iconSummary.totalRotatedComparisons ?? 720)} rotated pairwise comparisons"
         />
         <div class="tbl-scroll">
           <table class="ledger">
@@ -468,9 +464,9 @@
     <Tabs.Content value="roles" class="tab-panel">
       <section class="plate">
         <PlateHeader
-          figure="TABLE 06 · Zero-Priming 120-Role Deck Audit"
+          number="#01"
           title="{roleSummary.topClassicsCount ?? 0} top classics · {roleSummary.solidKeepersCount ?? 0} solid keepers · {roleSummary.consensusIterateCount ?? 0} consensus iterate"
-          caption="Evaluated by Grok 4.7, Fable 5.2, Astra 6.3, Carbon, and gemini-decision-2 with full 120-card context · click any role to open in Card_N Explorer"
+          caption="Zero-priming full 120-card audit · click any role to open in Role Explorer"
         >
           {#snippet controls()}
             <select id="sims-role-filter" name="roleFilter" class="sel" aria-label="Filter role tier" bind:value={roleFilter}>
@@ -548,17 +544,6 @@
       </section>
     </Tabs.Content>
   </Tabs.Root>
-
-  <section class="plate source-strip">
-    <span class="eyebrow">Dataset provenance</span>
-    <div class="source-list">
-      {#each data.bundle.sources as s (s.file)}
-        <span class="mono src-item">
-          {s.file} · <strong>{s.source}</strong>
-        </span>
-      {/each}
-    </div>
-  </section>
 </div>
 
 <style>
