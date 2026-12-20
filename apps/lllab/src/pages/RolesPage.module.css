@@ -282,6 +282,19 @@
   line-height: 1.45;
 }
 
+.optOrigPill {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-soft);
+  padding: 0 5px;
+  border-radius: 2px;
+  line-height: 1.45;
+}
+
 .optCustomPill {
   font-size: 9.5px;
   font-weight: 600;
@@ -333,6 +346,11 @@
 
 .priorContent {
   margin-top: 5px;
+}
+
+.pinnedAdditional {
+  display: grid;
+  margin-top: 4px;
 }
 
 .optBtnPrior {

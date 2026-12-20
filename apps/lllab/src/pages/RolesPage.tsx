@@ -357,13 +357,6 @@ export default function RolesPage() {
     return allOpts.find((o) => o.optionNumber === optNum) ?? allOpts[0] ?? null;
   }
 
-  function isPriorFoldOpen(roleId: string, priorOpts: readonly WritersRoomOption[]): boolean {
-    const map = priorFoldOpen();
-    if (Object.hasOwn(map, roleId)) return Boolean(map[roleId]);
-    const sel = chosenOption()[roleId] ?? 1;
-    return priorOpts.some((o) => o.optionNumber === sel);
-  }
-
   function activeText(r: RoleItem): string {
     const cp = customPrint();
     if (Object.hasOwn(cp, r.id) && cp[r.id] !== undefined) {
@@ -953,14 +946,93 @@ export default function RolesPage() {
               <For each={filtered()}>
                 {(r) => {
                   const wr = () => cardOptionsEntry(r.id);
-                  const isInWritersRoom32 = () => writersRoomMap().has(r.id);
-                  const priorOpts = () =>
-                    (wr()?.priorOptions ?? [])
-                      .slice()
-                      .sort((a, b) => (b.composite100 ?? 0) - (a.composite100 ?? 0));
+                  const allSortedOpts = createMemo(() => {
+                    const entry = wr();
+                    if (!entry) return [] as { opt: WritersRoomOption; displayRank: number }[];
+                    const seen = new Set<number>();
+                    const merged: WritersRoomOption[] = [];
+                    for (const opt of [...entry.options, ...(entry.priorOptions ?? [])]) {
+                      if (seen.has(opt.optionNumber)) continue;
+                      seen.add(opt.optionNumber);
+                      merged.push(opt);
+                    }
+                    merged.sort(
+                      (a, b) =>
+                        (b.composite100 ?? r.deckComposite100) -
+                          (a.composite100 ?? r.deckComposite100) ||
+                        a.optionNumber - b.optionNumber,
+                    );
+                    return merged.map((opt, idx) => ({ opt, displayRank: idx + 1 }));
+                  });
+                  const topSix = () => allSortedOpts().slice(0, 6);
+                  const additional = () => allSortedOpts().slice(6);
+                  const isAdditionalOpen = () => Boolean(priorFoldOpen()[r.id]);
+                  const selectedOpt = () => chosenOption()[r.id] ?? 1;
+                  const selectedAdditionalItem = () =>
+                    additional().find((item) => item.opt.optionNumber === selectedOpt()) ?? null;
+                  const OptionRow = (props: {
+                    item: { opt: WritersRoomOption; displayRank: number };
+                    isAdditional?: boolean;
+                  }) => (
+                    <button
+                      type="button"
+                      class={cx(
+                        styles.optBtn,
+                        props.isAdditional && styles.optBtnPrior,
+                        selectedOpt() === props.item.opt.optionNumber && styles.isSel,
+                      )}
+                      onClick={() => selectOption(r, props.item.opt)}
+                    >
+                      <span class={`mono ${styles.optNum}`}>#{props.item.displayRank}</span>
+                      <span class={styles.optCopy}>
+                        <span class={styles.optTitleLine}>
+                          <strong>{props.item.opt.flatName}</strong>
+                          <Show when={props.item.opt.isOriginal}>
+                            <span class={`${styles.optOrigPill} mono`}>Original</span>
+                          </Show>
+                          <Show when={props.item.opt.isCoordinateAscentOptimal}>
+                            <span class={`${styles.optPill} mono`}>Optimal</span>
+                          </Show>
+                          <Show when={props.item.opt.isUserCustom}>
+                            <span class={`${styles.optCustomPill} mono`}>Custom</span>
+                          </Show>
+                        </span>
+                        <Show
+                          when={props.item.opt.isOriginal}
+                          fallback={
+                            <Show when={props.item.opt.composite100 !== undefined}>
+                              <span class={`${styles.optMeta} mono`}>
+                                {props.item.opt.composite100!.toFixed(1)}
+                                <Show when={props.item.opt.deltaVsOriginal100 !== undefined}>
+                                  {' '}
+                                  <span
+                                    class={
+                                      props.item.opt.deltaVsOriginal100! >= 0
+                                        ? 'delta-pos'
+                                        : 'delta-neg'
+                                    }
+                                  >
+                                    ({props.item.opt.deltaVsOriginal100! >= 0 ? '+' : ''}
+                                    {props.item.opt.deltaVsOriginal100!.toFixed(1)})
+                                  </span>
+                                </Show>
+                                <Show when={props.item.opt.minClearanceMm !== undefined}>
+                                  {` · ${props.item.opt.minClearanceMm!.toFixed(2)}mm`}
+                                </Show>
+                              </span>
+                            </Show>
+                          }
+                        >
+                          <span class={`${styles.optMeta} mono`}>
+                            {(props.item.opt.composite100 ?? r.deckComposite100).toFixed(1)} ·{' '}
+                            {(props.item.opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
+                          </span>
+                        </Show>
+                      </span>
+                    </button>
+                  );
                   const liveText = () => activeText(r);
                   const queued = () => isQueued(r);
-                  const selectedOpt = () => chosenOption()[r.id] ?? 1;
                   const currentOpt = () => activeOption(r);
                   const activeRaw = () => {
                     const opt = currentOpt();
@@ -1084,83 +1156,21 @@ export default function RolesPage() {
                             </div>
                           </div>
 
-                          <Show when={wr() && (wr()!.options.length > 0 || priorOpts().length > 0)}>
+                          <Show when={allSortedOpts().length > 0}>
                             <div class={styles.optPicker}>
                               <span class="eyebrow">
-                                {isInWritersRoom32()
-                                  ? "Writers' Room Options (Option 1 = Original · Option 2 = Coordinate-Ascent Optimal)"
-                                  : r.wasInInitial18Clinic || priorOpts().length > 0
-                                    ? 'Role Options & Clinic Archive (Option 1 = Original)'
-                                    : 'Role Options (Option 1 = Original)'}
+                                {additional().length > 0
+                                  ? 'Role Suggestions · Top 6 by Rating'
+                                  : 'Role Suggestions'}
                               </span>
                               <div class={styles.optList}>
-                                <For each={wr()!.options}>
-                                  {(opt) => (
-                                    <button
-                                      type="button"
-                                      class={cx(
-                                        styles.optBtn,
-                                        selectedOpt() === opt.optionNumber && styles.isSel,
-                                      )}
-                                      onClick={() => selectOption(r, opt)}
-                                    >
-                                      <span class={`mono ${styles.optNum}`}>
-                                        #{opt.optionNumber}
-                                      </span>
-                                      <span class={styles.optCopy}>
-                                        <span class={styles.optTitleLine}>
-                                          <strong>{opt.flatName}</strong>
-                                          <Show when={opt.isCoordinateAscentOptimal}>
-                                            <span class={`${styles.optPill} mono`}>Optimal</span>
-                                          </Show>
-                                          <Show when={opt.isUserCustom}>
-                                            <span class={`${styles.optCustomPill} mono`}>
-                                              Custom
-                                            </span>
-                                          </Show>
-                                        </span>
-                                        <Show
-                                          when={opt.isOriginal}
-                                          fallback={
-                                            <Show when={opt.composite100 !== undefined}>
-                                              <span class={`${styles.optMeta} mono`}>
-                                                {opt.composite100!.toFixed(1)}
-                                                <Show when={opt.deltaVsOriginal100 !== undefined}>
-                                                  {' '}
-                                                  <span
-                                                    class={
-                                                      opt.deltaVsOriginal100! >= 0
-                                                        ? 'delta-pos'
-                                                        : 'delta-neg'
-                                                    }
-                                                  >
-                                                    ({opt.deltaVsOriginal100! >= 0 ? '+' : ''}
-                                                    {opt.deltaVsOriginal100!.toFixed(1)})
-                                                  </span>
-                                                </Show>
-                                                <Show when={opt.minClearanceMm !== undefined}>
-                                                  {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
-                                                </Show>
-                                              </span>
-                                            </Show>
-                                          }
-                                        >
-                                          <span class={`${styles.optMeta} mono`}>
-                                            Original ·{' '}
-                                            {(opt.composite100 ?? r.deckComposite100).toFixed(1)} ·{' '}
-                                            {(opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
-                                          </span>
-                                        </Show>
-                                      </span>
-                                    </button>
-                                  )}
-                                </For>
+                                <For each={topSix()}>{(item) => <OptionRow item={item} />}</For>
                               </div>
 
-                              <Show when={priorOpts().length > 0}>
+                              <Show when={additional().length > 0}>
                                 <Collapsible.Root
                                   class={styles.priorFold}
-                                  open={isPriorFoldOpen(r.id, priorOpts())}
+                                  open={isAdditionalOpen()}
                                   onOpenChange={(open) =>
                                     setPriorFoldOpen((prev) => ({ ...prev, [r.id]: open }))
                                   }
@@ -1171,61 +1181,24 @@ export default function RolesPage() {
                                       strokeWidth={1.9}
                                       class={styles.priorChevron}
                                     />
-                                    <span>Earlier suggestions ({priorOpts().length})</span>
+                                    <span>Additional Suggestions ({additional().length})</span>
                                   </Collapsible.Trigger>
                                   <Collapsible.Content class={styles.priorContent}>
                                     <div class={styles.optList}>
-                                      <For each={priorOpts()}>
-                                        {(opt) => (
-                                          <button
-                                            type="button"
-                                            class={cx(
-                                              styles.optBtn,
-                                              styles.optBtnPrior,
-                                              selectedOpt() === opt.optionNumber && styles.isSel,
-                                            )}
-                                            onClick={() => selectOption(r, opt)}
-                                          >
-                                            <span class={`mono ${styles.optNum}`}>
-                                              #{opt.optionNumber}
-                                            </span>
-                                            <span class={styles.optCopy}>
-                                              <span class={styles.optTitleLine}>
-                                                <strong>{opt.flatName}</strong>
-                                                <Show when={opt.isCoordinateAscentOptimal}>
-                                                  <span class={`${styles.optPill} mono`}>
-                                                    Optimal
-                                                  </span>
-                                                </Show>
-                                              </span>
-                                              <Show when={opt.composite100 !== undefined}>
-                                                <span class={`${styles.optMeta} mono`}>
-                                                  {opt.composite100!.toFixed(1)}
-                                                  <Show when={opt.deltaVsOriginal100 !== undefined}>
-                                                    {' '}
-                                                    <span
-                                                      class={
-                                                        opt.deltaVsOriginal100! >= 0
-                                                          ? 'delta-pos'
-                                                          : 'delta-neg'
-                                                      }
-                                                    >
-                                                      ({opt.deltaVsOriginal100! >= 0 ? '+' : ''}
-                                                      {opt.deltaVsOriginal100!.toFixed(1)})
-                                                    </span>
-                                                  </Show>
-                                                  <Show when={opt.minClearanceMm !== undefined}>
-                                                    {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
-                                                  </Show>
-                                                </span>
-                                              </Show>
-                                            </span>
-                                          </button>
-                                        )}
+                                      <For each={additional()}>
+                                        {(item) => <OptionRow item={item} isAdditional />}
                                       </For>
                                     </div>
                                   </Collapsible.Content>
                                 </Collapsible.Root>
+
+                                <Show when={!isAdditionalOpen() ? selectedAdditionalItem() : null}>
+                                  {(pinned) => (
+                                    <div class={styles.pinnedAdditional}>
+                                      <OptionRow item={pinned()} />
+                                    </div>
+                                  )}
+                                </Show>
                               </Show>
                             </div>
                           </Show>
