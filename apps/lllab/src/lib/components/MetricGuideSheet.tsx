@@ -1,21 +1,32 @@
 import * as Dialog from '@kobalte/core/dialog';
 import { X } from '@lucide/solid';
-import { For, Show } from 'solid-js';
-import { METRIC_GUIDE } from '$lib/domain/ruleset';
+import { createMemo, For, Show } from 'solid-js';
+import { METRIC_GUIDE, type MetricGuideItem } from '$lib/domain/ruleset';
 import styles from './MetricGuideSheet.module.css';
 
 export interface MetricGuideSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  focusGroup?: MetricGuideItem['group'];
 }
 
-const GROUPS = [
+const BASE_GROUPS: readonly { id: MetricGuideItem['group']; label: string }[] = [
   { id: 'ai', label: 'AlphaZero CRN Mechanics' },
   { id: 'audience', label: 'BGG Audience & Market Model' },
   { id: 'evidence', label: 'Sample Precision & Gates' },
-] as const;
+  { id: 'roles', label: 'Role & Card Studio' },
+];
 
 export function MetricGuideSheet(props: MetricGuideSheetProps) {
+  const orderedGroups = createMemo(() => {
+    const fg = props.focusGroup;
+    if (!fg) return BASE_GROUPS;
+    return [
+      ...BASE_GROUPS.filter((g) => g.id === fg),
+      ...BASE_GROUPS.filter((g) => g.id !== fg),
+    ];
+  });
+
   return (
     <Dialog.Root open={props.open} onOpenChange={props.onOpenChange}>
       <Dialog.Portal>
@@ -34,7 +45,7 @@ export function MetricGuideSheet(props: MetricGuideSheetProps) {
           </header>
 
           <div class={styles.guideBody}>
-            <For each={GROUPS}>
+            <For each={orderedGroups()}>
               {(grp) => (
                 <section>
                   <h3 class={`eyebrow ${styles.groupTitle}`}>{grp.label}</h3>

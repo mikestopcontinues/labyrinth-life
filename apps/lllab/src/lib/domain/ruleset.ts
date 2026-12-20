@@ -323,7 +323,7 @@ export function isZeroTensionHazard(hazards: string): boolean {
 export interface MetricGuideItem {
   readonly key: string;
   readonly name: string;
-  readonly group: 'ai' | 'audience' | 'evidence';
+  readonly group: 'ai' | 'audience' | 'evidence' | 'roles';
   readonly unit: string;
   readonly direction: string;
   readonly plainEnglish: string;
@@ -455,5 +455,58 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     unit: '0–100',
     direction: 'Reference only',
     plainEnglish: 'Optional composite combining AI and BGG normalized scores. Never treat it as the sole truth — inspect both axes independently.',
+  },
+  {
+    key: 'role_comp',
+    name: 'Comp (Set-Fit Score)',
+    group: 'roles',
+    unit: '0–100',
+    direction: 'Higher is better',
+    plainEnglish:
+      'Smooth logistic 0–100 score across the 5-evaluator ensemble (Grok 4.7, Fable 5.2, Astra 6.3, Carbon, Decision-2) standardized over all 582 evaluated roles, integrating human-persona and power-gate rules plus 120-card set-harmony (avoiding word/proper-noun collisions and balancing walks of life).',
+  },
+  {
+    key: 'role_delta',
+    name: '(±Δ) vs. Original',
+    group: 'roles',
+    unit: '−100 to +100 pts',
+    direction: 'Higher is better',
+    plainEnglish: 'Direct New Comp − Original Comp gain on the 0–100 Set-Fit scale.',
+  },
+  {
+    key: 'role_optimal',
+    name: 'Optimal Badge',
+    group: 'roles',
+    unit: 'set-level flag',
+    direction: 'Coordinate-ascent pick',
+    plainEnglish:
+      'Marks the pick chosen by Joint 120-Card Coordinate Ascent to maximize the full-deck objective J(D) without colliding on words or proper nouns with other cards.',
+  },
+  {
+    key: 'role_punch_appeal',
+    name: 'Punch & Appeal',
+    group: 'roles',
+    unit: '1.0–10.0',
+    direction: 'Higher is better',
+    plainEnglish:
+      'Unnormalized 4-critic ratings of phrasing sharpness / highbrow Labyrinth Life twist (Punch) and dual-power character delight (Appeal).',
+  },
+  {
+    key: 'role_clr',
+    name: 'Clr (Role Hex Clearance)',
+    group: 'roles',
+    unit: 'mm',
+    direction: '≥ 2.20 mm required',
+    plainEnglish:
+      'Shortest physical distance from formatted role-title glyph ink to the inner stroke of the center Role Hexagon on a printed card.',
+  },
+  {
+    key: 'role_set_gradient',
+    name: 'J(D) & ΔJ (Set Gradient Tab)',
+    group: 'roles',
+    unit: '0–100 / deck-sum pts',
+    direction: 'Higher is better',
+    plainEnglish:
+      'Portfolio objective of the full 120-card deck (mean card utility − 5-axis KL imbalance − word/proper-noun collisions); ΔJ in the Set Gradient frontier table equals 120 × a card’s marginal shift on J(D).',
   },
 ];

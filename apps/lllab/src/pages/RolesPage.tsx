@@ -1,7 +1,7 @@
 import * as Collapsible from '@kobalte/core/collapsible';
 import * as Dialog from '@kobalte/core/dialog';
 import { useSearchParams } from '@solidjs/router';
-import { Check, ChevronRight, Copy, Download, Search, X } from '@lucide/solid';
+import { BookOpen, Check, ChevronRight, Copy, Download, Search, X } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -18,6 +18,7 @@ import { cx } from '$lib/client/cx';
 import { readStorage, writeStorage } from '$lib/client/persisted';
 import { getRoleStudioQuery } from '$lib/client/queries';
 import { CardN } from '$lib/components/CardN';
+import { MetricGuideSheet } from '$lib/components/MetricGuideSheet';
 import { POWER_HUES } from '$lib/domain/ruleset';
 import styles from './RolesPage.module.css';
 
@@ -226,7 +227,7 @@ export default function RolesPage() {
   const [sort, setSort] = createSignal<SortKey>('weakest');
   const [query, setQuery] = createSignal('');
   const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>('grid');
-  const [microRound, setMicroRound] = createSignal(1);
+  const [guideOpen, setGuideOpen] = createSignal(false);
   const [exportOpen, setExportOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
 
@@ -245,7 +246,6 @@ export default function RolesPage() {
       sort?: SortKey;
       query?: string;
       viewMode?: 'grid' | 'table' | 'gradient';
-      microRound?: number;
       writersRoomStudyId?: string | null;
       chosenOption?: Record<string, number>;
       customPrint?: Record<string, string>;
@@ -262,7 +262,6 @@ export default function RolesPage() {
       ) {
         setViewMode(parsed.viewMode);
       }
-      if (parsed.microRound === 0 || parsed.microRound === 1) setMicroRound(parsed.microRound);
       if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
 
       const sameStudy = studyId !== null && parsed.writersRoomStudyId === studyId;
@@ -314,7 +313,6 @@ export default function RolesPage() {
       sort: sort(),
       query: query(),
       viewMode: viewMode(),
-      microRound: microRound(),
       writersRoomStudyId: writersRoomStudyId() ?? storedStudyId(),
       chosenOption: chosenOption(),
       customPrint: customPrint(),
@@ -529,12 +527,9 @@ export default function RolesPage() {
               </Show>
             </div>
             <div class={styles.headActions}>
-              <button
-                type="button"
-                class={cx('btn', microRound() === 1 && 'btn-active')}
-                onClick={() => setMicroRound(microRound() === 1 ? 0 : 1)}
-              >
-                {microRound() === 1 ? 'Micro-round: ON' : 'Sharp corners'}
+              <button type="button" class="btn" onClick={() => setGuideOpen(true)}>
+                <BookOpen size={13} strokeWidth={1.8} />
+                <span>Metric Guide</span>
               </button>
               <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
                 <Download size={13} strokeWidth={1.8} />
@@ -902,7 +897,10 @@ export default function RolesPage() {
                 {(r) => {
                   const wr = () => cardOptionsEntry(r.id);
                   const isInWritersRoom32 = () => writersRoomMap().has(r.id);
-                  const priorOpts = () => wr()?.priorOptions ?? [];
+                  const priorOpts = () =>
+                    (wr()?.priorOptions ?? [])
+                      .slice()
+                      .sort((a, b) => (b.composite100 ?? 0) - (a.composite100 ?? 0));
                   const liveText = () => activeText(r);
                   const queued = () => isQueued(r);
                   const selectedOpt = () => chosenOption()[r.id] ?? 1;
@@ -964,7 +962,7 @@ export default function RolesPage() {
                               roleText={liveText()}
                               powers={r.powers}
                               clipId={`role-${r.id}`}
-                              microRoundScale={microRound()}
+                              microRoundScale={1}
                             />
                           </div>
                           <div class={`${styles.svgMeta} mono`}>
@@ -1052,40 +1050,21 @@ export default function RolesPage() {
                                             <Show when={opt.composite100 !== undefined}>
                                               <span class={`${styles.optMeta} mono`}>
                                                 {opt.composite100!.toFixed(1)}
-                                                <Show
-                                                  when={opt.marginalDeckGainPts !== undefined}
-                                                  fallback={
-                                                    <Show when={opt.deltaVsOriginal100 !== undefined}>
-                                                      {` (${opt.deltaVsOriginal100! >= 0 ? '+' : ''}${opt.deltaVsOriginal100!.toFixed(1)})`}
-                                                    </Show>
-                                                  }
-                                                >
-                                                  {' · '}
+                                                <Show when={opt.deltaVsOriginal100 !== undefined}>
+                                                  {' '}
                                                   <span
                                                     class={
-                                                      opt.marginalDeckGainPts! >= 0
+                                                      opt.deltaVsOriginal100! >= 0
                                                         ? 'delta-pos'
                                                         : 'delta-neg'
                                                     }
                                                   >
-                                                    ΔJ {opt.marginalDeckGainPts! >= 0 ? '+' : ''}
-                                                    {opt.marginalDeckGainPts!.toFixed(1)}
+                                                    ({opt.deltaVsOriginal100! >= 0 ? '+' : ''}
+                                                    {opt.deltaVsOriginal100!.toFixed(1)})
                                                   </span>
                                                 </Show>
                                                 <Show when={opt.minClearanceMm !== undefined}>
                                                   {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
-                                                </Show>
-                                                <Show when={opt.inhabitableAgency10 !== undefined}>
-                                                  {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
-                                                </Show>
-                                                <Show when={opt.worldLayer}>
-                                                  {` · ${formatSlug(opt.worldLayer)}`}
-                                                </Show>
-                                                <Show when={opt.humanDomain}>
-                                                  {` · ${formatSlug(opt.humanDomain)}`}
-                                                </Show>
-                                                <Show when={opt.authorModel}>
-                                                  {` · ${opt.authorModel}`}
                                                 </Show>
                                               </span>
                                             </Show>
@@ -1095,9 +1074,6 @@ export default function RolesPage() {
                                             Original ·{' '}
                                             {(opt.composite100 ?? r.deckComposite100).toFixed(1)} ·{' '}
                                             {(opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
-                                            <Show when={opt.inhabitableAgency10 !== undefined}>
-                                              {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
-                                            </Show>
                                           </span>
                                         </Show>
                                       </span>
@@ -1120,9 +1096,7 @@ export default function RolesPage() {
                                       strokeWidth={1.9}
                                       class={styles.priorChevron}
                                     />
-                                    <span>
-                                      Earlier suggestions · rescored ({priorOpts().length})
-                                    </span>
+                                    <span>Earlier suggestions ({priorOpts().length})</span>
                                   </Collapsible.Trigger>
                                   <Collapsible.Content class={styles.priorContent}>
                                     <div class={styles.optList}>
@@ -1143,57 +1117,33 @@ export default function RolesPage() {
                                             <span class={styles.optCopy}>
                                               <span class={styles.optTitleLine}>
                                                 <strong>{opt.flatName}</strong>
-                                                <Show when={opt.priorSourceLabel}>
-                                                  {(lbl) => (
-                                                    <span class={`${styles.optSourcePill} mono`}>
-                                                      {lbl()}
-                                                    </span>
-                                                  )}
-                                                </Show>
-                                              </span>
-                                              <span class={`${styles.optMeta} mono`}>
-                                                <Show
-                                                  when={
-                                                    opt.legacyComposite100 !== undefined &&
-                                                    opt.composite100 !== undefined
-                                                  }
-                                                  fallback={
-                                                    <Show when={opt.composite100 !== undefined}>
-                                                      {opt.composite100!.toFixed(1)}
-                                                    </Show>
-                                                  }
-                                                >
-                                                  {`${opt.legacyComposite100!.toFixed(1)} → ${opt.composite100!.toFixed(1)}`}
-                                                </Show>
-                                                <Show when={opt.marginalDeckGainPts !== undefined}>
-                                                  {' · '}
-                                                  <span
-                                                    class={
-                                                      opt.marginalDeckGainPts! >= 0
-                                                        ? 'delta-pos'
-                                                        : 'delta-neg'
-                                                    }
-                                                  >
-                                                    ΔJ {opt.marginalDeckGainPts! >= 0 ? '+' : ''}
-                                                    {opt.marginalDeckGainPts!.toFixed(1)}
+                                                <Show when={opt.isCoordinateAscentOptimal}>
+                                                  <span class={`${styles.optPill} mono`}>
+                                                    Optimal
                                                   </span>
                                                 </Show>
-                                                <Show when={opt.minClearanceMm !== undefined}>
-                                                  {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
-                                                </Show>
-                                                <Show when={opt.inhabitableAgency10 !== undefined}>
-                                                  {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
-                                                </Show>
-                                                <Show when={opt.worldLayer}>
-                                                  {` · ${formatSlug(opt.worldLayer)}`}
-                                                </Show>
-                                                <Show when={opt.humanDomain}>
-                                                  {` · ${formatSlug(opt.humanDomain)}`}
-                                                </Show>
-                                                <Show when={opt.authorModel}>
-                                                  {` · ${opt.authorModel}`}
-                                                </Show>
                                               </span>
+                                              <Show when={opt.composite100 !== undefined}>
+                                                <span class={`${styles.optMeta} mono`}>
+                                                  {opt.composite100!.toFixed(1)}
+                                                  <Show when={opt.deltaVsOriginal100 !== undefined}>
+                                                    {' '}
+                                                    <span
+                                                      class={
+                                                        opt.deltaVsOriginal100! >= 0
+                                                          ? 'delta-pos'
+                                                          : 'delta-neg'
+                                                      }
+                                                    >
+                                                      ({opt.deltaVsOriginal100! >= 0 ? '+' : ''}
+                                                      {opt.deltaVsOriginal100!.toFixed(1)})
+                                                    </span>
+                                                  </Show>
+                                                  <Show when={opt.minClearanceMm !== undefined}>
+                                                    {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
+                                                  </Show>
+                                                </span>
+                                              </Show>
                                             </span>
                                           </button>
                                         )}
@@ -1212,7 +1162,7 @@ export default function RolesPage() {
                             <textarea
                               id={`copy-${r.id}`}
                               name={`copy-${r.id}`}
-                              rows={3}
+                              rows={Math.max(1, liveText().split('\n').length)}
                               value={liveText()}
                               onInput={(e) => updateCustomText(r.id, e.currentTarget.value)}
                             />
@@ -1258,6 +1208,12 @@ export default function RolesPage() {
           </Match>
         </Switch>
       </div>
+
+      <MetricGuideSheet
+        open={guideOpen()}
+        onOpenChange={setGuideOpen}
+        focusGroup="roles"
+      />
 
       <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>
         <Dialog.Portal>
