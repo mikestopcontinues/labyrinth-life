@@ -282,6 +282,68 @@
   line-height: 1.45;
 }
 
+.optSourcePill {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-soft);
+  padding: 0 5px;
+  border-radius: 2px;
+  line-height: 1.45;
+}
+
+.priorFold {
+  margin-top: 4px;
+  border-top: 1px dashed var(--border-strong);
+  padding-top: 6px;
+}
+
+.priorTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  text-align: left;
+}
+
+.priorTrigger:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.priorChevron {
+  transition: transform 120ms ease;
+  flex: none;
+}
+
+.priorTrigger[data-expanded] .priorChevron {
+  transform: rotate(90deg);
+}
+
+.priorContent {
+  margin-top: 5px;
+}
+
+.optBtnPrior {
+  background: var(--surface-soft);
+  border-style: dashed;
+}
+
+.optBtnPrior.isSel {
+  border-style: solid;
+  border-color: var(--accent-select);
+  background: var(--accent-select-soft);
+}
+
 .gradientStack {
   display: grid;
   gap: 16px;

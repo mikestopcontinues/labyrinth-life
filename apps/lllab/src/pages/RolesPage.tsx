@@ -1,6 +1,7 @@
+import * as Collapsible from '@kobalte/core/collapsible';
 import * as Dialog from '@kobalte/core/dialog';
 import { useSearchParams } from '@solidjs/router';
-import { Check, Copy, Download, Search, X } from '@lucide/solid';
+import { Check, ChevronRight, Copy, Download, Search, X } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -85,6 +86,11 @@ interface WritersRoomOption {
     carbon?: string;
   };
   punchNote?: string;
+  isPriorSuggestion?: boolean;
+  priorSource?: string;
+  priorSourceLabel?: string;
+  legacyComposite100?: number;
+  scoreShiftVsLegacyPts?: number;
 }
 
 interface WritersRoomSummary {
@@ -110,6 +116,7 @@ interface WritersRoomCard {
   bestNewComposite100?: number;
   bestDeltaVsOriginal100?: number;
   options: WritersRoomOption[];
+  priorOptions?: WritersRoomOption[];
 }
 
 interface SetBreakdown {
@@ -206,6 +213,10 @@ export default function RolesPage() {
     const cards = (data().writersRoom?.cards ?? []) as WritersRoomCard[];
     return new Map(cards.map((c) => [c.id, c]));
   });
+  const priorClinicMap = createMemo(() => {
+    const cards = (data().writersRoom?.priorClinicCards ?? []) as WritersRoomCard[];
+    return new Map(cards.map((c) => [c.id, c]));
+  });
   const setGradient = createMemo(
     () =>
       (data().setGradient ?? data().writersRoom?.setOptimization ?? null) as SetGradientStudy | null,
@@ -222,6 +233,7 @@ export default function RolesPage() {
   const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
   const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
+  const [priorFoldOpen, setPriorFoldOpen] = createSignal<Record<string, boolean>>({});
   const [storedStudyId, setStoredStudyId] = createSignal<string | null>(null);
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
 
@@ -320,11 +332,24 @@ export default function RolesPage() {
     return r.iterateVotesOutOf4 >= 2;
   }
 
+  function cardOptionsEntry(roleId: string): WritersRoomCard | undefined {
+    return writersRoomMap().get(roleId) ?? priorClinicMap().get(roleId);
+  }
+
   function activeOption(r: RoleItem): WritersRoomOption | null {
-    const wr = writersRoomMap().get(r.id);
-    if (!wr || wr.options.length === 0) return null;
+    const entry = cardOptionsEntry(r.id);
+    if (!entry) return null;
+    const allOpts = [...entry.options, ...(entry.priorOptions ?? [])];
+    if (allOpts.length === 0) return null;
     const optNum = chosenOption()[r.id] ?? 1;
-    return wr.options.find((o) => o.optionNumber === optNum) ?? wr.options[0] ?? null;
+    return allOpts.find((o) => o.optionNumber === optNum) ?? allOpts[0] ?? null;
+  }
+
+  function isPriorFoldOpen(roleId: string, priorOpts: readonly WritersRoomOption[]): boolean {
+    const map = priorFoldOpen();
+    if (Object.hasOwn(map, roleId)) return Boolean(map[roleId]);
+    const sel = chosenOption()[roleId] ?? 1;
+    return priorOpts.some((o) => o.optionNumber === sel);
   }
 
   function activeText(r: RoleItem): string {
@@ -431,15 +456,24 @@ export default function RolesPage() {
         const opt = co[r.id];
         return edited || (opt !== undefined && opt !== 1) || Object.hasOwn(qm, r.id);
       })
-      .map((r) => ({
-        id: r.id,
-        deckRank: r.deckRank,
-        powers: r.powers,
-        originalPrintName: r.printName,
-        selectedOptionNumber: co[r.id] ?? 1,
-        selectedPrintName: activeText(r),
-        queuedForPunchUp: isQueued(r),
-      }));
+      .map((r) => {
+        const opt = activeOption(r);
+        return {
+          id: r.id,
+          deckRank: r.deckRank,
+          powers: r.powers,
+          originalPrintName: r.printName,
+          selectedOptionNumber: co[r.id] ?? 1,
+          selectedPrintName: activeText(r),
+          ...(opt?.isPriorSuggestion
+            ? {
+                isPriorSuggestion: true,
+                priorSourceLabel: opt.priorSourceLabel,
+              }
+            : {}),
+          queuedForPunchUp: isQueued(r),
+        };
+      });
     return JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
@@ -866,7 +900,9 @@ export default function RolesPage() {
             <div class={styles.roleGrid}>
               <For each={filtered()}>
                 {(r) => {
-                  const wr = () => writersRoomMap().get(r.id);
+                  const wr = () => cardOptionsEntry(r.id);
+                  const isInWritersRoom32 = () => writersRoomMap().has(r.id);
+                  const priorOpts = () => wr()?.priorOptions ?? [];
                   const liveText = () => activeText(r);
                   const queued = () => isQueued(r);
                   const selectedOpt = () => chosenOption()[r.id] ?? 1;
@@ -939,7 +975,9 @@ export default function RolesPage() {
                               Comp <strong>{activeComp().toFixed(1)}</strong>
                               <Show when={activeDelta() !== undefined}>
                                 {' '}
-                                <span class="delta-pos">
+                                <span
+                                  class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}
+                                >
                                   ({activeDelta()! >= 0 ? '+' : ''}
                                   {activeDelta()!.toFixed(1)})
                                 </span>
@@ -980,11 +1018,12 @@ export default function RolesPage() {
                             </div>
                           </div>
 
-                          <Show when={wr() && wr()!.options.length > 0}>
+                          <Show when={wr() && (wr()!.options.length > 0 || priorOpts().length > 0)}>
                             <div class={styles.optPicker}>
                               <span class="eyebrow">
-                                Writers&apos; Room Options (Option 1 = Original · Option 2 =
-                                Coordinate-Ascent Optimal)
+                                {isInWritersRoom32()
+                                  ? "Writers' Room Options (Option 1 = Original · Option 2 = Coordinate-Ascent Optimal)"
+                                  : 'Clinic 18 Archive (Option 1 = Original)'}
                               </span>
                               <div class={styles.optList}>
                                 <For each={wr()!.options}>
@@ -1021,7 +1060,17 @@ export default function RolesPage() {
                                                     </Show>
                                                   }
                                                 >
-                                                  {` · ΔJ ${opt.marginalDeckGainPts! >= 0 ? '+' : ''}${opt.marginalDeckGainPts!.toFixed(1)}`}
+                                                  {' · '}
+                                                  <span
+                                                    class={
+                                                      opt.marginalDeckGainPts! >= 0
+                                                        ? 'delta-pos'
+                                                        : 'delta-neg'
+                                                    }
+                                                  >
+                                                    ΔJ {opt.marginalDeckGainPts! >= 0 ? '+' : ''}
+                                                    {opt.marginalDeckGainPts!.toFixed(1)}
+                                                  </span>
                                                 </Show>
                                                 <Show when={opt.minClearanceMm !== undefined}>
                                                   {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
@@ -1056,6 +1105,103 @@ export default function RolesPage() {
                                   )}
                                 </For>
                               </div>
+
+                              <Show when={priorOpts().length > 0}>
+                                <Collapsible.Root
+                                  class={styles.priorFold}
+                                  open={isPriorFoldOpen(r.id, priorOpts())}
+                                  onOpenChange={(open) =>
+                                    setPriorFoldOpen((prev) => ({ ...prev, [r.id]: open }))
+                                  }
+                                >
+                                  <Collapsible.Trigger class={styles.priorTrigger}>
+                                    <ChevronRight
+                                      size={12}
+                                      strokeWidth={1.9}
+                                      class={styles.priorChevron}
+                                    />
+                                    <span>
+                                      Earlier suggestions · rescored ({priorOpts().length})
+                                    </span>
+                                  </Collapsible.Trigger>
+                                  <Collapsible.Content class={styles.priorContent}>
+                                    <div class={styles.optList}>
+                                      <For each={priorOpts()}>
+                                        {(opt) => (
+                                          <button
+                                            type="button"
+                                            class={cx(
+                                              styles.optBtn,
+                                              styles.optBtnPrior,
+                                              selectedOpt() === opt.optionNumber && styles.isSel,
+                                            )}
+                                            onClick={() => selectOption(r, opt)}
+                                          >
+                                            <span class={`mono ${styles.optNum}`}>
+                                              #{opt.optionNumber}
+                                            </span>
+                                            <span class={styles.optCopy}>
+                                              <span class={styles.optTitleLine}>
+                                                <strong>{opt.flatName}</strong>
+                                                <Show when={opt.priorSourceLabel}>
+                                                  {(lbl) => (
+                                                    <span class={`${styles.optSourcePill} mono`}>
+                                                      {lbl()}
+                                                    </span>
+                                                  )}
+                                                </Show>
+                                              </span>
+                                              <span class={`${styles.optMeta} mono`}>
+                                                <Show
+                                                  when={
+                                                    opt.legacyComposite100 !== undefined &&
+                                                    opt.composite100 !== undefined
+                                                  }
+                                                  fallback={
+                                                    <Show when={opt.composite100 !== undefined}>
+                                                      {opt.composite100!.toFixed(1)}
+                                                    </Show>
+                                                  }
+                                                >
+                                                  {`${opt.legacyComposite100!.toFixed(1)} → ${opt.composite100!.toFixed(1)}`}
+                                                </Show>
+                                                <Show when={opt.marginalDeckGainPts !== undefined}>
+                                                  {' · '}
+                                                  <span
+                                                    class={
+                                                      opt.marginalDeckGainPts! >= 0
+                                                        ? 'delta-pos'
+                                                        : 'delta-neg'
+                                                    }
+                                                  >
+                                                    ΔJ {opt.marginalDeckGainPts! >= 0 ? '+' : ''}
+                                                    {opt.marginalDeckGainPts!.toFixed(1)}
+                                                  </span>
+                                                </Show>
+                                                <Show when={opt.minClearanceMm !== undefined}>
+                                                  {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
+                                                </Show>
+                                                <Show when={opt.inhabitableAgency10 !== undefined}>
+                                                  {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
+                                                </Show>
+                                                <Show when={opt.worldLayer}>
+                                                  {` · ${formatSlug(opt.worldLayer)}`}
+                                                </Show>
+                                                <Show when={opt.humanDomain}>
+                                                  {` · ${formatSlug(opt.humanDomain)}`}
+                                                </Show>
+                                                <Show when={opt.authorModel}>
+                                                  {` · ${opt.authorModel}`}
+                                                </Show>
+                                              </span>
+                                            </span>
+                                          </button>
+                                        )}
+                                      </For>
+                                    </div>
+                                  </Collapsible.Content>
+                                </Collapsible.Root>
+                              </Show>
                             </div>
                           </Show>
 
