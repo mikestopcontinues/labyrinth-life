@@ -87,3 +87,36 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
     sources,
   };
 }
+
+export async function loadRoleStudioData() {
+  const [audit, clinic, writersRoom, canonicalRoles] = await Promise.all([
+    loadAudienceFile<Record<string, unknown>>('all-120-roles-deck-audit.json'),
+    loadAudienceFile<Record<string, unknown>>('role-satire-clinic-study.json'),
+    loadAudienceFile<Record<string, unknown>>('role-writers-room-32.json'),
+    loadAudienceFile<Record<string, unknown>>('canonical-roles.json'),
+  ]);
+  return {
+    audit: audit?.data ?? null,
+    auditSource: audit?.source ?? 'missing',
+    clinic: clinic?.data ?? null,
+    writersRoom: writersRoom?.data ?? null,
+    writersRoomMtime: writersRoom?.mtimeIso ?? null,
+    canonicalRoles: canonicalRoles?.data ?? null,
+  };
+}
+
+export async function loadIconStudioData() {
+  const [permutations, styleNorm, microRounding, iconAudit] = await Promise.all([
+    loadAudienceFile<Record<string, unknown>>('icon-permutation-study.json'),
+    loadAudienceFile<Record<string, unknown>>('icon-style-normalization-study.json'),
+    loadAudienceFile<Record<string, unknown>>('card-micro-rounding-study.json'),
+    loadAudienceFile<Record<string, unknown>>('icon-system-audit.json'),
+  ]);
+  return {
+    permutations: permutations?.data ?? null,
+    permutationsMtime: permutations?.mtimeIso ?? null,
+    styleNorm: styleNorm?.data ?? null,
+    microRounding: microRounding?.data ?? null,
+    iconAudit: iconAudit?.data ?? null,
+  };
+}

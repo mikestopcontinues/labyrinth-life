@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { Tabs } from 'bits-ui';
   import type { EChartsCoreOption } from 'echarts';
   import EChart from '$lib/components/EChart.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
+  import SimsSubnav from '$lib/components/SimsSubnav.svelte';
   import { POWER_HUES } from '$lib/domain/ruleset';
   import type { PageData } from './$types';
 
@@ -58,16 +60,34 @@
   }
 
   interface RoleEntry {
-    role?: string;
-    name?: string;
-    powers?: string[];
-    consensusBand?: string;
-    verdict?: string;
-    meanZ?: number;
-    composite?: number;
-    rawMean10?: number;
-    score?: number;
+    deckRank: number;
+    id: string;
+    flatName: string;
+    printName: string;
+    powers: string[];
+    tier: string;
+    minClearanceMm: number;
+    wasInInitial18Clinic: boolean;
+    iterateVotesOutOf4: number;
+    iterateVoters: string[];
+    deckComposite100: number;
+    meanPunch10: number;
+    meanAppeal10: number;
+    raw10: {
+      grok: number;
+      fable: number;
+      astra: number;
+      carbon: number;
+      decision2: number;
+    };
   }
+
+  const TIER_LABELS: Record<string, string> = {
+    top_classic: 'Top classic',
+    solid_keeper: 'Solid keeper',
+    borderline_polish: 'Borderline',
+    consensus_iterate: 'Iterate',
+  };
 
   const bt = $derived(
     (data.bundle.backtest?.cohortMatrixValidation ?? {}) as Record<string, number>,
@@ -103,7 +123,7 @@
   const filteredRoles = $derived(
     roleFilter === 'all'
       ? ranked120
-      : ranked120.filter((r) => (r.consensusBand ?? r.verdict ?? '').toLowerCase().includes(roleFilter)),
+      : ranked120.filter((r) => (r.tier ?? '').toLowerCase().includes(roleFilter)),
   );
 
   function humanModelName(id: string): string {
@@ -225,6 +245,8 @@
       Six BGG cohorts anchor rules, Card_N geometry, and 120 roles
     </h1>
   </header>
+
+  <SimsSubnav />
 
   <Tabs.Root value="cohorts" class="tabs-shell">
     <Tabs.List class="tabs-list" aria-label="Audience study sections">
@@ -366,7 +388,11 @@
             figure="FIG. 02 · Card_N Micro-Rounding Arms"
             title="Ranked blind card-geometry & corner-fillet studies"
             caption="Rounded card win share holding icons constant: {String(data.bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct ?? '—')}%"
-          />
+          >
+            {#snippet controls()}
+              <a href="/sims/icons" class="btn btn-active">Open 745-Icon Explorer →</a>
+            {/snippet}
+          </PlateHeader>
           <div class="chart-pad">
             <EChart option={microBarOption} height="280px" ariaLabel="Card_N micro-rounding study composite scores" />
           </div>
@@ -444,38 +470,54 @@
         <PlateHeader
           figure="TABLE 06 · Zero-Priming 120-Role Deck Audit"
           title="{roleSummary.topClassicsCount ?? 0} top classics · {roleSummary.solidKeepersCount ?? 0} solid keepers · {roleSummary.consensusIterateCount ?? 0} consensus iterate"
-          caption="Evaluated by Grok 4.7, Fable 5.2, Astra 6.3, Carbon, and gemini-decision-2 with full 120-card context"
+          caption="Evaluated by Grok 4.7, Fable 5.2, Astra 6.3, Carbon, and gemini-decision-2 with full 120-card context · click any role to open in Card_N Explorer"
         >
           {#snippet controls()}
-            <select class="sel" aria-label="Filter role band" bind:value={roleFilter}>
+            <select id="sims-role-filter" name="roleFilter" class="sel" aria-label="Filter role tier" bind:value={roleFilter}>
               <option value="all">All 120 roles</option>
-              <option value="classic">Top classics</option>
-              <option value="keeper">Solid keepers</option>
+              <option value="top_classic">Top classics</option>
+              <option value="solid_keeper">Solid keepers</option>
               <option value="borderline">Borderline</option>
-              <option value="iterate">Iterate</option>
+              <option value="iterate">Consensus iterate</option>
             </select>
+            <a href="/sims/roles" class="btn btn-active">Open Card_N Role Explorer →</a>
           {/snippet}
         </PlateHeader>
         <div class="tbl-scroll">
           <table class="ledger">
             <thead>
               <tr>
-                <th>#</th>
+                <th class="num">#</th>
                 <th>Role</th>
                 <th>Powers</th>
-                <th>Band</th>
-                <th class="num">Score</th>
+                <th>Tier</th>
+                <th class="num">Comp</th>
+                <th class="num">Grok</th>
+                <th class="num">Fable</th>
+                <th class="num">Astra</th>
+                <th class="num">Carbon</th>
+                <th class="num">Dec2</th>
+                <th class="num">Punch</th>
+                <th class="num">Appeal</th>
+                <th class="num">Votes</th>
+                <th class="num">Clr</th>
               </tr>
             </thead>
             <tbody>
-              {#each filteredRoles as r, i (r.role ?? r.name ?? i)}
-                {@const score = r.composite ?? r.rawMean10 ?? r.meanZ ?? r.score ?? null}
-                <tr>
-                  <td class="mono">{i + 1}</td>
-                  <td><strong>{r.role ?? r.name ?? '—'}</strong></td>
+              {#each filteredRoles as r (r.id)}
+                <tr onclick={() => goto(`/sims/roles?focus=${encodeURIComponent(r.id)}`)}>
+                  <td class="num mono">{r.deckRank}</td>
+                  <td>
+                    <a href="/sims/roles?focus={encodeURIComponent(r.id)}" class="role-link">
+                      <strong>{r.flatName}</strong>
+                    </a>
+                    {#if r.wasInInitial18Clinic}
+                      <span class="mark-tag tiny-tag">clinic 18</span>
+                    {/if}
+                  </td>
                   <td>
                     <span class="pows-inline">
-                      {#each r.powers ?? [] as p (p)}
+                      {#each r.powers as p (p)}
                         <span class="pow-cell">
                           <i class="power-swatch" style:background={POWER_HUES[p.toLowerCase()] ?? 'var(--board-bg)'}></i>
                           <span class="mono">{p}</span>
@@ -483,8 +525,21 @@
                       {/each}
                     </span>
                   </td>
-                  <td class="mono">{r.consensusBand ?? r.verdict ?? '—'}</td>
-                  <td class="num">{score !== null ? Number(score).toFixed(2) : '—'}</td>
+                  <td class="mono">{TIER_LABELS[r.tier] ?? r.tier}</td>
+                  <td class="num"><strong>{r.deckComposite100.toFixed(1)}</strong></td>
+                  <td class="num">{r.raw10.grok.toFixed(1)}</td>
+                  <td class="num">{r.raw10.fable.toFixed(1)}</td>
+                  <td class="num">{r.raw10.astra.toFixed(1)}</td>
+                  <td class="num">{r.raw10.carbon.toFixed(1)}</td>
+                  <td class="num">{r.raw10.decision2.toFixed(1)}</td>
+                  <td class="num">{r.meanPunch10.toFixed(1)}</td>
+                  <td class="num">{r.meanAppeal10.toFixed(1)}</td>
+                  <td class="num">
+                    <span class={{ 'mark-tag': true, 'mark-tag-caution': r.iterateVotesOutOf4 >= 2 }}>
+                      {r.iterateVotesOutOf4}/4
+                    </span>
+                  </td>
+                  <td class="num">{r.minClearanceMm.toFixed(2)}mm</td>
                 </tr>
               {/each}
             </tbody>
@@ -564,6 +619,10 @@
     gap: 14px;
   }
 
+  :global(.tab-panel[hidden]) {
+    display: none;
+  }
+
   .two-col {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -584,6 +643,17 @@
     font-size: 12px;
     color: var(--ink-muted);
     max-width: 340px;
+  }
+
+  .role-link:hover {
+    text-decoration: underline;
+    color: var(--accent-select);
+  }
+
+  .tiny-tag {
+    margin-left: 6px;
+    font-size: 9.5px;
+    vertical-align: middle;
   }
 
   .pow-cell {
