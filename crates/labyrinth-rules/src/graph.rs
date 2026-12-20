@@ -3,8 +3,8 @@ use crate::hex::{
     hex_distance, neighbor_coord, opposite_edge, world_to_local_edge,
 };
 use crate::types::{
-    CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard,
-    PlaymatSpec, Portal, TilePos, TileType,
+    board_grid_slot, BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing,
+    HexCoord, PlacedCard, PlaymatSpec, Portal, TilePos, TileType,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -123,7 +123,7 @@ pub fn get_card_tiles(placed: &PlacedCard, cards: &[CardDef]) -> Vec<TilePos> {
 }
 
 pub fn get_all_board_tiles(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
 ) -> Vec<TilePos> {
     let mut out = Vec::with_capacity(board.len() * 12);
@@ -135,7 +135,7 @@ pub fn get_all_board_tiles(
 
 #[inline]
 pub fn is_valid_tile_pos(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     pos: TilePos,
 ) -> bool {
@@ -162,7 +162,7 @@ pub fn resolve_outer_neighbor(
 
 #[inline]
 pub fn step_explorer_with_overlay(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
@@ -295,7 +295,7 @@ pub fn step_explorer_with_overlay(
 
 #[inline]
 pub fn step_explorer(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
@@ -304,7 +304,7 @@ pub fn step_explorer(
 }
 
 pub fn get_path_connected_neighbors(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     coord: HexCoord,
     playmat_radius: Option<PlaymatSpec>,
@@ -333,7 +333,7 @@ pub fn get_path_connected_neighbors(
 /// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.
 #[inline]
 pub fn has_any_path_connection_at(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     card_id: CardId,
     coord: HexCoord,
@@ -377,7 +377,7 @@ pub fn has_any_path_connection_at(
 }
 
 pub fn is_board_connectivity_valid(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     touched: &[HexCoord],
     mode: ConnectivityMode,
@@ -463,7 +463,7 @@ pub fn is_board_connectivity_valid(
 }
 
 pub fn get_candidate_placement_coords(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     inhabited: &HashSet<HexCoord>,
     board_radius_limit: Option<i16>,
 ) -> (Vec<HexCoord>, bool) {
@@ -471,7 +471,10 @@ pub fn get_candidate_placement_coords(
         return (vec![HexCoord::ORIGIN], false);
     }
 
-    let mut candidates = BTreeSet::new();
+    // Fast stack bitset over the 24x24 BoardMap grid (9 * 64 = 576 bits) avoids BTreeSet node allocs!
+    let mut seen_grid = [0u64; 9];
+    let mut candidates = Vec::with_capacity(board.len().saturating_mul(2).max(8));
+    let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
     for &coord in board.keys() {
         for edge in ALL_EDGES {
             let n = neighbor_coord(coord, edge);
@@ -481,13 +484,26 @@ pub fn get_candidate_placement_coords(
                 }
             }
             if !board.contains_key(&n) {
-                candidates.insert(n);
+                if let Some(slot) = board_grid_slot(n) {
+                    let word = slot >> 6;
+                    let bit = 1u64 << (slot & 63);
+                    if (seen_grid[word] & bit) == 0 {
+                        seen_grid[word] |= bit;
+                        candidates.push(n);
+                    }
+                } else {
+                    let set = overflow_seen.get_or_insert_with(BTreeSet::new);
+                    if set.insert(n) {
+                        candidates.push(n);
+                    }
+                }
             }
         }
     }
 
     if !candidates.is_empty() {
-        return (candidates.into_iter().collect(), false);
+        candidates.sort_unstable();
+        return (candidates, false);
     }
 
     if let Some(lim) = board_radius_limit {
@@ -512,7 +528,7 @@ pub fn get_candidate_placement_coords(
 
 /// Computes all valid STEALTH shortcuts through unmarked white space adjacent to `start_pos`.
 pub fn get_stealth_shortcuts(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     start_pos: TilePos,
     allow_revisit_card: bool,

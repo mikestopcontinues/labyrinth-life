@@ -6,11 +6,12 @@ pub use actions::get_legal_actions;
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
-    default_canonical_deck, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandMode,
-    DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice, ExhaustionResume,
-    ExplorerState, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HexCoord,
-    PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power,
-    PowerSourceKey, RulesetConfig, TurnOrderChoice, TurnOrderMode, VoidBehavior,
+    default_canonical_deck, AfterMove, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
+    CommandMode, DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice,
+    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase, GameState,
+    GameTelemetry, HexCoord, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId,
+    PlayerState, Power, PowerSourceKey, RulesetConfig, TurnOrderChoice, TurnOrderMode,
+    VoidBehavior,
 };
 use actions::{
     can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
@@ -23,7 +24,7 @@ use scoring::{
     invoke_sudden_death, reshuffle_discard_if_needed, resolve_void_on_empty_deck,
     start_active_turn, start_move_for_active,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub const DEFAULT_TARGET_POINTS: i16 = 7;
@@ -80,7 +81,7 @@ pub fn create_game(
         cards,
         draw_pile,
         discard_pile: Vec::new(),
-        board: BTreeMap::new(),
+        board: BoardMap::new(),
         players,
         active_player_index: 0,
         turn: 0,
@@ -255,7 +256,7 @@ pub fn get_exhaustion_decider_id(state: &GameState) -> PlayerId {
 
 #[inline]
 pub(super) fn place_card_in_board(
-    board: &mut BTreeMap<HexCoord, PlacedCard>,
+    board: &mut BoardMap,
     card_id: CardId,
     coord: HexCoord,
     rotation: EdgeIdx,
@@ -273,7 +274,7 @@ pub(super) fn place_card_in_board(
                 }
                 PlacementOverflowMode::Stack => {
                     let old_id = existing.card_id;
-                    existing.under_stack.insert(0, old_id);
+                    existing.push_under_front(old_id);
                     existing.card_id = card_id;
                     existing.rotation = rotation;
                     return None;
@@ -281,23 +282,15 @@ pub(super) fn place_card_in_board(
             }
         }
     }
-    board.insert(
-        coord,
-        PlacedCard {
-            card_id,
-            coord,
-            rotation,
-            under_stack: Vec::new(),
-        },
-    );
+    board.insert(coord, PlacedCard::new(card_id, coord, rotation));
     None
 }
 
-pub(super) fn remove_card_from_board(board: &mut BTreeMap<HexCoord, PlacedCard>, coord: HexCoord) -> CardId {
+pub(super) fn remove_card_from_board(board: &mut BoardMap, coord: HexCoord) -> CardId {
     let existing = board.get_mut(&coord).expect("card must exist at coord");
     let removed = existing.card_id;
-    if !existing.under_stack.is_empty() {
-        existing.card_id = existing.under_stack.remove(0);
+    if let Some(next_id) = existing.pop_under_front() {
+        existing.card_id = next_id;
     } else {
         board.remove(&coord);
     }
@@ -850,7 +843,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
     }
     for placed in state.board.values() {
         mark(placed.card_id, "board", &mut violations);
-        for &u in &placed.under_stack {
+        for &u in placed.under_stack_slice() {
             mark(u, "under_stack", &mut violations);
         }
     }

@@ -9,7 +9,7 @@ pub use labyrinth_deck::{
     RoleCandidate, TileLoop, TileType,
 };
 pub use types::{
-    default_canonical_deck, resolve_deck_cards, ActiveMoveContext, AfterMove, CardDef,
+    default_canonical_deck, resolve_deck_cards, ActiveMoveContext, AfterMove, BoardMap, CardDef,
     CommandController, CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
     DevianceMode, EngineError, ExhaustionChoice, ExhaustionResume, ExplorerState, Facing,
     GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord,

@@ -416,12 +416,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                             let mut ref_state = state.clone();
                             ref_state.board.insert(
                                 coord,
-                                PlacedCard {
-                                    card_id,
-                                    coord,
-                                    rotation,
-                                    under_stack: Vec::new(),
-                                },
+                                PlacedCard::new(card_id, coord, rotation),
                             );
                             let mut w_od = 0.0f32;
                             let mut w_rd = 0.0f32;

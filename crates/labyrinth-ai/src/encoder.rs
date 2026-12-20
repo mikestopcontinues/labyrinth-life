@@ -485,7 +485,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
         let c = state.card(placed.card_id);
         seen_counts[c.powers[0].index()] += 1;
         seen_counts[c.powers[1].index()] += 1;
-        for &u in &placed.under_stack {
+        for &u in placed.under_stack_slice() {
             let uc = state.card(u);
             seen_counts[uc.powers[0].index()] += 1;
             seen_counts[uc.powers[1].index()] += 1;

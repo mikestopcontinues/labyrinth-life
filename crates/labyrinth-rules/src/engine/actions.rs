@@ -575,7 +575,7 @@ pub(super) fn get_legal_power_actions(
             let inhabited = get_inhabited_coords(state);
             'outer_brawn: for from in uninhabited {
                 let from_placed = &state.board[&from];
-                let has_under = !from_placed.under_stack.is_empty();
+                let has_under = from_placed.has_under_stack();
                 let mut without = state.board.clone();
                 let removed_id = remove_card_from_board(&mut without, from);
                 let (mut coords, is_sky) =

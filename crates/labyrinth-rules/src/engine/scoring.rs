@@ -265,7 +265,9 @@ pub(super) fn invoke_armageddon(state: &mut GameState, resume: ExhaustionResume)
     for coord in uninhabited {
         if let Some(placed) = state.board.remove(&coord) {
             reclaimed.push(placed.card_id);
-            reclaimed.extend(placed.under_stack);
+            if let Some(under) = placed.under_stack {
+                reclaimed.extend(*under);
+            }
         }
     }
     let (shuffled, next_rng) = shuffle_with_rng(&reclaimed, state.rng_state);

@@ -408,12 +408,7 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     state.board.clear();
     state.board.insert(
         HexCoord::ORIGIN,
-        PlacedCard {
-            card_id: cid,
-            coord: HexCoord::ORIGIN,
-            rotation: 0,
-            under_stack: Vec::new(),
-        },
+        PlacedCard::new(cid, HexCoord::ORIGIN, 0),
     );
 
     // 1) DeadEnd step: facing In toward Wall on edge 0 must ricochet (flip facing & decrement steps_remaining: 4 -> 3)
@@ -462,4 +457,68 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         state.phase
     );
     assert_eq!(state.players[0].explorer.unwrap().facing, Facing::In);
+}
+
+#[test]
+fn board_map_matches_btreemap_oracle_and_compact_placed_card() {
+    use labyrinth_rules::{BoardMap, HexCoord, PlacedCard};
+    use std::collections::BTreeMap;
+
+    assert_eq!(
+        std::mem::size_of::<PlacedCard>(),
+        16,
+        "PlacedCard must remain compact 16 bytes on 64-bit"
+    );
+
+    let mut bm = BoardMap::new();
+    let mut oracle: BTreeMap<HexCoord, PlacedCard> = BTreeMap::new();
+    let mut rng = 0x517C_C1B7u32;
+
+    for step in 0..800u32 {
+        let (ns1, r1) = labyrinth_deck::next_rng(rng);
+        let (ns2, r2) = labyrinth_deck::next_rng(ns1);
+        let (ns3, r3) = labyrinth_deck::next_rng(ns2);
+        rng = ns3;
+
+        // Mix in-grid (-12..12) and out-of-grid (-20..20) coords
+        let q = ((r1 * 40.0) as i16) - 20;
+        let r = ((r2 * 40.0) as i16) - 20;
+        let c = HexCoord::new(q, r);
+        let cid = ((step % 120) + 1) as u16;
+        let rot = (step % 6) as u8;
+
+        if r3 < 0.65 {
+            let mut card = PlacedCard::new(cid, c, rot);
+            if step % 17 == 0 {
+                card.push_under_front(((step + 5) % 120 + 1) as u16);
+            }
+            assert_eq!(bm.insert(c, card.clone()), oracle.insert(c, card));
+        } else if r3 < 0.9 {
+            assert_eq!(bm.remove(&c), oracle.remove(&c));
+        } else {
+            if let Some(p) = bm.get_mut(&c) {
+                p.rotation = rot;
+            }
+            if let Some(p) = oracle.get_mut(&c) {
+                p.rotation = rot;
+            }
+        }
+
+        assert_eq!(bm.len(), oracle.len());
+        assert_eq!(bm.get(&c), oracle.get(&c));
+        assert_eq!(bm.contains_key(&c), oracle.contains_key(&c));
+        if step % 25 == 0 {
+            let bm_keys: Vec<HexCoord> = bm.keys().copied().collect();
+            let or_keys: Vec<HexCoord> = oracle.keys().copied().collect();
+            assert_eq!(bm_keys, or_keys, "iteration order must match BTreeMap exactly");
+            let bm_vals: Vec<&PlacedCard> = bm.values().collect();
+            let or_vals: Vec<&PlacedCard> = oracle.values().collect();
+            assert_eq!(bm_vals, or_vals);
+        }
+    }
+
+    bm.clear();
+    oracle.clear();
+    assert!(bm.is_empty());
+    assert_eq!(bm.len(), oracle.len());
 }
