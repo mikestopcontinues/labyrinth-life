@@ -1,0 +1,402 @@
+import {
+  EDITABLE_AXES,
+  isZeroTensionHazard,
+  readAxisValue,
+  type EditableAxisKey,
+} from './ruleset';
+import type { JointRecord } from './schemas';
+
+export type DeltaMetricKey = 'eb246' | 'raw' | 'coalition' | 'lossPct' | 'teachMin' | 'jointScore';
+
+export type AudienceLensKey =
+  | 'coalition'
+  | 'coreBgg'
+  | 'strategy24p'
+  | 'social46p'
+  | 'buyerBgg'
+  | 'negChurn';
+
+export const AUDIENCE_LENSES: readonly {
+  readonly key: AudienceLensKey;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly axisLabel: string;
+  readonly decimals: number;
+}[] = [
+  { key: 'coalition', label: 'Coalition BGG', shortLabel: 'Coalition', axisLabel: 'BGG Coalition', decimals: 3 },
+  { key: 'coreBgg', label: 'Core Target (C1+C2)', shortLabel: 'Core', axisLabel: 'Core BGG (C1+C2)', decimals: 3 },
+  { key: 'strategy24p', label: '2P–4P Strategy (C1+C4)', shortLabel: '2–4P Strat', axisLabel: 'Strategy 2P–4P BGG', decimals: 3 },
+  { key: 'social46p', label: '4P–6P Social (C2+C3)', shortLabel: '4–6P Soc', axisLabel: 'Social 4P–6P BGG', decimals: 3 },
+  { key: 'buyerBgg', label: 'Buyer-Filtered BGG', shortLabel: 'Buyers', axisLabel: 'Buyer-Filtered BGG', decimals: 3 },
+  { key: 'negChurn', label: 'Retention (−Bounce%)', shortLabel: '−Bounce', axisLabel: '−Predicted Bounce %', decimals: 2 },
+];
+
+export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): number {
+  switch (lens) {
+    case 'coalition':
+      return rec.audience.coalition;
+    case 'coreBgg':
+      return rec.audience.coreBgg;
+    case 'strategy24p':
+      return rec.audience.strategy24p;
+    case 'social46p':
+      return rec.audience.social46p;
+    case 'buyerBgg':
+      return rec.audience.buyerBgg;
+    case 'negChurn':
+      return -rec.audience.churnPct;
+  }
+}
+
+export interface EligibilityFilter {
+  readonly requireCoherent: boolean;
+  readonly requireGatePass: boolean;
+  readonly excludeZeroTension: boolean;
+  readonly maxDeadEndDodge: number | null;
+  readonly boardFilter: string | 'all';
+  readonly turnOrderFilter: string | 'all';
+  readonly minAvgN: number;
+}
+
+export const DEFAULT_ELIGIBILITY: EligibilityFilter = {
+  requireCoherent: true,
+  requireGatePass: true,
+  excludeZeroTension: false,
+  maxDeadEndDodge: null,
+  boardFilter: 'all',
+  turnOrderFilter: 'all',
+  minAvgN: 0,
+};
+
+export interface ExclusionInfo {
+  readonly excluded: boolean;
+  readonly reasons: readonly string[];
+}
+
+export function classifyEligibility(
+  rec: JointRecord,
+  filter: EligibilityFilter,
+): ExclusionInfo {
+  const reasons: string[] = [];
+  if (filter.requireCoherent && !rec.coherent) reasons.push('incoherent (0-pt void + optional swap)');
+  if (filter.requireGatePass && !rec.okAll) reasons.push('gate failed');
+  if (filter.excludeZeroTension && isZeroTensionHazard(rec.axes.hazards)) {
+    reasons.push('no tension floor');
+  }
+  if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {
+    reasons.push(`DEd ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
+  }
+  if (filter.boardFilter !== 'all' && rec.axes.board !== filter.boardFilter) {
+    reasons.push(`board ≠ ${filter.boardFilter}`);
+  }
+  if (filter.turnOrderFilter !== 'all' && rec.axes.turn_order !== filter.turnOrderFilter) {
+    reasons.push(`turn order ≠ ${filter.turnOrderFilter}`);
+  }
+  if (filter.minAvgN > 0 && rec.ai.avgN < filter.minAvgN) {
+    reasons.push(`N=${rec.ai.avgN} < ${filter.minAvgN}`);
+  }
+  return { excluded: reasons.length > 0, reasons };
+}
+
+/**
+ * Rough SE proxy on a 0-100 composite score from paired CRN match sample count N.
+ * Used strictly for visual uncertainty whiskers and opacity — never presented as exact CI.
+ */
+export function approxScoreSe(avgN: number): number {
+  const n = Math.max(4, avgN);
+  return 16 / Math.sqrt(n);
+}
+
+export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
+  switch (key) {
+    case 'eb246':
+      return rec.ai.eb246;
+    case 'raw':
+      return rec.ai.raw;
+    case 'coalition':
+      return rec.audience.coalition;
+    case 'lossPct':
+      return rec.ai.lossPct;
+    case 'teachMin':
+      return rec.audience.teachMin;
+    case 'jointScore':
+      return rec.jointScore;
+  }
+}
+
+export function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisKey): string {
+  const parts: string[] = [];
+  for (const axis of EDITABLE_AXES) {
+    if (axis.key === excluded) continue;
+    parts.push(`${axis.key}=${readAxisValue(rec.axes, axis.key)}`);
+  }
+  return parts.join('|');
+}
+
+export interface NeighborEdge {
+  readonly axis: EditableAxisKey;
+  readonly axisLabel: string;
+  readonly fromValue: string;
+  readonly toValue: string;
+  readonly target: JointRecord;
+  readonly dEb: number;
+  readonly dRaw: number;
+  readonly dBgg: number;
+  readonly dLoss: number;
+  readonly dTeach: number;
+  readonly dJoint: number;
+  readonly dDed: number;
+}
+
+export interface DialLadderRow {
+  readonly axis: EditableAxisKey;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly currentValue: string;
+  readonly values: readonly {
+    readonly value: string;
+    readonly observed: boolean;
+    readonly isCurrent: boolean;
+    readonly record: JointRecord | null;
+    readonly delta: number | null;
+    readonly edge: NeighborEdge | null;
+  }[];
+  readonly bestEdge: NeighborEdge | null;
+}
+
+export interface LandscapeIndex {
+  readonly byKey: ReadonlyMap<string, JointRecord>;
+  readonly axisDomain: ReadonlyMap<EditableAxisKey, readonly string[]>;
+  readonly byAxisRest: ReadonlyMap<EditableAxisKey, ReadonlyMap<string, readonly JointRecord[]>>;
+}
+
+export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeIndex {
+  const byKey = new Map<string, JointRecord>();
+  const domainSets = new Map<EditableAxisKey, Set<string>>();
+  const byAxisRest = new Map<EditableAxisKey, Map<string, JointRecord[]>>();
+
+  for (const axis of EDITABLE_AXES) {
+    domainSets.set(axis.key, new Set());
+    byAxisRest.set(axis.key, new Map());
+  }
+
+  for (const rec of records) {
+    byKey.set(rec.key, rec);
+    for (const axis of EDITABLE_AXES) {
+      const val = readAxisValue(rec.axes, axis.key);
+      domainSets.get(axis.key)!.add(val);
+      const restSig = axisSignatureExcluding(rec, axis.key);
+      const restMap = byAxisRest.get(axis.key)!;
+      const bucket = restMap.get(restSig);
+      if (bucket) {
+        bucket.push(rec);
+      } else {
+        restMap.set(restSig, [rec]);
+      }
+    }
+  }
+
+  const axisDomain = new Map<EditableAxisKey, readonly string[]>();
+  for (const [key, set] of domainSets) {
+    const arr = [...set];
+    arr.sort((a, b) => {
+      if (key === 'target_offset') return Number(a) - Number(b);
+      return a.localeCompare(b);
+    });
+    axisDomain.set(key, arr);
+  }
+
+  return { byKey, axisDomain, byAxisRest };
+}
+
+export function getOneEditNeighbors(
+  index: LandscapeIndex,
+  origin: JointRecord,
+): readonly NeighborEdge[] {
+  const edges: NeighborEdge[] = [];
+  for (const axis of EDITABLE_AXES) {
+    const fromVal = readAxisValue(origin.axes, axis.key);
+    const restSig = axisSignatureExcluding(origin, axis.key);
+    const candidates = index.byAxisRest.get(axis.key)?.get(restSig) ?? [];
+    for (const target of candidates) {
+      if (target.key === origin.key) continue;
+      const toVal = readAxisValue(target.axes, axis.key);
+      if (toVal === fromVal) continue;
+      edges.push({
+        axis: axis.key,
+        axisLabel: axis.label,
+        fromValue: fromVal,
+        toValue: toVal,
+        target,
+        dEb: target.ai.eb246 - origin.ai.eb246,
+        dRaw: target.ai.raw - origin.ai.raw,
+        dBgg: target.audience.coalition - origin.audience.coalition,
+        dLoss: target.ai.lossPct - origin.ai.lossPct,
+        dTeach: target.audience.teachMin - origin.audience.teachMin,
+        dJoint: target.jointScore - origin.jointScore,
+        dDed: target.ai.ded - origin.ai.ded,
+      });
+    }
+  }
+  return edges;
+}
+
+export function buildDialLadder(
+  index: LandscapeIndex,
+  origin: JointRecord,
+  deltaMetric: DeltaMetricKey,
+): readonly DialLadderRow[] {
+  const edges = getOneEditNeighbors(index, origin);
+  const byAxis = new Map<EditableAxisKey, Map<string, NeighborEdge>>();
+  for (const e of edges) {
+    let m = byAxis.get(e.axis);
+    if (!m) {
+      m = new Map();
+      byAxis.set(e.axis, m);
+    }
+    m.set(e.toValue, e);
+  }
+  const higherIsBetter = deltaMetric !== 'lossPct' && deltaMetric !== 'teachMin';
+
+  return EDITABLE_AXES.map((axis) => {
+    const domain = index.axisDomain.get(axis.key) ?? [];
+    const currentValue = readAxisValue(origin.axes, axis.key);
+    const edgeMap = byAxis.get(axis.key);
+
+    let bestEdge: NeighborEdge | null = null;
+    let bestScore = higherIsBetter ? -Infinity : Infinity;
+
+    const values = domain.map((val) => {
+      const isCurrent = val === currentValue;
+      const edge = edgeMap?.get(val) ?? null;
+      const delta = isCurrent
+        ? 0
+        : edge
+          ? metricValue(edge.target, deltaMetric) - metricValue(origin, deltaMetric)
+          : null;
+      if (edge && delta !== null && edge.target.coherent && edge.target.okAll) {
+        if ((higherIsBetter && delta > bestScore) || (!higherIsBetter && delta < bestScore)) {
+          bestScore = delta;
+          bestEdge = edge;
+        }
+      }
+      return {
+        value: val,
+        observed: isCurrent || edge !== null,
+        isCurrent,
+        record: isCurrent ? origin : (edge?.target ?? null),
+        delta,
+        edge,
+      };
+    });
+
+    return {
+      axis: axis.key,
+      label: axis.label,
+      shortLabel: axis.shortLabel,
+      currentValue,
+      values,
+      bestEdge,
+    };
+  });
+}
+
+/** Computes exact non-dominated Pareto step frontier maximizing AI EB246 and selected audience lens. */
+export function computeParetoFrontier(
+  records: readonly JointRecord[],
+  lens: AudienceLensKey = 'coalition',
+): readonly JointRecord[] {
+  const sorted = [...records].sort((a, b) => {
+    if (b.ai.eb246 !== a.ai.eb246) return b.ai.eb246 - a.ai.eb246;
+    return audienceLensValue(b, lens) - audienceLensValue(a, lens);
+  });
+  const frontier: JointRecord[] = [];
+  let maxAud = -Infinity;
+  for (const r of sorted) {
+    const val = audienceLensValue(r, lens);
+    if (val > maxAud) {
+      frontier.push(r);
+      maxAud = val;
+    }
+  }
+  return frontier.sort((a, b) => a.ai.eb246 - b.ai.eb246);
+}
+
+export interface PeakEntry {
+  readonly record: JointRecord;
+  readonly isGlobal: boolean;
+  readonly isLocalPeak: boolean;
+  readonly unconfirmed: boolean;
+  readonly neighborCount: number;
+  readonly shrinkage: number;
+}
+
+/**
+ * Finds local maxima (configs beating every observed coherent & gate-passing 1-edit neighbor
+ * on EB246) plus the global EB246 leader, returning the top entries ranked strictly by EB246.
+ */
+export function findEbPeaks(
+  records: readonly JointRecord[],
+  index: LandscapeIndex,
+  limit = 14,
+): readonly PeakEntry[] {
+  const eligible = records.filter((r) => r.coherent && r.okAll);
+  if (eligible.length === 0) return [];
+
+  let globalMax = -Infinity;
+  for (const r of eligible) {
+    if (r.ai.eb246 > globalMax) globalMax = r.ai.eb246;
+  }
+
+  const peaks: PeakEntry[] = [];
+  for (const r of eligible) {
+    const edges = getOneEditNeighbors(index, r).filter(
+      (e) => e.target.coherent && e.target.okAll,
+    );
+    const beatsAll = edges.every((e) => r.ai.eb246 >= e.target.ai.eb246);
+    if (beatsAll && edges.length >= 2) {
+      peaks.push({
+        record: r,
+        isGlobal: r.ai.eb246 === globalMax,
+        isLocalPeak: true,
+        unconfirmed: r.ai.avgN <= 36,
+        neighborCount: edges.length,
+        shrinkage: r.ai.eb246 - r.ai.raw,
+      });
+    }
+  }
+
+  peaks.sort((a, b) => b.record.ai.eb246 - a.record.ai.eb246);
+  return peaks.slice(0, limit);
+}
+
+export function diffAxes(
+  base: JointRecord,
+  cand: JointRecord,
+): readonly {
+  readonly axis: EditableAxisKey;
+  readonly label: string;
+  readonly baseVal: string;
+  readonly candVal: string;
+}[] {
+  const out: {
+    axis: EditableAxisKey;
+    label: string;
+    baseVal: string;
+    candVal: string;
+  }[] = [];
+  for (const axis of EDITABLE_AXES) {
+    const baseVal = readAxisValue(base.axes, axis.key);
+    const candVal = readAxisValue(cand.axes, axis.key);
+    if (baseVal !== candVal) {
+      out.push({ axis: axis.key, label: axis.label, baseVal, candVal });
+    }
+  }
+  return out;
+}
+
+export function formatSigned(val: number, decimals = 2): string {
+  const fixed = Math.abs(val).toFixed(decimals);
+  if (Math.abs(val) < Math.pow(10, -decimals) / 2) return `0.${'0'.repeat(decimals)}`;
+  return val > 0 ? `+${fixed}` : `−${fixed}`;
+}

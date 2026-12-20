@@ -1,0 +1,264 @@
+import * as v from 'valibot';
+
+export const AxesSchema = v.object({
+  board: v.string(),
+  turn_order: v.string(),
+  hazards: v.string(),
+  void_rule: v.string(),
+  hazard_move: v.string(),
+  luck: v.string(),
+  sanctuary_slot: v.string(),
+  sanctuary_mode: v.string(),
+  command: v.string(),
+  rules_weight: v.number(),
+  know_how_override: v.optional(v.string()),
+  target_offset: v.optional(v.number()),
+  deck_exhaustion: v.optional(v.string()),
+});
+
+export type ConfigAxes = v.InferOutput<typeof AxesSchema>;
+
+export const AiMetricsSchema = v.object({
+  raw: v.number(),
+  raw246: v.number(),
+  eb246: v.number(),
+  avgN: v.number(),
+  skill: v.number(),
+  pacing: v.number(),
+  arc: v.number(),
+  fairness: v.number(),
+  turns: v.number(),
+  p95: v.number(),
+  sdPct: v.number(),
+  lossPct: v.number(),
+  ded: v.number(),
+  vl: v.number(),
+});
+
+export type AiMetrics = v.InferOutput<typeof AiMetricsSchema>;
+
+export const CohortScoreSchema = v.object({
+  id: v.string(),
+  bgg: v.number(),
+  churn: v.number(),
+});
+
+export type CohortScore = v.InferOutput<typeof CohortScoreSchema>;
+
+export const PollEntrySchema = v.object({
+  p: v.number(),
+  min: v.number(),
+  waitSec: v.number(),
+  best: v.number(),
+  rec: v.number(),
+  notRec: v.number(),
+  verdict: v.union([
+    v.literal('best'),
+    v.literal('recommended'),
+    v.literal('situational'),
+    v.literal('not_recommended'),
+  ]),
+});
+
+export type PollEntry = v.InferOutput<typeof PollEntrySchema>;
+
+export const AudienceMetricsSchema = v.object({
+  coalition: v.number(),
+  bggNorm100: v.number(),
+  coreBgg: v.number(),
+  addrBgg: v.number(),
+  buyerBgg: v.number(),
+  churnPct: v.number(),
+  strategy24p: v.number(),
+  social46p: v.number(),
+  lossAversion: v.number(),
+  teachMin: v.number(),
+  weight: v.number(),
+  playTimeMin: v.number(),
+  sweetMaxP: v.number(),
+  bestAt: v.string(),
+  paretoAudience: v.boolean(),
+  frictions: v.array(v.string()),
+  cohorts: v.array(CohortScoreSchema),
+  poll: v.array(PollEntrySchema),
+});
+
+export type AudienceMetrics = v.InferOutput<typeof AudienceMetricsSchema>;
+
+export const PlayerCellSchema = v.object({
+  p: v.number(),
+  t: v.number(),
+  n: v.number(),
+  pm: v.number(),
+  sk: v.number(),
+  pc: v.number(),
+  ar: v.number(),
+  fr: v.number(),
+  tr: v.number(),
+  p95: v.number(),
+  sd: v.number(),
+  ls: v.number(),
+  vl: v.number(),
+  de: v.number(),
+  ok: v.boolean(),
+});
+
+export type PlayerCell = v.InferOutput<typeof PlayerCellSchema>;
+
+export const JointRecordSchema = v.object({
+  key: v.string(),
+  id: v.string(),
+  label: v.string(),
+  tags: v.array(v.string()),
+  coherent: v.boolean(),
+  okAll: v.boolean(),
+  axes: AxesSchema,
+  ai: AiMetricsSchema,
+  audience: AudienceMetricsSchema,
+  jointScore: v.number(),
+  cells: v.array(PlayerCellSchema),
+  jointParetoStd: v.boolean(),
+});
+
+export type JointRecord = v.InferOutput<typeof JointRecordSchema>;
+
+export const JointDatasetSchema = v.object({
+  schemaVersion: v.number(),
+  generatedAt: v.string(),
+  totalConfigs: v.number(),
+  standardPlayCoherentPassing: v.number(),
+  records: v.array(JointRecordSchema),
+});
+
+export type JointDataset = v.InferOutput<typeof JointDatasetSchema>;
+
+export const LoopEntrySchema = v.object({
+  loop: v.number(),
+  name: v.string(),
+  completedAt: v.string(),
+  totalConfigs: v.number(),
+  cumulativeGames: v.number(),
+  datasetFile: v.optional(v.string()),
+  audienceModelCommit: v.optional(v.string()),
+  summary: v.string(),
+  keyDiscoveries: v.array(v.string()),
+  nextOpportunities: v.array(v.string()),
+});
+
+export type LoopEntry = v.InferOutput<typeof LoopEntrySchema>;
+
+export const LoopsFileSchema = v.object({
+  schemaVersion: v.number(),
+  updatedAt: v.string(),
+  loops: v.array(LoopEntrySchema),
+});
+
+export type LoopsFile = v.InferOutput<typeof LoopsFileSchema>;
+
+/* Extensible Peer Manifest & Dynamic Page Contract */
+
+export const ManifestDatasetSchema = v.object({
+  id: v.string(),
+  file: v.string(),
+  title: v.string(),
+  owner: v.optional(v.string()),
+  kind: v.optional(v.string()),
+  description: v.optional(v.string()),
+  updatedAt: v.optional(v.string()),
+});
+
+export const ManifestPageSchema = v.object({
+  slug: v.string(),
+  title: v.string(),
+  section: v.optional(v.string()),
+  owner: v.optional(v.string()),
+  summary: v.optional(v.string()),
+  specFile: v.optional(v.string()),
+  route: v.optional(v.string()),
+});
+
+export const ManifestSchema = v.object({
+  schemaVersion: v.optional(v.number()),
+  updatedAt: v.optional(v.string()),
+  datasets: v.optional(v.array(ManifestDatasetSchema)),
+  pages: v.optional(v.array(ManifestPageSchema)),
+});
+
+export type ManifestDataset = v.InferOutput<typeof ManifestDatasetSchema>;
+export type ManifestPage = v.InferOutput<typeof ManifestPageSchema>;
+
+export const DynamicBlockSchema = v.union([
+  v.object({
+    type: v.literal('prose'),
+    title: v.optional(v.string()),
+    body: v.string(),
+  }),
+  v.object({
+    type: v.literal('callout'),
+    tone: v.optional(v.union([v.literal('note'), v.literal('caution'), v.literal('finding')])),
+    title: v.string(),
+    body: v.string(),
+  }),
+  v.object({
+    type: v.literal('facts'),
+    title: v.optional(v.string()),
+    items: v.array(
+      v.object({
+        label: v.string(),
+        value: v.string(),
+        note: v.optional(v.string()),
+      }),
+    ),
+  }),
+  v.object({
+    type: v.literal('table'),
+    title: v.string(),
+    caption: v.optional(v.string()),
+    columns: v.array(
+      v.object({
+        key: v.string(),
+        label: v.string(),
+        numeric: v.optional(v.boolean()),
+      }),
+    ),
+    rows: v.array(v.record(v.string(), v.union([v.string(), v.number(), v.boolean(), v.null()]))),
+  }),
+  v.object({
+    type: v.literal('bar'),
+    title: v.string(),
+    caption: v.optional(v.string()),
+    xLabel: v.optional(v.string()),
+    yLabel: v.optional(v.string()),
+    data: v.array(v.object({ label: v.string(), value: v.number(), note: v.optional(v.string()) })),
+  }),
+  v.object({
+    type: v.literal('scatter'),
+    title: v.string(),
+    caption: v.optional(v.string()),
+    xLabel: v.string(),
+    yLabel: v.string(),
+    points: v.array(
+      v.object({
+        label: v.string(),
+        x: v.number(),
+        y: v.number(),
+        highlight: v.optional(v.boolean()),
+      }),
+    ),
+  }),
+]);
+
+export type DynamicBlock = v.InferOutput<typeof DynamicBlockSchema>;
+
+export const DynamicPageSpecSchema = v.object({
+  schemaVersion: v.optional(v.number()),
+  slug: v.string(),
+  title: v.string(),
+  eyebrow: v.optional(v.string()),
+  owner: v.optional(v.string()),
+  updatedAt: v.optional(v.string()),
+  lead: v.string(),
+  blocks: v.array(DynamicBlockSchema),
+});
+
+export type DynamicPageSpec = v.InferOutput<typeof DynamicPageSpecSchema>;

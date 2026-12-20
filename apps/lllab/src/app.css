@@ -1,0 +1,392 @@
+/* LLLab Design System — "Plates on Paper" Research Monograph
+ * Neutral palette, typography, power hues, and seat colors derived directly from
+ * data/themes/canonical.json. Zero Tailwind, zero drop shadows, max 2px radius.
+ */
+
+:root {
+  /* Canonical Labyrinth Life paper & ink neutrals */
+  --surface: oklch(100% 0 0);
+  --surface-soft: oklch(97.8% 0.003 180);
+  --app-bg: oklch(95% 0.004 180);
+  --board-bg: oklch(92.2% 0.005 180);
+  --border-subtle: oklch(87.5% 0.005 180);
+  --border-strong: oklch(76.75% 0.005 180);
+  --ink-muted: oklch(42% 0.005 180);
+  --ink-subtle: oklch(54% 0.005 180);
+  --ink-primary: oklch(11% 0.005 180);
+
+  /* Two-accent CVD-safe research palette (distinct from seat colors) */
+  --accent-select: #1b5e7a;
+  --accent-select-soft: #e7f0f4;
+  --accent-baseline: #8a4f1f;
+  --accent-baseline-soft: #f5ede6;
+  --accent-caution: #7a4c00;
+  --accent-caution-soft: #f6efe2;
+
+  /* Diverging delta endpoints (CVD-safe cobalt <-> burnt umber) */
+  --delta-pos: #1b5e7a;
+  --delta-neg: #9a441f;
+  --delta-neutral: oklch(50% 0.005 180);
+
+  /* Ordinal slate-to-ink ramp for player counts (2P..6P — NOT seat colors) */
+  --pcount-2: #98a2a8;
+  --pcount-3: #6e7b82;
+  --pcount-4: #465359;
+  --pcount-5: #283338;
+  --pcount-6: #141a1d;
+
+  /* Canonical 6 player seat colors (use strictly for seats, never counts) */
+  --seat-1: #e05347;
+  --seat-2: #2d7dd2;
+  --seat-3: #2ca564;
+  --seat-4: #d98b1e;
+  --seat-5: #8c4dd6;
+  --seat-6: #0f9aa8;
+
+  /* Canonical 16 power hues (fills = pastel/token, borders = bold; never text) */
+  --pow-deviance: oklch(0.892 0.068 345);
+  --pow-charm: oklch(0.812 0.106 23);
+  --pow-philosophy: oklch(0.903 0.05 23);
+  --pow-brawn: oklch(0.807 0.1378 62);
+  --pow-logic: oklch(0.883 0.0651 62);
+  --pow-creativity: oklch(0.856 0.175 91);
+  --pow-wit: oklch(0.945 0.07 97.2);
+  --pow-greed: oklch(0.822 0.1559 139);
+  --pow-luck: oklch(0.908 0.0546 139);
+  --pow-gusto: oklch(0.853 0.1415 203.1);
+  --pow-know-how: oklch(0.899 0.0617 203.1);
+  --pow-command: oklch(0.824 0.0886 257);
+  --pow-stealth: oklch(0.898 0.0501 257);
+  --pow-faith: oklch(0.853 0.0958 309);
+  --pow-curiosity: oklch(0.912 0.0559 309);
+  --pow-lust: oklch(0.83 0.119 345);
+
+  /* Typography */
+  --font-sans: Avenir, 'Century Gothic', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Radii & rhythm */
+  --radius: 2px;
+  --measure: 64ch;
+  --shell-max: 1480px;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    background: var(--app-bg);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.48;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--app-bg);
+    color: var(--ink-primary);
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  figure,
+  blockquote,
+  dl,
+  dd {
+    margin: 0;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-select);
+    outline-offset: 2px;
+  }
+}
+
+/* Shared monograph structural classes */
+.plate {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.plate-soft {
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose {
+  max-width: var(--measure);
+  color: var(--ink-primary);
+}
+
+.prose-muted {
+  max-width: var(--measure);
+  color: var(--ink-muted);
+}
+
+.delta-pos {
+  color: var(--delta-pos);
+  font-weight: 600;
+}
+
+.delta-neg {
+  color: var(--delta-neg);
+  font-weight: 600;
+}
+
+.delta-flat {
+  color: var(--ink-muted);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-soft);
+  border-color: var(--ink-primary);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-active {
+  background: var(--accent-select);
+  border-color: var(--accent-select);
+  color: var(--surface);
+}
+
+.btn-active:hover:not(:disabled) {
+  background: #154b62;
+  border-color: #154b62;
+}
+
+.btn-baseline {
+  background: var(--accent-baseline-soft);
+  border-color: var(--accent-baseline);
+  color: var(--accent-baseline);
+}
+
+.btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-muted);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background: var(--board-bg);
+  color: var(--ink-primary);
+  border-color: transparent;
+}
+
+.mark-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  color: var(--ink-primary);
+  background: var(--surface-soft);
+  white-space: nowrap;
+}
+
+.mark-tag-caution {
+  border-color: var(--accent-caution);
+  background: var(--accent-caution-soft);
+  color: var(--accent-caution);
+}
+
+.mark-tag-select {
+  border-color: var(--accent-select);
+  background: var(--accent-select-soft);
+  color: var(--accent-select);
+}
+
+.mark-tag-baseline {
+  border-color: var(--accent-baseline);
+  background: var(--accent-baseline-soft);
+  color: var(--accent-baseline);
+}
+
+.power-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ink-primary);
+  border-radius: 1px;
+  flex: none;
+}
+
+/* Monograph tables */
+table.ledger {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+table.ledger thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border-strong);
+  padding: 7px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+table.ledger thead th.num {
+  text-align: right;
+}
+
+table.ledger tbody td {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+table.ledger thead th:first-child,
+table.ledger tbody td:first-child {
+  padding-left: 16px;
+}
+
+table.ledger thead th:last-child,
+table.ledger tbody td:last-child {
+  padding-right: 16px;
+}
+
+table.ledger tbody tr {
+  cursor: pointer;
+}
+
+table.ledger tbody tr:hover {
+  background: var(--surface-soft);
+}
+
+table.ledger tbody tr.is-selected {
+  background: var(--accent-select-soft);
+}
+
+table.ledger tbody tr.is-baseline {
+  background: var(--accent-baseline-soft);
+}
+
+table.ledger tbody tr.is-ghost {
+  color: var(--ink-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Bits UI Popover & Dialog styling */
+.ll-popover {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 8px;
+  min-width: 240px;
+  max-width: 340px;
+  z-index: 80;
+}
+
+.ll-overlay {
+  position: fixed;
+  inset: 0;
+  background: oklch(11% 0.005 180 / 0.34);
+  z-index: 90;
+}
+
+.ll-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(820px, calc(100vw - 32px));
+  max-height: min(82dvh, 760px);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--ink-primary);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  z-index: 100;
+}

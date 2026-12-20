@@ -1,0 +1,89 @@
+import { getAudienceDataDir, getDataDir, readCachedJson, safeResolve } from './dataRoot';
+
+async function loadAudienceFile<T>(filename: string): Promise<{
+  data: T;
+  source: 'drop' | 'sims-worktree';
+  mtimeIso: string;
+} | null> {
+  for (const rel of [`audience/${filename}`, filename]) {
+    const dropPath = safeResolve(getDataDir(), rel);
+    if (dropPath) {
+      const drop = await readCachedJson<T>(dropPath);
+      if (drop) return { data: drop.data, source: 'drop', mtimeIso: drop.mtimeIso };
+    }
+  }
+  const simsPath = safeResolve(getAudienceDataDir(), filename);
+  if (simsPath) {
+    const sims = await readCachedJson<T>(simsPath);
+    if (sims) return { data: sims.data, source: 'sims-worktree', mtimeIso: sims.mtimeIso };
+  }
+  return null;
+}
+
+export interface SimsBundle {
+  readonly backtest: Record<string, unknown> | null;
+  readonly avatarCohorts: Record<string, unknown> | null;
+  readonly bggCohorts: Record<string, unknown> | null;
+  readonly bggTop50: Record<string, unknown> | null;
+  readonly iconAudit: Record<string, unknown> | null;
+  readonly microRounding: Record<string, unknown> | null;
+  readonly roleDeckAudit: Record<string, unknown> | null;
+  readonly editionPortfolio: Record<string, unknown> | null;
+  readonly legibilityAudit: Record<string, unknown> | null;
+  readonly sources: readonly {
+    file: string;
+    source: 'drop' | 'sims-worktree' | 'missing';
+    mtimeIso: string | null;
+  }[];
+}
+
+export async function loadSimsBundle(): Promise<SimsBundle> {
+  const files = [
+    ['backtest', 'bgg-backtest-report.json'],
+    ['avatarCohorts', 'avatar-cohorts.json'],
+    ['bggCohorts', 'bgg-cohorts.json'],
+    ['bggTop50', 'bgg-top50.json'],
+    ['iconAudit', 'icon-system-audit.json'],
+    ['microRounding', 'card-micro-rounding-study.json'],
+    ['roleDeckAudit', 'all-120-roles-deck-audit.json'],
+    ['editionPortfolio', 'edition-portfolio-study.json'],
+    ['legibilityAudit', 'visual-legibility-audit.json'],
+  ] as const;
+
+  const entries = await Promise.all(
+    files.map(async ([key, filename]) => ({
+      key,
+      filename,
+      loaded: await loadAudienceFile<Record<string, unknown>>(filename),
+    })),
+  );
+
+  const map = new Map<string, Record<string, unknown> | null>();
+  const sources: {
+    file: string;
+    source: 'drop' | 'sims-worktree' | 'missing';
+    mtimeIso: string | null;
+  }[] = [];
+
+  for (const e of entries) {
+    map.set(e.key, e.loaded?.data ?? null);
+    sources.push({
+      file: e.filename,
+      source: e.loaded?.source ?? 'missing',
+      mtimeIso: e.loaded?.mtimeIso ?? null,
+    });
+  }
+
+  return {
+    backtest: map.get('backtest') ?? null,
+    avatarCohorts: map.get('avatarCohorts') ?? null,
+    bggCohorts: map.get('bggCohorts') ?? null,
+    bggTop50: map.get('bggTop50') ?? null,
+    iconAudit: map.get('iconAudit') ?? null,
+    microRounding: map.get('microRounding') ?? null,
+    roleDeckAudit: map.get('roleDeckAudit') ?? null,
+    editionPortfolio: map.get('editionPortfolio') ?? null,
+    legibilityAudit: map.get('legibilityAudit') ?? null,
+    sources,
+  };
+}
