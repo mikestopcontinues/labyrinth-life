@@ -12,6 +12,7 @@
     Shapes,
     SlidersHorizontal,
     Users,
+    X,
   } from '@lucide/svelte';
   import { liveSync } from '$lib/client/liveSync.svelte';
   import type { ManifestPage } from '$lib/domain/schemas';
@@ -19,11 +20,20 @@
   interface Props {
     pages: readonly ManifestPage[];
     collapsed: boolean;
+    mobileOpen: boolean;
     onToggleCollapse: () => void;
+    onCloseMobile: () => void;
     onOpenGuide: () => void;
   }
 
-  let { pages, collapsed, onToggleCollapse, onOpenGuide }: Props = $props();
+  let {
+    pages,
+    collapsed,
+    mobileOpen,
+    onToggleCollapse,
+    onCloseMobile,
+    onOpenGuide,
+  }: Props = $props();
 
   const pathname = $derived(page.url.pathname);
 
@@ -38,16 +48,33 @@
     if (exact) return pathname === href;
     return pathname === href || pathname.startsWith(href + '/');
   }
+
+  function handleNavClick() {
+    if (mobileOpen) onCloseMobile();
+  }
 </script>
 
-<aside class={{ sidebar: true, 'is-collapsed': collapsed }} aria-label="Primary navigation">
+{#if mobileOpen}
+  <button
+    type="button"
+    class="mobile-backdrop"
+    aria-label="Close navigation menu"
+    onclick={onCloseMobile}
+  ></button>
+{/if}
+
+<aside
+  class={{ sidebar: true, 'is-collapsed': collapsed, 'is-mobile-open': mobileOpen }}
+  aria-label="Primary navigation"
+>
   <div class="sb-top">
-    <a href="/" class="brand" aria-label="LLLab home">
-      <span class="brand-mark">{collapsed ? 'LL' : 'LLLab'}</span>
+    <a href="/" class="brand" aria-label="LLLab home" onclick={handleNavClick}>
+      <span class="brand-mark">{collapsed && !mobileOpen ? 'LL' : 'LLLab'}</span>
     </a>
+
     <button
       type="button"
-      class="icon-btn"
+      class="icon-btn desktop-only"
       onclick={onToggleCollapse}
       aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -58,6 +85,15 @@
         <PanelLeftClose size={15} strokeWidth={1.75} />
       {/if}
     </button>
+
+    <button
+      type="button"
+      class="icon-btn mobile-only"
+      onclick={onCloseMobile}
+      aria-label="Close menu"
+    >
+      <X size={15} strokeWidth={1.75} />
+    </button>
   </div>
 
   <nav class="sb-nav">
@@ -66,61 +102,67 @@
       class={{ 'nav-item': true, 'is-active': isActive('/', true) }}
       aria-current={isActive('/', true) ? 'page' : undefined}
       title="Frontier"
+      onclick={handleNavClick}
     >
       <Compass size={15} strokeWidth={1.75} />
-      {#if !collapsed}<span>Frontier</span>{/if}
+      {#if !collapsed || mobileOpen}<span>Frontier</span>{/if}
     </a>
 
     <div class="nav-group">
-      {#if !collapsed}<div class="group-label">Rules</div>{/if}
+      {#if !collapsed || mobileOpen}<div class="group-label">Rules</div>{/if}
       <a
         href="/tuner"
-        class={{ 'nav-item': true, 'is-child': !collapsed, 'is-active': isActive('/tuner') }}
+        class={{ 'nav-item': true, 'is-child': !collapsed || mobileOpen, 'is-active': isActive('/tuner') }}
         aria-current={isActive('/tuner') ? 'page' : undefined}
         title="Rule Tuner"
+        onclick={handleNavClick}
       >
         <SlidersHorizontal size={15} strokeWidth={1.75} />
-        {#if !collapsed}<span>Tuner</span>{/if}
+        {#if !collapsed || mobileOpen}<span>Tuner</span>{/if}
       </a>
       <a
         href="/loops"
-        class={{ 'nav-item': true, 'is-child': !collapsed, 'is-active': isActive('/loops') }}
+        class={{ 'nav-item': true, 'is-child': !collapsed || mobileOpen, 'is-active': isActive('/loops') }}
         aria-current={isActive('/loops') ? 'page' : undefined}
         title="Discovery Loops"
+        onclick={handleNavClick}
       >
         <GitBranch size={15} strokeWidth={1.75} />
-        {#if !collapsed}<span>Loops</span>{/if}
+        {#if !collapsed || mobileOpen}<span>Loops</span>{/if}
       </a>
     </div>
 
     <div class="nav-group">
-      {#if !collapsed}<div class="group-label">Audience</div>{/if}
+      {#if !collapsed || mobileOpen}<div class="group-label">Audience</div>{/if}
       <a
         href="/sims"
-        class={{ 'nav-item': true, 'is-child': !collapsed, 'is-active': isActive('/sims', true) }}
+        class={{ 'nav-item': true, 'is-child': !collapsed || mobileOpen, 'is-active': isActive('/sims', true) }}
         aria-current={isActive('/sims', true) ? 'page' : undefined}
         title="Audience Overview"
+        onclick={handleNavClick}
       >
         <Users size={15} strokeWidth={1.75} />
-        {#if !collapsed}<span>Overview</span>{/if}
+        {#if !collapsed || mobileOpen}<span>Overview</span>{/if}
       </a>
       <a
         href="/sims/roles"
-        class={{ 'nav-item': true, 'is-child': !collapsed, 'is-active': isActive('/sims/roles') }}
+        class={{ 'nav-item': true, 'is-child': !collapsed || mobileOpen, 'is-active': isActive('/sims/roles') }}
         aria-current={isActive('/sims/roles') ? 'page' : undefined}
         title="Role Explorer (120)"
+        onclick={handleNavClick}
       >
         <FileText size={15} strokeWidth={1.75} />
-        {#if !collapsed}<span>Roles (120)</span>{/if}
+        {#if !collapsed || mobileOpen}<span>Roles (120)</span>{/if}
       </a>
       <a
         href="/sims/icons"
-        class={{ 'nav-item': true, 'is-child': !collapsed, 'is-active': isActive('/sims/icons') }}
+        class={{ 'nav-item': true, 'is-child': !collapsed || mobileOpen, 'is-active': isActive('/sims/icons') }}
         aria-current={isActive('/sims/icons') ? 'page' : undefined}
         title="Icons & Card_N (745)"
+        onclick={handleNavClick}
       >
         <Shapes size={15} strokeWidth={1.75} />
-        {#if !collapsed}<span>Icons &amp; Card_N</span>{/if}
+        {#if !collapsed || mobileOpen}<span>Icons &amp; Card_N</span>{/if}
       </a>
     </div>
 
@@ -130,21 +172,23 @@
         class={{ 'nav-item': true, 'is-active': isActive('/explore', true) }}
         aria-current={isActive('/explore', true) ? 'page' : undefined}
         title="Explore"
+        onclick={handleNavClick}
       >
         <FolderOpen size={15} strokeWidth={1.75} />
-        {#if !collapsed}
+        {#if !collapsed || mobileOpen}
           <span>Explore</span>
           {#if pages.length > 0}<span class="nav-count mono">{pages.length}</span>{/if}
         {/if}
       </a>
 
-      {#if !collapsed && pages.length > 0}
+      {#if (!collapsed || mobileOpen) && pages.length > 0}
         {#each pages as p (p.slug)}
           {@const href = `/explore/${p.slug}`}
           <a
             {href}
             class={{ 'nav-item': true, 'is-child': true, 'is-active': isActive(href, true) }}
             aria-current={isActive(href, true) ? 'page' : undefined}
+            onclick={handleNavClick}
           >
             <span class="child-label">{p.title}</span>
           </a>
@@ -157,11 +201,14 @@
     <button
       type="button"
       class="foot-btn"
-      onclick={onOpenGuide}
+      onclick={() => {
+        onOpenGuide();
+        handleNavClick();
+      }}
       title="Metric field guide"
     >
       <BookOpen size={14} strokeWidth={1.75} />
-      {#if !collapsed}<span>Metrics</span>{/if}
+      {#if !collapsed || mobileOpen}<span>Metrics</span>{/if}
     </button>
 
     <button
@@ -177,7 +224,7 @@
           'is-offline': liveSync.status === 'offline',
         }}
       ></span>
-      {#if !collapsed}
+      {#if !collapsed || mobileOpen}
         <span class="mono sync-txt">{syncLabel}</span>
         <RefreshCw size={12} strokeWidth={1.75} />
       {/if}
@@ -186,6 +233,10 @@
 </aside>
 
 <style>
+  .mobile-backdrop {
+    display: none;
+  }
+
   .sidebar {
     position: sticky;
     top: 0;
@@ -197,7 +248,7 @@
     background: var(--surface);
     border-right: 1px solid var(--border-strong);
     z-index: 40;
-    transition: width 140ms ease;
+    transition: width 140ms ease, transform 160ms ease;
   }
 
   .sidebar.is-collapsed {
@@ -215,12 +266,10 @@
   }
 
   .sidebar.is-collapsed .sb-top {
-    padding: 0 6px;
+    padding: 10px 6px 8px;
     justify-content: center;
     flex-direction: column;
     height: auto;
-    padding-top: 10px;
-    padding-bottom: 8px;
     gap: 6px;
   }
 
@@ -254,6 +303,10 @@
     background: var(--surface-soft);
     border-color: var(--border-subtle);
     color: var(--ink-primary);
+  }
+
+  .mobile-only {
+    display: none;
   }
 
   .sb-nav {
@@ -396,5 +449,62 @@
 
   .sync-dot.is-offline {
     background: var(--delta-neg);
+  }
+
+  @media (max-width: 900px) {
+    .mobile-backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: oklch(11% 0.005 180 / 0.35);
+      border: 0;
+      z-index: 48;
+      cursor: pointer;
+    }
+
+    .sidebar,
+    .sidebar.is-collapsed {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 236px;
+      z-index: 50;
+      transform: translateX(-100%);
+    }
+
+    .sidebar.is-mobile-open {
+      transform: translateX(0);
+    }
+
+    .sidebar.is-collapsed .sb-top {
+      flex-direction: row;
+      justify-content: space-between;
+      height: 46px;
+      padding: 0 10px 0 14px;
+    }
+
+    .sidebar.is-collapsed .nav-item,
+    .sidebar.is-collapsed .foot-btn {
+      justify-content: flex-start;
+      padding: 0 8px;
+    }
+
+    .sidebar.is-collapsed .nav-item.is-child {
+      padding-left: 16px;
+    }
+
+    .sidebar.is-collapsed .nav-group {
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .desktop-only {
+      display: none;
+    }
+
+    .mobile-only {
+      display: inline-flex;
+    }
   }
 </style>

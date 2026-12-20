@@ -2,6 +2,7 @@
   import { Dialog } from 'bits-ui';
   import { Search, Download, Copy, Check, X } from '@lucide/svelte';
   import CardN from '$lib/components/CardN.svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import { POWER_HUES } from '$lib/domain/ruleset';
   import type { PageData } from './$types';
 
@@ -125,20 +126,25 @@
   $effect(() => {
     if (hydratedStorage || typeof window === 'undefined') return;
     hydratedStorage = true;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          chosenOption?: Record<string, number>;
-          customPrint?: Record<string, string>;
-          queuedMap?: Record<string, boolean>;
-        };
-        if (parsed.chosenOption) chosenOption = parsed.chosenOption;
-        if (parsed.customPrint) customPrint = parsed.customPrint;
-        if (parsed.queuedMap) queuedMap = parsed.queuedMap;
-      }
-    } catch {
-      // Ignore corrupt localStorage entries.
+    const parsed = readStorage<{
+      filter?: FilterKey;
+      sort?: SortKey;
+      query?: string;
+      viewMode?: 'grid' | 'table';
+      microRound?: number;
+      chosenOption?: Record<string, number>;
+      customPrint?: Record<string, string>;
+      queuedMap?: Record<string, boolean>;
+    } | null>(STORAGE_KEY, null);
+    if (parsed) {
+      if (parsed.filter) filter = parsed.filter;
+      if (parsed.sort) sort = parsed.sort;
+      if (typeof parsed.query === 'string') query = parsed.query;
+      if (parsed.viewMode === 'grid' || parsed.viewMode === 'table') viewMode = parsed.viewMode;
+      if (parsed.microRound === 0 || parsed.microRound === 1) microRound = parsed.microRound;
+      if (parsed.chosenOption) chosenOption = parsed.chosenOption;
+      if (parsed.customPrint) customPrint = parsed.customPrint;
+      if (parsed.queuedMap) queuedMap = parsed.queuedMap;
     }
     if (data.focusId) {
       query = data.focusId;
@@ -147,14 +153,16 @@
 
   $effect(() => {
     if (!hydratedStorage || typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ chosenOption, customPrint, queuedMap }),
-      );
-    } catch {
-      // Ignore quota errors.
-    }
+    writeStorage(STORAGE_KEY, {
+      filter,
+      sort,
+      query,
+      viewMode,
+      microRound,
+      chosenOption,
+      customPrint,
+      queuedMap,
+    });
   });
 
   function isQueued(r: RoleItem): boolean {
@@ -630,8 +638,9 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     background: var(--surface);
-    min-width: 240px;
-    flex: 1;
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 200px;
     max-width: 400px;
   }
 
@@ -683,7 +692,7 @@
 
   .role-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(540px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
     gap: 14px;
   }
 
@@ -905,6 +914,12 @@
     overflow: auto;
   }
 
+  @media (max-width: 900px) {
+    .controls-bar {
+      position: static;
+    }
+  }
+
   @media (max-width: 680px) {
     .role-grid {
       grid-template-columns: 1fr;
@@ -914,6 +929,10 @@
     }
     .score-grid {
       grid-template-columns: repeat(4, 1fr);
+    }
+    .shown-meta {
+      margin-left: 0;
+      width: 100%;
     }
   }
 </style>

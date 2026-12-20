@@ -335,4 +335,16 @@
     color: var(--ink-muted);
     white-space: nowrap;
   }
+
+  @media (max-width: 900px) {
+    .sentence-bar {
+      position: static;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .row-tag {
+      width: 100%;
+    }
+  }
 </style>

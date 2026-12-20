@@ -173,4 +173,16 @@
     height: 8px;
     border-radius: 1px;
   }
+
+  @media (max-width: 480px) {
+    .pstrip-head,
+    .pstrip-row {
+      grid-template-columns: 60px minmax(44px, 1fr) 28px 62px;
+    }
+
+    .pstrip-head span:nth-child(4),
+    .pstrip-row > span:nth-child(4) {
+      display: none;
+    }
+  }
 </style>

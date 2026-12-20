@@ -6,6 +6,7 @@
   import ParetoScatter from '$lib/components/ParetoScatter.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
   import RulesetSentence from '$lib/components/RulesetSentence.svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import {
     AUDIENCE_LENSES,
     buildDialLadder,
@@ -39,6 +40,8 @@
     return w3?.key ?? peaks[0]?.record.key ?? data.records[0]?.key ?? '';
   });
 
+  const STORAGE_KEY = 'lllab-tuner-state-v1';
+
   let selectedKey = $state<string>('');
   let baselineKey = $state<string | null>(null);
   let history = $state<string[]>([]);
@@ -46,6 +49,49 @@
   let audienceLens = $state<AudienceLensKey>('coalition');
   let useRawAi = $state(false);
   let filter = $state<EligibilityFilter>({ ...DEFAULT_ELIGIBILITY });
+  let hydrated = $state(false);
+
+  $effect(() => {
+    if (hydrated || typeof window === 'undefined') return;
+    hydrated = true;
+    const saved = readStorage<{
+      selectedKey?: string;
+      baselineKey?: string | null;
+      history?: string[];
+      deltaMetric?: DeltaMetricKey;
+      audienceLens?: AudienceLensKey;
+      useRawAi?: boolean;
+      filter?: Partial<EligibilityFilter>;
+    } | null>(STORAGE_KEY, null);
+    if (saved) {
+      if (!data.initialKey && saved.selectedKey && index.byKey.has(saved.selectedKey)) {
+        selectedKey = saved.selectedKey;
+      }
+      if (saved.baselineKey && index.byKey.has(saved.baselineKey)) {
+        baselineKey = saved.baselineKey;
+      }
+      if (Array.isArray(saved.history)) {
+        history = saved.history.filter((k) => index.byKey.has(k));
+      }
+      if (saved.deltaMetric) deltaMetric = saved.deltaMetric;
+      if (saved.audienceLens) audienceLens = saved.audienceLens;
+      if (typeof saved.useRawAi === 'boolean') useRawAi = saved.useRawAi;
+      if (saved.filter) filter = { ...DEFAULT_ELIGIBILITY, ...saved.filter };
+    }
+  });
+
+  $effect(() => {
+    if (!hydrated || typeof window === 'undefined') return;
+    writeStorage(STORAGE_KEY, {
+      selectedKey: activeKey,
+      baselineKey,
+      history,
+      deltaMetric,
+      audienceLens,
+      useRawAi,
+      filter,
+    });
+  });
 
   const activeKey = $derived(selectedKey || defaultKey);
   const selectedRecord = $derived(index.byKey.get(activeKey) ?? data.records[0] ?? null);
@@ -324,7 +370,7 @@
   }
 
   .tuner-title {
-    font-size: 21px;
+    font-size: clamp(18px, 2vw, 21px);
     font-weight: 600;
     letter-spacing: -0.02em;
   }
@@ -342,6 +388,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     font-size: 12px;
+    max-width: 100%;
   }
 
   .elig-count {
@@ -352,7 +399,7 @@
 
   .upper-split {
     display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
+    grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
     gap: 14px;
     align-items: start;
   }
@@ -372,6 +419,13 @@
     .upper-split,
     .mid-split {
       grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .elig-count {
+      margin-left: 0;
+      width: 100%;
     }
   }
 </style>

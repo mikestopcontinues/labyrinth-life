@@ -16,6 +16,7 @@
     type SortingState,
   } from '@tanstack/svelte-table';
   import { ArrowUpDown, Search } from '@lucide/svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import { isZeroTensionHazard } from '$lib/domain/ruleset';
   import type { JointRecord } from '$lib/domain/schemas';
 
@@ -54,9 +55,32 @@
     { id: 'jointScore', header: 'Joint*', accessorFn: (r) => r.jointScore },
   ];
 
+  const STORAGE_KEY = 'lllab-ledger-state-v1';
+
   let sorting = $state<SortingState>([{ id: 'eb246', desc: true }]);
   let globalFilter = $state<string>('');
   let pageIndex = $state<number>(0);
+  let hydrated = $state(false);
+
+  $effect(() => {
+    if (hydrated || typeof window === 'undefined') return;
+    hydrated = true;
+    const saved = readStorage<{
+      sorting?: SortingState;
+      globalFilter?: string;
+      pageIndex?: number;
+    } | null>(STORAGE_KEY, null);
+    if (saved) {
+      if (Array.isArray(saved.sorting) && saved.sorting.length > 0) sorting = saved.sorting;
+      if (typeof saved.globalFilter === 'string') globalFilter = saved.globalFilter;
+      if (typeof saved.pageIndex === 'number' && saved.pageIndex >= 0) pageIndex = saved.pageIndex;
+    }
+  });
+
+  $effect(() => {
+    if (!hydrated || typeof window === 'undefined') return;
+    writeStorage(STORAGE_KEY, { sorting, globalFilter, pageIndex });
+  });
 
   const pagination = $derived<PaginationState>({ pageIndex, pageSize });
 
@@ -225,8 +249,9 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     background: var(--surface);
-    min-width: 260px;
-    flex: 1;
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 220px;
     max-width: 440px;
   }
 

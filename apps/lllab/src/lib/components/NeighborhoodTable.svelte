@@ -9,6 +9,7 @@
     type SortingState,
   } from '@tanstack/svelte-table';
   import { ArrowUpDown } from '@lucide/svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import { formatSigned, type NeighborEdge } from '$lib/domain/landscape';
   import { formatCompactAxisValue } from '$lib/domain/ruleset';
 
@@ -41,7 +42,21 @@
     { id: 'status', header: 'Status', accessorFn: (e) => (e.target.coherent && e.target.okAll ? 1 : 0) },
   ];
 
+  const STORAGE_KEY = 'lllab-neighbors-sort-v1';
   let sorting = $state<SortingState>([{ id: 'dEb', desc: true }]);
+  let hydrated = $state(false);
+
+  $effect(() => {
+    if (hydrated || typeof window === 'undefined') return;
+    hydrated = true;
+    const saved = readStorage<SortingState | null>(STORAGE_KEY, null);
+    if (Array.isArray(saved) && saved.length > 0) sorting = saved;
+  });
+
+  $effect(() => {
+    if (!hydrated || typeof window === 'undefined') return;
+    writeStorage(STORAGE_KEY, sorting);
+  });
 
   const table = createTable({
     features,

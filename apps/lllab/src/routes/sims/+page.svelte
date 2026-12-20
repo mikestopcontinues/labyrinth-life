@@ -4,6 +4,7 @@
   import type { EChartsCoreOption } from 'echarts';
   import EChart from '$lib/components/EChart.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import { POWER_HUES } from '$lib/domain/ruleset';
   import type { PageData } from './$types';
 
@@ -118,7 +119,26 @@
     }[]),
   );
 
-  let roleFilter = $state('all');
+  const STORAGE_KEY = 'lllab-sims-state-v1';
+  let activeTab = $state<string>('cohorts');
+  let roleFilter = $state<string>('all');
+  let hydrated = $state(false);
+
+  $effect(() => {
+    if (hydrated || typeof window === 'undefined') return;
+    hydrated = true;
+    const saved = readStorage<{ activeTab?: string; roleFilter?: string } | null>(STORAGE_KEY, null);
+    if (saved) {
+      if (saved.activeTab) activeTab = saved.activeTab;
+      if (saved.roleFilter) roleFilter = saved.roleFilter;
+    }
+  });
+
+  $effect(() => {
+    if (!hydrated || typeof window === 'undefined') return;
+    writeStorage(STORAGE_KEY, { activeTab, roleFilter });
+  });
+
   const filteredRoles = $derived(
     roleFilter === 'all'
       ? ranked120
@@ -244,7 +264,7 @@
     </h1>
   </header>
 
-  <Tabs.Root value="cohorts" class="tabs-shell">
+  <Tabs.Root bind:value={activeTab} class="tabs-shell">
     <Tabs.List class="tabs-list" aria-label="Audience study sections">
       <Tabs.Trigger value="cohorts" class="tab-btn">Calibration &amp; Cohorts</Tabs.Trigger>
       <Tabs.Trigger value="top50" class="tab-btn">BGG Top-50 Comps</Tabs.Trigger>
@@ -560,7 +580,7 @@
   }
 
   .page-title {
-    font-size: 22px;
+    font-size: clamp(18px, 2vw, 22px);
     font-weight: 600;
     letter-spacing: -0.02em;
   }
@@ -659,21 +679,6 @@
     border-radius: var(--radius);
     background: var(--surface);
     font-size: 12px;
-  }
-
-  .source-strip {
-    padding: 10px 14px;
-    display: grid;
-    gap: 6px;
-    background: var(--surface-soft);
-  }
-
-  .source-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
-    font-size: 10.5px;
-    color: var(--ink-muted);
   }
 
   @media (max-width: 980px) {

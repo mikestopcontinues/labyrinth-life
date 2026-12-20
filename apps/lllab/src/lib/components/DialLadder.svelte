@@ -366,13 +366,20 @@
   }
 
   @media (max-width: 760px) {
+    .ladder {
+      padding: 8px 10px 10px;
+    }
     .ladder-axis,
     .ladder-row {
-      grid-template-columns: 76px 1fr 90px;
+      grid-template-columns: 68px 1fr 94px;
+      gap: 8px;
     }
     .axis-cur,
     .row-cur {
       display: none;
+    }
+    .best-val {
+      max-width: 58px;
     }
   }
 </style>

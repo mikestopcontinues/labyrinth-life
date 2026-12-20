@@ -4,6 +4,7 @@
   import ParetoScatter from '$lib/components/ParetoScatter.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
   import ShrinkageDumbbell from '$lib/components/ShrinkageDumbbell.svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import {
     AUDIENCE_LENSES,
     computeParetoFrontier,
@@ -15,9 +16,37 @@
 
   let { data }: { data: PageData } = $props();
 
+  const STORAGE_KEY = 'lllab-frontier-state-v1';
+
   let excludeZeroTension = $state(false);
   let useRawAi = $state(false);
   let audienceLens = $state<AudienceLensKey>('coalition');
+  let selectedKey = $state<string>('');
+  let hydrated = $state(false);
+
+  $effect(() => {
+    if (hydrated || typeof window === 'undefined') return;
+    hydrated = true;
+    const saved = readStorage<{
+      excludeZeroTension?: boolean;
+      useRawAi?: boolean;
+      audienceLens?: AudienceLensKey;
+      selectedKey?: string;
+    } | null>(STORAGE_KEY, null);
+    if (saved) {
+      if (typeof saved.excludeZeroTension === 'boolean') excludeZeroTension = saved.excludeZeroTension;
+      if (typeof saved.useRawAi === 'boolean') useRawAi = saved.useRawAi;
+      if (saved.audienceLens) audienceLens = saved.audienceLens;
+      if (saved.selectedKey && data.ready && data.records.some((r) => r.key === saved.selectedKey)) {
+        selectedKey = saved.selectedKey;
+      }
+    }
+  });
+
+  $effect(() => {
+    if (!hydrated || typeof window === 'undefined') return;
+    writeStorage(STORAGE_KEY, { excludeZeroTension, useRawAi, audienceLens, selectedKey });
+  });
 
   const initialKey = $derived(
     data.ready
@@ -25,7 +54,6 @@
       : '',
   );
 
-  let selectedKey = $state<string>('');
   const activeKey = $derived(selectedKey || initialKey);
 
   const filter = $derived({
@@ -277,9 +305,9 @@
   }
 
   .lead-title {
-    font-size: 24px;
+    font-size: clamp(18px, 2.2vw, 24px);
     font-weight: 600;
-    line-height: 1.18;
+    line-height: 1.2;
     letter-spacing: -0.02em;
   }
 

@@ -4,6 +4,7 @@
   import CardN from '$lib/components/CardN.svelte';
   import CornerPentagon from '$lib/components/CornerPentagon.svelte';
   import PlateHeader from '$lib/components/PlateHeader.svelte';
+  import { readStorage, writeStorage } from '$lib/client/persisted.svelte';
   import {
     CANONICAL_POWER_META,
     EIGHT_SHOWCASE_PAIRS,
@@ -82,31 +83,33 @@
   $effect(() => {
     if (initialized || typeof window === 'undefined') return;
     initialized = true;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          activeSetId?: string;
-          selectedByPower?: Record<string, string>;
-        };
-        if (parsed.activeSetId) activeSetId = parsed.activeSetId;
-        if (parsed.selectedByPower) selectedByPower = parsed.selectedByPower;
+    const parsed = readStorage<{
+      activePower?: string;
+      activeSetId?: string;
+      selectedByPower?: Record<string, string>;
+      microRound?: number;
+      useBalancedPath?: boolean;
+    } | null>(STORAGE_KEY, null);
+    if (parsed) {
+      if (parsed.activePower && HUE_PAIRED_ORDER.includes(parsed.activePower)) {
+        activePower = parsed.activePower;
       }
-    } catch {
-      // Ignore corrupt storage.
+      if (parsed.activeSetId) activeSetId = parsed.activeSetId;
+      if (parsed.selectedByPower) selectedByPower = parsed.selectedByPower;
+      if (parsed.microRound === 0 || parsed.microRound === 1) microRound = parsed.microRound;
+      if (typeof parsed.useBalancedPath === 'boolean') useBalancedPath = parsed.useBalancedPath;
     }
   });
 
   $effect(() => {
     if (!initialized || typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ activeSetId, selectedByPower }),
-      );
-    } catch {
-      // Ignore quota errors.
-    }
+    writeStorage(STORAGE_KEY, {
+      activePower,
+      activeSetId,
+      selectedByPower,
+      microRound,
+      useBalancedPath,
+    });
   });
 
   function resolveIconPath(power: string): string {
@@ -545,7 +548,7 @@
 
   .cand-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
     gap: 10px;
     padding: 14px;
   }
