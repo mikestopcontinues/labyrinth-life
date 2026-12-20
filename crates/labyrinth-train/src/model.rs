@@ -154,7 +154,9 @@ impl LabyrinthNet {
         action_mask: Tensor<2>,
     ) -> Tensor<2> {
         let [batch, k, _] = actions.dims();
-        let ad = ACTION_HIDDEN_DIM;
+        let [_, ad] = self.act_fc1.weight.dims();
+        let hd = ad / ATTN_HEADS;
+        debug_assert_eq!(hd * ATTN_HEADS, ad, "action_hidden_dim must be divisible by ATTN_HEADS");
 
         let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
         let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
@@ -166,19 +168,19 @@ impl LabyrinthNet {
         let q = qkv
             .clone()
             .slice([0..batch, 0..k, 0..ad])
-            .reshape([batch, k, ATTN_HEADS, ATTN_HEAD_DIM])
+            .reshape([batch, k, ATTN_HEADS, hd])
             .swap_dims(1, 2); // [B, H, K, HD]
         let k_t = qkv
             .clone()
             .slice([0..batch, 0..k, ad..(2 * ad)])
-            .reshape([batch, k, ATTN_HEADS, ATTN_HEAD_DIM])
+            .reshape([batch, k, ATTN_HEADS, hd])
             .swap_dims(1, 2); // [B, H, K, HD]
         let v = qkv
             .slice([0..batch, 0..k, (2 * ad)..(3 * ad)])
-            .reshape([batch, k, ATTN_HEADS, ATTN_HEAD_DIM])
+            .reshape([batch, k, ATTN_HEADS, hd])
             .swap_dims(1, 2); // [B, H, K, HD]
 
-        let scale = 1.0 / (ATTN_HEAD_DIM as f32).sqrt();
+        let scale = 1.0 / (hd as f32).sqrt();
         let scores = q.matmul(k_t.swap_dims(2, 3)) * scale; // [B, H, K, K]
         let key_mask: Tensor<4> = action_mask.reshape([batch, 1, 1, k]);
         let neg_large = (key_mask.neg() + 1.0) * (-1e9);
@@ -230,7 +232,7 @@ impl LabyrinthNet {
         (v_log_probs, p_log_probs, aux_rank, aux_margin, aux_turns)
     }
 
-    pub fn forward_probs(
+    pub fn forward_values_and_logits(
         &self,
         states: Tensor<2>,
         actions: Tensor<3>,
@@ -243,7 +245,19 @@ impl LabyrinthNet {
         let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
         let v_probs = softmax(v_raw + neg_large_p, 1);
 
-        let logits = self.action_logits(h, actions, action_mask.clone());
+        let logits = self.action_logits(h, actions, action_mask);
+        (v_probs, logits)
+    }
+
+    pub fn forward_probs(
+        &self,
+        states: Tensor<2>,
+        actions: Tensor<3>,
+        action_mask: Tensor<2>,
+        player_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<2>) {
+        let (v_probs, logits) =
+            self.forward_values_and_logits(states, actions, action_mask.clone(), player_mask);
         let neg_large_a = (action_mask.neg() + 1.0) * (-1e9);
         let p_probs = softmax(logits + neg_large_a, 1);
 
