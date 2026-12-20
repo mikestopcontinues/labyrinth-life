@@ -1748,6 +1748,49 @@ fn asha_cell_key(id: &str, players: usize, target: i16) -> String {
     format!("{id}::{players}::{target}")
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AshaCheckpointSidecar {
+    accumulators: std::collections::BTreeMap<String, RawCellAccumulator>,
+    /// Persisted survivor config IDs after each completed rung index `ri`, ensuring
+    /// idempotent crash-resume without re-running `select_asha_survivors` on mixed sample sizes!
+    rung_survivors: Vec<Vec<String>>,
+}
+
+fn rpp_gate_for_players(players: usize) -> f32 {
+    match players {
+        2 => 10.0,
+        3 => 8.0,
+        4 => 6.5,
+        5 => 5.5,
+        _ => 4.8,
+    }
+}
+
+/// Lightweight BGG-Audience alignment proxy used alongside AI Pareto during ASHA pruning
+/// so high-BGG / low-teach / low-loss-aversion Pareto frontier configs are never dropped early.
+fn bgg_proxy_score(arr: &[V7LabRow], rules_weight: u8) -> f32 {
+    let mean_loss = arr
+        .iter()
+        .map(|r| r.unclamped_punished_turn_rate)
+        .sum::<f32>()
+        / (arr.len().max(1) as f32);
+    let mean_sd = arr.iter().map(|r| r.sd_rate + r.draw_rate).sum::<f32>()
+        / (arr.len().max(1) as f32);
+    let wait_pen_6p = arr
+        .iter()
+        .find(|r| r.players == 6)
+        .map_or(0.0, |r| (r.avg_turns - 40.0).max(0.0) * 0.18);
+    let rpp_short_2p = arr
+        .iter()
+        .find(|r| r.players == 2)
+        .map_or(0.0, |r| (13.0 - r.rounds_per_player).max(0.0) * 0.45);
+    85.0 - 0.55 * (rules_weight as f32)
+        - mean_loss * 12.0
+        - mean_sd * 20.0
+        - wait_pen_6p
+        - rpp_short_2p
+}
+
 fn select_asha_survivors(
     active_indices: &[usize],
     specs: &[V7Spec],
@@ -1758,18 +1801,29 @@ fn select_asha_survivors(
     if active_indices.len() <= keep_k {
         return active_indices.to_vec();
     }
-    let sd_slack = if rung_n <= 24 {
+    let early = rung_n <= 24;
+    let sd_slack = if early {
         1.5 * (0.20f32 * 0.80 / (rung_n.max(1) as f32)).sqrt()
     } else {
         0.0
     };
-    let p95_slack = if rung_n <= 24 {
+    let p95_slack = if early {
         12.0 / ((rung_n as f32 / 12.0).max(1.0)).sqrt()
     } else {
         0.0
     };
+    let rpp_slack = if early { 0.8 } else { 0.0 };
 
-    let mut scored: Vec<(usize, bool, f32)> = active_indices
+    #[derive(Clone)]
+    struct Cand {
+        si: usize,
+        eligible: bool,
+        ai_score: f32,
+        bgg_proxy: f32,
+        joint_proxy: f32,
+    }
+
+    let mut cands: Vec<Cand> = active_indices
         .iter()
         .filter_map(|&si| {
             let arr = rows_by_spec.get(&si)?;
@@ -1782,34 +1836,88 @@ fn select_asha_survivors(
                     || r.dead_end_dodge_rate > 8.0
                     || r.max_power_fizzle_rate > 0.18
             });
-            let soft_pass = arr.iter().all(|r| {
-                let p95_lim = 108.0 + 4.0 * (r.players.saturating_sub(4) as f32) + p95_slack;
-                (r.sd_rate + r.draw_rate) <= (0.20 + sd_slack)
-                    && r.void_rate_when_goal_live <= 3.5 + if rung_n <= 24 { 0.8 } else { 0.0 }
-                    && r.dead_end_dodge_rate <= 5.0 + if rung_n <= 24 { 1.0 } else { 0.0 }
-                    && r.max_power_fizzle_rate <= 0.10 + if rung_n <= 24 { 0.03 } else { 0.0 }
-                    && r.p95_turns <= p95_lim
-            });
-            let eligible = !catastrophic && (soft_pass || arr.iter().filter(|r| r.hard_gate_passed).count() + 1 >= arr.len());
+            let eligible = if early {
+                let soft_pass = arr.iter().all(|r| {
+                    let p95_lim = 108.0 + 4.0 * (r.players.saturating_sub(4) as f32) + p95_slack;
+                    (r.sd_rate + r.draw_rate) <= (0.20 + sd_slack)
+                        && r.void_rate_when_goal_live <= 4.3
+                        && r.dead_end_dodge_rate <= 6.0
+                        && r.max_power_fizzle_rate <= 0.13
+                        && r.p95_turns <= p95_lim
+                        && r.rounds_per_player >= (rpp_gate_for_players(r.players) - rpp_slack)
+                });
+                !catastrophic
+                    && (soft_pass
+                        || arr.iter().filter(|r| r.hard_gate_passed).count() + 1 >= arr.len())
+            } else {
+                // Rung N >= 60: require strict okAll across all player counts (matching score_joint_audience.ts)
+                !catastrophic && arr.iter().all(|r| r.hard_gate_passed)
+            };
             let mean_p = arr.iter().map(|r| r.pareto_mean).sum::<f32>() / (arr.len() as f32);
             let min_p = arr
                 .iter()
                 .map(|r| r.pareto_mean)
                 .fold(f32::INFINITY, f32::min);
             let mean_sk = arr.iter().map(|r| r.pillar_skill).sum::<f32>() / (arr.len() as f32);
-            let promo = 0.75 * mean_p + 0.15 * min_p + 0.10 * mean_sk
-                - 0.10 * (specs[si].axes.rules_weight as f32);
-            Some((si, eligible, promo))
+            let ai_score = 0.75 * mean_p + 0.15 * min_p + 0.10 * mean_sk;
+            let bgg_proxy = bgg_proxy_score(arr, specs[si].axes.rules_weight);
+            let joint_proxy = 0.55 * ai_score + 0.45 * bgg_proxy;
+            Some(Cand {
+                si,
+                eligible,
+                ai_score,
+                bgg_proxy,
+                joint_proxy,
+            })
         })
         .collect();
 
-    scored.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then(b.2.total_cmp(&a.2))
-            .then(specs[a.0].id.cmp(&specs[b.0].id))
+    // 1. Preserve non-dominated (ai_score, bgg_proxy) Pareto frontier among eligible candidates first
+    let mut picked: Vec<usize> = Vec::with_capacity(keep_k);
+    let mut picked_set = std::collections::HashSet::with_capacity(keep_k);
+    let eligible_cands: Vec<&Cand> = cands.iter().filter(|c| c.eligible).collect();
+    let mut pareto_front: Vec<&Cand> = eligible_cands
+        .iter()
+        .copied()
+        .filter(|c| {
+            !eligible_cands.iter().any(|o| {
+                o.si != c.si
+                    && o.ai_score >= c.ai_score
+                    && o.bgg_proxy >= c.bgg_proxy
+                    && (o.ai_score > c.ai_score || o.bgg_proxy > c.bgg_proxy)
+            })
+        })
+        .collect();
+    pareto_front.sort_by(|a, b| {
+        b.joint_proxy
+            .total_cmp(&a.joint_proxy)
+            .then(specs[a.si].id.cmp(&specs[b.si].id))
     });
-    scored.truncate(keep_k);
-    scored.into_iter().map(|(si, _, _)| si).collect()
+    for c in pareto_front {
+        if picked.len() >= keep_k {
+            break;
+        }
+        if picked_set.insert(c.si) {
+            picked.push(c.si);
+        }
+    }
+
+    // 2. Fill remaining survivor slots by eligible + BGG-aware joint_proxy
+    cands.sort_by(|a, b| {
+        b.eligible
+            .cmp(&a.eligible)
+            .then(b.joint_proxy.total_cmp(&a.joint_proxy))
+            .then(specs[a.si].id.cmp(&specs[b.si].id))
+    });
+    for c in cands {
+        if picked.len() >= keep_k {
+            break;
+        }
+        if picked_set.insert(c.si) {
+            picked.push(c.si);
+        }
+    }
+    picked
 }
 
 /// Runs continuous-streaming GPU-batched prefix-preserving CRN ASHA over any JSON spec list!
@@ -1834,6 +1942,15 @@ pub fn run_v8_asha(
     for w in rungs.windows(2) {
         assert!(w[1] > w[0], "ASHA rungs must be strictly increasing: {rungs:?}");
     }
+    for &rung_n in rungs {
+        for &p in players {
+            assert_eq!(
+                rung_n % p,
+                0,
+                "ASHA rung N={rung_n} must be divisible by player count {p} for exact seat rotation balance"
+            );
+        }
+    }
 
     let raw_specs = std::fs::read_to_string(spec_file)
         .unwrap_or_else(|e| panic!("read spec file {}: {e}", spec_file.display()));
@@ -1843,21 +1960,35 @@ pub fn run_v8_asha(
     let mut specs: Vec<V7Spec> = Vec::with_capacity(inputs.len());
     let mut seen_ids = std::collections::HashSet::new();
     for inp in inputs {
-        let (ax, ov) = match inp {
+        let (mut ax, ov) = match inp {
             SpecInput::Axes(a) => (a, None),
             SpecInput::Custom {
                 axes,
                 targets_override,
             } => (axes, targets_override),
         };
+        // Normalize rules_weight to match v7_lab::count_rules_weight canonical schema!
+        ax.rules_weight = count_rules_weight(&ax);
         let mut sp = make_spec(ax);
         if let Some(map) = ov {
+            let mut applied: Vec<(usize, i16)> = Vec::new();
             for (p_str, t) in map {
                 if let Ok(p) = p_str.parse::<usize>() {
                     if p < sp.targets_by_p.len() {
                         sp.targets_by_p[p] = t;
+                        applied.push((p, t));
                     }
                 }
+            }
+            if !applied.is_empty() {
+                applied.sort_by_key(|&(p, _)| p);
+                let suffix = applied
+                    .iter()
+                    .map(|(p, t)| format!("{p}p{t}"))
+                    .collect::<Vec<_>>()
+                    .join("-");
+                sp.id.push_str(&format!("-to-{suffix}"));
+                sp.label.push_str(&format!(" [{suffix}]"));
             }
         }
         if seen_ids.insert(sp.id.clone()) {
@@ -1870,21 +2001,27 @@ pub fn run_v8_asha(
     }
     let acc_path = Path::new(&format!("{}.acc.json", out_path.display())).to_path_buf();
 
-    let mut acc_map: std::collections::BTreeMap<String, RawCellAccumulator> = if acc_path.exists()
+    let mut sidecar: AshaCheckpointSidecar = if acc_path.exists()
         && std::fs::metadata(&acc_path).map_or(false, |m| m.len() > 0)
     {
         let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
-        let loaded: std::collections::BTreeMap<String, RawCellAccumulator> =
+        let loaded: AshaCheckpointSidecar =
             serde_json::from_str(&raw).expect("parse asha acc sidecar");
         println!(
-            "Resumed {} cell accumulators from {}",
-            loaded.len(),
+            "Resumed {} cell accumulators ({} recorded rung promotions) from {}",
+            loaded.accumulators.len(),
+            loaded.rung_survivors.len(),
             acc_path.display()
         );
         loaded
     } else {
-        std::collections::BTreeMap::new()
+        AshaCheckpointSidecar::default()
     };
+    let id_to_spec_idx: std::collections::HashMap<String, usize> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.clone(), i))
+        .collect();
 
     println!(
         "=== Labyrinth-AZ v8 GPU CRN ASHA ===\n  Specs: {} | Players: {:?} | Rungs: {:?} | Keep: {:?} | Workers: {} × 2 × {} fibers",
@@ -1917,7 +2054,8 @@ pub fn run_v8_asha(
             for &p in players {
                 let tgt = sp.targets_by_p[p];
                 let key = asha_cell_key(&sp.id, p, tgt);
-                let acc = acc_map
+                let acc = sidecar
+                    .accumulators
                     .entry(key)
                     .or_insert_with(|| RawCellAccumulator::new(sp.id.clone(), p, tgt));
                 for g in acc.sym.games..rung_n {
@@ -2026,7 +2164,10 @@ pub fn run_v8_asha(
             for (job, res) in jobs.iter().zip(results.iter()) {
                 let sp = &specs[job.spec_idx];
                 let key = asha_cell_key(&sp.id, job.players, job.target);
-                let acc = acc_map.get_mut(&key).expect("accumulator exists");
+                let acc = sidecar
+                    .accumulators
+                    .get_mut(&key)
+                    .expect("accumulator exists");
                 match job.kind {
                     AshaMatchKind::Sym => acc.sym.push(res),
                     AshaMatchKind::Ec => acc.ec.as_mut().unwrap().push(res),
@@ -2034,7 +2175,7 @@ pub fn run_v8_asha(
                     AshaMatchKind::Mix => acc.mix.as_mut().unwrap().push(res),
                 }
             }
-            atomic_write_json(&acc_path, &acc_map);
+            atomic_write_json(&acc_path, &sidecar);
         }
 
         // Rebuild full V7LabRow list across all evaluated specs so out_path is always up-to-date
@@ -2045,7 +2186,7 @@ pub fn run_v8_asha(
             for &p in players {
                 let tgt = sp.targets_by_p[p];
                 let key = asha_cell_key(&sp.id, p, tgt);
-                let Some(acc) = acc_map.get(&key) else {
+                let Some(acc) = sidecar.accumulators.get(&key) else {
                     continue;
                 };
                 let n_done = acc.completed_games();
@@ -2101,14 +2242,31 @@ pub fn run_v8_asha(
         }
 
         if ri + 1 < rungs.len() {
-            let keep_k = keep_counts.get(ri).copied().unwrap_or(active_indices.len());
-            active_indices =
-                select_asha_survivors(&active_indices, &specs, &rows_by_spec, rung_n, keep_k);
-            println!(
-                "  Promoted {} survivors to Rung N={}",
-                active_indices.len(),
-                rungs[ri + 1]
-            );
+            // Idempotent crash-resume: replay exact persisted survivors if this rung already completed!
+            if let Some(saved_ids) = sidecar.rung_survivors.get(ri) {
+                active_indices = saved_ids
+                    .iter()
+                    .filter_map(|id| id_to_spec_idx.get(id).copied())
+                    .collect();
+                println!(
+                    "  Replayed {} persisted survivors for Rung N={}",
+                    active_indices.len(),
+                    rungs[ri + 1]
+                );
+            } else {
+                let keep_k = keep_counts.get(ri).copied().unwrap_or(active_indices.len());
+                active_indices =
+                    select_asha_survivors(&active_indices, &specs, &rows_by_spec, rung_n, keep_k);
+                let survivor_ids: Vec<String> =
+                    active_indices.iter().map(|&si| specs[si].id.clone()).collect();
+                sidecar.rung_survivors.push(survivor_ids);
+                atomic_write_json(&acc_path, &sidecar);
+                println!(
+                    "  Promoted {} survivors to Rung N={}",
+                    active_indices.len(),
+                    rungs[ri + 1]
+                );
+            }
         }
     }
 

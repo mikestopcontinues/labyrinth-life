@@ -187,7 +187,7 @@ enum Commands {
         #[arg(long, default_value = "12,24,60,180")]
         rungs: String,
         /// Comma-separated survivor counts promoted after each rung (len = rungs.len() - 1)
-        #[arg(long, default_value = "40,16,6")]
+        #[arg(long, default_value = "48,24,12")]
         keep: String,
         #[arg(long, default_value_t = 10)]
         workers: usize,

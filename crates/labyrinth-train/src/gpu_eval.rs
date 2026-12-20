@@ -291,7 +291,11 @@ impl GpuEvalServer {
             return Vec::new();
         }
         let workers = num_workers.max(1).min(total);
-        let fpb = fibers_per_bank.max(1);
+        // Clamp fibers_per_bank to the available work per worker bank so small jobs (< 2*W*fpb)
+        // distribute evenly across all worker threads and both banks stay double-buffered!
+        let fpb = fibers_per_bank
+            .min((total + 2 * workers - 1) / (2 * workers))
+            .max(1);
         let next_idx = AtomicUsize::new(0);
         let out_slots: Vec<std::sync::Mutex<Option<Out>>> =
             (0..total).map(|_| std::sync::Mutex::new(None)).collect();
@@ -396,13 +400,17 @@ fn dispatch_bucket(
         let s_off = i * STATE_DIM;
         staging.states[s_off..s_off + STATE_DIM].copy_from_slice(&ql.item.state);
 
-        let k = ql.item.actions.len().min(k_pad);
+        let k = ql.item.actions.len();
+        assert!(
+            k <= k_pad,
+            "GpuEvalServer action count {k} exceeds max k_pad {k_pad}"
+        );
         let a_row_off = i * k_pad * ACTION_DIM;
         let am_row_off = i * k_pad;
         if k == 0 {
             staging.action_mask[am_row_off] = 1.0;
         } else {
-            for (j, act) in ql.item.actions.iter().take(k).enumerate() {
+            for (j, act) in ql.item.actions.iter().enumerate() {
                 let off = a_row_off + j * ACTION_DIM;
                 staging.actions[off..off + ACTION_DIM].copy_from_slice(act);
                 staging.action_mask[am_row_off + j] = 1.0;
@@ -450,7 +458,7 @@ fn dispatch_bucket(
         let mut ego_v = [0.0f32; MAX_PLAYERS];
         ego_v.copy_from_slice(&v_flat[v_off..v_off + MAX_PLAYERS]);
 
-        let k = ql.item.actions.len();
+        let k = ql.item.actions.len().min(k_pad);
         let (raw_logits, priors) = if k == 0 {
             (Vec::new(), Vec::new())
         } else {
@@ -738,12 +746,16 @@ fn run_worker_double_buffered<'a, J, Out, F, Fut>(
         true
     };
 
-    // Initial seed of both banks
-    for bank in &mut banks {
-        for slot in 0..fibers_per_bank {
-            if !spawn_into_slot(bank, slot) {
-                break;
+    // Interleave initial seeding by slot across both banks so even small job counts keep both banks active
+    for slot in 0..fibers_per_bank {
+        let mut any = false;
+        for bank in &mut banks {
+            if spawn_into_slot(bank, slot) {
+                any = true;
             }
+        }
+        if !any {
+            break;
         }
     }
 
