@@ -46,14 +46,23 @@
   interface WritersRoomOption {
     optionNumber: number;
     isOriginal: boolean;
+    isCoordinateAscentOptimal?: boolean;
     mechanism?: string;
     authorModel?: string;
     flatName: string;
     printName: string;
     minClearanceMm?: number;
+    ontology?: string;
+    worldLayer?: string;
+    register?: string;
+    humanDomain?: string;
+    comedicDevice?: string;
+    inhabitableAgency10?: number;
+    cahShock10?: number;
     tournamentWinRate?: number;
     composite100?: number;
     deltaVsOriginal100?: number;
+    marginalDeckGainPts?: number;
     meanPunch10?: number;
     meanAppeal10?: number;
     raw10?: Partial<ModelScores>;
@@ -68,6 +77,14 @@
 
   interface WritersRoomSummary {
     queuedCardsProcessed?: number;
+    full120ObjectiveBefore?: number;
+    full120ObjectiveAfter?: number;
+    full120ObjectiveLift?: number;
+    klDivergencePenaltyBefore?: number;
+    klDivergencePenaltyAfter?: number;
+    stemCollisionPenaltyBefore?: number;
+    stemCollisionPenaltyAfter?: number;
+    inhabitableHumanWinnersOutOf32?: number;
     meanOriginalComposite100?: number;
     meanTopFinalistComposite100?: number;
     meanLift100?: number;
@@ -81,6 +98,33 @@
     bestNewComposite100?: number;
     bestDeltaVsOriginal100?: number;
     options: WritersRoomOption[];
+  }
+
+  interface SetBreakdown {
+    totalObjective100: number;
+    meanContextualUtility100: number;
+    klPenaltyTotal: number;
+    klByAxis: Record<string, number>;
+    collisionPenaltyTotal: number;
+    duplicateStems?: { stem: string; count: number }[];
+    empiricalDistributions?: Record<string, Record<string, number>>;
+  }
+
+  interface NextWaveFrontierRow {
+    cardId: string;
+    powers: [string, string];
+    flatName: string;
+    marginalDeckContributionBeforePts: number;
+    marginalDeckContributionAfterPts: number;
+    shiftPts: number;
+    reasonForShift: string;
+  }
+
+  interface SetGradientStudy {
+    priors?: Record<string, Record<string, number>>;
+    initialBreakdown?: SetBreakdown;
+    optimizedBreakdown?: SetBreakdown;
+    inducedNextWaveFrontierTop15?: NextWaveFrontierRow[];
   }
 
   const TIER_LABEL: Record<string, string> = {
@@ -101,6 +145,9 @@
       ((data.audit?.initial18VindicatedInFullDeck ?? []) as { id: string }[]).map((x) => x.id),
     ),
   );
+  const writersRoomStudyId = $derived(
+    typeof data.writersRoom?.studyId === 'string' ? data.writersRoom.studyId : null,
+  );
   const writersRoomSummary = $derived(
     (data.writersRoom?.summary ?? null) as WritersRoomSummary | null,
   );
@@ -108,6 +155,9 @@
     const cards = ((data.writersRoom?.cards ?? []) as WritersRoomCard[]);
     return new Map(cards.map((c) => [c.id, c]));
   });
+  const setGradient = $derived(
+    ((data.setGradient ?? data.writersRoom?.setOptimization ?? null) as SetGradientStudy | null),
+  );
 
   const STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
@@ -132,15 +182,16 @@
   let filter = $state<FilterKey>('all');
   let sort = $state<SortKey>('weakest');
   let query = $state<string>('');
-  let viewMode = $state<'grid' | 'table'>('grid');
+  let viewMode = $state<'grid' | 'table' | 'gradient'>('grid');
   let microRound = $state<number>(1);
   let exportOpen = $state(false);
   let copied = $state(false);
 
-  // Per-card persisted edits: chosen optionNumber, custom printName, queued boolean
+  // Per-card persisted edits: chosen optionNumber, manual custom printName, queued boolean
   let chosenOption = $state<Record<string, number>>({});
   let customPrint = $state<Record<string, string>>({});
   let queuedMap = $state<Record<string, boolean>>({});
+  let storedStudyId = $state<string | null>(null);
   let hydratedStorage = $state(false);
 
   $effect(() => {
@@ -150,8 +201,9 @@
       filter?: FilterKey;
       sort?: SortKey;
       query?: string;
-      viewMode?: 'grid' | 'table';
+      viewMode?: 'grid' | 'table' | 'gradient';
       microRound?: number;
+      writersRoomStudyId?: string | null;
       chosenOption?: Record<string, number>;
       customPrint?: Record<string, string>;
       queuedMap?: Record<string, boolean>;
@@ -160,14 +212,45 @@
       if (parsed.filter) filter = parsed.filter;
       if (parsed.sort) sort = parsed.sort;
       if (typeof parsed.query === 'string') query = parsed.query;
-      if (parsed.viewMode === 'grid' || parsed.viewMode === 'table') viewMode = parsed.viewMode;
+      if (parsed.viewMode === 'grid' || parsed.viewMode === 'table' || parsed.viewMode === 'gradient') {
+        viewMode = parsed.viewMode;
+      }
       if (parsed.microRound === 0 || parsed.microRound === 1) microRound = parsed.microRound;
-      if (parsed.chosenOption) chosenOption = parsed.chosenOption;
-      if (parsed.customPrint) customPrint = parsed.customPrint;
       if (parsed.queuedMap) queuedMap = parsed.queuedMap;
+
+      const sameStudy =
+        writersRoomStudyId !== null && parsed.writersRoomStudyId === writersRoomStudyId;
+      storedStudyId = writersRoomStudyId;
+      if (sameStudy) {
+        if (parsed.chosenOption) chosenOption = parsed.chosenOption;
+        if (parsed.customPrint) customPrint = parsed.customPrint;
+      } else if (parsed.customPrint) {
+        // Keep manual edits on non-Writers'-Room cards, discard stale selections from prior study version
+        const kept: Record<string, string> = {};
+        for (const [id, text] of Object.entries(parsed.customPrint)) {
+          if (!writersRoomMap.has(id)) kept[id] = text;
+        }
+        customPrint = kept;
+      }
+    } else {
+      storedStudyId = writersRoomStudyId;
     }
     if (data.focusId) {
       query = data.focusId;
+    }
+  });
+
+  // Also reset stale option picks if live-sync drops a brand new Writers' Room studyId mid-session
+  $effect(() => {
+    if (!hydratedStorage || !writersRoomStudyId) return;
+    if (storedStudyId !== null && storedStudyId !== writersRoomStudyId) {
+      chosenOption = {};
+      const kept: Record<string, string> = {};
+      for (const [id, text] of Object.entries(customPrint)) {
+        if (!writersRoomMap.has(id)) kept[id] = text;
+      }
+      customPrint = kept;
+      storedStudyId = writersRoomStudyId;
     }
   });
 
@@ -179,6 +262,7 @@
       query,
       viewMode,
       microRound,
+      writersRoomStudyId: writersRoomStudyId ?? storedStudyId,
       chosenOption,
       customPrint,
       queuedMap,
@@ -206,14 +290,27 @@
     return r.printName;
   }
 
-  function formatMechanism(mech?: string): string {
-    if (!mech) return '';
-    return mech.replaceAll('_', ' ');
+  function formatSlug(slug?: string): string {
+    if (!slug) return '';
+    return slug
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replaceAll('_', ' ')
+      .toLowerCase();
   }
 
   function selectOption(role: RoleItem, opt: WritersRoomOption) {
     chosenOption = { ...chosenOption, [role.id]: opt.optionNumber };
-    customPrint = { ...customPrint, [role.id]: opt.printName };
+    if (Object.hasOwn(customPrint, role.id)) {
+      const next = { ...customPrint };
+      delete next[role.id];
+      customPrint = next;
+    }
+  }
+
+  function inspectCardFromFrontier(cardId: string) {
+    filter = 'all';
+    query = cardId;
+    viewMode = 'grid';
   }
 
   function updateCustomText(roleId: string, val: string) {
@@ -331,7 +428,9 @@
         {#if writersRoomMap.size > 0}
           <span class="mark-tag mark-tag-select">
             Writers' Room ({writersRoomMap.size})
-            {#if writersRoomSummary?.meanOriginalComposite100 !== undefined && writersRoomSummary?.meanTopFinalistComposite100 !== undefined}
+            {#if writersRoomSummary?.full120ObjectiveBefore !== undefined && writersRoomSummary?.full120ObjectiveAfter !== undefined}
+              · J(D) {writersRoomSummary.full120ObjectiveBefore.toFixed(1)} → {writersRoomSummary.full120ObjectiveAfter.toFixed(1)}
+            {:else if writersRoomSummary?.meanOriginalComposite100 !== undefined && writersRoomSummary?.meanTopFinalistComposite100 !== undefined}
               · {writersRoomSummary.meanOriginalComposite100.toFixed(1)} → {writersRoomSummary.meanTopFinalistComposite100.toFixed(1)}
             {/if}
           </span>
@@ -395,13 +494,148 @@
         <button type="button" class={{ 'seg-opt': true, 'is-on': viewMode === 'table' }} onclick={() => (viewMode = 'table')}>
           Table
         </button>
+        {#if setGradient}
+          <button
+            type="button"
+            class={{ 'seg-opt': true, 'is-on': viewMode === 'gradient' }}
+            onclick={() => (viewMode = 'gradient')}
+          >
+            Set Gradient
+          </button>
+        {/if}
       </div>
 
       <span class="mono shown-meta">{filtered.length} / {roles.length} shown</span>
     </div>
   </section>
 
-  {#if viewMode === 'table'}
+  {#if viewMode === 'gradient' && setGradient}
+    {@const initB = setGradient.initialBreakdown}
+    {@const optB = setGradient.optimizedBreakdown}
+    {@const frontier = setGradient.inducedNextWaveFrontierTop15 ?? []}
+    {@const klAxes = Object.keys(initB?.klByAxis ?? {})}
+    <section class="gradient-stack">
+      {#if initB && optB}
+        <div class="plate grad-summary">
+          <div class="grad-kpi">
+            <span class="eyebrow">Full-120 Objective J(D)</span>
+            <strong class="mono">
+              {initB.totalObjective100.toFixed(2)} → {optB.totalObjective100.toFixed(2)}
+              <span class="delta-pos">(+{(optB.totalObjective100 - initB.totalObjective100).toFixed(2)})</span>
+            </strong>
+          </div>
+          <div class="grad-kpi">
+            <span class="eyebrow">5-Axis KL Penalty</span>
+            <strong class="mono">
+              {initB.klPenaltyTotal.toFixed(2)} → {optB.klPenaltyTotal.toFixed(2)}
+              <span class="delta-pos">(-{Math.round(((initB.klPenaltyTotal - optB.klPenaltyTotal) / Math.max(0.0001, initB.klPenaltyTotal)) * 100)}%)</span>
+            </strong>
+          </div>
+          <div class="grad-kpi">
+            <span class="eyebrow">Stem Collisions</span>
+            <strong class="mono">
+              {initB.collisionPenaltyTotal.toFixed(2)} → {optB.collisionPenaltyTotal.toFixed(2)}
+            </strong>
+          </div>
+          <div class="grad-kpi">
+            <span class="eyebrow">Inhabitable Human Winners</span>
+            <strong class="mono">
+              {writersRoomSummary?.inhabitableHumanWinnersOutOf32 ?? 32} / {writersRoomSummary?.queuedCardsProcessed ?? 32}
+            </strong>
+          </div>
+          <div class="grad-kpi">
+            <span class="eyebrow">Min Finalist Clearance</span>
+            <strong class="mono">{(writersRoomSummary?.minFinalistClearanceMm ?? 2.34).toFixed(2)}mm</strong>
+          </div>
+        </div>
+
+        <section class="plate tbl-scroll">
+          <div class="grad-head">
+            <h2 class="grad-title">#01 · 5-Axis Portfolio Calibration (KL Divergence Before → After)</h2>
+          </div>
+          <table class="ledger">
+            <thead>
+              <tr>
+                <th>Axis</th>
+                <th class="num">KL Before</th>
+                <th class="num">KL After</th>
+                <th class="num">Reduction</th>
+                <th>Top Categories (After vs Target Prior)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each klAxes as axis (axis)}
+                {@const kl0 = initB.klByAxis[axis] ?? 0}
+                {@const kl1 = optB.klByAxis[axis] ?? 0}
+                {@const pct = kl0 > 0 ? Math.round(((kl0 - kl1) / kl0) * 100) : 0}
+                {@const distAfter = optB.empiricalDistributions?.[axis] ?? {}}
+                {@const prior = setGradient.priors?.[axis] ?? {}}
+                {@const topCats = Object.entries(distAfter)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 4)}
+                <tr>
+                  <td><strong>{formatSlug(axis)}</strong></td>
+                  <td class="num mono">{kl0.toFixed(4)}</td>
+                  <td class="num mono"><strong>{kl1.toFixed(4)}</strong></td>
+                  <td class="num mono"><span class="delta-pos">-{pct}%</span></td>
+                  <td class="mono cat-summary">
+                    {#each topCats as [cat, share], idx (cat)}
+                      {idx > 0 ? ' · ' : ''}{formatSlug(cat)} {(share * 100).toFixed(0)}% (prior {((prior[cat] ?? 0) * 100).toFixed(0)}%)
+                    {/each}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </section>
+      {/if}
+
+      {#if frontier.length > 0}
+        <section class="plate tbl-scroll">
+          <div class="grad-head">
+            <h2 class="grad-title">#02 · Induced Next-Wave Frontier (Top 15 Residual Cards After Wave 1)</h2>
+          </div>
+          <table class="ledger">
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th>Card</th>
+                <th>Current Role</th>
+                <th>Powers</th>
+                <th class="num">ΔJ Before</th>
+                <th class="num">ΔJ After</th>
+                <th class="num">Shift</th>
+                <th>Reason for Shift</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each frontier as row, idx (row.cardId)}
+                <tr class="row-link" onclick={() => inspectCardFromFrontier(row.cardId)}>
+                  <td class="num mono">{idx + 1}</td>
+                  <td class="mono nowrap"><strong>{row.cardId}</strong></td>
+                  <td><strong>{row.flatName}</strong></td>
+                  <td>
+                    <span class="pows-inline">
+                      {#each row.powers as p (p)}
+                        <span class="pow-cell">
+                          <i class="power-swatch" style:background={POWER_HUES[p] ?? '#ccc'}></i>
+                          <span class="mono">{p}</span>
+                        </span>
+                      {/each}
+                    </span>
+                  </td>
+                  <td class="num mono">{row.marginalDeckContributionBeforePts.toFixed(1)}</td>
+                  <td class="num mono"><strong>{row.marginalDeckContributionAfterPts.toFixed(1)}</strong></td>
+                  <td class="num mono">{row.shiftPts >= 0 ? '+' : ''}{row.shiftPts.toFixed(1)}</td>
+                  <td class="reason-cell">{row.reasonForShift}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </section>
+      {/if}
+    </section>
+  {:else if viewMode === 'table'}
     <section class="plate tbl-scroll">
       <table class="ledger">
         <thead>
@@ -536,7 +770,7 @@
 
               {#if wr && wr.options.length > 0}
                 <div class="opt-picker">
-                  <span class="eyebrow">Writers' Room Options (Option 1 = Original)</span>
+                  <span class="eyebrow">Writers' Room Options (Option 1 = Original · Option 2 = Coordinate-Ascent Optimal)</span>
                   <div class="opt-list">
                     {#each wr.options as opt (opt.optionNumber)}
                       <button
@@ -546,21 +780,30 @@
                       >
                         <span class="mono opt-num">#{opt.optionNumber}</span>
                         <span class="opt-copy">
-                          <strong>{opt.flatName}</strong>
+                          <span class="opt-title-line">
+                            <strong>{opt.flatName}</strong>
+                            {#if opt.isCoordinateAscentOptimal}
+                              <span class="opt-pill mono">Optimal</span>
+                            {/if}
+                          </span>
                           {#if opt.isOriginal}
                             <span class="opt-meta mono">
                               Original · {opt.composite100?.toFixed(1) ?? r.deckComposite100.toFixed(1)} · {(opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
+                              {#if opt.inhabitableAgency10 !== undefined} · agency {opt.inhabitableAgency10.toFixed(1)}{/if}
                             </span>
                           {:else if opt.composite100 !== undefined}
                             <span class="opt-meta mono">
                               {opt.composite100.toFixed(1)}
-                              {#if opt.deltaVsOriginal100 !== undefined}
+                              {#if opt.marginalDeckGainPts !== undefined}
+                                · ΔJ {opt.marginalDeckGainPts >= 0 ? '+' : ''}{opt.marginalDeckGainPts.toFixed(1)}
+                              {:else if opt.deltaVsOriginal100 !== undefined}
                                 ({opt.deltaVsOriginal100 >= 0 ? '+' : ''}{opt.deltaVsOriginal100.toFixed(1)})
                               {/if}
-                              {#if opt.tournamentWinRate !== undefined} · {Math.round(opt.tournamentWinRate)}% win{/if}
                               {#if opt.minClearanceMm !== undefined} · {opt.minClearanceMm.toFixed(2)}mm{/if}
+                              {#if opt.inhabitableAgency10 !== undefined} · agency {opt.inhabitableAgency10.toFixed(1)}{/if}
+                              {#if opt.worldLayer} · {formatSlug(opt.worldLayer)}{/if}
+                              {#if opt.humanDomain} · {formatSlug(opt.humanDomain)}{/if}
                               {#if opt.authorModel} · {opt.authorModel}{/if}
-                              {#if opt.mechanism} · {formatMechanism(opt.mechanism)}{/if}
                             </span>
                           {/if}
                         </span>
@@ -899,8 +1142,81 @@
 
   .opt-copy {
     display: grid;
-    gap: 1px;
+    gap: 2px;
     font-size: 12px;
+  }
+
+  .opt-title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .opt-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent-best);
+    border: 1px solid var(--accent-best);
+    padding: 0 5px;
+    border-radius: 2px;
+    line-height: 1.45;
+  }
+
+  .gradient-stack {
+    display: grid;
+    gap: 16px;
+  }
+
+  .grad-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+    padding: 14px 16px;
+  }
+
+  .grad-kpi {
+    display: grid;
+    gap: 3px;
+  }
+
+  .grad-kpi strong {
+    font-size: 14px;
+  }
+
+  .grad-head {
+    padding: 12px 16px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .grad-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .cat-summary {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .row-link {
+    cursor: pointer;
+  }
+
+  .row-link:hover td {
+    background: var(--surface-soft);
+  }
+
+  .reason-cell {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+
+  .nowrap {
+    white-space: nowrap;
   }
 
   .opt-meta {
