@@ -22,7 +22,6 @@ import {
   onSettled,
   Show,
   Switch,
-  untrack,
 } from 'solid-js';
 import { cx } from '$lib/client/cx';
 import { readStorage, writeStorage } from '$lib/client/persisted';
@@ -199,6 +198,8 @@ function formatSlug(slug?: string): string {
     .toLowerCase();
 }
 
+const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
+
 export default function RolesPage() {
   const data = createDeferred(() => getRoleStudioQuery());
   const [searchParams] = useSearchParams();
@@ -215,9 +216,6 @@ export default function RolesPage() {
       new Set(
         ((data().audit?.initial18VindicatedInFullDeck ?? []) as { id: string }[]).map((x) => x.id),
       ),
-  );
-  const writersRoomStudyId = createMemo(() =>
-    typeof data().writersRoom?.studyId === 'string' ? (data().writersRoom!.studyId as string) : null,
   );
   const writersRoomSummary = createMemo(
     () => (data().writersRoom?.summary ?? null) as WritersRoomSummary | null,
@@ -244,24 +242,22 @@ export default function RolesPage() {
   const [copied, setCopied] = createSignal(false);
 
   const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
+  const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
   const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
   const [priorFoldOpen, setPriorFoldOpen] = createSignal<Record<string, boolean>>({});
   const [evaluatingByCard, setEvaluatingByCard] = createSignal<Record<string, boolean>>({});
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
-  const [storedStudyId, setStoredStudyId] = createSignal<string | null>(null);
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
 
   onSettled(() => {
-    const studyId = writersRoomStudyId();
-    const wrMap = writersRoomMap();
     const parsed = readStorage<{
       filter?: FilterKey;
       sort?: SortKey;
       query?: string;
       viewMode?: 'grid' | 'table' | 'gradient';
-      writersRoomStudyId?: string | null;
       chosenOption?: Record<string, number>;
+      chosenFlatName?: Record<string, string>;
       customPrint?: Record<string, string>;
       queuedMap?: Record<string, boolean>;
     } | null>(STORAGE_KEY, null);
@@ -277,21 +273,9 @@ export default function RolesPage() {
         setViewMode(parsed.viewMode);
       }
       if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
-
-      const sameStudy = studyId !== null && parsed.writersRoomStudyId === studyId;
-      setStoredStudyId(studyId);
-      if (sameStudy) {
-        if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
-        if (parsed.customPrint) setCustomPrint(parsed.customPrint);
-      } else if (parsed.customPrint) {
-        const kept: Record<string, string> = {};
-        for (const [id, text] of Object.entries(parsed.customPrint)) {
-          if (!wrMap.has(id)) kept[id] = text;
-        }
-        setCustomPrint(kept);
-      }
-    } else {
-      setStoredStudyId(studyId);
+      if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
+      if (parsed.chosenFlatName) setChosenFlatName(parsed.chosenFlatName);
+      if (parsed.customPrint) setCustomPrint(parsed.customPrint);
     }
 
     const focus = searchParams.focus;
@@ -302,33 +286,14 @@ export default function RolesPage() {
   });
 
   createEffect(
-    () => ({ h: hydratedStorage(), sid: writersRoomStudyId() }),
-    ({ h, sid }) => {
-      if (!h || !sid) return;
-      const prev = untrack(() => storedStudyId());
-      if (prev !== null && prev !== sid) {
-        setChosenOption({});
-        const wrMap = untrack(() => writersRoomMap());
-        const cp = untrack(() => customPrint());
-        const kept: Record<string, string> = {};
-        for (const [id, text] of Object.entries(cp)) {
-          if (!wrMap.has(id)) kept[id] = text;
-        }
-        setCustomPrint(kept);
-        setStoredStudyId(sid);
-      }
-    },
-  );
-
-  createEffect(
     () => ({
       h: hydratedStorage(),
       filter: filter(),
       sort: sort(),
       query: query(),
       viewMode: viewMode(),
-      writersRoomStudyId: writersRoomStudyId() ?? storedStudyId(),
       chosenOption: chosenOption(),
+      chosenFlatName: chosenFlatName(),
       customPrint: customPrint(),
       queuedMap: queuedMap(),
     }),
@@ -353,8 +318,18 @@ export default function RolesPage() {
     if (!entry) return null;
     const allOpts = [...entry.options, ...(entry.priorOptions ?? [])];
     if (allOpts.length === 0) return null;
-    const optNum = chosenOption()[r.id] ?? 1;
-    return allOpts.find((o) => o.optionNumber === optNum) ?? allOpts[0] ?? null;
+    const flat = chosenFlatName()[r.id];
+    if (flat) {
+      const target = normalizeFlatName(flat);
+      const byName = allOpts.find((o) => normalizeFlatName(o.flatName) === target);
+      if (byName) return byName;
+    }
+    const optNum = chosenOption()[r.id];
+    if (optNum !== undefined) {
+      const byNum = allOpts.find((o) => o.optionNumber === optNum);
+      if (byNum) return byNum;
+    }
+    return allOpts.find((o) => o.isOriginal) ?? allOpts.find((o) => o.optionNumber === 1) ?? allOpts[0] ?? null;
   }
 
   function activeText(r: RoleItem): string {
@@ -369,6 +344,7 @@ export default function RolesPage() {
 
   function selectOption(role: RoleItem, opt: WritersRoomOption) {
     setChosenOption((prev) => ({ ...prev, [role.id]: opt.optionNumber }));
+    setChosenFlatName((prev) => ({ ...prev, [role.id]: normalizeFlatName(opt.flatName) }));
     setCustomPrint((prev) => {
       if (!Object.hasOwn(prev, role.id)) return prev;
       const next = { ...prev };
@@ -411,6 +387,10 @@ export default function RolesPage() {
       revalidate(getRoleStudioQuery.key);
       await getRoleStudioQuery();
       setChosenOption((prev) => ({ ...prev, [role.id]: res.savedOption.optionNumber }));
+      setChosenFlatName((prev) => ({
+        ...prev,
+        [role.id]: normalizeFlatName(res.savedOption.flatName),
+      }));
       setCustomPrint((prev) => {
         if (!Object.hasOwn(prev, role.id)) return prev;
         const next = { ...prev };
@@ -495,13 +475,12 @@ export default function RolesPage() {
 
   const exportPayload = createMemo(() => {
     const list = roles();
-    const co = chosenOption();
     const qm = queuedMap();
     const modified = list
       .filter((r) => {
         const edited = activeText(r) !== r.printName;
-        const opt = co[r.id];
-        return edited || (opt !== undefined && opt !== 1) || Object.hasOwn(qm, r.id);
+        const opt = activeOption(r);
+        return edited || Boolean(opt && !opt.isOriginal) || Object.hasOwn(qm, r.id);
       })
       .map((r) => {
         const opt = activeOption(r);
@@ -510,7 +489,7 @@ export default function RolesPage() {
           deckRank: r.deckRank,
           powers: r.powers,
           originalPrintName: r.printName,
-          selectedOptionNumber: co[r.id] ?? 1,
+          selectedOptionNumber: opt?.optionNumber ?? 1,
           selectedPrintName: activeText(r),
           ...(opt?.isPriorSuggestion
             ? {
@@ -967,7 +946,8 @@ export default function RolesPage() {
                   const topSix = () => allSortedOpts().slice(0, 6);
                   const additional = () => allSortedOpts().slice(6);
                   const isAdditionalOpen = () => Boolean(priorFoldOpen()[r.id]);
-                  const selectedOpt = () => chosenOption()[r.id] ?? 1;
+                  const currentOpt = () => activeOption(r);
+                  const selectedOpt = () => currentOpt()?.optionNumber ?? chosenOption()[r.id] ?? 1;
                   const selectedAdditionalItem = () =>
                     additional().find((item) => item.opt.optionNumber === selectedOpt()) ?? null;
                   const OptionRow = (props: {
@@ -1033,7 +1013,6 @@ export default function RolesPage() {
                   );
                   const liveText = () => activeText(r);
                   const queued = () => isQueued(r);
-                  const currentOpt = () => activeOption(r);
                   const activeRaw = () => {
                     const opt = currentOpt();
                     return {
