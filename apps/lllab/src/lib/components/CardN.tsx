@@ -45,18 +45,6 @@ export function CardN(props: CardNProps) {
       .filter(Boolean),
   );
 
-  const fontSize = createMemo(() => {
-    const ls = lines();
-    const longest = Math.max(1, ...ls.map((l) => l.length));
-    let scale = 1;
-    if (ls.length >= 5) scale *= 0.84;
-    else if (ls.length === 4) scale *= 0.92;
-    if (longest >= 14) scale *= 0.82;
-    else if (longest >= 12) scale *= 0.9;
-    return layout().roleFontSize * scale;
-  });
-
-  const lineHeight = createMemo(() => fontSize() * 1.125);
   const p0 = createMemo(() => (props.powers[0] ?? 'lust').toLowerCase());
   const p1 = createMemo(() => (props.powers[1] ?? 'deviance').toLowerCase());
   const ordered = createMemo(() => [p0(), p1()] as const);
@@ -114,11 +102,11 @@ export function CardN(props: CardNProps) {
             {(line, idx) => (
               <text
                 x="0"
-                y={(idx() - (lines().length - 1) / 2) * lineHeight() + fontSize() * 0.2}
+                y={(idx() - (lines().length - 1) / 2) * layout().roleLineHeight + layout().roleBaselineShift}
                 fill="#000000"
                 text-anchor="middle"
                 font-family={FONT}
-                font-size={String(fontSize())}
+                font-size={String(layout().roleFontSize)}
               >
                 {line}
               </text>
