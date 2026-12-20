@@ -358,7 +358,7 @@ table.ledger tbody tr.is-ghost {
   }
 }
 
-/* Bits UI Popover & Dialog styling */
+/* Kobalte Popover & Dialog styling */
 .ll-popover {
   background: var(--surface);
   border: 1px solid var(--border-strong);

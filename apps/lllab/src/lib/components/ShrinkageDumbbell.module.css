@@ -1,0 +1,143 @@
+.dumbbellList {
+  display: grid;
+  padding: 6px 16px 12px;
+}
+
+.dbHead,
+.dbRow {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.45fr) minmax(140px, 1fr) 44px 104px;
+  align-items: center;
+  gap: 12px;
+}
+
+.dbHead {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.dbScale {
+  display: flex;
+  justify-content: space-between;
+}
+
+.dbRow {
+  width: 100%;
+  padding: 7px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dbRow:hover {
+  background: var(--surface-soft);
+}
+
+.dbRow.isActive {
+  background: var(--accent-select-soft);
+}
+
+.dbRow:last-child {
+  border-bottom: 0;
+}
+
+.dbLabel {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dbTitle {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dbFlags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tagTxt {
+  font-size: 10px;
+  color: var(--ink-subtle);
+}
+
+.dbTrack {
+  position: relative;
+  height: 16px;
+}
+
+.bar {
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  background: var(--ink-muted);
+}
+
+.pt {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+
+.ptRaw {
+  width: 8px;
+  height: 8px;
+  background: var(--surface);
+  border: 1.5px solid var(--ink-muted);
+}
+
+.ptEb {
+  width: 9px;
+  height: 9px;
+  background: var(--surface);
+  border: 2px solid var(--ink-primary);
+}
+
+.ptEb.isGlobal {
+  background: var(--accent-select);
+  border-color: var(--accent-select);
+}
+
+.dbN {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.dbN.isLow {
+  color: var(--accent-caution);
+  font-weight: 600;
+}
+
+.dbVals {
+  font-size: 11.5px;
+}
+
+.rawVal {
+  color: var(--ink-subtle);
+}
+
+@media (max-width: 780px) {
+  .dbHead,
+  .dbRow {
+    grid-template-columns: 1fr 90px;
+  }
+
+  .dbScale,
+  .dbTrack,
+  .dbN {
+    display: none;
+  }
+}

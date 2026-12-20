@@ -1,17 +1,21 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import adapter from '@sveltejs/adapter-node';
-import { sveltekit } from '@sveltejs/kit/vite';
-import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import solid from '@solidjs/vite-plugin';
 import { defineConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   plugins: [
-    sveltekit({
-      preprocess: vitePreprocess(),
-      adapter: adapter(),
+    solid({
+      start: {
+        nodeServer: true,
+        app: './src/App.tsx',
+        document: './src/Document.tsx',
+        middleware: './src/middleware.ts',
+      },
+      ssr: true,
+      serverFunctions: true,
     }),
   ],
   resolve: {
@@ -33,14 +37,6 @@ export default defineConfig({
   preview: {
     port: 4174,
     strictPort: true,
-  },
-  css: {
-    transformer: 'lightningcss',
-    lightningcss: {
-      drafts: {
-        customMedia: true,
-      },
-    },
   },
   build: {
     cssMinify: 'lightningcss',

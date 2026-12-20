@@ -1,0 +1,1153 @@
+import * as Dialog from '@kobalte/core/dialog';
+import { useSearchParams } from '@solidjs/router';
+import { Check, Copy, Download, Search, X } from '@lucide/solid';
+import {
+  createDeferred,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+  untrack,
+} from 'solid-js';
+import { cx } from '$lib/client/cx';
+import { readStorage, writeStorage } from '$lib/client/persisted';
+import { getRoleStudioQuery } from '$lib/client/queries';
+import { CardN } from '$lib/components/CardN';
+import { POWER_HUES } from '$lib/domain/ruleset';
+import styles from './RolesPage.module.css';
+
+interface ModelScores {
+  grok: number;
+  fable: number;
+  astra: number;
+  carbon: number;
+  decision2: number;
+}
+
+interface RoleItem {
+  deckRank: number;
+  id: string;
+  blindCode: string;
+  powers: [string, string];
+  flatName: string;
+  printName: string;
+  tier: string;
+  minClearanceMm: number;
+  wasInInitial18Clinic: boolean;
+  iterateVotesOutOf4: number;
+  iterateVoters: string[];
+  deckComposite100: number;
+  meanRaw10: number;
+  meanPunch10: number;
+  meanAppeal10: number;
+  raw10: ModelScores;
+  punch10: ModelScores;
+  appeal10: ModelScores;
+  notes: {
+    grok?: string;
+    fable?: string;
+    astra?: string;
+    carbon?: string;
+  };
+}
+
+interface WritersRoomOption {
+  optionNumber: number;
+  isOriginal: boolean;
+  isCoordinateAscentOptimal?: boolean;
+  mechanism?: string;
+  authorModel?: string;
+  flatName: string;
+  printName: string;
+  minClearanceMm?: number;
+  ontology?: string;
+  worldLayer?: string;
+  register?: string;
+  humanDomain?: string;
+  comedicDevice?: string;
+  inhabitableAgency10?: number;
+  cahShock10?: number;
+  tournamentWinRate?: number;
+  composite100?: number;
+  deltaVsOriginal100?: number;
+  marginalDeckGainPts?: number;
+  meanPunch10?: number;
+  meanAppeal10?: number;
+  raw10?: Partial<ModelScores>;
+  notes?: {
+    grok?: string;
+    fable?: string;
+    astra?: string;
+    carbon?: string;
+  };
+  punchNote?: string;
+}
+
+interface WritersRoomSummary {
+  queuedCardsProcessed?: number;
+  full120ObjectiveBefore?: number;
+  full120ObjectiveAfter?: number;
+  full120ObjectiveLift?: number;
+  klDivergencePenaltyBefore?: number;
+  klDivergencePenaltyAfter?: number;
+  stemCollisionPenaltyBefore?: number;
+  stemCollisionPenaltyAfter?: number;
+  inhabitableHumanWinnersOutOf32?: number;
+  meanOriginalComposite100?: number;
+  meanTopFinalistComposite100?: number;
+  meanLift100?: number;
+  minFinalistClearanceMm?: number;
+}
+
+interface WritersRoomCard {
+  id: string;
+  deckRank: number;
+  recommendedOptionNumber?: number;
+  bestNewComposite100?: number;
+  bestDeltaVsOriginal100?: number;
+  options: WritersRoomOption[];
+}
+
+interface SetBreakdown {
+  totalObjective100: number;
+  meanContextualUtility100: number;
+  klPenaltyTotal: number;
+  klByAxis: Record<string, number>;
+  collisionPenaltyTotal: number;
+  duplicateStems?: { stem: string; count: number }[];
+  empiricalDistributions?: Record<string, Record<string, number>>;
+}
+
+interface NextWaveFrontierRow {
+  cardId: string;
+  powers: [string, string];
+  flatName: string;
+  marginalDeckContributionBeforePts: number;
+  marginalDeckContributionAfterPts: number;
+  shiftPts: number;
+  reasonForShift: string;
+}
+
+interface SetGradientStudy {
+  priors?: Record<string, Record<string, number>>;
+  initialBreakdown?: SetBreakdown;
+  optimizedBreakdown?: SetBreakdown;
+  inducedNextWaveFrontierTop15?: NextWaveFrontierRow[];
+}
+
+type FilterKey =
+  | 'all'
+  | 'writers_room'
+  | 'queued'
+  | 'votes4'
+  | 'votes3'
+  | 'newly_surfaced'
+  | 'vindicated'
+  | 'top_classic';
+
+type SortKey = 'weakest' | 'strongest' | 'grok_low' | 'fable_low' | 'punch_low' | 'id';
+
+const TIER_LABEL: Record<string, string> = {
+  top_classic: 'Top classic',
+  solid_keeper: 'Solid keeper',
+  borderline_polish: 'Borderline',
+  consensus_iterate: 'Consensus iterate',
+};
+
+const STORAGE_KEY = 'lllab-role-explorer-state-v1';
+
+const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
+  { key: 'all', label: 'All 120' },
+  { key: 'writers_room', label: "Writers' Room" },
+  { key: 'queued', label: 'Queued' },
+  { key: 'votes4', label: '4/4 Consensus' },
+  { key: 'votes3', label: '3/4 Votes' },
+  { key: 'newly_surfaced', label: 'Newly Surfaced' },
+  { key: 'vindicated', label: 'Clinic 18 Vindicated' },
+  { key: 'top_classic', label: 'Top Classics' },
+];
+
+function formatSlug(slug?: string): string {
+  if (!slug) return '';
+  return slug
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replaceAll('_', ' ')
+    .toLowerCase();
+}
+
+export default function RolesPage() {
+  const data = createDeferred(() => getRoleStudioQuery());
+  const [searchParams] = useSearchParams();
+
+  const roles = createMemo(() => (data().audit?.ranked120 ?? []) as RoleItem[]);
+  const newlySurfacedIds = createMemo(
+    () =>
+      new Set(
+        ((data().audit?.newlySurfacedOutsideInitial18 ?? []) as { id: string }[]).map((x) => x.id),
+      ),
+  );
+  const vindicatedIds = createMemo(
+    () =>
+      new Set(
+        ((data().audit?.initial18VindicatedInFullDeck ?? []) as { id: string }[]).map((x) => x.id),
+      ),
+  );
+  const writersRoomStudyId = createMemo(() =>
+    typeof data().writersRoom?.studyId === 'string' ? (data().writersRoom!.studyId as string) : null,
+  );
+  const writersRoomSummary = createMemo(
+    () => (data().writersRoom?.summary ?? null) as WritersRoomSummary | null,
+  );
+  const writersRoomMap = createMemo(() => {
+    const cards = (data().writersRoom?.cards ?? []) as WritersRoomCard[];
+    return new Map(cards.map((c) => [c.id, c]));
+  });
+  const setGradient = createMemo(
+    () =>
+      (data().setGradient ?? data().writersRoom?.setOptimization ?? null) as SetGradientStudy | null,
+  );
+
+  const [filter, setFilter] = createSignal<FilterKey>('all');
+  const [sort, setSort] = createSignal<SortKey>('weakest');
+  const [query, setQuery] = createSignal('');
+  const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>('grid');
+  const [microRound, setMicroRound] = createSignal(1);
+  const [exportOpen, setExportOpen] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+
+  const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
+  const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
+  const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
+  const [storedStudyId, setStoredStudyId] = createSignal<string | null>(null);
+  const [hydratedStorage, setHydratedStorage] = createSignal(false);
+
+  onSettled(() => {
+    const studyId = writersRoomStudyId();
+    const wrMap = writersRoomMap();
+    const parsed = readStorage<{
+      filter?: FilterKey;
+      sort?: SortKey;
+      query?: string;
+      viewMode?: 'grid' | 'table' | 'gradient';
+      microRound?: number;
+      writersRoomStudyId?: string | null;
+      chosenOption?: Record<string, number>;
+      customPrint?: Record<string, string>;
+      queuedMap?: Record<string, boolean>;
+    } | null>(STORAGE_KEY, null);
+    if (parsed) {
+      if (parsed.filter) setFilter(parsed.filter);
+      if (parsed.sort) setSort(parsed.sort);
+      if (typeof parsed.query === 'string') setQuery(parsed.query);
+      if (
+        parsed.viewMode === 'grid' ||
+        parsed.viewMode === 'table' ||
+        parsed.viewMode === 'gradient'
+      ) {
+        setViewMode(parsed.viewMode);
+      }
+      if (parsed.microRound === 0 || parsed.microRound === 1) setMicroRound(parsed.microRound);
+      if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
+
+      const sameStudy = studyId !== null && parsed.writersRoomStudyId === studyId;
+      setStoredStudyId(studyId);
+      if (sameStudy) {
+        if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
+        if (parsed.customPrint) setCustomPrint(parsed.customPrint);
+      } else if (parsed.customPrint) {
+        const kept: Record<string, string> = {};
+        for (const [id, text] of Object.entries(parsed.customPrint)) {
+          if (!wrMap.has(id)) kept[id] = text;
+        }
+        setCustomPrint(kept);
+      }
+    } else {
+      setStoredStudyId(studyId);
+    }
+
+    const focus = searchParams.focus;
+    if (typeof focus === 'string' && focus.length > 0) {
+      setQuery(focus);
+    }
+    setHydratedStorage(true);
+  });
+
+  createEffect(
+    () => ({ h: hydratedStorage(), sid: writersRoomStudyId() }),
+    ({ h, sid }) => {
+      if (!h || !sid) return;
+      const prev = untrack(() => storedStudyId());
+      if (prev !== null && prev !== sid) {
+        setChosenOption({});
+        const wrMap = untrack(() => writersRoomMap());
+        const cp = untrack(() => customPrint());
+        const kept: Record<string, string> = {};
+        for (const [id, text] of Object.entries(cp)) {
+          if (!wrMap.has(id)) kept[id] = text;
+        }
+        setCustomPrint(kept);
+        setStoredStudyId(sid);
+      }
+    },
+  );
+
+  createEffect(
+    () => ({
+      h: hydratedStorage(),
+      filter: filter(),
+      sort: sort(),
+      query: query(),
+      viewMode: viewMode(),
+      microRound: microRound(),
+      writersRoomStudyId: writersRoomStudyId() ?? storedStudyId(),
+      chosenOption: chosenOption(),
+      customPrint: customPrint(),
+      queuedMap: queuedMap(),
+    }),
+    ({ h, ...state }) => {
+      if (!h) return;
+      writeStorage(STORAGE_KEY, state);
+    },
+  );
+
+  function isQueued(r: RoleItem): boolean {
+    const qm = queuedMap();
+    if (Object.hasOwn(qm, r.id)) return Boolean(qm[r.id]);
+    return r.iterateVotesOutOf4 >= 2;
+  }
+
+  function activeOption(r: RoleItem): WritersRoomOption | null {
+    const wr = writersRoomMap().get(r.id);
+    if (!wr || wr.options.length === 0) return null;
+    const optNum = chosenOption()[r.id] ?? 1;
+    return wr.options.find((o) => o.optionNumber === optNum) ?? wr.options[0] ?? null;
+  }
+
+  function activeText(r: RoleItem): string {
+    const cp = customPrint();
+    if (Object.hasOwn(cp, r.id) && cp[r.id] !== undefined) {
+      return cp[r.id]!;
+    }
+    const opt = activeOption(r);
+    if (opt && !opt.isOriginal) return opt.printName;
+    return r.printName;
+  }
+
+  function selectOption(role: RoleItem, opt: WritersRoomOption) {
+    setChosenOption((prev) => ({ ...prev, [role.id]: opt.optionNumber }));
+    setCustomPrint((prev) => {
+      if (!Object.hasOwn(prev, role.id)) return prev;
+      const next = { ...prev };
+      delete next[role.id];
+      return next;
+    });
+  }
+
+  function inspectCardFromFrontier(cardId: string) {
+    setFilter('all');
+    setQuery(cardId);
+    setViewMode('grid');
+  }
+
+  function updateCustomText(roleId: string, val: string) {
+    setCustomPrint((prev) => ({ ...prev, [roleId]: val }));
+  }
+
+  function toggleQueue(role: RoleItem) {
+    setQueuedMap((prev) => ({ ...prev, [role.id]: !isQueued(role) }));
+  }
+
+  const counts = createMemo<Record<FilterKey, number>>(() => {
+    const list = roles();
+    const wrMap = writersRoomMap();
+    const ns = newlySurfacedIds();
+    const vi = vindicatedIds();
+    return {
+      all: list.length,
+      writers_room: list.filter((r) => wrMap.has(r.id)).length,
+      queued: list.filter((r) => isQueued(r)).length,
+      votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
+      votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
+      newly_surfaced: list.filter((r) => ns.has(r.id)).length,
+      vindicated: list.filter((r) => vi.has(r.id)).length,
+      top_classic: list.filter((r) => r.tier === 'top_classic').length,
+    };
+  });
+
+  const filtered = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const f = filter();
+    const s = sort();
+    const wrMap = writersRoomMap();
+    const ns = newlySurfacedIds();
+    const vi = vindicatedIds();
+
+    const list = roles().filter((r) => {
+      if (f === 'writers_room' && !wrMap.has(r.id)) return false;
+      if (f === 'queued' && !isQueued(r)) return false;
+      if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
+      if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
+      if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
+      if (f === 'vindicated' && !vi.has(r.id)) return false;
+      if (f === 'top_classic' && r.tier !== 'top_classic') return false;
+      if (q) {
+        const hay = `${r.id} ${r.flatName} ${r.powers.join(' ')} ${activeText(r)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      switch (s) {
+        case 'weakest':
+          return b.deckRank - a.deckRank;
+        case 'strongest':
+          return a.deckRank - b.deckRank;
+        case 'grok_low':
+          return a.raw10.grok - b.raw10.grok;
+        case 'fable_low':
+          return a.raw10.fable - b.raw10.fable;
+        case 'punch_low':
+          return a.meanPunch10 - b.meanPunch10;
+        case 'id':
+          return a.id.localeCompare(b.id);
+      }
+    });
+    return sorted;
+  });
+
+  const exportPayload = createMemo(() => {
+    const list = roles();
+    const co = chosenOption();
+    const qm = queuedMap();
+    const modified = list
+      .filter((r) => {
+        const edited = activeText(r) !== r.printName;
+        const opt = co[r.id];
+        return edited || (opt !== undefined && opt !== 1) || Object.hasOwn(qm, r.id);
+      })
+      .map((r) => ({
+        id: r.id,
+        deckRank: r.deckRank,
+        powers: r.powers,
+        originalPrintName: r.printName,
+        selectedOptionNumber: co[r.id] ?? 1,
+        selectedPrintName: activeText(r),
+        queuedForPunchUp: isQueued(r),
+      }));
+    return JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        totalRoles: list.length,
+        queuedCount: counts().queued,
+        modifiedCount: modified.length,
+        changes: modified,
+      },
+      null,
+      2,
+    );
+  });
+
+  async function copyExport() {
+    try {
+      await navigator.clipboard.writeText(exportPayload());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <>
+      <div class={styles.roleStudio}>
+        <header class={styles.pageHead}>
+          <div class={styles.headTop}>
+            <div class={styles.headTitleWrap}>
+              <h1 class={styles.pageTitle}>Role Explorer (120)</h1>
+              <Show when={writersRoomMap().size > 0}>
+                <span class="mark-tag mark-tag-select">
+                  Writers&apos; Room ({writersRoomMap().size})
+                  <Show
+                    when={
+                      writersRoomSummary()?.full120ObjectiveBefore !== undefined &&
+                      writersRoomSummary()?.full120ObjectiveAfter !== undefined
+                    }
+                    fallback={
+                      <Show
+                        when={
+                          writersRoomSummary()?.meanOriginalComposite100 !== undefined &&
+                          writersRoomSummary()?.meanTopFinalistComposite100 !== undefined
+                        }
+                      >
+                        {` · ${writersRoomSummary()!.meanOriginalComposite100!.toFixed(1)} → ${writersRoomSummary()!.meanTopFinalistComposite100!.toFixed(1)}`}
+                      </Show>
+                    }
+                  >
+                    {` · J(D) ${writersRoomSummary()!.full120ObjectiveBefore!.toFixed(1)} → ${writersRoomSummary()!.full120ObjectiveAfter!.toFixed(1)}`}
+                  </Show>
+                </span>
+              </Show>
+            </div>
+            <div class={styles.headActions}>
+              <button
+                type="button"
+                class={cx('btn', microRound() === 1 && 'btn-active')}
+                onClick={() => setMicroRound(microRound() === 1 ? 0 : 1)}
+              >
+                {microRound() === 1 ? 'Micro-round: ON' : 'Sharp corners'}
+              </button>
+              <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
+                <Download size={13} strokeWidth={1.8} />
+                <span>Export JSON</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <section class={`plate ${styles.controlsBar}`} aria-label="Role filters and sorting">
+          <div class={styles.chipRow}>
+            <For each={FILTER_CHIPS}>
+              {(fc) => (
+                <button
+                  type="button"
+                  class={cx('btn', filter() === fc.key && 'btn-active')}
+                  onClick={() => setFilter(fc.key)}
+                >
+                  <span>{fc.label}</span>
+                  <span class={`mono ${styles.chipCount}`}>{counts()[fc.key]}</span>
+                </button>
+              )}
+            </For>
+          </div>
+
+          <div class={styles.toolRow}>
+            <label class={styles.searchBox}>
+              <Search size={13} strokeWidth={1.8} />
+              <input
+                id="role-explorer-search"
+                name="roleSearch"
+                type="search"
+                value={query()}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+                placeholder="Search id, role copy, or power…"
+              />
+            </label>
+
+            <select
+              id="role-sort"
+              name="roleSort"
+              class={styles.sel}
+              aria-label="Sort roles"
+              value={sort()}
+              onChange={(e) => setSort(e.currentTarget.value as SortKey)}
+            >
+              <option value="weakest">Weakest first (#120 → #1)</option>
+              <option value="strongest">Strongest first (#1 → #120)</option>
+              <option value="grok_low">Grok 4.7 lowest</option>
+              <option value="fable_low">Fable 5.2 lowest</option>
+              <option value="punch_low">Lowest phrasing punch</option>
+              <option value="id">Canonical ID</option>
+            </select>
+
+            <div class={styles.segToggle} role="group" aria-label="View mode">
+              <button
+                type="button"
+                class={cx(styles.segOpt, viewMode() === 'grid' && styles.isOn)}
+                onClick={() => setViewMode('grid')}
+              >
+                Cards
+              </button>
+              <button
+                type="button"
+                class={cx(styles.segOpt, viewMode() === 'table' && styles.isOn)}
+                onClick={() => setViewMode('table')}
+              >
+                Table
+              </button>
+              <Show when={setGradient()}>
+                <button
+                  type="button"
+                  class={cx(styles.segOpt, viewMode() === 'gradient' && styles.isOn)}
+                  onClick={() => setViewMode('gradient')}
+                >
+                  Set Gradient
+                </button>
+              </Show>
+            </div>
+
+            <span class={`mono ${styles.shownMeta}`}>
+              {filtered().length} / {roles().length} shown
+            </span>
+          </div>
+        </section>
+
+        <Switch>
+          <Match when={viewMode() === 'gradient' && setGradient() ? setGradient() : false}>
+            {(sg) => {
+              const initB = () => sg().initialBreakdown;
+              const optB = () => sg().optimizedBreakdown;
+              const frontier = () => sg().inducedNextWaveFrontierTop15 ?? [];
+              const klAxes = () => Object.keys(initB()?.klByAxis ?? {});
+              return (
+                <section class={styles.gradientStack}>
+                  <Show when={initB() && optB()}>
+                    <div class={`plate ${styles.gradSummary}`}>
+                      <div class={styles.gradKpi}>
+                        <span class="eyebrow">Full-120 Objective J(D)</span>
+                        <strong class="mono">
+                          {initB()!.totalObjective100.toFixed(2)} →{' '}
+                          {optB()!.totalObjective100.toFixed(2)}{' '}
+                          <span class="delta-pos">
+                            (+{(optB()!.totalObjective100 - initB()!.totalObjective100).toFixed(2)})
+                          </span>
+                        </strong>
+                      </div>
+                      <div class={styles.gradKpi}>
+                        <span class="eyebrow">5-Axis KL Penalty</span>
+                        <strong class="mono">
+                          {initB()!.klPenaltyTotal.toFixed(2)} → {optB()!.klPenaltyTotal.toFixed(2)}{' '}
+                          <span class="delta-pos">
+                            (-
+                            {Math.round(
+                              ((initB()!.klPenaltyTotal - optB()!.klPenaltyTotal) /
+                                Math.max(0.0001, initB()!.klPenaltyTotal)) *
+                                100,
+                            )}
+                            %)
+                          </span>
+                        </strong>
+                      </div>
+                      <div class={styles.gradKpi}>
+                        <span class="eyebrow">Stem Collisions</span>
+                        <strong class="mono">
+                          {initB()!.collisionPenaltyTotal.toFixed(2)} →{' '}
+                          {optB()!.collisionPenaltyTotal.toFixed(2)}
+                        </strong>
+                      </div>
+                      <div class={styles.gradKpi}>
+                        <span class="eyebrow">Inhabitable Human Winners</span>
+                        <strong class="mono">
+                          {writersRoomSummary()?.inhabitableHumanWinnersOutOf32 ?? 32} /{' '}
+                          {writersRoomSummary()?.queuedCardsProcessed ?? 32}
+                        </strong>
+                      </div>
+                      <div class={styles.gradKpi}>
+                        <span class="eyebrow">Min Finalist Clearance</span>
+                        <strong class="mono">
+                          {(writersRoomSummary()?.minFinalistClearanceMm ?? 2.34).toFixed(2)}mm
+                        </strong>
+                      </div>
+                    </div>
+
+                    <section class={`plate ${styles.tblScroll}`}>
+                      <div class={styles.gradHead}>
+                        <h2 class={styles.gradTitle}>
+                          #01 · 5-Axis Portfolio Calibration (KL Divergence Before → After)
+                        </h2>
+                      </div>
+                      <table class="ledger">
+                        <thead>
+                          <tr>
+                            <th>Axis</th>
+                            <th class="num">KL Before</th>
+                            <th class="num">KL After</th>
+                            <th class="num">Reduction</th>
+                            <th>Top Categories (After vs Target Prior)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={klAxes()}>
+                            {(axis) => {
+                              const kl0 = () => initB()!.klByAxis[axis] ?? 0;
+                              const kl1 = () => optB()!.klByAxis[axis] ?? 0;
+                              const pct = () =>
+                                kl0() > 0 ? Math.round(((kl0() - kl1()) / kl0()) * 100) : 0;
+                              const summary = () => {
+                                const distAfter = optB()!.empiricalDistributions?.[axis] ?? {};
+                                const prior = sg().priors?.[axis] ?? {};
+                                return Object.entries(distAfter)
+                                  .sort((a, b) => b[1] - a[1])
+                                  .slice(0, 4)
+                                  .map(
+                                    ([cat, share]) =>
+                                      `${formatSlug(cat)} ${(share * 100).toFixed(0)}% (prior ${((prior[cat] ?? 0) * 100).toFixed(0)}%)`,
+                                  )
+                                  .join(' · ');
+                              };
+                              return (
+                                <tr>
+                                  <td>
+                                    <strong>{formatSlug(axis)}</strong>
+                                  </td>
+                                  <td class="num mono">{kl0().toFixed(4)}</td>
+                                  <td class="num mono">
+                                    <strong>{kl1().toFixed(4)}</strong>
+                                  </td>
+                                  <td class="num mono">
+                                    <span class="delta-pos">-{pct()}%</span>
+                                  </td>
+                                  <td class={`mono ${styles.catSummary}`}>{summary()}</td>
+                                </tr>
+                              );
+                            }}
+                          </For>
+                        </tbody>
+                      </table>
+                    </section>
+                  </Show>
+
+                  <Show when={frontier().length > 0}>
+                    <section class={`plate ${styles.tblScroll}`}>
+                      <div class={styles.gradHead}>
+                        <h2 class={styles.gradTitle}>
+                          #02 · Induced Next-Wave Frontier (Top 15 Residual Cards After Wave 1)
+                        </h2>
+                      </div>
+                      <table class="ledger">
+                        <thead>
+                          <tr>
+                            <th class="num">#</th>
+                            <th>Card</th>
+                            <th>Current Role</th>
+                            <th>Powers</th>
+                            <th class="num">ΔJ Before</th>
+                            <th class="num">ΔJ After</th>
+                            <th class="num">Shift</th>
+                            <th>Reason for Shift</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={frontier()}>
+                            {(row, idx) => (
+                              <tr
+                                class={styles.rowLink}
+                                onClick={() => inspectCardFromFrontier(row.cardId)}
+                              >
+                                <td class="num mono">{idx() + 1}</td>
+                                <td class={`mono ${styles.nowrap}`}>
+                                  <strong>{row.cardId}</strong>
+                                </td>
+                                <td>
+                                  <strong>{row.flatName}</strong>
+                                </td>
+                                <td>
+                                  <span class={styles.powsInline}>
+                                    <For each={row.powers}>
+                                      {(p) => (
+                                        <span class={styles.powCell}>
+                                          <i
+                                            class="power-swatch"
+                                            style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                          />
+                                          <span class="mono">{p}</span>
+                                        </span>
+                                      )}
+                                    </For>
+                                  </span>
+                                </td>
+                                <td class="num mono">
+                                  {row.marginalDeckContributionBeforePts.toFixed(1)}
+                                </td>
+                                <td class="num mono">
+                                  <strong>{row.marginalDeckContributionAfterPts.toFixed(1)}</strong>
+                                </td>
+                                <td class="num mono">
+                                  {row.shiftPts >= 0 ? '+' : ''}
+                                  {row.shiftPts.toFixed(1)}
+                                </td>
+                                <td class={styles.reasonCell}>{row.reasonForShift}</td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </section>
+                  </Show>
+                </section>
+              );
+            }}
+          </Match>
+
+          <Match when={viewMode() === 'table'}>
+            <section class={`plate ${styles.tblScroll}`}>
+              <table class="ledger">
+                <thead>
+                  <tr>
+                    <th class="num">#</th>
+                    <th>ID</th>
+                    <th>Active Role Copy</th>
+                    <th>Powers</th>
+                    <th>Tier</th>
+                    <th class="num">Comp</th>
+                    <th class="num">Grok</th>
+                    <th class="num">Fable</th>
+                    <th class="num">Astra</th>
+                    <th class="num">Carbon</th>
+                    <th class="num">Dec2</th>
+                    <th class="num">Punch</th>
+                    <th class="num">Appeal</th>
+                    <th class="num">Votes</th>
+                    <th class="num">Clr</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={filtered()}>
+                    {(r) => {
+                      const currentOpt = () => activeOption(r);
+                      return (
+                        <tr>
+                          <td class="num mono">{r.deckRank}</td>
+                          <td class="mono">{r.id}</td>
+                          <td>
+                            <strong>{activeText(r).replaceAll('\n', ' ')}</strong>
+                          </td>
+                          <td>
+                            <span class={styles.powsInline}>
+                              <For each={r.powers}>
+                                {(p) => (
+                                  <span class={styles.powCell}>
+                                    <i
+                                      class="power-swatch"
+                                      style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                    />
+                                    <span class="mono">{p}</span>
+                                  </span>
+                                )}
+                              </For>
+                            </span>
+                          </td>
+                          <td class="mono">{TIER_LABEL[r.tier] ?? r.tier}</td>
+                          <td class="num">
+                            <strong>
+                              {(currentOpt()?.composite100 ?? r.deckComposite100).toFixed(1)}
+                            </strong>
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.raw10?.grok ?? r.raw10.grok).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.raw10?.fable ?? r.raw10.fable).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.raw10?.astra ?? r.raw10.astra).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.raw10?.carbon ?? r.raw10.carbon).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.raw10?.decision2 ?? r.raw10.decision2).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.meanPunch10 ?? r.meanPunch10).toFixed(1)}
+                          </td>
+                          <td class="num">
+                            {(currentOpt()?.meanAppeal10 ?? r.meanAppeal10).toFixed(1)}
+                          </td>
+                          <td class="num">{r.iterateVotesOutOf4}/4</td>
+                          <td class="num">
+                            {(currentOpt()?.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
+                          </td>
+                        </tr>
+                      );
+                    }}
+                  </For>
+                </tbody>
+              </table>
+            </section>
+          </Match>
+
+          <Match when={viewMode() === 'grid'}>
+            <div class={styles.roleGrid}>
+              <For each={filtered()}>
+                {(r) => {
+                  const wr = () => writersRoomMap().get(r.id);
+                  const liveText = () => activeText(r);
+                  const queued = () => isQueued(r);
+                  const selectedOpt = () => chosenOption()[r.id] ?? 1;
+                  const currentOpt = () => activeOption(r);
+                  const activeRaw = () => {
+                    const opt = currentOpt();
+                    return {
+                      grok: opt?.raw10?.grok ?? r.raw10.grok,
+                      fable: opt?.raw10?.fable ?? r.raw10.fable,
+                      astra: opt?.raw10?.astra ?? r.raw10.astra,
+                      carbon: opt?.raw10?.carbon ?? r.raw10.carbon,
+                      decision2: opt?.raw10?.decision2 ?? r.raw10.decision2,
+                    };
+                  };
+                  const activePunch = () => currentOpt()?.meanPunch10 ?? r.meanPunch10;
+                  const activeAppeal = () => currentOpt()?.meanAppeal10 ?? r.meanAppeal10;
+                  const activeComp = () => currentOpt()?.composite100 ?? r.deckComposite100;
+                  const activeClr = () => currentOpt()?.minClearanceMm ?? r.minClearanceMm;
+                  const activeDelta = () => {
+                    const opt = currentOpt();
+                    return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
+                  };
+                  const activeNotes = () => currentOpt()?.notes ?? r.notes;
+
+                  return (
+                    <article
+                      class={cx('plate', styles.roleCard, queued() && styles.isQueued)}
+                    >
+                      <header class={styles.rcHead}>
+                        <div class={styles.rcIdRow}>
+                          <span class={`mono ${styles.rcRank}`}>#{r.deckRank}</span>
+                          <span class={`mono ${styles.rcId}`}>{r.id}</span>
+                          <span class="mark-tag">{TIER_LABEL[r.tier] ?? r.tier}</span>
+                          <Show when={r.iterateVotesOutOf4 >= 2}>
+                            <span class="mark-tag mark-tag-caution">
+                              {r.iterateVotesOutOf4}/4 iterate
+                            </span>
+                          </Show>
+                          <Show when={r.wasInInitial18Clinic}>
+                            <span class="mark-tag mark-tag-select">clinic 18</span>
+                          </Show>
+                        </div>
+                        <label class={styles.queueToggle}>
+                          <input
+                            id={`queue-${r.id}`}
+                            name={`queue-${r.id}`}
+                            type="checkbox"
+                            checked={queued()}
+                            onChange={() => toggleQueue(r)}
+                          />
+                          <span>Queue</span>
+                        </label>
+                      </header>
+
+                      <div class={styles.rcBody}>
+                        <div class={styles.rcSvgCol}>
+                          <div class={styles.svgFrame}>
+                            <CardN
+                              roleText={liveText()}
+                              powers={r.powers}
+                              clipId={`role-${r.id}`}
+                              microRoundScale={microRound()}
+                            />
+                          </div>
+                          <div class={`${styles.svgMeta} mono`}>
+                            <span>
+                              Clr <strong>{activeClr().toFixed(2)}mm</strong>
+                            </span>
+                            <span>
+                              Comp <strong>{activeComp().toFixed(1)}</strong>
+                              <Show when={activeDelta() !== undefined}>
+                                {' '}
+                                <span class="delta-pos">
+                                  ({activeDelta()! >= 0 ? '+' : ''}
+                                  {activeDelta()!.toFixed(1)})
+                                </span>
+                              </Show>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div class={styles.rcInfoCol}>
+                          <div class={`${styles.scoreGrid} mono`}>
+                            <div>
+                              <span class="eyebrow">Grok</span>
+                              <strong>{activeRaw().grok.toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Fable</span>
+                              <strong>{activeRaw().fable.toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Astra</span>
+                              <strong>{activeRaw().astra.toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Carbon</span>
+                              <strong>{activeRaw().carbon.toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Dec2</span>
+                              <strong>{activeRaw().decision2.toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Punch</span>
+                              <strong>{activePunch().toFixed(1)}</strong>
+                            </div>
+                            <div>
+                              <span class="eyebrow">Appeal</span>
+                              <strong>{activeAppeal().toFixed(1)}</strong>
+                            </div>
+                          </div>
+
+                          <Show when={wr() && wr()!.options.length > 0}>
+                            <div class={styles.optPicker}>
+                              <span class="eyebrow">
+                                Writers&apos; Room Options (Option 1 = Original · Option 2 =
+                                Coordinate-Ascent Optimal)
+                              </span>
+                              <div class={styles.optList}>
+                                <For each={wr()!.options}>
+                                  {(opt) => (
+                                    <button
+                                      type="button"
+                                      class={cx(
+                                        styles.optBtn,
+                                        selectedOpt() === opt.optionNumber && styles.isSel,
+                                      )}
+                                      onClick={() => selectOption(r, opt)}
+                                    >
+                                      <span class={`mono ${styles.optNum}`}>
+                                        #{opt.optionNumber}
+                                      </span>
+                                      <span class={styles.optCopy}>
+                                        <span class={styles.optTitleLine}>
+                                          <strong>{opt.flatName}</strong>
+                                          <Show when={opt.isCoordinateAscentOptimal}>
+                                            <span class={`${styles.optPill} mono`}>Optimal</span>
+                                          </Show>
+                                        </span>
+                                        <Show
+                                          when={opt.isOriginal}
+                                          fallback={
+                                            <Show when={opt.composite100 !== undefined}>
+                                              <span class={`${styles.optMeta} mono`}>
+                                                {opt.composite100!.toFixed(1)}
+                                                <Show
+                                                  when={opt.marginalDeckGainPts !== undefined}
+                                                  fallback={
+                                                    <Show when={opt.deltaVsOriginal100 !== undefined}>
+                                                      {` (${opt.deltaVsOriginal100! >= 0 ? '+' : ''}${opt.deltaVsOriginal100!.toFixed(1)})`}
+                                                    </Show>
+                                                  }
+                                                >
+                                                  {` · ΔJ ${opt.marginalDeckGainPts! >= 0 ? '+' : ''}${opt.marginalDeckGainPts!.toFixed(1)}`}
+                                                </Show>
+                                                <Show when={opt.minClearanceMm !== undefined}>
+                                                  {` · ${opt.minClearanceMm!.toFixed(2)}mm`}
+                                                </Show>
+                                                <Show when={opt.inhabitableAgency10 !== undefined}>
+                                                  {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
+                                                </Show>
+                                                <Show when={opt.worldLayer}>
+                                                  {` · ${formatSlug(opt.worldLayer)}`}
+                                                </Show>
+                                                <Show when={opt.humanDomain}>
+                                                  {` · ${formatSlug(opt.humanDomain)}`}
+                                                </Show>
+                                                <Show when={opt.authorModel}>
+                                                  {` · ${opt.authorModel}`}
+                                                </Show>
+                                              </span>
+                                            </Show>
+                                          }
+                                        >
+                                          <span class={`${styles.optMeta} mono`}>
+                                            Original ·{' '}
+                                            {(opt.composite100 ?? r.deckComposite100).toFixed(1)} ·{' '}
+                                            {(opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
+                                            <Show when={opt.inhabitableAgency10 !== undefined}>
+                                              {` · agency ${opt.inhabitableAgency10!.toFixed(1)}`}
+                                            </Show>
+                                          </span>
+                                        </Show>
+                                      </span>
+                                    </button>
+                                  )}
+                                </For>
+                              </div>
+                            </div>
+                          </Show>
+
+                          <label class={styles.editorBox}>
+                            <span class="eyebrow">
+                              Live Card_N Role Hex copy (\n for line breaks)
+                            </span>
+                            <textarea
+                              id={`copy-${r.id}`}
+                              name={`copy-${r.id}`}
+                              rows={3}
+                              value={liveText()}
+                              onInput={(e) => updateCustomText(r.id, e.currentTarget.value)}
+                            />
+                          </label>
+
+                          <div class={styles.notesList}>
+                            <Show when={activeNotes().grok}>
+                              {(n) => (
+                                <p>
+                                  <strong>Grok 4.7:</strong> {n()}
+                                </p>
+                              )}
+                            </Show>
+                            <Show when={activeNotes().fable}>
+                              {(n) => (
+                                <p>
+                                  <strong>Fable 5.2:</strong> {n()}
+                                </p>
+                              )}
+                            </Show>
+                            <Show when={activeNotes().astra}>
+                              {(n) => (
+                                <p>
+                                  <strong>Astra 6.3:</strong> {n()}
+                                </p>
+                              )}
+                            </Show>
+                            <Show when={activeNotes().carbon}>
+                              {(n) => (
+                                <p>
+                                  <strong>Carbon:</strong> {n()}
+                                </p>
+                              )}
+                            </Show>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                }}
+              </For>
+            </div>
+          </Match>
+        </Switch>
+      </div>
+
+      <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay class="ll-overlay" />
+          <Dialog.Content class="ll-dialog">
+            <header class={styles.dlgHead}>
+              <div>
+                <span class="eyebrow">Role Explorer Export</span>
+                <Dialog.Title class={styles.dlgTitle}>
+                  Role edits &amp; punch-up queue JSON
+                </Dialog.Title>
+              </div>
+              <Dialog.CloseButton class="btn btn-quiet" aria-label="Close export dialog">
+                <X size={15} />
+              </Dialog.CloseButton>
+            </header>
+            <div class={styles.dlgActions}>
+              <button type="button" class="btn btn-active" onClick={() => void copyExport()}>
+                <Show
+                  when={copied()}
+                  fallback={
+                    <>
+                      <Copy size={13} />
+                      <span>Copy JSON</span>
+                    </>
+                  }
+                >
+                  <Check size={13} />
+                  <span>Copied to clipboard</span>
+                </Show>
+              </button>
+            </div>
+            <pre class={`${styles.exportPre} mono`}>{exportPayload()}</pre>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}

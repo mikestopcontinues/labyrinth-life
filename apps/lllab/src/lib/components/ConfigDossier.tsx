@@ -1,0 +1,321 @@
+import { ArrowRight, Pin } from '@lucide/solid';
+import { createMemo, For, Show } from 'solid-js';
+import { cx } from '$lib/client/cx';
+import { COHORT_ORDER, getCohortMeta } from '$lib/domain/cohorts';
+import { diffAxes, formatSigned } from '$lib/domain/landscape';
+import {
+  formatAxisValue,
+  formatCompactAxisValue,
+  isZeroTensionHazard,
+  POWER_HUES,
+} from '$lib/domain/ruleset';
+import type { JointRecord } from '$lib/domain/schemas';
+import { PlayerCountStrip } from './PlayerCountStrip';
+import styles from './ConfigDossier.module.css';
+
+export interface ConfigDossierProps {
+  record: JointRecord;
+  baseline?: JointRecord | null;
+  exploreHref?: string;
+  onPin?: () => void;
+  compact?: boolean;
+}
+
+function dClass(val: number | null, lowerGood = false): string {
+  if (val === null || Math.abs(val) < 0.005) return 'delta-flat';
+  const good = lowerGood ? val < 0 : val > 0;
+  return good ? 'delta-pos' : 'delta-neg';
+}
+
+export function ConfigDossier(props: ConfigDossierProps) {
+  const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
+  const diff = createMemo(() =>
+    props.baseline && !isBaseline() ? diffAxes(props.baseline, props.record) : [],
+  );
+
+  const orderedCohorts = createMemo(() => {
+    const map = new Map(props.record.audience.cohorts.map((c) => [c.id, c]));
+    const baseMap = new Map((props.baseline?.audience.cohorts ?? []).map((c) => [c.id, c]));
+    return COHORT_ORDER.map((id) => {
+      const c = map.get(id);
+      if (!c) return null;
+      const b = baseMap.get(id);
+      return {
+        ...c,
+        meta: getCohortMeta(id),
+        delta: b && !isBaseline() ? c.bgg - b.bgg : null,
+      };
+    }).filter((x): x is NonNullable<typeof x> => x !== null);
+  });
+
+  return (
+    <aside class={`${styles.dossier} plate`} aria-label="Selected ruleset dossier">
+      <header class={styles.dosHead}>
+        <div class={styles.dosEyebrowRow}>
+          <span class="eyebrow">Selected Dossier</span>
+          <div class={styles.dosTags}>
+            <Show when={props.record.jointParetoStd}>
+              <span class="mark-tag mark-tag-select">Joint Pareto</span>
+            </Show>
+            <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
+              <span class="mark-tag mark-tag-caution">No tension floor</span>
+            </Show>
+            <Show
+              when={props.record.ai.avgN <= 36}
+              fallback={<span class="mark-tag">N={props.record.ai.avgN}</span>}
+            >
+              <span class="mark-tag mark-tag-caution">
+                N={props.record.ai.avgN} unconfirmed
+              </span>
+            </Show>
+            <Show
+              when={!props.record.coherent}
+              fallback={
+                <Show when={!props.record.okAll}>
+                  <span class="mark-tag mark-tag-caution">Gate fail</span>
+                </Show>
+              }
+            >
+              <span class="mark-tag mark-tag-caution">Incoherent</span>
+            </Show>
+          </div>
+        </div>
+
+        <h3 class={styles.dosTitle}>
+          {formatAxisValue('board', props.record.axes.board)} ·{' '}
+          {formatAxisValue('turn_order', props.record.axes.turn_order)}
+        </h3>
+        <div class={`${styles.dosRuleSummary} mono`}>
+          <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
+          <span>{props.record.axes.void_rule}</span>
+          <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
+          <Show when={(props.record.axes.target_offset ?? 0) !== 0}>
+            <span>
+              T
+              {props.record.axes.target_offset! > 0
+                ? `+${props.record.axes.target_offset}`
+                : props.record.axes.target_offset}
+            </span>
+          </Show>
+          <Show when={props.record.axes.know_how_override}>
+            {(kh) => <span>KH:{kh()}</span>}
+          </Show>
+        </div>
+
+        <div class={styles.dosPowers}>
+          <Show when={props.record.axes.sanctuary_slot !== 'none'}>
+            <span class={styles.powItem}>
+              <i
+                class="power-swatch"
+                style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
+              />
+              <span>Sanc→{formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}</span>
+            </span>
+          </Show>
+          <span class={styles.powItem}>
+            <i class="power-swatch" style={{ background: POWER_HUES.luck }} />
+            <span>Luck: {formatAxisValue('luck', props.record.axes.luck)}</span>
+          </span>
+          <span class={styles.powItem}>
+            <i class="power-swatch" style={{ background: POWER_HUES.command }} />
+            <span>Cmd: {formatAxisValue('command', props.record.axes.command)}</span>
+          </span>
+        </div>
+      </header>
+
+      <section class={styles.dosSection}>
+        <div class={styles.metricTable}>
+          <div class={styles.mtRow}>
+            <span>
+              AI EB246 <em class={styles.mtSub}>raw {props.record.ai.raw.toFixed(1)}</em>
+            </span>
+            <span class="num mono">
+              <strong>{props.record.ai.eb246.toFixed(2)}</strong>
+              <Show when={props.baseline && !isBaseline()}>
+                {' '}
+                <span class={dClass(props.record.ai.eb246 - props.baseline!.ai.eb246)}>
+                  {formatSigned(props.record.ai.eb246 - props.baseline!.ai.eb246, 2)}
+                </span>
+              </Show>
+            </span>
+          </div>
+          <div class={styles.mtRow}>
+            <span>
+              BGG Coalition{' '}
+              <em class={styles.mtSub}>core {props.record.audience.coreBgg.toFixed(2)}</em>
+            </span>
+            <span class="num mono">
+              <strong>{props.record.audience.coalition.toFixed(3)}</strong>
+              <Show when={props.baseline && !isBaseline()}>
+                {' '}
+                <span
+                  class={dClass(
+                    props.record.audience.coalition - props.baseline!.audience.coalition,
+                  )}
+                >
+                  {formatSigned(
+                    props.record.audience.coalition - props.baseline!.audience.coalition,
+                    3,
+                  )}
+                </span>
+              </Show>
+            </span>
+          </div>
+          <div class={styles.mtRow}>
+            <span>
+              Loss / Sting{' '}
+              <em class={styles.mtSub}>LA {props.record.audience.lossAversion.toFixed(3)}</em>
+            </span>
+            <span class="num mono">
+              {props.record.ai.lossPct.toFixed(1)}%
+              <Show when={props.baseline && !isBaseline()}>
+                {' '}
+                <span class={dClass(props.record.ai.lossPct - props.baseline!.ai.lossPct, true)}>
+                  {formatSigned(props.record.ai.lossPct - props.baseline!.ai.lossPct, 1)}
+                </span>
+              </Show>
+            </span>
+          </div>
+          <div class={styles.mtRow}>
+            <span>
+              Teach / Time{' '}
+              <em class={styles.mtSub}>wt {props.record.audience.weight.toFixed(2)}</em>
+            </span>
+            <span class="num mono">
+              {props.record.audience.teachMin.toFixed(1)}m · {props.record.audience.playTimeMin}m
+            </span>
+          </div>
+          <div class={styles.mtRow}>
+            <span>Turns / p95 / SD</span>
+            <span class="num mono">
+              {props.record.ai.turns.toFixed(1)} / {props.record.ai.p95.toFixed(0)} /{' '}
+              {props.record.ai.sdPct.toFixed(1)}%
+            </span>
+          </div>
+          <div class={styles.mtRow}>
+            <span>DE dodge / Live void</span>
+            <span class="num mono">
+              {props.record.ai.ded.toFixed(2)} / {props.record.ai.vl.toFixed(2)}
+            </span>
+          </div>
+        </div>
+
+        <div class={styles.pillarsBar}>
+          <div class={styles.pillar}>
+            <span class="eyebrow">Skill</span>
+            <span class="mono">{props.record.ai.skill.toFixed(1)}</span>
+          </div>
+          <div class={styles.pillar}>
+            <span class="eyebrow">Pace</span>
+            <span class="mono">{props.record.ai.pacing.toFixed(1)}</span>
+          </div>
+          <div class={styles.pillar}>
+            <span class="eyebrow">Arc</span>
+            <span class="mono">{props.record.ai.arc.toFixed(1)}</span>
+          </div>
+          <div class={styles.pillar}>
+            <span class="eyebrow">Fair</span>
+            <span class="mono">{props.record.ai.fairness.toFixed(1)}</span>
+          </div>
+        </div>
+      </section>
+
+      <Show when={diff().length > 0 && props.baseline}>
+        <section class={`${styles.dosSection} ${styles.diffBox}`}>
+          <span class="eyebrow">Changes vs. pinned baseline ({diff().length})</span>
+          <ul class={styles.diffList}>
+            <For each={diff()}>
+              {(d) => (
+                <li>
+                  <span class={styles.diffAxis}>{d.label}</span>
+                  <span class={`mono ${styles.diffVals}`}>
+                    {formatCompactAxisValue(d.axis, d.baseVal)} →{' '}
+                    <strong>{formatCompactAxisValue(d.axis, d.candVal)}</strong>
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
+      <section class={styles.dosSection}>
+        <div class={styles.secHead}>
+          <span class="eyebrow">2P–6P Player Poll &amp; AI</span>
+          <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
+        </div>
+        <PlayerCountStrip record={props.record} baseline={props.baseline} />
+      </section>
+
+      <Show when={!props.compact}>
+        <section class={styles.dosSection}>
+          <div class={styles.secHead}>
+            <span class="eyebrow">6-Cohort BGG Forecast</span>
+            <span class={`mono ${styles.secSub}`}>
+              bounce {props.record.audience.churnPct.toFixed(1)}%
+            </span>
+          </div>
+          <div class={styles.cohorts}>
+            <For each={orderedCohorts()}>
+              {(c) => {
+                const w = Math.max(4, Math.min(100, ((c.bgg - 4.5) / 4.2) * 100));
+                return (
+                  <div class={styles.cohortRow}>
+                    <span class={styles.cohortName} title={c.meta.roleLabel}>
+                      {c.meta.shortName}
+                    </span>
+                    <div class={styles.cohortTrack}>
+                      <span
+                        class={cx(styles.cohortFill, c.meta.role === 'guardrail' && styles.isGuard)}
+                        style={{ width: `${w}%` }}
+                      />
+                    </div>
+                    <span class={`num mono ${styles.cohortVal}`}>
+                      {c.bgg.toFixed(2)}
+                      <Show when={c.delta !== null && Math.abs(c.delta) >= 0.01}>
+                        {' '}
+                        <span class={dClass(c.delta)}>{formatSigned(c.delta!, 2)}</span>
+                      </Show>
+                    </span>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </section>
+      </Show>
+
+      <Show when={props.record.audience.frictions.length > 0}>
+        <section class={`${styles.dosSection} ${styles.frictionBox}`}>
+          <span class="eyebrow">Audience Friction Notes</span>
+          <ul class={styles.frictionList}>
+            <For each={props.record.audience.frictions}>{(f) => <li>{f}</li>}</For>
+          </ul>
+        </section>
+      </Show>
+
+      <Show when={props.exploreHref || props.onPin}>
+        <footer class={styles.dosFoot}>
+          <Show when={props.onPin}>
+            <button
+              type="button"
+              class={cx('btn', isBaseline() && 'btn-baseline')}
+              onClick={() => props.onPin?.()}
+            >
+              <Pin size={12} strokeWidth={1.8} />
+              <span>{isBaseline() ? 'Pinned baseline' : 'Pin baseline'}</span>
+            </button>
+          </Show>
+          <Show when={props.exploreHref}>
+            {(href) => (
+              <a href={href()} class="btn btn-active">
+                <span>Explore neighbors</span>
+                <ArrowRight size={13} strokeWidth={1.9} />
+              </a>
+            )}
+          </Show>
+        </footer>
+      </Show>
+    </aside>
+  );
+}

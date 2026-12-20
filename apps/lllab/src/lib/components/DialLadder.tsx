@@ -1,0 +1,222 @@
+import { createMemo, For, Show } from 'solid-js';
+import { cx } from '$lib/client/cx';
+import type { DeltaMetricKey, DialLadderRow } from '$lib/domain/landscape';
+import { formatSigned } from '$lib/domain/landscape';
+import { formatCompactAxisValue } from '$lib/domain/ruleset';
+import styles from './DialLadder.module.css';
+
+export interface DialLadderProps {
+  rows: readonly DialLadderRow[];
+  metric: DeltaMetricKey;
+  onSelect: (key: string) => void;
+  onHover?: (key: string | null) => void;
+}
+
+export function DialLadder(props: DialLadderProps) {
+  const higherIsBetter = createMemo(
+    () => props.metric !== 'lossPct' && props.metric !== 'teachMin',
+  );
+  const decimals = createMemo(() =>
+    props.metric === 'coalition' ? 3 : props.metric === 'teachMin' ? 2 : 1,
+  );
+
+  const extent = createMemo(() => {
+    let maxAbs = props.metric === 'coalition' ? 0.06 : props.metric === 'teachMin' ? 0.6 : 1.8;
+    for (const row of props.rows) {
+      for (const v of row.values) {
+        if (v.delta === null) continue;
+        const abs = Math.abs(v.delta);
+        if (abs > maxAbs) maxAbs = abs;
+      }
+    }
+    return maxAbs * 1.15;
+  });
+
+  const xPct = (delta: number): number => 50 + (delta / extent()) * 44;
+  const isPositiveDelta = (delta: number): boolean => (higherIsBetter() ? delta > 0 : delta < 0);
+
+  function dodgeOffsets(values: DialLadderRow['values']): Map<string, number> {
+    const pts = values
+      .filter((v) => !v.isCurrent && v.observed && v.delta !== null)
+      .map((v) => ({ val: v.value, x: xPct(v.delta!) }))
+      .sort((a, b) => a.x - b.x);
+    const out = new Map<string, number>();
+    const placed: { x: number; y: number }[] = [];
+    const lanes = [0, -9, 9, -15, 15];
+    for (const p of pts) {
+      let chosen = 0;
+      for (const lane of lanes) {
+        const collision = placed.some(
+          (q) => Math.abs(q.x - p.x) < 3.6 && Math.abs(q.y - lane) < 6,
+        );
+        if (!collision) {
+          chosen = lane;
+          break;
+        }
+      }
+      placed.push({ x: p.x, y: chosen });
+      out.set(p.val, chosen);
+    }
+    return out;
+  }
+
+  return (
+    <div class={styles.ladder}>
+      <div class={styles.ladderAxis}>
+        <span>Axis</span>
+        <span class={styles.axisCur}>Current</span>
+        <div class={styles.axisScale}>
+          <span class="mono">{formatSigned(-extent(), decimals() === 3 ? 2 : 1)}</span>
+          <span class="mono">0</span>
+          <span class="mono">{formatSigned(extent(), decimals() === 3 ? 2 : 1)}</span>
+        </div>
+        <span class={styles.axisBest}>Best 1-edit</span>
+      </div>
+
+      <For each={props.rows}>
+        {(row) => {
+          const activeCount = row.values.filter((v) => v.observed).length;
+          const missingCount = row.values.length - activeCount;
+          const hasAlternatives = row.values.some((v) => !v.isCurrent && v.observed);
+          const yOffsets = () => dodgeOffsets(row.values);
+
+          const bestDelta = () => {
+            const be = row.bestEdge;
+            if (!be) return 0;
+            switch (props.metric) {
+              case 'eb246':
+                return be.dEb;
+              case 'raw':
+                return be.dRaw;
+              case 'coalition':
+                return be.dBgg;
+              case 'lossPct':
+                return be.dLoss;
+              case 'teachMin':
+                return be.dTeach;
+              case 'jointScore':
+                return be.dJoint;
+            }
+          };
+
+          return (
+            <div class={cx(styles.ladderRow, !hasAlternatives && styles.isSparse)}>
+              <div class={styles.rowLabel}>
+                <span>{row.shortLabel}</span>
+                <Show when={missingCount > 0}>
+                  <span
+                    class={`${styles.sparseCount} mono`}
+                    title={`${missingCount} unsimulated values`}
+                  >
+                    {activeCount}/{row.values.length}
+                  </span>
+                </Show>
+              </div>
+
+              <div class={`${styles.rowCur} mono`}>
+                {formatCompactAxisValue(row.axis, row.currentValue)}
+              </div>
+
+              <div class={styles.rowTrack}>
+                <div class={styles.zeroLine} />
+
+                <Show when={missingCount > 0}>
+                  <span
+                    class={styles.unsimTicks}
+                    aria-label={`${missingCount} unsimulated values`}
+                  >
+                    <For each={row.values.filter((v) => !v.observed)}>
+                      {(mv) => (
+                        <i
+                          class={styles.emptyTick}
+                          title={`Unsimulated: ${row.label} → ${formatCompactAxisValue(row.axis, mv.value)}`}
+                        />
+                      )}
+                    </For>
+                  </span>
+                </Show>
+
+                <span
+                  class={`${styles.dot} ${styles.dotOrigin}`}
+                  style={{ left: '50%' }}
+                  title={`Current: ${row.label} = ${row.currentValue}`}
+                />
+
+                <For each={row.values}>
+                  {(item) => (
+                    <Show when={!item.isCurrent && item.observed && item.record && item.delta !== null}>
+                      {(() => {
+                        const delta = item.delta!;
+                        const rec = item.record!;
+                        const pos = () => isPositiveDelta(delta);
+                        const good = () => Math.abs(delta) > 0.001 && pos();
+                        const bad = () => Math.abs(delta) > 0.001 && !pos();
+                        const op = rec.ai.avgN >= 120 ? 1 : rec.ai.avgN >= 36 ? 0.78 : 0.48;
+                        const isGhost = !rec.coherent || !rec.okAll;
+                        const isBest = row.bestEdge?.toValue === item.value;
+                        return (
+                          <button
+                            type="button"
+                            class={cx(
+                              styles.dot,
+                              styles.dotBtn,
+                              good() && styles.isGood,
+                              bad() && styles.isBad,
+                              isGhost && styles.isGhost,
+                              isBest && styles.isBest,
+                            )}
+                            style={{
+                              left: `${xPct(delta)}%`,
+                              top: `calc(50% + ${yOffsets().get(item.value) ?? 0}px)`,
+                              opacity: op,
+                            }}
+                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${formatSigned(delta, decimals())}, N=${rec.ai.avgN}${isGhost ? ', excluded' : ''})`}
+                            onClick={() => props.onSelect(rec.key)}
+                            onMouseEnter={() => props.onHover?.(rec.key)}
+                            onMouseLeave={() => props.onHover?.(null)}
+                          >
+                            <span class={styles.srOnly}>
+                              Set {row.label} to {item.value}
+                            </span>
+                          </button>
+                        );
+                      })()}
+                    </Show>
+                  )}
+                </For>
+              </div>
+
+              <div class={styles.rowBest}>
+                <Show
+                  when={row.bestEdge}
+                  fallback={<span class={`mono ${styles.mutedDash}`}>—</span>}
+                >
+                  {(be) => (
+                    <button
+                      type="button"
+                      class={styles.bestLink}
+                      onClick={() => props.onSelect(be().target.key)}
+                    >
+                      <span class={styles.bestVal}>
+                        {formatCompactAxisValue(row.axis, be().toValue)}
+                      </span>
+                      <span
+                        class={cx(
+                          'mono',
+                          isPositiveDelta(bestDelta()) && Math.abs(bestDelta()) > 0.001 && 'delta-pos',
+                          !isPositiveDelta(bestDelta()) && Math.abs(bestDelta()) > 0.001 && 'delta-neg',
+                        )}
+                      >
+                        {formatSigned(bestDelta(), decimals())}
+                      </span>
+                    </button>
+                  )}
+                </Show>
+              </div>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
+}

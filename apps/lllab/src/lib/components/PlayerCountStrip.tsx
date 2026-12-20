@@ -1,0 +1,106 @@
+import { createMemo, For, Show } from 'solid-js';
+import { verdictLabel } from '$lib/domain/cohorts';
+import { PLAYER_COUNT_COLORS } from '$lib/domain/ruleset';
+import type { JointRecord } from '$lib/domain/schemas';
+import styles from './PlayerCountStrip.module.css';
+
+export interface PlayerCountStripProps {
+  record: JointRecord;
+  baseline?: JointRecord | null;
+}
+
+export function PlayerCountStrip(props: PlayerCountStripProps) {
+  const cellByP = createMemo(() => new Map(props.record.cells.map((c) => [c.p, c])));
+  const baseCellByP = createMemo(
+    () => new Map((props.baseline?.cells ?? []).map((c) => [c.p, c])),
+  );
+
+  return (
+    <div class={styles.pstrip}>
+      <div class={styles.pstripHead}>
+        <span>Count</span>
+        <span>BGG Poll (Best / Rec / Not)</span>
+        <span class="num">Time</span>
+        <span class="num">Wait</span>
+        <span class="num">AI</span>
+      </div>
+
+      <For each={props.record.audience.poll}>
+        {(row) => {
+          const cell = () => cellByP().get(row.p);
+          const bcell = () => baseCellByP().get(row.p);
+          const delta = () => {
+            const c = cell();
+            const b = bcell();
+            return c && b ? c.pm - b.pm : null;
+          };
+          return (
+            <div class={styles.pstripRow}>
+              <div class={styles.pId}>
+                <i
+                  class={styles.pSwatch}
+                  style={{ background: PLAYER_COUNT_COLORS[row.p] ?? 'var(--ink-muted)' }}
+                />
+                <span class="mono">{row.p}P</span>
+                <span class={styles.verdict}>{verdictLabel(row.verdict)}</span>
+              </div>
+
+              <div
+                class={styles.pollBar}
+                role="img"
+                aria-label={`${row.p} players: ${row.best.toFixed(0)}% best, ${row.rec.toFixed(0)}% recommended, ${row.notRec.toFixed(0)}% not recommended`}
+                title={`Best ${row.best.toFixed(1)}% · Rec ${row.rec.toFixed(1)}% · Not Rec ${row.notRec.toFixed(1)}%`}
+              >
+                <span
+                  class={`${styles.seg} ${styles.segBest}`}
+                  style={{ width: `${row.best}%` }}
+                />
+                <span
+                  class={`${styles.seg} ${styles.segRec}`}
+                  style={{ width: `${row.rec}%` }}
+                />
+                <span
+                  class={`${styles.seg} ${styles.segNot}`}
+                  style={{ width: `${row.notRec}%` }}
+                />
+              </div>
+
+              <span class={`num mono ${styles.small}`}>{row.min}m</span>
+              <span class={`num mono ${styles.small}`}>{row.waitSec}s</span>
+              <span class={`num mono ${styles.small}`}>
+                <Show when={cell()} fallback={<span class={styles.muted}>—</span>}>
+                  {(c) => (
+                    <>
+                      {c().pm.toFixed(1)}
+                      <Show
+                        when={delta() !== null && Math.abs(delta()!) >= 0.1}
+                      >
+                        {' '}
+                        <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
+                          ({delta()! > 0 ? '+' : '−'}
+                          {Math.abs(delta()!).toFixed(1)})
+                        </span>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </span>
+            </div>
+          );
+        }}
+      </For>
+
+      <div class={styles.pstripLegend}>
+        <span>
+          <i class={`${styles.lsw} ${styles.segBest}`} /> Best
+        </span>
+        <span>
+          <i class={`${styles.lsw} ${styles.segRec}`} /> Recommended
+        </span>
+        <span>
+          <i class={`${styles.lsw} ${styles.segNot}`} /> Not rec
+        </span>
+      </div>
+    </div>
+  );
+}

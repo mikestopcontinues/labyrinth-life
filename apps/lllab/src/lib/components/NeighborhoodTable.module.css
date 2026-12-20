@@ -1,0 +1,40 @@
+.tblScroll {
+  max-height: 360px;
+  overflow: auto;
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.axName {
+  color: var(--ink-muted);
+  margin-right: 6px;
+  font-size: 11.5px;
+}
+
+.axSwap {
+  font-size: 11.5px;
+}
+
+.okTxt {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.emptyRow {
+  padding: 18px;
+  text-align: center;
+  color: var(--ink-muted);
+  font-style: italic;
+}

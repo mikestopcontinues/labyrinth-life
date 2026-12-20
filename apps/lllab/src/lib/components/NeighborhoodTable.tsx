@@ -1,0 +1,173 @@
+import { ArrowUpDown } from '@lucide/solid';
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { cx } from '$lib/client/cx';
+import { readStorage, writeStorage } from '$lib/client/persisted';
+import { formatSigned, type NeighborEdge } from '$lib/domain/landscape';
+import { formatCompactAxisValue } from '$lib/domain/ruleset';
+import styles from './NeighborhoodTable.module.css';
+
+export interface NeighborhoodTableProps {
+  edges: readonly NeighborEdge[];
+  onSelect: (key: string) => void;
+  onHover?: (key: string | null) => void;
+}
+
+type SortId = 'change' | 'dEb' | 'dBgg' | 'dLoss' | 'dTeach' | 'avgN' | 'status';
+
+interface SortSpec {
+  id: SortId;
+  desc: boolean;
+}
+
+const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
+  { id: 'change', label: '1-Edit Change', numeric: false },
+  { id: 'dEb', label: 'ΔEB246', numeric: true },
+  { id: 'dBgg', label: 'ΔBGG', numeric: true },
+  { id: 'dLoss', label: 'ΔLoss%', numeric: true },
+  { id: 'dTeach', label: 'ΔTeach', numeric: true },
+  { id: 'avgN', label: 'N', numeric: true },
+  { id: 'status', label: 'Status', numeric: false },
+];
+
+const STORAGE_KEY = 'lllab-neighbors-sort-v1';
+
+function dClass(val: number, lowerGood = false): string {
+  if (Math.abs(val) < 0.005) return 'delta-flat';
+  return (lowerGood ? val < 0 : val > 0) ? 'delta-pos' : 'delta-neg';
+}
+
+export function NeighborhoodTable(props: NeighborhoodTableProps) {
+  const [sort, setSort] = createSignal<SortSpec>({ id: 'dEb', desc: true });
+  const [hydrated, setHydrated] = createSignal(false);
+
+  onSettled(() => {
+    const saved = readStorage<SortSpec[] | SortSpec | null>(STORAGE_KEY, null);
+    if (Array.isArray(saved) && saved[0]) {
+      setSort(saved[0]);
+    } else if (saved && !Array.isArray(saved) && saved.id) {
+      setSort(saved);
+    }
+    setHydrated(true);
+  });
+
+  createEffect(
+    () => ({ h: hydrated(), s: sort() }),
+    ({ h, s }) => {
+      if (!h) return;
+      writeStorage(STORAGE_KEY, [s]);
+    },
+  );
+
+  function toggleSort(id: SortId) {
+    setSort((prev) =>
+      prev.id === id ? { id, desc: !prev.desc } : { id, desc: id !== 'change' },
+    );
+  }
+
+  const sortedEdges = createMemo(() => {
+    const { id, desc } = sort();
+    const list = [...props.edges];
+    const dir = desc ? -1 : 1;
+    list.sort((a, b) => {
+      switch (id) {
+        case 'change':
+          return dir * `${a.axisLabel}: ${a.toValue}`.localeCompare(`${b.axisLabel}: ${b.toValue}`);
+        case 'dEb':
+          return dir * (a.dEb - b.dEb);
+        case 'dBgg':
+          return dir * (a.dBgg - b.dBgg);
+        case 'dLoss':
+          return dir * (a.dLoss - b.dLoss);
+        case 'dTeach':
+          return dir * (a.dTeach - b.dTeach);
+        case 'avgN':
+          return dir * (a.target.ai.avgN - b.target.ai.avgN);
+        case 'status':
+          return (
+            dir *
+            ((a.target.coherent && a.target.okAll ? 1 : 0) -
+              (b.target.coherent && b.target.okAll ? 1 : 0))
+          );
+      }
+    });
+    return list;
+  });
+
+  return (
+    <div class={styles.tblScroll}>
+      <table class="ledger">
+        <thead>
+          <tr>
+            <For each={COLUMNS}>
+              {(col) => (
+                <th class={cx(col.numeric && 'num')}>
+                  <button
+                    type="button"
+                    class={styles.sortBtn}
+                    onClick={() => toggleSort(col.id)}
+                  >
+                    <span>{col.label}</span>
+                    <ArrowUpDown size={10} strokeWidth={1.8} />
+                  </button>
+                </th>
+              )}
+            </For>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={sortedEdges()}>
+            {(e) => {
+              const ghost = !e.target.coherent || !e.target.okAll;
+              return (
+                <tr
+                  class={cx(ghost && 'is-ghost')}
+                  onClick={() => props.onSelect(e.target.key)}
+                  onMouseEnter={() => props.onHover?.(e.target.key)}
+                  onMouseLeave={() => props.onHover?.(null)}
+                >
+                  <td>
+                    <span class={styles.axName}>{e.axisLabel}</span>
+                    <span class={`mono ${styles.axSwap}`}>
+                      {formatCompactAxisValue(e.axis, e.fromValue)} →{' '}
+                      <strong>{formatCompactAxisValue(e.axis, e.toValue)}</strong>
+                    </span>
+                  </td>
+                  <td class={`num ${dClass(e.dEb)}`}>{formatSigned(e.dEb, 2)}</td>
+                  <td class={`num ${dClass(e.dBgg)}`}>{formatSigned(e.dBgg, 3)}</td>
+                  <td class={`num ${dClass(e.dLoss, true)}`}>{formatSigned(e.dLoss, 1)}</td>
+                  <td class={`num ${dClass(e.dTeach, true)}`}>{formatSigned(e.dTeach, 2)}m</td>
+                  <td class="num">{e.target.ai.avgN}</td>
+                  <td>
+                    <Show
+                      when={e.target.coherent}
+                      fallback={<span class="mark-tag mark-tag-caution">incoh</span>}
+                    >
+                      <Show
+                        when={e.target.okAll}
+                        fallback={<span class="mark-tag mark-tag-caution">gate</span>}
+                      >
+                        <Show
+                          when={e.target.jointParetoStd}
+                          fallback={<span class={`${styles.okTxt} mono`}>pass</span>}
+                        >
+                          <span class="mark-tag mark-tag-select">Pareto</span>
+                        </Show>
+                      </Show>
+                    </Show>
+                  </td>
+                </tr>
+              );
+            }}
+          </For>
+          <Show when={props.edges.length === 0}>
+            <tr>
+              <td colspan={7} class={styles.emptyRow}>
+                No observed 1-edit neighbors for this configuration.
+              </td>
+            </tr>
+          </Show>
+        </tbody>
+      </table>
+    </div>
+  );
+}

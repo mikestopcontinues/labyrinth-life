@@ -1,0 +1,155 @@
+.sentenceBar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  padding: 10px 14px 9px;
+  display: grid;
+  gap: 8px;
+}
+
+.clauseGrid {
+  display: grid;
+  gap: 6px;
+}
+
+.clauseRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rowTag {
+  width: 66px;
+  flex: none;
+}
+
+.clauseBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px 0 8px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease;
+}
+
+.clauseBtn:hover {
+  background: var(--accent-select-soft);
+  border-color: var(--accent-select);
+  color: var(--accent-select);
+}
+
+.clausePre {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.commandRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cmdGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.popHead {
+  display: grid;
+  gap: 3px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
+}
+
+.popDesc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.popList {
+  display: grid;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.popItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popItem:hover:not(.isUnsim) {
+  background: var(--surface-soft);
+}
+
+.popItem.isCur {
+  background: var(--accent-select-soft);
+  font-weight: 600;
+}
+
+.popItem.isUnsim {
+  color: var(--ink-subtle);
+  cursor: default;
+  font-size: 11px;
+}
+
+.popName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.popFlag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 0 3px;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-muted);
+}
+
+.popMeta {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .sentenceBar {
+    position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .rowTag {
+    width: 100%;
+  }
+}

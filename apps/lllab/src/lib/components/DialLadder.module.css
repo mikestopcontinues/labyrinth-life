@@ -1,0 +1,208 @@
+.ladder {
+  display: grid;
+  padding: 8px 16px 12px;
+}
+
+.ladderAxis,
+.ladderRow {
+  display: grid;
+  grid-template-columns: 98px 94px 1fr 176px;
+  align-items: center;
+  gap: 12px;
+}
+
+.ladderAxis {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.axisScale {
+  display: flex;
+  justify-content: space-between;
+}
+
+.axisBest {
+  text-align: right;
+}
+
+.ladderRow {
+  min-height: 36px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ladderRow:last-child {
+  border-bottom: 0;
+}
+
+.ladderRow.isSparse {
+  color: var(--ink-subtle);
+}
+
+.rowLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sparseCount {
+  font-size: 9.5px;
+  color: var(--ink-subtle);
+}
+
+.rowCur {
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowTrack {
+  position: relative;
+  height: 32px;
+}
+
+.zeroLine {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--border-strong);
+}
+
+.unsimTicks {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+}
+
+.emptyTick {
+  display: block;
+  width: 2px;
+  height: 6px;
+  border: 1px solid var(--border-subtle);
+}
+
+.dot {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+
+.dotOrigin {
+  width: 6px;
+  height: 6px;
+  background: var(--ink-primary);
+  z-index: 2;
+}
+
+.dotBtn {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 1.5px solid var(--ink-primary);
+  background: var(--surface);
+  cursor: pointer;
+  z-index: 3;
+  transition: transform 90ms ease;
+}
+
+.dotBtn:hover {
+  transform: translate(-50%, -50%) scale(1.38);
+  z-index: 5;
+}
+
+.dotBtn.isGood {
+  background: var(--delta-pos);
+  border-color: var(--delta-pos);
+}
+
+.dotBtn.isBad {
+  background: var(--delta-neg);
+  border-color: var(--delta-neg);
+}
+
+.dotBtn.isGhost {
+  background: var(--surface);
+  border-style: dashed;
+}
+
+.dotBtn.isBest {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--ink-primary);
+  z-index: 4;
+}
+
+.rowBest {
+  text-align: right;
+}
+
+.bestLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.bestLink:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-soft);
+}
+
+.bestVal {
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 112px;
+}
+
+.mutedDash {
+  color: var(--ink-subtle);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (max-width: 760px) {
+  .ladder {
+    padding: 8px 10px 10px;
+  }
+
+  .ladderAxis,
+  .ladderRow {
+    grid-template-columns: 68px 1fr 94px;
+    gap: 8px;
+  }
+
+  .axisCur,
+  .rowCur {
+    display: none;
+  }
+
+  .bestVal {
+    max-width: 58px;
+  }
+}

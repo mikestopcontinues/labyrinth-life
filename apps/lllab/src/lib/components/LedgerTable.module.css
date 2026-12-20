@@ -1,0 +1,104 @@
+.ledgerWrap {
+  display: grid;
+}
+
+.ledgerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.searchBox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 220px;
+  max-width: 440px;
+}
+
+.searchBox input {
+  border: 0;
+  background: transparent;
+  width: 100%;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.barMeta {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.tblScroll {
+  overflow-x: auto;
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.labelCell {
+  min-width: 290px;
+  max-width: 480px;
+}
+
+.lblMain {
+  display: block;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.lblFlags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.tagTiny {
+  font-size: 10px;
+  color: var(--ink-subtle);
+}
+
+.lowN {
+  color: var(--accent-caution);
+}
+
+.mutedCol {
+  color: var(--ink-muted);
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.pagerBtns {
+  display: flex;
+  gap: 6px;
+}
