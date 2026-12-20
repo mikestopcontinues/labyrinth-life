@@ -1,5 +1,7 @@
 'use server';
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import {
   buildLandscapeIndex,
   computeParetoFrontier,
@@ -145,4 +147,111 @@ export async function fetchIconStudioData() {
 export async function fetchDynamicPage(slug: string) {
   const spec = await loadDynamicPage(slug);
   return { spec };
+}
+
+const execFileAsync = promisify(execFile);
+const AUDIENCE_WORKTREE = '/Users/mike/Code/labyrinth-life-audience';
+const TSX_BIN = `${AUDIENCE_WORKTREE}/node_modules/.bin/tsx`;
+const EVAL_CUSTOM_ROLE_SCRIPT = `${AUDIENCE_WORKTREE}/src/commands/evaluateCustomRole.sh.ts`;
+
+export interface CustomRoleEvaluationResult {
+  ok: true;
+  dryRun: boolean;
+  cardId: string;
+  elapsedMs: number;
+  formatted: {
+    flatName: string;
+    printName: string;
+    minClearanceMm: number;
+    lineCount: number;
+    preservedExplicitLineBreaks: boolean;
+  };
+  savedOption: {
+    optionNumber: number;
+    isOriginal: boolean;
+    isCoordinateAscentOptimal?: boolean;
+    isPriorSuggestion?: boolean;
+    isUserCustom?: boolean;
+    mechanism?: string;
+    authorModel?: string;
+    flatName: string;
+    printName: string;
+    minClearanceMm: number;
+    composite100: number;
+    deltaVsOriginal100: number;
+    meanPunch10: number;
+    meanAppeal10: number;
+    raw10: {
+      grok: number;
+      fable: number;
+      astra: number;
+      carbon: number;
+      decision2: number;
+    };
+    notes: {
+      grok?: string;
+      fable?: string;
+      astra?: string;
+      carbon?: string;
+    };
+    punchNote?: string;
+  };
+  optionCountOnCard: number;
+}
+
+export async function evaluateAndAddCustomRole(
+  cardId: string,
+  customText: string,
+): Promise<Pick<CustomRoleEvaluationResult, 'savedOption' | 'formatted' | 'elapsedMs' | 'optionCountOnCard'>> {
+  if (!/^base-\d{3}$/.test(cardId)) {
+    throw new Error(`Invalid card ID "${cardId}". Expected format base-NNN.`);
+  }
+  const trimmed = customText.trim();
+  if (trimmed.length === 0) {
+    throw new Error('Enter custom role text before evaluating.');
+  }
+  if (trimmed.length > 140) {
+    throw new Error(`Custom role text is too long (${trimmed.length}/140 characters).`);
+  }
+
+  let stdout = '';
+  let stderr = '';
+  try {
+    const res = await execFileAsync(
+      TSX_BIN,
+      [EVAL_CUSTOM_ROLE_SCRIPT, '--card', cardId, '--text', trimmed],
+      {
+        cwd: AUDIENCE_WORKTREE,
+        timeout: 150_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    stdout = res.stdout ?? '';
+    stderr = res.stderr ?? '';
+  } catch (err) {
+    const e = err as { stderr?: string; stdout?: string; message?: string };
+    const detail = (e.stderr || e.stdout || e.message || 'Unknown error').trim().slice(-400);
+    throw new Error(`Evaluation failed: ${detail}`);
+  }
+
+  const lines = stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('{'));
+  const jsonLine = lines.at(-1);
+  if (!jsonLine) {
+    throw new Error(`Evaluator returned no JSON output.${stderr ? ` ${stderr.trim().slice(-240)}` : ''}`);
+  }
+
+  const parsed = JSON.parse(jsonLine) as Partial<CustomRoleEvaluationResult> & { error?: string };
+  if (!parsed.ok || !parsed.savedOption || !parsed.formatted) {
+    throw new Error(parsed.error ?? 'Evaluator returned an invalid payload.');
+  }
+
+  return {
+    savedOption: parsed.savedOption,
+    formatted: parsed.formatted,
+    elapsedMs: parsed.elapsedMs ?? 0,
+    optionCountOnCard: parsed.optionCountOnCard ?? 0,
+  };
 }

@@ -1,7 +1,17 @@
 import * as Collapsible from '@kobalte/core/collapsible';
 import * as Dialog from '@kobalte/core/dialog';
-import { useSearchParams } from '@solidjs/router';
-import { BookOpen, Check, ChevronRight, Copy, Download, Search, X } from '@lucide/solid';
+import { revalidate, useSearchParams } from '@solidjs/router';
+import {
+  BookOpen,
+  Check,
+  ChevronRight,
+  Copy,
+  Download,
+  LoaderCircle,
+  Search,
+  Sparkles,
+  X,
+} from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -20,6 +30,7 @@ import { getRoleStudioQuery } from '$lib/client/queries';
 import { CardN } from '$lib/components/CardN';
 import { MetricGuideSheet } from '$lib/components/MetricGuideSheet';
 import { POWER_HUES } from '$lib/domain/ruleset';
+import { evaluateAndAddCustomRole } from '$lib/server/rpc';
 import styles from './RolesPage.module.css';
 
 interface ModelScores {
@@ -88,6 +99,7 @@ interface WritersRoomOption {
   };
   punchNote?: string;
   isPriorSuggestion?: boolean;
+  isUserCustom?: boolean;
   priorSource?: string;
   priorSourceLabel?: string;
   legacyComposite100?: number;
@@ -235,6 +247,8 @@ export default function RolesPage() {
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
   const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
   const [priorFoldOpen, setPriorFoldOpen] = createSignal<Record<string, boolean>>({});
+  const [evaluatingByCard, setEvaluatingByCard] = createSignal<Record<string, boolean>>({});
+  const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [storedStudyId, setStoredStudyId] = createSignal<string | null>(null);
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
 
@@ -378,6 +392,48 @@ export default function RolesPage() {
 
   function updateCustomText(roleId: string, val: string) {
     setCustomPrint((prev) => ({ ...prev, [roleId]: val }));
+    if (evalErrorByCard()[roleId]) {
+      setEvalErrorByCard((prev) => {
+        const next = { ...prev };
+        delete next[roleId];
+        return next;
+      });
+    }
+  }
+
+  async function handleEvaluateCustom(role: RoleItem) {
+    const text = activeText(role).trim();
+    if (!text || evaluatingByCard()[role.id]) return;
+
+    setEvaluatingByCard((prev) => ({ ...prev, [role.id]: true }));
+    setEvalErrorByCard((prev) => {
+      if (!Object.hasOwn(prev, role.id)) return prev;
+      const next = { ...prev };
+      delete next[role.id];
+      return next;
+    });
+
+    try {
+      const res = await evaluateAndAddCustomRole(role.id, text);
+      revalidate(getRoleStudioQuery.key);
+      await getRoleStudioQuery();
+      setChosenOption((prev) => ({ ...prev, [role.id]: res.savedOption.optionNumber }));
+      setCustomPrint((prev) => {
+        if (!Object.hasOwn(prev, role.id)) return prev;
+        const next = { ...prev };
+        delete next[role.id];
+        return next;
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setEvalErrorByCard((prev) => ({ ...prev, [role.id]: msg }));
+    } finally {
+      setEvaluatingByCard((prev) => {
+        const next = { ...prev };
+        delete next[role.id];
+        return next;
+      });
+    }
   }
 
   function toggleQueue(role: RoleItem) {
@@ -469,6 +525,7 @@ export default function RolesPage() {
                 priorSourceLabel: opt.priorSourceLabel,
               }
             : {}),
+          ...(opt?.isUserCustom ? { isUserCustom: true } : {}),
           queuedForPunchUp: isQueued(r),
         };
       });
@@ -924,6 +981,17 @@ export default function RolesPage() {
                     return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
                   };
                   const activeNotes = () => currentOpt()?.notes ?? r.notes;
+                  const isEvaluating = () => Boolean(evaluatingByCard()[r.id]);
+                  const evalError = () => evalErrorByCard()[r.id] ?? null;
+                  const hasModifiedText = () => {
+                    const cp = customPrint();
+                    if (!Object.hasOwn(cp, r.id) || cp[r.id] === undefined) return false;
+                    const trimmed = liveText().trim();
+                    if (!trimmed) return false;
+                    const baselinePrint = (currentOpt()?.printName ?? r.printName).trim();
+                    return trimmed !== baselinePrint;
+                  };
+                  const canEvaluate = () => !isEvaluating() && hasModifiedText();
 
                   return (
                     <article
@@ -1021,7 +1089,9 @@ export default function RolesPage() {
                               <span class="eyebrow">
                                 {isInWritersRoom32()
                                   ? "Writers' Room Options (Option 1 = Original · Option 2 = Coordinate-Ascent Optimal)"
-                                  : 'Clinic 18 Archive (Option 1 = Original)'}
+                                  : r.wasInInitial18Clinic || priorOpts().length > 0
+                                    ? 'Role Options & Clinic Archive (Option 1 = Original)'
+                                    : 'Role Options (Option 1 = Original)'}
                               </span>
                               <div class={styles.optList}>
                                 <For each={wr()!.options}>
@@ -1042,6 +1112,11 @@ export default function RolesPage() {
                                           <strong>{opt.flatName}</strong>
                                           <Show when={opt.isCoordinateAscentOptimal}>
                                             <span class={`${styles.optPill} mono`}>Optimal</span>
+                                          </Show>
+                                          <Show when={opt.isUserCustom}>
+                                            <span class={`${styles.optCustomPill} mono`}>
+                                              Custom
+                                            </span>
                                           </Show>
                                         </span>
                                         <Show
@@ -1155,18 +1230,58 @@ export default function RolesPage() {
                             </div>
                           </Show>
 
-                          <label class={styles.editorBox}>
-                            <span class="eyebrow">
-                              Live Card_N Role Hex copy (\n for line breaks)
-                            </span>
+                          <div class={styles.editorBox}>
+                            <div class={styles.editorHead}>
+                              <label for={`copy-${r.id}`} class="eyebrow">
+                                Live Card_N Role Hex copy (\n for line breaks)
+                              </label>
+                              <button
+                                type="button"
+                                class={cx(
+                                  'btn',
+                                  styles.evalBtn,
+                                  canEvaluate() && 'btn-active',
+                                )}
+                                disabled={!canEvaluate()}
+                                title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
+                                onClick={() => void handleEvaluateCustom(r)}
+                              >
+                                <Show
+                                  when={isEvaluating()}
+                                  fallback={
+                                    <>
+                                      <Sparkles size={11} strokeWidth={1.8} />
+                                      <span>Evaluate &amp; Add</span>
+                                    </>
+                                  }
+                                >
+                                  <LoaderCircle
+                                    size={11}
+                                    strokeWidth={2}
+                                    class={styles.spinIcon}
+                                  />
+                                  <span>Evaluating 5 models…</span>
+                                </Show>
+                              </button>
+                            </div>
                             <textarea
                               id={`copy-${r.id}`}
                               name={`copy-${r.id}`}
                               rows={Math.max(1, liveText().split('\n').length)}
+                              disabled={isEvaluating()}
                               value={liveText()}
                               onInput={(e) => updateCustomText(r.id, e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canEvaluate()) {
+                                  e.preventDefault();
+                                  void handleEvaluateCustom(r);
+                                }
+                              }}
                             />
-                          </label>
+                            <Show when={evalError()}>
+                              {(err) => <p class={styles.evalError}>{err()}</p>}
+                            </Show>
+                          </div>
 
                           <div class={styles.notesList}>
                             <Show when={activeNotes().grok}>

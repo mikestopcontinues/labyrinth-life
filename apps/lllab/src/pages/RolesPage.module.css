@@ -282,6 +282,19 @@
   line-height: 1.45;
 }
 
+.optCustomPill {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-soft);
+  padding: 0 5px;
+  border-radius: 2px;
+  line-height: 1.45;
+}
+
 .priorFold {
   margin-top: 4px;
   border-top: 1px dashed var(--border-strong);
@@ -394,7 +407,37 @@
 
 .editorBox {
   display: grid;
-  gap: 4px;
+  gap: 5px;
+}
+
+.editorHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.evalBtn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.spinIcon {
+  animation: lllabSpin 0.9s linear infinite;
+}
+
+@keyframes lllabSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.evalError {
+  margin: 0;
+  font-size: 11px;
+  color: var(--delta-neg);
+  line-height: 1.35;
 }
 
 .editorBox textarea {
@@ -409,6 +452,11 @@
   field-sizing: content;
   overflow: hidden;
   min-height: calc(1.35em + 14px);
+}
+
+.editorBox textarea:disabled {
+  opacity: 0.65;
+  background: var(--surface-soft);
 }
 
 .notesList {
