@@ -208,7 +208,18 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   },
 };
 
-export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey): string {
+export function extractTargetLadderFromKey(recordKey?: string): string | null {
+  if (!recordKey) return null;
+  const lastSeg = recordKey.split('|').at(-1) ?? '';
+  const match = /-to-(.+)$/.exec(lastSeg);
+  return match?.[1] ? match[1] : null;
+}
+
+export function readAxisValue(
+  axes: ConfigAxes,
+  key: EditableAxisKey,
+  recordKey?: string,
+): string {
   switch (key) {
     case 'board':
       return axes.board;
@@ -232,23 +243,58 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey): string {
       return axes.know_how_override ?? 'default';
     case 'deck_exhaustion':
       return axes.deck_exhaustion ?? 'reshuffle';
-    case 'target_offset':
+    case 'target_offset': {
+      const ladder = extractTargetLadderFromKey(recordKey);
+      if (ladder) return ladder;
       return String(axes.target_offset ?? 0);
+    }
   }
+}
+
+export function readRecordAxisValue(
+  record: { readonly key: string; readonly axes: ConfigAxes },
+  key: EditableAxisKey,
+): string {
+  return readAxisValue(record.axes, key, record.key);
+}
+
+const NUMERIC_OFFSET_RE = /^-?\d+$/;
+
+export function compareTargetAxisValues(a: string, b: string): number {
+  const aNum = NUMERIC_OFFSET_RE.test(a);
+  const bNum = NUMERIC_OFFSET_RE.test(b);
+  if (aNum && bNum) return Number(a) - Number(b);
+  if (aNum) return -1;
+  if (bNum) return 1;
+  return a.localeCompare(b, undefined, { numeric: true });
 }
 
 export function formatAxisValue(key: EditableAxisKey, raw: string): string {
   if (key === 'target_offset') {
-    const n = Number(raw);
-    return n === 0 ? 'T+0 (base)' : n > 0 ? `T+${n}` : `T${n}`;
+    if (NUMERIC_OFFSET_RE.test(raw)) {
+      const n = Number(raw);
+      return n === 0 ? 'T+0 (base)' : n > 0 ? `T+${n}` : `T${n}`;
+    }
+    const parts = raw.split('-').map((seg) => {
+      const m = /^(\d+)p(\d+)$/i.exec(seg);
+      return m ? `${m[1]}P=${m[2]}` : seg;
+    });
+    return parts.join(' · ');
   }
   return VALUE_LABELS[key]?.[raw] ?? raw;
 }
 
 export function formatCompactAxisValue(key: EditableAxisKey, raw: string): string {
   if (key === 'target_offset') {
-    const n = Number(raw);
-    return n === 0 ? 'T+0' : n > 0 ? `T+${n}` : `T${n}`;
+    if (NUMERIC_OFFSET_RE.test(raw)) {
+      const n = Number(raw);
+      return n === 0 ? 'T+0' : n > 0 ? `T+${n}` : `T${n}`;
+    }
+    const nums = raw.split('-').map((seg) => {
+      const m = /^\d+p(\d+)$/i.exec(seg);
+      return m ? m[1]! : seg;
+    });
+    return nums.join('/');
   }
   if (key === 'hazards') {
     const short: Record<string, string> = {

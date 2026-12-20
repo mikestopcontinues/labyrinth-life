@@ -154,4 +154,18 @@ describe('landscape domain analytics', () => {
       { axis: 'hazard_move', label: 'Hazard movement', baseVal: 'stop', candVal: 'ricochet' },
     ]);
   });
+
+  it('distinguishes custom -to- target ladders from numeric target_offset=0 as 1-edit neighbors', () => {
+    const t0 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0', eb246: 80.5, coalition: 7.72 });
+    const t191714 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p14', eb246: 81.2, coalition: 7.75 });
+    const t191715 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p15', eb246: 82.3, coalition: 7.78 });
+    const idx = buildLandscapeIndex([t0, t191714, t191715]);
+    expect(idx.axisDomain.get('target_offset')).toEqual(['0', '2p19-4p17-6p14', '2p19-4p17-6p15']);
+    const edges = getOneEditNeighbors(idx, t0);
+    expect(edges.map((e) => e.toValue)).toEqual(['2p19-4p17-6p14', '2p19-4p17-6p15']);
+    const diffs = diffAxes(t0, t191715);
+    expect(diffs).toEqual([
+      { axis: 'target_offset', label: 'Target offset', baseVal: '0', candVal: '2p19-4p17-6p15' },
+    ]);
+  });
 });

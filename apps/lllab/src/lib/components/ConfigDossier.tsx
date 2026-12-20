@@ -8,6 +8,7 @@ import {
   formatCompactAxisValue,
   isZeroTensionHazard,
   POWER_HUES,
+  readRecordAxisValue,
 } from '$lib/domain/ruleset';
 import type { JointRecord } from '$lib/domain/schemas';
 import { PlayerCountStrip } from './PlayerCountStrip';
@@ -29,6 +30,7 @@ function dClass(val: number | null, lowerGood = false): string {
 
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
+  const targetVal = createMemo(() => readRecordAxisValue(props.record, 'target_offset'));
   const diff = createMemo(() =>
     props.baseline && !isBaseline() ? diffAxes(props.baseline, props.record) : [],
   );
@@ -89,13 +91,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
           <span>{props.record.axes.void_rule}</span>
           <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
-          <Show when={(props.record.axes.target_offset ?? 0) !== 0}>
-            <span>
-              T
-              {props.record.axes.target_offset! > 0
-                ? `+${props.record.axes.target_offset}`
-                : props.record.axes.target_offset}
-            </span>
+          <Show when={targetVal() !== '0'}>
+            <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
           </Show>
           <Show when={props.record.axes.know_how_override}>
             {(kh) => <span>KH:{kh()}</span>}

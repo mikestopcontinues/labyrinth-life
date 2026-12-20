@@ -298,6 +298,7 @@ export default function TunerPage() {
                 <option value="24">N ≥ 24</option>
                 <option value="36">N ≥ 36</option>
                 <option value="84">N ≥ 84</option>
+                <option value="180">N ≥ 180</option>
               </select>
               <span class={`mono ${styles.eligCount}`}>
                 {eligibleRecords().length.toLocaleString()} shown ·{' '}

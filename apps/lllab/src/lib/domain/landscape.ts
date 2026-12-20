@@ -1,7 +1,8 @@
 import {
+  compareTargetAxisValues,
   EDITABLE_AXES,
   isZeroTensionHazard,
-  readAxisValue,
+  readRecordAxisValue,
   type EditableAxisKey,
 } from './ruleset';
 import type { JointRecord } from './schemas';
@@ -128,7 +129,7 @@ export function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisK
   const parts: string[] = [];
   for (const axis of EDITABLE_AXES) {
     if (axis.key === excluded) continue;
-    parts.push(`${axis.key}=${readAxisValue(rec.axes, axis.key)}`);
+    parts.push(`${axis.key}=${readRecordAxisValue(rec, axis.key)}`);
   }
   return parts.join('|');
 }
@@ -183,7 +184,7 @@ export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeI
   for (const rec of records) {
     byKey.set(rec.key, rec);
     for (const axis of EDITABLE_AXES) {
-      const val = readAxisValue(rec.axes, axis.key);
+      const val = readRecordAxisValue(rec, axis.key);
       domainSets.get(axis.key)!.add(val);
       const restSig = axisSignatureExcluding(rec, axis.key);
       const restMap = byAxisRest.get(axis.key)!;
@@ -200,7 +201,7 @@ export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeI
   for (const [key, set] of domainSets) {
     const arr = [...set];
     arr.sort((a, b) => {
-      if (key === 'target_offset') return Number(a) - Number(b);
+      if (key === 'target_offset') return compareTargetAxisValues(a, b);
       return a.localeCompare(b);
     });
     axisDomain.set(key, arr);
@@ -215,12 +216,12 @@ export function getOneEditNeighbors(
 ): readonly NeighborEdge[] {
   const edges: NeighborEdge[] = [];
   for (const axis of EDITABLE_AXES) {
-    const fromVal = readAxisValue(origin.axes, axis.key);
+    const fromVal = readRecordAxisValue(origin, axis.key);
     const restSig = axisSignatureExcluding(origin, axis.key);
     const candidates = index.byAxisRest.get(axis.key)?.get(restSig) ?? [];
     for (const target of candidates) {
       if (target.key === origin.key) continue;
-      const toVal = readAxisValue(target.axes, axis.key);
+      const toVal = readRecordAxisValue(target, axis.key);
       if (toVal === fromVal) continue;
       edges.push({
         axis: axis.key,
@@ -260,7 +261,7 @@ export function buildDialLadder(
 
   return EDITABLE_AXES.map((axis) => {
     const domain = index.axisDomain.get(axis.key) ?? [];
-    const currentValue = readAxisValue(origin.axes, axis.key);
+    const currentValue = readRecordAxisValue(origin, axis.key);
     const edgeMap = byAxis.get(axis.key);
 
     let bestEdge: NeighborEdge | null = null;
@@ -386,8 +387,8 @@ export function diffAxes(
     candVal: string;
   }[] = [];
   for (const axis of EDITABLE_AXES) {
-    const baseVal = readAxisValue(base.axes, axis.key);
-    const candVal = readAxisValue(cand.axes, axis.key);
+    const baseVal = readRecordAxisValue(base, axis.key);
+    const candVal = readRecordAxisValue(cand, axis.key);
     if (baseVal !== candVal) {
       out.push({ axis: axis.key, label: axis.label, baseVal, candVal });
     }

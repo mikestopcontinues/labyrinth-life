@@ -20,7 +20,7 @@ import {
   EDITABLE_AXES,
   formatAxisValue,
   formatCompactAxisValue,
-  readAxisValue,
+  readRecordAxisValue,
   type EditableAxisKey,
 } from '$lib/domain/ruleset';
 import type { JointRecord } from '$lib/domain/schemas';
@@ -58,7 +58,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
   }) {
     const [open, setOpen] = createSignal(false);
     const row = () => rowByAxis().get(clauseProps.axis);
-    const val = () => readAxisValue(props.record.axes, clauseProps.axis);
+    const val = () => readRecordAxisValue(props.record, clauseProps.axis);
     const descriptor = EDITABLE_AXES.find((a) => a.key === clauseProps.axis);
     const swatch = () => descriptor?.powerSwatch?.(val()) ?? null;
 
