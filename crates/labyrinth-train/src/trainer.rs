@@ -1,5 +1,5 @@
 use crate::eval::{evaluate_round_suite, measure_network_health, RoundEvalReport};
-use crate::model::{zero_repurposed_v7_cols, FastNet, LabyrinthNet, LabyrinthNetConfig};
+use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use crate::selfplay::{
     load_replay_buffer, run_expert_warmstart_batch, run_self_play_batch, save_replay_buffer,
     SelfPlayConfig, TrainingSample,
@@ -219,12 +219,11 @@ pub fn run_training(cfg: &TrainConfig) {
         if let Some(ref init_path) = cfg.init_checkpoint {
             if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
                 println!(
-                    "Warm-starting Round 00 Burn weights from LAZ {} (zeroing repurposed v7 FiLM cols 47..64)...",
+                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving 100% of v7 FiLM weights)...",
                     init_path.display()
                 );
                 let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
-                let mut init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
-                zero_repurposed_v7_cols(&mut init_fast);
+                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
@@ -330,7 +329,7 @@ pub fn run_training(cfg: &TrainConfig) {
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU AlphaZero v5 (6x512 FiLM-ResNet + 4H Action-Attention + Batched AMX MCTS, LAZ4 f16) ===\n\
+        "=== Burn 0.22.1 Metal/WGPU AlphaZero v8 (6x512 FiLM-ResNet + 4H Action-Attention + Metal GPU Batched Self-Play, LAZ4 f16) ===\n\
          Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
          Self-Play: {} games/round | Batched FPU-PUCT Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
          Checkpoints: {}",

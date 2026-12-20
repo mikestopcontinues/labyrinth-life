@@ -310,8 +310,6 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
     ];
 
     for (name, rs) in cases {
-        let check_3_cap = rs.know_how_mode == KnowHowMode::RemoveAndDraw
-            || matches!(rs.luck_mode, LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3);
         let mut state = create_game(&format!("v6-{name}"), 4, 11, rs, None);
         let mut rng = 0xBEEF_CAFEu32;
         let mut steps = 0usize;
@@ -326,9 +324,8 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
                 .unwrap_or_else(|e| panic!("{name} rejected legal action {act:?}: {e:?}"));
             let inv = validate_invariants(&state);
             assert!(inv.is_empty(), "{name} invariant violation at step {steps}: {inv:?}");
-            // Verify Know-How RemoveAndDraw strictly respects the 3-card hand cap once setup completes!
-            if check_3_cap
-                && state.turn > 0
+            // Verify EVERY ruleset strictly respects the universal 3-card hand cap once setup completes!
+            if state.turn > 0
                 && !matches!(
                     state.phase,
                     GamePhase::TrimHand { .. }
@@ -348,6 +345,51 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
             }
             steps += 1;
         }
+    }
+}
+
+#[test]
+fn luck_discard_and_draw_respects_three_card_hand_cap() {
+    use labyrinth_rules::types::{
+        GameAction, GamePhase, KnowHowMode, LuckMode, PendingPowerContext, Power, PowerSourceKey,
+        TurnOrderMode,
+    };
+
+    for turn_order in [TurnOrderMode::MoveThenPlay, TurnOrderMode::ChoicePerTurn] {
+        let mut rs = RulesetConfig::canonical();
+        rs.turn_order_mode = turn_order;
+        rs.luck_mode = LuckMode::DiscardAndDraw;
+        rs.know_how_mode = KnowHowMode::RemoveOnly;
+        let mut state = create_game("luck-cap-test", 2, 11, rs, None);
+        // Complete real setup phases cleanly so every card/explorer invariant holds.
+        while state.turn == 0 {
+            let legal = get_legal_actions(&state, 64);
+            apply_action_mut(&mut state, legal[0]).expect("setup action succeeds");
+        }
+        assert_eq!(state.players[0].hand.len(), 3);
+        let active = state.active_player_index as usize;
+        state.turn_moved = true;
+        let played = state.players[active].hand.pop().expect("active hand card");
+        state.discard_pile.push(played);
+        assert_eq!(state.players[active].hand.len(), 2);
+        state.phase = GamePhase::ResolvePower {
+            pending: PendingPowerContext {
+                power: Power::Luck,
+                source_key: PowerSourceKey::Played(played),
+                chain_sources: vec![PowerSourceKey::Played(played)],
+                chain_powers_mask: Power::Luck.bit(),
+                greed_depth: 0,
+            },
+            is_greed_bonus: false,
+        };
+        apply_action_mut(&mut state, GameAction::PowerLuck).expect("PowerLuck succeeds");
+        assert_eq!(
+            state.players[active].hand.len(),
+            3,
+            "Luck (DiscardAndDraw) under {turn_order:?} must leave exactly 3 cards, not 4"
+        );
+        let inv = validate_invariants(&state);
+        assert!(inv.is_empty(), "invariants violated: {inv:?}");
     }
 }
 

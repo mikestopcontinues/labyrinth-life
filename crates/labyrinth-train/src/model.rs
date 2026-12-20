@@ -324,49 +324,6 @@ impl LabyrinthNet {
     }
 }
 
-/// Folds v6's Canonical constant/mean columns into biases before zeroing every repurposed v7
-/// state/FiLM/action column when warm-starting from a pre-v7 `.laz` checkpoint so stale weights
-/// preserve v6's LayerNorm operating point and never fight new gated one-hots or removed utility priors.
-pub fn zero_repurposed_v7_cols(net: &mut FastNet) {
-    let fold_scaled_cols = |lin: &mut FastLinear, cols: &[(usize, f32)]| {
-        for o in 0..lin.out_dim {
-            let row_off = o * lin.in_dim;
-            let mut delta = 0.0f32;
-            for &(c, scale) in cols {
-                if c < lin.in_dim {
-                    delta += lin.w_t[row_off + c] * scale;
-                }
-            }
-            lin.b[o] += delta;
-        }
-    };
-    let zero_cols = |lin: &mut FastLinear, cols: std::ops::Range<usize>| {
-        for o in 0..lin.out_dim {
-            let row_off = o * lin.in_dim;
-            for c in cols.clone() {
-                if c < lin.in_dim {
-                    lin.w_t[row_off + c] = 0.0;
-                }
-            }
-        }
-    };
-    // Preserve v6's Canonical Open-Table bias + removed-utility feature means before zeroing
-    fold_scaled_cols(&mut net.rule_fc, &[(47, 1.0), (50, 1.0), (62, 1.0)]);
-    fold_scaled_cols(&mut net.in_fc, &[(47, 1.0), (50, 1.0), (62, 1.0), (383, 0.52)]);
-    fold_scaled_cols(&mut net.act_fc1, &[(28, 0.52), (64, 0.52)]);
-
-    zero_cols(&mut net.rule_fc, 47..64);
-    zero_cols(&mut net.in_fc, 47..64);
-    zero_cols(&mut net.in_fc, 224..304);
-    zero_cols(&mut net.in_fc, 364..365);
-    zero_cols(&mut net.in_fc, 367..370);
-    zero_cols(&mut net.in_fc, 383..384);
-    zero_cols(&mut net.act_fc1, 28..29);
-    zero_cols(&mut net.act_fc1, 64..65);
-    zero_cols(&mut net.act_fc1, 92..93);
-    zero_cols(&mut net.act_fc1, 96..112);
-}
-
 fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> Linear {
     let in_dim = src.in_dim;
     let out_dim = src.out_dim;

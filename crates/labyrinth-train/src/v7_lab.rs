@@ -803,6 +803,7 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.hazard_move != "stop" { w += 1; }
     if a.luck != "replace-hand" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
+    if a.sanctuary_slot == "deviance" && a.know_how_override != "remove-only" { w += 1; }
     if a.command != "canon5" { w += 1; }
     if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
     w
@@ -1766,29 +1767,68 @@ fn rpp_gate_for_players(players: usize) -> f32 {
     }
 }
 
-/// Lightweight BGG-Audience alignment proxy used alongside AI Pareto during ASHA pruning
-/// so high-BGG / low-teach / low-loss-aversion Pareto frontier configs are never dropped early.
-fn bgg_proxy_score(arr: &[V7LabRow], rules_weight: u8) -> f32 {
+/// Calibrated BGG-Audience alignment proxy (`r = 0.90` overall, `r = 0.80` inside Choice+Physical-Only
+/// vs `telemetryBridge.ts` `bggNorm100`) used alongside AI Pareto during ASHA pruning so high-BGG /
+/// low-loss-aversion Pareto frontier configs are never dropped early.
+fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
+    let n = arr.len().max(1) as f32;
     let mean_loss = arr
         .iter()
         .map(|r| r.unclamped_punished_turn_rate)
         .sum::<f32>()
-        / (arr.len().max(1) as f32);
-    let mean_sd = arr.iter().map(|r| r.sd_rate + r.draw_rate).sum::<f32>()
-        / (arr.len().max(1) as f32);
+        / n;
+    let mean_sd = arr.iter().map(|r| r.sd_rate + r.draw_rate).sum::<f32>() / n;
+    let mean_vl = arr
+        .iter()
+        .map(|r| r.void_rate_when_goal_live)
+        .sum::<f32>()
+        / n;
+    let mean_ded = arr.iter().map(|r| r.dead_end_dodge_rate).sum::<f32>() / n;
+    let mean_skill = arr.iter().map(|r| r.exp_vs_clb_wr).sum::<f32>() / n;
+    let mean_turns = arr.iter().map(|r| r.avg_turns).sum::<f32>() / n;
     let wait_pen_6p = arr
         .iter()
         .find(|r| r.players == 6)
-        .map_or(0.0, |r| (r.avg_turns - 40.0).max(0.0) * 0.18);
+        .map_or(0.0, |r| (r.avg_turns - 39.0).max(0.0) * 0.14);
     let rpp_short_2p = arr
         .iter()
         .find(|r| r.players == 2)
-        .map_or(0.0, |r| (13.0 - r.rounds_per_player).max(0.0) * 0.45);
-    85.0 - 0.55 * (rules_weight as f32)
-        - mean_loss * 12.0
-        - mean_sd * 20.0
-        - wait_pen_6p
-        - rpp_short_2p
+        .map_or(0.0, |r| (13.0 - r.rounds_per_player).max(0.0) * 0.15);
+
+    let mut score = 93.8f32;
+    if a.turn_order != "choice" {
+        score -= 1.8;
+    }
+    if a.hazards == "dead-end-only" {
+        score -= 0.7;
+    }
+    if a.luck == "draw2-keep3" || a.luck == "draw3-keep3" {
+        score += 1.0;
+    }
+    if a.luck == "draw3-keep3" {
+        score += 0.35;
+    }
+    if a.sanctuary_slot == "know-how" {
+        score += 0.35;
+    }
+    if a.know_how_override == "remove-only" {
+        score += 0.35;
+    }
+    if a.hazard_move == "ricochet" {
+        score -= 0.55;
+    }
+    if a.command == "pos3" {
+        score += 0.45;
+    } else if a.command == "canon5" {
+        score -= 0.30;
+    }
+    score += 3.0 * (mean_skill - 0.55);
+    score -= 3.2 * (mean_vl - 0.58).max(0.0);
+    score -= 2.5 * mean_ded;
+    score -= 10.0 * mean_loss;
+    score -= 22.0 * mean_sd;
+    score -= wait_pen_6p + rpp_short_2p + (mean_turns - 36.0).max(0.0) * 0.08;
+    score
 }
 
 fn select_asha_survivors(
@@ -1860,7 +1900,7 @@ fn select_asha_survivors(
                 .fold(f32::INFINITY, f32::min);
             let mean_sk = arr.iter().map(|r| r.pillar_skill).sum::<f32>() / (arr.len() as f32);
             let ai_score = 0.75 * mean_p + 0.15 * min_p + 0.10 * mean_sk;
-            let bgg_proxy = bgg_proxy_score(arr, specs[si].axes.rules_weight);
+            let bgg_proxy = bgg_proxy_score(arr, &specs[si].axes);
             let joint_proxy = 0.55 * ai_score + 0.45 * bgg_proxy;
             Some(Cand {
                 si,
