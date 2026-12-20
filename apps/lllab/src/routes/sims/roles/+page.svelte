@@ -57,13 +57,29 @@
     meanPunch10?: number;
     meanAppeal10?: number;
     raw10?: Partial<ModelScores>;
+    notes?: {
+      grok?: string;
+      fable?: string;
+      astra?: string;
+      carbon?: string;
+    };
     punchNote?: string;
+  }
+
+  interface WritersRoomSummary {
+    queuedCardsProcessed?: number;
+    meanOriginalComposite100?: number;
+    meanTopFinalistComposite100?: number;
+    meanLift100?: number;
+    minFinalistClearanceMm?: number;
   }
 
   interface WritersRoomCard {
     id: string;
     deckRank: number;
     recommendedOptionNumber?: number;
+    bestNewComposite100?: number;
+    bestDeltaVsOriginal100?: number;
     options: WritersRoomOption[];
   }
 
@@ -85,6 +101,9 @@
       ((data.audit?.initial18VindicatedInFullDeck ?? []) as { id: string }[]).map((x) => x.id),
     ),
   );
+  const writersRoomSummary = $derived(
+    (data.writersRoom?.summary ?? null) as WritersRoomSummary | null,
+  );
   const writersRoomMap = $derived.by(() => {
     const cards = ((data.writersRoom?.cards ?? []) as WritersRoomCard[]);
     return new Map(cards.map((c) => [c.id, c]));
@@ -94,6 +113,7 @@
 
   type FilterKey =
     | 'all'
+    | 'writers_room'
     | 'queued'
     | 'votes4'
     | 'votes3'
@@ -170,17 +190,25 @@
     return r.iterateVotesOutOf4 >= 2;
   }
 
+  function activeOption(r: RoleItem): WritersRoomOption | null {
+    const wr = writersRoomMap.get(r.id);
+    if (!wr || wr.options.length === 0) return null;
+    const optNum = chosenOption[r.id] ?? 1;
+    return wr.options.find((o) => o.optionNumber === optNum) ?? wr.options[0] ?? null;
+  }
+
   function activeText(r: RoleItem): string {
     if (Object.hasOwn(customPrint, r.id) && customPrint[r.id] !== undefined) {
       return customPrint[r.id]!;
     }
-    const wr = writersRoomMap.get(r.id);
-    const optNum = chosenOption[r.id] ?? 1;
-    if (wr && optNum > 1) {
-      const found = wr.options.find((o) => o.optionNumber === optNum);
-      if (found) return found.printName;
-    }
+    const opt = activeOption(r);
+    if (opt && !opt.isOriginal) return opt.printName;
     return r.printName;
+  }
+
+  function formatMechanism(mech?: string): string {
+    if (!mech) return '';
+    return mech.replaceAll('_', ' ');
   }
 
   function selectOption(role: RoleItem, opt: WritersRoomOption) {
@@ -198,6 +226,7 @@
 
   const counts = $derived.by(() => ({
     all: roles.length,
+    writers_room: roles.filter((r) => writersRoomMap.has(r.id)).length,
     queued: roles.filter((r) => isQueued(r)).length,
     votes4: roles.filter((r) => r.iterateVotesOutOf4 === 4).length,
     votes3: roles.filter((r) => r.iterateVotesOutOf4 === 3).length,
@@ -209,6 +238,7 @@
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
     const list = roles.filter((r) => {
+      if (filter === 'writers_room' && !writersRoomMap.has(r.id)) return false;
       if (filter === 'queued' && !isQueued(r)) return false;
       if (filter === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
       if (filter === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
@@ -283,6 +313,7 @@
 
   const filterChips: { key: FilterKey; label: string }[] = [
     { key: 'all', label: 'All 120' },
+    { key: 'writers_room', label: "Writers' Room" },
     { key: 'queued', label: 'Queued' },
     { key: 'votes4', label: '4/4 Consensus' },
     { key: 'votes3', label: '3/4 Votes' },
@@ -298,7 +329,12 @@
       <div class="head-title-wrap">
         <h1 class="page-title">Role Explorer (120)</h1>
         {#if writersRoomMap.size > 0}
-          <span class="mark-tag mark-tag-select">Writers' Room ({writersRoomMap.size})</span>
+          <span class="mark-tag mark-tag-select">
+            Writers' Room ({writersRoomMap.size})
+            {#if writersRoomSummary?.meanOriginalComposite100 !== undefined && writersRoomSummary?.meanTopFinalistComposite100 !== undefined}
+              · {writersRoomSummary.meanOriginalComposite100.toFixed(1)} → {writersRoomSummary.meanTopFinalistComposite100.toFixed(1)}
+            {/if}
+          </span>
         {/if}
       </div>
       <div class="head-actions">
@@ -389,6 +425,7 @@
         </thead>
         <tbody>
           {#each filtered as r (r.id)}
+            {@const currentOpt = activeOption(r)}
             <tr>
               <td class="num mono">{r.deckRank}</td>
               <td class="mono">{r.id}</td>
@@ -404,16 +441,16 @@
                 </span>
               </td>
               <td class="mono">{TIER_LABEL[r.tier] ?? r.tier}</td>
-              <td class="num"><strong>{r.deckComposite100.toFixed(1)}</strong></td>
-              <td class="num">{r.raw10.grok.toFixed(1)}</td>
-              <td class="num">{r.raw10.fable.toFixed(1)}</td>
-              <td class="num">{r.raw10.astra.toFixed(1)}</td>
-              <td class="num">{r.raw10.carbon.toFixed(1)}</td>
-              <td class="num">{r.raw10.decision2.toFixed(1)}</td>
-              <td class="num">{r.meanPunch10.toFixed(1)}</td>
-              <td class="num">{r.meanAppeal10.toFixed(1)}</td>
+              <td class="num"><strong>{(currentOpt?.composite100 ?? r.deckComposite100).toFixed(1)}</strong></td>
+              <td class="num">{(currentOpt?.raw10?.grok ?? r.raw10.grok).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.raw10?.fable ?? r.raw10.fable).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.raw10?.astra ?? r.raw10.astra).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.raw10?.carbon ?? r.raw10.carbon).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.raw10?.decision2 ?? r.raw10.decision2).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.meanPunch10 ?? r.meanPunch10).toFixed(1)}</td>
+              <td class="num">{(currentOpt?.meanAppeal10 ?? r.meanAppeal10).toFixed(1)}</td>
               <td class="num">{r.iterateVotesOutOf4}/4</td>
-              <td class="num">{r.minClearanceMm.toFixed(2)}mm</td>
+              <td class="num">{(currentOpt?.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm</td>
             </tr>
           {/each}
         </tbody>
@@ -426,6 +463,20 @@
         {@const liveText = activeText(r)}
         {@const queued = isQueued(r)}
         {@const selectedOpt = chosenOption[r.id] ?? 1}
+        {@const currentOpt = activeOption(r)}
+        {@const activeRaw = {
+          grok: currentOpt?.raw10?.grok ?? r.raw10.grok,
+          fable: currentOpt?.raw10?.fable ?? r.raw10.fable,
+          astra: currentOpt?.raw10?.astra ?? r.raw10.astra,
+          carbon: currentOpt?.raw10?.carbon ?? r.raw10.carbon,
+          decision2: currentOpt?.raw10?.decision2 ?? r.raw10.decision2,
+        }}
+        {@const activePunch = currentOpt?.meanPunch10 ?? r.meanPunch10}
+        {@const activeAppeal = currentOpt?.meanAppeal10 ?? r.meanAppeal10}
+        {@const activeComp = currentOpt?.composite100 ?? r.deckComposite100}
+        {@const activeClr = currentOpt?.minClearanceMm ?? r.minClearanceMm}
+        {@const activeDelta = currentOpt && !currentOpt.isOriginal ? currentOpt.deltaVsOriginal100 : undefined}
+        {@const activeNotes = currentOpt?.notes ?? r.notes}
         <article class={{ plate: true, 'role-card': true, 'is-queued': queued }}>
           <header class="rc-head">
             <div class="rc-id-row">
@@ -462,20 +513,25 @@
                 />
               </div>
               <div class="svg-meta mono">
-                <span>Clr <strong>{r.minClearanceMm.toFixed(2)}mm</strong></span>
-                <span>Comp <strong>{r.deckComposite100.toFixed(1)}</strong></span>
+                <span>Clr <strong>{activeClr.toFixed(2)}mm</strong></span>
+                <span>
+                  Comp <strong>{activeComp.toFixed(1)}</strong>
+                  {#if activeDelta !== undefined}
+                    <span class="delta-pos">({activeDelta >= 0 ? '+' : ''}{activeDelta.toFixed(1)})</span>
+                  {/if}
+                </span>
               </div>
             </div>
 
             <div class="rc-info-col">
               <div class="score-grid mono">
-                <div><span class="eyebrow">Grok</span><strong>{r.raw10.grok.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Fable</span><strong>{r.raw10.fable.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Astra</span><strong>{r.raw10.astra.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Carbon</span><strong>{r.raw10.carbon.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Dec2</span><strong>{r.raw10.decision2.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Punch</span><strong>{r.meanPunch10.toFixed(1)}</strong></div>
-                <div><span class="eyebrow">Appeal</span><strong>{r.meanAppeal10.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Grok</span><strong>{activeRaw.grok.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Fable</span><strong>{activeRaw.fable.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Astra</span><strong>{activeRaw.astra.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Carbon</span><strong>{activeRaw.carbon.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Dec2</span><strong>{activeRaw.decision2.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Punch</span><strong>{activePunch.toFixed(1)}</strong></div>
+                <div><span class="eyebrow">Appeal</span><strong>{activeAppeal.toFixed(1)}</strong></div>
               </div>
 
               {#if wr && wr.options.length > 0}
@@ -492,14 +548,19 @@
                         <span class="opt-copy">
                           <strong>{opt.flatName}</strong>
                           {#if opt.isOriginal}
-                            <span class="opt-meta mono">Original</span>
+                            <span class="opt-meta mono">
+                              Original · {opt.composite100?.toFixed(1) ?? r.deckComposite100.toFixed(1)} · {(opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
+                            </span>
                           {:else if opt.composite100 !== undefined}
                             <span class="opt-meta mono">
                               {opt.composite100.toFixed(1)}
                               {#if opt.deltaVsOriginal100 !== undefined}
                                 ({opt.deltaVsOriginal100 >= 0 ? '+' : ''}{opt.deltaVsOriginal100.toFixed(1)})
                               {/if}
-                              {#if opt.mechanism} · {opt.mechanism}{/if}
+                              {#if opt.tournamentWinRate !== undefined} · {Math.round(opt.tournamentWinRate)}% win{/if}
+                              {#if opt.minClearanceMm !== undefined} · {opt.minClearanceMm.toFixed(2)}mm{/if}
+                              {#if opt.authorModel} · {opt.authorModel}{/if}
+                              {#if opt.mechanism} · {formatMechanism(opt.mechanism)}{/if}
                             </span>
                           {/if}
                         </span>
@@ -521,17 +582,17 @@
               </label>
 
               <div class="notes-list">
-                {#if r.notes.grok}
-                  <p><strong>Grok 4.7:</strong> {r.notes.grok}</p>
+                {#if activeNotes.grok}
+                  <p><strong>Grok 4.7:</strong> {activeNotes.grok}</p>
                 {/if}
-                {#if r.notes.fable}
-                  <p><strong>Fable 5.2:</strong> {r.notes.fable}</p>
+                {#if activeNotes.fable}
+                  <p><strong>Fable 5.2:</strong> {activeNotes.fable}</p>
                 {/if}
-                {#if r.notes.astra}
-                  <p><strong>Astra 6.3:</strong> {r.notes.astra}</p>
+                {#if activeNotes.astra}
+                  <p><strong>Astra 6.3:</strong> {activeNotes.astra}</p>
                 {/if}
-                {#if r.notes.carbon}
-                  <p><strong>Carbon:</strong> {r.notes.carbon}</p>
+                {#if activeNotes.carbon}
+                  <p><strong>Carbon:</strong> {activeNotes.carbon}</p>
                 {/if}
               </div>
             </div>
@@ -766,6 +827,11 @@
     justify-content: space-between;
     font-size: 11px;
     color: var(--ink-muted);
+  }
+
+  .delta-pos {
+    color: var(--accent-best);
+    font-weight: 600;
   }
 
   .rc-info-col {
