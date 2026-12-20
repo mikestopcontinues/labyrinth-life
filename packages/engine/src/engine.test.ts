@@ -352,4 +352,22 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     expect(getLegalActions(disabledCheck)).toEqual([{ type: 'power-fizzle' }]);
     expect(validateStateInvariants(s)).toEqual([]);
   });
+
+  test('round-trips decoupled ricochet-walls-stop-void hazardMoveMode across TS and WASM', () => {
+    const ruleset = createRuleset({
+      hazardMoveMode: 'ricochet-walls-stop-void',
+      turnOrderMode: 'choice-per-turn',
+    });
+    expect(ruleset.hazardMoveMode).toBe('ricochet-walls-stop-void');
+    let s = runSetupWithAi(createGame({ seed: 'rwsv-wasm-1', playerCount: 2, ruleset }));
+    expect(s.ruleset.hazardMoveMode).toBe('ricochet-walls-stop-void');
+    for (let step = 0; step < 12 && s.phase.kind !== 'game-over'; step++) {
+      const legal = getLegalActions(s);
+      expect(legal.length).toBeGreaterThan(0);
+      const next = applyAction(s, legal[0]!);
+      expect(next.ok).toBe(true);
+      if (next.ok) s = next.value;
+    }
+    expect(validateStateInvariants(s)).toEqual([]);
+  });
 });

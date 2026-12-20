@@ -178,6 +178,22 @@ On Open Table, **Kits 1–3 sit in a statistical tie within 95% CI (`83.34–83.
 
 *(Plus `v7-playmat-9loop` as a 1-click PM9 Companion preset running Kit 2 on the 37-hex 9-loop Play Mat; note for Kit 2 in 2P: `T=18` is a brisk ~15-min duel — play to `19` or `20` for a full-length 2P match.)*
 
+### 5-Gap Full-Matrix Expansion (`633,316` Cumulative Paired CRN Games, `3,385` Exact Configs)
+
+Following Wave 3, five ordered gap-filling waves (`--wave 11..15` in `crates/labyrinth-train/src/v7_lab.rs`) exhausted every unsimulated axis of the 14-Dial Counterfactual Rule Tuner with zero legacy Wave 1A drift and zero stale Move-First `6P` targets:
+
+- **Gap 1 — Decoupled Mechanics (`61` configs @ `N=36`, `15,372` games):**
+  - **`No-Reshuffle` (`SuddenDeathOnly`) on `Choice`:** Virtually zero penalty (`mean Δ = -0.01` pts, `0.0–1.9%` SD with Replace-Hand) — `Choice` finishes cleanly inside 120 cards.
+  - **`Target +1` on Kit 2 (`19/18/16`, unclamped `21 - P`):** Fixes 2P briskness (`21.7t → 26.2t`, `+6.9` Pacing, `0%` SD, raw `85.41` / shrunk `~83.5`).
+  - **`HazardMoveMode::RicochetWallsStopVoid` ("Bounce walls, stop on Void"):** Beats `Stop` `4/4` times when walls penalize (`+2.35` pts; rescues Move-First `+6.92` vs full Ricochet), hurts `Mismatch-Only` (`-4.66`), and ties full `Ricochet` on Kit 2 (`81.03` vs `81.87`) — pure physical-feel choice.
+  - **True 1-Edit `Deviance → Sanctuary + Know-How (RemoveOnly)`:** Drops `-1.16 ± 0.94` pts vs the 2-edit `RemoveAndDraw` buff across 27 matched Choice cells, tying true 1-edit `Know-How → Sanctuary` (`Δ = -0.17 ± 1.22`).
+- **Gap 2 — Complete `{0, -1}³` Hazard Cube (`192` configs @ `N=24`, `32,256` games):** Across all 384 hazard-cube configs, `Mismatch -1` drives punishment sting (`Loss 8.3% → 27.2%`, `Δ -3.08` pts, zero Skill gain); `Dead-End -1` eliminates dead-end dodging (`0.69 → 0.00`) and lifts Arc; `Void -1` cuts Live-Goal Voiding `3×` and makes `Optional-Swap` coherent. Newcomer **`Dead-End Only (0/-1/0) + Auto-Replace`** led coherent Choice corners (`80.97` all-P, `83.53` 4/6P, `100%` gate pass, `#1` Arc `83.3`, `8.3%` Loss, `0.00` DEd), trading `~3×` higher voluntary `0`-pt Void cycling vs `Physical-Only`.
+- **Gap 3 — Expanded Play Mat (`84` configs = `28` remaining Wave 2 configs × `{PM9, PM18, PM0}` @ `N=36`, `21,168` games):** Completes all `36/36` Wave 2 configs across all 4 boards (`0.0%` SD across all 252 runs). Confirms `Choice` is board-invariant (`98–100%` pass across all 4 boards), `Play-Move-Power` mildly improves on Play Mats (`77.69 → 79.04` on `PM0`), and **`Move-First` collapses on 37-hex Play Mats under both `Stop` (`33–60%` pass) and `Ricochet` (`22–33%` pass)** because `ReplaceToDiscard` removes the Sudden Death clock while forcing blind pre-repair movement (`p95 = 111–316t`).
+- **Gaps 4 & 5 — Exact `3,024`-Config Full 3-Turn-Order Factorial (`708` Choice @ `N=24` + `2,180` remaining specs: `4,288` coherent cells @ `N=24` + `2,108` incoherent `0`-pt Void + `Optional-Swap` tail cells @ `N=8` + `56` Move-First `6P` refreshes = `399,856` games):**
+  - **Turn Order (`756` coherent configs / `2,268` cells per Turn Order):** **`Choice Per Turn`** (`79.72`, `96.1%` pass, `32.5t`, `0.3%` SD) beats both `Play-Move-Power` (`73.89`, `81.8%` pass, `43.2t`, `6.6%` SD) and `Move-First` (`73.60`, `81.7%` pass, `36.9t`, `4.6%` SD) by **`+5.8` to `+6.1` pts**.
+  - **Hazard Profile:** **`Physical-Only (0/-1/-1)`** is `#1` across all 3 Turn Orders (`Choice` tied `#1` at `80.83` w/ `100%` pass & `0.00` DEd; top 4/4 cores on `PMP` `76.94–77.77`; top 4/4 cores on `Move-First` `76.35–76.60`).
+  - **Cross-Turn-Order Power Interactions:** Sanctuary lifts fixed turn orders by **`+3.28` pts** (`PMP` `74.96` vs `71.68`; `MF` `74.37` vs `71.09`). On `Move-First`, **`Know-How → Sanctuary` flips ahead of `Deviance → Sanctuary`** (`74.37` / `89.2%` pass vs `73.66` / `79.1%`) because active `Know-How` card deletion inflates pre-move Voids `+67%` (`2.92` vs `1.75`/game). On `Play-Move-Power`, explorer-protecting Sanctuary (`self-and-perim` `74.69` / `perim-inhab` `74.51` vs `perim-only` `73.57`) and `Command (target5)` (`74.77` vs `canon5` `73.20`, `-5.8t`) dominate because end-of-turn shields must protect parked explorers from `Command`/`Charm`. On `Choice`, Kits 1–4 remain unchanged and validated at high CRN precision.
+
 ---
 
 ## 7. Related Project Knowledge Base
