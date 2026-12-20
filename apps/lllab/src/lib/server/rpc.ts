@@ -1,6 +1,8 @@
 'use server';
 
 import { execFile } from 'node:child_process';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   buildLandscapeIndex,
@@ -12,7 +14,7 @@ import {
   loadRoleStudioData,
   loadSimsBundle,
 } from '$lib/server/audienceLoader';
-import { formatBytes } from '$lib/server/dataRoot';
+import { formatBytes, getDataDir } from '$lib/server/dataRoot';
 import { loadJointDataset } from '$lib/server/jointLoader';
 import { loadLoops } from '$lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '$lib/server/manifestLoader';
@@ -254,4 +256,74 @@ export async function evaluateAndAddCustomRole(
     elapsedMs: parsed.elapsedMs ?? 0,
     optionCountOnCard: parsed.optionCountOnCard ?? 0,
   };
+}
+
+export interface RoleExplorerBrowserStateBackup {
+  savedAt?: string;
+  filter?: string;
+  sort?: string;
+  query?: string;
+  viewMode?: string;
+  chosenOption?: Record<string, number>;
+  chosenFlatName?: Record<string, string>;
+  customPrint?: Record<string, string>;
+  queuedMap?: Record<string, boolean>;
+}
+
+export async function saveRoleExplorerBrowserState(
+  payload: unknown,
+): Promise<{ ok: true; skippedEmpty?: boolean; path?: string }> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid browser state payload.');
+  }
+  const p = payload as RoleExplorerBrowserStateBackup;
+  const chosenOption =
+    p.chosenOption && typeof p.chosenOption === 'object' && !Array.isArray(p.chosenOption)
+      ? p.chosenOption
+      : {};
+  const chosenFlatName =
+    p.chosenFlatName && typeof p.chosenFlatName === 'object' && !Array.isArray(p.chosenFlatName)
+      ? p.chosenFlatName
+      : {};
+  const customPrint =
+    p.customPrint && typeof p.customPrint === 'object' && !Array.isArray(p.customPrint)
+      ? p.customPrint
+      : {};
+  const queuedMap =
+    p.queuedMap && typeof p.queuedMap === 'object' && !Array.isArray(p.queuedMap)
+      ? p.queuedMap
+      : {};
+
+  const nonEmptyEntries =
+    Object.keys(chosenOption).length +
+    Object.keys(chosenFlatName).length +
+    Object.keys(customPrint).length +
+    Object.keys(queuedMap).length;
+  if (nonEmptyEntries === 0) {
+    return { ok: true, skippedEmpty: true };
+  }
+
+  const audienceDir = path.join(getDataDir(), 'audience');
+  await mkdir(audienceDir, { recursive: true });
+  const targetPath = path.join(audienceDir, 'user-role-selections-live.json');
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+
+  const body = JSON.stringify(
+    {
+      savedAt: new Date().toISOString(),
+      filter: typeof p.filter === 'string' ? p.filter : undefined,
+      sort: typeof p.sort === 'string' ? p.sort : undefined,
+      query: typeof p.query === 'string' ? p.query : undefined,
+      viewMode: typeof p.viewMode === 'string' ? p.viewMode : undefined,
+      chosenOption,
+      chosenFlatName,
+      customPrint,
+      queuedMap,
+    },
+    null,
+    2,
+  );
+  await writeFile(tmpPath, `${body}\n`, 'utf8');
+  await rename(tmpPath, targetPath);
+  return { ok: true, path: targetPath };
 }

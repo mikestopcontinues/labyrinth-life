@@ -2,6 +2,7 @@ import * as Collapsible from '@kobalte/core/collapsible';
 import * as Dialog from '@kobalte/core/dialog';
 import { revalidate, useSearchParams } from '@solidjs/router';
 import {
+  ArrowUpDown,
   BookOpen,
   Check,
   ChevronRight,
@@ -19,9 +20,11 @@ import {
   createSignal,
   For,
   Match,
+  onCleanup,
   onSettled,
   Show,
   Switch,
+  untrack,
 } from 'solid-js';
 import { cx } from '$lib/client/cx';
 import { readStorage, writeStorage } from '$lib/client/persisted';
@@ -29,7 +32,7 @@ import { getRoleStudioQuery } from '$lib/client/queries';
 import { CardN } from '$lib/components/CardN';
 import { MetricGuideSheet } from '$lib/components/MetricGuideSheet';
 import { POWER_HUES } from '$lib/domain/ruleset';
-import { evaluateAndAddCustomRole } from '$lib/server/rpc';
+import { evaluateAndAddCustomRole, saveRoleExplorerBrowserState } from '$lib/server/rpc';
 import styles from './RolesPage.module.css';
 
 interface ModelScores {
@@ -162,6 +165,7 @@ type FilterKey =
   | 'all'
   | 'writers_room'
   | 'queued'
+  | 'bottom15'
   | 'votes4'
   | 'votes3'
   | 'newly_surfaced'
@@ -169,6 +173,13 @@ type FilterKey =
   | 'top_classic';
 
 type SortKey = 'weakest' | 'strongest' | 'grok_low' | 'fable_low' | 'punch_low' | 'id';
+
+interface BaselineScorePoint {
+  comp: number;
+  grok: number;
+  fable: number;
+  punch: number;
+}
 
 const TIER_LABEL: Record<string, string> = {
   top_classic: 'Top classic',
@@ -183,6 +194,7 @@ const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
   { key: 'all', label: 'All 120' },
   { key: 'writers_room', label: "Writers' Room" },
   { key: 'queued', label: 'Queued' },
+  { key: 'bottom15', label: 'Bottom 15' },
   { key: 'votes4', label: '4/4 Consensus' },
   { key: 'votes3', label: '3/4 Votes' },
   { key: 'newly_surfaced', label: 'Newly Surfaced' },
@@ -249,6 +261,10 @@ export default function RolesPage() {
   const [evaluatingByCard, setEvaluatingByCard] = createSignal<Record<string, boolean>>({});
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
+  const [baselineSortSnapshot, setBaselineSortSnapshot] = createSignal<Record<
+    string,
+    BaselineScorePoint
+  > | null>(null);
 
   onSettled(() => {
     const parsed = readStorage<{
@@ -302,6 +318,141 @@ export default function RolesPage() {
       writeStorage(STORAGE_KEY, state);
     },
   );
+
+  // Mirror non-empty browser selections to disk (debounced 400ms) so work is never lost.
+  createEffect(
+    () => ({
+      h: hydratedStorage(),
+      chosenOption: chosenOption(),
+      chosenFlatName: chosenFlatName(),
+      customPrint: customPrint(),
+      queuedMap: queuedMap(),
+    }),
+    ({ h, chosenOption: co, chosenFlatName: cf, customPrint: cp, queuedMap: qm }) => {
+      if (!h) return;
+      const total =
+        Object.keys(co).length +
+        Object.keys(cf).length +
+        Object.keys(cp).length +
+        Object.keys(qm).length;
+      if (total === 0) return;
+      const payload = {
+        filter: untrack(() => filter()),
+        sort: untrack(() => sort()),
+        query: untrack(() => query()),
+        viewMode: untrack(() => viewMode()),
+        chosenOption: co,
+        chosenFlatName: cf,
+        customPrint: cp,
+        queuedMap: qm,
+      };
+      const timer = setTimeout(() => {
+        void saveRoleExplorerBrowserState(payload).catch(() => {});
+      }, 400);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+
+  function liveScorePoint(r: RoleItem): BaselineScorePoint {
+    const opt = activeOption(r);
+    return {
+      comp: opt?.composite100 ?? r.deckComposite100,
+      grok: opt?.raw10?.grok ?? r.raw10.grok,
+      fable: opt?.raw10?.fable ?? r.raw10.fable,
+      punch: opt?.meanPunch10 ?? r.meanPunch10,
+    };
+  }
+
+  function refreshBaselineSortSnapshot() {
+    const snap: Record<string, BaselineScorePoint> = {};
+    for (const r of untrack(() => roles())) {
+      snap[r.id] = untrack(() => liveScorePoint(r));
+    }
+    setBaselineSortSnapshot(snap);
+  }
+
+  // Initialize snapshot once after localStorage hydration + roles load (never mid-click).
+  createEffect(
+    () => ({ h: hydratedStorage(), hasRoles: roles().length > 0 }),
+    ({ h, hasRoles }) => {
+      if (!h || !hasRoles) return;
+      if (untrack(() => baselineSortSnapshot()) === null) {
+        refreshBaselineSortSnapshot();
+      }
+    },
+  );
+
+  function snapshotPoint(r: RoleItem): BaselineScorePoint {
+    const snap = baselineSortSnapshot();
+    const hit = snap?.[r.id];
+    if (hit) return hit;
+    return {
+      comp: r.deckComposite100,
+      grok: r.raw10.grok,
+      fable: r.raw10.fable,
+      punch: r.meanPunch10,
+    };
+  }
+
+  function handleFilterChange(next: FilterKey) {
+    refreshBaselineSortSnapshot();
+    setFilter(next);
+  }
+
+  function handleSortChange(next: SortKey) {
+    refreshBaselineSortSnapshot();
+    setSort(next);
+  }
+
+  const isSortStale = createMemo(() => {
+    const snap = baselineSortSnapshot();
+    if (!snap) return false;
+    for (const r of roles()) {
+      const s = snap[r.id];
+      if (!s) continue;
+      const live = liveScorePoint(r);
+      if (Math.abs(live.comp - s.comp) > 0.05) return true;
+    }
+    return false;
+  });
+
+  const baselineRankMap = createMemo(() => {
+    const list = [...roles()];
+    list.sort((a, b) => {
+      const diff = snapshotPoint(b).comp - snapshotPoint(a).comp;
+      if (Math.abs(diff) > 1e-6) return diff;
+      return a.deckRank - b.deckRank || a.id.localeCompare(b.id);
+    });
+    const map = new Map<string, number>();
+    list.forEach((r, idx) => map.set(r.id, idx + 1));
+    return map;
+  });
+
+  const bottom15Ids = createMemo(() => {
+    const list = [...roles()];
+    list.sort((a, b) => {
+      const diff = snapshotPoint(a).comp - snapshotPoint(b).comp;
+      if (Math.abs(diff) > 1e-6) return diff;
+      return b.deckRank - a.deckRank || a.id.localeCompare(b.id);
+    });
+    return new Set(list.slice(0, 15).map((r) => r.id));
+  });
+
+  const baselineSummary = createMemo(() => {
+    const list = roles();
+    if (list.length === 0) return { upgradedCount: 0, meanComp: 0 };
+    let upgradedCount = 0;
+    let sum = 0;
+    const cp = customPrint();
+    for (const r of list) {
+      const opt = activeOption(r);
+      if ((opt && !opt.isOriginal) || Object.hasOwn(cp, r.id)) {
+        upgradedCount += 1;
+      }
+      sum += opt?.composite100 ?? r.deckComposite100;
+    }
+    return { upgradedCount, meanComp: sum / list.length };
+  });
 
   function isQueued(r: RoleItem): boolean {
     const qm = queuedMap();
@@ -418,10 +569,12 @@ export default function RolesPage() {
     const wrMap = writersRoomMap();
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
+    const b15 = bottom15Ids();
     return {
       all: list.length,
       writers_room: list.filter((r) => wrMap.has(r.id)).length,
       queued: list.filter((r) => isQueued(r)).length,
+      bottom15: b15.size,
       votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
       votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
       newly_surfaced: list.filter((r) => ns.has(r.id)).length,
@@ -437,10 +590,12 @@ export default function RolesPage() {
     const wrMap = writersRoomMap();
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
+    const b15 = bottom15Ids();
 
     const list = roles().filter((r) => {
       if (f === 'writers_room' && !wrMap.has(r.id)) return false;
       if (f === 'queued' && !isQueued(r)) return false;
+      if (f === 'bottom15' && !b15.has(r.id)) return false;
       if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
       if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
       if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
@@ -455,17 +610,19 @@ export default function RolesPage() {
 
     const sorted = [...list];
     sorted.sort((a, b) => {
+      const sa = snapshotPoint(a);
+      const sb = snapshotPoint(b);
       switch (s) {
         case 'weakest':
-          return b.deckRank - a.deckRank;
+          return sa.comp - sb.comp || b.deckRank - a.deckRank;
         case 'strongest':
-          return a.deckRank - b.deckRank;
+          return sb.comp - sa.comp || a.deckRank - b.deckRank;
         case 'grok_low':
-          return a.raw10.grok - b.raw10.grok;
+          return sa.grok - sb.grok || sa.comp - sb.comp;
         case 'fable_low':
-          return a.raw10.fable - b.raw10.fable;
+          return sa.fable - sb.fable || sa.comp - sb.comp;
         case 'punch_low':
-          return a.meanPunch10 - b.meanPunch10;
+          return sa.punch - sb.punch || sa.comp - sb.comp;
         case 'id':
           return a.id.localeCompare(b.id);
       }
@@ -554,6 +711,12 @@ export default function RolesPage() {
                   </Show>
                 </span>
               </Show>
+              <Show when={baselineSummary().upgradedCount > 0}>
+                <span class="mark-tag">
+                  Baseline · {baselineSummary().upgradedCount} upgraded · mean{' '}
+                  {baselineSummary().meanComp.toFixed(1)}
+                </span>
+              </Show>
             </div>
             <div class={styles.headActions}>
               <button type="button" class="btn" onClick={() => setGuideOpen(true)}>
@@ -575,7 +738,7 @@ export default function RolesPage() {
                 <button
                   type="button"
                   class={cx('btn', filter() === fc.key && 'btn-active')}
-                  onClick={() => setFilter(fc.key)}
+                  onClick={() => handleFilterChange(fc.key)}
                 >
                   <span>{fc.label}</span>
                   <span class={`mono ${styles.chipCount}`}>{counts()[fc.key]}</span>
@@ -603,7 +766,7 @@ export default function RolesPage() {
               class={styles.sel}
               aria-label="Sort roles"
               value={sort()}
-              onChange={(e) => setSort(e.currentTarget.value as SortKey)}
+              onChange={(e) => handleSortChange(e.currentTarget.value as SortKey)}
             >
               <option value="weakest">Weakest first (#120 → #1)</option>
               <option value="strongest">Strongest first (#1 → #120)</option>
@@ -612,6 +775,16 @@ export default function RolesPage() {
               <option value="punch_low">Lowest phrasing punch</option>
               <option value="id">Canonical ID</option>
             </select>
+
+            <button
+              type="button"
+              class={cx('btn', styles.rerankBtn, isSortStale() && 'btn-active')}
+              onClick={refreshBaselineSortSnapshot}
+              title="Re-sort cards using current working baseline scores"
+            >
+              <ArrowUpDown size={12} strokeWidth={1.8} />
+              <span>Re-rank</span>
+            </button>
 
             <div class={styles.segToggle} role="group" aria-label="View mode">
               <button
@@ -860,7 +1033,7 @@ export default function RolesPage() {
                       const currentOpt = () => activeOption(r);
                       return (
                         <tr>
-                          <td class="num mono">{r.deckRank}</td>
+                          <td class="num mono">{baselineRankMap().get(r.id) ?? r.deckRank}</td>
                           <td class="mono">{r.id}</td>
                           <td>
                             <strong>{activeText(r).replaceAll('\n', ' ')}</strong>
@@ -1050,9 +1223,19 @@ export default function RolesPage() {
                     >
                       <header class={styles.rcHead}>
                         <div class={styles.rcIdRow}>
-                          <span class={`mono ${styles.rcRank}`}>#{r.deckRank}</span>
+                          <span class={`mono ${styles.rcRank}`}>
+                            #{baselineRankMap().get(r.id) ?? r.deckRank}
+                          </span>
                           <span class={`mono ${styles.rcId}`}>{r.id}</span>
                           <span class="mark-tag">{TIER_LABEL[r.tier] ?? r.tier}</span>
+                          <Show
+                            when={
+                              Boolean(currentOpt() && !currentOpt()!.isOriginal) ||
+                              Object.hasOwn(customPrint(), r.id)
+                            }
+                          >
+                            <span class="mark-tag mark-tag-select">Baseline</span>
+                          </Show>
                           <Show when={r.iterateVotesOutOf4 >= 2}>
                             <span class="mark-tag mark-tag-caution">
                               {r.iterateVotesOutOf4}/4 iterate
