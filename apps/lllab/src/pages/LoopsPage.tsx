@@ -158,7 +158,12 @@ export default function LoopsPage() {
                       <span>
                         Best Combined <strong>{entry.topJoint5!.toFixed(2)}</strong>
                         <Show when={entry.topJoint5Ci90}>
-                          {(ci) => ` [${ci()[0].toFixed(1)}–${ci()[1].toFixed(1)}]`}
+                          {(ci) => (
+                            <>
+                              {' '}
+                              [{ci()[0].toFixed(1)}–{ci()[1].toFixed(1)}]
+                            </>
+                          )}
                         </Show>
                       </span>
                     </Show>
@@ -215,7 +220,7 @@ export default function LoopsPage() {
                           <a
                             href={paths.tuner({
                               key: bk(),
-                              epoch: entry.epoch === 'v9-bayesian' ? 'v9' : undefined,
+                              epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                             })}
                             class="btn btn-active"
                           >
@@ -225,7 +230,7 @@ export default function LoopsPage() {
                       </Show>
                       <a
                         href={paths.tuner({
-                          epoch: entry.epoch === 'v9-bayesian' ? 'v9' : undefined,
+                          epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                         })}
                         class="btn"
                       >

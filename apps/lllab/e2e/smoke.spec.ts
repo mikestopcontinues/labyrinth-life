@@ -45,7 +45,7 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   await page.getByRole('button', { name: '2–6P', exact: true }).click();
   await expect(page).toHaveURL(/ai=eb5/);
 
-  // 3. Tuner (/tuner?ai=eb5) — URL param hydration + DialLadder + on-demand ConfigDetail
+  // 3. Tuner (/tuner?ai=eb5) — URL param hydration + DialLadder + interactive controls + epoch switch
   await page.goto('/tuner?ai=eb5');
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
@@ -53,11 +53,16 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   const tunerCanvas = page.locator('canvas').first();
   await expect(tunerCanvas).toBeVisible();
 
+  // Verify interactive Tuner controls work (regression guard against undefined RPC arg halt)
+  await page.getByRole('button', { name: 'Pin as baseline' }).click();
+  await expect(page).toHaveURL(/base=/);
+
   // Click a 1-edit neighbor row in the neighborhood table to trigger on-demand detail fetch
   const neighborRow = page.locator('table.ledger tbody tr').first();
   await expect(neighborRow).toBeVisible();
   await neighborRow.click();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeEnabled();
 
   // 4. Loops (/loops)
   await page.goto('/loops');
@@ -101,9 +106,27 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   );
   expect(hasHorizontalOverflow).toBe(false);
 
-  // Return to Bottom 15 for token & localStorage persistence checks
+  // Return to Bottom 15 for scroll/DOM stability, token, and localStorage persistence checks
   await page.goto('/sims/roles?filter=bottom15');
   await expect(roleCards).toHaveCount(15);
+
+  // Verify manual liveSync refresh preserves mounted card DOM nodes & scroll position
+  const stability = await page.evaluate(async () => {
+    const articles = [...document.querySelectorAll('article')];
+    const target = articles[5];
+    if (!target) return { connected: false, drift: 9999 };
+    target.scrollIntoView({ block: 'center' });
+    await new Promise((r) => setTimeout(r, 80));
+    const before = window.scrollY;
+    const refreshBtn = document.querySelector<HTMLButtonElement>(
+      'button[title="Check for fresh data updates"]',
+    );
+    refreshBtn?.click();
+    await new Promise((r) => setTimeout(r, 700));
+    return { connected: target.isConnected, drift: Math.abs(window.scrollY - before) };
+  });
+  expect(stability.connected).toBe(true);
+  expect(stability.drift).toBeLessThan(10);
 
   const tokens = await page.evaluate(() => {
     const cs = getComputedStyle(document.documentElement);

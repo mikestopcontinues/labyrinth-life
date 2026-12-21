@@ -4,8 +4,17 @@ import * as v from 'valibot';
 
 const ManifestPingSchema = v.object({
   fingerprint: v.string(),
+  rulesFingerprint: v.optional(v.string()),
+  audienceFingerprint: v.optional(v.string()),
+  pagesFingerprint: v.optional(v.string()),
   updatedAt: v.nullable(v.string()),
 });
+
+export interface DomainFingerprints {
+  readonly rules?: string;
+  readonly audience?: string;
+  readonly pages?: string;
+}
 
 export type SyncStatus = 'synced' | 'checking' | 'updated' | 'offline';
 
@@ -15,6 +24,9 @@ class LiveSyncController {
   private readonly statusSig = createSignal<SyncStatus>('synced');
   private readonly lastCheckedSig = createSignal<string | null>(null);
 
+  private rulesFp = '';
+  private audienceFp = '';
+  private pagesFp = '';
   private timer: ReturnType<typeof setInterval> | null = null;
   private active = false;
 
@@ -34,10 +46,13 @@ class LiveSyncController {
     return this.lastCheckedSig[0]();
   }
 
-  seed(fingerprint: string, updatedAt: string | null): void {
+  seed(fingerprint: string, updatedAt: string | null, domains?: DomainFingerprints): void {
     if (!this.fingerprintSig[0]()) {
       this.fingerprintSig[1](fingerprint);
       this.updatedAtSig[1](updatedAt);
+      if (domains?.rules) this.rulesFp = domains.rules;
+      if (domains?.audience) this.audienceFp = domains.audience;
+      if (domains?.pages) this.pagesFp = domains.pages;
     }
   }
 
@@ -81,11 +96,36 @@ class LiveSyncController {
         }),
       );
       const prev = this.fingerprintSig[0]();
+      const prevRules = this.rulesFp;
+      const prevAudience = this.audienceFp;
+      const prevPages = this.pagesFp;
+      const nextRules = data.rulesFingerprint ?? '';
+      const nextAudience = data.audienceFingerprint ?? '';
+      const nextPages = data.pagesFingerprint ?? '';
+
+      this.rulesFp = nextRules;
+      this.audienceFp = nextAudience;
+      this.pagesFp = nextPages;
+
       if (forceReload || (prev && data.fingerprint !== prev)) {
         this.fingerprintSig[1](data.fingerprint);
         this.updatedAtSig[1](data.updatedAt);
         this.statusSig[1]('updated');
-        revalidate();
+        if (forceReload || (!prevRules && !prevAudience && !prevPages)) {
+          revalidate();
+        } else {
+          const keys: string[] = ['lllab:manifest'];
+          if (nextRules !== prevRules) {
+            keys.push('lllab:frontier', 'lllab:tuner', 'lllab:loops');
+          }
+          if (nextAudience !== prevAudience) {
+            keys.push('lllab:sims', 'lllab:roles', 'lllab:icons');
+          }
+          if (nextPages !== prevPages) {
+            keys.push('lllab:page');
+          }
+          revalidate(keys);
+        }
         setTimeout(() => {
           if (this.statusSig[0]() === 'updated') this.statusSig[1]('synced');
         }, 2500);

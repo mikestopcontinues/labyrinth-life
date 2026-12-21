@@ -89,7 +89,7 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
 
 export default function TunerPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.tuner);
-  const requestedEpoch = createMemo<DatasetEpoch | undefined>(() => searchParams.epoch);
+  const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getTunerQuery(requestedEpoch()));
 
   const initialKey = createMemo(() => {
@@ -104,6 +104,8 @@ export default function TunerPage() {
     const ik = initialKey();
     const idx = index();
     if (ik && idx.byKey.has(ik)) return ik;
+    const topBayesKey = data().bayesianRun?.topConfigKey;
+    if (topBayesKey && idx.byKey.has(topBayesKey)) return topBayesKey;
     const records = data().records;
     const w3 = records.find(
       (r) =>
@@ -151,6 +153,25 @@ export default function TunerPage() {
     }
     if (searchParams.key && idx.byKey.has(searchParams.key)) {
       setSelectedKey(searchParams.key);
+      const linked = idx.byKey.get(searchParams.key);
+      if (linked) {
+        setFilter((prev) => ({
+          ...prev,
+          boardFilter:
+            !searchParams.board &&
+            prev.boardFilter !== 'all' &&
+            prev.boardFilter !== linked.axes.board
+              ? 'all'
+              : prev.boardFilter,
+          turnOrderFilter:
+            !searchParams.turn &&
+            prev.turnOrderFilter !== 'all' &&
+            prev.turnOrderFilter !== linked.axes.turn_order
+              ? 'all'
+              : prev.turnOrderFilter,
+          minAvgN: !searchParams.minN && prev.minAvgN > linked.ai.avgN ? 0 : prev.minAvgN,
+        }));
+      }
     }
     if (searchParams.base && idx.byKey.has(searchParams.base)) {
       setBaselineKey(searchParams.base);

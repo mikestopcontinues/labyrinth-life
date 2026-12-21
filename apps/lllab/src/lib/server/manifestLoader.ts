@@ -10,9 +10,14 @@ import {
 } from '~/lib/domain/schemas';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
 
+const IGNORED_AUDIENCE_FILES = new Set(['user-role-selections-live.json']);
+
 export interface ResolvedManifest {
   readonly dataDir: string;
   readonly fingerprint: string;
+  readonly rulesFingerprint: string;
+  readonly audienceFingerprint: string;
+  readonly pagesFingerprint: string;
   readonly updatedAt: string | null;
   readonly datasets: readonly (ManifestDataset & {
     size: number | null;
@@ -25,7 +30,9 @@ export interface ResolvedManifest {
 export async function loadManifest(): Promise<ResolvedManifest> {
   const dir = getDataDir();
   const rootFiles = await listJsonFiles(dir);
-  const audienceFiles = await listJsonFiles(path.join(dir, 'audience'));
+  const audienceFiles = (await listJsonFiles(path.join(dir, 'audience'))).filter(
+    (f) => !IGNORED_AUDIENCE_FILES.has(f.name),
+  );
   const pageFiles = await listJsonFiles(path.join(dir, 'pages'));
 
   const manifestPath = safeResolve(dir, 'manifest.json');
@@ -98,12 +105,13 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
-  const fingerprintParts = [
-    ...rootFiles.map((f) => `${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`),
-    ...audienceFiles.map((f) => `a/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`),
-    ...pageFiles.map((f) => `p/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`),
-  ];
-  const fingerprint = fingerprintParts.join('|') || 'empty';
+  const rulesParts = rootFiles.map((f) => `${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
+  const audienceParts = audienceFiles.map((f) => `a/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
+  const pageParts = pageFiles.map((f) => `p/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
+  const rulesFingerprint = rulesParts.join('|') || 'empty';
+  const audienceFingerprint = audienceParts.join('|') || 'empty';
+  const pagesFingerprint = pageParts.join('|') || 'empty';
+  const fingerprint = [...rulesParts, ...audienceParts, ...pageParts].join('|') || 'empty';
 
   const latestMtime =
     [...rootFiles, ...audienceFiles, ...pageFiles]
@@ -114,6 +122,9 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   return {
     dataDir: dir,
     fingerprint,
+    rulesFingerprint,
+    audienceFingerprint,
+    pagesFingerprint,
     updatedAt: manifestRes?.data.updatedAt ?? latestMtime,
     datasets: [...datasetsMap.values()],
     pages: [...pagesMap.values()],

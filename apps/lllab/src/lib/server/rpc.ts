@@ -21,9 +21,10 @@ export async function fetchManifest() {
   return loadManifest();
 }
 
-export async function fetchFrontierData(epoch?: DatasetEpoch) {
+export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
+  const resolvedEpoch = epoch ?? undefined;
   const [joint, loops, sims] = await Promise.all([
-    loadJointDataset(epoch),
+    loadJointDataset(resolvedEpoch),
     loadLoops(),
     loadSimsBundle(),
   ]);
@@ -31,7 +32,7 @@ export async function fetchFrontierData(epoch?: DatasetEpoch) {
   if (!joint) {
     return {
       ready: false as const,
-      epoch: epoch ?? 'v7',
+      epoch: resolvedEpoch ?? 'v7',
       availableEpochs: [] as DatasetEpoch[],
       bayesianRun: null,
       loops: loops?.loops ?? null,
@@ -133,12 +134,13 @@ export async function fetchFrontierData(epoch?: DatasetEpoch) {
   };
 }
 
-export async function fetchTunerData(epoch?: DatasetEpoch) {
-  const joint = await loadJointDataset(epoch);
+export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
+  const resolvedEpoch = epoch ?? undefined;
+  const joint = await loadJointDataset(resolvedEpoch);
   if (!joint) {
     return {
       ready: false as const,
-      epoch: epoch ?? 'v7',
+      epoch: resolvedEpoch ?? 'v7',
       availableEpochs: [] as DatasetEpoch[],
       bayesianRun: null,
       model: null,
@@ -186,9 +188,9 @@ export async function fetchTunerData(epoch?: DatasetEpoch) {
 
 export async function fetchConfigDetails(
   keys: readonly string[],
-  epoch?: DatasetEpoch,
+  epoch: DatasetEpoch | null = null,
 ): Promise<Record<string, JointConfigDetail>> {
-  const joint = await loadJointDataset(epoch);
+  const joint = await loadJointDataset(epoch ?? undefined);
   if (!joint) return {};
   const out: Record<string, JointConfigDetail> = {};
   for (const k of keys.slice(0, 24)) {

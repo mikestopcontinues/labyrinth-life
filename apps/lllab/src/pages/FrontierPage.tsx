@@ -21,6 +21,7 @@ import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
 import {
+  aiMetricValue,
   AUDIENCE_LENSES,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
@@ -52,7 +53,7 @@ const FrontierStorageSchema = v.object({
 
 export default function FrontierPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths);
-  const requestedEpoch = createMemo<DatasetEpoch | undefined>(() => searchParams.epoch);
+  const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
   const [excludeZeroTension, setExcludeZeroTension] = createSignal(
@@ -347,7 +348,7 @@ export default function FrontierPage() {
                     baseline={baselineRecord()}
                     detail={detailFor(rec().key)}
                     baselineDetail={detailFor(baselineRecord()?.key)}
-                    exploreHref={paths.tuner({ key: rec().key })}
+                    exploreHref={paths.tuner({ key: rec().key, epoch: d().epoch })}
                   />
                 )}
               </Show>
@@ -365,8 +366,21 @@ export default function FrontierPage() {
                     <tr>
                       <th>#</th>
                       <th>Ruleset</th>
-                      <th class="num" title="Adjusted AI balance across 2, 4, and 6 players">
-                        AI (2·4·6P)
+                      <th
+                        class="num"
+                        title={
+                          aiMode() === 'eb5'
+                            ? 'Adjusted AI balance across all five player counts (2P–6P)'
+                            : aiMode() === 'raw'
+                              ? 'Unadjusted average AI score'
+                              : 'Adjusted AI balance across 2, 4, and 6 players'
+                        }
+                      >
+                        {aiMode() === 'eb5'
+                          ? 'AI (2–6P)'
+                          : aiMode() === 'raw'
+                            ? 'AI (Raw)'
+                            : 'AI (2·4·6P)'}
                       </th>
                       <th class="num" title="Unadjusted average AI score">
                         Unadj
@@ -393,7 +407,7 @@ export default function FrontierPage() {
                           <td class="mono">{i() + 1}</td>
                           <td>{r.label}</td>
                           <td class="num">
-                            <strong>{r.ai.eb246.toFixed(2)}</strong>
+                            <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
                           </td>
                           <td class="num">{r.ai.raw.toFixed(1)}</td>
                           <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>{r.ai.avgN}</td>

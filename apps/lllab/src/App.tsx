@@ -59,11 +59,17 @@ function AppShell(props: { children?: JSX.Element }) {
   createEffect(
     () => {
       const m = manifest();
-      return { fp: m.fingerprint, ua: m.updatedAt };
+      return {
+        fp: m.fingerprint,
+        ua: m.updatedAt,
+        rules: m.rulesFingerprint,
+        audience: m.audienceFingerprint,
+        pages: m.pagesFingerprint,
+      };
     },
-    ({ fp, ua }) => {
+    ({ fp, ua, rules, audience, pages }) => {
       untrack(() => {
-        liveSync.seed(fp, ua);
+        liveSync.seed(fp, ua, { rules, audience, pages });
         liveSync.start(8000);
       });
       return () => liveSync.stop();

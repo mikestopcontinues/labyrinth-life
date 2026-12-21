@@ -246,6 +246,7 @@ export default function RolesPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.sims.roles);
 
   const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
+  const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
   const newlySurfacedIds = createMemo(
     () =>
       new Set(
@@ -299,6 +300,7 @@ export default function RolesPage() {
     string,
     BaselineScorePoint
   > | null>(null);
+  const [queuedSnapshot, setQueuedSnapshot] = createSignal<ReadonlySet<string> | null>(null);
 
   onSettled(() => {
     const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
@@ -312,16 +314,24 @@ export default function RolesPage() {
       if (parsed.customPrint) setCustomPrint(parsed.customPrint);
     }
 
-    if (searchParams.filter) setFilter(searchParams.filter);
+    const hasFocusParam = Boolean(searchParams.focus && searchParams.focus.length > 0);
+    if (searchParams.filter) {
+      setFilter(searchParams.filter);
+    } else if (hasFocusParam) {
+      // Explicit ?focus=... link from another page should never be hidden by a stale localStorage filter.
+      setFilter('all');
+    }
     if (searchParams.sort) setSort(searchParams.sort);
     const resolvedView =
       searchParams.view ??
-      (parsed?.viewMode === 'gradient' && (searchParams.filter || searchParams.focus)
+      (hasFocusParam
         ? 'grid'
-        : parsed?.viewMode);
+        : parsed?.viewMode === 'gradient' && searchParams.filter
+          ? 'grid'
+          : parsed?.viewMode);
     if (resolvedView) setViewMode(resolvedView);
-    if (searchParams.focus && searchParams.focus.length > 0) {
-      setQuery(searchParams.focus);
+    if (hasFocusParam) {
+      setQuery(searchParams.focus!);
     }
     setHydratedStorage(true);
   });
@@ -411,10 +421,13 @@ export default function RolesPage() {
 
   function refreshBaselineSortSnapshot() {
     const snap: Record<string, BaselineScorePoint> = {};
+    const qSet = new Set<string>();
     for (const r of untrack(() => roles())) {
       snap[r.id] = untrack(() => liveScorePoint(r));
+      if (untrack(() => isQueued(r))) qSet.add(r.id);
     }
     setBaselineSortSnapshot(snap);
+    setQueuedSnapshot(qSet);
   }
 
   // Initialize snapshot once after localStorage hydration + roles load (never mid-click).
@@ -645,10 +658,11 @@ export default function RolesPage() {
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
     const b15 = bottom15Ids();
+    const qSnap = queuedSnapshot();
 
     const list = roles().filter((r) => {
       if (f === 'writers_room' && !wrMap.has(r.id)) return false;
-      if (f === 'queued' && !isQueued(r)) return false;
+      if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
       if (f === 'bottom15' && !b15.has(r.id)) return false;
       if (f === 'mythic_nonhuman' && !isNonHumanOntology(r.ontology)) return false;
       if (f === 'pop_mythic' && r.worldLayer !== 'diegetic_labyrinth_lore') return false;
@@ -658,8 +672,9 @@ export default function RolesPage() {
       if (f === 'vindicated' && !vi.has(r.id)) return false;
       if (f === 'top_classic' && r.tier !== 'top_classic') return false;
       if (q) {
+        const currentCopy = untrack(() => activeText(r));
         const hay =
-          `${r.id} ${r.flatName} ${r.powers.join(' ')} ${activeText(r)} ${r.ontology ?? ''} ${r.worldLayer ?? ''}`.toLowerCase();
+          `${r.id} ${r.flatName} ${r.powers.join(' ')} ${r.printName} ${currentCopy} ${r.ontology ?? ''} ${r.worldLayer ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -690,6 +705,9 @@ export default function RolesPage() {
     });
     return sorted;
   });
+
+  // Stable primitive string IDs so <For> preserves card DOM nodes, textarea focus, open folds, and scroll across data refreshes.
+  const filteredIds = createMemo(() => filtered().map((r) => r.id));
 
   const exportPayload = createMemo(() => {
     const list = roles();
@@ -939,7 +957,10 @@ export default function RolesPage() {
                     {(r) => {
                       const currentOpt = () => activeOption(r);
                       return (
-                        <tr>
+                        <tr
+                          onClick={() => inspectCardFromFrontier(r.id)}
+                          title={`Click to open ${r.flatName} in Cards view`}
+                        >
                           <td class="num mono">{baselineRankMap().get(r.id) ?? r.deckRank}</td>
                           <td class="mono">{r.id}</td>
                           <td>
@@ -1002,375 +1023,407 @@ export default function RolesPage() {
 
           <Match when={viewMode() === 'grid'}>
             <div class={styles.roleGrid}>
-              <For each={filtered()}>
-                {(r) => {
-                  const wr = () => cardOptionsEntry(r.id);
-                  const allSortedOpts = createMemo(() => {
-                    const entry = wr();
-                    if (!entry) return [] as { opt: WritersRoomOption; displayRank: number }[];
-                    const seen = new Set<number>();
-                    const merged: WritersRoomOption[] = [];
-                    for (const opt of [...entry.options, ...(entry.priorOptions ?? [])]) {
-                      if (seen.has(opt.optionNumber)) continue;
-                      seen.add(opt.optionNumber);
-                      merged.push(opt);
-                    }
-                    merged.sort(
-                      (a, b) =>
-                        (b.composite100 ?? r.deckComposite100) -
-                          (a.composite100 ?? r.deckComposite100) || a.optionNumber - b.optionNumber,
-                    );
-                    return merged.map((opt, idx) => ({ opt, displayRank: idx + 1 }));
-                  });
-                  const topSix = () => allSortedOpts().slice(0, 6);
-                  const additional = () => allSortedOpts().slice(6);
-                  const isAdditionalOpen = () => Boolean(priorFoldOpen()[r.id]);
-                  const currentOpt = () => activeOption(r);
-                  const selectedOpt = () => currentOpt()?.optionNumber ?? chosenOption()[r.id] ?? 1;
-                  const selectedAdditionalItem = () =>
-                    additional().find((item) => item.opt.optionNumber === selectedOpt()) ?? null;
-                  const OptionRow = (props: {
-                    item: { opt: WritersRoomOption; displayRank: number };
-                    isAdditional?: boolean;
-                  }) => (
-                    <button
-                      type="button"
-                      class={cx(
-                        styles.optBtn,
-                        props.isAdditional && styles.optBtnPrior,
-                        selectedOpt() === props.item.opt.optionNumber && styles.isSel,
-                      )}
-                      onClick={() => selectOption(r, props.item.opt)}
-                    >
-                      <span class={`mono ${styles.optNum}`}>#{props.item.displayRank}</span>
-                      <span class={styles.optCopy}>
-                        <span class={styles.optTitleLine}>
-                          <strong>{props.item.opt.flatName}</strong>
-                          <Show when={props.item.opt.isOriginal}>
-                            <span class={`${styles.optOrigPill} mono`}>Original</span>
-                          </Show>
-                          <Show when={props.item.opt.isCoordinateAscentOptimal}>
-                            <span class={`${styles.optPill} mono`}>Top Pick</span>
-                          </Show>
-                          <Show when={props.item.opt.isUserCustom}>
-                            <span class={`${styles.optCustomPill} mono`}>Custom</span>
-                          </Show>
-                        </span>
-                        <Show
-                          when={props.item.opt.isOriginal}
-                          fallback={
-                            <Show when={props.item.opt.composite100 !== undefined}>
-                              <span class={`${styles.optMeta} mono`}>
-                                {props.item.opt.composite100!.toFixed(1)}
-                                <Show when={props.item.opt.deltaVsOriginal100 !== undefined}>
-                                  {' '}
-                                  <span
-                                    class={
-                                      props.item.opt.deltaVsOriginal100! >= 0
-                                        ? 'delta-pos'
-                                        : 'delta-neg'
-                                    }
-                                  >
-                                    ({props.item.opt.deltaVsOriginal100! >= 0 ? '+' : ''}
-                                    {props.item.opt.deltaVsOriginal100!.toFixed(1)})
-                                  </span>
-                                </Show>
-                                <Show when={props.item.opt.minClearanceMm !== undefined}>
-                                  {` · ${props.item.opt.minClearanceMm!.toFixed(2)}mm`}
-                                </Show>
-                              </span>
-                            </Show>
-                          }
-                        >
-                          <span class={`${styles.optMeta} mono`}>
-                            {(props.item.opt.composite100 ?? r.deckComposite100).toFixed(1)} ·{' '}
-                            {(props.item.opt.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
-                          </span>
-                        </Show>
-                      </span>
-                    </button>
-                  );
-                  const liveText = () => activeText(r);
-                  const queued = () => isQueued(r);
-                  const activeRaw = () => {
-                    const opt = currentOpt();
-                    return {
-                      grok: opt?.raw10?.grok ?? r.raw10.grok,
-                      fable: opt?.raw10?.fable ?? r.raw10.fable,
-                      astra: opt?.raw10?.astra ?? r.raw10.astra,
-                      carbon: opt?.raw10?.carbon ?? r.raw10.carbon,
-                      decision2: opt?.raw10?.decision2 ?? r.raw10.decision2,
-                    };
-                  };
-                  const activePunch = () => currentOpt()?.meanPunch10 ?? r.meanPunch10;
-                  const activeAppeal = () => currentOpt()?.meanAppeal10 ?? r.meanAppeal10;
-                  const activeComp = () => currentOpt()?.composite100 ?? r.deckComposite100;
-                  const activeClr = () => currentOpt()?.minClearanceMm ?? r.minClearanceMm;
-                  const activeDelta = () => {
-                    const opt = currentOpt();
-                    return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
-                  };
-                  const activeNotes = () => currentOpt()?.notes ?? r.notes;
-                  const isEvaluating = () => Boolean(evaluatingByCard()[r.id]);
-                  const evalError = () => evalErrorByCard()[r.id] ?? null;
-                  const hasModifiedText = () => {
-                    const cp = customPrint();
-                    if (!Object.hasOwn(cp, r.id) || cp[r.id] === undefined) return false;
-                    const trimmed = liveText().trim();
-                    if (!trimmed) return false;
-                    const baselinePrint = (currentOpt()?.printName ?? r.printName).trim();
-                    return trimmed !== baselinePrint;
-                  };
-                  const canEvaluate = () => !isEvaluating() && hasModifiedText();
-
+              <For each={filteredIds()}>
+                {(roleId) => {
+                  const role = createMemo(() => roleById().get(roleId));
                   return (
-                    <article class={cx('plate', styles.roleCard, queued() && styles.isQueued)}>
-                      <header class={styles.rcHead}>
-                        <div class={styles.rcIdRow}>
-                          <span class={`mono ${styles.rcRank}`}>
-                            #{baselineRankMap().get(r.id) ?? r.deckRank}
-                          </span>
-                          <span class={`mono ${styles.rcId}`}>{r.id}</span>
-                          <span class="mark-tag">{TIER_LABEL[r.tier] ?? r.tier}</span>
-                          <Show when={isNonHumanOntology(r.ontology)}>
-                            <span
-                              class={cx(
-                                'mark-tag',
-                                ONTOLOGY_BADGE[r.ontology ?? '']?.tone === 'select' &&
-                                  'mark-tag-select',
-                                ONTOLOGY_BADGE[r.ontology ?? '']?.tone === 'caution' &&
-                                  'mark-tag-caution',
-                              )}
-                            >
-                              {ONTOLOGY_BADGE[r.ontology ?? '']?.label ?? formatSlug(r.ontology)}
-                            </span>
-                          </Show>
-                          <Show when={r.worldLayer === 'diegetic_labyrinth_lore'}>
-                            <span class="mark-tag">Labyrinth Lore</span>
-                          </Show>
-                          <Show
-                            when={
-                              Boolean(currentOpt() && !currentOpt()!.isOriginal) ||
-                              Object.hasOwn(customPrint(), r.id)
-                            }
+                    <Show when={role()}>
+                      {(r) => {
+                        const wr = () => cardOptionsEntry(roleId);
+                        const allSortedOpts = createMemo(() => {
+                          const entry = wr();
+                          if (!entry)
+                            return [] as { opt: WritersRoomOption; displayRank: number }[];
+                          const seen = new Set<number>();
+                          const merged: WritersRoomOption[] = [];
+                          for (const opt of [...entry.options, ...(entry.priorOptions ?? [])]) {
+                            if (seen.has(opt.optionNumber)) continue;
+                            seen.add(opt.optionNumber);
+                            merged.push(opt);
+                          }
+                          const baseComp = r().deckComposite100;
+                          merged.sort(
+                            (a, b) =>
+                              (b.composite100 ?? baseComp) - (a.composite100 ?? baseComp) ||
+                              a.optionNumber - b.optionNumber,
+                          );
+                          return merged.map((opt, idx) => ({ opt, displayRank: idx + 1 }));
+                        });
+                        const topSix = () => allSortedOpts().slice(0, 6);
+                        const additional = () => allSortedOpts().slice(6);
+                        const isAdditionalOpen = () => Boolean(priorFoldOpen()[roleId]);
+                        const currentOpt = () => activeOption(r());
+                        const selectedOpt = () =>
+                          currentOpt()?.optionNumber ?? chosenOption()[roleId] ?? 1;
+                        const selectedAdditionalItem = () =>
+                          additional().find((item) => item.opt.optionNumber === selectedOpt()) ??
+                          null;
+                        const OptionRow = (props: {
+                          item: { opt: WritersRoomOption; displayRank: number };
+                          isAdditional?: boolean;
+                        }) => (
+                          <button
+                            type="button"
+                            class={cx(
+                              styles.optBtn,
+                              props.isAdditional && styles.optBtnPrior,
+                              selectedOpt() === props.item.opt.optionNumber && styles.isSel,
+                            )}
+                            onClick={() => selectOption(r(), props.item.opt)}
                           >
-                            <span class="mark-tag mark-tag-select">Edited</span>
-                          </Show>
-                          <Show when={r.iterateVotesOutOf4 >= 2}>
-                            <span class="mark-tag mark-tag-caution">
-                              {r.iterateVotesOutOf4}/4 flagged
-                            </span>
-                          </Show>
-                          <Show when={r.wasInInitial18Clinic}>
-                            <span class="mark-tag mark-tag-select">original 18</span>
-                          </Show>
-                        </div>
-                        <label class={styles.queueToggle}>
-                          <input
-                            id={`queue-${r.id}`}
-                            name={`queue-${r.id}`}
-                            type="checkbox"
-                            checked={queued()}
-                            onChange={() => toggleQueue(r)}
-                          />
-                          <span>Queue</span>
-                        </label>
-                      </header>
-
-                      <div class={styles.rcBody}>
-                        <div class={styles.rcSvgCol}>
-                          <div class={styles.svgFrame}>
-                            <CardSvg
-                              roleText={liveText()}
-                              powers={r.powers}
-                              clipId={`role-${r.id}`}
-                              microRoundScale={1}
-                              corridorFill={CARD_N_CORRIDOR_COLOR}
-                            />
-                          </div>
-                          <div class={`${styles.svgMeta} mono`}>
-                            <span title="Minimum text clearance from card edges">
-                              Margin <strong>{activeClr().toFixed(2)}mm</strong>
-                            </span>
-                            <Show when={r.inhabitableAgency10 !== undefined}>
-                              <span title="How fun and natural this character is to play as (out of 10)">
-                                Playability <strong>{r.inhabitableAgency10!.toFixed(1)}</strong>
+                            <span class={`mono ${styles.optNum}`}>#{props.item.displayRank}</span>
+                            <span class={styles.optCopy}>
+                              <span class={styles.optTitleLine}>
+                                <strong>{props.item.opt.flatName}</strong>
+                                <Show when={props.item.opt.isOriginal}>
+                                  <span class={`${styles.optOrigPill} mono`}>Original</span>
+                                </Show>
+                                <Show when={props.item.opt.isCoordinateAscentOptimal}>
+                                  <span class={`${styles.optPill} mono`}>Top Pick</span>
+                                </Show>
+                                <Show when={props.item.opt.isUserCustom}>
+                                  <span class={`${styles.optCustomPill} mono`}>Custom</span>
+                                </Show>
                               </span>
-                            </Show>
-                            <span title="Overall blended role quality score (out of 100)">
-                              Score <strong>{activeComp().toFixed(1)}</strong>
-                              <Show when={activeDelta() !== undefined}>
-                                {' '}
-                                <span class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
-                                  ({activeDelta()! >= 0 ? '+' : ''}
-                                  {activeDelta()!.toFixed(1)})
+                              <Show
+                                when={props.item.opt.isOriginal}
+                                fallback={
+                                  <Show when={props.item.opt.composite100 !== undefined}>
+                                    <span class={`${styles.optMeta} mono`}>
+                                      {props.item.opt.composite100!.toFixed(1)}
+                                      <Show when={props.item.opt.deltaVsOriginal100 !== undefined}>
+                                        {' '}
+                                        <span
+                                          class={
+                                            props.item.opt.deltaVsOriginal100! >= 0
+                                              ? 'delta-pos'
+                                              : 'delta-neg'
+                                          }
+                                        >
+                                          ({props.item.opt.deltaVsOriginal100! >= 0 ? '+' : ''}
+                                          {props.item.opt.deltaVsOriginal100!.toFixed(1)})
+                                        </span>
+                                      </Show>
+                                      <Show when={props.item.opt.minClearanceMm !== undefined}>
+                                        {` · ${props.item.opt.minClearanceMm!.toFixed(2)}mm`}
+                                      </Show>
+                                    </span>
+                                  </Show>
+                                }
+                              >
+                                <span class={`${styles.optMeta} mono`}>
+                                  {(props.item.opt.composite100 ?? r().deckComposite100).toFixed(1)}{' '}
+                                  ·{' '}
+                                  {(props.item.opt.minClearanceMm ?? r().minClearanceMm).toFixed(2)}
+                                  mm
                                 </span>
                               </Show>
                             </span>
-                          </div>
-                        </div>
+                          </button>
+                        );
+                        const liveText = () => activeText(r());
+                        const queued = () => isQueued(r());
+                        const activeRaw = () => {
+                          const opt = currentOpt();
+                          const cur = r();
+                          return {
+                            grok: opt?.raw10?.grok ?? cur.raw10.grok,
+                            fable: opt?.raw10?.fable ?? cur.raw10.fable,
+                            astra: opt?.raw10?.astra ?? cur.raw10.astra,
+                            carbon: opt?.raw10?.carbon ?? cur.raw10.carbon,
+                            decision2: opt?.raw10?.decision2 ?? cur.raw10.decision2,
+                          };
+                        };
+                        const activePunch = () => currentOpt()?.meanPunch10 ?? r().meanPunch10;
+                        const activeAppeal = () => currentOpt()?.meanAppeal10 ?? r().meanAppeal10;
+                        const activeComp = () => currentOpt()?.composite100 ?? r().deckComposite100;
+                        const activeClr = () => currentOpt()?.minClearanceMm ?? r().minClearanceMm;
+                        const activeDelta = () => {
+                          const opt = currentOpt();
+                          return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
+                        };
+                        const activeNotes = () => currentOpt()?.notes ?? r().notes;
+                        const isEvaluating = () => Boolean(evaluatingByCard()[roleId]);
+                        const evalError = () => evalErrorByCard()[roleId] ?? null;
+                        const hasModifiedText = () => {
+                          const cp = customPrint();
+                          if (!Object.hasOwn(cp, roleId) || cp[roleId] === undefined) return false;
+                          const trimmed = liveText().trim();
+                          if (!trimmed) return false;
+                          const baselinePrint = (currentOpt()?.printName ?? r().printName).trim();
+                          return trimmed !== baselinePrint;
+                        };
+                        const canEvaluate = () => !isEvaluating() && hasModifiedText();
 
-                        <div class={styles.rcInfoCol}>
-                          <div class={`${styles.scoreGrid} mono`}>
-                            <div>
-                              <span class="eyebrow">Grok</span>
-                              <strong>{activeRaw().grok.toFixed(1)}</strong>
-                            </div>
-                            <div>
-                              <span class="eyebrow">Fable</span>
-                              <strong>{activeRaw().fable.toFixed(1)}</strong>
-                            </div>
-                            <div>
-                              <span class="eyebrow">Astra</span>
-                              <strong>{activeRaw().astra.toFixed(1)}</strong>
-                            </div>
-                            <div>
-                              <span class="eyebrow">Carbon</span>
-                              <strong>{activeRaw().carbon.toFixed(1)}</strong>
-                            </div>
-                            <div title="Playtest / player-appeal decision model score">
-                              <span class="eyebrow">Playtest</span>
-                              <strong>{activeRaw().decision2.toFixed(1)}</strong>
-                            </div>
-                            <div>
-                              <span class="eyebrow">Punch</span>
-                              <strong>{activePunch().toFixed(1)}</strong>
-                            </div>
-                            <div>
-                              <span class="eyebrow">Appeal</span>
-                              <strong>{activeAppeal().toFixed(1)}</strong>
-                            </div>
-                          </div>
+                        return (
+                          <article
+                            class={cx('plate', styles.roleCard, queued() && styles.isQueued)}
+                          >
+                            <header class={styles.rcHead}>
+                              <div class={styles.rcIdRow}>
+                                <span class={`mono ${styles.rcRank}`}>
+                                  #{baselineRankMap().get(roleId) ?? r().deckRank}
+                                </span>
+                                <span class={`mono ${styles.rcId}`}>{roleId}</span>
+                                <span class="mark-tag">{TIER_LABEL[r().tier] ?? r().tier}</span>
+                                <Show when={isNonHumanOntology(r().ontology)}>
+                                  <span
+                                    class={cx(
+                                      'mark-tag',
+                                      ONTOLOGY_BADGE[r().ontology ?? '']?.tone === 'select' &&
+                                        'mark-tag-select',
+                                      ONTOLOGY_BADGE[r().ontology ?? '']?.tone === 'caution' &&
+                                        'mark-tag-caution',
+                                    )}
+                                  >
+                                    {ONTOLOGY_BADGE[r().ontology ?? '']?.label ??
+                                      formatSlug(r().ontology)}
+                                  </span>
+                                </Show>
+                                <Show when={r().worldLayer === 'diegetic_labyrinth_lore'}>
+                                  <span class="mark-tag">Labyrinth Lore</span>
+                                </Show>
+                                <Show
+                                  when={
+                                    Boolean(currentOpt() && !currentOpt()!.isOriginal) ||
+                                    Object.hasOwn(customPrint(), roleId)
+                                  }
+                                >
+                                  <span class="mark-tag mark-tag-select">Edited</span>
+                                </Show>
+                                <Show when={r().iterateVotesOutOf4 >= 2}>
+                                  <span class="mark-tag mark-tag-caution">
+                                    {r().iterateVotesOutOf4}/4 flagged
+                                  </span>
+                                </Show>
+                                <Show when={r().wasInInitial18Clinic}>
+                                  <span class="mark-tag mark-tag-select">original 18</span>
+                                </Show>
+                              </div>
+                              <label class={styles.queueToggle}>
+                                <input
+                                  id={`queue-${roleId}`}
+                                  name={`queue-${roleId}`}
+                                  type="checkbox"
+                                  checked={queued()}
+                                  onChange={() => toggleQueue(r())}
+                                />
+                                <span>Queue</span>
+                              </label>
+                            </header>
 
-                          <Show when={allSortedOpts().length > 0}>
-                            <div class={styles.optPicker}>
-                              <span class="eyebrow">
-                                {additional().length > 0
-                                  ? 'Role Suggestions · Top 6 by Rating'
-                                  : 'Role Suggestions'}
-                              </span>
-                              <div class={styles.optList}>
-                                <For each={topSix()}>{(item) => <OptionRow item={item} />}</For>
+                            <div class={styles.rcBody}>
+                              <div class={styles.rcSvgCol}>
+                                <div class={styles.svgFrame}>
+                                  <CardSvg
+                                    roleText={liveText()}
+                                    powers={r().powers}
+                                    clipId={`role-${roleId}`}
+                                    microRoundScale={1}
+                                    corridorFill={CARD_N_CORRIDOR_COLOR}
+                                  />
+                                </div>
+                                <div class={`${styles.svgMeta} mono`}>
+                                  <span title="Minimum text clearance from card edges">
+                                    Margin <strong>{activeClr().toFixed(2)}mm</strong>
+                                  </span>
+                                  <Show when={r().inhabitableAgency10 !== undefined}>
+                                    <span title="How fun and natural this character is to play as (out of 10)">
+                                      Playability{' '}
+                                      <strong>{r().inhabitableAgency10!.toFixed(1)}</strong>
+                                    </span>
+                                  </Show>
+                                  <span title="Overall blended role quality score (out of 100)">
+                                    Score <strong>{activeComp().toFixed(1)}</strong>
+                                    <Show when={activeDelta() !== undefined}>
+                                      {' '}
+                                      <span class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                        ({activeDelta()! >= 0 ? '+' : ''}
+                                        {activeDelta()!.toFixed(1)})
+                                      </span>
+                                    </Show>
+                                  </span>
+                                </div>
                               </div>
 
-                              <Show when={additional().length > 0}>
-                                <Collapsible.Root
-                                  class={styles.priorFold}
-                                  open={isAdditionalOpen()}
-                                  onOpenChange={(open) =>
-                                    setPriorFoldOpen((prev) => ({ ...prev, [r.id]: open }))
-                                  }
-                                >
-                                  <Collapsible.Trigger class={styles.priorTrigger}>
-                                    <ChevronRight
-                                      size={12}
-                                      strokeWidth={1.9}
-                                      class={styles.priorChevron}
-                                    />
-                                    <span>Additional Suggestions ({additional().length})</span>
-                                  </Collapsible.Trigger>
-                                  <Collapsible.Content class={styles.priorContent}>
+                              <div class={styles.rcInfoCol}>
+                                <div class={`${styles.scoreGrid} mono`}>
+                                  <div>
+                                    <span class="eyebrow">Grok</span>
+                                    <strong>{activeRaw().grok.toFixed(1)}</strong>
+                                  </div>
+                                  <div>
+                                    <span class="eyebrow">Fable</span>
+                                    <strong>{activeRaw().fable.toFixed(1)}</strong>
+                                  </div>
+                                  <div>
+                                    <span class="eyebrow">Astra</span>
+                                    <strong>{activeRaw().astra.toFixed(1)}</strong>
+                                  </div>
+                                  <div>
+                                    <span class="eyebrow">Carbon</span>
+                                    <strong>{activeRaw().carbon.toFixed(1)}</strong>
+                                  </div>
+                                  <div title="Playtest / player-appeal decision model score">
+                                    <span class="eyebrow">Playtest</span>
+                                    <strong>{activeRaw().decision2.toFixed(1)}</strong>
+                                  </div>
+                                  <div>
+                                    <span class="eyebrow">Punch</span>
+                                    <strong>{activePunch().toFixed(1)}</strong>
+                                  </div>
+                                  <div>
+                                    <span class="eyebrow">Appeal</span>
+                                    <strong>{activeAppeal().toFixed(1)}</strong>
+                                  </div>
+                                </div>
+
+                                <Show when={allSortedOpts().length > 0}>
+                                  <div class={styles.optPicker}>
+                                    <span class="eyebrow">
+                                      {additional().length > 0
+                                        ? 'Role Suggestions · Top 6 by Rating'
+                                        : 'Role Suggestions'}
+                                    </span>
                                     <div class={styles.optList}>
-                                      <For each={additional()}>
-                                        {(item) => <OptionRow item={item} isAdditional />}
+                                      <For each={topSix()}>
+                                        {(item) => <OptionRow item={item} />}
                                       </For>
                                     </div>
-                                  </Collapsible.Content>
-                                </Collapsible.Root>
 
-                                <Show when={!isAdditionalOpen() ? selectedAdditionalItem() : null}>
-                                  {(pinned) => (
-                                    <div class={styles.pinnedAdditional}>
-                                      <OptionRow item={pinned()} />
-                                    </div>
-                                  )}
+                                    <Show when={additional().length > 0}>
+                                      <Collapsible.Root
+                                        class={styles.priorFold}
+                                        open={isAdditionalOpen()}
+                                        onOpenChange={(open) =>
+                                          setPriorFoldOpen((prev) => ({ ...prev, [roleId]: open }))
+                                        }
+                                      >
+                                        <Collapsible.Trigger class={styles.priorTrigger}>
+                                          <ChevronRight
+                                            size={12}
+                                            strokeWidth={1.9}
+                                            class={styles.priorChevron}
+                                          />
+                                          <span>
+                                            Additional Suggestions ({additional().length})
+                                          </span>
+                                        </Collapsible.Trigger>
+                                        <Collapsible.Content class={styles.priorContent}>
+                                          <div class={styles.optList}>
+                                            <For each={additional()}>
+                                              {(item) => <OptionRow item={item} isAdditional />}
+                                            </For>
+                                          </div>
+                                        </Collapsible.Content>
+                                      </Collapsible.Root>
+
+                                      <Show
+                                        when={!isAdditionalOpen() ? selectedAdditionalItem() : null}
+                                      >
+                                        {(pinned) => (
+                                          <div class={styles.pinnedAdditional}>
+                                            <OptionRow item={pinned()} />
+                                          </div>
+                                        )}
+                                      </Show>
+                                    </Show>
+                                  </div>
                                 </Show>
-                              </Show>
-                            </div>
-                          </Show>
 
-                          <div class={styles.editorBox}>
-                            <div class={styles.editorHead}>
-                              <label for={`copy-${r.id}`} class="eyebrow">
-                                Card text (press Enter for line breaks)
-                              </label>
-                              <button
-                                type="button"
-                                class={cx('btn', styles.evalBtn, canEvaluate() && 'btn-active')}
-                                disabled={!canEvaluate()}
-                                title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
-                                onClick={() => void handleEvaluateCustom(r)}
-                              >
-                                <Show
-                                  when={isEvaluating()}
-                                  fallback={
-                                    <>
-                                      <Sparkles size={11} strokeWidth={1.8} />
-                                      <span>Evaluate &amp; Add</span>
-                                    </>
-                                  }
-                                >
-                                  <LoaderCircle size={11} strokeWidth={2} class={styles.spinIcon} />
-                                  <span>Evaluating 5 models…</span>
-                                </Show>
-                              </button>
-                            </div>
-                            <textarea
-                              id={`copy-${r.id}`}
-                              name={`copy-${r.id}`}
-                              rows={Math.max(1, liveText().split('\n').length)}
-                              disabled={isEvaluating()}
-                              value={liveText()}
-                              onInput={(e) => updateCustomText(r.id, e.currentTarget.value)}
-                              onKeyDown={(e) => {
-                                if (
-                                  (e.metaKey || e.ctrlKey) &&
-                                  e.key === 'Enter' &&
-                                  canEvaluate()
-                                ) {
-                                  e.preventDefault();
-                                  void handleEvaluateCustom(r);
-                                }
-                              }}
-                            />
-                            <Show when={evalError()}>
-                              {(err) => <p class={styles.evalError}>{err()}</p>}
-                            </Show>
-                          </div>
+                                <div class={styles.editorBox}>
+                                  <div class={styles.editorHead}>
+                                    <label for={`copy-${roleId}`} class="eyebrow">
+                                      Card text (press Enter for line breaks)
+                                    </label>
+                                    <button
+                                      type="button"
+                                      class={cx(
+                                        'btn',
+                                        styles.evalBtn,
+                                        canEvaluate() && 'btn-active',
+                                      )}
+                                      disabled={!canEvaluate()}
+                                      title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
+                                      onClick={() => void handleEvaluateCustom(r())}
+                                    >
+                                      <Show
+                                        when={isEvaluating()}
+                                        fallback={
+                                          <>
+                                            <Sparkles size={11} strokeWidth={1.8} />
+                                            <span>Evaluate &amp; Add</span>
+                                          </>
+                                        }
+                                      >
+                                        <LoaderCircle
+                                          size={11}
+                                          strokeWidth={2}
+                                          class={styles.spinIcon}
+                                        />
+                                        <span>Evaluating 5 models…</span>
+                                      </Show>
+                                    </button>
+                                  </div>
+                                  <textarea
+                                    id={`copy-${roleId}`}
+                                    name={`copy-${roleId}`}
+                                    rows={Math.max(1, liveText().split('\n').length)}
+                                    disabled={isEvaluating()}
+                                    value={liveText()}
+                                    onInput={(e) => updateCustomText(roleId, e.currentTarget.value)}
+                                    onKeyDown={(e) => {
+                                      if (
+                                        (e.metaKey || e.ctrlKey) &&
+                                        e.key === 'Enter' &&
+                                        canEvaluate()
+                                      ) {
+                                        e.preventDefault();
+                                        void handleEvaluateCustom(r());
+                                      }
+                                    }}
+                                  />
+                                  <Show when={evalError()}>
+                                    {(err) => <p class={styles.evalError}>{err()}</p>}
+                                  </Show>
+                                </div>
 
-                          <div class={styles.notesList}>
-                            <Show when={activeNotes().grok}>
-                              {(n) => (
-                                <p>
-                                  <strong>Grok 4.7:</strong> {n()}
-                                </p>
-                              )}
-                            </Show>
-                            <Show when={activeNotes().fable}>
-                              {(n) => (
-                                <p>
-                                  <strong>Fable 5.2:</strong> {n()}
-                                </p>
-                              )}
-                            </Show>
-                            <Show when={activeNotes().astra}>
-                              {(n) => (
-                                <p>
-                                  <strong>Astra 6.3:</strong> {n()}
-                                </p>
-                              )}
-                            </Show>
-                            <Show when={activeNotes().carbon}>
-                              {(n) => (
-                                <p>
-                                  <strong>Carbon:</strong> {n()}
-                                </p>
-                              )}
-                            </Show>
-                          </div>
-                        </div>
-                      </div>
-                    </article>
+                                <div class={styles.notesList}>
+                                  <Show when={activeNotes().grok}>
+                                    {(n) => (
+                                      <p>
+                                        <strong>Grok 4.7:</strong> {n()}
+                                      </p>
+                                    )}
+                                  </Show>
+                                  <Show when={activeNotes().fable}>
+                                    {(n) => (
+                                      <p>
+                                        <strong>Fable 5.2:</strong> {n()}
+                                      </p>
+                                    )}
+                                  </Show>
+                                  <Show when={activeNotes().astra}>
+                                    {(n) => (
+                                      <p>
+                                        <strong>Astra 6.3:</strong> {n()}
+                                      </p>
+                                    )}
+                                  </Show>
+                                  <Show when={activeNotes().carbon}>
+                                    {(n) => (
+                                      <p>
+                                        <strong>Carbon:</strong> {n()}
+                                      </p>
+                                    )}
+                                  </Show>
+                                </div>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      }}
+                    </Show>
                   );
                 }}
               </For>

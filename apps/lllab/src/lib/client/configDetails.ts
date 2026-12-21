@@ -11,20 +11,20 @@ const cacheKey = (epoch: DatasetEpoch | undefined, key: string) => `${epoch ?? '
 export function useConfigDetails(
   getInitial: () => Readonly<Record<string, JointConfigDetail>>,
   getWantedKeys: () => readonly (string | null | undefined)[],
-  getEpoch?: () => DatasetEpoch | undefined,
+  getEpoch?: () => DatasetEpoch | null | undefined,
 ): (key: string | null | undefined) => JointConfigDetail | null {
   const [extra, setExtra] = createSignal<Record<string, JointConfigDetail>>({});
   const inFlight = new Set<string>();
 
   const lookup = (key: string | null | undefined): JointConfigDetail | null => {
     if (!key) return null;
-    const ep = getEpoch?.();
+    const ep = getEpoch?.() ?? undefined;
     return extra()[cacheKey(ep, key)] ?? getInitial()[key] ?? null;
   };
 
   createEffect(
     () => {
-      const ep = getEpoch?.();
+      const ep = getEpoch?.() ?? undefined;
       const initial = getInitial();
       const loaded = extra();
       const missing: string[] = [];
@@ -39,7 +39,7 @@ export function useConfigDetails(
     ({ ep, missing }) => {
       if (missing.length === 0 || typeof window === 'undefined') return;
       for (const k of missing) inFlight.add(cacheKey(ep, k));
-      void fetchConfigDetails(missing, ep)
+      void fetchConfigDetails(missing, ep ?? null)
         .then((fetched) => {
           setExtra((prev) => {
             const next = { ...prev };

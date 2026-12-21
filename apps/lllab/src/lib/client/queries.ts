@@ -13,10 +13,13 @@ import {
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
 export const getFrontierQuery = query(
-  (epoch?: DatasetEpoch) => fetchFrontierData(epoch),
+  (epoch: DatasetEpoch | null = null) => fetchFrontierData(epoch),
   'lllab:frontier',
 );
-export const getTunerQuery = query((epoch?: DatasetEpoch) => fetchTunerData(epoch), 'lllab:tuner');
+export const getTunerQuery = query(
+  (epoch: DatasetEpoch | null = null) => fetchTunerData(epoch),
+  'lllab:tuner',
+);
 export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
 export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');
