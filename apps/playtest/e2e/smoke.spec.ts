@@ -70,13 +70,20 @@ test('loads deck via URL params, places card via snap slot, runs AlphaZero AI tu
   await expect(page.getByText(/Turn 1 ·/)).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('ol li').first()).toBeVisible();
 
-  // 9. Navigate to Balance Lab via real <a href> link and return while preserving board state
+  // 9. Navigate to Balance Lab via real <a href> link, run a 4-game Worker batch, and return
   const labLink = page.getByRole('link', { name: 'Balance Lab' });
   await expect(labLink).toHaveAttribute('href', /\/lab\?/);
   await labLink.click();
 
   await expect(page).toHaveURL(/\/lab\?/);
   await expect(page.getByRole('heading', { name: 'Headless Balance Lab' })).toBeVisible();
+
+  // Run a fast 4-game batch in the dedicated Web Worker and verify both A & B summaries render
+  const gamesInput = page.getByLabel('Games');
+  await gamesInput.fill('4');
+  await page.getByRole('button', { name: 'Run Batch' }).click();
+  await expect(page.getByText(/4\/4 \(\d+ms\)/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('columnheader', { name: 'Win % (B)' })).toBeVisible();
 
   const closeLabLink = page.getByRole('link', { name: 'Close Balance Lab' });
   await closeLabLink.click();
@@ -111,6 +118,52 @@ test('executes full AlphaZero v8 FiLM MCTS gameplay turns via seats URL param wi
   // Watch two AlphaZero Novice agents complete setup and play through Turn 1 into Turn 2+
   await expect(page.getByText(/Turn [2-9]\b/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(/Board [3-9]/)).toBeVisible();
+
+  // Verify v8 Kit 1 card-face overrides are active right inside rendered Card_N SVGs
+  // (Deviance -> SANCTUARY, Luck -> draw 3, keep 3, Command -> other picks forks)
+  const svgTexts = await page.locator('svg text').allTextContents();
+  expect(svgTexts).not.toContain('DEVIANCE');
+  expect(svgTexts).not.toContain('swap cards');
+  expect(svgTexts).not.toContain('replace hand');
+  const hasKit1Override =
+    svgTexts.includes('SANCTUARY') ||
+    svgTexts.includes('draw 3, keep 3') ||
+    svgTexts.includes('other picks forks');
+  expect(hasKit1Override).toBe(true);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('runs AlphaZero Club (48 Gumbel sims) inside Web Worker without blocking UI or errors', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  await page.goto('/?seed=smoke-az-club&kit=v8-kit3-max-bgg-open&players=2&ai=az-club&speed=fast');
+
+  await expect(page.getByText('Setup 1/3 · Choose Goal', { exact: true })).toBeVisible();
+
+  // Verify Kit 3 (Know-How -> SANCTUARY) never renders printed KNOW-HOW on Card_N SVG faces
+  const kit3SvgTexts = await page.locator('svg text').allTextContents();
+  expect(kit3SvgTexts).not.toContain('KNOW-HOW');
+
+  // Human picks Goal card, triggering AlphaZero Club AI turn off-thread in the Web Worker
+  const handButtons = page.locator('section button').filter({ has: page.locator('svg') });
+  await handButtons.first().click();
+
+  // AlphaZero Club finishes its goal selection and hands control back for Setup 2/3
+  await expect(page.getByText('Setup 2/3 · Place Starting Card')).toBeVisible({ timeout: 30_000 });
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

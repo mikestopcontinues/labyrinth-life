@@ -1,8 +1,6 @@
 import {
   applyAction,
-  chooseAiAction,
   coordKey,
-  createAiRng,
   createGame,
   flipFacing,
   getActingPlayerIndex,
@@ -33,13 +31,18 @@ import {
 import { CardSvg, PowerPill, SeatDot } from '@labyrinth-life/ui';
 import { useLocation, useNavigate, useSearchParams } from '@solidjs/router';
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import * as v from 'valibot';
 import styles from './App.module.css';
 import { HexBoard, type PlacementPreview, type TileHighlight } from './components/HexBoard';
 import { SetupModal, type SetupResult } from './components/SetupModal';
 import ui from './components/ui.module.css';
 import { BoardReturnHrefContext, paths } from './router';
+import {
+  getActivePowerCopy,
+  getCardFacePowerOverrides,
+  getPowerPillLabel,
+} from './rulesetCardCopy';
 import {
   buildPlayersFromSearch,
   getPlaytestConfigKey,
@@ -50,6 +53,7 @@ import {
   toEdgeIdx,
   type AiSpeed,
 } from './search';
+import { getAiWorkerClient, isAbortError } from './worker/aiWorkerClient';
 
 const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   slow: 650,
@@ -105,103 +109,6 @@ const cycleRotation = (valid: readonly EdgeIdx[], current: EdgeIdx, delta: 1 | -
 };
 
 const pluralSteps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
-
-const getSanctuaryCopy = (
-  mode: RulesetConfig['sanctuaryMode'],
-): { readonly blurb: string; readonly description: string } => {
-  switch (mode) {
-    case 'self-and-perimeter':
-      return {
-        blurb: 'Sanctuary: shield self & 7-card ring',
-        description:
-          'Protect your explorer from movement/rotation AND protect the 7-card neighborhood around you until your next turn.',
-      };
-    case 'perimeter-and-inhabitants':
-      return {
-        blurb: 'Sanctuary: shield 7-card ring & explorers',
-        description:
-          'Protect the 7-card neighborhood around you AND every explorer standing inside it until your next turn.',
-      };
-    case 'perimeter-only':
-      return {
-        blurb: 'Sanctuary: shield 7-card ring',
-        description:
-          'Protect the 7-card neighborhood around your explorer from card mutations until your next turn.',
-      };
-    case 'self-only':
-      return {
-        blurb: 'Sanctuary: shield self',
-        description: 'Protect your explorer from opponent powers until your next turn.',
-      };
-    default:
-      return {
-        blurb: 'Sanctuary: shield self OR ring',
-        description:
-          'Choose to protect your explorer or the 7-card neighborhood around you until your next turn.',
-      };
-  }
-};
-
-const getActivePowerCopy = (
-  power: PowerName,
-  rs: RulesetConfig,
-): { readonly label: string; readonly blurb: string; readonly description: string } => {
-  const base = POWER_META[power];
-  if (power === 'know-how') {
-    if (rs.knowHowMode === 'sanctuary') {
-      const s = getSanctuaryCopy(rs.sanctuaryMode);
-      return { label: 'KNOW-HOW → SANCTUARY', ...s };
-    }
-    if (rs.knowHowMode === 'remove-and-draw') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: 'Remove card & draw 1 (keep 3)',
-        description: 'Remove an unoccupied board card, then draw 1 card and trim down to 3.',
-      };
-    }
-  }
-  if (power === 'deviance' && rs.devianceMode === 'sanctuary') {
-    const s = getSanctuaryCopy(rs.sanctuaryMode);
-    return { label: 'DEVIANCE → SANCTUARY', ...s };
-  }
-  if (power === 'luck') {
-    if (rs.luckMode === 'draw2-keep3') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: 'Draw 2, keep 3',
-        description: 'Draw 2 cards from the deck, then discard back down to 3 cards.',
-      };
-    }
-    if (rs.luckMode === 'draw3-keep3') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: 'Draw 3, keep 3',
-        description: 'Draw 3 cards from the deck, then discard back down to 3 cards.',
-      };
-    }
-  }
-  if (power === 'command') {
-    if (rs.commandMode === 'positional-only') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: `Move foe ${rs.commandSteps} steps (no hazard penalties)`,
-        description: `Move another player ${rs.commandSteps} steps without hazard penalties (matches still score).`,
-      };
-    }
-    if (rs.commandController === 'target-player') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: `Move foe ${rs.commandSteps} (target picks forks)`,
-        description: `Choose an opponent to move ${rs.commandSteps} steps; they choose their own turns at forks.`,
-      };
-    }
-  }
-  return {
-    label: base.name.toUpperCase(),
-    blurb: base.blurb,
-    description: base.description,
-  };
-};
 
 export function App(props: { readonly children?: JSX.Element }) {
   const [search, setSearch] = useSearchParams(paths);
@@ -266,6 +173,7 @@ export function App(props: { readonly children?: JSX.Element }) {
   const [history, setHistory] = createSignal<GameState[]>([]);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>(initialConfig.speed);
+  const [aiThinking, setAiThinking] = createSignal(false);
   const [showSetup, setShowSetup] = createSignal(false);
   const [setupDraftSeed, setSetupDraftSeed] = createSignal(initialConfig.seed);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
@@ -335,7 +243,29 @@ export function App(props: { readonly children?: JSX.Element }) {
     null,
   );
 
-  let aiRng = createAiRng(`ui-ai:${initialConfig.seed}`);
+  let aiTurnSeq = 0;
+  let aiReqSeq = 0;
+  let activeAiController: AbortController | null = null;
+  let disposed = false;
+
+  const abortInFlightAi = () => {
+    if (activeAiController) {
+      activeAiController.abort();
+      activeAiController = null;
+    }
+  };
+
+  const cancelInFlightAi = () => {
+    abortInFlightAi();
+    setAiThinking(false);
+  };
+
+  onCleanup(() => {
+    disposed = true;
+    abortInFlightAi();
+  });
+
+  const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(state().ruleset));
 
   const clearDrafts = () => {
     setSelectedSlot(null);
@@ -349,6 +279,7 @@ export function App(props: { readonly children?: JSX.Element }) {
   };
 
   const applyGameConfig = async (cfg: SetupResult, syncUrl: boolean) => {
+    cancelInFlightAi();
     const deck = await fetchOrStoreDeck(cfg.seed);
     const nextKey = getPlaytestConfigKey({
       seed: cfg.seed,
@@ -360,7 +291,7 @@ export function App(props: { readonly children?: JSX.Element }) {
     setSeed(cfg.seed);
     setPlayerConfigs(cfg.players);
     setRuleset(cfg.ruleset);
-    aiRng = createAiRng(`ui-ai:${cfg.seed}`);
+    aiTurnSeq = 0;
     setHistory([]);
     setState(
       createGame({
@@ -547,6 +478,7 @@ export function App(props: { readonly children?: JSX.Element }) {
   };
 
   const handleUndo = () => {
+    cancelInFlightAi();
     const h = history();
     if (h.length === 0) return;
 
@@ -582,12 +514,51 @@ export function App(props: { readonly children?: JSX.Element }) {
     setShowSetup(true);
   };
 
-  const stepAiOnce = () => {
+  const stepAiOnce = async () => {
+    if (aiThinking()) return;
     const curr = state();
     const actor = actingPlayer();
     if (!actor || actor.control === 'human' || curr.phase.kind === 'game-over') return;
-    const action = chooseAiAction(curr, actor.control, aiRng);
-    dispatch(action);
+
+    const reqId = ++aiReqSeq;
+    const controller = new AbortController();
+    activeAiController = controller;
+    setAiThinking(true);
+    setErrorMsg(null);
+    const rngSeed = `ui-ai:${curr.seed}:${curr.turn}:${curr.events.length}:${aiTurnSeq++}`;
+
+    try {
+      const res = await getAiWorkerClient().chooseAiAction(
+        {
+          state: curr,
+          difficulty: actor.control,
+          rngSeed,
+        },
+        controller.signal,
+      );
+      if (disposed || controller.signal.aborted || activeAiController !== controller) return;
+      // Guard against stale state if human undid or started a new game concurrently.
+      if (state() !== curr) return;
+      dispatch(res.action);
+    } catch (err: unknown) {
+      if (disposed || isAbortError(err)) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (activeAiController === controller) {
+        activeAiController = null;
+      }
+      if (!disposed && aiReqSeq === reqId) {
+        setAiThinking(false);
+      }
+    }
+  };
+
+  const handleCancelAndPauseAi = () => {
+    cancelInFlightAi();
+    setAiSpeed('paused');
+    if (location.pathname === '/') {
+      setSearch({ speed: 'paused' }, { replace: true });
+    }
   };
 
   // Automatic AI loop when it's an AI player's turn, not paused, and no modal is open
@@ -606,12 +577,17 @@ export function App(props: { readonly children?: JSX.Element }) {
         actor.control === 'human' ||
         speed === 'paused'
       ) {
+        if (modalOpen || speed === 'paused') {
+          abortInFlightAi();
+        }
         return undefined;
       }
       const timer = window.setTimeout(() => {
-        stepAiOnce();
+        void stepAiOnce();
       }, SPEED_MS[speed]);
-      return () => window.clearTimeout(timer);
+      return () => {
+        window.clearTimeout(timer);
+      };
     },
   );
 
@@ -1249,8 +1225,15 @@ export function App(props: { readonly children?: JSX.Element }) {
             </label>
 
             <Show when={!isHumanTurn() && state().phase.kind !== 'game-over'}>
-              <button type="button" class={ui.btnSecondary} onClick={stepAiOnce}>
-                Step AI
+              <button
+                type="button"
+                class={ui.btnSecondary}
+                disabled={aiThinking()}
+                onClick={() => {
+                  void stepAiOnce();
+                }}
+              >
+                {aiThinking() ? 'Thinking…' : 'Step AI'}
               </button>
             </Show>
 
@@ -1303,6 +1286,8 @@ export function App(props: { readonly children?: JSX.Element }) {
               tileHighlights={tileHighlights()}
               selectedExplorerStart={explorerDraft() ?? stealthDraft()}
               goalPowerFilter={goalFilter()}
+              cardTitleOverrides={cardFaceOverrides().titleOverrides}
+              cardBlurbOverrides={cardFaceOverrides().blurbOverrides}
             />
 
             {/* Contextual Action Prompt Bar */}
@@ -1323,13 +1308,36 @@ export function App(props: { readonly children?: JSX.Element }) {
               <Show when={state().phase.kind !== 'game-over' && !isHumanTurn()}>
                 <div class={styles.actionPrompt}>
                   <SeatDot color={actingPlayer()?.color} />
+                  <Show when={aiThinking()}>
+                    <span class={styles.thinkingPulse} aria-hidden="true" />
+                  </Show>
                   <span>
                     <strong>{actingPlayer()?.name}</strong> ({actingPlayer()?.control.toUpperCase()}{' '}
-                    AI) {aiSpeed() === 'paused' ? 'is paused.' : 'is thinking…'}
+                    AI){' '}
+                    {aiThinking()
+                      ? 'is thinking in worker…'
+                      : aiSpeed() === 'paused'
+                        ? 'is paused.'
+                        : 'is ready…'}
                   </span>
-                  <button type="button" class={ui.btnSecondary} onClick={stepAiOnce}>
-                    Step Now
-                  </button>
+                  <Show
+                    when={aiThinking()}
+                    fallback={
+                      <button
+                        type="button"
+                        class={ui.btnSecondary}
+                        onClick={() => {
+                          void stepAiOnce();
+                        }}
+                      >
+                        Step Now
+                      </button>
+                    }
+                  >
+                    <button type="button" class={ui.btnSecondary} onClick={handleCancelAndPauseAi}>
+                      Cancel &amp; Pause
+                    </button>
+                  </Show>
                 </div>
               </Show>
 
@@ -1963,8 +1971,16 @@ export function App(props: { readonly children?: JSX.Element }) {
                     return (
                       <span class={styles.goalInline}>
                         Goal:
-                        <PowerPill power={goal().powers[0]} />
-                        <PowerPill power={goal().powers[1]} />
+                        <PowerPill
+                          power={goal().powers[0]}
+                          label={getPowerPillLabel(goal().powers[0], state().ruleset)}
+                          title={getActivePowerCopy(goal().powers[0], state().ruleset).description}
+                        />
+                        <PowerPill
+                          power={goal().powers[1]}
+                          label={getPowerPillLabel(goal().powers[1], state().ruleset)}
+                          title={getActivePowerCopy(goal().powers[1], state().ruleset).description}
+                        />
                       </span>
                     );
                   }}
@@ -2048,6 +2064,8 @@ export function App(props: { readonly children?: JSX.Element }) {
                           corridors={card().tiles}
                           roleSpin={card().roleSpin}
                           clipId={`hand-${cardId}`}
+                          titleOverrides={cardFaceOverrides().titleOverrides}
+                          blurbOverrides={cardFaceOverrides().blurbOverrides}
                         />
                         <div class={styles.handCardMeta}>
                           <span
@@ -2117,8 +2135,16 @@ export function App(props: { readonly children?: JSX.Element }) {
                               title="Click to inspect full Goal card"
                               onClick={() => setInspectedCardId(g().id)}
                             >
-                              <PowerPill power={g().powers[0]} size="sm" />
-                              <PowerPill power={g().powers[1]} size="sm" />
+                              <PowerPill
+                                power={g().powers[0]}
+                                size="sm"
+                                label={getPowerPillLabel(g().powers[0], state().ruleset)}
+                              />
+                              <PowerPill
+                                power={g().powers[1]}
+                                size="sm"
+                                label={getPowerPillLabel(g().powers[1], state().ruleset)}
+                              />
                               <span class={styles.goalName}>
                                 {g().roleName.replace(/\s+/g, ' ').trim()}
                               </span>
@@ -2166,6 +2192,8 @@ export function App(props: { readonly children?: JSX.Element }) {
                 corridors={state().cardsById[inspectedCardId()!]!.tiles}
                 roleSpin={state().cardsById[inspectedCardId()!]!.roleSpin}
                 clipId={`inspect-${inspectedCardId()}`}
+                titleOverrides={cardFaceOverrides().titleOverrides}
+                blurbOverrides={cardFaceOverrides().blurbOverrides}
                 class={styles.inspectSvg}
               />
               <button

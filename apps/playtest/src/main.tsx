@@ -4,10 +4,14 @@ import { render } from '@solidjs/web';
 import { App } from './App';
 import { Router } from './router';
 import './tokens.css';
+import { getAiWorkerClient } from './worker/aiWorkerClient';
 
-void initEngine({ alphazeroWeightsUrl: '/models/alphazero-generalist-v8.laz' }).then(() => {
+// Main thread initializes the lightweight rules/graph WASM core only;
+// the dedicated AI Web Worker loads the 8.1 MB AlphaZero weights off-thread.
+void initEngine().then(() => {
   render(
     () => <Router>{(routeProps) => <App>{routeProps.children}</App>}</Router>,
     document.getElementById('root')!,
   );
+  getAiWorkerClient().warmUp();
 });

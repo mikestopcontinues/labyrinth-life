@@ -166,7 +166,7 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
       maxStepsPerGame,
       checkInvariants: options.checkInvariants ?? false,
       prebuiltDecks,
-      alphazeroSims: options.alphazeroSims ?? 48,
+      alphazeroSims: options.alphazeroSims,
     }),
   );
   const r = parseWasmJson<RustSimReport>(raw);

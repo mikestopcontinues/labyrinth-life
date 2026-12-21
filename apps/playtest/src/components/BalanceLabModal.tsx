@@ -1,12 +1,9 @@
-import {
-  RULESET_PRESETS,
-  runSimulation,
-  type AiDifficulty,
-  type SimulationReport,
-} from '@labyrinth-life/engine';
+import { RULESET_PRESETS, type AiDifficulty, type SimulationReport } from '@labyrinth-life/engine';
 import { PowerPill } from '@labyrinth-life/ui';
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { parseAiDifficulty, type LabSearchInput } from '../search';
+import { getAiWorkerClient, isAbortError } from '../worker/aiWorkerClient';
+import type { BalanceProgress } from '../worker/protocol';
 import styles from './BalanceLabModal.module.css';
 import ui from './ui.module.css';
 
@@ -25,39 +22,79 @@ export function BalanceLabModal(props: BalanceLabProps) {
   const [reportA, setReportA] = createSignal<SimulationReport | null>(null);
   const [reportB, setReportB] = createSignal<SimulationReport | null>(null);
   const [running, setRunning] = createSignal(false);
+  const [progress, setProgress] = createSignal<BalanceProgress | null>(null);
+  const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [elapsedMs, setElapsedMs] = createSignal(0);
 
+  let activeController: AbortController | null = null;
+  let disposed = false;
+
+  const abortActiveBatch = () => {
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+  };
+
+  const cancelBatch = () => {
+    abortActiveBatch();
+    setRunning(false);
+    setProgress(null);
+  };
+
+  onCleanup(() => {
+    disposed = true;
+    abortActiveBatch();
+  });
+
   const handleRun = () => {
+    cancelBatch();
+    const rA = RULESET_PRESETS.find((r) => r.id === props.presetA) ?? RULESET_PRESETS[0]!;
+    const rB = RULESET_PRESETS.find((r) => r.id === props.presetB) ?? RULESET_PRESETS[1]!;
+    const compareB = rB.id === rA.id ? null : rB;
+
+    const controller = new AbortController();
+    activeController = controller;
     setRunning(true);
-    setTimeout(() => {
-      const t0 = performance.now();
-      const rA = RULESET_PRESETS.find((r) => r.id === props.presetA) ?? RULESET_PRESETS[0]!;
-      const rB = RULESET_PRESETS.find((r) => r.id === props.presetB) ?? RULESET_PRESETS[1]!;
-      const diffs = Array.from({ length: props.players }, () => props.difficulty);
-      const resA = runSimulation({
-        games: props.games,
-        playerCount: props.players,
-        difficulties: diffs,
-        ruleset: rA,
-        seedPrefix: 'lab-a',
-        checkInvariants: false,
+    setErrorMsg(null);
+    setProgress({ phase: 'A', completed: 0, total: props.games, rulesetId: rA.id });
+
+    void getAiWorkerClient()
+      .runBalanceBatch(
+        {
+          games: props.games,
+          playerCount: props.players,
+          difficulty: props.difficulty,
+          rulesetA: rA,
+          rulesetB: compareB,
+          seedPrefix: 'lab-a',
+        },
+        (p) => {
+          if (!disposed && activeController === controller) {
+            setProgress(p);
+          }
+        },
+        controller.signal,
+      )
+      .then((res) => {
+        if (disposed || activeController !== controller) return;
+        setElapsedMs(res.elapsedMs);
+        setReportA(res.reportA);
+        setReportB(res.reportB);
+      })
+      .catch((err: unknown) => {
+        if (disposed || isAbortError(err)) return;
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (activeController === controller) {
+          activeController = null;
+        }
+        if (!disposed && activeController === null) {
+          setRunning(false);
+          setProgress(null);
+        }
       });
-      const resB =
-        rB.id === rA.id
-          ? null
-          : runSimulation({
-              games: props.games,
-              playerCount: props.players,
-              difficulties: diffs,
-              ruleset: rB,
-              seedPrefix: 'lab-a',
-              checkInvariants: false,
-            });
-      setElapsedMs(performance.now() - t0);
-      setReportA(resA);
-      setReportB(resB);
-      setRunning(false);
-    }, 16);
   };
 
   return (
@@ -162,7 +199,35 @@ export function BalanceLabModal(props: BalanceLabProps) {
             <button type="button" class={ui.btnPrimary} disabled={running()} onClick={handleRun}>
               {running() ? 'Simulating…' : 'Run Batch'}
             </button>
+            <Show when={running()}>
+              <button type="button" class={ui.btnSecondary} onClick={cancelBatch}>
+                Cancel
+              </button>
+            </Show>
           </div>
+
+          <Show when={errorMsg()}>{(msg) => <div class={styles.labError}>{msg()}</div>}</Show>
+
+          <Show when={progress()}>
+            {(p) => {
+              const pct = () => (p().total > 0 ? Math.round((p().completed / p().total) * 100) : 0);
+              return (
+                <div class={styles.labProgress} role="status" aria-live="polite">
+                  <div class={styles.labProgressText}>
+                    <span>
+                      Simulating Ruleset {p().phase} ({p().rulesetId}) in background worker…
+                    </span>
+                    <strong>
+                      {p().completed}/{p().total} games ({pct()}%)
+                    </strong>
+                  </div>
+                  <div class={styles.labProgressTrack}>
+                    <div class={styles.labProgressFill} style={{ width: `${pct()}%` }} />
+                  </div>
+                </div>
+              );
+            }}
+          </Show>
 
           <Show when={reportA()}>
             {(rA) => (

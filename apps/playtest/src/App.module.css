@@ -178,6 +178,27 @@
     font-weight: 600;
   }
 
+  .thinkingPulse {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: ll-thinking-pulse 1s ease-in-out infinite;
+  }
+
+  @keyframes ll-thinking-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
+  }
+
   .powerActionBtn {
     display: inline-flex;
     align-items: center;

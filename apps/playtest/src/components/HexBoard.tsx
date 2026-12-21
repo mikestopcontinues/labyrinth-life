@@ -49,6 +49,8 @@ export type HexBoardProps = {
   readonly tileHighlights: readonly TileHighlight[];
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
+  readonly cardTitleOverrides?: Readonly<Record<string, string>>;
+  readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
 };
 
 // Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
@@ -576,6 +578,8 @@ export function HexBoard(props: HexBoardProps) {
                             roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`board-card-${key.replace(',', '_')}`}
+                            titleOverrides={props.cardTitleOverrides}
+                            blurbOverrides={props.cardBlurbOverrides}
                             highlight={cardHighlightFor(p())}
                             dimmed={props.dimmedCardKeys.has(key)}
                             stackCount={p().underStack.length}
@@ -617,6 +621,8 @@ export function HexBoard(props: HexBoardProps) {
                             roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`preview-card-${idx}`}
+                            titleOverrides={props.cardTitleOverrides}
+                            blurbOverrides={props.cardBlurbOverrides}
                             ghost={true}
                             highlight="selected"
                           />

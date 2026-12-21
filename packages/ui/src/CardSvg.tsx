@@ -22,6 +22,7 @@ export type CardSvgGroupProps = {
   readonly roleSpin?: 0 | 1;
   readonly microRoundScale?: number;
   readonly iconOverrides?: Readonly<Record<string, string>>;
+  readonly titleOverrides?: Readonly<Record<string, string>>;
   readonly blurbOverrides?: Readonly<Record<string, string>>;
   readonly showIcons?: boolean;
   readonly corridorFill?: string;
@@ -183,6 +184,12 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
               {(pt, idx) => {
                 const powerName = () => orderedPowers()[idx() % 2] ?? 'lust';
                 const meta = () => CANONICAL_POWER_META[powerName()];
+                const title = () =>
+                  (
+                    props.titleOverrides?.[powerName()] ??
+                    meta()?.displayName ??
+                    powerName()
+                  ).toUpperCase();
                 const blurb = () =>
                   props.blurbOverrides?.[powerName()] ?? (meta()?.blurb ?? '').toLowerCase();
                 const iconD = () =>
@@ -208,7 +215,7 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
                       font-size={String(layout().powerTitleFontSize)}
                       font-weight="600"
                     >
-                      {(meta()?.displayName ?? powerName()).toUpperCase()}
+                      {title()}
                     </text>
                     <text
                       x="0"
@@ -303,6 +310,7 @@ export function CardSvg(props: CardSvgProps) {
         roleSpin={props.roleSpin}
         microRoundScale={props.microRoundScale}
         iconOverrides={props.iconOverrides}
+        titleOverrides={props.titleOverrides}
         blurbOverrides={props.blurbOverrides}
         showIcons={props.showIcons}
         corridorFill={props.corridorFill}

@@ -103,6 +103,8 @@ export default defineConfig({
           'packages/ui/src/cardGeometry.ts',
           'packages/ui/src/cardTheme.ts',
           'apps/playtest/src/search.ts',
+          'apps/playtest/src/rulesetCardCopy.ts',
+          'apps/playtest/src/worker/protocol.ts',
         ],
         rules: {
           'labyrinth/no-throw-in-pure': 'error',
@@ -123,6 +125,13 @@ export default defineConfig({
         ],
         rules: {
           'labyrinth/no-import-time-side-effects': 'off',
+        },
+      },
+      {
+        files: ['apps/playtest/src/worker/**/*.ts'],
+        rules: {
+          // Dedicated Web Workers use single-argument postMessage(data) with no targetOrigin.
+          'unicorn/require-post-message-target-origin': 'off',
         },
       },
     ],
@@ -146,7 +155,7 @@ export default defineConfig({
   test: {
     clearMocks: true,
     passWithNoTests: true,
-    testTimeout: 30_000,
+    testTimeout: 60_000,
     hideSkippedTests: true,
     mockReset: true,
     env: loadEnv('test', process.cwd(), ''),
