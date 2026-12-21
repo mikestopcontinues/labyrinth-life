@@ -8,3 +8,6 @@ license.workspace = true
 labyrinth-deck = { path = "../labyrinth-deck" }
 labyrinth-rules = { path = "../labyrinth-rules" }
 serde = { workspace = true }
+
+[lints]
+workspace = true

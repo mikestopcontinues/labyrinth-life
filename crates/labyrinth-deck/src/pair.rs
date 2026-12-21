@@ -8,6 +8,7 @@ use crate::types::{
     RoleCandidate,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 
 /// Collapse print line breaks (`\n`) and surrounding whitespace into a clean single-line UI display string.
 pub fn normalize_role_display_name(raw: &str) -> String {
@@ -26,13 +27,14 @@ pub fn compute_spec_hash(spec: &DeckSpec) -> String {
         buf.push_str(p);
         buf.push(',');
     }
-    buf.push_str(&format!(
+    let _ = write!(
+        buf,
         "|cfg:{:.6},{},{:.6},{:.6}|roles:",
         spec.config.max_delta,
         spec.config.max_tries,
         spec.config.span_value,
         spec.config.exit_value
-    ));
+    );
 
     let mut roles_norm: Vec<(&str, &str, &str, &str, bool)> = spec
         .role_pool
@@ -42,7 +44,7 @@ pub fn compute_spec_hash(spec: &DeckSpec) -> String {
             (a, b, r.id.as_str(), r.name.as_str(), r.canon)
         })
         .collect();
-    roles_norm.sort();
+    roles_norm.sort_unstable();
     for (a, b, id, name, canon) in roles_norm {
         buf.push_str(a);
         buf.push('+');
@@ -221,12 +223,17 @@ fn try_balanced_pass(
     };
 
     let mut sorted = sorted_powers(&power_value);
-    let mut delta = power_value[*sorted.last().unwrap()] - power_value[sorted[0]];
+    let Some(&init_high) = sorted.last() else {
+        return (pairs, 0.0);
+    };
+    let mut delta = power_value[init_high] - power_value[sorted[0]];
     let mut last_key = (usize::MAX, usize::MAX, -1.0f64);
 
     while delta > 0.0 {
         let low_p = sorted[0];
-        let high_p = *sorted.last().unwrap();
+        let Some(&high_p) = sorted.last() else {
+            break;
+        };
         let key = (low_p, high_p, delta);
         if key == last_key {
             break;
@@ -276,7 +283,10 @@ fn try_balanced_pass(
             break;
         }
         sorted = sorted_powers(&power_value);
-        delta = power_value[*sorted.last().unwrap()] - power_value[sorted[0]];
+        let Some(&next_high) = sorted.last() else {
+            break;
+        };
+        delta = power_value[next_high] - power_value[sorted[0]];
     }
 
     (pairs, delta)
@@ -350,7 +360,7 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
 
             let (ns2, r2) = next_rng(role_rng);
             role_rng = ns2;
-            let role_spin = if r2 < 0.5 { 0u8 } else { 1u8 };
+            let role_spin = u8::from(r2 >= 0.5);
 
             slots.push(PairSlot { idx, p1: i, p2: j });
             chosen_roles.push((chosen, role_spin));
@@ -390,7 +400,9 @@ pub fn generate_deck(spec: &DeckSpec) -> Result<GeneratedDeck, String> {
             spin_bag = vec![0, 1, 2, 3, 4, 5];
             shuffle_in_place(&mut spin_bag, &mut loop_rng);
         }
-        let spin = spin_bag.pop().unwrap();
+        let Some(spin) = spin_bag.pop() else {
+            return Err("internal error: spin bag unexpectedly empty".to_string());
+        };
         let (role_cand, role_spin) = chosen_roles[entry.slot.idx];
         let spun_tiles = spin_tile_loop(entry.loop_def.tiles, spin);
 

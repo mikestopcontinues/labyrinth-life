@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
+
 pub mod engine;
 pub mod graph;
 pub mod hex;

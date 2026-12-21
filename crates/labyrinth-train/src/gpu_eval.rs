@@ -23,11 +23,7 @@ pub const GPU_MAX_BATCH: usize = 512;
 
 #[inline]
 fn k_bucket_index(k: usize) -> usize {
-    if k <= GPU_K_BUCKETS[0] {
-        0
-    } else {
-        1
-    }
+    usize::from(k > GPU_K_BUCKETS[0])
 }
 
 #[inline]
@@ -203,7 +199,7 @@ impl GpuEvalServer {
                 }
                 let _ = ready_tx.send(());
 
-                server_loop(rx, &model, &device, &mut staging, &metrics_srv);
+                server_loop(&rx, &model, &device, &mut staging, &metrics_srv);
             })
             .expect("spawn labyrinth-gpu-eval thread");
 
@@ -294,7 +290,7 @@ impl GpuEvalServer {
         // Clamp fibers_per_bank to the available work per worker bank so small jobs (< 2*W*fpb)
         // distribute evenly across all worker threads and both banks stay double-buffered!
         let fpb = fibers_per_bank
-            .min((total + 2 * workers - 1) / (2 * workers))
+            .min(total.div_ceil(2 * workers))
             .max(1);
         let next_idx = AtomicUsize::new(0);
         let out_slots: Vec<std::sync::Mutex<Option<Out>>> =
@@ -308,14 +304,18 @@ impl GpuEvalServer {
                 let out_ref = &out_slots;
                 let make_ref = &make_fiber;
                 scope.spawn(move || {
-                    run_worker_double_buffered(jobs, next_ref, out_ref, fpb, tx, make_ref);
+                    run_worker_double_buffered(jobs, next_ref, out_ref, fpb, &tx, make_ref);
                 });
             }
         });
 
         out_slots
             .into_iter()
-            .map(|m| m.into_inner().unwrap().expect("all jobs completed"))
+            .map(|m| {
+                m.into_inner()
+                    .expect("gpu job slot mutex not poisoned")
+                    .expect("all jobs completed")
+            })
             .collect()
     }
 }
@@ -365,6 +365,7 @@ fn enqueue_submission(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_bucket(
     kb: usize,
     queues: &mut [VecDeque<QueuedLeaf>; 2],
@@ -396,7 +397,9 @@ fn dispatch_bucket(
 
     let mut batch: Vec<QueuedLeaf> = Vec::with_capacity(actual_b);
     for i in 0..actual_b {
-        let ql = queues[kb].pop_front().unwrap();
+        let Some(ql) = queues[kb].pop_front() else {
+            break;
+        };
         let s_off = i * STATE_DIM;
         staging.states[s_off..s_off + STATE_DIM].copy_from_slice(&ql.item.state);
 
@@ -472,7 +475,7 @@ fn dispatch_bucket(
         slot.results[ql.local_idx] = Some((ego_v, raw_logits, priors));
         slot.remaining -= 1;
         if slot.remaining == 0 {
-            let done = subs[ql.sub_id].take().unwrap();
+            let done = subs[ql.sub_id].take().expect("active submission");
             free_ids.push(ql.sub_id);
             let out: Vec<EvalOutput> = done
                 .results
@@ -487,7 +490,7 @@ fn dispatch_bucket(
 }
 
 fn server_loop(
-    rx: mpsc::Receiver<ServerMsg>,
+    rx: &mpsc::Receiver<ServerMsg>,
     model: &LabyrinthNet,
     device: &Device,
     staging: &mut StagingBuffers,
@@ -550,15 +553,11 @@ fn server_loop(
                             }
                         }
                     }
-                    Ok(ServerMsg::Shutdown) => {
+                    Ok(ServerMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                         shutting_down = true;
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        shutting_down = true;
-                        break;
-                    }
                 }
             }
         }
@@ -594,10 +593,10 @@ fn server_loop(
             );
             stale_rounds[kb] = 0;
             let other = 1 - kb;
-            if !queues[other].is_empty() {
-                stale_rounds[other] = stale_rounds[other].saturating_add(1);
-            } else {
+            if queues[other].is_empty() {
                 stale_rounds[other] = 0;
+            } else {
+                stale_rounds[other] = stale_rounds[other].saturating_add(1);
             }
         }
     }
@@ -692,14 +691,16 @@ fn noop_waker() -> Waker {
     unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) }
 }
 
+type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;
+
 struct FiberBank<'a, Out> {
     collector: Rc<RefCell<BankCollector>>,
-    fibers: Vec<Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>>,
+    fibers: Vec<FiberSlot<'a, Out>>,
     in_flight: Option<mpsc::Receiver<Vec<EvalOutput>>>,
     active_count: usize,
 }
 
-impl<'a, Out> FiberBank<'a, Out> {
+impl<Out> FiberBank<'_, Out> {
     fn new(capacity: usize) -> Self {
         let mut fibers = Vec::with_capacity(capacity);
         for _ in 0..capacity {
@@ -719,7 +720,7 @@ fn run_worker_double_buffered<'a, J, Out, F, Fut>(
     next_idx: &AtomicUsize,
     out_slots: &[std::sync::Mutex<Option<Out>>],
     fibers_per_bank: usize,
-    server_tx: mpsc::Sender<ServerMsg>,
+    server_tx: &mpsc::Sender<ServerMsg>,
     make_fiber: &'a F,
 ) where
     F: Fn(&'a J, LocalBankEval) -> Fut,
@@ -781,7 +782,9 @@ fn run_worker_double_buffered<'a, J, Out, F, Fut>(
                     match fut.as_mut().poll(&mut cx) {
                         Poll::Pending => break,
                         Poll::Ready(out) => {
-                            *out_slots[job_idx].lock().unwrap() = Some(out);
+                            *out_slots[job_idx]
+                                .lock()
+                                .expect("gpu job slot mutex not poisoned") = Some(out);
                             bank.fibers[slot] = None;
                             bank.active_count -= 1;
                             if !spawn_into_slot(bank, slot) {

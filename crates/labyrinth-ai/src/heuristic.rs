@@ -41,7 +41,7 @@ pub fn power_base_utility(power: Power) -> f32 {
     }
 }
 
-/// Measures how many safe steps (0..=max_steps) an explorer can advance without hitting
+/// Measures how many safe steps (`0..=max_steps`) an explorer can advance without hitting
 /// a dead-end or void along their best branch.
 pub fn measure_safe_runway(state: &GameState, explorer: ExplorerState, max_steps: u8) -> u8 {
     measure_safe_runway_with_overlay(state, explorer, max_steps, None, None)
@@ -218,10 +218,10 @@ fn evaluate_move_outlook_inner(
             mismatch_pts
         }
     };
-    let card_id_at = |c: HexCoord| -> labyrinth_deck::CardId {
+    let card_id_at = |c: HexCoord| -> Option<labyrinth_deck::CardId> {
         match overlay {
-            Some(ov) if ov.coord == c => ov.card_id,
-            _ => state.board[&c].card_id,
+            Some(ov) if ov.coord == c => Some(ov.card_id),
+            _ => state.board.get(&c).map(|p| p.card_id),
         }
     };
     let flipped = ExplorerState {
@@ -252,10 +252,10 @@ fn evaluate_move_outlook_inner(
             );
             // Under StopOnHazard, forfeiting remaining movement steps carries a real tempo cost
             // so step-1 DeadEnd crashes never outscore safe forward movement!
-            let tempo_pen = if !ricochet_wall {
-                -0.50 - 0.22 * (steps.saturating_sub(1) as f32)
-            } else {
+            let tempo_pen = if ricochet_wall {
                 0.0
+            } else {
+                -0.50 - 0.22 * (steps.saturating_sub(1) as f32)
             };
             dead_end_pts + tempo_pen + after
         }
@@ -292,10 +292,10 @@ fn evaluate_move_outlook_inner(
                 board_goal_matches,
                 footprint,
             );
-            let tempo_pen = if !ricochet_void {
-                -0.22 * (steps.saturating_sub(1) as f32)
-            } else {
+            let tempo_pen = if ricochet_void {
                 0.0
+            } else {
+                -0.22 * (steps.saturating_sub(1) as f32)
             };
             void_pts + goal_ev + tempo_pen + after
         }
@@ -303,7 +303,9 @@ fn evaluate_move_outlook_inner(
             next,
             entered_coord,
         } => {
-            let gain = entered_coord.map_or(0.0, |c| step_tile_ev(card_id_at(c)));
+            let gain = entered_coord
+                .and_then(card_id_at)
+                .map_or(0.0, step_tile_ev);
             gain + evaluate_move_outlook_inner(
                 state,
                 player_id,
@@ -326,7 +328,8 @@ fn evaluate_move_outlook_inner(
             for opt in options {
                 let gain = opt
                     .entered_coord
-                    .map_or(0.0, |c| step_tile_ev(card_id_at(c)));
+                    .and_then(card_id_at)
+                    .map_or(0.0, step_tile_ev);
                 let total = gain
                     + evaluate_move_outlook_inner(
                         state,
@@ -499,12 +502,11 @@ pub fn prune_candidate_indices(
         if p.id == actor_id {
             continue;
         }
-        if let Some(ex) = p.explorer {
-            if p.score > best_opp {
+        if let Some(ex) = p.explorer
+            && p.score > best_opp {
                 best_opp = p.score;
                 leader_coord = Some(ex.pos.coord);
             }
-        }
     }
 
     let mut anchors = [HexCoord::ORIGIN; 6];
@@ -513,19 +515,17 @@ pub fn prune_candidate_indices(
         anchors[n_anchors] = c;
         n_anchors += 1;
     }
-    if let Some(c) = leader_coord {
-        if !anchors[..n_anchors].contains(&c) {
+    if let Some(c) = leader_coord
+        && !anchors[..n_anchors].contains(&c) {
             anchors[n_anchors] = c;
             n_anchors += 1;
         }
-    }
     for p in &state.players {
-        if let Some(ex) = p.explorer {
-            if n_anchors < 6 && !anchors[..n_anchors].contains(&ex.pos.coord) {
+        if let Some(ex) = p.explorer
+            && n_anchors < 6 && !anchors[..n_anchors].contains(&ex.pos.coord) {
                 anchors[n_anchors] = ex.pos.coord;
                 n_anchors += 1;
             }
-        }
     }
     let anchor_slice = &anchors[..n_anchors];
 
@@ -566,7 +566,28 @@ pub fn prune_candidate_indices(
                 GameAction::PowerLogic { coord, .. } | GameAction::PowerKnowHow { coord } => {
                     priority += 10.0 - min_dist(coord) * 2.0;
                 }
-                _ => {}
+                GameAction::SetupGoal { .. }
+                | GameAction::SetupExplorer { .. }
+                | GameAction::ChooseTurnOrder { .. }
+                | GameAction::UseAvatarAbility
+                | GameAction::StepMove { .. }
+                | GameAction::ChooseVoidGoal { .. }
+                | GameAction::ChoosePower { .. }
+                | GameAction::PowerFizzle
+                | GameAction::PowerCuriosity { .. }
+                | GameAction::PowerCharm { .. }
+                | GameAction::PowerGusto
+                | GameAction::PowerCommand { .. }
+                | GameAction::PowerStealth { .. }
+                | GameAction::PowerSanctuary { .. }
+                | GameAction::PowerLuck
+                | GameAction::PowerPhilosophy { .. }
+                | GameAction::PowerFaith { .. }
+                | GameAction::PowerWit { .. }
+                | GameAction::PowerGreed
+                | GameAction::PowerLust { .. }
+                | GameAction::DiscardHandCard { .. }
+                | GameAction::ChooseExhaustion { .. } => {}
             }
             (idx, priority)
         })
@@ -664,7 +685,16 @@ fn evaluate_state_after_resolution(
         GamePhase::ResolvePower { .. } => {
             evaluate_state_for_player(state, actor_id, difficulty) + 1.5
         }
-        _ => evaluate_state_for_player(state, actor_id, difficulty),
+        GamePhase::SetupGoal { .. }
+        | GamePhase::SetupPlace { .. }
+        | GamePhase::SetupExplorer { .. }
+        | GamePhase::ChooseTurnOrder
+        | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::PlayCard { .. }
+        | GamePhase::ChoosePower { .. }
+        | GamePhase::TrimHand { .. }
+        | GamePhase::DrawExhausted { .. }
+        | GamePhase::GameOver { .. } => evaluate_state_for_player(state, actor_id, difficulty),
     }
 }
 
@@ -683,8 +713,7 @@ pub fn choose_ai_action(
         return actions[0];
     }
 
-    let actor_id =
-        get_acting_player_index(raw_state).expect("active player in non-terminal state");
+    let actor_id = get_acting_player_index(raw_state).unwrap_or(raw_state.active_player_index);
 
     // Scrub hidden draw_pile order (fair determinization) so Heuristic AI can never peek
     // at top-of-deck cards during Move-into-Void, Luck, Greed, or PlayCard lookahead!
@@ -715,8 +744,7 @@ pub fn choose_ai_action(
             &sample,
             |a| {
                 apply_action(state, a)
-                    .map(|next| evaluate_state_for_player(&next, actor_id, AiDifficulty::Easy))
-                    .unwrap_or(-1e9)
+                    .map_or(-1e9, |next| evaluate_state_for_player(&next, actor_id, AiDifficulty::Easy))
             },
             rng_state,
             6.0,
@@ -753,17 +781,17 @@ pub fn choose_ai_action(
                     }
                     let target = &next.players[target_id as usize];
                     let score_gain = ((target.score - prev_score) as f32) * 13.0;
-                    let rem = match &next.phase {
-                        GamePhase::Move(m2) => m2.steps_remaining,
-                        _ => 0,
+                    let rem = if let GamePhase::Move(m2) = &next.phase {
+                        m2.steps_remaining
+                    } else {
+                        0
                     };
                     let outlook = target
                         .explorer
-                        .map(|ex| {
+                        .map_or(0.0, |ex| {
                             evaluate_move_outlook(&next, target_id, ex, rem, maximize, runway)
                                 * 12.0
-                        })
-                        .unwrap_or(0.0);
+                        });
                     let total = score_gain + outlook;
                     if maximize { total } else { -total }
                 },
@@ -884,7 +912,13 @@ pub fn choose_ai_action(
             *rng_state = local_rng;
             best
         }
-        _ => {
+        GamePhase::SetupPlace { .. }
+        | GamePhase::ChooseTurnOrder
+        | GamePhase::PlayCard { .. }
+        | GamePhase::ResolvePower { .. }
+        | GamePhase::TrimHand { .. }
+        | GamePhase::DrawExhausted { .. }
+        | GamePhase::GameOver { .. } => {
             let cap = if difficulty == AiDifficulty::Hard { 46 } else { 22 };
             let candidates = prune_candidate_actions(state, actions, cap, rng_state, actor_id);
 
@@ -893,12 +927,11 @@ pub fn choose_ai_action(
                 let mut by_card: HashMap<labyrinth_deck::CardId, Vec<(GameAction, GameState, f32)>> =
                     HashMap::new();
                 for &action in &candidates {
-                    if let GameAction::PlayCard { card_id, .. } = action {
-                        if let Ok(next) = apply_action(state, action) {
+                    if let GameAction::PlayCard { card_id, .. } = action
+                        && let Ok(next) = apply_action(state, action) {
                             let pre = evaluate_state_for_player(&next, actor_id, AiDifficulty::Hard);
                             by_card.entry(card_id).or_default().push((action, next, pre));
                         }
-                    }
                 }
 
                 let mut beam: Vec<(GameAction, GameState)> = Vec::new();
@@ -972,8 +1005,7 @@ pub fn choose_ai_action(
                 &candidates,
                 |a| {
                     apply_action(state, a)
-                        .map(|next| evaluate_state_after_resolution(&next, actor_id, difficulty))
-                        .unwrap_or(-1e9)
+                        .map_or(-1e9, |next| evaluate_state_after_resolution(&next, actor_id, difficulty))
                 },
                 rng_state,
                 temp,

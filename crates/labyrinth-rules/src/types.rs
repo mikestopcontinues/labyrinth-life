@@ -3,7 +3,6 @@ use labyrinth_deck::{
     generate_deck, DeckGenerationConfig, DeckSpec, GeneratedDeck, RoleCandidate,
 };
 use serde::{Deserialize, Serialize};
-use std::ops::Index;
 use std::sync::Arc;
 
 pub type PlayerId = u8; // 0..=5
@@ -213,7 +212,10 @@ pub fn resolve_deck_cards(deck: &GeneratedDeck) -> Result<Arc<[CardDef]>, String
 }
 
 /// Generates a default 16-power canonical playable deck for headless Rust simulations and training.
-pub fn default_canonical_deck(seed: &str, config: DeckGenerationConfig) -> (Arc<[CardDef]>, f64) {
+pub fn default_canonical_deck(
+    seed: &str,
+    config: DeckGenerationConfig,
+) -> Result<(Arc<[CardDef]>, f64), String> {
     let powers: Vec<String> = Power::ALL.iter().map(|p| p.id().to_string()).collect();
     let mut role_pool = Vec::with_capacity(120);
     for i in 0..powers.len() {
@@ -231,11 +233,10 @@ pub fn default_canonical_deck(seed: &str, config: DeckGenerationConfig) -> (Arc<
         powers,
         role_pool,
         config,
-    })
-    .expect("canonical 16-power deck generation must succeed");
+    })?;
     let delta = deck.power_value_delta;
-    let cards = resolve_deck_cards(&deck).expect("canonical powers must resolve");
-    (cards, delta)
+    let cards = resolve_deck_cards(&deck)?;
+    Ok((cards, delta))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -248,6 +249,7 @@ pub enum Facing {
 
 impl Facing {
     #[inline]
+    #[must_use]
     pub const fn flip(self) -> Facing {
         match self {
             Facing::In => Facing::Out,
@@ -510,15 +512,6 @@ impl BoardMap {
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = (&HexCoord, &PlacedCard)> {
         self.entries.iter().map(|e| (&e.coord, e))
-    }
-}
-
-impl Index<&HexCoord> for BoardMap {
-    type Output = PlacedCard;
-
-    #[inline]
-    fn index(&self, coord: &HexCoord) -> &Self::Output {
-        self.get(coord).expect("no board card found for coord")
     }
 }
 
@@ -988,7 +981,7 @@ pub enum GameAction {
     ChooseExhaustion { mode: ExhaustionChoice },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GameTelemetry {
     pub dead_ends: u32,
     pub voids: u32,
@@ -1021,48 +1014,12 @@ pub struct GameTelemetry {
     pub self_move_gain_pts: u32,
 }
 
-impl Default for GameTelemetry {
-    fn default() -> Self {
-        Self {
-            dead_ends: 0,
-            voids: 0,
-            reshuffles: 0,
-            armageddons: 0,
-            sudden_death_triggered: false,
-            deadlock_tie: false,
-            total_powers: 0,
-            sabotage_powers: 0,
-            avatar_abilities_used: 0,
-            sanctuary_self_uses: 0,
-            sanctuary_perimeter_uses: 0,
-            void_goal_swaps: 0,
-            void_goal_keeps: 0,
-            max_board_cards: 0,
-            steps_taken: 0,
-            power_usage: [0; 16],
-            power_fizzles: [0; 16],
-            power_offered: [0; 16],
-            power_chosen: [0; 16],
-            hand_turns_held: [0; 16],
-            hand_cards_played: [0; 16],
-            total_move_turns: 0,
-            voluntary_voids_live_goal: 0,
-            dead_end_dodges: 0,
-            total_player_turns: 0,
-            endowment_loss_turns: 0,
-            unclamped_punished_turns: 0,
-            command_damage_pts: 0,
-            self_move_gain_pts: 0,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct GameState {
     pub rng_state: u32,
     pub ruleset: Arc<RulesetConfig>,
     pub target_points: i16,
-    /// Indexed by `card_id - 1` (0..cards.len()). Shared via Arc so cloning GameState in MCTS is O(1) for deck!
+    /// Indexed by `card_id - 1` (`0..cards.len()`). Shared via Arc so cloning `GameState` in MCTS is O(1) for deck!
     pub cards: Arc<[CardDef]>,
     pub draw_pile: Vec<CardId>,
     pub discard_pile: Vec<CardId>,
@@ -1119,9 +1076,25 @@ impl GameState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
     GameOver,
+    InvalidConfig(String),
     InvalidPhase(&'static str),
     InvalidAction(&'static str),
     IllegalPlacement(&'static str),
     IllegalTarget(&'static str),
 }
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GameOver => f.write_str("Game is already over."),
+            Self::InvalidConfig(m) => f.write_str(m),
+            Self::InvalidPhase(m)
+            | Self::InvalidAction(m)
+            | Self::IllegalPlacement(m)
+            | Self::IllegalTarget(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
 

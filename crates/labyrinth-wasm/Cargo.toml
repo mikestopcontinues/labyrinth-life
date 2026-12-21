@@ -14,3 +14,6 @@ labyrinth-ai = { path = "../labyrinth-ai" }
 wasm-bindgen = "=0.2.130"
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

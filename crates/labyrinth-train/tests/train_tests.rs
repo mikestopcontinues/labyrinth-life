@@ -23,7 +23,7 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     r_var.know_how_mode = labyrinth_rules::types::KnowHowMode::Sanctuary;
     r_var.void_behavior = labyrinth_rules::types::VoidBehavior::OptionalSwap;
     r_var.hazard_move_mode = labyrinth_rules::types::HazardMoveMode::Ricochet;
-    let state = create_game("parity-az-v5", 4, 11, r_var, None);
+    let state = create_game("parity-az-v5", 4, 11, r_var, None).expect("valid config");
     let mut rng = hash_seed("test-rng");
     let actions = get_candidate_actions(&state, &mut rng);
     let sf = encode_state(&state);
@@ -44,8 +44,14 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
         .reshape([1, MAX_PLAYERS]);
 
     let (burn_v_t, burn_p_t) = model.forward_probs(s_t.clone(), a_t.clone(), am_t.clone(), pm_t.clone());
-    let burn_v = burn_v_t.into_data().try_to_vec::<f32>().unwrap();
-    let burn_p = burn_p_t.into_data().try_to_vec::<f32>().unwrap();
+    let burn_v = burn_v_t
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("burn value vec");
+    let burn_p = burn_p_t
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("burn policy vec");
 
     for i in 0..MAX_PLAYERS {
         let diff = (fast_v[i] - burn_v[i]).abs();
@@ -114,8 +120,14 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     // 4. Verify Burn LabyrinthNet::load_from_fast_net round-trip parity (enables LAZ3/LAZ4 warm-start!)
     let loaded_burn = LabyrinthNet::new(&cfg, &device).load_from_fast_net(&reloaded, &device);
     let (lb_v_t, lb_p_t) = loaded_burn.forward_probs(s_t, a_t, am_t, pm_t);
-    let lb_v = lb_v_t.into_data().try_to_vec::<f32>().unwrap();
-    let lb_p = lb_p_t.into_data().try_to_vec::<f32>().unwrap();
+    let lb_v = lb_v_t
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("loaded value vec");
+    let lb_p = lb_p_t
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("loaded policy vec");
     for i in 0..4 {
         assert!((lb_v[i] - f16_v[i]).abs() < 1e-4, "load_from_fast_net value mismatch");
     }
@@ -161,7 +173,8 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     let mut states_vec = Vec::new();
     let mut actions_vec = Vec::new();
     for (gi, &np) in [2usize, 4, 6].iter().enumerate() {
-        let mut st = create_game(&format!("gpu-par-{gi}"), np, 7, RulesetConfig::canonical(), None);
+        let mut st = create_game(&format!("gpu-par-{gi}"), np, 7, RulesetConfig::canonical(), None)
+            .expect("valid config");
         for _ in 0..18 {
             if matches!(st.phase, labyrinth_rules::types::GamePhase::GameOver { .. }) {
                 break;
@@ -171,7 +184,7 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
             let af = encode_actions(&st, &cands);
             states_vec.push((sf, np));
             actions_vec.push(af);
-            st = labyrinth_rules::engine::apply_action(&st, cands[0]).unwrap();
+            st = labyrinth_rules::engine::apply_action(&st, cands[0]).expect("apply action");
         }
     }
 
@@ -201,8 +214,8 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     }
 
     // 2. Check cross-B_pad invariance: B=1 (padded to 32) vs B=300 (padded to 512) on row 0!
-    let (sf0, np0) = states_vec.last().unwrap();
-    let af0 = actions_vec.last().unwrap();
+    let (sf0, np0) = states_vec.last().expect("non-empty states");
+    let af0 = actions_vec.last().expect("non-empty actions");
     let small = server.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
     let big_states = vec![*sf0; 300];
     let big_acts = vec![af0.as_slice(); 300];
@@ -226,7 +239,7 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "manual end-to-end GPU throughput benchmark"]
 fn bench_gpu_mcts_end_to_end() {
     use labyrinth_ai::mcts::{run_mcts_with_session_async, MctsSession};
     use labyrinth_rules::engine::apply_action_mut;
@@ -278,7 +291,12 @@ fn bench_gpu_mcts_end_to_end() {
     rs.turn_order_mode = labyrinth_rules::types::TurnOrderMode::ChoicePerTurn;
     rs.void_behavior = labyrinth_rules::types::VoidBehavior::OptionalSwap;
     rs.hazard_move_mode = labyrinth_rules::types::HazardMoveMode::Ricochet;
-    let deck = labyrinth_rules::default_canonical_deck("gpu-bench-deck", Default::default()).0;
+    let deck = labyrinth_rules::default_canonical_deck(
+        "gpu-bench-deck",
+        labyrinth_deck::DeckGenerationConfig::default(),
+    )
+    .expect("canonical deck")
+    .0;
 
     server.reset_stats();
     let t0 = Instant::now();
@@ -286,12 +304,14 @@ fn bench_gpu_mcts_end_to_end() {
         let rs_c = rs.clone();
         let deck_c = std::sync::Arc::clone(&deck);
         async move {
-            let mut state = create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c));
+            let mut state = create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c))
+                .expect("valid config");
             let mut rng = hash_seed(&format!("gpu-e2e-rng-{np}-{g}"));
             let mut sessions: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
             let mut steps = 0u32;
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 400 {
-                let actor = labyrinth_rules::engine::get_acting_player_index(&state).unwrap() as usize;
+                let actor = labyrinth_rules::engine::get_acting_player_index(&state)
+                    .expect("acting player") as usize;
                 let res = run_mcts_with_session_async(
                     &state,
                     &eval,
@@ -301,7 +321,7 @@ fn bench_gpu_mcts_end_to_end() {
                 )
                 .await;
                 let prev = state.clone();
-                apply_action_mut(&mut state, res.chosen_action).unwrap();
+                apply_action_mut(&mut state, res.chosen_action).expect("apply action");
                 sessions[actor].advance_after_action(&prev, res.chosen_action, &state);
                 steps += 1;
             }
@@ -334,7 +354,7 @@ fn bench_gpu_mcts_end_to_end() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "manual raw GPU shape benchmark"]
 fn bench_gpu_shapes_raw() {
     use std::time::Instant;
     let device = Device::default();

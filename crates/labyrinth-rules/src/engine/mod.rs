@@ -35,14 +35,19 @@ pub fn create_game(
     target_points: i16,
     ruleset: RulesetConfig,
     prebuilt_deck: Option<Arc<[CardDef]>>,
-) -> GameState {
-    assert!(
-        (2..=6).contains(&player_count),
-        "player_count must be 2..=6, got {player_count}"
-    );
+) -> Result<GameState, EngineError> {
+    if !(2..=6).contains(&player_count) {
+        return Err(EngineError::InvalidConfig(format!(
+            "player_count must be 2..=6, got {player_count}"
+        )));
+    }
 
-    let cards = prebuilt_deck
-        .unwrap_or_else(|| default_canonical_deck(seed, DeckGenerationConfig::default()).0);
+    let cards = match prebuilt_deck {
+        Some(c) => c,
+        None => default_canonical_deck(seed, DeckGenerationConfig::default())
+            .map_err(EngineError::InvalidConfig)?
+            .0,
+    };
 
     let ids: Vec<CardId> = (1..=(cards.len() as CardId)).collect();
     let (mut draw_pile, rng_state) = shuffle_with_rng(&ids, hash_seed(&format!("shuffle:{seed}")));
@@ -74,7 +79,7 @@ pub fn create_game(
         });
     }
 
-    GameState {
+    Ok(GameState {
         rng_state,
         ruleset: Arc::new(ruleset),
         target_points,
@@ -97,7 +102,7 @@ pub fn create_game(
         move_start_had_safe_neg_path: false,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
-    }
+    })
 }
 
 #[inline]
@@ -140,11 +145,11 @@ pub fn get_uninhabited_coords(state: &GameState) -> Vec<HexCoord> {
         .collect()
 }
 
-pub fn is_coord_in_scope(
+pub fn is_coord_in_scope<S: std::hash::BuildHasher>(
     state: &GameState,
     coord: HexCoord,
     scope: BoardModifyScope,
-    inhabited: &HashSet<HexCoord>,
+    inhabited: &HashSet<HexCoord, S>,
 ) -> bool {
     match scope {
         BoardModifyScope::AnyBoard => true,
@@ -153,7 +158,7 @@ pub fn is_coord_in_scope(
             .any(|&inh| crate::hex::hex_distance(coord, inh) == 1),
         BoardModifyScope::AdjacentToSelf => state.players[state.active_player_index as usize]
             .explorer
-            .map_or(false, |ex| crate::hex::hex_distance(coord, ex.pos.coord) == 1),
+            .is_some_and(|ex| crate::hex::hex_distance(coord, ex.pos.coord) == 1),
     }
 }
 
@@ -162,7 +167,7 @@ pub fn is_coord_perimeter_shielded(state: &GameState, coord: HexCoord) -> bool {
     state.players.iter().any(|p| {
         p.perimeter_shield_until_turn > state.turn
             && p.perimeter_shield_coord
-                .map_or(false, |sc| crate::hex::hex_distance(coord, sc) <= 1)
+                .is_some_and(|sc| crate::hex::hex_distance(coord, sc) <= 1)
     })
 }
 
@@ -211,16 +216,16 @@ pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> b
     if p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn {
         return true;
     }
-    if let Some(ex) = p.explorer {
-        if state.players.iter().any(|sp| {
+    if let Some(ex) = p.explorer
+        && state.players.iter().any(|sp| {
             sp.perimeter_protects_inhabitants
                 && sp.perimeter_shield_until_turn > state.turn
                 && sp
                     .perimeter_shield_coord
-                    .map_or(false, |sc| crate::hex::hex_distance(ex.pos.coord, sc) <= 1)
-        }) {
-            return true;
-        }
+                    .is_some_and(|sc| crate::hex::hex_distance(ex.pos.coord, sc) <= 1)
+        })
+    {
+        return true;
     }
     false
 }
@@ -263,22 +268,22 @@ pub(super) fn place_card_in_board(
     is_skyscraper: bool,
     overflow_mode: PlacementOverflowMode,
 ) -> Option<CardId> {
-    if is_skyscraper {
-        if let Some(existing) = board.get_mut(&coord) {
-            match overflow_mode {
-                PlacementOverflowMode::ReplaceToDiscard => {
-                    let old_id = existing.card_id;
-                    existing.card_id = card_id;
-                    existing.rotation = rotation;
-                    return Some(old_id);
-                }
-                PlacementOverflowMode::Stack => {
-                    let old_id = existing.card_id;
-                    existing.push_under_front(old_id);
-                    existing.card_id = card_id;
-                    existing.rotation = rotation;
-                    return None;
-                }
+    if is_skyscraper
+        && let Some(existing) = board.get_mut(&coord)
+    {
+        match overflow_mode {
+            PlacementOverflowMode::ReplaceToDiscard => {
+                let old_id = existing.card_id;
+                existing.card_id = card_id;
+                existing.rotation = rotation;
+                return Some(old_id);
+            }
+            PlacementOverflowMode::Stack => {
+                let old_id = existing.card_id;
+                existing.push_under_front(old_id);
+                existing.card_id = card_id;
+                existing.rotation = rotation;
+                return None;
             }
         }
     }
@@ -286,19 +291,18 @@ pub(super) fn place_card_in_board(
     None
 }
 
-pub(super) fn remove_card_from_board(board: &mut BoardMap, coord: HexCoord) -> CardId {
-    let existing = board.get_mut(&coord).expect("card must exist at coord");
+pub(super) fn remove_card_from_board(board: &mut BoardMap, coord: HexCoord) -> Option<CardId> {
+    let existing = board.get_mut(&coord)?;
     let removed = existing.card_id;
     if let Some(next_id) = existing.pop_under_front() {
         existing.card_id = next_id;
     } else {
         board.remove(&coord);
     }
-    removed
+    Some(removed)
 }
 
 #[inline]
-
 pub(super) fn update_max_board(state: &mut GameState) {
     let n = state.board.len() as u16;
     if n > state.telemetry.max_board_cards {
@@ -394,7 +398,7 @@ fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveCon
                 };
                 return;
             }
-            _ => {}
+            DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::NoReshuffleDraw => {}
         }
     }
 
@@ -477,12 +481,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             if let GamePhase::SetupPlace {
                 player_index: next_p,
             } = next_phase
+                && state.ruleset.deadlock_mode == DeadlockMode::DrawTie
             {
-                if state.ruleset.deadlock_mode == DeadlockMode::DrawTie {
-                    let next_hand = state.players[next_p as usize].hand.clone();
-                    if !has_any_placement_for_hand(state, &next_hand) {
-                        end_in_draw(state, GameOverReason::DeadlockTie);
-                    }
+                let next_hand = state.players[next_p as usize].hand.clone();
+                if !has_any_placement_for_hand(state, &next_hand) {
+                    end_in_draw(state, GameOverReason::DeadlockTie);
                 }
             }
             Ok(())
@@ -661,13 +664,17 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 StepOutcome::Move {
                     next,
                     entered_coord,
-                } => finish_valid_step(state, mv, next, entered_coord),
+                } => {
+                    finish_valid_step(state, mv, next, entered_coord);
+                    Ok(())
+                }
                 StepOutcome::Choice { options } => {
                     let chosen = options
                         .into_iter()
                         .find(|o| Some(o.branch) == branch)
                         .ok_or(EngineError::InvalidAction("invalid fork branch"))?;
-                    finish_valid_step(state, mv, chosen.next, chosen.entered_coord)
+                    finish_valid_step(state, mv, chosen.next, chosen.entered_coord);
+                    Ok(())
                 }
             }
         }
@@ -854,10 +861,10 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         for &cid in &p.hand {
             mark(cid, "hand", &mut violations);
         }
-        if let Some(ex) = p.explorer {
-            if !is_valid_tile_pos(&state.board, &state.cards, ex.pos) {
-                violations.push(format!("Player {} stands on invalid tile", p.id));
-            }
+        if let Some(ex) = p.explorer
+            && !is_valid_tile_pos(&state.board, &state.cards, ex.pos)
+        {
+            violations.push(format!("Player {} stands on invalid tile", p.id));
         }
         if !state.ruleset.allow_negative_scores && p.score < 0 {
             violations.push(format!("Player {} negative score {}", p.id, p.score));

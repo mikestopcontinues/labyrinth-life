@@ -7,4 +7,6 @@ license.workspace = true
 [dependencies]
 labyrinth-deck = { path = "../labyrinth-deck" }
 serde = { workspace = true }
-serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -25,10 +25,10 @@ pub(super) fn can_chain_into_power(
     if ruleset.is_power_disabled(next_power) {
         return false;
     }
-    if let Some(max_d) = ruleset.max_chain_depth {
-        if pending.chain_sources.len() >= max_d as usize {
-            return false;
-        }
+    if let Some(max_d) = ruleset.max_chain_depth
+        && pending.chain_sources.len() >= max_d as usize
+    {
+        return false;
     }
     match ruleset.power_chain_mode {
         PowerChainMode::NoRepeatSource => !pending.chain_sources.contains(&next_source),
@@ -126,7 +126,7 @@ pub(super) fn validate_single_placement(
     // Fast path: empty frontier hex within radius & scope!
     if !state.board.contains_key(&coord) {
         let in_radius = effective_radius
-            .map_or(true, |r| hex_distance(HexCoord::ORIGIN, coord) <= r);
+            .is_none_or(|r| hex_distance(HexCoord::ORIGIN, coord) <= r);
         if in_radius {
             let touches_board = ALL_EDGES
                 .iter()
@@ -159,18 +159,19 @@ pub(super) fn validate_single_placement(
 fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut [HexCoord]) {
     let mut anchors: [HexCoord; 6] = [HexCoord::ORIGIN; 6];
     let mut n_anchors = 0usize;
-    if let Some(actor) = super::get_acting_player_index(state) {
-        if let Some(ex) = state.players[actor as usize].explorer {
-            anchors[n_anchors] = ex.pos.coord;
-            n_anchors += 1;
-        }
+    if let Some(actor) = super::get_acting_player_index(state)
+        && let Some(ex) = state.players[actor as usize].explorer
+    {
+        anchors[n_anchors] = ex.pos.coord;
+        n_anchors += 1;
     }
     for p in &state.players {
-        if let Some(ex) = p.explorer {
-            if n_anchors < 6 && !anchors[..n_anchors].contains(&ex.pos.coord) {
-                anchors[n_anchors] = ex.pos.coord;
-                n_anchors += 1;
-            }
+        if let Some(ex) = p.explorer
+            && n_anchors < 6
+            && !anchors[..n_anchors].contains(&ex.pos.coord)
+        {
+            anchors[n_anchors] = ex.pos.coord;
+            n_anchors += 1;
         }
     }
     if n_anchors == 0 {
@@ -345,7 +346,15 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
                 && !matches!(mv.after_move, AfterMove::FinishPower { .. })
                 && mv.steps_remaining == state.ruleset.steps_per_move
         }
-        _ => false,
+        GamePhase::SetupGoal { .. }
+        | GamePhase::SetupPlace { .. }
+        | GamePhase::SetupExplorer { .. }
+        | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::ChoosePower { .. }
+        | GamePhase::ResolvePower { .. }
+        | GamePhase::TrimHand { .. }
+        | GamePhase::DrawExhausted { .. }
+        | GamePhase::GameOver { .. } => false,
     };
     if !phase_ok {
         return false;
@@ -527,7 +536,9 @@ pub(super) fn get_legal_power_actions(
             let mut modifiable = get_modifiable_coords(state);
             sort_coords_by_explorer_proximity(state, &mut modifiable);
             for coord in modifiable {
-                let placed = &state.board[&coord];
+                let Some(placed) = state.board.get(&coord) else {
+                    continue;
+                };
                 for rotation in ALL_EDGES {
                     if rotation == placed.rotation {
                         continue;
@@ -548,7 +559,9 @@ pub(super) fn get_legal_power_actions(
                         true
                     } else {
                         let mut nb = state.board.clone();
-                        nb.get_mut(&coord).unwrap().rotation = rotation;
+                        if let Some(entry) = nb.get_mut(&coord) {
+                            entry.rotation = rotation;
+                        }
                         is_board_connectivity_valid(
                             &nb,
                             &state.cards,
@@ -574,10 +587,14 @@ pub(super) fn get_legal_power_actions(
             sort_coords_by_explorer_proximity(state, &mut uninhabited);
             let inhabited = get_inhabited_coords(state);
             'outer_brawn: for from in uninhabited {
-                let from_placed = &state.board[&from];
+                let Some(from_placed) = state.board.get(&from) else {
+                    continue;
+                };
                 let has_under = from_placed.has_under_stack();
                 let mut without = state.board.clone();
-                let removed_id = remove_card_from_board(&mut without, from);
+                let Some(removed_id) = remove_card_from_board(&mut without, from) else {
+                    continue;
+                };
                 let (mut coords, is_sky) =
                     get_candidate_placement_coords(&without, &inhabited, effective_radius);
                 sort_coords_by_explorer_proximity(state, &mut coords);
@@ -636,12 +653,14 @@ pub(super) fn get_legal_power_actions(
             } else {
                 let mut uninhabited = get_modifiable_coords(state);
                 sort_coords_by_explorer_proximity(state, &mut uninhabited);
-                'outer_dev: for i in 0..uninhabited.len() {
-                    let ca = uninhabited[i];
-                    let pa = &state.board[&ca];
-                    for j in (i + 1)..uninhabited.len() {
-                        let cb = uninhabited[j];
-                        let pb = &state.board[&cb];
+                'outer_dev: for (i, &ca) in uninhabited.iter().enumerate() {
+                    let Some(pa) = state.board.get(&ca) else {
+                        continue;
+                    };
+                    for &cb in &uninhabited[(i + 1)..] {
+                        let Some(pb) = state.board.get(&cb) else {
+                            continue;
+                        };
                         for rot_a in ALL_EDGES {
                             for rot_b in ALL_EDGES {
                                 let pre_ok = has_any_path_connection_at(
@@ -669,10 +688,14 @@ pub(super) fn get_legal_power_actions(
                                     true
                                 } else {
                                     let mut nb = state.board.clone();
-                                    nb.get_mut(&ca).unwrap().card_id = pb.card_id;
-                                    nb.get_mut(&ca).unwrap().rotation = rot_a;
-                                    nb.get_mut(&cb).unwrap().card_id = pa.card_id;
-                                    nb.get_mut(&cb).unwrap().rotation = rot_b;
+                                    if let Some(ea) = nb.get_mut(&ca) {
+                                        ea.card_id = pb.card_id;
+                                        ea.rotation = rot_a;
+                                    }
+                                    if let Some(eb) = nb.get_mut(&cb) {
+                                        eb.card_id = pa.card_id;
+                                        eb.rotation = rot_b;
+                                    }
                                     is_board_connectivity_valid(
                                         &nb,
                                         &state.cards,
@@ -719,9 +742,10 @@ pub(super) fn get_legal_power_actions(
                             true
                         } else {
                             let mut nb = state.board.clone();
-                            let entry = nb.get_mut(&target).unwrap();
-                            entry.card_id = hand_card_id;
-                            entry.rotation = rotation;
+                            if let Some(entry) = nb.get_mut(&target) {
+                                entry.card_id = hand_card_id;
+                                entry.rotation = rotation;
+                            }
                             is_board_connectivity_valid(
                                 &nb,
                                 &state.cards,
@@ -825,24 +849,24 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Wit => {
-            if let Some(ex) = active.explorer {
-                if let Some(placed) = state.board.get(&ex.pos.coord) {
-                    let card = state.card(placed.card_id);
-                    let src = PowerSourceKey::Wit(ex.pos.coord);
-                    for p in card.powers {
-                        if can_chain_into_power(&state.ruleset, pending, src, p) {
-                            let mut child_sources = pending.chain_sources.clone();
-                            child_sources.push(src);
-                            let child = PendingPowerContext {
-                                power: p,
-                                source_key: src,
-                                chain_sources: child_sources,
-                                chain_powers_mask: pending.chain_powers_mask | p.bit(),
-                                greed_depth: pending.greed_depth,
-                            };
-                            if power_is_live(state, &child) {
-                                actions.push(GameAction::PowerWit { power: p });
-                            }
+            if let Some(ex) = active.explorer
+                && let Some(placed) = state.board.get(&ex.pos.coord)
+            {
+                let card = state.card(placed.card_id);
+                let src = PowerSourceKey::Wit(ex.pos.coord);
+                for p in card.powers {
+                    if can_chain_into_power(&state.ruleset, pending, src, p) {
+                        let mut child_sources = pending.chain_sources.clone();
+                        child_sources.push(src);
+                        let child = PendingPowerContext {
+                            power: p,
+                            source_key: src,
+                            chain_sources: child_sources,
+                            chain_powers_mask: pending.chain_powers_mask | p.bit(),
+                            greed_depth: pending.greed_depth,
+                        };
+                        if power_is_live(state, &child) {
+                            actions.push(GameAction::PowerWit { power: p });
                         }
                     }
                 }
@@ -866,7 +890,7 @@ pub(super) fn get_legal_power_actions(
             let within = state
                 .ruleset
                 .greed_chain_limit
-                .map_or(true, |lim| pending.greed_depth < lim);
+                .is_none_or(|lim| pending.greed_depth < lim);
             if within && can_play {
                 actions.push(GameAction::PowerGreed);
             }
@@ -936,7 +960,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 let card_quota = if limit == usize::MAX {
                     usize::MAX
                 } else {
-                    (rem + rem_cards - 1) / rem_cards
+                    rem.div_ceil(rem_cards)
                 };
                 for slot in
                     get_legal_placements_for_card_with_frontier(state, &frontier, card_id, card_quota)
@@ -1004,7 +1028,9 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                         branch: Some(options[1].branch),
                     },
                 ],
-                _ => vec![GameAction::StepMove { branch: None }],
+                StepOutcome::Move { .. } | StepOutcome::DeadEnd | StepOutcome::Void => {
+                    vec![GameAction::StepMove { branch: None }]
+                }
             };
             if can_use_avatar_ability(state) && actions.len() < limit {
                 actions.push(GameAction::UseAvatarAbility);
@@ -1040,7 +1066,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 let card_quota = if limit == usize::MAX {
                     usize::MAX
                 } else {
-                    (rem + rem_cards - 1) / rem_cards
+                    rem.div_ceil(rem_cards)
                 };
                 for slot in
                     get_legal_placements_for_card_with_frontier(state, &frontier, card_id, card_quota)

@@ -100,7 +100,7 @@ impl From<&CardDef> for WireCardDef {
             role_print_name: None,
             powers: [c.powers[0].id().to_string(), c.powers[1].id().to_string()],
             tiles: c.tiles,
-            role_spin: if idx % 2 == 0 { 0 } else { 1 },
+            role_spin: u8::from(!idx.is_multiple_of(2)),
         }
     }
 }

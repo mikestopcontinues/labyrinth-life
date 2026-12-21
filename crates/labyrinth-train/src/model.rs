@@ -27,7 +27,7 @@ pub struct LabyrinthNetConfig {
     pub num_res_blocks: usize,
 }
 
-/// Pre-LN Residual Block with FiLM Rule Conditioning (AdaLN-Zero initialized):
+/// Pre-LN Residual Block with `FiLM` Rule Conditioning (AdaLN-Zero initialized):
 /// `x + fc2(GELU(ln2(fc1(ln1(x))) * (1 + gamma) + beta))`.
 #[derive(Module, Debug)]
 pub struct ResBlock {
@@ -64,7 +64,7 @@ impl ResBlock {
     }
 }
 
-/// v5 `6×512` FiLM-Conditioned Pre-LN Residual AlphaZero Network with 4-Head Action-Set
+/// v5 `6×512` FiLM-Conditioned Pre-LN Residual `AlphaZero` Network with 4-Head Action-Set
 /// Self-Attention and training-only multiplayer rank / score-margin / remaining-turns auxiliary heads.
 #[derive(Module, Debug)]
 pub struct LabyrinthNet {
@@ -289,6 +289,7 @@ impl LabyrinthNet {
 
     /// Loads every shared inference layer directly from a `FastNet` (either native `LAZ4` or an
     /// auto-adapted `LAZ3` v4 checkpoint!), preserving fresh training-only auxiliary heads.
+    #[must_use]
     pub fn load_from_fast_net(mut self, fn_net: &FastNet, device: &Device) -> Self {
         self.rule_fc = load_linear_from_fast(self.rule_fc, &fn_net.rule_fc, device);
         self.in_fc = load_linear_from_fast(self.in_fc, &fn_net.in_fc, device);
@@ -375,9 +376,7 @@ fn linear_to_fast(lin: &Linear) -> FastLinear {
     }
     let b = lin
         .bias
-        .as_ref()
-        .map(|bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"))
-        .unwrap_or_else(|| vec![0.0f32; out_dim]);
+        .as_ref().map_or_else(|| vec![0.0f32; out_dim], |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"));
     FastLinear {
         in_dim,
         out_dim,
@@ -395,9 +394,7 @@ fn ln_to_fast(ln: &LayerNorm) -> FastLayerNorm {
         .expect("gamma");
     let beta = ln
         .beta
-        .as_ref()
-        .map(|b| b.val().into_data().try_to_vec::<f32>().expect("beta"))
-        .unwrap_or_else(|| vec![0.0f32; gamma.len()]);
+        .as_ref().map_or_else(|| vec![0.0f32; gamma.len()], |b| b.val().into_data().try_to_vec::<f32>().expect("beta"));
     FastLayerNorm {
         gamma,
         beta,

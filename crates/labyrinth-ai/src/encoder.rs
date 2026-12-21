@@ -86,18 +86,16 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
             CommandMode::Canonical => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
         },
         Power::Charm => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
-        Power::Philosophy => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-        Power::Brawn => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-        Power::Logic => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        Power::Philosophy | Power::Luck => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        Power::Brawn | Power::Logic => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         Power::Creativity => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
-        Power::Wit => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        Power::Wit | Power::Faith | Power::Lust => {
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        }
         Power::Greed => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-        Power::Luck => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         Power::Gusto => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         Power::Stealth => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        Power::Faith => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         Power::Curiosity => [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        Power::Lust => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     }
 }
 
@@ -111,10 +109,10 @@ fn find_top_threats(state: &GameState, actor_id: PlayerId) -> (Option<PlayerId>,
             continue;
         }
         let w = opponent_threat_weight(state, p, my_score) + (p.score as f32) * 0.05;
-        if best1.map_or(true, |(_, bw)| w > bw) {
+        if best1.is_none_or(|(_, bw)| w > bw) {
             best2 = best1;
             best1 = Some((p.id, w));
-        } else if best2.map_or(true, |(_, bw)| w > bw) {
+        } else if best2.is_none_or(|(_, bw)| w > bw) {
             best2 = Some((p.id, w));
         }
     }
@@ -150,7 +148,7 @@ fn local_neighborhood_stats(
 }
 
 /// Extracts a 384-dim generalist v5 state vector whose leading `RULE_DIM = 64` dims form the
-/// dedicated FiLM rule-conditioning input for every residual block.
+/// dedicated `FiLM` rule-conditioning input for every residual block.
 /// Uses ONLY public information + actor's own hand.
 pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let mut f = [0.0f32; STATE_DIM];
@@ -243,8 +241,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     };
     f[idx + 9] = rs
         .effective_board_radius()
-        .map(|r| (r as f32 / 6.0).clamp(0.0, 2.0))
-        .unwrap_or(0.0);
+        .map_or(0.0, |r| (r as f32 / 6.0).clamp(0.0, 2.0));
     idx += 10;
 
     // v7 Gated One-Hot Rule Conditioning (20 dims: 44..64)
@@ -451,16 +448,12 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     // 224..288 intentionally left 0.0 (opponent goal match counts & outlooks live at 88..208)
     idx += 16 * 5;
     // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
-    match &state.phase {
-        GamePhase::ResolvePower { pending, .. } => {
-            f[idx + pending.power.index()] = 1.0;
-        }
-        GamePhase::ChoosePower { played_card_id, .. } => {
-            let c = state.card(*played_card_id);
-            f[idx + c.powers[0].index()] += 0.5;
-            f[idx + c.powers[1].index()] += 0.5;
-        }
-        _ => {}
+    if let GamePhase::ResolvePower { pending, .. } = &state.phase {
+        f[idx + pending.power.index()] = 1.0;
+    } else if let GamePhase::ChoosePower { played_card_id, .. } = &state.phase {
+        let c = state.card(*played_card_id);
+        f[idx + c.powers[0].index()] += 0.5;
+        f[idx + c.powers[1].index()] += 0.5;
     }
     idx += 16;
     debug_assert_eq!(idx, 304);
@@ -519,8 +512,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     let t2_coord = t2_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
 
     let (my_occ, my_nmatch, my_on_match) = my_coord
-        .map(|c| local_neighborhood_stats(state, actor_id, c))
-        .unwrap_or((0.0, 0.0, 0.0));
+        .map_or((0.0, 0.0, 0.0), |c| local_neighborhood_stats(state, actor_id, c));
     let (t1_occ, t1_nmatch, t1_on_match) = match (t1_opt, t1_coord) {
         (Some(id), Some(c)) => local_neighborhood_stats(state, id, c),
         _ => (0.0, 0.0, 0.0),
@@ -530,14 +522,13 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
         _ => (0.0, 0.0, 0.0),
     };
 
-    let t1_score = t1_opt.map(|id| state.players[id as usize].score).unwrap_or(0);
-    let t2_score = t2_opt.map(|id| state.players[id as usize].score).unwrap_or(0);
+    let t1_score = t1_opt.map_or(0, |id| state.players[id as usize].score);
+    let t2_score = t2_opt.map_or(0, |id| state.players[id as usize].score);
 
     f[idx] = my_occ;
     f[idx + 1] = my_nmatch;
     f[idx + 2] = my_coord
-        .map(|c| (hex_distance(HexCoord::ORIGIN, c) as f32 / 6.0).clamp(0.0, 1.5))
-        .unwrap_or(0.0);
+        .map_or(0.0, |c| (hex_distance(HexCoord::ORIGIN, c) as f32 / 6.0).clamp(0.0, 1.5));
     f[idx + 3] = match (my_coord, t1_coord) {
         (Some(a), Some(b)) => 1.0 / (1.0 + hex_distance(a, b) as f32),
         _ => 0.0,
@@ -584,7 +575,16 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
                 0.0
             };
         }
-        _ => {}
+        GamePhase::SetupGoal { .. }
+        | GamePhase::SetupPlace { .. }
+        | GamePhase::SetupExplorer { .. }
+        | GamePhase::ChooseTurnOrder
+        | GamePhase::Move(_)
+        | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::PlayCard { .. }
+        | GamePhase::TrimHand { .. }
+        | GamePhase::DrawExhausted { .. }
+        | GamePhase::GameOver { .. } => {}
     }
     let hand_goal_matches = me
         .hand
@@ -699,9 +699,10 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
                 let len = end - start;
                 let take = per_card + if extra_budget > 0 { extra_budget -= 1; 1 } else { 0 };
                 let near_take = ((take * 3) / 4).max(1).min(len);
-                for idx in start..(start + near_take) {
+                for (offset, &act) in raw[start..(start + near_take)].iter().enumerate() {
+                    let idx = start + offset;
                     if selected.len() < MAX_CANDIDATE_ACTIONS && mark_idx(&mut seen_idx, idx) {
-                        selected.push(raw[idx]);
+                        selected.push(act);
                     }
                 }
                 let rem_take = take.saturating_sub(near_take);
@@ -811,11 +812,9 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             hand_card_id: card_id,
             ..
         } = a
-        {
-            if mark_card(card_id) && mark_idx(&mut seen_idx, idx) {
+            && mark_card(card_id) && mark_idx(&mut seen_idx, idx) {
                 selected.push(a);
             }
-        }
     }
 
     if selected.len() < MAX_CANDIDATE_ACTIONS {
@@ -852,7 +851,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::StepMove { .. } => 3,
         GameAction::PlayCard { .. } => 4,
         GameAction::ChoosePower { .. } => 5,
-        GameAction::PowerFizzle => 6,
+        GameAction::PowerFizzle | GameAction::ChooseExhaustion { .. } => 6,
         GameAction::PowerCuriosity { .. } => 7,
         GameAction::PowerCharm { .. } => 8,
         GameAction::PowerGusto => 9,
@@ -867,9 +866,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::PowerPhilosophy { .. } => 18,
         GameAction::PowerFaith { .. } => 19,
         GameAction::PowerWit { .. } => 20,
-        GameAction::PowerGreed => 21,
-        GameAction::PowerLust { .. } => 21,
-        GameAction::ChooseExhaustion { .. } => 6,
+        GameAction::PowerGreed | GameAction::PowerLust { .. } => 21,
         GameAction::ChooseTurnOrder { .. } => 22,
         GameAction::UseAvatarAbility => 23,
         GameAction::PowerSanctuary { protect_perimeter: false } => 24,
@@ -911,10 +908,11 @@ fn preview_playcard_powers(
                         && o.explorer.is_some()
                         && !is_player_sabotage_protected(state, o.id)
                 }),
-                Power::Gusto | Power::Curiosity | Power::Stealth => me.explorer.is_some(),
+                Power::Gusto | Power::Curiosity | Power::Stealth | Power::Wit => {
+                    me.explorer.is_some()
+                }
                 Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
                 Power::Faith => me.goal_card_id.is_some(),
-                Power::Wit => me.explorer.is_some(),
                 Power::Logic | Power::Brawn | Power::KnowHow => {
                     board_len_after > state.players.len()
                 }
@@ -944,11 +942,10 @@ fn preview_playcard_powers(
             move_or_reorient = 1.0;
         }
         if !is_sanctuary && p.is_sabotage() {
-            let targets_threat = match p {
-                Power::Charm | Power::Command => {
-                    t1_opt.map_or(false, |tid| !is_player_sabotage_protected(state, tid))
-                }
-                _ => true,
+            let targets_threat = if matches!(p, Power::Charm | Power::Command) {
+                t1_opt.is_some_and(|tid| !is_player_sabotage_protected(state, tid))
+            } else {
+                true
             };
             if targets_threat {
                 sabotage_live = 1.0;
@@ -965,8 +962,8 @@ fn preview_playcard_powers(
 }
 
 /// Extracts a 96-dim v5 feature vector for every candidate action, including multi-opponent
-/// 1-step tactical deltas, PlayCard best-power preview, ruleset-aware semantic power tags,
-/// and dedicated Sanctuary / Luck-Keep / ChooseVoidGoal quality signals.
+/// 1-step tactical deltas, `PlayCard` best-power preview, ruleset-aware semantic power tags,
+/// and dedicated Sanctuary / Luck-Keep / `ChooseVoidGoal` quality signals.
 pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; ACTION_DIM]> {
     let n = state.players.len();
     let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
@@ -1030,7 +1027,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
 
     let my_flip_gain = me
         .explorer
-        .map(|ex| {
+        .map_or(0.0, |ex| {
             let flipped = labyrinth_rules::types::ExplorerState {
                 pos: ex.pos,
                 facing: ex.facing.flip(),
@@ -1047,8 +1044,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 None,
             );
             ((flip_out - outlook_before[actor_id as usize]) / 5.0).clamp(-1.5, 1.5)
-        })
-        .unwrap_or(0.0);
+        });
 
     // Precompute how many occupied adjacent hexes Perimeter Sanctuary would protect
     let my_adj_board_frac = my_coord.map_or(0.0, |mc| {
@@ -1187,7 +1183,11 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 None,
             ),
             GameAction::DiscardHandCard { card_id } => (Some(card_id), None, None, -1.0, None),
-            _ => (None, None, None, 0.0, None),
+            GameAction::ChooseTurnOrder { .. }
+            | GameAction::UseAvatarAbility
+            | GameAction::StepMove { .. }
+            | GameAction::PowerFizzle
+            | GameAction::ChooseExhaustion { .. } => (None, None, None, 0.0, None),
         };
 
         // 2. Card & Power features (10 dims: 28..38) + Semantic tags (12 dims: 68..80) + 16-Power ID (96..112)
@@ -1211,7 +1211,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             let t0 = power_semantic_tags_for_ruleset(c.powers[0], rs);
             let t1 = power_semantic_tags_for_ruleset(c.powers[1], rs);
             for j in 0..12 {
-                a[68 + j] = 0.5 * (t0[j] + t1[j]);
+                a[68 + j] = f32::midpoint(t0[j], t1[j]);
             }
             a[96 + c.powers[0].index()] += 0.5;
             a[96 + c.powers[1].index()] += 0.5;
@@ -1262,7 +1262,7 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     TileType::Fork => forks += 1.0,
                     TileType::Loop => loops += 1.0,
                     TileType::Wall => walls += 1.0,
-                    _ => {}
+                    TileType::East | TileType::West => {}
                 }
             }
             a[34] = exits / 6.0;
@@ -1316,9 +1316,9 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 });
                 let ai = actor_id as usize;
                 let my_matches_card = shares_power_with_goal(state, &state.players[ai], card_id);
-                if let Some(ex) = state.players[ai].explorer {
-                    if footprints[ai].contains(coord)
-                        || (matches_before_u32[ai] <= 1 && my_matches_card)
+                if let Some(ex) = state.players[ai].explorer
+                    && (footprints[ai].contains(coord)
+                        || (matches_before_u32[ai] <= 1 && my_matches_card))
                     {
                         let matches_after = matches_before_u32[ai] + u32::from(my_matches_card);
                         let my_out_after = evaluate_move_outlook_with_overlay(
@@ -1342,7 +1342,6 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                         a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                         a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                     }
-                }
                 if my_matches_card {
                     a[52] = 0.2; // +1.0 / 5.0
                 }
@@ -1419,14 +1418,17 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     && !state.sudden_death
                     && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
             {
+                let Some(placed_logic) = state.board.get(&coord) else {
+                    continue;
+                };
                 let overlay = Some(BoardOverlay {
                     coord,
-                    card_id: state.board[&coord].card_id,
+                    card_id: placed_logic.card_id,
                     rotation,
                 });
                 let ai = actor_id as usize;
-                if let Some(ex) = state.players[ai].explorer {
-                    if footprints[ai].contains(coord) {
+                if let Some(ex) = state.players[ai].explorer
+                    && footprints[ai].contains(coord) {
                         let my_out_after = evaluate_move_outlook_with_overlay(
                             state,
                             actor_id,
@@ -1448,7 +1450,6 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                         a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                         a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                     }
-                }
                 let mut w_out_d = 0.0f32;
                 let mut w_rw_d = 0.0f32;
                 for p in &state.players {
@@ -1501,11 +1502,39 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
                 true
             }
-            _ => false,
+            GameAction::SetupGoal { .. }
+            | GameAction::SetupPlace { .. }
+            | GameAction::SetupExplorer { .. }
+            | GameAction::ChooseTurnOrder { .. }
+            | GameAction::UseAvatarAbility
+            | GameAction::StepMove { .. }
+            | GameAction::ChooseVoidGoal { .. }
+            | GameAction::PlayCard { .. }
+            | GameAction::ChoosePower { .. }
+            | GameAction::PowerFizzle
+            | GameAction::PowerCuriosity { .. }
+            | GameAction::PowerCharm { .. }
+            | GameAction::PowerGusto
+            | GameAction::PowerCommand { .. }
+            | GameAction::PowerStealth { .. }
+            | GameAction::PowerLogic { .. }
+            | GameAction::PowerBrawn { .. }
+            | GameAction::PowerDeviance { .. }
+            | GameAction::PowerCreativity { .. }
+            | GameAction::PowerKnowHow { .. }
+            | GameAction::PowerSanctuary { .. }
+            | GameAction::PowerLuck
+            | GameAction::PowerPhilosophy { .. }
+            | GameAction::PowerFaith { .. }
+            | GameAction::PowerWit { .. }
+            | GameAction::PowerGreed
+            | GameAction::PowerLust { .. }
+            | GameAction::DiscardHandCard { .. }
+            | GameAction::ChooseExhaustion { .. } => false,
         };
 
-        if !fast_handled && !is_blind_draw {
-            if let Ok(next) = apply_action(state, action) {
+        if !fast_handled && !is_blind_draw
+            && let Ok(next) = apply_action(state, action) {
                 if let GamePhase::GameOver { winner_ids, .. } = &next.phase {
                     if winner_ids.contains(&actor_id) {
                         a[46] = 1.0;
@@ -1526,14 +1555,12 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 a[49] = ((me_after.score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
                 let my_rw_after = me_after
                     .explorer
-                    .map(|ex| measure_safe_runway(&next, ex, steps) as f32)
-                    .unwrap_or(0.0);
+                    .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
                 a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                 if !my_goal_blind {
                     let my_out_after = me_after
                         .explorer
-                        .map(|ex| evaluate_move_outlook(&next, actor_id, ex, steps, true, 2))
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |ex| evaluate_move_outlook(&next, actor_id, ex, steps, true, 2));
                     let my_m_after = count_board_goal_matches(&next, me_after) as f32;
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[52] = ((my_m_after - matches_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -1553,16 +1580,14 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                         ((p_after.score - scores_before[pi]) as f32 / target).clamp(-1.0, 1.0);
                     let rw_after = p_after
                         .explorer
-                        .map(|ex| measure_safe_runway(&next, ex, steps) as f32)
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
                     let rd = ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0);
                     let od = if opp_goal_blind {
                         0.0
                     } else {
                         let out_after = p_after
                             .explorer
-                            .map(|ex| evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2))
-                            .unwrap_or(0.0);
+                            .map_or(0.0, |ex| evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2));
                         ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5)
                     };
 
@@ -1639,7 +1664,6 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     a[93] = (hexits / (hlen * 6.0)).clamp(0.0, 1.0);
                 }
             }
-        }
 
         // 5. Avatar, Turn-Order, Target-Threat (8 dims: 80..88) + v5 Tactical Signals (8 dims: 88..96)
         if matches!(action, GameAction::UseAvatarAbility) {
@@ -1668,24 +1692,21 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
         ) {
             a[87] = 1.0;
         }
-        match action {
-            GameAction::PowerSanctuary { protect_perimeter: false } => {
+        if let GameAction::PowerSanctuary { protect_perimeter } = action {
+            if protect_perimeter {
+                a[89] = 1.0;
+                a[90] = my_adj_board_frac;
+            } else {
                 a[83] = 1.0; // Ward-analog
                 a[88] = 1.0;
             }
-            GameAction::PowerSanctuary { protect_perimeter: true } => {
-                a[89] = 1.0;
-                a[90] = my_adj_board_frac;
-            }
-            GameAction::ChooseVoidGoal { swap_goal } => {
-                a[94] = if swap_goal { 1.0 } else { 0.0 };
-                a[95] = if swap_goal {
-                    1.0 - my_goal_match_frac
-                } else {
-                    my_goal_match_frac
-                };
-            }
-            _ => {}
+        } else if let GameAction::ChooseVoidGoal { swap_goal } = action {
+            a[94] = if swap_goal { 1.0 } else { 0.0 };
+            a[95] = if swap_goal {
+                1.0 - my_goal_match_frac
+            } else {
+                my_goal_match_frac
+            };
         }
 
         out.push(a);

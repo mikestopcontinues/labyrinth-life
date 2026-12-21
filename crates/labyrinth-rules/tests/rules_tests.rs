@@ -17,8 +17,8 @@ fn power_specs_cover_all_16_powers_with_round_trip_ids() {
     assert_eq!(specs.len(), 16);
     for (p, spec) in Power::ALL.iter().zip(specs.iter()) {
         assert_eq!(Power::from_id(spec.id), Some(*p));
-        assert!(!spec.blurb.is_empty());
-        assert!(!spec.description.is_empty());
+        assert_ne!(spec.blurb, "");
+        assert_ne!(spec.description, "");
     }
     assert_eq!(Power::from_id("unknown-power"), None);
 }
@@ -47,14 +47,15 @@ fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
         role_pool: pool,
         config: DeckGenerationConfig::default(),
     })
-    .unwrap();
+    .expect("valid 12-power deck");
     assert_eq!(deck.cards.len(), 66);
 
     let cards = resolve_deck_cards(&deck).expect("12-power subset resolves cleanly");
     assert_eq!(cards.len(), 66);
-    let state = create_game("rules-subset-12", 3, 7, RulesetConfig::canonical(), Some(cards));
+    let state = create_game("rules-subset-12", 3, 7, RulesetConfig::canonical(), Some(cards))
+        .expect("create_game succeeds");
     assert_eq!(state.cards.len(), 66);
-    assert!(validate_invariants(&state).is_empty());
+    assert_eq!(validate_invariants(&state), Vec::<String>::new());
 
     // Unknown power fails fast!
     let bad_deck = generate_deck(&DeckSpec {
@@ -68,14 +69,15 @@ fn resolve_deck_cards_supports_12_power_subset_and_rejects_unknown_power() {
         }],
         config: DeckGenerationConfig::default(),
     })
-    .unwrap();
-    let err = resolve_deck_cards(&bad_deck).unwrap_err();
+    .expect("bad deck generates");
+    let err = resolve_deck_cards(&bad_deck).expect_err("unknown power should fail");
     assert!(err.contains("telepathy"), "expected unknown power error, got: {err}");
 }
 
 #[test]
 fn canonical_deck_and_infinite_playmat_geometry() {
-    let (cards, delta) = default_canonical_deck("parity-seed-1", DeckGenerationConfig::default());
+    let (cards, delta) = default_canonical_deck("parity-seed-1", DeckGenerationConfig::default())
+        .expect("canonical deck");
     assert_eq!(cards.len(), 120);
     assert!(delta <= 1.0, "expected delta <= 1.0, got {delta}");
 
@@ -141,7 +143,8 @@ fn extended_ruleset_variants_preserve_all_invariants() {
     ];
 
     for (name, rs) in variants {
-        let mut state = create_game(&format!("var-{name}"), 4, 7, rs, None);
+        let mut state =
+            create_game(&format!("var-{name}"), 4, 7, rs, None).expect("create_game succeeds");
         let mut rng = 0x1234_5678u32;
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 600 {
@@ -208,7 +211,7 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
     // Overdrive activation checks
     let mut rs = RulesetConfig::canonical();
     rs.overdrive_mode = OverdriveMode::BonusMatchPoint;
-    let mut st = create_game("od-test", 2, 9, rs, None);
+    let mut st = create_game("od-test", 2, 9, rs, None).expect("create_game");
     assert!(!st.is_overdrive_active());
     assert_eq!(st.effective_match_points(), 2);
     st.telemetry.reshuffles = 1;
@@ -217,7 +220,7 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
 
     let mut rs2 = RulesetConfig::canonical();
     rs2.overdrive_mode = OverdriveMode::LowerTargetByTwo;
-    let mut st2 = create_game("od-test-2", 2, 9, rs2, None);
+    let mut st2 = create_game("od-test-2", 2, 9, rs2, None).expect("create_game");
     assert_eq!(st2.effective_target_points(), 9);
     st2.telemetry.reshuffles = 1;
     assert_eq!(st2.effective_target_points(), 7);
@@ -310,7 +313,8 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
     ];
 
     for (name, rs) in cases {
-        let mut state = create_game(&format!("v6-{name}"), 4, 11, rs, None);
+        let mut state =
+            create_game(&format!("v6-{name}"), 4, 11, rs, None).expect("create_game succeeds");
         let mut rng = 0xBEEF_CAFEu32;
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 700 {
@@ -360,7 +364,7 @@ fn luck_discard_and_draw_respects_three_card_hand_cap() {
         rs.turn_order_mode = turn_order;
         rs.luck_mode = LuckMode::DiscardAndDraw;
         rs.know_how_mode = KnowHowMode::RemoveOnly;
-        let mut state = create_game("luck-cap-test", 2, 11, rs, None);
+        let mut state = create_game("luck-cap-test", 2, 11, rs, None).expect("create_game");
         // Complete real setup phases cleanly so every card/explorer invariant holds.
         while state.turn == 0 {
             let legal = get_legal_actions(&state, 64);
@@ -400,7 +404,7 @@ fn max_depth_chain_mode_with_none_never_overflows_and_choose_power_keeps_both_ch
     let mut rs = RulesetConfig::canonical();
     rs.power_chain_mode = PowerChainMode::MaxDepth;
     rs.max_chain_depth = None;
-    let mut state = create_game("maxdepth-none", 2, 11, rs, None);
+    let mut state = create_game("maxdepth-none", 2, 11, rs, None).expect("create_game");
     let mut rng = 0x1234_5678u32;
     let mut saw_choose_power = false;
     for _ in 0..400 {
@@ -408,7 +412,7 @@ fn max_depth_chain_mode_with_none_never_overflows_and_choose_power_keeps_both_ch
             break;
         }
         let legal = get_legal_actions(&state, 200);
-        assert!(!legal.is_empty());
+        assert!(!legal.is_empty(), "expected at least one legal action");
         if matches!(state.phase, GamePhase::ChoosePower { .. }) {
             saw_choose_power = true;
             assert_eq!(
@@ -420,7 +424,7 @@ fn max_depth_chain_mode_with_none_never_overflows_and_choose_power_keeps_both_ch
         let (ns, r) = next_rng(rng);
         rng = ns;
         let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
-        apply_action_mut(&mut state, legal[idx]).unwrap();
+        apply_action_mut(&mut state, legal[idx]).expect("legal action succeeds");
     }
     assert!(saw_choose_power, "expected to exercise ChoosePower");
 }
@@ -435,7 +439,7 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     let mut rs = RulesetConfig::canonical();
     rs.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
     rs.void_behavior = VoidBehavior::ReplaceGoal;
-    let mut state = create_game("rwsv-test", 2, 11, rs, None);
+    let mut state = create_game("rwsv-test", 2, 11, rs, None).expect("create_game");
 
     // Find a card that has a Wall tile on edge 0 and a non-Wall tile on some other edge
     let card_idx = (0..state.cards.len())
@@ -468,14 +472,12 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         steps_remaining: 4,
         after_move: AfterMove::EndTurn,
     });
-    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).unwrap();
-    match &state.phase {
-        GamePhase::Move(mv) => {
-            assert_eq!(mv.steps_remaining, 3, "DeadEnd must ricochet and continue remaining steps");
-        }
-        other => panic!("expected Move phase after DeadEnd ricochet, got {other:?}"),
-    }
-    assert_eq!(state.players[0].explorer.unwrap().facing, Facing::Out);
+    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).expect("deadend step");
+    let GamePhase::Move(mv) = &state.phase else {
+        panic!("expected Move phase after DeadEnd ricochet, got {:?}", state.phase);
+    };
+    assert_eq!(mv.steps_remaining, 3, "DeadEnd must ricochet and continue remaining steps");
+    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::Out);
 
     // 2) Void step: facing Out on edge 3 into empty neighbor must STOP immediately (end Move phase -> EndTurn)
     state.players[0].explorer = Some(ExplorerState {
@@ -492,13 +494,13 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         steps_remaining: 4,
         after_move: AfterMove::EndTurn,
     });
-    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).unwrap();
+    apply_action_mut(&mut state, GameAction::StepMove { branch: None }).expect("void step");
     assert_eq!(
         state.active_player_index, 1,
         "Void must stop movement and advance turn under RicochetWallsStopVoid, got phase={:?}",
         state.phase
     );
-    assert_eq!(state.players[0].explorer.unwrap().facing, Facing::In);
+    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::In);
 }
 
 #[test]

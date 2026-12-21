@@ -46,7 +46,7 @@ fn canonical_16_power_deck_balances_within_max_delta_1() {
         .collect();
     let spec = DeckSpec {
         seed: "test-16-power".to_string(),
-        powers: powers.iter().map(|s| s.to_string()).collect(),
+        powers: powers.iter().map(ToString::to_string).collect(),
         role_pool: synthetic_roles(&powers, 1, "base"),
         config: DeckGenerationConfig::default(),
     };
@@ -71,7 +71,7 @@ fn arbitrary_12_power_and_6_power_subsets_generate_cleanly() {
     ];
     let spec12 = DeckSpec {
         seed: "subset-12".to_string(),
-        powers: powers12.iter().map(|s| s.to_string()).collect(),
+        powers: powers12.iter().map(ToString::to_string).collect(),
         role_pool: synthetic_roles(&powers12, 1, "sub12"),
         config: DeckGenerationConfig::default(),
     };
@@ -83,7 +83,7 @@ fn arbitrary_12_power_and_6_power_subsets_generate_cleanly() {
     let powers6 = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
     let spec6 = DeckSpec {
         seed: "small-6".to_string(),
-        powers: powers6.iter().map(|s| s.to_string()).collect(),
+        powers: powers6.iter().map(ToString::to_string).collect(),
         role_pool: synthetic_roles(&powers6, 2, "small6"),
         config: DeckGenerationConfig::default(),
     };
@@ -100,19 +100,19 @@ fn split_rng_streams_preserve_identical_tile_loops_across_role_pool_changes() {
     ];
     let spec_a = DeckSpec {
         seed: "shared-seed-42".to_string(),
-        powers: powers.iter().map(|s| s.to_string()).collect(),
+        powers: powers.iter().map(ToString::to_string).collect(),
         role_pool: synthetic_roles(&powers, 1, "canonical"),
         config: DeckGenerationConfig::default(),
     };
     let spec_b = DeckSpec {
         seed: "shared-seed-42".to_string(),
-        powers: powers.iter().map(|s| s.to_string()).collect(),
+        powers: powers.iter().map(ToString::to_string).collect(),
         role_pool: synthetic_roles(&powers, 4, "halloween"),
         config: DeckGenerationConfig::default(),
     };
 
-    let deck_a = generate_deck(&spec_a).unwrap();
-    let deck_b = generate_deck(&spec_b).unwrap();
+    let deck_a = generate_deck(&spec_a).expect("valid deck A");
+    let deck_b = generate_deck(&spec_b).expect("valid deck B");
 
     // Mechanical tile loops & power pairs are 100% identical!
     assert_eq!(deck_a.cards.len(), deck_b.cards.len());
@@ -135,16 +135,15 @@ fn multi_candidate_role_pool_samples_across_candidates_by_seed() {
     for s in 0..40 {
         let deck = generate_deck(&DeckSpec {
             seed: format!("seed-{s}"),
-            powers: powers.iter().map(|p| p.to_string()).collect(),
+            powers: powers.iter().map(ToString::to_string).collect(),
             role_pool: pool.clone(),
             config: DeckGenerationConfig::default(),
         })
-        .unwrap();
+        .expect("valid 2-power deck");
         seen_roles.insert(deck.cards[0].role_id.clone());
     }
     assert!(
         seen_roles.len() >= 4,
-        "expected random sampling across pool, saw only {:?}",
-        seen_roles
+        "expected random sampling across pool, saw only {seen_roles:?}"
     );
 }

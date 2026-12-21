@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
+
 pub mod encoder;
 pub mod fast_net;
 pub mod heuristic;

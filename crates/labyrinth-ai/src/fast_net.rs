@@ -1,3 +1,8 @@
+#![allow(
+    clippy::large_stack_arrays,
+    clippy::needless_range_loop,
+    clippy::too_many_arguments
+)]
 use crate::encoder::{
     v4_to_v5_action_col, v4_to_v5_state_col, ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS,
     RULE_DIM, STATE_DIM, V4_ACTION_DIM, V4_STATE_DIM, V6_ACTION_DIM,
@@ -134,7 +139,7 @@ fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
 #[cfg(target_arch = "aarch64")]
 #[inline]
 unsafe fn dot_f32_neon(a: &[f32], b: &[f32]) -> f32 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32, vaddq_f32, vaddvq_f32};
     unsafe {
         let len = a.len();
         let pa = a.as_ptr();
@@ -332,12 +337,12 @@ impl FastLinear {
                     OUT as i32,
                     IN as i32,
                     1.0,
-                    xs.as_ptr() as *const f32,
+                    xs.as_ptr().cast::<f32>(),
                     IN as i32,
                     self.w_t.as_ptr(),
                     IN as i32,
                     1.0,
-                    outs.as_mut_ptr() as *mut f32,
+                    outs.as_mut_ptr().cast::<f32>(),
                     OUT as i32,
                 );
             }
@@ -360,14 +365,16 @@ impl FastLinear {
     }
 
     /// Deterministic small Xavier initialization used for newly introduced input encoders (e.g. `rule_fc`
-    /// when warm-starting from a `LAZ3` v4 checkpoint) so downstream zero-initialized FiLM layers
+    /// when warm-starting from a `LAZ3` v4 checkpoint) so downstream zero-initialized `FiLM` layers
     /// immediately receive rich gradients on GPU step 1 while preserving exact v4 outputs at step 0.
     pub fn xavier_deterministic(in_dim: usize, out_dim: usize, seed: u64) -> Self {
         let scale = (2.0 / ((in_dim + out_dim) as f32)).sqrt();
         let mut s = seed ^ 0x9E37_79B9_7F4A_7C15;
         let mut w_t = Vec::with_capacity(out_dim * in_dim);
         for _ in 0..(out_dim * in_dim) {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
             let u = (((s >> 33) as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
             w_t.push(u * scale);
         }
@@ -380,6 +387,7 @@ impl FastLinear {
     }
 
     /// Widens the input dimension of a linear layer using a column index mapper, zero-filling all new columns.
+    #[must_use]
     pub fn widen_inputs(&self, new_in_dim: usize, map_col: impl Fn(usize) -> usize) -> Self {
         let mut new_w_t = vec![0.0f32; self.out_dim * new_in_dim];
         for o in 0..self.out_dim {
@@ -470,7 +478,7 @@ impl FastLayerNorm {
     }
 }
 
-/// Pre-LN Residual Block with FiLM Rule Conditioning:
+/// Pre-LN Residual Block with `FiLM` Rule Conditioning:
 /// `x + fc2(GELU(ln2(fc1(ln1(x))) * (1 + gamma) + beta))`, where `[gamma, beta] = film_fc(rule_emb)`.
 #[derive(Clone, Debug)]
 pub struct FastResBlock {
@@ -574,10 +582,10 @@ pub fn fast_gelu(x: f32) -> f32 {
     let z = x * std::f32::consts::FRAC_1_SQRT_2;
     let sign = if z < 0.0 { -1.0 } else { 1.0 };
     let az = z.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * az);
+    let t = 1.0 / (1.0 + 0.327_591_1 * az);
     let poly = t
-        * (0.254829592
-            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        * (0.254_829_6
+            + t * (-0.284_496_72 + t * (1.421_413_8 + t * (-1.453_152_1 + t * 1.061_405_4))));
     let erf = sign * (1.0 - poly * (-az * az).exp());
     0.5 * x * (1.0 + erf)
 }
@@ -589,7 +597,7 @@ pub fn gelu_in_place(x: &mut [f32]) {
     }
 }
 
-/// Pure-Rust f32 inference mirror of the v5 `6×512` FiLM-Conditioned Pre-LN ResNet + Action-Set
+/// Pure-Rust f32 inference mirror of the v5 `6×512` FiLM-Conditioned Pre-LN `ResNet` + Action-Set
 /// Self-Attention `LabyrinthNet`. Serializes to compact `LAZ4` (`f16` weights + `f32` biases/LayerNorms, ~8.2 MB)
 /// and transparently upgrades legacy `LAZ3` v4 checkpoints for zero-regression cross-version warm-starting.
 #[derive(Clone, Debug)]
@@ -977,7 +985,7 @@ impl FastNet {
     }
 
     /// Loads native `LAZ4` weights OR transparently adapts a `LAZ3` v4 checkpoint (`352/84`) into
-    /// v5 (`384/96` + FiLM) with zero-regression column mapping and AdaLN-Zero FiLM initialization.
+    /// v5 (`384/96` + `FiLM`) with zero-regression column mapping and AdaLN-Zero `FiLM` initialization.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 24 {
             return Err("LAZ weights buffer too short".to_string());
@@ -1076,7 +1084,7 @@ impl FastNet {
             let act_fc1_v4 = FastLinear::read_bytes_f16(&mut cursor)?;
             let act_fc1 = act_fc1_v4.widen_inputs(ACTION_DIM, v4_to_v5_action_col);
             return Ok(Self {
-                rule_fc: FastLinear::xavier_deterministic(RULE_DIM, RULE_HIDDEN_DIM, 2026_05),
+                rule_fc: FastLinear::xavier_deterministic(RULE_DIM, RULE_HIDDEN_DIM, 202_605),
                 in_fc,
                 in_ln,
                 res_blocks,
@@ -1195,7 +1203,7 @@ fn read_u32(cursor: &mut &[u8]) -> Result<u32, String> {
     if cursor.len() < 4 {
         return Err("Unexpected EOF reading u32".to_string());
     }
-    let arr: [u8; 4] = cursor[..4].try_into().unwrap();
+    let arr = [cursor[0], cursor[1], cursor[2], cursor[3]];
     *cursor = &cursor[4..];
     Ok(u32::from_le_bytes(arr))
 }
@@ -1210,7 +1218,7 @@ fn read_f32_vec(cursor: &mut &[u8], len: usize) -> Result<Vec<f32>, String> {
         return Err(format!("Unexpected EOF reading {len} f32s"));
     }
     let mut out = Vec::with_capacity(len);
-    for chunk in cursor[..byte_len].chunks_exact(4) {
+    for chunk in cursor[..byte_len].as_chunks::<4>().0 {
         out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     *cursor = &cursor[byte_len..];
@@ -1223,7 +1231,7 @@ fn read_f16_vec(cursor: &mut &[u8], len: usize) -> Result<Vec<f32>, String> {
         return Err(format!("Unexpected EOF reading {len} f16s"));
     }
     let mut out = Vec::with_capacity(len);
-    for chunk in cursor[..byte_len].chunks_exact(2) {
+    for chunk in cursor[..byte_len].as_chunks::<2>().0 {
         out.push(f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
     }
     *cursor = &cursor[byte_len..];

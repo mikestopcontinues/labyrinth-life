@@ -3697,7 +3697,6 @@ version = "0.1.0"
 dependencies = [
  "labyrinth-deck",
  "serde",
- "serde_json",
 ]
 
 [[package]]

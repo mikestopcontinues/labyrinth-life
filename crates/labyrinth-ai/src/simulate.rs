@@ -35,20 +35,21 @@ pub struct SimulationReport {
     pub invariant_violation_count: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_single_game_with_policy<F>(
     seed: &str,
     player_count: usize,
     target_points: i16,
-    ruleset: RulesetConfig,
+    ruleset: &RulesetConfig,
     prebuilt_deck: Option<Arc<[CardDef]>>,
     max_steps: usize,
     check_invariants: bool,
     mut choose_action: F,
-) -> (GameState, usize, u16)
+) -> Result<(GameState, usize, u16), labyrinth_rules::EngineError>
 where
     F: FnMut(&GameState, usize, &mut u32) -> GameAction,
 {
-    let mut state = create_game(seed, player_count, target_points, ruleset, prebuilt_deck);
+    let mut state = create_game(seed, player_count, target_points, ruleset.clone(), prebuilt_deck)?;
     let mut rng_state = hash_seed(&format!("ai:{seed}"));
     let mut violations = 0usize;
 
@@ -59,9 +60,11 @@ where
         if check_invariants && !validate_invariants(&state).is_empty() {
             violations += 1;
         }
-        let actor = get_acting_player_index(&state).unwrap() as usize;
-        let action = choose_action(&state, actor, &mut rng_state);
-        apply_action_mut(&mut state, action).expect("simulation action must be legal");
+        let Some(actor_id) = get_acting_player_index(&state) else {
+            break;
+        };
+        let action = choose_action(&state, actor_id as usize, &mut rng_state);
+        apply_action_mut(&mut state, action)?;
     }
 
     if check_invariants && !validate_invariants(&state).is_empty() {
@@ -69,21 +72,22 @@ where
     }
 
     let max_board = state.telemetry.max_board_cards;
-    (state, violations, max_board)
+    Ok((state, violations, max_board))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_simulation_with_policy<F>(
     ruleset_id: &str,
     seed_prefix: &str,
     games: usize,
     player_count: usize,
     target_points: i16,
-    ruleset: RulesetConfig,
+    ruleset: &RulesetConfig,
     prebuilt_decks: Option<&[Arc<[CardDef]>]>,
     max_steps_per_game: usize,
     check_invariants: bool,
     mut choose_action: F,
-) -> SimulationReport
+) -> Result<SimulationReport, labyrinth_rules::EngineError>
 where
     F: FnMut(&GameState, usize, &mut u32) -> GameAction,
 {
@@ -110,12 +114,12 @@ where
             &seed,
             player_count,
             target_points,
-            ruleset.clone(),
+            ruleset,
             deck,
             max_steps_per_game,
             check_invariants,
             &mut choose_action,
-        );
+        )?;
         violations += v;
         max_board_sum += max_b as f64;
         dead_ends += final_state.telemetry.dead_ends as u64;
@@ -185,7 +189,7 @@ where
         pf_map.insert(p, power_fizzles[p.index()]);
     }
 
-    SimulationReport {
+    Ok(SimulationReport {
         ruleset_id: ruleset_id.to_string(),
         total_games: games,
         completed_games: completed,
@@ -208,20 +212,21 @@ where
         power_usage: pu_map,
         power_fizzles: pf_map,
         invariant_violation_count: violations,
-    }
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_heuristic_simulation(
     ruleset_id: &str,
     seed_prefix: &str,
     games: usize,
     difficulties: &[AiDifficulty],
     target_points: i16,
-    ruleset: RulesetConfig,
+    ruleset: &RulesetConfig,
     prebuilt_decks: Option<&[Arc<[CardDef]>]>,
     max_steps_per_game: usize,
     check_invariants: bool,
-) -> SimulationReport {
+) -> Result<SimulationReport, labyrinth_rules::EngineError> {
     run_simulation_with_policy(
         ruleset_id,
         seed_prefix,

@@ -152,10 +152,10 @@ pub fn resolve_outer_neighbor(
     world_edge: EdgeIdx,
     playmat_spec: Option<PlaymatSpec>,
 ) -> (HexCoord, EdgeIdx) {
-    if let Some(spec) = playmat_spec {
-        if let Some(rim) = get_playmat_rim_exit_with_spec(coord, world_edge, spec) {
-            return (rim.target_coord, rim.target_edge);
-        }
+    if let Some(spec) = playmat_spec
+        && let Some(rim) = get_playmat_rim_exit_with_spec(coord, world_edge, spec)
+    {
+        return (rim.target_coord, rim.target_edge);
     }
     (neighbor_coord(coord, world_edge), opposite_edge(world_edge))
 }
@@ -332,6 +332,7 @@ pub fn get_path_connected_neighbors(
 
 /// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub fn has_any_path_connection_at(
     board: &BoardMap,
     cards: &[CardDef],
@@ -430,7 +431,9 @@ pub fn is_board_connectivity_valid(
             true
         }
         ConnectivityMode::SingleComponent => {
-            let start = *board.keys().next().unwrap();
+            let Some(&start) = board.keys().next() else {
+                return true;
+            };
             let mut visited = HashSet::with_capacity(board.len() * 2);
             let mut queue = VecDeque::with_capacity(board.len());
             visited.insert(start);
@@ -449,11 +452,11 @@ pub fn is_board_connectivity_valid(
                     if visited.contains(&n_coord) {
                         continue;
                     }
-                    if let Some(neighbor) = board.get(&n_coord) {
-                        if get_world_tile_type(neighbor, cards, target_edge).has_outer_portal() {
-                            visited.insert(n_coord);
-                            queue.push_back(n_coord);
-                        }
+                    if let Some(neighbor) = board.get(&n_coord)
+                        && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
+                    {
+                        visited.insert(n_coord);
+                        queue.push_back(n_coord);
                     }
                 }
             }
@@ -462,9 +465,9 @@ pub fn is_board_connectivity_valid(
     }
 }
 
-pub fn get_candidate_placement_coords(
+pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
     board: &BoardMap,
-    inhabited: &HashSet<HexCoord>,
+    inhabited: &HashSet<HexCoord, S>,
     board_radius_limit: Option<i16>,
 ) -> (Vec<HexCoord>, bool) {
     if board.is_empty() {
@@ -478,10 +481,10 @@ pub fn get_candidate_placement_coords(
     for &coord in board.keys() {
         for edge in ALL_EDGES {
             let n = neighbor_coord(coord, edge);
-            if let Some(lim) = board_radius_limit {
-                if hex_distance(HexCoord::ORIGIN, n) > lim {
-                    continue;
-                }
+            if let Some(lim) = board_radius_limit
+                && hex_distance(HexCoord::ORIGIN, n) > lim
+            {
+                continue;
             }
             if !board.contains_key(&n) {
                 if let Some(slot) = board_grid_slot(n) {
@@ -574,7 +577,9 @@ pub fn get_stealth_shortcuts(
     };
 
     while let Some(((card_coord, world_edge), entered)) = queue.pop_front() {
-        let placed = &board[&card_coord];
+        let Some(placed) = board.get(&card_coord) else {
+            continue;
+        };
         let t = get_world_tile_type(placed, cards, world_edge);
 
         for &portal in t.portals() {

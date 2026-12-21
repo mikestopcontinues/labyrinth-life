@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
+
 pub mod wire;
 
 use crate::wire::{
@@ -81,6 +83,10 @@ fn map_engine_error(e: EngineError) -> WireEngineError {
             code: "ILLEGAL_TARGET",
             message: m.to_string(),
         },
+        EngineError::InvalidConfig(m) => WireEngineError {
+            code: "INVALID_CONFIG",
+            message: m,
+        },
     }
 }
 
@@ -91,7 +97,7 @@ fn synthesize_events(
     action: GameAction,
 ) -> Vec<WireGameEvent> {
     let mut events = prev.events.clone();
-    let mut next_seq = events.last().map(|e| e.seq + 1).unwrap_or(1);
+    let mut next_seq = events.last().map_or(1, |e| e.seq + 1);
     let mut push = |player_id: u8,
                     kind: &str,
                     summary: String,
@@ -119,8 +125,9 @@ fn synthesize_events(
             let role = prev
                 .cards_by_id
                 .get(&card_id.to_string())
-                .map(|c| c.role_name.split_whitespace().collect::<Vec<_>>().join(" "))
-                .unwrap_or_default();
+                .map_or_default(|c| {
+                    c.role_name.split_whitespace().collect::<Vec<_>>().join(" ")
+                });
             push(
                 actor_id,
                 "setup-goal",
@@ -177,22 +184,22 @@ fn synthesize_events(
                 } else {
                     let prev_c = prev_core.players[mid as usize].explorer.map(|e| e.pos.coord);
                     let next_c = next_core.players[mid as usize].explorer.map(|e| e.pos.coord);
-                    if let (Some(pc), Some(nc)) = (prev_c, next_c) {
-                        if pc != nc {
-                            let sign = if score_delta >= 0 { "+" } else { "" };
-                            push(
-                                mid,
-                                "enter-card",
-                                format!(
-                                    "{mname} entered ({}): {sign}{score_delta} pts (now {}).",
-                                    coord_key(nc),
-                                    next_core.players[mid as usize].score
-                                ),
-                                None,
-                                None,
-                                Some(score_delta),
-                            );
-                        }
+                    if let (Some(pc), Some(nc)) = (prev_c, next_c)
+                        && pc != nc
+                    {
+                        let sign = if score_delta >= 0 { "+" } else { "" };
+                        push(
+                            mid,
+                            "enter-card",
+                            format!(
+                                "{mname} entered ({}): {sign}{score_delta} pts (now {}).",
+                                coord_key(nc),
+                                next_core.players[mid as usize].score
+                            ),
+                            None,
+                            None,
+                            Some(score_delta),
+                        );
                     }
                 }
             }
@@ -211,7 +218,7 @@ fn synthesize_events(
             push(
                 actor_id,
                 "turn-order",
-                format!("{actor_name} chose {:?} this turn.", order),
+                format!("{actor_name} chose {order:?} this turn."),
                 None,
                 None,
                 None,
@@ -222,13 +229,16 @@ fn synthesize_events(
             push(
                 actor_id,
                 "avatar-ability",
-                format!("{actor_name} activated avatar ability {:?}.", ab),
+                format!("{actor_name} activated avatar ability {ab:?}."),
                 None,
                 None,
                 None,
             );
         }
-        GameAction::ChoosePower { .. } => {}
+        GameAction::ChoosePower { .. }
+        | GameAction::ChooseExhaustion { .. }
+        | GameAction::ChooseVoidGoal { .. }
+        | GameAction::DiscardHandCard { .. } => {}
         GameAction::PowerFizzle => {
             if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
                 push(
@@ -241,8 +251,23 @@ fn synthesize_events(
                 );
             }
         }
-        GameAction::ChooseExhaustion { .. } => {}
-        _ => {
+        GameAction::PowerCuriosity { .. }
+        | GameAction::PowerCharm { .. }
+        | GameAction::PowerGusto
+        | GameAction::PowerCommand { .. }
+        | GameAction::PowerStealth { .. }
+        | GameAction::PowerLogic { .. }
+        | GameAction::PowerBrawn { .. }
+        | GameAction::PowerDeviance { .. }
+        | GameAction::PowerCreativity { .. }
+        | GameAction::PowerKnowHow { .. }
+        | GameAction::PowerSanctuary { .. }
+        | GameAction::PowerLuck
+        | GameAction::PowerPhilosophy { .. }
+        | GameAction::PowerFaith { .. }
+        | GameAction::PowerWit { .. }
+        | GameAction::PowerGreed
+        | GameAction::PowerLust { .. } => {
             if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
                 let score_delta = next_core.players[actor_id as usize].score
                     - prev_core.players[actor_id as usize].score;
@@ -328,7 +353,7 @@ fn synthesize_events(
                     None,
                 );
             }
-            _ => {
+            GameOverReason::TargetReached | GameOverReason::SuddenDeathEnded => {
                 let names = winner_ids
                     .iter()
                     .map(|&id| prev.players[id as usize].name.as_str())
@@ -404,26 +429,30 @@ fn wire_cards_to_deck_cards(wire_cards: Vec<WireCardDef>) -> Vec<DeckCard> {
 pub fn wasm_compute_power_value_delta(cards_json: &str, config_json: &str) -> Result<f64, JsValue> {
     let wire_cards: Vec<WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let cfg_wire: WireDeckConfig = if config_json.is_empty() {
-        serde_json::from_str("{}").unwrap()
+    let cfg = if config_json.is_empty() {
+        DeckGenerationConfig::default()
     } else {
-        serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?
+        let cfg_wire: WireDeckConfig =
+            serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        DeckGenerationConfig::from(&cfg_wire)
     };
     let deck_cards = wire_cards_to_deck_cards(wire_cards);
-    Ok(compute_power_value_delta(&deck_cards, &DeckGenerationConfig::from(&cfg_wire)))
+    Ok(compute_power_value_delta(&deck_cards, &cfg))
 }
 
 #[wasm_bindgen]
 pub fn wasm_compute_power_value_totals(cards_json: &str, config_json: &str) -> Result<String, JsValue> {
     let wire_cards: Vec<WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let cfg_wire: WireDeckConfig = if config_json.is_empty() {
-        serde_json::from_str("{}").unwrap()
+    let cfg = if config_json.is_empty() {
+        DeckGenerationConfig::default()
     } else {
-        serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?
+        let cfg_wire: WireDeckConfig =
+            serde_json::from_str(config_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        DeckGenerationConfig::from(&cfg_wire)
     };
     let deck_cards = wire_cards_to_deck_cards(wire_cards);
-    let totals = compute_power_value_totals(&deck_cards, &DeckGenerationConfig::from(&cfg_wire));
+    let totals = compute_power_value_totals(&deck_cards, &cfg);
     serde_json::to_string(&totals).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -449,9 +478,9 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
         let cfg = req
             .deck_config
             .as_ref()
-            .map(DeckGenerationConfig::from)
-            .unwrap_or_default();
-        let (arr, _) = default_canonical_deck(&req.seed, cfg);
+            .map_or_default(DeckGenerationConfig::from);
+        let (arr, _) =
+            default_canonical_deck(&req.seed, cfg).map_err(|e| JsValue::from_str(&e))?;
         let mut by_id = BTreeMap::new();
         for c in arr.iter() {
             by_id.insert(c.id.to_string(), WireCardDef::from(c));
@@ -466,7 +495,8 @@ pub fn wasm_create_game(options_json: &str) -> Result<String, JsValue> {
         req.target_points,
         core_rs,
         Some(cards_arr),
-    );
+    )
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let player_meta: Vec<(String, String, String)> = req
         .players
         .iter()
@@ -608,13 +638,13 @@ struct WireStepOption {
 
 fn parse_playmat_spec(
     playmat_radius: i32,
-    playmat_rim_mode: Option<String>,
+    playmat_rim_mode: Option<&str>,
 ) -> Result<Option<labyrinth_rules::types::PlaymatSpec>, JsValue> {
     if playmat_radius < 0 {
         return Ok(None);
     }
-    let rim_mode = match playmat_rim_mode.as_deref() {
-        None | Some("") | Some("full18-loops") => labyrinth_rules::types::PlaymatRimMode::Full18Loops,
+    let rim_mode = match playmat_rim_mode {
+        None | Some("" | "full18-loops") => labyrinth_rules::types::PlaymatRimMode::Full18Loops,
         Some("half9-loops") => labyrinth_rules::types::PlaymatRimMode::Half9Loops,
         Some("six-loops") => labyrinth_rules::types::PlaymatRimMode::SixLoops,
         Some("no-loops") => labyrinth_rules::types::PlaymatRimMode::NoLoops,
@@ -631,6 +661,7 @@ fn parse_playmat_spec(
 }
 
 #[wasm_bindgen]
+#[allow(clippy::needless_pass_by_value)]
 pub fn wasm_step_explorer(
     board_json: &str,
     cards_json: &str,
@@ -648,7 +679,7 @@ pub fn wasm_step_explorer(
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
 
     let out = match step_explorer(&board, &cards, ex, pm) {
         StepOutcome::Move {
@@ -739,6 +770,7 @@ pub fn wasm_get_card_tiles(placed_json: &str, cards_json: &str) -> Result<String
 }
 
 #[wasm_bindgen]
+#[allow(clippy::needless_pass_by_value)]
 pub fn wasm_get_path_connected_neighbors(
     board_json: &str,
     cards_json: &str,
@@ -753,7 +785,7 @@ pub fn wasm_get_path_connected_neighbors(
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
     let coord = parse_coord_key(key).map_err(|e| JsValue::from_str(&e))?;
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
     let out: Vec<String> = get_path_connected_neighbors(&board, &cards, coord, pm)
         .into_iter()
         .map(coord_key)
@@ -762,6 +794,7 @@ pub fn wasm_get_path_connected_neighbors(
 }
 
 #[wasm_bindgen]
+#[allow(clippy::needless_pass_by_value)]
 pub fn wasm_is_board_connectivity_valid(
     board_json: &str,
     cards_json: &str,
@@ -784,7 +817,7 @@ pub fn wasm_is_board_connectivity_valid(
     for k in touched_keys {
         touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
     }
-    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode)?;
+    let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
     Ok(is_board_connectivity_valid(&board, &cards, &touched, mode, pm))
 }
 
@@ -883,7 +916,7 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
         req.games,
         diffs.len(),
         req.target_points,
-        core_rs,
+        &core_rs,
         decks_vec.as_deref(),
         req.max_steps_per_game,
         req.check_invariants,
@@ -911,7 +944,8 @@ pub fn wasm_run_simulation(options_json: &str) -> Result<String, JsValue> {
                 choose_ai_action(state, diff, rng)
             }
         },
-    );
+    )
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }

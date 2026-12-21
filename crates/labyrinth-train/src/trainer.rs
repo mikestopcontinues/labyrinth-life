@@ -278,7 +278,10 @@ pub fn run_training(cfg: &TrainConfig) {
         tr_state.best_combined_elo = r0_eval.combined_elo;
         save_checkpoint(&model, &best_bpk);
         std::fs::write(&best_laz, r0_fast.to_bytes()).expect("write best.laz");
-        std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state).unwrap())
+        std::fs::write(
+            &state_path,
+            serde_json::to_string_pretty(&tr_state).expect("serialize train state"),
+        )
             .expect("write state.json");
 
         append_metrics_jsonl(
@@ -387,8 +390,8 @@ pub fn run_training(cfg: &TrainConfig) {
             let mut vl_s = 0.0f32;
             let mut br_s = 0.0f32;
             let mut cnt = 0usize;
-            if probe_n > 0 {
-                let stride = (sp.samples.len() / probe_n).max(1);
+            if let Some(raw_stride) = sp.samples.len().checked_div(probe_n) {
+                let stride = raw_stride.max(1);
                 for s in sp.samples.iter().step_by(stride).take(probe_n) {
                     let (ev, _, _) =
                         fast_net.evaluate_with_logits(&s.state_feat, &s.action_feats, s.player_count);
@@ -513,7 +516,10 @@ pub fn run_training(cfg: &TrainConfig) {
             tr_state.plateau_streak += 1;
         }
         tr_state.completed_round = round;
-        std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state).unwrap())
+        std::fs::write(
+            &state_path,
+            serde_json::to_string_pretty(&tr_state).expect("serialize train state"),
+        )
             .expect("write state.json");
 
         append_metrics_jsonl(
@@ -541,9 +547,7 @@ pub fn run_training(cfg: &TrainConfig) {
 
         let best_tag = if is_new_best { " [NEW BEST]" } else { "" };
         let prev_str = eval
-            .vs_prev_best_2p
-            .map(|w| format!("{:>4.0}%", w * 100.0))
-            .unwrap_or_else(|| "  -- ".to_string());
+            .vs_prev_best_2p.map_or_else(|| "  -- ".to_string(), |w| format!("{:>4.0}%", w * 100.0));
 
         println!(
             "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} maxP:{:.2} |V|:{:.2}) | \
@@ -601,6 +605,7 @@ pub fn run_training(cfg: &TrainConfig) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn train_step(
     model: &mut LabyrinthNet,
     optim: &mut ModuleOptimizer,

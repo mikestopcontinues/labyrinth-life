@@ -17,7 +17,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Train emergent Burn Metal GPU AlphaZero v4 across Round 0 -> Round N until Elo convergence
+    /// Train emergent Burn Metal GPU `AlphaZero` v4 across Round 0 -> Round N until Elo convergence
     Train {
         #[arg(long, default_value_t = 12)]
         rounds: usize,
@@ -69,7 +69,7 @@ enum Commands {
         #[arg(long, default_value_t = 32)]
         games: usize,
     },
-    /// Calibrate the 5 AlphaZero difficulty tiers (Novice..Master) against Easy/Medium/Hard
+    /// Calibrate the 5 `AlphaZero` difficulty tiers (Novice..Master) against Easy/Medium/Hard
     Calibrate {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -101,7 +101,7 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Micro-profile MCTS, encoder, and FastNet v4 throughput before training
+    /// Micro-profile MCTS, encoder, and `FastNet` v4 throughput before training
     Bench {
         #[arg(long)]
         checkpoint: Option<PathBuf>,
@@ -133,7 +133,7 @@ enum Commands {
     BalanceLab {
         #[arg(long)]
         checkpoint: PathBuf,
-        /// `1` = 5-Variant Sanctuary Lab (40 configs), `2` = Full 384-Config Factorial (192 Open + 192 PlayMat)
+        /// `1` = 5-Variant Sanctuary Lab (40 configs), `2` = Full 384-Config Factorial (192 Open + 192 `PlayMat`)
         #[arg(long, default_value_t = 1)]
         stage: u8,
         #[arg(long, default_value_t = 8)]
@@ -186,7 +186,7 @@ enum Commands {
         /// Comma-separated seat-balanced CRN rungs (e.g. `12,24,60,180`)
         #[arg(long, default_value = "12,24,60,180")]
         rungs: String,
-        /// Comma-separated survivor counts promoted after each rung (len = rungs.len() - 1)
+        /// Comma-separated survivor counts promoted after each rung (len = `rungs.len()` - 1)
         #[arg(long, default_value = "48,24,12")]
         keep: String,
         #[arg(long, default_value_t = 10)]
@@ -348,9 +348,7 @@ fn main() {
                 .iter()
                 .map(|p| {
                     let name = p
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| p.display().to_string());
+                        .file_stem().map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned());
                     (name, load_fast_net_from_checkpoint(p))
                 })
                 .collect();

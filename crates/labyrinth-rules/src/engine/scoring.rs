@@ -6,7 +6,7 @@ use super::{
 };
 use crate::graph::{step_explorer, StepOutcome};
 use crate::types::{
-    ActiveMoveContext, AfterMove, DeckExhaustionMode, EngineError, ExhaustionResume, ExplorerState,
+    ActiveMoveContext, AfterMove, DeckExhaustionMode, ExhaustionResume, ExplorerState,
     GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode, PlayerId,
     PlayerState, TurnOrderMode, VoidOnEmptyDeck,
 };
@@ -110,7 +110,10 @@ fn best_safe_full_path_delta(
             entered_coord,
         } => {
             let gain = entered_coord.map_or(0, |c| {
-                if shares_power_with_goal(state, player, state.board[&c].card_id) {
+                let Some(placed) = state.board.get(&c) else {
+                    return 0;
+                };
+                if shares_power_with_goal(state, player, placed.card_id) {
                     state.effective_match_points()
                 } else {
                     state.ruleset.mismatch_points
@@ -122,7 +125,10 @@ fn best_safe_full_path_delta(
             let mut best: Option<i16> = None;
             for opt in options {
                 let gain = opt.entered_coord.map_or(0, |c| {
-                    if shares_power_with_goal(state, player, state.board[&c].card_id) {
+                    let Some(placed) = state.board.get(&c) else {
+                        return 0;
+                    };
+                    if shares_power_with_goal(state, player, placed.card_id) {
                         state.effective_match_points()
                     } else {
                         state.ruleset.mismatch_points
@@ -153,7 +159,7 @@ pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove
     state.move_start_had_safe_neg_path = state.ruleset.dead_end_penalty == 0
         && state.ruleset.mismatch_points < 0
         && (state.players[active as usize].score > 0 || state.ruleset.allow_negative_scores)
-        && best_safe.map_or(false, |d| d < 0);
+        && best_safe.is_some_and(|d| d < 0);
     state.phase = GamePhase::Move(ActiveMoveContext {
         target_player_id: active,
         controller_player_id: active,
@@ -300,7 +306,7 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
             state.players[p_idx].goal_card_id = Some(new_goal);
             finish_hazard_step(state, mv, true);
         }
-        _ => {
+        VoidOnEmptyDeck::DrawDiscard | VoidOnEmptyDeck::NoGoal => {
             if let Some(old) = state.players[p_idx].goal_card_id.take() {
                 state.discard_pile.push(old);
             }
@@ -312,7 +318,9 @@ pub(super) fn resolve_void_on_empty_deck(state: &mut GameState, player_id: Playe
 pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionResume) {
     match resume {
         ExhaustionResume::VoidGoal { player_id, mv } => {
-            if !state.draw_pile.is_empty() {
+            if state.draw_pile.is_empty() {
+                resolve_void_on_empty_deck(state, player_id, mv);
+            } else {
                 let new_goal = state.draw_pile.remove(0);
                 let p_idx = player_id as usize;
                 if let Some(old) = state.players[p_idx].goal_card_id {
@@ -320,21 +328,24 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
                 }
                 state.players[p_idx].goal_card_id = Some(new_goal);
                 finish_hazard_step(state, mv, true);
-            } else {
-                resolve_void_on_empty_deck(state, player_id, mv);
             }
         }
-        _ => draw_card_for_active_or_exhaust(state, resume),
+        ExhaustionResume::EndTurn
+        | ExhaustionResume::AfterPlayMove
+        | ExhaustionResume::GreedBonus { .. }
+        | ExhaustionResume::LuckDraw { .. }
+        | ExhaustionResume::PhilosophyDraw { .. } => draw_card_for_active_or_exhaust(state, resume),
     }
 }
 
-
 pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: ExhaustionResume) {
     match resume {
-        ExhaustionResume::EndTurn => advance_turn(state),
         ExhaustionResume::AfterPlayMove => start_move_for_active(state, AfterMove::EndTurn),
         ExhaustionResume::GreedBonus { greed_depth } => enter_greed_play(state, greed_depth),
-        _ => advance_turn(state),
+        ExhaustionResume::EndTurn
+        | ExhaustionResume::VoidGoal { .. }
+        | ExhaustionResume::LuckDraw { .. }
+        | ExhaustionResume::PhilosophyDraw { .. } => advance_turn(state),
     }
 }
 
@@ -401,7 +412,9 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
                     resume,
                 };
             }
-            _ => finish_or_trim_hand(state, ExhaustionResume::EndTurn),
+            DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::NoReshuffleDraw => {
+                finish_or_trim_hand(state, ExhaustionResume::EndTurn);
+            }
         }
         return;
     }
@@ -503,12 +516,14 @@ pub(super) fn finish_valid_step(
     mv: ActiveMoveContext,
     next: ExplorerState,
     entered_coord: Option<HexCoord>,
-) -> Result<(), EngineError> {
+) {
     let m_idx = mv.target_player_id as usize;
     state.players[m_idx].explorer = Some(next);
 
-    if let Some(coord) = entered_coord {
-        let entered_card_id = state.board[&coord].card_id;
+    if let Some(coord) = entered_coord
+        && let Some(placed) = state.board.get(&coord)
+    {
+        let entered_card_id = placed.card_id;
         let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
         let raw_delta = if matches {
             state.effective_match_points()
@@ -537,7 +552,7 @@ pub(super) fn finish_valid_step(
     }
 
     if check_victory_after_score(state, mv.target_player_id) {
-        return Ok(());
+        return;
     }
 
     if mv.steps_remaining > 1 {
@@ -548,6 +563,5 @@ pub(super) fn finish_valid_step(
     } else {
         finish_move_phase(state, mv);
     }
-    Ok(())
 }
 

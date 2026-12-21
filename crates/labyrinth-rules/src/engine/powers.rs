@@ -37,10 +37,10 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
         }
     }
     state.pending_hand_trim = true;
-    if !state.turn_moved {
-        finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
-    } else {
+    if state.turn_moved {
         finish_or_trim_hand(state, ExhaustionResume::EndTurn);
+    } else {
+        finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
     }
 }
 
@@ -277,10 +277,10 @@ pub(super) fn apply_power_action(
             let scored_coords: Vec<HexCoord> = match state.ruleset.stealth_scoring {
                 StealthScoring::AllEntered => sc.entered_coords,
                 StealthScoring::DestinationOnly => {
-                    if sc.dest.coord != ex.pos.coord {
-                        vec![sc.dest.coord]
-                    } else {
+                    if sc.dest.coord == ex.pos.coord {
                         Vec::new()
+                    } else {
+                        vec![sc.dest.coord]
                     }
                 }
             };
@@ -291,7 +291,10 @@ pub(super) fn apply_power_action(
             let turn = state.turn;
             let warded = is_player_warded(state, state.active_player_index);
             for coord in scored_coords {
-                let cid = state.board[&coord].card_id;
+                let Some(placed) = state.board.get(&coord) else {
+                    continue;
+                };
+                let cid = placed.card_id;
                 let matches = shares_power_with_goal(state, &state.players[a_idx], cid);
                 let raw_delta = if matches { match_pts } else { mismatch_pts };
                 let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
@@ -322,7 +325,10 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("invalid logic target"));
             }
             let mut nb = state.board.clone();
-            nb.get_mut(&coord).unwrap().rotation = rotation;
+            let Some(entry) = nb.get_mut(&coord) else {
+                return Err(EngineError::IllegalTarget("missing logic card"));
+            };
+            entry.rotation = rotation;
             if !is_board_connectivity_valid(
                 &nb,
                 &state.cards,
@@ -350,7 +356,9 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("invalid brawn target"));
             }
             let mut without = state.board.clone();
-            let removed_id = remove_card_from_board(&mut without, from);
+            let Some(removed_id) = remove_card_from_board(&mut without, from) else {
+                return Err(EngineError::IllegalTarget("missing brawn card"));
+            };
             let (coords, is_sky) =
                 get_candidate_placement_coords(&without, &inhabited, effective_radius);
             if !coords.contains(&to) {
@@ -414,13 +422,21 @@ pub(super) fn apply_power_action(
             {
                 return Err(EngineError::IllegalTarget("invalid deviance targets"));
             }
-            let cid_a = state.board[&coord_a].card_id;
-            let cid_b = state.board[&coord_b].card_id;
+            let Some(cid_a) = state.board.get(&coord_a).map(|p| p.card_id) else {
+                return Err(EngineError::IllegalTarget("missing deviance card a"));
+            };
+            let Some(cid_b) = state.board.get(&coord_b).map(|p| p.card_id) else {
+                return Err(EngineError::IllegalTarget("missing deviance card b"));
+            };
             let mut nb = state.board.clone();
-            nb.get_mut(&coord_a).unwrap().card_id = cid_b;
-            nb.get_mut(&coord_a).unwrap().rotation = rotation_a;
-            nb.get_mut(&coord_b).unwrap().card_id = cid_a;
-            nb.get_mut(&coord_b).unwrap().rotation = rotation_b;
+            if let Some(ea) = nb.get_mut(&coord_a) {
+                ea.card_id = cid_b;
+                ea.rotation = rotation_a;
+            }
+            if let Some(eb) = nb.get_mut(&coord_b) {
+                eb.card_id = cid_a;
+                eb.rotation = rotation_b;
+            }
             if !is_board_connectivity_valid(
                 &nb,
                 &state.cards,
@@ -458,9 +474,13 @@ pub(super) fn apply_power_action(
             else {
                 return Err(EngineError::IllegalTarget("hand card missing"));
             };
-            let old_board_card = state.board[&target].card_id;
+            let Some(old_board_card) = state.board.get(&target).map(|p| p.card_id) else {
+                return Err(EngineError::IllegalTarget("missing creativity card"));
+            };
             let mut nb = state.board.clone();
-            let entry = nb.get_mut(&target).unwrap();
+            let Some(entry) = nb.get_mut(&target) else {
+                return Err(EngineError::IllegalTarget("missing creativity card"));
+            };
             entry.card_id = hand_card_id;
             entry.rotation = rotation;
             if !is_board_connectivity_valid(
@@ -494,7 +514,9 @@ pub(super) fn apply_power_action(
                 return Err(EngineError::IllegalTarget("invalid know-how target"));
             }
             let mut nb = state.board.clone();
-            let removed_id = remove_card_from_board(&mut nb, coord);
+            let Some(removed_id) = remove_card_from_board(&mut nb, coord) else {
+                return Err(EngineError::IllegalTarget("missing know-how card"));
+            };
             if !is_board_connectivity_valid(
                 &nb,
                 &state.cards,

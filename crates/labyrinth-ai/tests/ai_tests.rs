@@ -25,7 +25,7 @@ fn full_games_preserve_invariants_across_modes_and_subset_decks() {
     ];
 
     for (seed, players, target, ruleset) in configs {
-        let mut state = create_game(seed, players, target, ruleset, None);
+        let mut state = create_game(seed, players, target, ruleset, None).expect("valid config");
         let mut ai_rng = hash_seed(&format!("ai:{seed}"));
         let mut steps = 0usize;
         while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 12000 {
@@ -69,20 +69,22 @@ fn full_games_preserve_invariants_across_modes_and_subset_decks() {
         role_pool: pool,
         config: DeckGenerationConfig::default(),
     })
-    .unwrap();
-    let cards = resolve_deck_cards(&deck).unwrap();
-    let mut state = create_game("subset-game-12", 3, 7, RulesetConfig::canonical(), Some(cards));
+    .expect("generate subset deck");
+    let cards = resolve_deck_cards(&deck).expect("resolve subset deck");
+    let mut state =
+        create_game("subset-game-12", 3, 7, RulesetConfig::canonical(), Some(cards))
+            .expect("valid subset game");
     let mut ai_rng = hash_seed("ai:subset-game-12");
     let mut steps = 0usize;
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 12000 {
         let violations = validate_invariants(&state);
         assert!(violations.is_empty(), "subset-12 violations: {violations:?}");
         let act = choose_ai_action(&state, AiDifficulty::Medium, &mut ai_rng);
-        apply_action_mut(&mut state, act).unwrap();
+        apply_action_mut(&mut state, act).expect("apply subset action");
         steps += 1;
     }
     assert!(matches!(state.phase, GamePhase::GameOver { .. }));
-    assert!(validate_invariants(&state).is_empty());
+    assert_eq!(validate_invariants(&state), Vec::<String>::new());
 }
 
 #[test]
@@ -91,23 +93,24 @@ fn hard_beats_easy_decisively_in_rust() {
     let games = 16;
     for g in 0..games {
         let seed = format!("hve-{g}");
-        let mut state = create_game(&seed, 2, 7, RulesetConfig::canonical(), None);
+        let mut state =
+            create_game(&seed, 2, 7, RulesetConfig::canonical(), None).expect("valid config");
         let mut ai_rng = hash_seed(&format!("ai:{seed}"));
         let hard_seat = (g % 2) as u8;
         while !matches!(state.phase, GamePhase::GameOver { .. }) {
-            let actor = get_acting_player_index(&state).unwrap();
+            let actor = get_acting_player_index(&state).expect("acting player");
             let diff = if actor == hard_seat {
                 AiDifficulty::Hard
             } else {
                 AiDifficulty::Easy
             };
             let act = choose_ai_action(&state, diff, &mut ai_rng);
-            apply_action_mut(&mut state, act).unwrap();
+            apply_action_mut(&mut state, act).expect("apply action");
         }
-        if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
-            if winner_ids.contains(&hard_seat) {
-                hard_wins += 1.0 / (winner_ids.len() as f32);
-            }
+        if let GamePhase::GameOver { winner_ids, .. } = &state.phase
+            && winner_ids.contains(&hard_seat)
+        {
+            hard_wins += 1.0 / (winner_ids.len() as f32);
         }
     }
     assert!(
@@ -123,12 +126,12 @@ fn encoder_never_peeks_at_hidden_draw_pile_and_gates_film_features() {
 
     let mut r = RulesetConfig::canonical();
     r.void_behavior = VoidBehavior::OptionalSwap;
-    let mut s1 = create_game("blind-check", 2, 11, r.clone(), None);
+    let mut s1 = create_game("blind-check", 2, 11, r, None).expect("valid config");
     let mut rng = hash_seed("ai:blind-check");
     // Advance past setup into active play
     while s1.turn == 0 && !matches!(s1.phase, GamePhase::GameOver { .. }) {
         let act = choose_ai_action(&s1, AiDifficulty::Medium, &mut rng);
-        apply_action_mut(&mut s1, act).unwrap();
+        apply_action_mut(&mut s1, act).expect("apply action");
     }
     // Synthesize a ChooseVoidGoal phase and verify swapping draw_pile[0] never alters encoded features!
     s1.phase = GamePhase::ChooseVoidGoal {
@@ -156,18 +159,18 @@ fn encoder_never_peeks_at_hidden_draw_pile_and_gates_film_features() {
     let st = encode_state(&s1);
     assert_eq!(st[62], 0.0, "Open Table must not leak playmat_rim_mode into f[62]");
     assert_eq!(st[63], 0.0, "Open Table must not leak playmat NoLoops flag into f[63]");
-    for i in 48..53 {
-        assert_eq!(st[i], 0.0, "Inactive Sanctuary must zero gated SanctuaryMode dim f[{i}]");
+    for (i, &val) in st.iter().enumerate().take(53).skip(48) {
+        assert_eq!(val, 0.0, "Inactive Sanctuary must zero gated SanctuaryMode dim f[{i}]");
     }
 
     // P0-3: StepMove into a ReplaceGoal Void must ALSO be 100% invariant to hidden draw_pile order!
     let mut r_rep = RulesetConfig::canonical();
     r_rep.void_behavior = VoidBehavior::ReplaceGoal;
-    let mut sv1 = create_game("blind-void-step", 2, 11, r_rep, None);
+    let mut sv1 = create_game("blind-void-step", 2, 11, r_rep, None).expect("valid config");
     let mut rng_v = hash_seed("ai:blind-void-step");
     while sv1.turn == 0 && !matches!(sv1.phase, GamePhase::GameOver { .. }) {
         let act = choose_ai_action(&sv1, AiDifficulty::Medium, &mut rng_v);
-        apply_action_mut(&mut sv1, act).unwrap();
+        apply_action_mut(&mut sv1, act).expect("apply action");
     }
     // Find an explorer position/facing that steps immediately into Void
     let mut found_void = false;
@@ -211,11 +214,11 @@ fn positional_command_shield_only_applies_during_active_command_move() {
     r.command_mode = CommandMode::PositionalOnly;
     r.mismatch_points = -1;
     r.dead_end_penalty = -1;
-    let mut state = create_game("pos3-shield-check", 2, 11, r, None);
+    let mut state = create_game("pos3-shield-check", 2, 11, r, None).expect("valid config");
     let mut rng = hash_seed("ai:pos3-shield-check");
     while state.turn == 0 && !matches!(state.phase, GamePhase::GameOver { .. }) {
         let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
-        apply_action_mut(&mut state, act).unwrap();
+        apply_action_mut(&mut state, act).expect("apply action");
     }
     // Position opponent (player 1) facing directly into a Void/DeadEnd or Mismatch during P0's PlayCard phase
     let opp_id = 1u8;
@@ -229,7 +232,9 @@ fn positional_command_shield_only_applies_during_active_command_move() {
     let mut state_canon = state.clone();
     state_canon.ruleset = std::sync::Arc::new(r_canon);
 
-    let opp_ex = state.players[opp_id as usize].explorer.unwrap();
+    let opp_ex = state.players[opp_id as usize]
+        .explorer
+        .expect("opponent explorer");
     let out_pos3_play = evaluate_move_outlook(&state, opp_id, opp_ex, 5, true, 2);
     let out_canon_play = evaluate_move_outlook(&state_canon, opp_id, opp_ex, 5, true, 2);
     assert!(
@@ -260,17 +265,17 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
 
     let mut r = RulesetConfig::canonical();
     r.know_how_mode = KnowHowMode::Sanctuary;
-    let mut state = create_game("power-id-check", 2, 11, r, None);
+    let mut state = create_game("power-id-check", 2, 11, r, None).expect("valid config");
     let mut rng = hash_seed("ai:power-id-check");
     while state.turn == 0 && !matches!(state.phase, GamePhase::GameOver { .. }) {
         let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
-        apply_action_mut(&mut state, act).unwrap();
+        apply_action_mut(&mut state, act).expect("apply action");
     }
 
     // 1. Opponent raw goal-power fingerprint cols 224..288 must be 0.0!
     let sf = encode_state(&state);
-    for i in 224..288 {
-        assert_eq!(sf[i], 0.0, "Opponent static goal col f[{i}] must be zeroed");
+    for (i, &val) in sf.iter().enumerate().take(288).skip(224) {
+        assert_eq!(val, 0.0, "Opponent static goal col f[{i}] must be zeroed");
     }
 
     // 2. ChoosePower action encodings for colliding pairs must be strictly distinct
@@ -366,14 +371,15 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                 7,
                 rs.clone(),
                 None,
-            );
+            )
+            .expect("valid config");
             for _step in 0..160 {
                 if matches!(state.phase, GamePhase::GameOver { .. }) {
                     break;
                 }
                 let mut r_copy = rng;
                 let cands = get_candidate_actions(&state, &mut r_copy);
-                assert!(!cands.is_empty());
+                assert!(!cands.is_empty(), "candidate actions must be non-empty");
                 // Check uniqueness of candidate actions
                 for i in 0..cands.len() {
                     for j in (i + 1)..cands.len() {
@@ -466,7 +472,11 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         {
                             checked_logic_actions += 1;
                             let mut ref_state = state.clone();
-                            ref_state.board.get_mut(&coord).unwrap().rotation = rotation;
+                            ref_state
+                                .board
+                                .get_mut(&coord)
+                                .expect("board card present")
+                                .rotation = rotation;
                             let mut w_od = 0.0f32;
                             let mut w_rd = 0.0f32;
                             for p in &state.players {
@@ -507,7 +517,35 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                                 "PowerLogic weighted opp runway mismatch"
                             );
                         }
-                        _ => {}
+                        GameAction::PlayCard { .. }
+                        | GameAction::PowerLogic { .. }
+                        | GameAction::SetupGoal { .. }
+                        | GameAction::SetupPlace { .. }
+                        | GameAction::SetupExplorer { .. }
+                        | GameAction::StepMove { .. }
+                        | GameAction::ChooseTurnOrder { .. }
+                        | GameAction::UseAvatarAbility
+                        | GameAction::ChoosePower { .. }
+                        | GameAction::PowerCuriosity { .. }
+                        | GameAction::PowerCharm { .. }
+                        | GameAction::PowerGusto
+                        | GameAction::PowerCommand { .. }
+                        | GameAction::PowerStealth { .. }
+                        | GameAction::PowerBrawn { .. }
+                        | GameAction::PowerDeviance { .. }
+                        | GameAction::PowerCreativity { .. }
+                        | GameAction::PowerKnowHow { .. }
+                        | GameAction::PowerSanctuary { .. }
+                        | GameAction::PowerLuck
+                        | GameAction::PowerPhilosophy { .. }
+                        | GameAction::PowerFaith { .. }
+                        | GameAction::PowerWit { .. }
+                        | GameAction::PowerGreed
+                        | GameAction::PowerLust { .. }
+                        | GameAction::DiscardHandCard { .. }
+                        | GameAction::PowerFizzle
+                        | GameAction::ChooseVoidGoal { .. }
+                        | GameAction::ChooseExhaustion { .. } => {}
                     }
                 }
 

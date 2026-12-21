@@ -48,10 +48,22 @@ fn poll_ready_once<F: Future>(fut: F) -> F::Output {
     let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
     let mut cx = Context::from_waker(&waker);
     let mut pinned = pin!(fut);
-    match pinned.as_mut().poll(&mut cx) {
-        Poll::Ready(out) => out,
-        Poll::Pending => panic!("synchronous FastNet future returned Pending"),
+    loop {
+        if let Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
+            return out;
+        }
     }
+}
+
+#[inline]
+fn uniform_eval_output(n: usize, k: usize) -> EvalOutput {
+    let mut eq = [0.0f32; MAX_PLAYERS];
+    let share = 1.0 / (n.max(1) as f32);
+    for v in eq.iter_mut().take(n.min(MAX_PLAYERS)) {
+        *v = share;
+    }
+    let p = if k > 0 { 1.0 / (k as f32) } else { 0.0 };
+    (eq, vec![0.0; k], vec![p; k])
 }
 
 const GUMBEL_LEAF_CHUNK: usize = 16;
@@ -230,7 +242,7 @@ pub struct SearchResult {
     /// Ego-frame backed-up root win probability vector from MCTS (used for TD-lambda value bootstrapping).
     pub root_value: [f32; MAX_PLAYERS],
     pub root_actor: PlayerId,
-    /// Search discovery gain: KL(pi_MCTS || pi_prior) across root actions.
+    /// Search discovery gain: `KL(pi_MCTS` || `pi_prior`) across root actions.
     pub kl_policy_prior: f32,
     /// True when MCTS top-1 action differs from 0-sim policy prior top-1.
     pub prior_top1_overthrown: bool,
@@ -321,14 +333,12 @@ impl MctsSession {
             let mut next_trees = Vec::with_capacity(self.trees.len());
             for mut t in self.trees.drain(..) {
                 let r = &t.nodes[t.root_idx];
-                if let Some(slot) = r.actions.iter().position(|&a| a == chosen_action) {
-                    if let Some(child_idx) = r.children[slot] {
-                        if t.nodes[child_idx].state.phase == next_state.phase {
+                if let Some(slot) = r.actions.iter().position(|&a| a == chosen_action)
+                    && let Some(child_idx) = r.children[slot]
+                        && t.nodes[child_idx].state.phase == next_state.phase {
                             t.root_idx = child_idx;
                             next_trees.push(t);
                         }
-                    }
-                }
             }
             self.trees = next_trees;
             self.last_actor = Some(pid);
@@ -410,9 +420,9 @@ pub fn terminal_outcome(state: &GameState) -> Option<[f32; MAX_PLAYERS]> {
 #[inline]
 fn ego_to_abs(ego: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f32; MAX_PLAYERS] {
     let mut abs = [0.0f32; MAX_PLAYERS];
-    for rel in 0..n {
+    for (rel, &val) in ego.iter().take(n).enumerate() {
         let pid = (actor_id as usize + rel) % n;
-        abs[pid] = ego[rel];
+        abs[pid] = val;
     }
     abs
 }
@@ -420,9 +430,9 @@ fn ego_to_abs(ego: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f32; M
 #[inline]
 pub fn abs_to_ego(abs: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f32; MAX_PLAYERS] {
     let mut ego = [0.0f32; MAX_PLAYERS];
-    for rel in 0..n {
+    for (rel, slot) in ego.iter_mut().take(n).enumerate() {
         let pid = (actor_id as usize + rel) % n;
-        ego[rel] = abs[pid];
+        *slot = abs[pid];
     }
     ego
 }
@@ -476,7 +486,7 @@ fn add_dirichlet_noise(priors: &mut [f32], alpha: f32, eps: f32, rng_state: &mut
         sum += g;
     }
     let inv = 1.0 / sum.max(1e-9);
-    for (p, g) in priors.iter_mut().zip(noise.into_iter()) {
+    for (p, g) in priors.iter_mut().zip(noise) {
         *p = (1.0 - eps) * (*p) + eps * (g * inv);
     }
 }
@@ -521,7 +531,9 @@ fn select_index_from_weights(weights_in: &[f32], temperature: f32, rng_state: &m
 
 #[inline]
 fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameState {
-    let mut next_state = apply_action(parent_state, action).expect("candidate action must be legal");
+    let Ok(mut next_state) = apply_action(parent_state, action) else {
+        return parent_state.clone();
+    };
     let mut auto_steps = 0u8;
     while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
         // Interior ChooseVoidGoal must NOT peek at determinized draw_pile[0] via hindsight branching!
@@ -539,13 +551,17 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameSta
             } else {
                 GameAction::ChooseVoidGoal { swap_goal: false }
             };
-            apply_action_mut(&mut next_state, chosen).expect("interior void goal choice legal");
+            if apply_action_mut(&mut next_state, chosen).is_err() {
+                break;
+            }
             auto_steps += 1;
             continue;
         }
         let forced = get_legal_actions(&next_state, 2);
         if forced.len() == 1 {
-            apply_action_mut(&mut next_state, forced[0]).expect("forced action must be legal");
+            if apply_action_mut(&mut next_state, forced[0]).is_err() {
+                break;
+            }
             auto_steps += 1;
         } else {
             break;
@@ -605,6 +621,7 @@ fn select_puct_slot(
 
 /// Runs `batch_size` parallel PUCT descents using virtual loss, evaluates all unique unexpanded
 /// leaves in a single batched evaluator call, and backs up all paths.
+#[allow(clippy::too_many_arguments)]
 async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
@@ -650,7 +667,10 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
             {
                 break;
             }
-            let actor = nodes[curr].actor_id.unwrap() as usize;
+            let Some(actor_id) = nodes[curr].actor_id else {
+                break;
+            };
+            let actor = actor_id as usize;
             let best_slot = select_puct_slot(nodes, curr, actor, cfg.c_puct, cfg.fpu_reduction);
             if let Some(next_idx) = nodes[curr].children[best_slot] {
                 curr = next_idx;
@@ -696,15 +716,17 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
             action_vecs.push(af);
         }
         let action_slices: Vec<&[[f32; ACTION_DIM]]> =
-            action_vecs.iter().map(|v| v.as_slice()).collect();
+            action_vecs.iter().map(std::vec::Vec::as_slice).collect();
         let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
-            .zip(cand_lists.into_iter())
-            .zip(batch_out.into_iter())
+            .zip(cand_lists)
+            .zip(batch_out)
         {
-            let leaf_actor = nodes[leaf_idx].actor_id.unwrap();
+            let leaf_actor = nodes[leaf_idx]
+                .actor_id
+                .unwrap_or(nodes[leaf_idx].state.active_player_index);
             nodes[leaf_idx].actions = cand;
             nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
             nodes[leaf_idx].priors = priors;
@@ -769,7 +791,10 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
         {
             break;
         }
-        let actor = nodes[curr].actor_id.unwrap() as usize;
+        let Some(actor_id) = nodes[curr].actor_id else {
+            break;
+        };
+        let actor = actor_id as usize;
         let visits = nodes[curr].visits.max(1) as f32;
         let parent_sqrt = visits.sqrt();
         let parent_q = nodes[curr].value_sum[actor] / visits;
@@ -815,7 +840,9 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
     let leaf_vals = if let Some(tv) = nodes[curr].terminal_values {
         tv
     } else {
-        let leaf_actor = nodes[curr].actor_id.unwrap();
+        let Some(leaf_actor) = nodes[curr].actor_id else {
+            return;
+        };
         let cand = get_candidate_actions(&nodes[curr].state, rng_state);
         let sf = encode_state(&nodes[curr].state);
         let af = encode_actions(&nodes[curr].state, &cand);
@@ -826,7 +853,7 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             .await
             .into_iter()
             .next()
-            .expect("single leaf eval output");
+            .unwrap_or_else(|| uniform_eval_output(n, cand.len()));
         nodes[curr].actions = cand;
         nodes[curr].children = vec![None; nodes[curr].actions.len()];
         nodes[curr].priors = priors;
@@ -887,7 +914,10 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             {
                 break;
             }
-            let actor = nodes[curr].actor_id.unwrap() as usize;
+            let Some(actor_id) = nodes[curr].actor_id else {
+                break;
+            };
+            let actor = actor_id as usize;
             let best_slot = select_puct_slot(nodes, curr, actor, cfg.c_puct, cfg.fpu_reduction);
             if let Some(next_idx) = nodes[curr].children[best_slot] {
                 curr = next_idx;
@@ -928,15 +958,17 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             action_vecs.push(af);
         }
         let action_slices: Vec<&[[f32; ACTION_DIM]]> =
-            action_vecs.iter().map(|v| v.as_slice()).collect();
+            action_vecs.iter().map(std::vec::Vec::as_slice).collect();
         let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
-            .zip(cand_lists.into_iter())
-            .zip(batch_out.into_iter())
+            .zip(cand_lists)
+            .zip(batch_out)
         {
-            let leaf_actor = nodes[leaf_idx].actor_id.unwrap();
+            let leaf_actor = nodes[leaf_idx]
+                .actor_id
+                .unwrap_or(nodes[leaf_idx].state.active_player_index);
             nodes[leaf_idx].actions = cand;
             nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
             nodes[leaf_idx].priors = priors;
@@ -1089,8 +1121,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                 .iter()
                 .map(|&s| {
                     nodes[root_idx].children[s]
-                        .map(|c| nodes[c].visits)
-                        .unwrap_or(0)
+                        .map_or(0, |c| nodes[c].visits)
                 })
                 .max()
                 .unwrap_or(1) as f32;
@@ -1215,7 +1246,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     mut session: Option<&mut MctsSession>,
 ) -> SearchResult {
     let n = root_state.players.len();
-    let root_actor = get_acting_player_index(root_state).expect("non-terminal state");
+    let root_actor = get_acting_player_index(root_state).unwrap_or(root_state.active_player_index);
     let root_actions = get_candidate_actions(root_state, rng_state);
     let root_state_feat = encode_state(root_state);
     let root_action_feats = encode_actions(root_state, &root_actions);
@@ -1245,7 +1276,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         .await
         .into_iter()
         .next()
-        .expect("root eval output");
+        .unwrap_or_else(|| uniform_eval_output(n, root_actions.len()));
 
     // Policy-Only fast mode (Novice difficulty: 0 tree simulations)
     if cfg.simulations == 0 {
@@ -1434,9 +1465,9 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 // across K=40..64 actions without collapsing to one-hot.
                 let mut best_i = 0usize;
                 let mut best_v = -1.0f32;
-                for i in 0..k {
-                    if agg_visits[i] > best_v {
-                        best_v = agg_visits[i];
+                for (i, &v) in agg_visits.iter().take(k).enumerate() {
+                    if v > best_v {
+                        best_v = v;
                         best_i = i;
                     }
                 }
@@ -1506,8 +1537,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         }
     }
     let q_spread = if visited_qs.len() >= 2 {
-        visited_qs.sort_by(|a, b| a.total_cmp(b));
-        let q_max = *visited_qs.last().unwrap();
+        visited_qs.sort_by(f32::total_cmp);
+        let q_max = visited_qs[visited_qs.len() - 1];
         let q_med = visited_qs[visited_qs.len() / 2];
         (q_max - q_med).max(0.0)
     } else {

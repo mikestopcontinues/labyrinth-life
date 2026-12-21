@@ -487,7 +487,8 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
         format!("arena-{label}-{n}p-T{target_points}-{g}")
     };
     let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
-    let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt);
+    let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
+        .expect("valid arena game config");
     let mut rng = hash_seed(&format!("play:{seed}"));
     let rot = g % n;
     let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
@@ -518,7 +519,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
     let mut spatial_classified = 0u32;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
-        let actor = get_acting_player_index(&state).unwrap() as usize;
+        let actor = get_acting_player_index(&state).expect("acting player") as usize;
         let orig_agent_idx = (actor + rot) % n;
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
@@ -551,7 +552,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
                 }
                 if state.turn >= 6
                     && state.turn <= 42
-                    && (state.turn - 6) % (n as u32 + 1) == 0
+                    && (state.turn - 6).is_multiple_of(n as u32 + 1)
                     && state.turn != last_brier_turn
                     && midgame_preds.len() < 12
                 {
@@ -568,19 +569,16 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
                 let other = if ps[0] == power { ps[1] } else { ps[0] };
                 power_pair_wins[power.index()][other.index()] += 1;
                 last_choose_other_was_live =
-                    apply_action(&state, GameAction::ChoosePower { power: other })
-                        .ok()
-                        .map_or(false, |alt| {
+                    apply_action(&state, GameAction::ChoosePower { power: other }).is_ok_and(|alt| {
                             let la = get_legal_actions(&alt, 2);
                             !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
                         });
             }
         } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
-            if matches!(action, GameAction::PowerFizzle) {
-                if pending.chain_sources.len() > 1 || !last_choose_other_was_live {
+            if matches!(action, GameAction::PowerFizzle)
+                && (pending.chain_sources.len() > 1 || !last_choose_other_was_live) {
                     forced_power_fizzles[pending.power.index()] += 1;
                 }
-            }
             last_choose_other_was_live = false;
         } else {
             last_choose_other_was_live = false;
@@ -598,7 +596,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
         let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
             let s_out = state.players[actor]
                 .explorer
-                .map(|ex| {
+                .map_or(0.0, |ex| {
                     evaluate_move_outlook(
                         &state,
                         actor as u8,
@@ -607,8 +605,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
                         true,
                         0,
                     )
-                })
-                .unwrap_or(0.0);
+                });
             let mut best_opp = None;
             let mut best_sc = i16::MIN;
             for p in &state.players {
@@ -648,7 +645,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
         if track_spatial {
             let post_self_out = state.players[actor]
                 .explorer
-                .map(|ex| {
+                .map_or(0.0, |ex| {
                     evaluate_move_outlook(
                         &state,
                         actor as u8,
@@ -657,8 +654,7 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
                         true,
                         0,
                     )
-                })
-                .unwrap_or(0.0);
+                });
             let post_opp_out = top_opp_id
                 .and_then(|oid| {
                     state.players[oid as usize].explorer.map(|ex| {
@@ -720,8 +716,8 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
     let mut wins = vec![0.0f32; n];
     let mut phys_wins = vec![0.0f32; n];
     let mut is_draw = true;
-    if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
-        if !winner_ids.is_empty() {
+    if let GamePhase::GameOver { winner_ids, .. } = &state.phase
+        && !winner_ids.is_empty() {
             is_draw = false;
             let share = 1.0 / (winner_ids.len() as f32);
             for &wid in winner_ids {
@@ -731,7 +727,6 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
                 wins[orig] += share;
             }
         }
-    }
 
     let mut rank_scores = vec![0.0f32; n];
     if n > 1 {
@@ -887,7 +882,8 @@ pub fn run_arena_match(
                 format!("arena-{label}-{n}p-T{target_points}-{g}")
             };
             let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
-            let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt);
+            let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
+        .expect("valid arena game config");
             let mut rng = hash_seed(&format!("play:{seed}"));
             let rot = g % n;
             let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
@@ -918,7 +914,7 @@ pub fn run_arena_match(
             let mut spatial_classified = 0u32;
 
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
-                let actor = get_acting_player_index(&state).unwrap() as usize;
+                let actor = get_acting_player_index(&state).expect("acting player") as usize;
                 let orig_agent_idx = (actor + rot) % n;
                 let action = match agents[orig_agent_idx] {
                     SeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
@@ -950,7 +946,7 @@ pub fn run_arena_match(
                         }
                         if state.turn >= 6
                             && state.turn <= 42
-                            && (state.turn - 6) % (n as u32 + 1) == 0
+                            && (state.turn - 6).is_multiple_of(n as u32 + 1)
                             && state.turn != last_brier_turn
                             && midgame_preds.len() < 12
                         {
@@ -970,19 +966,16 @@ pub fn run_arena_match(
                         last_choose_other_was_live = apply_action(
                             &state,
                             GameAction::ChoosePower { power: other },
-                        )
-                        .ok()
-                        .map_or(false, |alt| {
+                        ).is_ok_and(|alt| {
                             let la = get_legal_actions(&alt, 2);
                             !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
                         });
                     }
                 } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
-                    if matches!(action, GameAction::PowerFizzle) {
-                        if pending.chain_sources.len() > 1 || !last_choose_other_was_live {
+                    if matches!(action, GameAction::PowerFizzle)
+                        && (pending.chain_sources.len() > 1 || !last_choose_other_was_live) {
                             forced_power_fizzles[pending.power.index()] += 1;
                         }
-                    }
                     last_choose_other_was_live = false;
                 } else {
                     last_choose_other_was_live = false;
@@ -999,7 +992,7 @@ pub fn run_arena_match(
                 let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
                     let s_out = state.players[actor]
                         .explorer
-                        .map(|ex| {
+                        .map_or(0.0, |ex| {
                             evaluate_move_outlook(
                                 &state,
                                 actor as u8,
@@ -1008,8 +1001,7 @@ pub fn run_arena_match(
                                 true,
                                 0,
                             )
-                        })
-                        .unwrap_or(0.0);
+                        });
                     let mut best_opp = None;
                     let mut best_sc = i16::MIN;
                     for p in &state.players {
@@ -1049,7 +1041,7 @@ pub fn run_arena_match(
                 if track_spatial {
                     let post_self_out = state.players[actor]
                         .explorer
-                        .map(|ex| {
+                        .map_or(0.0, |ex| {
                             evaluate_move_outlook(
                                 &state,
                                 actor as u8,
@@ -1058,8 +1050,7 @@ pub fn run_arena_match(
                                 true,
                                 0,
                             )
-                        })
-                        .unwrap_or(0.0);
+                        });
                     let post_opp_out = top_opp_id
                         .and_then(|oid| {
                             state.players[oid as usize].explorer.map(|ex| {
@@ -1122,8 +1113,8 @@ pub fn run_arena_match(
             let mut wins = vec![0.0f32; n];
             let mut phys_wins = vec![0.0f32; n];
             let mut is_draw = true;
-            if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
-                if !winner_ids.is_empty() {
+            if let GamePhase::GameOver { winner_ids, .. } = &state.phase
+                && !winner_ids.is_empty() {
                     is_draw = false;
                     let share = 1.0 / (winner_ids.len() as f32);
                     for &wid in winner_ids {
@@ -1133,7 +1124,6 @@ pub fn run_arena_match(
                         wins[orig] += share;
                     }
                 }
-            }
 
             // Continuous finishing-rank score per original agent (1.0 = 1st, 0.0 = last; ties split evenly)
             let mut rank_scores = vec![0.0f32; n];
@@ -1419,8 +1409,8 @@ pub fn evaluate_round_suite(
     v7_dev_sanc.luck_mode = LuckMode::Draw3Keep3;
 
     // Canonical suite (2P..5P) — exact seat-divisible game counts!
-    let games_4p = ((games_per_match + 3) / 4) * 4;
-    let games_5p = ((games_per_match.max(15) + 4) / 5) * 5;
+    let games_4p = games_per_match.div_ceil(4) * 4;
+    let games_5p = games_per_match.max(15).div_ceil(5) * 5;
     let r_2e = run_arena_match("eval-2e", &[az, easy], 7, &canon, None, games_per_match);
     let r_2m = run_arena_match("eval-2m", &[az, med], 7, &canon, None, games_per_match);
     let r_2h = run_arena_match("eval-2h", &[az, hard], 7, &canon, None, games_per_match);
@@ -1442,7 +1432,7 @@ pub fn evaluate_round_suite(
     });
 
     // v7-Stratified Anchor Suite — multiples of 12 for exact 2P/3P/4P seat balance!
-    let ood_games = (((games_per_match * 3 / 4).max(12) + 11) / 12) * 12;
+    let ood_games = (games_per_match * 3 / 4).max(12).div_ceil(12) * 12;
     let r_suba = run_arena_match("v7-pmp2", &[az, hard], 16, &v7_pmp, None, ood_games);
     let r_subb = run_arena_match("v7-phys2", &[az, hard], 14, &v7_phys_ric, None, ood_games);
     let r_pm = run_arena_match("v7-pm9-3p", &[az, hard, hard], 14, &v7_pm9, None, ood_games);
@@ -1845,7 +1835,10 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).expect("create study out parent");
     }
-    std::fs::write(out_path, serde_json::to_string_pretty(&report).unwrap())
+    std::fs::write(
+        out_path,
+        serde_json::to_string_pretty(&report).expect("serialize capability study"),
+    )
         .expect("write capability study json");
     println!("Saved capability study JSON -> {}", out_path.display());
 }
@@ -1856,7 +1849,8 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
 pub fn run_perf_bench(net: &FastNet) {
     println!("=== Labyrinth-AZ v4 Micro-Profiler & Throughput Benchmark ===");
     for n in [2usize, 4, 6] {
-        let mut state = create_game(&format!("bench-{n}p"), n, 7, RulesetConfig::canonical(), None);
+        let mut state = create_game(&format!("bench-{n}p"), n, 7, RulesetConfig::canonical(), None)
+            .expect("valid bench game config");
         let mut rng = 0xCAFE_BABEu32;
         // Advance ~35 actions into a rich mid-game PlayCard state
         for _ in 0..80 {
@@ -1867,7 +1861,7 @@ pub fn run_perf_bench(net: &FastNet) {
                 break;
             }
             let act = choose_ai_action(&state, AiDifficulty::Medium, &mut rng);
-            apply_action_mut(&mut state, act).unwrap();
+            apply_action_mut(&mut state, act).expect("apply bench action");
         }
 
         let iters = 100usize;
@@ -1958,6 +1952,8 @@ pub struct VariantFunRow {
 /// Strategy & Fun Variant Comparison Harness: compares Canonical vs Mike's new game-design
 /// variants across Skill Expressiveness, Comeback Tension, Decision Richness, and Pacing!
 pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path::Path) {
+    type VariantSpec<'a> = (&'a str, &'a str, i16, RulesetConfig, Option<Vec<Power>>);
+
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
     let clb = SeatAgent::az_tier(net, AlphaZeroTier::Club);
     let exp = SeatAgent::az_tier(net, AlphaZeroTier::Expert);
@@ -1968,7 +1964,7 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
         .filter(|p| !matches!(p, Power::Charm | Power::Command | Power::KnowHow | Power::Deviance))
         .collect();
 
-    let variants: Vec<(&str, &str, i16, RulesetConfig, Option<Vec<Power>>)> = vec![
+    let variants: Vec<VariantSpec<'_>> = vec![
         ("canonical", "Canonical Flat-7", 7, RulesetConfig::canonical(), None),
         ("choice-turn-order", "Choice Per Turn (Move/Play)", 7, {
             let mut r = RulesetConfig::canonical();
@@ -2072,7 +2068,10 @@ pub fn run_variant_fun_harness(net: &FastNet, games: usize, out_path: &std::path
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).expect("create variants out parent");
     }
-    std::fs::write(out_path, serde_json::to_string_pretty(&rows).unwrap())
+    std::fs::write(
+        out_path,
+        serde_json::to_string_pretty(&rows).expect("serialize variant report"),
+    )
         .expect("write variants json");
     println!("Saved Strategy & Fun variant report -> {}", out_path.display());
 }
@@ -2086,7 +2085,8 @@ pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
     let mut v_std_sum = 0.0f32;
     let mut cnt = 0usize;
     for g in 0..32usize {
-        let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None);
+        let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None)
+            .expect("valid diag game config");
         let mut rng = hash_seed(&format!("diag-r-{g}"));
         for _ in 0..160 {
             if matches!(st.phase, GamePhase::GameOver { .. }) {
@@ -2109,7 +2109,7 @@ pub fn measure_network_health(net: &FastNet) -> (f32, f32, f32) {
                 }
             }
             let a = choose_ai_action(&st, AiDifficulty::Medium, &mut rng);
-            apply_action_mut(&mut st, a).unwrap();
+            apply_action_mut(&mut st, a).expect("apply diag action");
         }
     }
     let d = cnt.max(1) as f32;
@@ -2324,7 +2324,7 @@ fn parse_sanctuary_mode(s: &str) -> SanctuaryMode {
 
 /// v6 Balance Exploration Lab:
 /// - `--stage 1`: Complete 5-Variant Sanctuary Lab (5 Sanctuary modes × 2 slots × 2 turn orders × 2 boards = 40 configs × {2P, 4P, 6P})
-/// - `--stage 2`: TRUE 100% Full-Factorial Matrix (2 TurnOrder × 2 Scope × 4 Hazards × 2 Void × 2 HazardMove × 3 PowerPkg × 2 Boards = 384 configs × {2P, 4P, 6P})
+/// - `--stage 2`: TRUE 100% Full-Factorial Matrix (2 `TurnOrder` × 2 Scope × 4 Hazards × 2 Void × 2 `HazardMove` × 3 `PowerPkg` × 2 Boards = 384 configs × {2P, 4P, 6P})
 pub fn run_balance_lab(
     net: &FastNet,
     stage_filter: u8,
@@ -2620,16 +2620,20 @@ pub fn run_balance_lab(
             );
             let mut extra = String::new();
             if r_sym.avg_sanctuary_self + r_sym.avg_sanctuary_perimeter > 0.0 {
-                extra.push_str(&format!(
+                use std::fmt::Write as _;
+                let _ = write!(
+                    extra,
                     " | Sanc S:{:.1}/P:{:.1}",
                     r_sym.avg_sanctuary_self, r_sym.avg_sanctuary_perimeter
-                ));
+                );
             }
             if r_sym.avg_void_swaps + r_sym.avg_void_keeps > 0.0 {
-                extra.push_str(&format!(
+                use std::fmt::Write as _;
+                let _ = write!(
+                    extra,
                     " | Void Sw:{:.1}/Kp:{:.1}",
                     r_sym.avg_void_swaps, r_sym.avg_void_keeps
-                ));
+                );
             }
             println!(
                 "  [{:>3}/{}] {:<42} {p}P | Sc {:>4.1} | E/C {:>4.2}x | C/N {:>3.0}% | {:>4.1}t | LC {:>3.1} | SD {:>3.0}% | Ent {:>4.2}{}",
@@ -2682,7 +2686,10 @@ pub fn run_balance_lab(
         }
         // Crash-safe incremental flush every 16 configs
         if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
-            std::fs::write(out_path, serde_json::to_string(&rows).unwrap())
+            std::fs::write(
+                out_path,
+                serde_json::to_string(&rows).expect("serialize balance-lab json"),
+            )
                 .expect("flush balance-lab json");
         }
     }

@@ -36,6 +36,7 @@ pub struct V7Axes {
     pub target_offset: i16,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero_i16(v: &i16) -> bool {
     *v == 0
 }
@@ -195,7 +196,7 @@ fn build_v7_lab_row(
             let r_ec = r_ec.expect("2P requires r_ec");
             let r_cp = r_cp.expect("2P requires r_cp");
             let er = r_ec.avg_rank_scores[0];
-            let cr = 0.5 * (r_ec.avg_rank_scores[1] + r_cp.avg_rank_scores[0]);
+            let cr = f32::midpoint(r_ec.avg_rank_scores[1], r_cp.avg_rank_scores[0]);
             let pr = r_cp.avg_rank_scores[1];
             let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
             let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
@@ -212,8 +213,8 @@ fn build_v7_lab_row(
                     0.50f32,
                 ),
                 4 => {
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                    let c_avg = f32::midpoint(r_mix.avg_rank_scores[1], r_mix.avg_rank_scores[2]);
+                    let c_wr = f32::midpoint(r_mix.win_rates[1], r_mix.win_rates[2]);
                     (
                         r_mix.avg_rank_scores[0],
                         c_avg,
@@ -224,9 +225,9 @@ fn build_v7_lab_row(
                     )
                 }
                 5 => {
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                    let p_avg = 0.5 * (r_mix.avg_rank_scores[3] + r_mix.avg_rank_scores[4]);
-                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                    let c_avg = f32::midpoint(r_mix.avg_rank_scores[1], r_mix.avg_rank_scores[2]);
+                    let p_avg = f32::midpoint(r_mix.avg_rank_scores[3], r_mix.avg_rank_scores[4]);
+                    let c_wr = f32::midpoint(r_mix.win_rates[1], r_mix.win_rates[2]);
                     (
                         r_mix.avg_rank_scores[0],
                         c_avg,
@@ -237,11 +238,11 @@ fn build_v7_lab_row(
                     )
                 }
                 _ => {
-                    let e_avg = 0.5 * (r_mix.avg_rank_scores[0] + r_mix.avg_rank_scores[1]);
-                    let c_avg = 0.5 * (r_mix.avg_rank_scores[2] + r_mix.avg_rank_scores[3]);
-                    let p_avg = 0.5 * (r_mix.avg_rank_scores[4] + r_mix.avg_rank_scores[5]);
-                    let e_wr = 0.5 * (r_mix.win_rates[0] + r_mix.win_rates[1]);
-                    let c_wr = 0.5 * (r_mix.win_rates[2] + r_mix.win_rates[3]);
+                    let e_avg = f32::midpoint(r_mix.avg_rank_scores[0], r_mix.avg_rank_scores[1]);
+                    let c_avg = f32::midpoint(r_mix.avg_rank_scores[2], r_mix.avg_rank_scores[3]);
+                    let p_avg = f32::midpoint(r_mix.avg_rank_scores[4], r_mix.avg_rank_scores[5]);
+                    let e_wr = f32::midpoint(r_mix.win_rates[0], r_mix.win_rates[1]);
+                    let c_wr = f32::midpoint(r_mix.win_rates[2], r_mix.win_rates[3]);
                     (
                         e_avg,
                         c_avg,
@@ -378,7 +379,7 @@ fn build_v7_lab_row(
         _ => 4.8,
     };
     if rpp < rpp_gate {
-        gate_failures.push(format!("Rounds/Player {:.1} < {:.1}", rpp, rpp_gate));
+        gate_failures.push(format!("Rounds/Player {rpp:.1} < {rpp_gate:.1}"));
     }
 
     let pareto_mean = 0.30 * pillar_skill + 0.30 * pillar_pacing + 0.25 * pillar_arc + 0.15 * pillar_fairness;
@@ -510,7 +511,7 @@ fn evaluate_v7_config_cell(
     }
 }
 
-/// Per-axis Evaluator Calibration Gate: verifies AlphaZero v7 (`Club 48 sims Gumbel-16, T=0`) beats debiased
+/// Per-axis Evaluator Calibration Gate: verifies `AlphaZero` v7 (`Club 48 sims Gumbel-16, T=0`) beats debiased
 /// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error (`< 0.18`) across EVERY active v7 slice.
 pub fn run_v7_calibration(net: &FastNet, games: usize) {
     let az32 = az_det(net, 48, 1, 0.0);
@@ -674,19 +675,18 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     // - PlayMovePower: -1 on 4P (fixing Wave 1A's 60.3t/21.6% SD outlier -> ~48t/<10% SD)!
     // - Choice: +2 extra (2P..5P), +3 on 6P (12/13/14/15 -> ~34t / 5.6 rpp)!
     let mut out = [0i16; 7];
-    for p in 2..=6 {
+    for (p, slot) in out.iter_mut().enumerate().skip(2) {
         let vel_adj: i16 = match (to, p) {
             ("move-first", 6) => 1,
-            ("move-first", 5) => -1,
+            ("move-first", 5) | ("play-move-power", 4) => -1,
             ("move-first", _) => -2,
-            ("play-move-power", 4) => -1,
             ("choice", 6) => 3,
             ("choice", _) => 2,
             _ => 0,
         };
         let base_t = (crate::selfplay::v7_target_points(p, turn_order, mp, de, vp) + vel_adj)
             .clamp(7, 18);
-        out[p] = (base_t + target_offset).clamp(7, max_t);
+        *slot = (base_t + target_offset).clamp(7, max_t);
     }
     out
 }
@@ -726,7 +726,6 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         _ => LuckMode::DiscardAndDraw,
     };
     let sm = match axes.sanctuary_mode.as_str() {
-        "perim-only" => SanctuaryMode::PerimeterOnly,
         "perim-inhab" => SanctuaryMode::PerimeterAndInhabitants,
         "self-and-perim" => SanctuaryMode::SelfAndPerimeter,
         _ => SanctuaryMode::PerimeterOnly,
@@ -824,14 +823,17 @@ fn make_spec(axes: V7Axes) -> V7Spec {
         axes.sanctuary_mode,
         axes.command
     );
-    if !axes.know_how_override.is_empty() {
-        id.push_str(&format!("-kh{}", axes.know_how_override));
-    }
-    if !axes.deck_exhaustion.is_empty() {
-        id.push_str(&format!("-{}", axes.deck_exhaustion));
-    }
-    if axes.target_offset != 0 {
-        id.push_str(&format!("-t{:+}", axes.target_offset));
+    {
+        use std::fmt::Write as _;
+        if !axes.know_how_override.is_empty() {
+            let _ = write!(id, "-kh{}", axes.know_how_override);
+        }
+        if !axes.deck_exhaustion.is_empty() {
+            let _ = write!(id, "-{}", axes.deck_exhaustion);
+        }
+        if axes.target_offset != 0 {
+            let _ = write!(id, "-t{:+}", axes.target_offset);
+        }
     }
     let mut label = format!(
         "{} · {} · {} · {} · {} · Luck:{} · Sanc:{}/{} · Cmd:{}",
@@ -845,14 +847,17 @@ fn make_spec(axes: V7Axes) -> V7Spec {
         axes.sanctuary_mode,
         axes.command
     );
-    if !axes.know_how_override.is_empty() {
-        label.push_str(&format!(" · KH:{}", axes.know_how_override));
-    }
-    if !axes.deck_exhaustion.is_empty() {
-        label.push_str(&format!(" · Deck:{}", axes.deck_exhaustion));
-    }
-    if axes.target_offset != 0 {
-        label.push_str(&format!(" · T{:+}", axes.target_offset));
+    {
+        use std::fmt::Write as _;
+        if !axes.know_how_override.is_empty() {
+            let _ = write!(label, " · KH:{}", axes.know_how_override);
+        }
+        if !axes.deck_exhaustion.is_empty() {
+            let _ = write!(label, " · Deck:{}", axes.deck_exhaustion);
+        }
+        if axes.target_offset != 0 {
+            let _ = write!(label, " · T{:+}", axes.target_offset);
+        }
     }
     V7Spec {
         id,
@@ -1351,7 +1356,7 @@ pub fn run_v7_lab(
     // Flatten remaining `(spec, players)` cells into a worklist and process in parallel chunks
     // of 24 cells (~8 configs / ~1,200 games in flight) so Rayon work-stealing eliminates
     // per-match straggler tail stalls while keeping deterministic order & frequent atomic flushes!
-    const PARALLEL_CELL_CHUNK: usize = 24;
+    let parallel_cell_chunk: usize = 24;
     let pending_jobs: Vec<(usize, usize, i16, usize)> = specs
         .iter()
         .enumerate()
@@ -1381,7 +1386,7 @@ pub fn run_v7_lab(
         println!(
             "  Flattened parallel scheduler: {} pending cells (chunk={}, coherent={}g, incoherent={}g on {} cells)",
             pending_jobs.len(),
-            PARALLEL_CELL_CHUNK,
+            parallel_cell_chunk,
             games,
             ig,
             incoh_jobs
@@ -1390,12 +1395,12 @@ pub fn run_v7_lab(
         println!(
             "  Flattened parallel scheduler: {} pending cells (chunk={}, {}g/match)",
             pending_jobs.len(),
-            PARALLEL_CELL_CHUNK,
+            parallel_cell_chunk,
             games
         );
     }
 
-    for chunk in pending_jobs.chunks(PARALLEL_CELL_CHUNK) {
+    for chunk in pending_jobs.chunks(parallel_cell_chunk) {
         let chunk_rows: Vec<(usize, i16, V7LabRow)> = chunk
             .par_iter()
             .map(|&(ci, p, tgt, cell_games)| {
@@ -1470,20 +1475,20 @@ fn is_coherent_void(ax: &V7Axes) -> bool {
 /// `0-pt Void + Optional-Swap` configs. If a stratum has fewer eligible configs than its quota,
 /// remaining slots spill over to the highest-ranked remaining eligible configs globally.
 fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
-    let mut by_id: std::collections::BTreeMap<String, Vec<&V7LabRow>> =
-        std::collections::BTreeMap::new();
-    for r in prev_rows {
-        if r.axes.board == "open" {
-            by_id.entry(r.id.clone()).or_default().push(r);
-        }
-    }
-
     #[derive(Clone)]
     struct Candidate {
         id: String,
         eligible: bool,
         promo_score: f32,
         axes: V7Axes,
+    }
+
+    let mut by_id: std::collections::BTreeMap<String, Vec<&V7LabRow>> =
+        std::collections::BTreeMap::new();
+    for r in prev_rows {
+        if r.axes.board == "open" {
+            by_id.entry(r.id.clone()).or_default().push(r);
+        }
     }
 
     let mut all: Vec<Candidate> = by_id
@@ -1838,6 +1843,15 @@ fn select_asha_survivors(
     rung_n: usize,
     keep_k: usize,
 ) -> Vec<usize> {
+    #[derive(Clone)]
+    struct Cand {
+        si: usize,
+        eligible: bool,
+        ai_score: f32,
+        bgg_proxy: f32,
+        joint_proxy: f32,
+    }
+
     if active_indices.len() <= keep_k {
         return active_indices.to_vec();
     }
@@ -1853,15 +1867,6 @@ fn select_asha_survivors(
         0.0
     };
     let rpp_slack = if early { 0.8 } else { 0.0 };
-
-    #[derive(Clone)]
-    struct Cand {
-        si: usize,
-        eligible: bool,
-        ai_score: f32,
-        bgg_proxy: f32,
-        joint_proxy: f32,
-    }
 
     let mut cands: Vec<Cand> = active_indices
         .iter()
@@ -2013,12 +2018,11 @@ pub fn run_v8_asha(
         if let Some(map) = ov {
             let mut applied: Vec<(usize, i16)> = Vec::new();
             for (p_str, t) in map {
-                if let Ok(p) = p_str.parse::<usize>() {
-                    if p < sp.targets_by_p.len() {
+                if let Ok(p) = p_str.parse::<usize>()
+                    && p < sp.targets_by_p.len() {
                         sp.targets_by_p[p] = t;
                         applied.push((p, t));
                     }
-                }
             }
             if !applied.is_empty() {
                 applied.sort_by_key(|&(p, _)| p);
@@ -2027,8 +2031,11 @@ pub fn run_v8_asha(
                     .map(|(p, t)| format!("{p}p{t}"))
                     .collect::<Vec<_>>()
                     .join("-");
-                sp.id.push_str(&format!("-to-{suffix}"));
-                sp.label.push_str(&format!(" [{suffix}]"));
+                {
+                    use std::fmt::Write as _;
+                    let _ = write!(sp.id, "-to-{suffix}");
+                    let _ = write!(sp.label, " [{suffix}]");
+                }
             }
         }
         if seen_ids.insert(sp.id.clone()) {
@@ -2042,7 +2049,7 @@ pub fn run_v8_asha(
     let acc_path = Path::new(&format!("{}.acc.json", out_path.display())).to_path_buf();
 
     let mut sidecar: AshaCheckpointSidecar = if acc_path.exists()
-        && std::fs::metadata(&acc_path).map_or(false, |m| m.len() > 0)
+        && std::fs::metadata(&acc_path).is_ok_and(|m| m.len() > 0)
     {
         let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
         let loaded: AshaCheckpointSidecar =
@@ -2210,9 +2217,9 @@ pub fn run_v8_asha(
                     .expect("accumulator exists");
                 match job.kind {
                     AshaMatchKind::Sym => acc.sym.push(res),
-                    AshaMatchKind::Ec => acc.ec.as_mut().unwrap().push(res),
-                    AshaMatchKind::Cp => acc.cp.as_mut().unwrap().push(res),
-                    AshaMatchKind::Mix => acc.mix.as_mut().unwrap().push(res),
+                    AshaMatchKind::Ec => acc.ec.as_mut().expect("ec accumulator").push(res),
+                    AshaMatchKind::Cp => acc.cp.as_mut().expect("cp accumulator").push(res),
+                    AshaMatchKind::Mix => acc.mix.as_mut().expect("mix accumulator").push(res),
                 }
             }
             atomic_write_json(&acc_path, &sidecar);
@@ -2443,11 +2450,19 @@ mod tests {
 
     #[test]
     fn arena_accumulator_prefix_merge_is_bit_exact() {
+        fn no_op(_: *const ()) {}
+        fn clone_noop(p: *const ()) -> core::task::RawWaker {
+            core::task::RawWaker::new(p, &VT)
+        }
+        static VT: core::task::RawWakerVTable =
+            core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
+
         let mut mono = ArenaMatchAccumulator::new(4);
         let mut part_a = ArenaMatchAccumulator::new(4);
         let mut part_b = ArenaMatchAccumulator::new(4);
         let rs = RulesetConfig::canonical();
         let agents = vec![AsyncSeatAgent::Heuristic(AiDifficulty::Easy); 4];
+
         let dummy_net = crate::model::LabyrinthNet::new(
             &crate::model::LabyrinthNetConfig::new(),
             &burn::prelude::Device::default(),
@@ -2457,12 +2472,6 @@ mod tests {
         for g in 0..8 {
             let fut = play_single_arena_game_async("crn-sym", &agents, &dummy_net, 5, &rs, None, g);
             // Poll sync heuristic game to completion
-            fn no_op(_: *const ()) {}
-            fn clone_noop(p: *const ()) -> core::task::RawWaker {
-                core::task::RawWaker::new(p, &VT)
-            }
-            static VT: core::task::RawWakerVTable =
-                core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
             let waker = unsafe {
                 core::task::Waker::from_raw(core::task::RawWaker::new(core::ptr::null(), &VT))
             };

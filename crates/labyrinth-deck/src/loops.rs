@@ -29,11 +29,11 @@ fn tile_freq_val(t: TileType) -> u32 {
     }
 }
 
-fn loop_freq(l: &TileLoop) -> u32 {
+fn loop_freq(l: TileLoop) -> u32 {
     l.iter().map(|&t| tile_freq_val(t)).sum()
 }
 
-fn loop_rotation_equal(a: &TileLoop, b: &TileLoop) -> bool {
+fn loop_rotation_equal(a: TileLoop, b: TileLoop) -> bool {
     for shift in 0..6 {
         let mut ok = true;
         for i in 0..6 {
@@ -64,7 +64,9 @@ pub fn allowed_tile_loops() -> &'static [TileLoop] {
 
         while let Some(cur_loop) = stack.pop() {
             if cur_loop.len() < 6 {
-                let curr = *cur_loop.last().unwrap();
+                let Some(&curr) = cur_loop.last() else {
+                    continue;
+                };
                 let first = cur_loop[0];
                 for &next in valid_next_tiles(curr) {
                     if cur_loop.len() == 5 && !valid_next_tiles(next).contains(&first) {
@@ -90,9 +92,9 @@ pub fn allowed_tile_loops() -> &'static [TileLoop] {
             {
                 continue;
             }
-            let freq = loop_freq(&full);
+            let freq = loop_freq(full);
             let bucket = by_freq.entry(freq).or_default();
-            if !bucket.iter().any(|existing| loop_rotation_equal(existing, &full)) {
+            if !bucket.iter().any(|&existing| loop_rotation_equal(existing, full)) {
                 bucket.push(full);
             }
         }

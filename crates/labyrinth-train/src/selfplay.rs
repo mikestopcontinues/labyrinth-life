@@ -109,7 +109,7 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
 }
 
 /// 100%-focused v8 domain randomization across ALL 5 player counts (`2P..6P`, 20% each):
-/// - `10%` Canonical anchor (`+2/-1`, T=7, MoveThenPlay, Open) so Canonical strength stays rock-solid
+/// - `10%` Canonical anchor (`+2/-1`, T=7, `MoveThenPlay`, Open) so Canonical strength stays rock-solid
 /// - `90%` v8 Active Standard + Playmat Manifold (post 3-card universal hand-cap fix):
 ///   - `BoardModifyScope`: ALWAYS `AnyBoard`
 ///   - `TurnOrderMode`: 82% `ChoicePerTurn`, 9% `MoveThenPlay`, 9% `PlayMovePower`
@@ -333,7 +333,7 @@ pub fn v7_target_points(
         -1 // all-three (-1) or mismatch-void (-1 + 1 = 0)
     } else {
         0 // canonical (0) or mismatch-only (0 + 1 = +1)
-    }) + if dead_end_penalty == 0 { 1 } else { 0 };
+    }) + i16::from(dead_end_penalty == 0);
     (base + turn_adj + haz_adj).clamp(7, 18)
 }
 
@@ -453,8 +453,8 @@ pub fn run_self_play_batch(
                 let res =
                     play_one_self_play_game_async(league, round, g_idx, &spec, cfg, &eval).await;
                 let d = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if total_games >= 60 && (d % (total_games / 4).max(1) == 0 || d == total_games) {
-                    println!("    [self-play R{:02}] {d}/{total_games} games done", round);
+                if total_games >= 60 && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games) {
+                    println!("    [self-play R{round:02}] {d}/{total_games} games done");
                 }
                 res
             }
@@ -513,6 +513,18 @@ async fn play_one_self_play_game_async(
     cfg: &SelfPlayConfig,
     gpu_eval: &LocalBankEval,
 ) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
+    struct PendingRec {
+        state_feat: [f32; STATE_DIM],
+        action_feats: Vec<[f32; ACTION_DIM]>,
+        visit_policy: Vec<f32>,
+        root_value: [f32; MAX_PLAYERS],
+        policy_weight: f32,
+        actor: PlayerId,
+        turn: u32,
+    }
+    const MAX_SAMPLES_PER_GAME: usize = 64;
+    const MAX_FULL_PER_GAME: usize = 44;
+
     let prebuilt = spec
         .power_subset
         .as_ref()
@@ -523,7 +535,8 @@ async fn play_one_self_play_game_async(
         spec.target_points,
         spec.ruleset.clone(),
         prebuilt,
-    );
+    )
+    .expect("valid self-play game config");
     let mut rng_state = hash_seed(&format!("mcts:r{round}:g{game_idx}:{}", spec.seed));
 
     // Decide whether this is a League game (current model vs historical checkpoint seats)
@@ -541,23 +554,13 @@ async fn play_one_self_play_game_async(
         (None, 0)
     };
 
-    struct PendingRec {
-        state_feat: [f32; STATE_DIM],
-        action_feats: Vec<[f32; ACTION_DIM]>,
-        visit_policy: Vec<f32>,
-        root_value: [f32; MAX_PLAYERS],
-        policy_weight: f32,
-        actor: PlayerId,
-        turn: u32,
-    }
-
     let mut trajectory: Vec<PendingRec> = Vec::with_capacity(128);
     let mut full_policy_count = 0usize;
     let mut steps = 0usize;
     let mut session = MctsSession::new();
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
-        let actor = get_acting_player_index(&state).unwrap();
+        let actor = get_acting_player_index(&state).expect("acting player in active phase");
         let is_current_actor = league_opp.is_none() || actor == current_seat;
 
         // KataGo Playout Cap Randomization:
@@ -588,7 +591,15 @@ async fn play_one_self_play_game_async(
             gumbel_noise: true,
             prune_policy_target: is_full_search && !cfg.use_gumbel,
         };
-        let sr = if is_current_actor {
+        let sr = if let Some(opp_net) = league_opp.filter(|_| !is_current_actor) {
+            run_mcts_with_session(
+                &state,
+                opp_net,
+                &mcts_cfg,
+                &mut rng_state,
+                Some(&mut session),
+            )
+        } else {
             run_mcts_with_session_async(
                 &state,
                 gpu_eval,
@@ -597,14 +608,6 @@ async fn play_one_self_play_game_async(
                 Some(&mut session),
             )
             .await
-        } else {
-            run_mcts_with_session(
-                &state,
-                league_opp.unwrap(),
-                &mcts_cfg,
-                &mut rng_state,
-                Some(&mut session),
-            )
         };
 
         if sr.action_feats.len() >= 2 && is_current_actor {
@@ -649,8 +652,6 @@ async fn play_one_self_play_game_async(
 
     // Uniformly subsample at most 64 states per finished game (4x distinct game diversity in replay
     // buffer, preventing static-trajectory value memorization while keeping up to 44 full-policy targets!)
-    const MAX_SAMPLES_PER_GAME: usize = 64;
-    const MAX_FULL_PER_GAME: usize = 44;
     let selected_recs: Vec<PendingRec> = if trajectory.len() <= MAX_SAMPLES_PER_GAME {
         trajectory
     } else {
@@ -779,6 +780,14 @@ pub fn run_expert_warmstart_batch(
 }
 
 fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, bool) {
+    struct PendingRec {
+        state_feat: [f32; STATE_DIM],
+        action_feats: Vec<[f32; ACTION_DIM]>,
+        visit_policy: Vec<f32>,
+        actor: PlayerId,
+        turn: u32,
+    }
+
     let prebuilt = spec
         .power_subset
         .as_ref()
@@ -789,22 +798,15 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
         spec.target_points,
         spec.ruleset.clone(),
         prebuilt,
-    );
+    )
+    .expect("valid self-play game config");
     let mut rng_state = hash_seed(&format!("sl:{}", spec.seed));
-
-    struct PendingRec {
-        state_feat: [f32; STATE_DIM],
-        action_feats: Vec<[f32; ACTION_DIM]>,
-        visit_policy: Vec<f32>,
-        actor: PlayerId,
-        turn: u32,
-    }
 
     let mut trajectory: Vec<PendingRec> = Vec::with_capacity(128);
     let mut steps = 0usize;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 2000 {
-        let actor = get_acting_player_index(&state).unwrap();
+        let actor = get_acting_player_index(&state).expect("acting player in active phase");
         let mut cand = get_candidate_actions(&state, &mut rng_state);
         let chosen = if cand.len() == 1 {
             cand[0]
