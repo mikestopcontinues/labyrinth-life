@@ -1,5 +1,5 @@
-import { For, Show } from 'solid-js';
 import { POWER_META, type CardDef, type EdgeIdx } from '@labyrinth-life/engine';
+import { For, Show } from 'solid-js';
 import {
   buildCardTileSvgData,
   CARD_INNER_R,
@@ -13,6 +13,7 @@ import {
   ROLE_HEX_POINTS_STR,
   ROLE_HEX_RADIUS,
 } from '../cardGeometry';
+import styles from './CardSvg.module.css';
 
 export type CardSvgProps = {
   readonly card: CardDef;
@@ -36,6 +37,19 @@ const blurbOffset = blurbLineH * -2.69;
 const roleFontSize = ROLE_HEX_RADIUS * 0.21875;
 const roleLineH = roleFontSize * 1.125;
 
+const highlightRingClass = (highlight: CardSvgProps['highlight']): string => {
+  switch (highlight) {
+    case 'selected':
+      return styles.ringSelected ?? '';
+    case 'target':
+      return styles.ringTarget ?? '';
+    case 'goal-match':
+      return styles.ringGoalMatch ?? '';
+    default:
+      return '';
+  }
+};
+
 /**
  * Pure SVG rendering of a Labyrinth Life card matching the repo's exact visual spec:
  * 1× rounded inner border + concentric outer cut, 125% path spacing, True Center role text,
@@ -50,9 +64,19 @@ export function CardSvgGroup(props: CardSvgProps) {
       ? props.card.powers
       : ([props.card.powers[1], props.card.powers[0]] as const);
 
+  const groupClass = () =>
+    [
+      styles.cardSvgGroup,
+      props.ghost ? styles.isGhost : '',
+      props.dimmed ? styles.isDimmed : '',
+      props.highlight === 'target' ? styles.isTarget : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
   return (
     <g
-      class={`card-svg-group${props.ghost ? ' is-ghost' : ''}${props.dimmed ? ' is-dimmed' : ''}${props.highlight ? ` is-${props.highlight}` : ''}`}
+      class={groupClass()}
       role={props.onClick ? 'button' : undefined}
       aria-label={props.onClick ? props.ariaLabel : undefined}
       onClick={(e) => {
@@ -142,7 +166,6 @@ export function CardSvgGroup(props: CardSvgProps) {
             stroke-width={ROLE_HEX_BORDER}
             stroke-linejoin="round"
           />
-          {/* Keep role text upright relative to board or rotated with card */}
           <For each={roleLines()}>
             {(line, idx) => {
               const cy = () => (idx() - (roleLines().length - 1) / 2) * roleLineH;
@@ -171,7 +194,7 @@ export function CardSvgGroup(props: CardSvgProps) {
         <path
           d={OUTER_HEX_PATH}
           fill="none"
-          class={`card-highlight-ring ring-${props.highlight}`}
+          class={`${styles.cardHighlightRing} ${highlightRingClass(props.highlight)}`}
           pointer-events="none"
         />
       </Show>
@@ -206,7 +229,7 @@ export function MiniCardSvg(props: {
 }) {
   return (
     <svg
-      class={`mini-card-svg ${props.class ?? ''}`}
+      class={`${styles.miniCardSvg} ${props.class ?? ''}`}
       viewBox="-106 -94 212 188"
       xmlns="http://www.w3.org/2000/svg"
     >

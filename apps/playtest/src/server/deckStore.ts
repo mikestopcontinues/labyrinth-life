@@ -1,0 +1,173 @@
+import { createClient, type Client } from '@libsql/client';
+import {
+  computeDeckSpecHash,
+  createCanonicalDeckSpec,
+  generateCanonicalDeck,
+  POWER_NAMES,
+  resolveDeckConfig,
+  TILE_TYPES,
+  type CardDef,
+  type GeneratedDeck,
+} from '@labyrinth-life/engine';
+import * as v from 'valibot';
+
+export type StoredDeckListItem = {
+  readonly seed: string;
+  readonly specHash: string;
+  readonly maxDelta: number;
+  readonly powerValueDelta: number;
+  readonly createdAt: string;
+};
+
+export type PlaytestDeckRepository = {
+  readonly listDecks: () => Promise<readonly StoredDeckListItem[]>;
+  readonly getOrCreateDeck: (seed: string) => Promise<GeneratedDeck>;
+};
+
+const tileTypeSchema = v.picklist(TILE_TYPES);
+const powerNameSchema = v.picklist(POWER_NAMES);
+
+const cardDefSchema = v.object({
+  id: v.number(),
+  roleId: v.optional(v.string()),
+  roleName: v.string(),
+  rolePrintName: v.optional(v.string()),
+  powers: v.tuple([powerNameSchema, powerNameSchema]),
+  tiles: v.tuple([
+    tileTypeSchema,
+    tileTypeSchema,
+    tileTypeSchema,
+    tileTypeSchema,
+    tileTypeSchema,
+    tileTypeSchema,
+  ]),
+  roleSpin: v.picklist([0, 1]),
+});
+
+const cardsArraySchema = v.array(cardDefSchema);
+const powersArraySchema = v.array(v.string());
+
+const listRowSchema = v.object({
+  seed: v.string(),
+  spec_hash: v.string(),
+  max_delta: v.number(),
+  power_value_delta: v.number(),
+  created_at: v.string(),
+});
+
+const storedDeckRowSchema = v.object({
+  seed: v.string(),
+  spec_hash: v.string(),
+  powers_json: v.string(),
+  max_delta: v.number(),
+  span_value: v.number(),
+  exit_value: v.number(),
+  power_value_delta: v.number(),
+  cards_json: v.string(),
+});
+
+const parseCardsJson = (raw: string): readonly CardDef[] => {
+  const parsed: unknown = JSON.parse(raw);
+  return v.parse(cardsArraySchema, parsed);
+};
+
+const parsePowersJson = (raw: string): readonly string[] => {
+  const parsed: unknown = JSON.parse(raw);
+  return v.parse(powersArraySchema, parsed);
+};
+
+export const createSqlitePlaytestDeckRepository = (dbUrl: string): PlaytestDeckRepository => {
+  let client: Client | null = null;
+  let readyPromise: Promise<void> | null = null;
+
+  const ensureDb = async (): Promise<Client> => {
+    client ??= createClient({ url: dbUrl });
+    readyPromise ??= client
+      .execute(
+        `CREATE TABLE IF NOT EXISTS engine_deck (
+          id integer PRIMARY KEY NOT NULL,
+          seed text NOT NULL,
+          spec_hash text NOT NULL,
+          powers_json text NOT NULL,
+          max_delta integer NOT NULL,
+          span_value real NOT NULL,
+          exit_value real NOT NULL,
+          power_value_delta real NOT NULL,
+          cards_json text NOT NULL,
+          created_at text NOT NULL
+        )`,
+      )
+      .then(async () => {
+        await client?.execute(
+          `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
+        );
+      });
+    await readyPromise;
+    return client;
+  };
+
+  return {
+    async listDecks(): Promise<readonly StoredDeckListItem[]> {
+      const db = await ensureDb();
+      const result = await db.execute(
+        `SELECT seed, spec_hash, max_delta, power_value_delta, created_at FROM engine_deck ORDER BY id DESC LIMIT 200`,
+      );
+      return result.rows.map((raw) => {
+        const row = v.parse(listRowSchema, raw);
+        return {
+          seed: row.seed,
+          specHash: row.spec_hash,
+          maxDelta: row.max_delta,
+          powerValueDelta: row.power_value_delta,
+          createdAt: row.created_at,
+        };
+      });
+    },
+
+    async getOrCreateDeck(seed: string): Promise<GeneratedDeck> {
+      const db = await ensureDb();
+      const specHash = computeDeckSpecHash(createCanonicalDeckSpec(seed));
+
+      const found = await db.execute({
+        sql: `SELECT seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json FROM engine_deck WHERE seed = ? AND spec_hash = ? LIMIT 1`,
+        args: [seed, specHash],
+      });
+
+      const firstRow = found.rows[0];
+      if (firstRow) {
+        const row = v.parse(storedDeckRowSchema, firstRow);
+        return {
+          seed: row.seed,
+          specHash: row.spec_hash,
+          powers: parsePowersJson(row.powers_json),
+          config: resolveDeckConfig({
+            maxDelta: row.max_delta,
+            spanValue: row.span_value,
+            exitValue: row.exit_value,
+          }),
+          cards: parseCardsJson(row.cards_json),
+          powerValueDelta: row.power_value_delta,
+          source: 'store',
+        };
+      }
+
+      const created = generateCanonicalDeck(seed);
+      await db.execute({
+        sql: `INSERT OR IGNORE INTO engine_deck (seed, spec_hash, powers_json, max_delta, span_value, exit_value, power_value_delta, cards_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          created.seed,
+          created.specHash,
+          JSON.stringify(created.powers),
+          created.config.maxDelta,
+          created.config.spanValue,
+          created.config.exitValue,
+          created.powerValueDelta,
+          JSON.stringify(created.cards),
+          new Date().toISOString(),
+        ],
+      });
+
+      return created;
+    },
+  };
+};

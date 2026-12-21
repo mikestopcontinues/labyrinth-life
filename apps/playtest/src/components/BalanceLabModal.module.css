@@ -1,0 +1,78 @@
+@layer components {
+  .labControls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .labResults {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .labSummaryGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+  }
+
+  .statCard {
+    padding: 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-soft);
+
+    & h3 {
+      margin-block: 0 8px;
+      margin-inline: 0;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    & dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      font-size: 0.76rem;
+    }
+
+    & dt {
+      color: var(--ink-muted);
+    }
+
+    & dd {
+      margin-block: 2px 0;
+      margin-inline: 0;
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+  }
+
+  .powerTable {
+    inline-size: 100%;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+
+    & th,
+    & td {
+      padding-block: 6px;
+      padding-inline: 8px;
+      border-block-end: 1px solid var(--border-subtle);
+      text-align: start;
+    }
+
+    & th {
+      color: var(--ink-muted);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+    }
+
+    & td:not(:first-child) {
+      font-family: var(--font-mono);
+    }
+  }
+}
