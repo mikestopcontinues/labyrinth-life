@@ -81,20 +81,25 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   await page.goto('/sims?tab=cohorts');
   await expect(page.locator('canvas').first()).toBeVisible();
 
-  // 2. Roles (/sims/roles?filter=bottom15) — 15 CardSvg cards + Working Baseline v2 pill + localStorage persistence
+  // 2. Roles (/sims/roles?filter=bottom15) — 15 CardSvg cards + Deck Score pill + localStorage persistence
   await page.goto('/sims/roles?filter=bottom15');
   const roleCards = page.locator('svg[viewBox="-106 -94 212 188"]');
   await expect(roleCards).toHaveCount(15);
-  await expect(page.getByText(/Working Baseline v2/)).toBeVisible();
+  await expect(page.getByText(/Deck Score/)).toBeVisible();
 
   // Verify 3-tier ontology filter (?filter=mythic_nonhuman) shows 12 non-human cards with Sentient Mythic badge
   await page.goto('/sims/roles?filter=mythic_nonhuman');
   await expect(roleCards).toHaveCount(12);
   await expect(page.getByText('Sentient Mythic').first()).toBeVisible();
 
-  // Verify Working Baseline v2 audit section renders in Set Gradient view
+  // Verify plain-English Deck Health view renders with zero horizontal overflow
   await page.goto('/sims/roles?view=gradient');
-  await expect(page.getByText(/#00 · Working Baseline v2/)).toBeVisible();
+  await expect(page.getByText('#01 · Weakest 15 Cards to Upgrade Next')).toBeVisible();
+  await expect(page.getByText('#02 · Deck Variety Mix Across 5 Dimensions')).toBeVisible();
+  const hasHorizontalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+  );
+  expect(hasHorizontalOverflow).toBe(false);
 
   // Return to Bottom 15 for token & localStorage persistence checks
   await page.goto('/sims/roles?filter=bottom15');

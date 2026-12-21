@@ -30,6 +30,11 @@ import * as v from 'valibot';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getRoleStudioQuery } from '~/lib/client/queries';
+import {
+  DeckHealthView,
+  type DeckHealthAudit,
+  type DeckHealthBreakdown,
+} from '~/lib/components/DeckHealthView';
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
@@ -118,22 +123,6 @@ interface WritersRoomOption {
   scoreShiftVsLegacyPts?: number;
 }
 
-interface WritersRoomSummary {
-  queuedCardsProcessed?: number;
-  full120ObjectiveBefore?: number;
-  full120ObjectiveAfter?: number;
-  full120ObjectiveLift?: number;
-  klDivergencePenaltyBefore?: number;
-  klDivergencePenaltyAfter?: number;
-  stemCollisionPenaltyBefore?: number;
-  stemCollisionPenaltyAfter?: number;
-  inhabitableHumanWinnersOutOf32?: number;
-  meanOriginalComposite100?: number;
-  meanTopFinalistComposite100?: number;
-  meanLift100?: number;
-  minFinalistClearanceMm?: number;
-}
-
 interface WritersRoomCard {
   id: string;
   deckRank: number;
@@ -144,61 +133,10 @@ interface WritersRoomCard {
   priorOptions?: WritersRoomOption[];
 }
 
-interface SetBreakdown {
-  totalObjective100: number;
-  meanContextualUtility100: number;
-  klPenaltyTotal: number;
-  klByAxis: Record<string, number>;
-  collisionPenaltyTotal: number;
-  duplicateStems?: { stem: string; count: number }[];
-  empiricalDistributions?: Record<string, Record<string, number>>;
-}
-
-interface NextWaveFrontierRow {
-  cardId: string;
-  powers: [string, string];
-  flatName: string;
-  marginalDeckContributionBeforePts: number;
-  marginalDeckContributionAfterPts: number;
-  shiftPts: number;
-  reasonForShift: string;
-}
-
 interface SetGradientStudy {
   priors?: Record<string, Record<string, number>>;
-  initialBreakdown?: SetBreakdown;
-  optimizedBreakdown?: SetBreakdown;
-  inducedNextWaveFrontierTop15?: NextWaveFrontierRow[];
-}
-
-interface WorkingBaselineNonHumanRow {
-  cardId: string;
-  powers: [string, string];
-  flatName: string;
-  ontology: string;
-  agency10: number;
-  workingSetFit100: number;
-  workingWeakestRank: number;
-}
-
-interface WorkingBaselineModifiedRow {
-  cardId: string;
-  powers: [string, string];
-  canonicalFlatName: string;
-  workingFlatName: string;
-  ontology: string;
-  workingSetFit100: number;
-  workingWeakestRank: number;
-}
-
-interface WorkingBaselineAudit {
-  studyId?: string;
-  generatedAt?: string;
-  canonicalObjectiveBefore?: SetBreakdown;
-  workingBaselineObjective?: SetBreakdown;
-  objectiveLiftPts?: number;
-  modifiedCards?: WorkingBaselineModifiedRow[];
-  sentientMythicAndNonHumanRolesInBaseline?: WorkingBaselineNonHumanRow[];
+  initialBreakdown?: DeckHealthBreakdown;
+  optimizedBreakdown?: DeckHealthBreakdown;
 }
 
 type FilterKey =
@@ -324,9 +262,6 @@ export default function RolesPage() {
         ),
       ),
   );
-  const writersRoomSummary = createMemo(() =>
-    parseRecordObject<WritersRoomSummary>(data().writersRoom?.summary),
-  );
   const writersRoomMap = createMemo(() => {
     const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.cards);
     return new Map(cards.map((c) => [c.id, c]));
@@ -339,7 +274,7 @@ export default function RolesPage() {
     parseRecordObject<SetGradientStudy>(data().setGradient ?? data().writersRoom?.setOptimization),
   );
   const workingBaselineAudit = createMemo(() =>
-    parseRecordObject<WorkingBaselineAudit>(data().workingBaselineAudit),
+    parseRecordObject<DeckHealthAudit>(data().workingBaselineAudit),
   );
 
   const [filter, setFilter] = createSignal<FilterKey>(untrack(() => searchParams.filter ?? 'all'));
@@ -814,52 +749,33 @@ export default function RolesPage() {
           <div class={styles.headTop}>
             <div class={styles.headTitleWrap}>
               <h1 class={styles.pageTitle}>Role Explorer (120)</h1>
-              <Show when={writersRoomMap().size > 0}>
-                <span class="mark-tag mark-tag-select">
-                  Writers&apos; Room ({writersRoomMap().size})
-                  <Show
-                    when={
-                      writersRoomSummary()?.full120ObjectiveBefore !== undefined &&
-                      writersRoomSummary()?.full120ObjectiveAfter !== undefined
-                    }
-                    fallback={
-                      <Show
-                        when={
-                          writersRoomSummary()?.meanOriginalComposite100 !== undefined &&
-                          writersRoomSummary()?.meanTopFinalistComposite100 !== undefined
-                        }
-                      >
-                        {` · ${writersRoomSummary()!.meanOriginalComposite100!.toFixed(1)} → ${writersRoomSummary()!.meanTopFinalistComposite100!.toFixed(1)}`}
-                      </Show>
-                    }
-                  >
-                    {` · J(D) ${writersRoomSummary()!.full120ObjectiveBefore!.toFixed(1)} → ${writersRoomSummary()!.full120ObjectiveAfter!.toFixed(1)}`}
-                  </Show>
-                </span>
-              </Show>
-              <Show when={baselineSummary().upgradedCount > 0}>
-                <span class="mark-tag">
-                  Baseline · {baselineSummary().upgradedCount} upgraded · mean{' '}
-                  {baselineSummary().meanComp.toFixed(1)}
-                </span>
-              </Show>
               <Show
                 when={
                   workingBaselineAudit()?.canonicalObjectiveBefore &&
                   workingBaselineAudit()?.workingBaselineObjective
+                }
+                fallback={
+                  <Show when={baselineSummary().upgradedCount > 0}>
+                    <span class="mark-tag">
+                      {baselineSummary().upgradedCount} edited · avg score{' '}
+                      {baselineSummary().meanComp.toFixed(1)}
+                    </span>
+                  </Show>
                 }
               >
                 <button
                   type="button"
                   class="mark-tag mark-tag-select"
                   onClick={() => setViewMode('gradient')}
-                  title="Open Working Baseline v2 3-tier ontology & pop-mythic audit"
+                  title="View full Deck Health breakdown"
                 >
-                  Working Baseline v2 ·{' '}
-                  {workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100.toFixed(2)} →{' '}
-                  {workingBaselineAudit()!.workingBaselineObjective!.totalObjective100.toFixed(2)} (
+                  Deck Score{' '}
+                  {workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100.toFixed(1)} →{' '}
+                  {workingBaselineAudit()!.workingBaselineObjective!.totalObjective100.toFixed(1)} (
                   {(workingBaselineAudit()!.objectiveLiftPts ?? 0) >= 0 ? '+' : ''}
-                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0).toFixed(2)})
+                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0).toFixed(1)}) ·{' '}
+                  {workingBaselineAudit()?.modifiedCards?.length ?? baselineSummary().upgradedCount}{' '}
+                  edited
                 </button>
               </Show>
             </div>
@@ -949,13 +865,13 @@ export default function RolesPage() {
               >
                 Table
               </button>
-              <Show when={setGradient()}>
+              <Show when={setGradient() || workingBaselineAudit()}>
                 <button
                   type="button"
                   class={cx(styles.segOpt, viewMode() === 'gradient' && styles.isOn)}
                   onClick={() => setViewMode('gradient')}
                 >
-                  Set Gradient
+                  Deck Health
                 </button>
               </Show>
             </div>
@@ -967,307 +883,27 @@ export default function RolesPage() {
         </section>
 
         <Switch>
-          <Match when={viewMode() === 'gradient' && setGradient() ? setGradient() : false}>
-            {(sg) => {
-              const initB = () => sg().initialBreakdown;
-              const optB = () => sg().optimizedBreakdown;
-              const frontier = () => sg().inducedNextWaveFrontierTop15 ?? [];
-              const klAxes = () => Object.keys(initB()?.klByAxis ?? {});
-              return (
-                <section class={styles.gradientStack}>
-                  <Show when={workingBaselineAudit()?.workingBaselineObjective}>
-                    {(wbObj) => {
-                      const wbBefore = () => workingBaselineAudit()?.canonicalObjectiveBefore;
-                      const nonHumans = () =>
-                        workingBaselineAudit()?.sentientMythicAndNonHumanRolesInBaseline ?? [];
-                      return (
-                        <section class={`plate ${styles.tblScroll}`}>
-                          <div class={styles.gradHead}>
-                            <h2 class={styles.gradTitle}>
-                              #00 · Working Baseline v2 · Pop-Mythic 3-Tier Ontology Audit (
-                              {workingBaselineAudit()?.modifiedCards?.length ?? 0} modified ·{' '}
-                              {wbBefore()?.totalObjective100.toFixed(2)} →{' '}
-                              {wbObj().totalObjective100.toFixed(2)}, +
-                              {(workingBaselineAudit()?.objectiveLiftPts ?? 0).toFixed(2)} pts)
-                            </h2>
-                          </div>
-                          <div class={styles.gradSummary}>
-                            <div class={styles.gradKpi}>
-                              <span class="eyebrow">Working Baseline J(D)</span>
-                              <strong class="mono">
-                                {wbBefore()?.totalObjective100.toFixed(2)} →{' '}
-                                {wbObj().totalObjective100.toFixed(2)}{' '}
-                                <span class="delta-pos">
-                                  (+{(workingBaselineAudit()?.objectiveLiftPts ?? 0).toFixed(2)})
-                                </span>
-                              </strong>
-                            </div>
-                            <div class={styles.gradKpi}>
-                              <span class="eyebrow">Working KL Penalty</span>
-                              <strong class="mono">
-                                {wbBefore()?.klPenaltyTotal.toFixed(2)} →{' '}
-                                {wbObj().klPenaltyTotal.toFixed(2)}
-                              </strong>
-                            </div>
-                            <div class={styles.gradKpi}>
-                              <span class="eyebrow">Stem Collisions</span>
-                              <strong class="mono">
-                                {wbBefore()?.collisionPenaltyTotal.toFixed(2)} →{' '}
-                                {wbObj().collisionPenaltyTotal.toFixed(2)}
-                              </strong>
-                            </div>
-                            <div class={styles.gradKpi}>
-                              <span class="eyebrow">Non-Human Roster</span>
-                              <strong class="mono">{nonHumans().length} in baseline</strong>
-                            </div>
-                          </div>
-                          <Show when={nonHumans().length > 0}>
-                            <table class="ledger">
-                              <thead>
-                                <tr>
-                                  <th>Card</th>
-                                  <th>Role</th>
-                                  <th>3-Tier Ontology</th>
-                                  <th>Powers</th>
-                                  <th class="num">Agency</th>
-                                  <th class="num">Set Fit</th>
-                                  <th class="num">Rank</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                <For each={nonHumans()}>
-                                  {(nh) => {
-                                    const badge = ONTOLOGY_BADGE[nh.ontology];
-                                    return (
-                                      <tr
-                                        class={styles.rowLink}
-                                        onClick={() => inspectCardFromFrontier(nh.cardId)}
-                                      >
-                                        <td class={`mono ${styles.nowrap}`}>
-                                          <strong>{nh.cardId}</strong>
-                                        </td>
-                                        <td>
-                                          <strong>{nh.flatName}</strong>
-                                        </td>
-                                        <td>
-                                          <span
-                                            class={cx(
-                                              'mark-tag',
-                                              badge?.tone === 'select' && 'mark-tag-select',
-                                              badge?.tone === 'caution' && 'mark-tag-caution',
-                                            )}
-                                          >
-                                            {badge?.label ?? formatSlug(nh.ontology)}
-                                          </span>
-                                        </td>
-                                        <td>
-                                          <span class={styles.powsInline}>
-                                            <For each={nh.powers}>
-                                              {(p) => (
-                                                <span class={styles.powCell}>
-                                                  <i
-                                                    class="power-swatch"
-                                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                                  />
-                                                  <span class="mono">{p}</span>
-                                                </span>
-                                              )}
-                                            </For>
-                                          </span>
-                                        </td>
-                                        <td class="num mono">{nh.agency10.toFixed(1)}</td>
-                                        <td class="num mono">
-                                          <strong>{nh.workingSetFit100.toFixed(1)}</strong>
-                                        </td>
-                                        <td class="num mono">#{121 - nh.workingWeakestRank}</td>
-                                      </tr>
-                                    );
-                                  }}
-                                </For>
-                              </tbody>
-                            </table>
-                          </Show>
-                        </section>
-                      );
-                    }}
-                  </Show>
-
-                  <Show when={initB() && optB()}>
-                    <div class={`plate ${styles.gradSummary}`}>
-                      <div class={styles.gradKpi}>
-                        <span class="eyebrow">Full-120 Objective J(D)</span>
-                        <strong class="mono">
-                          {initB()!.totalObjective100.toFixed(2)} →{' '}
-                          {optB()!.totalObjective100.toFixed(2)}{' '}
-                          <span class="delta-pos">
-                            (+{(optB()!.totalObjective100 - initB()!.totalObjective100).toFixed(2)})
-                          </span>
-                        </strong>
-                      </div>
-                      <div class={styles.gradKpi}>
-                        <span class="eyebrow">5-Axis KL Penalty</span>
-                        <strong class="mono">
-                          {initB()!.klPenaltyTotal.toFixed(2)} → {optB()!.klPenaltyTotal.toFixed(2)}{' '}
-                          <span class="delta-pos">
-                            (-
-                            {Math.round(
-                              ((initB()!.klPenaltyTotal - optB()!.klPenaltyTotal) /
-                                Math.max(0.0001, initB()!.klPenaltyTotal)) *
-                                100,
-                            )}
-                            %)
-                          </span>
-                        </strong>
-                      </div>
-                      <div class={styles.gradKpi}>
-                        <span class="eyebrow">Stem Collisions</span>
-                        <strong class="mono">
-                          {initB()!.collisionPenaltyTotal.toFixed(2)} →{' '}
-                          {optB()!.collisionPenaltyTotal.toFixed(2)}
-                        </strong>
-                      </div>
-                      <div class={styles.gradKpi}>
-                        <span class="eyebrow">Inhabitable Human Winners</span>
-                        <strong class="mono">
-                          {writersRoomSummary()?.inhabitableHumanWinnersOutOf32 ?? 32} /{' '}
-                          {writersRoomSummary()?.queuedCardsProcessed ?? 32}
-                        </strong>
-                      </div>
-                      <div class={styles.gradKpi}>
-                        <span class="eyebrow">Min Finalist Clearance</span>
-                        <strong class="mono">
-                          {(writersRoomSummary()?.minFinalistClearanceMm ?? 2.34).toFixed(2)}mm
-                        </strong>
-                      </div>
-                    </div>
-
-                    <section class={`plate ${styles.tblScroll}`}>
-                      <div class={styles.gradHead}>
-                        <h2 class={styles.gradTitle}>
-                          #01 · 5-Axis Portfolio Calibration (KL Divergence Before → After)
-                        </h2>
-                      </div>
-                      <table class="ledger">
-                        <thead>
-                          <tr>
-                            <th>Axis</th>
-                            <th class="num">KL Before</th>
-                            <th class="num">KL After</th>
-                            <th class="num">Reduction</th>
-                            <th>Top Categories (After vs Target Prior)</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <For each={klAxes()}>
-                            {(axis) => {
-                              const kl0 = () => initB()!.klByAxis[axis] ?? 0;
-                              const kl1 = () => optB()!.klByAxis[axis] ?? 0;
-                              const pct = () =>
-                                kl0() > 0 ? Math.round(((kl0() - kl1()) / kl0()) * 100) : 0;
-                              const summary = () => {
-                                const distAfter = optB()!.empiricalDistributions?.[axis] ?? {};
-                                const prior = sg().priors?.[axis] ?? {};
-                                return Object.entries(distAfter)
-                                  .toSorted((a, b) => b[1] - a[1])
-                                  .slice(0, 4)
-                                  .map(
-                                    ([cat, share]) =>
-                                      `${formatSlug(cat)} ${(share * 100).toFixed(0)}% (prior ${((prior[cat] ?? 0) * 100).toFixed(0)}%)`,
-                                  )
-                                  .join(' · ');
-                              };
-                              return (
-                                <tr>
-                                  <td>
-                                    <strong>{formatSlug(axis)}</strong>
-                                  </td>
-                                  <td class="num mono">{kl0().toFixed(4)}</td>
-                                  <td class="num mono">
-                                    <strong>{kl1().toFixed(4)}</strong>
-                                  </td>
-                                  <td class="num mono">
-                                    <span class="delta-pos">-{pct()}%</span>
-                                  </td>
-                                  <td class={`mono ${styles.catSummary}`}>{summary()}</td>
-                                </tr>
-                              );
-                            }}
-                          </For>
-                        </tbody>
-                      </table>
-                    </section>
-                  </Show>
-
-                  <Show when={frontier().length > 0}>
-                    <section class={`plate ${styles.tblScroll}`}>
-                      <div class={styles.gradHead}>
-                        <h2 class={styles.gradTitle}>
-                          #02 · Induced Next-Wave Frontier (Top 15 Residual Cards After Wave 1)
-                        </h2>
-                      </div>
-                      <table class="ledger">
-                        <thead>
-                          <tr>
-                            <th class="num">#</th>
-                            <th>Card</th>
-                            <th>Current Role</th>
-                            <th>Powers</th>
-                            <th class="num">ΔJ Before</th>
-                            <th class="num">ΔJ After</th>
-                            <th class="num">Shift</th>
-                            <th>Reason for Shift</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <For each={frontier()}>
-                            {(row, idx) => (
-                              <tr
-                                class={styles.rowLink}
-                                onClick={() => inspectCardFromFrontier(row.cardId)}
-                              >
-                                <td class="num mono">{idx() + 1}</td>
-                                <td class={`mono ${styles.nowrap}`}>
-                                  <strong>{row.cardId}</strong>
-                                </td>
-                                <td>
-                                  <strong>{row.flatName}</strong>
-                                </td>
-                                <td>
-                                  <span class={styles.powsInline}>
-                                    <For each={row.powers}>
-                                      {(p) => (
-                                        <span class={styles.powCell}>
-                                          <i
-                                            class="power-swatch"
-                                            style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                          />
-                                          <span class="mono">{p}</span>
-                                        </span>
-                                      )}
-                                    </For>
-                                  </span>
-                                </td>
-                                <td class="num mono">
-                                  {row.marginalDeckContributionBeforePts.toFixed(1)}
-                                </td>
-                                <td class="num mono">
-                                  <strong>{row.marginalDeckContributionAfterPts.toFixed(1)}</strong>
-                                </td>
-                                <td class="num mono">
-                                  {row.shiftPts >= 0 ? '+' : ''}
-                                  {row.shiftPts.toFixed(1)}
-                                </td>
-                                <td class={styles.reasonCell}>{row.reasonForShift}</td>
-                              </tr>
-                            )}
-                          </For>
-                        </tbody>
-                      </table>
-                    </section>
-                  </Show>
-                </section>
-              );
-            }}
+          <Match
+            when={
+              viewMode() === 'gradient' && (workingBaselineAudit() || setGradient())
+                ? { audit: workingBaselineAudit(), sg: setGradient() }
+                : false
+            }
+          >
+            {(bundle) => (
+              <DeckHealthView
+                audit={bundle().audit}
+                priors={bundle().sg?.priors}
+                fallbackBefore={bundle().sg?.initialBreakdown}
+                fallbackAfter={bundle().sg?.optimizedBreakdown}
+                onInspectCard={inspectCardFromFrontier}
+                onSearchStem={(stem) => {
+                  setFilter('all');
+                  setQuery(stem);
+                  setViewMode('grid');
+                }}
+              />
+            )}
           </Match>
 
           <Match when={viewMode() === 'table'}>
