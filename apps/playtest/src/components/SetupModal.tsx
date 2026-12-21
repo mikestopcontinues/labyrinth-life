@@ -9,6 +9,7 @@ import {
   type PlaymatRimMode,
   type RulesetConfig,
 } from '@labyrinth-life/engine';
+import { SeatDot } from '@labyrinth-life/ui';
 import { createSignal, For, untrack } from 'solid-js';
 import {
   parseConnectivityMode,
@@ -225,7 +226,7 @@ export function SetupModal(props: {
                   const slot = () => slots()[idx]!;
                   return (
                     <div class={styles.playerConfigRow}>
-                      <span class={ui.colorDot} style={{ background: slot().color }} />
+                      <SeatDot color={slot().color} />
                       <input
                         id={`setup-player-name-${idx}`}
                         name={`playerName_${idx}`}

@@ -59,6 +59,6 @@ export default defineConfig({
     port: 4173,
   },
   optimizeDeps: {
-    exclude: ['@labyrinth-life/engine'],
+    exclude: ['@labyrinth-life/engine', '@labyrinth-life/ui'],
   },
 });

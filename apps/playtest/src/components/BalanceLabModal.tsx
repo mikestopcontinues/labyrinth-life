@@ -1,10 +1,10 @@
 import {
-  POWER_META,
   RULESET_PRESETS,
   runSimulation,
   type AiDifficulty,
   type SimulationReport,
 } from '@labyrinth-life/engine';
+import { PowerPill } from '@labyrinth-life/ui';
 import { createSignal, For, Show } from 'solid-js';
 import { parseAiDifficulty, type LabSearchInput } from '../search';
 import styles from './BalanceLabModal.module.css';
@@ -257,12 +257,7 @@ export function BalanceLabModal(props: BalanceLabProps) {
                         return (
                           <tr>
                             <td>
-                              <span
-                                class={ui.powerPill}
-                                style={{ background: POWER_META[ps.power].hex }}
-                              >
-                                {ps.power.toUpperCase()}
-                              </span>
+                              <PowerPill power={ps.power} />
                             </td>
                             <td>{ps.avgUsesPerGame.toFixed(2)}</td>
                             <td>{(ps.fizzleRate * 100).toFixed(1)}%</td>

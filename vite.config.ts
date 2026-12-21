@@ -100,7 +100,8 @@ export default defineConfig({
           'src/utils/grid.ts',
           'src/utils/weighted.ts',
           'packages/engine/src/result.ts',
-          'apps/playtest/src/cardGeometry.ts',
+          'packages/ui/src/cardGeometry.ts',
+          'packages/ui/src/cardTheme.ts',
           'apps/playtest/src/search.ts',
         ],
         rules: {
@@ -162,6 +163,7 @@ export default defineConfig({
         'packages/engine/src/cli.ts',
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',
+        'packages/ui/src/**/*.tsx',
         'apps/**',
         'lint/**',
       ],

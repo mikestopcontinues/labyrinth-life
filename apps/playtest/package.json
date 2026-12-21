@@ -13,6 +13,7 @@
   "dependencies": {
     "@hono/node-server": "2.1.13",
     "@labyrinth-life/engine": "workspace:*",
+    "@labyrinth-life/ui": "workspace:*",
     "@libsql/client": "0.15.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.6",

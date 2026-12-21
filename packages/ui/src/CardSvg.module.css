@@ -18,24 +18,29 @@
   }
 
   .ringSelected {
-    stroke: var(--ink-primary);
+    stroke: var(--ink-primary, #0e0e11);
   }
 
   .ringTarget {
-    stroke: var(--gray-800);
+    stroke: var(--gray-800, #242426);
     stroke-dasharray: 10 5;
   }
 
   .ringGoalMatch {
-    stroke: var(--gray-500);
+    stroke: var(--gray-500, #686b6a);
     stroke-width: 4;
     stroke-dasharray: 4 4;
     opacity: 0.85;
   }
 
-  .miniCardSvg {
+  .ringAccent {
+    stroke: var(--accent-select, #1b5e7a);
+    stroke-width: 3.2;
+  }
+
+  .cardSvgStandalone {
+    display: block;
     inline-size: 100%;
     block-size: auto;
-    display: block;
   }
 }

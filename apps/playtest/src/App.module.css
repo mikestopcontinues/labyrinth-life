@@ -400,18 +400,6 @@
     }
   }
 
-  .powerMini {
-    padding-block: 1px;
-    padding-inline: 5px;
-    border-radius: 4px;
-    font-size: 0.63rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: #0e0e11;
-    border: 1px solid rgb(14 14 17 / 25%);
-    flex-shrink: 0;
-  }
-
   .goalName {
     color: var(--ink-muted);
     overflow: hidden;

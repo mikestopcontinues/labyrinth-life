@@ -20,9 +20,8 @@ import {
   type PowerName,
   type TilePos,
 } from '@labyrinth-life/engine';
+import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@labyrinth-life/ui';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import { CARD_INNER_R, CARD_OUTER_R, OUTER_HEX_PATH } from '../cardGeometry';
-import { CardSvgGroup } from './CardSvg';
 import styles from './HexBoard.module.css';
 
 export type PlacementPreview = {
@@ -571,7 +570,10 @@ export function HexBoard(props: HexBoardProps) {
                       return (
                         <g transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}>
                           <CardSvgGroup
-                            card={def()}
+                            roleText={def().roleName}
+                            powers={def().powers}
+                            corridors={def().tiles}
+                            roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`board-card-${key.replace(',', '_')}`}
                             highlight={cardHighlightFor(p())}
@@ -609,7 +611,10 @@ export function HexBoard(props: HexBoardProps) {
                       return (
                         <g transform={`translate(${pos()[0].toFixed(2)} ${pos()[1].toFixed(2)})`}>
                           <CardSvgGroup
-                            card={def()}
+                            roleText={def().roleName}
+                            powers={def().powers}
+                            corridors={def().tiles}
+                            roleSpin={def().roleSpin}
                             rotation={p().rotation}
                             clipId={`preview-card-${idx}`}
                             ghost={true}

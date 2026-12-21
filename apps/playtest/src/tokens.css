@@ -2,19 +2,6 @@
 
 @layer base {
   :root {
-    /* Neutral stone-gray ramp anchored on Labyrinth Life's exact card path gray: oklch(0.7675 0.005 180) */
-    --gray-0: #ffffff;
-    --gray-50: oklch(0.978 0.003 180);
-    --gray-100: oklch(0.95 0.004 180);
-    --gray-150: oklch(0.922 0.005 180);
-    --gray-200: oklch(0.875 0.005 180);
-    --gray-300: oklch(0.7675 0.005 180);
-    --gray-400: oklch(0.65 0.005 180);
-    --gray-500: oklch(0.52 0.005 180);
-    --gray-600: oklch(0.42 0.005 180);
-    --gray-800: oklch(0.24 0.005 180);
-    --gray-950: oklch(0.11 0.005 180);
-
     --bg-app: var(--gray-100);
     --bg-surface: var(--gray-0);
     --bg-surface-soft: var(--gray-50);
@@ -29,8 +16,6 @@
     --warning: var(--gray-950);
     --warning-bg: var(--gray-200);
     --danger: var(--gray-950);
-    --font-sans: Avenir, 'Century Gothic', ui-sans-serif, system-ui, -apple-system, sans-serif;
-    --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
     --radius-sm: 6px;
     --radius-md: 10px;
     --radius-lg: 14px;

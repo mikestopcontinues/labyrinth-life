@@ -30,12 +30,12 @@ import {
   type RulesetConfig,
   type TilePos,
 } from '@labyrinth-life/engine';
+import { CardSvg, PowerPill, SeatDot } from '@labyrinth-life/ui';
 import { useLocation, useNavigate, useSearchParams } from '@solidjs/router';
 import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import * as v from 'valibot';
 import styles from './App.module.css';
-import { MiniCardSvg } from './components/CardSvg';
 import { HexBoard, type PlacementPreview, type TileHighlight } from './components/HexBoard';
 import { SetupModal, type SetupResult } from './components/SetupModal';
 import ui from './components/ui.module.css';
@@ -1322,7 +1322,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
               <Show when={state().phase.kind !== 'game-over' && !isHumanTurn()}>
                 <div class={styles.actionPrompt}>
-                  <span class={ui.dotInline} style={{ background: actingPlayer()?.color }} />
+                  <SeatDot color={actingPlayer()?.color} />
                   <span>
                     <strong>{actingPlayer()?.name}</strong> ({actingPlayer()?.control.toUpperCase()}{' '}
                     AI) {aiSpeed() === 'paused' ? 'is paused.' : 'is thinking…'}
@@ -1335,7 +1335,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
               <Show when={isHumanTurn()}>
                 <div class={styles.actionPrompt}>
-                  <span class={ui.dotInline} style={{ background: actingPlayer()?.color }} />
+                  <SeatDot color={actingPlayer()?.color} />
                   <strong>{actingPlayer()?.name}:</strong>
 
                   {/* CHOOSE TURN ORDER */}
@@ -1570,15 +1570,13 @@ export function App(props: { readonly children?: JSX.Element }) {
                   <Show when={resolvePowerPhase()}>
                     {(rp) => (
                       <div class={styles.btnGroup}>
-                        <span
-                          class={ui.powerPill}
-                          style={{ background: POWER_META[rp().pending.power].hex }}
+                        <PowerPill
+                          power={rp().pending.power}
+                          label={getActivePowerCopy(rp().pending.power, state().ruleset).label}
                           title={
                             getActivePowerCopy(rp().pending.power, state().ruleset).description
                           }
-                        >
-                          {getActivePowerCopy(rp().pending.power, state().ruleset).label}
-                        </span>
+                        />
 
                         <Show
                           when={!onlyFizzle()}
@@ -1965,18 +1963,8 @@ export function App(props: { readonly children?: JSX.Element }) {
                     return (
                       <span class={styles.goalInline}>
                         Goal:
-                        <span
-                          class={ui.powerPill}
-                          style={{ background: POWER_META[goal().powers[0]].hex }}
-                        >
-                          {goal().powers[0].toUpperCase()}
-                        </span>
-                        <span
-                          class={ui.powerPill}
-                          style={{ background: POWER_META[goal().powers[1]].hex }}
-                        >
-                          {goal().powers[1].toUpperCase()}
-                        </span>
+                        <PowerPill power={goal().powers[0]} />
+                        <PowerPill power={goal().powers[1]} />
                       </span>
                     );
                   }}
@@ -2054,7 +2042,13 @@ export function App(props: { readonly children?: JSX.Element }) {
                           }
                         }}
                       >
-                        <MiniCardSvg card={card()} clipId={`hand-${cardId}`} />
+                        <CardSvg
+                          roleText={card().roleName}
+                          powers={card().powers}
+                          corridors={card().tiles}
+                          roleSpin={card().roleSpin}
+                          clipId={`hand-${cardId}`}
+                        />
                         <div class={styles.handCardMeta}>
                           <span
                             class={styles.powerDot}
@@ -2099,7 +2093,7 @@ export function App(props: { readonly children?: JSX.Element }) {
                       <div class={`${styles.scoreRow}${isActive() ? ` ${styles.isActive}` : ''}`}>
                         <div class={styles.scoreRowTop}>
                           <div class={styles.playerId}>
-                            <span class={ui.colorDot} style={{ background: p().color }} />
+                            <SeatDot color={p().color} />
                             <strong>{p().name}</strong>
                             <span class={styles.roleBadge}>{p().control}</span>
                           </div>
@@ -2123,18 +2117,8 @@ export function App(props: { readonly children?: JSX.Element }) {
                               title="Click to inspect full Goal card"
                               onClick={() => setInspectedCardId(g().id)}
                             >
-                              <span
-                                class={styles.powerMini}
-                                style={{ background: POWER_META[g().powers[0]].hex }}
-                              >
-                                {g().powers[0]}
-                              </span>
-                              <span
-                                class={styles.powerMini}
-                                style={{ background: POWER_META[g().powers[1]].hex }}
-                              >
-                                {g().powers[1]}
-                              </span>
+                              <PowerPill power={g().powers[0]} size="sm" />
+                              <PowerPill power={g().powers[1]} size="sm" />
                               <span class={styles.goalName}>
                                 {g().roleName.replace(/\s+/g, ' ').trim()}
                               </span>
@@ -2176,8 +2160,11 @@ export function App(props: { readonly children?: JSX.Element }) {
             }}
           >
             <div class={styles.inspectCardModal}>
-              <MiniCardSvg
-                card={state().cardsById[inspectedCardId()!]!}
+              <CardSvg
+                roleText={state().cardsById[inspectedCardId()!]!.roleName}
+                powers={state().cardsById[inspectedCardId()!]!.powers}
+                corridors={state().cardsById[inspectedCardId()!]!.tiles}
+                roleSpin={state().cardsById[inspectedCardId()!]!.roleSpin}
                 clipId={`inspect-${inspectedCardId()}`}
                 class={styles.inspectSvg}
               />
