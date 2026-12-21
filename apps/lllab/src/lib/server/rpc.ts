@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as v from 'valibot';
 import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
-import type { JointConfigDetail } from '~/lib/domain/schemas';
+import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
   loadIconStudioData,
   loadRoleStudioData,
@@ -21,9 +21,9 @@ export async function fetchManifest() {
   return loadManifest();
 }
 
-export async function fetchFrontierData() {
+export async function fetchFrontierData(epoch?: DatasetEpoch) {
   const [joint, loops, sims] = await Promise.all([
-    loadJointDataset(),
+    loadJointDataset(epoch),
     loadLoops(),
     loadSimsBundle(),
   ]);
@@ -31,6 +31,9 @@ export async function fetchFrontierData() {
   if (!joint) {
     return {
       ready: false as const,
+      epoch: epoch ?? 'v7',
+      availableEpochs: [] as DatasetEpoch[],
+      bayesianRun: null,
       loops: loops?.loops ?? null,
       backtestSummary: null,
     };
@@ -95,6 +98,11 @@ export async function fetchFrontierData() {
 
   return {
     ready: true as const,
+    epoch: joint.epoch,
+    availableEpochs: joint.availableEpochs,
+    bayesianRun: joint.dataset.bayesianRun ?? null,
+    model: joint.dataset.model ?? null,
+    sourceFile: joint.sourceFile,
     meta: {
       generatedAt: joint.dataset.generatedAt,
       totalConfigs: joint.dataset.totalConfigs,
@@ -125,11 +133,16 @@ export async function fetchFrontierData() {
   };
 }
 
-export async function fetchTunerData() {
-  const joint = await loadJointDataset();
+export async function fetchTunerData(epoch?: DatasetEpoch) {
+  const joint = await loadJointDataset(epoch);
   if (!joint) {
     return {
       ready: false as const,
+      epoch: epoch ?? 'v7',
+      availableEpochs: [] as DatasetEpoch[],
+      bayesianRun: null,
+      model: null,
+      sourceFile: null,
       records: [],
       initialDetails: {} as Record<string, JointConfigDetail>,
       generatedAt: null,
@@ -146,6 +159,9 @@ export async function fetchTunerData() {
       r.axes.hazards === 'physical-only',
   );
   const seedKeys = new Set<string>();
+  if (joint.dataset.bayesianRun?.topConfigKey) {
+    seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
+  }
   if (w3) seedKeys.add(w3.key);
   if (records[0]) seedKeys.add(records[0].key);
   for (const r of records) {
@@ -157,6 +173,11 @@ export async function fetchTunerData() {
   }
   return {
     ready: true as const,
+    epoch: joint.epoch,
+    availableEpochs: joint.availableEpochs,
+    bayesianRun: joint.dataset.bayesianRun ?? null,
+    model: joint.dataset.model ?? null,
+    sourceFile: joint.sourceFile,
     records,
     initialDetails,
     generatedAt: joint.dataset.generatedAt,
@@ -165,8 +186,9 @@ export async function fetchTunerData() {
 
 export async function fetchConfigDetails(
   keys: readonly string[],
+  epoch?: DatasetEpoch,
 ): Promise<Record<string, JointConfigDetail>> {
-  const joint = await loadJointDataset();
+  const joint = await loadJointDataset(epoch);
   if (!joint) return {};
   const out: Record<string, JointConfigDetail> = {};
   for (const k of keys.slice(0, 24)) {

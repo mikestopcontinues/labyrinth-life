@@ -186,6 +186,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   sanctuary_mode: {
     none: 'off',
     'perim-only': 'perimeter only',
+    'self-only': 'self only',
     'self-and-perim': 'self + perimeter',
     'perim-inhab': 'perimeter + inhabitants',
   },
@@ -202,6 +203,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   know_how_override: {
     default: 'standard',
     'remove-only': 'remove-only',
+    'remove-and-draw': 'remove & draw',
   },
   deck_exhaustion: {
     reshuffle: 'reshuffle discard',
@@ -237,7 +239,7 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?
     case 'command':
       return axes.command;
     case 'know_how_override':
-      return axes.know_how_override ?? 'default';
+      return axes.know_how_override || 'default';
     case 'deck_exhaustion':
       return axes.deck_exhaustion ?? 'reshuffle';
     case 'target_offset': {

@@ -1,4 +1,5 @@
 import { query } from '@solidjs/router';
+import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   fetchDynamicPage,
   fetchFrontierData,
@@ -11,8 +12,11 @@ import {
 } from '~/lib/server/rpc';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
-export const getFrontierQuery = query(() => fetchFrontierData(), 'lllab:frontier');
-export const getTunerQuery = query(() => fetchTunerData(), 'lllab:tuner');
+export const getFrontierQuery = query(
+  (epoch?: DatasetEpoch) => fetchFrontierData(epoch),
+  'lllab:frontier',
+);
+export const getTunerQuery = query((epoch?: DatasetEpoch) => fetchTunerData(epoch), 'lllab:tuner');
 export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
 export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');

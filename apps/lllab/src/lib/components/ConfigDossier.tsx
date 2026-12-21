@@ -71,6 +71,21 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <Show when={has5p()}>
               <span class="mark-tag mark-tag-select">2P–6P</span>
             </Show>
+            <Show when={props.record.bayes}>
+              {(b) => (
+                <>
+                  <span
+                    class={cx(
+                      'mark-tag',
+                      b().source === 'surrogate' ? 'mark-tag-caution' : 'mark-tag-select',
+                    )}
+                  >
+                    {b().source === 'surrogate' ? 'Surrogate (N=0)' : 'Measured'}
+                  </span>
+                  <span class="mark-tag">{b().acquisitionBucket.toUpperCase()}</span>
+                </>
+              )}
+            </Show>
             <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
               <span class="mark-tag mark-tag-caution">No tension floor</span>
             </Show>
@@ -149,7 +164,14 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <Show when={has5p()}>
             <div class={styles.mtRow}>
               <span>
-                AI EB5 <em class={styles.mtSub}>2P–6P shrunk</em>
+                AI EB5{' '}
+                <em class={styles.mtSub}>
+                  {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
+                    ? `90% CI ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
+                    : props.record.ai.se !== undefined
+                      ? `±${props.record.ai.se.toFixed(2)} SE`
+                      : '2P–6P shrunk'}
+                </em>
               </span>
               <span class="num mono">
                 <strong>{props.record.ai.eb5!.toFixed(2)}</strong>
@@ -285,6 +307,49 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </For>
           </ul>
         </section>
+      </Show>
+
+      <Show when={props.record.bayes}>
+        {(b) => (
+          <section class={styles.dosSection}>
+            <div class={styles.secHead}>
+              <span class="eyebrow">Bayesian Posterior &amp; Acquisition</span>
+              <span class={`mono ${styles.secSub}`}>
+                N={b().minCellN}–{b().maxCellN}
+                {b().nextTargetP ? ` · next ${b().nextTargetP}P` : ''}
+              </span>
+            </div>
+            <div class={styles.metricTable}>
+              <div class={styles.mtRow}>
+                <span>
+                  Joint5 Posterior{' '}
+                  <em class={styles.mtSub}>
+                    90% CI [{b().joint5Ci90[0].toFixed(2)}, {b().joint5Ci90[1].toFixed(2)}]
+                  </em>
+                </span>
+                <span class="num mono">
+                  <strong>{b().joint5Mean.toFixed(2)}</strong> ±{b().joint5Sd.toFixed(2)}
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span>
+                  BGG 90% CI <em class={styles.mtSub}>coalition</em>
+                </span>
+                <span class="num mono">
+                  [{b().bggCi90[0].toFixed(3)}, {b().bggCi90[1].toFixed(3)}]
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span>P(Pareto) · P(Top-4) · P(Gate)</span>
+                <span class="num mono">
+                  <strong>{(b().pPareto * 100).toFixed(0)}%</strong> ·{' '}
+                  <strong>{(b().pTopK * 100).toFixed(0)}%</strong> ·{' '}
+                  {(b().pGatePass * 100).toFixed(0)}%
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
       </Show>
 
       <section class={styles.dosSection}>

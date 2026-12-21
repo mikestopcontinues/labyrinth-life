@@ -71,6 +71,13 @@ interface RoleItem {
     astra?: string;
     carbon?: string;
   };
+  ontology?: string;
+  worldLayer?: string;
+  register?: string;
+  humanDomain?: string;
+  comedicDevice?: string;
+  inhabitableAgency10?: number;
+  cahShock10?: number;
 }
 
 interface WritersRoomOption {
@@ -164,11 +171,43 @@ interface SetGradientStudy {
   inducedNextWaveFrontierTop15?: NextWaveFrontierRow[];
 }
 
+interface WorkingBaselineNonHumanRow {
+  cardId: string;
+  powers: [string, string];
+  flatName: string;
+  ontology: string;
+  agency10: number;
+  workingSetFit100: number;
+  workingWeakestRank: number;
+}
+
+interface WorkingBaselineModifiedRow {
+  cardId: string;
+  powers: [string, string];
+  canonicalFlatName: string;
+  workingFlatName: string;
+  ontology: string;
+  workingSetFit100: number;
+  workingWeakestRank: number;
+}
+
+interface WorkingBaselineAudit {
+  studyId?: string;
+  generatedAt?: string;
+  canonicalObjectiveBefore?: SetBreakdown;
+  workingBaselineObjective?: SetBreakdown;
+  objectiveLiftPts?: number;
+  modifiedCards?: WorkingBaselineModifiedRow[];
+  sentientMythicAndNonHumanRolesInBaseline?: WorkingBaselineNonHumanRow[];
+}
+
 type FilterKey =
   | 'all'
   | 'writers_room'
   | 'queued'
   | 'bottom15'
+  | 'mythic_nonhuman'
+  | 'pop_mythic'
   | 'votes4'
   | 'votes3'
   | 'newly_surfaced'
@@ -191,6 +230,19 @@ const TIER_LABEL: Record<string, string> = {
   consensus_iterate: 'Consensus iterate',
 };
 
+const ONTOLOGY_BADGE: Record<string, { label: string; tone: 'select' | 'caution' | 'neutral' }> = {
+  sentient_mythic_or_anthropomorphic_agent: { label: 'Sentient Mythic', tone: 'select' },
+  low_agency_creature: { label: 'Creature', tone: 'caution' },
+  inanimate_object_or_abstract: { label: 'Inanimate', tone: 'caution' },
+  human_vocational_aspirational: { label: 'Human · Vocational', tone: 'neutral' },
+  human_relational_persona: { label: 'Human · Relational', tone: 'neutral' },
+};
+
+const isNonHumanOntology = (ontology?: string): boolean =>
+  ontology === 'sentient_mythic_or_anthropomorphic_agent' ||
+  ontology === 'low_agency_creature' ||
+  ontology === 'inanimate_object_or_abstract';
+
 const STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
 const FilterKeySchema = v.picklist([
@@ -198,6 +250,8 @@ const FilterKeySchema = v.picklist([
   'writers_room',
   'queued',
   'bottom15',
+  'mythic_nonhuman',
+  'pop_mythic',
   'votes4',
   'votes3',
   'newly_surfaced',
@@ -230,6 +284,8 @@ const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
   { key: 'writers_room', label: "Writers' Room" },
   { key: 'queued', label: 'Queued' },
   { key: 'bottom15', label: 'Bottom 15' },
+  { key: 'mythic_nonhuman', label: 'Mythic / Non-Human' },
+  { key: 'pop_mythic', label: 'Pop-Mythic Lore' },
   { key: 'votes4', label: '4/4 Consensus' },
   { key: 'votes3', label: '3/4 Votes' },
   { key: 'newly_surfaced', label: 'Newly Surfaced' },
@@ -281,6 +337,9 @@ export default function RolesPage() {
   });
   const setGradient = createMemo(() =>
     parseRecordObject<SetGradientStudy>(data().setGradient ?? data().writersRoom?.setOptimization),
+  );
+  const workingBaselineAudit = createMemo(() =>
+    parseRecordObject<WorkingBaselineAudit>(data().workingBaselineAudit),
   );
 
   const [filter, setFilter] = createSignal<FilterKey>(untrack(() => searchParams.filter ?? 'all'));
@@ -628,6 +687,8 @@ export default function RolesPage() {
       writers_room: list.filter((r) => wrMap.has(r.id)).length,
       queued: list.filter((r) => isQueued(r)).length,
       bottom15: b15.size,
+      mythic_nonhuman: list.filter((r) => isNonHumanOntology(r.ontology)).length,
+      pop_mythic: list.filter((r) => r.worldLayer === 'diegetic_labyrinth_lore').length,
       votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
       votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
       newly_surfaced: list.filter((r) => ns.has(r.id)).length,
@@ -649,13 +710,16 @@ export default function RolesPage() {
       if (f === 'writers_room' && !wrMap.has(r.id)) return false;
       if (f === 'queued' && !isQueued(r)) return false;
       if (f === 'bottom15' && !b15.has(r.id)) return false;
+      if (f === 'mythic_nonhuman' && !isNonHumanOntology(r.ontology)) return false;
+      if (f === 'pop_mythic' && r.worldLayer !== 'diegetic_labyrinth_lore') return false;
       if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
       if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
       if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
       if (f === 'vindicated' && !vi.has(r.id)) return false;
       if (f === 'top_classic' && r.tier !== 'top_classic') return false;
       if (q) {
-        const hay = `${r.id} ${r.flatName} ${r.powers.join(' ')} ${activeText(r)}`.toLowerCase();
+        const hay =
+          `${r.id} ${r.flatName} ${r.powers.join(' ')} ${activeText(r)} ${r.ontology ?? ''} ${r.worldLayer ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -774,6 +838,25 @@ export default function RolesPage() {
                   {baselineSummary().meanComp.toFixed(1)}
                 </span>
               </Show>
+              <Show
+                when={
+                  workingBaselineAudit()?.canonicalObjectiveBefore &&
+                  workingBaselineAudit()?.workingBaselineObjective
+                }
+              >
+                <button
+                  type="button"
+                  class="mark-tag mark-tag-select"
+                  onClick={() => setViewMode('gradient')}
+                  title="Open Working Baseline v2 3-tier ontology & pop-mythic audit"
+                >
+                  Working Baseline v2 ·{' '}
+                  {workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100.toFixed(2)} →{' '}
+                  {workingBaselineAudit()!.workingBaselineObjective!.totalObjective100.toFixed(2)} (
+                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0) >= 0 ? '+' : ''}
+                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0).toFixed(2)})
+                </button>
+              </Show>
             </div>
             <div class={styles.headActions}>
               <button type="button" class="btn" onClick={() => setGuideOpen(true)}>
@@ -887,6 +970,123 @@ export default function RolesPage() {
               const klAxes = () => Object.keys(initB()?.klByAxis ?? {});
               return (
                 <section class={styles.gradientStack}>
+                  <Show when={workingBaselineAudit()?.workingBaselineObjective}>
+                    {(wbObj) => {
+                      const wbBefore = () => workingBaselineAudit()?.canonicalObjectiveBefore;
+                      const nonHumans = () =>
+                        workingBaselineAudit()?.sentientMythicAndNonHumanRolesInBaseline ?? [];
+                      return (
+                        <section class={`plate ${styles.tblScroll}`}>
+                          <div class={styles.gradHead}>
+                            <h2 class={styles.gradTitle}>
+                              #00 · Working Baseline v2 · Pop-Mythic 3-Tier Ontology Audit (
+                              {workingBaselineAudit()?.modifiedCards?.length ?? 0} modified ·{' '}
+                              {wbBefore()?.totalObjective100.toFixed(2)} →{' '}
+                              {wbObj().totalObjective100.toFixed(2)}, +
+                              {(workingBaselineAudit()?.objectiveLiftPts ?? 0).toFixed(2)} pts)
+                            </h2>
+                          </div>
+                          <div class={styles.gradSummary}>
+                            <div class={styles.gradKpi}>
+                              <span class="eyebrow">Working Baseline J(D)</span>
+                              <strong class="mono">
+                                {wbBefore()?.totalObjective100.toFixed(2)} →{' '}
+                                {wbObj().totalObjective100.toFixed(2)}{' '}
+                                <span class="delta-pos">
+                                  (+{(workingBaselineAudit()?.objectiveLiftPts ?? 0).toFixed(2)})
+                                </span>
+                              </strong>
+                            </div>
+                            <div class={styles.gradKpi}>
+                              <span class="eyebrow">Working KL Penalty</span>
+                              <strong class="mono">
+                                {wbBefore()?.klPenaltyTotal.toFixed(2)} →{' '}
+                                {wbObj().klPenaltyTotal.toFixed(2)}
+                              </strong>
+                            </div>
+                            <div class={styles.gradKpi}>
+                              <span class="eyebrow">Stem Collisions</span>
+                              <strong class="mono">
+                                {wbBefore()?.collisionPenaltyTotal.toFixed(2)} →{' '}
+                                {wbObj().collisionPenaltyTotal.toFixed(2)}
+                              </strong>
+                            </div>
+                            <div class={styles.gradKpi}>
+                              <span class="eyebrow">Non-Human Roster</span>
+                              <strong class="mono">{nonHumans().length} in baseline</strong>
+                            </div>
+                          </div>
+                          <Show when={nonHumans().length > 0}>
+                            <table class="ledger">
+                              <thead>
+                                <tr>
+                                  <th>Card</th>
+                                  <th>Role</th>
+                                  <th>3-Tier Ontology</th>
+                                  <th>Powers</th>
+                                  <th class="num">Agency</th>
+                                  <th class="num">Set Fit</th>
+                                  <th class="num">Rank</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <For each={nonHumans()}>
+                                  {(nh) => {
+                                    const badge = ONTOLOGY_BADGE[nh.ontology];
+                                    return (
+                                      <tr
+                                        class={styles.rowLink}
+                                        onClick={() => inspectCardFromFrontier(nh.cardId)}
+                                      >
+                                        <td class={`mono ${styles.nowrap}`}>
+                                          <strong>{nh.cardId}</strong>
+                                        </td>
+                                        <td>
+                                          <strong>{nh.flatName}</strong>
+                                        </td>
+                                        <td>
+                                          <span
+                                            class={cx(
+                                              'mark-tag',
+                                              badge?.tone === 'select' && 'mark-tag-select',
+                                              badge?.tone === 'caution' && 'mark-tag-caution',
+                                            )}
+                                          >
+                                            {badge?.label ?? formatSlug(nh.ontology)}
+                                          </span>
+                                        </td>
+                                        <td>
+                                          <span class={styles.powsInline}>
+                                            <For each={nh.powers}>
+                                              {(p) => (
+                                                <span class={styles.powCell}>
+                                                  <i
+                                                    class="power-swatch"
+                                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                                  />
+                                                  <span class="mono">{p}</span>
+                                                </span>
+                                              )}
+                                            </For>
+                                          </span>
+                                        </td>
+                                        <td class="num mono">{nh.agency10.toFixed(1)}</td>
+                                        <td class="num mono">
+                                          <strong>{nh.workingSetFit100.toFixed(1)}</strong>
+                                        </td>
+                                        <td class="num mono">#{121 - nh.workingWeakestRank}</td>
+                                      </tr>
+                                    );
+                                  }}
+                                </For>
+                              </tbody>
+                            </table>
+                          </Show>
+                        </section>
+                      );
+                    }}
+                  </Show>
+
                   <Show when={initB() && optB()}>
                     <div class={`plate ${styles.gradSummary}`}>
                       <div class={styles.gradKpi}>
@@ -1285,6 +1485,22 @@ export default function RolesPage() {
                           </span>
                           <span class={`mono ${styles.rcId}`}>{r.id}</span>
                           <span class="mark-tag">{TIER_LABEL[r.tier] ?? r.tier}</span>
+                          <Show when={isNonHumanOntology(r.ontology)}>
+                            <span
+                              class={cx(
+                                'mark-tag',
+                                ONTOLOGY_BADGE[r.ontology ?? '']?.tone === 'select' &&
+                                  'mark-tag-select',
+                                ONTOLOGY_BADGE[r.ontology ?? '']?.tone === 'caution' &&
+                                  'mark-tag-caution',
+                              )}
+                            >
+                              {ONTOLOGY_BADGE[r.ontology ?? '']?.label ?? formatSlug(r.ontology)}
+                            </span>
+                          </Show>
+                          <Show when={r.worldLayer === 'diegetic_labyrinth_lore'}>
+                            <span class="mark-tag">Labyrinth Lore</span>
+                          </Show>
                           <Show
                             when={
                               Boolean(currentOpt() && !currentOpt()!.isOriginal) ||
@@ -1329,6 +1545,11 @@ export default function RolesPage() {
                             <span>
                               Clr <strong>{activeClr().toFixed(2)}mm</strong>
                             </span>
+                            <Show when={r.inhabitableAgency10 !== undefined}>
+                              <span>
+                                Agy <strong>{r.inhabitableAgency10!.toFixed(1)}</strong>
+                              </span>
+                            </Show>
                             <span>
                               Comp <strong>{activeComp().toFixed(1)}</strong>
                               <Show when={activeDelta() !== undefined}>

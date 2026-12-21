@@ -35,6 +35,7 @@ const DELTA_METRIC_VALUES = [
 
 const FrontierSearchSchema = v.object({
   key: v.optional(v.string()),
+  epoch: v.optional(v.picklist(['v9', 'v7'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   ai: v.optional(v.picklist(AI_MODE_VALUES)),
   tension: v.optional(v.picklist(['0', '1'])),
@@ -43,6 +44,7 @@ const FrontierSearchSchema = v.object({
 const TunerSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
+  epoch: v.optional(v.picklist(['v9', 'v7'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   ai: v.optional(v.picklist(AI_MODE_VALUES)),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
@@ -66,6 +68,8 @@ const RoleSearchSchema = v.object({
       'writers_room',
       'queued',
       'bottom15',
+      'mythic_nonhuman',
+      'pop_mythic',
       'votes4',
       'votes3',
       'newly_surfaced',

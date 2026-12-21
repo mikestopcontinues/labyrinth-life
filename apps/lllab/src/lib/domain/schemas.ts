@@ -1,5 +1,8 @@
 import * as v from 'valibot';
 
+export const DatasetEpochSchema = v.picklist(['v9', 'v7']);
+export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
+
 export const AxesSchema = v.object({
   board: v.string(),
   turn_order: v.string(),
@@ -18,11 +21,20 @@ export const AxesSchema = v.object({
 
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;
 
+const IntervalTupleSchema = v.tuple([v.number(), v.number()]);
+
 export const AiMetricsSchema = v.object({
   raw: v.number(),
   raw246: v.number(),
   eb246: v.number(),
   eb5: v.optional(v.number()),
+  se: v.optional(v.number()),
+  stratumMu0: v.optional(v.number()),
+  ci90Lo: v.optional(v.number()),
+  ci90Hi: v.optional(v.number()),
+  ci95Lo: v.optional(v.number()),
+  ci95Hi: v.optional(v.number()),
+  pGatePass: v.optional(v.number()),
   avgN: v.number(),
   skill: v.number(),
   pacing: v.number(),
@@ -37,6 +49,48 @@ export const AiMetricsSchema = v.object({
 });
 
 export type AiMetrics = v.InferOutput<typeof AiMetricsSchema>;
+
+export const BayesRecordSchema = v.object({
+  source: v.picklist(['surrogate', 'measured']),
+  joint5Mean: v.number(),
+  joint5Sd: v.number(),
+  joint5Ci90: IntervalTupleSchema,
+  joint5Ci95: IntervalTupleSchema,
+  bggCi90: IntervalTupleSchema,
+  pGatePass: v.number(),
+  pPareto: v.number(),
+  pTopK: v.number(),
+  acquisitionScore: v.number(),
+  acquisitionBucket: v.picklist(['lucb', 'coverage', 'settled', 'pruned']),
+  nextTargetP: v.optional(v.number()),
+  minCellN: v.number(),
+  maxCellN: v.number(),
+  totalGames: v.number(),
+});
+
+export type BayesRecord = v.InferOutput<typeof BayesRecordSchema>;
+
+export const BayesianRunSchema = v.object({
+  status: v.picklist(['idle', 'seeding', 'running', 'paused', 'complete']),
+  iteration: v.number(),
+  activeGridSize: v.number(),
+  measuredConfigs: v.number(),
+  totalGames: v.number(),
+  totalLeaves: v.number(),
+  throughputEvalsPerSec: v.number(),
+  paretoHypervolume: v.number(),
+  paretoFrontierCount: v.number(),
+  topJoint5: v.number(),
+  topJoint5Ci90: IntervalTupleSchema,
+  topConfigKey: v.string(),
+  acquisitionMix: v.object({
+    lucbFrac: v.number(),
+    coverageFrac: v.number(),
+  }),
+  updatedAt: v.string(),
+});
+
+export type BayesianRun = v.InferOutput<typeof BayesianRunSchema>;
 
 export const CohortScoreSchema = v.object({
   id: v.string(),
@@ -102,6 +156,9 @@ export const PlayerCellSchema = v.object({
   vl: v.number(),
   de: v.number(),
   ok: v.boolean(),
+  se: v.optional(v.number()),
+  ci90: v.optional(IntervalTupleSchema),
+  pOk: v.optional(v.number()),
 });
 
 export type PlayerCell = v.InferOutput<typeof PlayerCellSchema>;
@@ -116,6 +173,7 @@ export const JointRecordSchema = v.object({
   axes: AxesSchema,
   ai: AiMetricsSchema,
   audience: AudienceMetricsSchema,
+  bayes: v.optional(BayesRecordSchema),
   jointScore: v.number(),
   jointScore5p: v.optional(v.number()),
   cells: v.array(PlayerCellSchema),
@@ -136,12 +194,29 @@ export interface JointConfigDetail {
 export const JointDatasetSchema = v.object({
   schemaVersion: v.number(),
   generatedAt: v.string(),
+  epoch: v.optional(v.string()),
+  model: v.optional(v.string()),
+  bayesianRun: v.optional(BayesianRunSchema),
   totalConfigs: v.number(),
   standardPlayCoherentPassing: v.number(),
   records: v.array(JointRecordSchema),
 });
 
 export type JointDataset = v.InferOutput<typeof JointDatasetSchema>;
+
+export const ConvergencePointSchema = v.object({
+  iteration: v.number(),
+  cumulativeGames: v.number(),
+  measuredConfigs: v.number(),
+  paretoHypervolume: v.number(),
+  topEb5: v.number(),
+  topJoint5: v.number(),
+  topJoint5Ci90: IntervalTupleSchema,
+  frontierWidthMean: v.number(),
+  timestamp: v.string(),
+});
+
+export type ConvergencePoint = v.InferOutput<typeof ConvergencePointSchema>;
 
 export const LoopEntrySchema = v.object({
   loop: v.number(),
@@ -151,6 +226,19 @@ export const LoopEntrySchema = v.object({
   cumulativeGames: v.number(),
   datasetFile: v.optional(v.string()),
   audienceModelCommit: v.optional(v.string()),
+  epoch: v.optional(v.string()),
+  mode: v.optional(v.picklist(['factorial', 'asha', 'bayesian-streaming'])),
+  paretoHypervolume: v.optional(v.number()),
+  topEb5: v.optional(v.number()),
+  topJoint5: v.optional(v.number()),
+  topJoint5Ci90: v.optional(IntervalTupleSchema),
+  bestConfigKey: v.optional(v.string()),
+  configsEvaluated: v.optional(v.number()),
+  activeGridSize: v.optional(v.number()),
+  promotedCount: v.optional(v.number()),
+  prunedCount: v.optional(v.number()),
+  acquisitionStrategy: v.optional(v.string()),
+  convergenceHistory: v.optional(v.array(ConvergencePointSchema)),
   summary: v.string(),
   keyDiscoveries: v.array(v.string()),
   nextOpportunities: v.array(v.string()),

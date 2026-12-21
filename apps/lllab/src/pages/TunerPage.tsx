@@ -14,6 +14,7 @@ import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getTunerQuery } from '~/lib/client/queries';
+import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
 import { LedgerTable } from '~/lib/components/LedgerTable';
@@ -37,6 +38,7 @@ import {
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
+import type { DatasetEpoch } from '~/lib/domain/schemas';
 import { paths } from '~/router';
 import styles from './TunerPage.module.css';
 
@@ -86,8 +88,9 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
 ];
 
 export default function TunerPage() {
-  const data = createDeferred(() => getTunerQuery());
   const [searchParams, setSearchParams] = useSearchParams(paths.tuner);
+  const requestedEpoch = createMemo<DatasetEpoch | undefined>(() => searchParams.epoch);
+  const data = createDeferred(() => getTunerQuery(requestedEpoch()));
 
   const initialKey = createMemo(() => {
     const k = searchParams.key;
@@ -179,7 +182,18 @@ export default function TunerPage() {
   const detailFor = useConfigDetails(
     () => data().initialDetails,
     () => [selectedRecord()?.key, baselineRecord()?.key],
+    () => data().epoch,
   );
+
+  function handleSelectEpoch(nextEpoch: DatasetEpoch) {
+    setSelectedKey('');
+    setBaselineKey(null);
+    setHistory([]);
+    setSearchParams(
+      { epoch: nextEpoch, key: undefined, base: undefined },
+      { replace: true, scroll: false },
+    );
+  }
 
   createEffect(
     () => ({
@@ -337,6 +351,15 @@ export default function TunerPage() {
             <h1 class={styles.tunerTitle}>
               Start from a working ruleset, then inspect its observed 1-edit neighborhood
             </h1>
+
+            <BayesianRunBanner
+              epoch={data().epoch}
+              availableEpochs={data().availableEpochs}
+              bayesianRun={data().bayesianRun}
+              model={data().model}
+              onSelectEpoch={handleSelectEpoch}
+              onSelectTopKey={selectKey}
+            />
 
             <div class={styles.filterStrip} aria-label="Eligibility filters">
               <button

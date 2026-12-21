@@ -168,10 +168,11 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
 }
 
 export async function loadRoleStudioData() {
-  const [audit, writersRoom, setGradient] = await Promise.all([
+  const [audit, writersRoom, setGradient, workingBaselineAudit] = await Promise.all([
     loadAudienceFile('all-120-roles-deck-audit.json'),
     loadAudienceFile('role-writers-room-32.json'),
     loadAudienceFile('deck-set-gradient-study.json'),
+    loadAudienceFile('working-baseline-v1-audit.json'),
   ]);
   return {
     audit: audit?.data ?? null,
@@ -179,6 +180,7 @@ export async function loadRoleStudioData() {
     writersRoom: writersRoom?.data ?? null,
     writersRoomMtime: writersRoom?.mtimeIso ?? null,
     setGradient: setGradient?.data ?? null,
+    workingBaselineAudit: workingBaselineAudit?.data ?? null,
   };
 }
 

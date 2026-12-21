@@ -15,6 +15,7 @@ import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getFrontierQuery } from '~/lib/client/queries';
+import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
@@ -27,6 +28,7 @@ import {
   type AudienceLensKey,
 } from '~/lib/domain/landscape';
 import { formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
+import type { DatasetEpoch } from '~/lib/domain/schemas';
 import { paths } from '../router';
 import styles from './FrontierPage.module.css';
 
@@ -49,8 +51,9 @@ const FrontierStorageSchema = v.object({
 });
 
 export default function FrontierPage() {
-  const data = createDeferred(() => getFrontierQuery());
   const [searchParams, setSearchParams] = useSearchParams(paths);
+  const requestedEpoch = createMemo<DatasetEpoch | undefined>(() => searchParams.epoch);
+  const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
   const [excludeZeroTension, setExcludeZeroTension] = createSignal(
     untrack(() => searchParams.tension === '1'),
@@ -170,7 +173,16 @@ export default function FrontierPage() {
       return d.ready ? d.initialDetails : {};
     },
     () => [selectedRecord()?.key, baselineRecord()?.key],
+    () => {
+      const d = data();
+      return d.ready ? d.epoch : requestedEpoch();
+    },
   );
+
+  function handleSelectEpoch(nextEpoch: DatasetEpoch) {
+    setSelectedKey('');
+    setSearchParams({ epoch: nextEpoch, key: undefined }, { replace: true, scroll: false });
+  }
 
   return (
     <Show
@@ -207,12 +219,21 @@ export default function FrontierPage() {
               </div>
 
               <div class={styles.leadLinks}>
-                <a href={paths.tuner()} class="btn btn-active">
+                <a href={paths.tuner({ epoch: d().epoch })} class="btn btn-active">
                   <span>Open Counterfactual Tuner</span>
                   <ArrowRight size={13} strokeWidth={1.9} />
                 </a>
               </div>
             </header>
+
+            <BayesianRunBanner
+              epoch={d().epoch}
+              availableEpochs={d().availableEpochs}
+              bayesianRun={d().bayesianRun}
+              model={d().model}
+              onSelectEpoch={handleSelectEpoch}
+              onSelectTopKey={setSelectedKey}
+            />
 
             <div class={styles.heroGrid}>
               <section class="plate">
