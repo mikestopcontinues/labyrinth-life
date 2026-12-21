@@ -574,3 +574,384 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
         "checked only {checked_logic_actions} PowerLogic actions"
     );
 }
+
+#[test]
+fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
+    use labyrinth_ai::encoder::{
+        encode_actions, encode_state, encode_state_and_actions, get_candidate_actions,
+    };
+    use labyrinth_ai::fast_net::FastNet;
+    use labyrinth_ai::heuristic::{
+        evaluate_move_outlook, measure_safe_runway, opponent_threat_weight,
+    };
+    use labyrinth_ai::mcts::{run_mcts_with_session, MctsConfig, MctsSession, SessionPrevMeta};
+    use labyrinth_rules::engine::{
+        apply_action, create_game, get_acting_player_index, get_legal_actions,
+    };
+    use labyrinth_rules::graph::has_any_path_connection_at;
+    use labyrinth_rules::types::{
+        ConnectivityMode, DevianceMode, GameAction, GamePhase, HazardMoveMode, KnowHowMode,
+        LuckMode, PlaymatRimMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    };
+
+    let configs: Vec<(usize, RulesetConfig)> = vec![
+        (2, {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r.know_how_mode = KnowHowMode::RemoveOnly;
+            r.deviance_mode = DevianceMode::SwapCards;
+            r
+        }),
+        (4, {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            r.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
+            r.void_behavior = VoidBehavior::ReplaceGoal;
+            r.know_how_mode = KnowHowMode::RemoveAndDraw;
+            r.deviance_mode = DevianceMode::SwapCards;
+            r.luck_mode = LuckMode::Draw2Keep3;
+            r
+        }),
+        (6, {
+            let mut r = RulesetConfig::infinite_playmat();
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+            r.hazard_move_mode = HazardMoveMode::Ricochet;
+            r.void_behavior = VoidBehavior::OptionalSwap;
+            r.know_how_mode = KnowHowMode::Sanctuary;
+            r.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
+            r
+        }),
+        (4, {
+            let mut r = RulesetConfig::canonical();
+            r.turn_order_mode = TurnOrderMode::PlayThenMove;
+            r.connectivity_mode = ConnectivityMode::AllCards;
+            r.hazard_move_mode = HazardMoveMode::StopOnHazard;
+            r.know_how_mode = KnowHowMode::RemoveOnly;
+            r.deviance_mode = DevianceMode::SwapCards;
+            r
+        }),
+    ];
+
+    let mut checked_states = 0usize;
+    let mut checked_logic = 0usize;
+    let mut checked_brawn = 0usize;
+    let mut checked_deviance = 0usize;
+    let mut checked_know_how = 0usize;
+    let mut checked_creativity = 0usize;
+    let mut checked_playcard_legal = 0usize;
+    let mut rng = 0x51A7_BEEFu32;
+
+    for (ci, (np, rs)) in configs.into_iter().enumerate() {
+        for game_i in 0..3 {
+            let mut state = create_game(
+                &format!("tier2-oracle-{ci}-{game_i}"),
+                np,
+                7,
+                rs.clone(),
+                None,
+            )
+            .expect("valid config");
+            for _step in 0..140 {
+                if matches!(state.phase, GamePhase::GameOver { .. }) {
+                    break;
+                }
+                let mut r_copy = rng;
+                let cands = get_candidate_actions(&state, &mut r_copy);
+
+                // 1. Fused encoder must match separate `encode_state` + `encode_actions` bit-for-bit!
+                let (sf_fused, af_fused) = encode_state_and_actions(&state, &cands);
+                let sf_ref = encode_state(&state);
+                let af_ref = encode_actions(&state, &cands);
+                assert_eq!(sf_fused, sf_ref, "fused state_feat diverged from encode_state");
+                assert_eq!(af_fused, af_ref, "fused action_feats diverged from encode_actions");
+
+                // 2. 6-bit PlacementFrontier check: every emitted empty-hex PlayCard under TouchedOnly
+                //    must satisfy brute-force `has_any_path_connection_at`!
+                if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly
+                    && matches!(state.phase, GamePhase::PlayCard { .. })
+                    && !state.board.is_empty()
+                {
+                    let legal = get_legal_actions(&state, 360);
+                    for &la in &legal {
+                        if let GameAction::PlayCard {
+                            card_id,
+                            coord,
+                            rotation,
+                        } = la
+                            && !state.board.contains_key(&coord)
+                        {
+                            checked_playcard_legal += 1;
+                            assert!(
+                                has_any_path_connection_at(
+                                    &state.board,
+                                    &state.cards,
+                                    card_id,
+                                    coord,
+                                    rotation,
+                                    None,
+                                    None,
+                                    state.ruleset.effective_playmat_spec(),
+                                ),
+                                "PlacementFrontier emitted non-connecting placement {la:?}"
+                            );
+                        }
+                    }
+                }
+
+                // 3. BoardOverlay2 fast paths (`Brawn`, `Deviance`, `KnowHow`, `Creativity`) must match
+                //    full `apply_action` clone reference within < 1e-6 on `a[50..64]`!
+                let actor_id =
+                    get_acting_player_index(&state).unwrap_or(state.active_player_index);
+                let steps = state.ruleset.steps_per_move;
+                let my_score = state.players[actor_id as usize].score;
+                let mut out_before = [0.0f32; 6];
+                let mut rw_before = [0.0f32; 6];
+                let mut opp_w = [0.0f32; 6];
+                let mut opp_w_sum = 0.0f32;
+                for p in &state.players {
+                    let i = p.id as usize;
+                    if let Some(ex) = p.explorer {
+                        out_before[i] = evaluate_move_outlook(&state, p.id, ex, steps, true, 2);
+                        rw_before[i] = measure_safe_runway(&state, ex, steps) as f32;
+                    }
+                    if p.id != actor_id {
+                        let w = opponent_threat_weight(&state, p, my_score);
+                        opp_w[i] = w;
+                        opp_w_sum += w;
+                    }
+                }
+                let inv_opp_w = if opp_w_sum > 1e-6 { 1.0 / opp_w_sum } else { 0.0 };
+
+                for (ai_idx, &act) in cands.iter().enumerate() {
+                    match act {
+                        GameAction::PowerLogic { .. } => checked_logic += 1,
+                        GameAction::PowerBrawn { .. } => checked_brawn += 1,
+                        GameAction::PowerDeviance { .. } => checked_deviance += 1,
+                        GameAction::PowerKnowHow { .. } => checked_know_how += 1,
+                        GameAction::PowerCreativity { .. } => checked_creativity += 1,
+                        GameAction::SetupGoal { .. }
+                        | GameAction::SetupPlace { .. }
+                        | GameAction::SetupExplorer { .. }
+                        | GameAction::ChooseTurnOrder { .. }
+                        | GameAction::UseAvatarAbility
+                        | GameAction::StepMove { .. }
+                        | GameAction::ChooseVoidGoal { .. }
+                        | GameAction::PlayCard { .. }
+                        | GameAction::ChoosePower { .. }
+                        | GameAction::PowerFizzle
+                        | GameAction::PowerCuriosity { .. }
+                        | GameAction::PowerCharm { .. }
+                        | GameAction::PowerGusto
+                        | GameAction::PowerCommand { .. }
+                        | GameAction::PowerStealth { .. }
+                        | GameAction::PowerSanctuary { .. }
+                        | GameAction::PowerLuck
+                        | GameAction::PowerPhilosophy { .. }
+                        | GameAction::PowerFaith { .. }
+                        | GameAction::PowerWit { .. }
+                        | GameAction::PowerGreed
+                        | GameAction::PowerLust { .. }
+                        | GameAction::DiscardHandCard { .. }
+                        | GameAction::ChooseExhaustion { .. } => continue,
+                    }
+                    let Ok(ref_state) = apply_action(&state, act) else {
+                        continue;
+                    };
+                    let ref_over = matches!(ref_state.phase, GamePhase::GameOver { .. });
+                    let (ref_win, ref_loss, ref_draw) =
+                        if let GamePhase::GameOver { winner_ids, .. } = &ref_state.phase {
+                            if winner_ids.is_empty() {
+                                (0.0f32, 0.0f32, 1.0f32)
+                            } else if winner_ids.contains(&actor_id) {
+                                (1.0 / (winner_ids.len() as f32), 0.0, 0.0)
+                            } else {
+                                (0.0, 1.0, 0.0)
+                            }
+                        } else {
+                            (0.0, 0.0, 0.0)
+                        };
+                    assert!(
+                        (af_fused[ai_idx][46] - ref_win).abs() < 1e-5
+                            && (af_fused[ai_idx][47] - ref_loss).abs() < 1e-5
+                            && (af_fused[ai_idx][48] - ref_draw).abs() < 1e-5,
+                        "overlay2 terminal flags mismatch on {act:?} (over={ref_over})"
+                    );
+                    let mut w_od = 0.0f32;
+                    let mut w_rd = 0.0f32;
+                    for p in &state.players {
+                        let pi = p.id as usize;
+                        let (od, rd) = if let Some(ex) = ref_state.players[pi].explorer {
+                            let oa = evaluate_move_outlook(&ref_state, p.id, ex, steps, true, 2);
+                            let ra = measure_safe_runway(&ref_state, ex, steps) as f32;
+                            (
+                                ((oa - out_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                                ((ra - rw_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        if p.id == actor_id {
+                            assert!(
+                                (af_fused[ai_idx][50] - od).abs() < 1e-5,
+                                "overlay2 actor outlook mismatch on {act:?}: got {} vs ref {}",
+                                af_fused[ai_idx][50],
+                                od
+                            );
+                            assert!(
+                                (af_fused[ai_idx][51] - rd).abs() < 1e-5,
+                                "overlay2 actor runway mismatch on {act:?}: got {} vs ref {}",
+                                af_fused[ai_idx][51],
+                                rd
+                            );
+                        } else {
+                            w_od += opp_w[pi] * od;
+                            w_rd += opp_w[pi] * rd;
+                        }
+                    }
+                    let ref_w_od = (w_od * inv_opp_w).clamp(-1.5, 1.5);
+                    let ref_w_rd = (w_rd * inv_opp_w).clamp(-1.0, 1.0);
+                    assert!(
+                        (af_fused[ai_idx][62] - ref_w_od).abs() < 1e-5,
+                        "overlay2 opp outlook mismatch on {act:?}: got {} vs ref {}",
+                        af_fused[ai_idx][62],
+                        ref_w_od
+                    );
+                    assert!(
+                        (af_fused[ai_idx][63] - ref_w_rd).abs() < 1e-5,
+                        "overlay2 opp runway mismatch on {act:?}: got {} vs ref {}",
+                        af_fused[ai_idx][63],
+                        ref_w_rd
+                    );
+                }
+
+                checked_states += 1;
+                let (ns, r) = labyrinth_deck::next_rng(rng);
+                rng = ns;
+                let legal = get_legal_actions(&state, 360);
+                // Bias toward choosing overlay powers so every power path gets deep coverage!
+                let pick = legal
+                    .iter()
+                    .copied()
+                    .find(|a| {
+                        matches!(
+                            a,
+                            GameAction::ChoosePower {
+                                power: Power::Brawn
+                                    | Power::Deviance
+                                    | Power::KnowHow
+                                    | Power::Creativity
+                            }
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        cands[((r * cands.len() as f64) as usize).min(cands.len() - 1)]
+                    });
+                state = apply_action(&state, pick).expect("valid action");
+            }
+        }
+    }
+
+    assert!(checked_states >= 500, "checked only {checked_states} states");
+    assert!(
+        checked_playcard_legal >= 500,
+        "checked only {checked_playcard_legal} PlayCard placements"
+    );
+    assert!(
+        checked_logic + checked_brawn + checked_deviance + checked_know_how + checked_creativity >= 80,
+        "checked too few overlay2 power actions: logic={checked_logic} brawn={checked_brawn} dev={checked_deviance} kh={checked_know_how} cr={checked_creativity}"
+    );
+
+    // 4. MctsSession root-eval skip parity: `record_features: false` must produce identical
+    //    `chosen_action`, `visit_policy`, and `root_value` as `record_features: true` across
+    //    multi-phase turns (`ChooseTurnOrder -> PlayCard -> ChoosePower -> ResolvePower`)!
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v8.laz")
+        .expect("read alphazero-generalist-v8.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v8.laz");
+    let mut rs = RulesetConfig::canonical();
+    rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    rs.hazard_move_mode = HazardMoveMode::Ricochet;
+    rs.void_behavior = VoidBehavior::OptionalSwap;
+    for np in [2usize, 4usize] {
+        let mut s_true = create_game(&format!("sess-skip-{np}p"), np, 10, rs.clone(), None)
+            .expect("valid config");
+        let mut s_false = s_true.clone();
+        let mut rng_true = 0xDEAD_BEEFu32;
+        let mut rng_false = 0xDEAD_BEEFu32;
+        let mut sess_true: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
+        let mut sess_false: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
+        let cfg_true = MctsConfig {
+            simulations: 16,
+            determinizations: 1,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: 0.0,
+            use_gumbel: true,
+            gumbel_top_k: 8,
+            gumbel_noise: false,
+            prune_policy_target: false,
+            record_features: true,
+        };
+        let cfg_false = MctsConfig {
+            record_features: false,
+            ..cfg_true
+        };
+        for step in 0..45 {
+            if matches!(s_true.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let actor = get_acting_player_index(&s_true).expect("actor") as usize;
+            let r_t = run_mcts_with_session(
+                &s_true,
+                &net,
+                &cfg_true,
+                &mut rng_true,
+                Some(&mut sess_true[actor]),
+            );
+            let r_f = run_mcts_with_session(
+                &s_false,
+                &net,
+                &cfg_false,
+                &mut rng_false,
+                Some(&mut sess_false[actor]),
+            );
+            assert_eq!(
+                r_t.chosen_action, r_f.chosen_action,
+                "root-eval skip changed chosen_action at {np}P step {step}"
+            );
+            assert_eq!(
+                r_t.visit_policy.len(),
+                r_f.visit_policy.len(),
+                "root-eval skip changed visit_policy len at {np}P step {step}"
+            );
+            for (i, (&pt, &pf)) in r_t
+                .visit_policy
+                .iter()
+                .zip(r_f.visit_policy.iter())
+                .enumerate()
+            {
+                assert!(
+                    (pt - pf).abs() < 2e-5,
+                    "root-eval skip changed visit_policy[{i}] at {np}P step {step}: {pt} vs {pf}"
+                );
+            }
+            for p in 0..np {
+                assert!(
+                    (r_t.root_value[p] - r_f.root_value[p]).abs() < 2e-5,
+                    "root-eval skip changed root_value[{p}] at {np}P step {step}: {} vs {}",
+                    r_t.root_value[p],
+                    r_f.root_value[p]
+                );
+            }
+            let pm_t = SessionPrevMeta::capture(&s_true);
+            let pm_f = SessionPrevMeta::capture(&s_false);
+            apply_action_mut(&mut s_true, r_t.chosen_action).expect("apply true");
+            apply_action_mut(&mut s_false, r_f.chosen_action).expect("apply false");
+            sess_true[actor].advance_after_action_meta(pm_t, r_t.chosen_action, &s_true);
+            sess_false[actor].advance_after_action_meta(pm_f, r_f.chosen_action, &s_false);
+        }
+    }
+}

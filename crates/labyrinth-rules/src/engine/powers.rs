@@ -100,10 +100,20 @@ fn apply_sanctuary_action(
             }
         }
         SanctuaryMode::SelfOnly => {
+            if protect_perimeter {
+                return Err(EngineError::InvalidAction(
+                    "SelfOnly sanctuary cannot protect perimeter",
+                ));
+            }
             state.players[a_idx].sabotage_immune_until_turn = until;
             state.telemetry.sanctuary_self_uses += 1;
         }
         SanctuaryMode::PerimeterOnly => {
+            if !protect_perimeter {
+                return Err(EngineError::InvalidAction(
+                    "PerimeterOnly sanctuary must protect perimeter",
+                ));
+            }
             let Some(ex) = state.players[a_idx].explorer else {
                 return Err(EngineError::IllegalTarget(
                     "no explorer for perimeter sanctuary",
@@ -115,6 +125,12 @@ fn apply_sanctuary_action(
             state.telemetry.sanctuary_perimeter_uses += 1;
         }
         SanctuaryMode::SelfAndPerimeter => {
+            let has_explorer = state.players[a_idx].explorer.is_some();
+            if protect_perimeter != has_explorer {
+                return Err(EngineError::InvalidAction(
+                    "SelfAndPerimeter protect_perimeter must match explorer presence",
+                ));
+            }
             state.players[a_idx].sabotage_immune_until_turn = until;
             state.telemetry.sanctuary_self_uses += 1;
             if let Some(ex) = state.players[a_idx].explorer {
@@ -125,6 +141,11 @@ fn apply_sanctuary_action(
             }
         }
         SanctuaryMode::PerimeterAndInhabitants => {
+            if !protect_perimeter {
+                return Err(EngineError::InvalidAction(
+                    "PerimeterAndInhabitants sanctuary must protect perimeter",
+                ));
+            }
             let Some(ex) = state.players[a_idx].explorer else {
                 return Err(EngineError::IllegalTarget(
                     "no explorer for perimeter sanctuary",
@@ -161,12 +182,22 @@ pub(super) fn apply_power_action(
         return Err(EngineError::IllegalTarget("power disabled"));
     }
 
+    apply_power_action_inner(state, pending, is_greed_bonus, action)?;
+
     state.telemetry.total_powers += 1;
     state.telemetry.power_usage[pending.power.index()] += 1;
     if pending.power.is_sabotage() {
         state.telemetry.sabotage_powers += 1;
     }
+    Ok(())
+}
 
+fn apply_power_action_inner(
+    state: &mut GameState,
+    pending: &PendingPowerContext,
+    is_greed_bonus: bool,
+    action: GameAction,
+) -> Result<(), EngineError> {
     let a_idx = state.active_player_index as usize;
     let playmat_radius = state.ruleset.effective_playmat_spec();
     let effective_radius = state.ruleset.effective_board_radius();
@@ -548,6 +579,15 @@ pub(super) fn apply_power_action(
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
+                if state.players[a_idx].hand.is_empty()
+                    && state.draw_pile.is_empty()
+                    && state.discard_pile.is_empty()
+                    && state.sudden_death
+                {
+                    return Err(EngineError::IllegalTarget(
+                        "luck discard-and-draw cannot fire in empty sudden death",
+                    ));
+                }
                 let discarded = std::mem::take(&mut state.players[a_idx].hand);
                 state.discard_pile.extend(discarded);
                 let draw_n = state.ruleset.luck_draw_count.max(1);
@@ -614,19 +654,23 @@ pub(super) fn apply_power_action(
             {
                 return Err(EngineError::IllegalTarget("illegal faith chain"));
             }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            let child = PendingPowerContext {
+                power,
+                source_key: src,
+                chain_sources,
+                chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                greed_depth: pending.greed_depth,
+            };
+            if !super::actions::power_is_live(state, &child) {
+                return Err(EngineError::IllegalTarget("faith target power is dead"));
+            }
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }
-            let mut chain_sources = pending.chain_sources.clone();
-            chain_sources.push(src);
             state.phase = GamePhase::ResolvePower {
-                pending: PendingPowerContext {
-                    power,
-                    source_key: src,
-                    chain_sources,
-                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
-                    greed_depth: pending.greed_depth,
-                },
+                pending: child,
                 is_greed_bonus,
             };
             Ok(())
@@ -647,19 +691,23 @@ pub(super) fn apply_power_action(
             {
                 return Err(EngineError::IllegalTarget("illegal wit chain"));
             }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            let child = PendingPowerContext {
+                power,
+                source_key: src,
+                chain_sources,
+                chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                greed_depth: pending.greed_depth,
+            };
+            if !super::actions::power_is_live(state, &child) {
+                return Err(EngineError::IllegalTarget("wit target power is dead"));
+            }
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }
-            let mut chain_sources = pending.chain_sources.clone();
-            chain_sources.push(src);
             state.phase = GamePhase::ResolvePower {
-                pending: PendingPowerContext {
-                    power,
-                    source_key: src,
-                    chain_sources,
-                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
-                    greed_depth: pending.greed_depth,
-                },
+                pending: child,
                 is_greed_bonus,
             };
             Ok(())
@@ -730,19 +778,23 @@ pub(super) fn apply_power_action(
             {
                 return Err(EngineError::IllegalTarget("illegal lust chain"));
             }
+            let mut chain_sources = pending.chain_sources.clone();
+            chain_sources.push(src);
+            let child = PendingPowerContext {
+                power,
+                source_key: src,
+                chain_sources,
+                chain_powers_mask: pending.chain_powers_mask | power.bit(),
+                greed_depth: pending.greed_depth,
+            };
+            if !super::actions::power_is_live(state, &child) {
+                return Err(EngineError::IllegalTarget("lust target power is dead"));
+            }
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }
-            let mut chain_sources = pending.chain_sources.clone();
-            chain_sources.push(src);
             state.phase = GamePhase::ResolvePower {
-                pending: PendingPowerContext {
-                    power,
-                    source_key: src,
-                    chain_sources,
-                    chain_powers_mask: pending.chain_powers_mask | power.bit(),
-                    greed_depth: pending.greed_depth,
-                },
+                pending: child,
                 is_greed_bonus,
             };
             Ok(())

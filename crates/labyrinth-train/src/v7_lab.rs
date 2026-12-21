@@ -116,6 +116,7 @@ fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
         gumbel_top_k: if sims <= 40 { 8 } else { 16 },
         gumbel_noise: false,
         prune_policy_target: false,
+        record_features: false,
     }
 }
 
@@ -2293,14 +2294,18 @@ pub fn run_v8_asha(
             let wall_s = t0.elapsed().as_secs_f64();
             let gs = server.stats();
             println!(
-                "  Rung N={} complete in {:.1}s ({:.1} games/s | {} leaves @ {:.0} evals/s | avg B={:.1} | GPU {:.1}%)",
+                "  Rung N={} complete in {:.1}s ({:.1} games/s | {} leaves @ {:.0} evals/s | avg B={:.1} | Stage {:.1}% Sync {:.1}% Wait {:.1}% | K4:{:.0}% K64:{:.0}%)",
                 rung_n,
                 wall_s,
                 jobs.len() as f64 / wall_s.max(1e-6),
                 gs.total_leaves,
                 gs.total_leaves as f64 / wall_s.max(1e-6),
                 gs.total_leaves as f64 / gs.total_dispatches.max(1) as f64,
-                100.0 * (gs.total_gpu_us as f64 / 1e6) / wall_s.max(1e-6)
+                100.0 * (gs.total_stage_us as f64 / 1e6) / wall_s.max(1e-6),
+                100.0 * (gs.total_gpu_us as f64 / 1e6) / wall_s.max(1e-6),
+                100.0 * (gs.total_wait_us as f64 / 1e6) / wall_s.max(1e-6),
+                100.0 * gs.k_bucket_leaves[0] as f64 / gs.total_leaves.max(1) as f64,
+                100.0 * gs.k_bucket_leaves[1] as f64 / gs.total_leaves.max(1) as f64,
             );
 
             for (job, res) in jobs.iter().zip(results.iter()) {

@@ -34,13 +34,12 @@ pub struct StealthDestination {
     pub entered_coords: Vec<HexCoord>,
 }
 
-/// Stack-allocated set of hex coordinates probed during a bounded movement/runway traversal.
-/// If more than 48 unique coordinates are visited, `overflow` flips to `true` and `contains()`
-/// conservatively returns `true` for every coordinate.
+/// Stack-allocated 73-byte grid bitset of hex coordinates probed during a bounded movement/runway
+/// traversal. All coordinates inside the `23x23` `BOARD_GRID_DIM` grid map to O(1) bit operations;
+/// out-of-grid coordinates flip `overflow = true` so `contains()` conservatively returns `true`.
 #[derive(Debug, Clone, Copy)]
 pub struct HexFootprint {
-    coords: [HexCoord; 48],
-    len: u8,
+    bits: [u64; 9],
     overflow: bool,
 }
 
@@ -55,8 +54,7 @@ impl HexFootprint {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            coords: [HexCoord::ORIGIN; 48],
-            len: 0,
+            bits: [0u64; 9],
             overflow: false,
         }
     }
@@ -66,15 +64,8 @@ impl HexFootprint {
         if self.overflow {
             return;
         }
-        let n = self.len as usize;
-        for &c in &self.coords[..n] {
-            if c == coord {
-                return;
-            }
-        }
-        if n < 48 {
-            self.coords[n] = coord;
-            self.len += 1;
+        if let Some(slot) = board_grid_slot(coord) {
+            self.bits[slot >> 6] |= 1u64 << (slot & 63);
         } else {
             self.overflow = true;
         }
@@ -85,7 +76,12 @@ impl HexFootprint {
         if self.overflow {
             return true;
         }
-        self.coords[..(self.len as usize)].contains(&coord)
+        board_grid_slot(coord).is_none_or(|slot| (self.bits[slot >> 6] & (1u64 << (slot & 63))) != 0)
+    }
+
+    #[inline]
+    pub fn contains_any_two(&self, a: HexCoord, b: HexCoord) -> bool {
+        self.contains(a) || self.contains(b)
     }
 }
 
@@ -95,6 +91,100 @@ pub struct BoardOverlay {
     pub coord: HexCoord,
     pub card_id: CardId,
     pub rotation: EdgeIdx,
+}
+
+/// Single entry in a zero-allocation 2-slot board overlay (supports placed cards and tombstones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardOverlayEntry {
+    Placed {
+        coord: HexCoord,
+        card_id: CardId,
+        rotation: EdgeIdx,
+    },
+    Removed {
+        coord: HexCoord,
+    },
+}
+
+impl BoardOverlayEntry {
+    #[inline]
+    pub const fn coord(self) -> HexCoord {
+        match self {
+            Self::Placed { coord, .. } | Self::Removed { coord } => coord,
+        }
+    }
+}
+
+/// Zero-allocation 0-, 1-, or 2-cell board overlay with tombstone support (`PlayCard`, `PowerLogic`,
+/// `PowerBrawn`, `PowerDeviance`, `PowerKnowHow`, `PowerCreativity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardOverlay2 {
+    #[default]
+    None,
+    One(BoardOverlayEntry),
+    Two(BoardOverlayEntry, BoardOverlayEntry),
+}
+
+impl BoardOverlay2 {
+    #[inline]
+    pub const fn single_placed(coord: HexCoord, card_id: CardId, rotation: EdgeIdx) -> Self {
+        Self::One(BoardOverlayEntry::Placed {
+            coord,
+            card_id,
+            rotation,
+        })
+    }
+
+    #[inline]
+    pub const fn single_removed(coord: HexCoord) -> Self {
+        Self::One(BoardOverlayEntry::Removed { coord })
+    }
+
+    #[inline]
+    pub const fn from_single(ov: Option<BoardOverlay>) -> Self {
+        match ov {
+            Some(o) => Self::single_placed(o.coord, o.card_id, o.rotation),
+            None => Self::None,
+        }
+    }
+
+    /// Resolves `(card_id, rotation)` at `coord` against `self` then `board`.
+    #[inline]
+    pub fn resolve(self, board: &BoardMap, coord: HexCoord) -> Option<(CardId, EdgeIdx)> {
+        match self {
+            Self::None => board.get(&coord).map(|p| (p.card_id, p.rotation)),
+            Self::One(e0) => {
+                if e0.coord() == coord {
+                    return match e0 {
+                        BoardOverlayEntry::Placed {
+                            card_id, rotation, ..
+                        } => Some((card_id, rotation)),
+                        BoardOverlayEntry::Removed { .. } => None,
+                    };
+                }
+                board.get(&coord).map(|p| (p.card_id, p.rotation))
+            }
+            Self::Two(e0, e1) => {
+                if e0.coord() == coord {
+                    return match e0 {
+                        BoardOverlayEntry::Placed {
+                            card_id, rotation, ..
+                        } => Some((card_id, rotation)),
+                        BoardOverlayEntry::Removed { .. } => None,
+                    };
+                }
+                if e1.coord() == coord {
+                    return match e1 {
+                        BoardOverlayEntry::Placed {
+                            card_id, rotation, ..
+                        } => Some((card_id, rotation)),
+                        BoardOverlayEntry::Removed { .. } => None,
+                    };
+                }
+                board.get(&coord).map(|p| (p.card_id, p.rotation))
+            }
+        }
+    }
 }
 
 #[inline]
@@ -161,30 +251,24 @@ pub fn resolve_outer_neighbor(
 }
 
 #[inline]
-pub fn step_explorer_with_overlay(
+pub fn step_explorer_with_overlay2(
     board: &BoardMap,
     cards: &[CardDef],
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
-    overlay: Option<BoardOverlay>,
+    overlay: BoardOverlay2,
     mut footprint: Option<&mut HexFootprint>,
 ) -> StepOutcome {
     let pos = explorer.pos;
     if let Some(fp) = footprint.as_deref_mut() {
         fp.record(pos.coord);
     }
-    let (card_id, rotation) = match overlay {
-        Some(ov) if ov.coord == pos.coord => (ov.card_id, ov.rotation),
-        _ => match board.get(&pos.coord) {
-            Some(placed) => (placed.card_id, placed.rotation),
-            None => return StepOutcome::Void,
-        },
-    };
-
-    let tile_type =
-        cards[(card_id as usize) - 1].tiles[world_to_local_edge(pos.world_edge, rotation) as usize];
 
     if explorer.facing == Facing::Out {
+        // On Facing::Out, current card's tile_type is never needed — only verify pos.coord exists!
+        if overlay.resolve(board, pos.coord).is_none() {
+            return StepOutcome::Void;
+        }
         match pos.portal {
             Portal::Outer => {
                 let (next_coord, target_edge) =
@@ -192,12 +276,8 @@ pub fn step_explorer_with_overlay(
                 if let Some(fp) = footprint {
                     fp.record(next_coord);
                 }
-                let (n_card_id, n_rotation) = match overlay {
-                    Some(ov) if ov.coord == next_coord => (ov.card_id, ov.rotation),
-                    _ => match board.get(&next_coord) {
-                        Some(neighbor) => (neighbor.card_id, neighbor.rotation),
-                        None => return StepOutcome::Void,
-                    },
+                let Some((n_card_id, n_rotation)) = overlay.resolve(board, next_coord) else {
+                    return StepOutcome::Void;
                 };
                 let n_type = cards[(n_card_id as usize) - 1].tiles
                     [world_to_local_edge(target_edge, n_rotation) as usize];
@@ -240,6 +320,11 @@ pub fn step_explorer_with_overlay(
             },
         }
     } else {
+        let Some((card_id, rotation)) = overlay.resolve(board, pos.coord) else {
+            return StepOutcome::Void;
+        };
+        let tile_type = cards[(card_id as usize) - 1].tiles
+            [world_to_local_edge(pos.world_edge, rotation) as usize];
         let mut others = [Portal::Outer; 2];
         let mut count = 0usize;
         for &p in tile_type.portals() {
@@ -294,6 +379,25 @@ pub fn step_explorer_with_overlay(
 }
 
 #[inline]
+pub fn step_explorer_with_overlay(
+    board: &BoardMap,
+    cards: &[CardDef],
+    explorer: ExplorerState,
+    playmat_radius: Option<PlaymatSpec>,
+    overlay: Option<BoardOverlay>,
+    footprint: Option<&mut HexFootprint>,
+) -> StepOutcome {
+    step_explorer_with_overlay2(
+        board,
+        cards,
+        explorer,
+        playmat_radius,
+        BoardOverlay2::from_single(overlay),
+        footprint,
+    )
+}
+
+#[inline]
 pub fn step_explorer(
     board: &BoardMap,
     cards: &[CardDef],
@@ -328,6 +432,46 @@ pub fn get_path_connected_neighbors(
         }
     }
     connected
+}
+
+/// Computes a 6-bit mask of world edges `e in 0..6` where the neighbor across `e` (including
+/// playmat rim wraps) is present on `board` and exposes an outer portal back into `coord`.
+#[inline]
+pub fn compute_neighbor_portal_mask(
+    board: &BoardMap,
+    cards: &[CardDef],
+    coord: HexCoord,
+    playmat_radius: Option<PlaymatSpec>,
+) -> u8 {
+    let mut mask = 0u8;
+    for edge in ALL_EDGES {
+        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat_radius);
+        if let Some(neighbor) = board.get(&n_coord) {
+            let n_type = get_world_tile_type(neighbor, cards, target_edge);
+            if n_type.has_outer_portal() {
+                mask |= 1u8 << edge;
+            }
+        }
+    }
+    mask
+}
+
+/// Computes a 6-bit local outer-portal mask for `card_id`, and rotates it by `rotation` (`0..6`).
+#[inline]
+pub fn card_outer_portal_mask(cards: &[CardDef], card_id: CardId) -> u8 {
+    let card = &cards[(card_id as usize) - 1];
+    let mut mask = 0u8;
+    for edge in ALL_EDGES {
+        if card.tiles[edge as usize].has_outer_portal() {
+            mask |= 1u8 << edge;
+        }
+    }
+    mask
+}
+
+#[inline]
+pub const fn rotate_portal_mask(local_mask: u8, rotation: EdgeIdx) -> u8 {
+    ((local_mask << rotation) | (local_mask >> (6 - rotation))) & 0x3F
 }
 
 /// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.

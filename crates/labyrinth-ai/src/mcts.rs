@@ -1,5 +1,5 @@
 use crate::encoder::{
-    encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
+    encode_state_and_actions, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
 };
 use crate::fast_net::FastNet;
 use core::future::Future;
@@ -139,6 +139,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
             Self::Casual => MctsConfig {
                 simulations: 12,
@@ -152,6 +153,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 12,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
             Self::Club => MctsConfig {
                 simulations: 48,
@@ -165,6 +167,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 12,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
             Self::Expert => MctsConfig {
                 simulations: 96,
@@ -178,6 +181,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
             Self::Master => MctsConfig {
                 simulations: 240,
@@ -191,6 +195,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
             Self::Oracle => MctsConfig {
                 simulations: 384,
@@ -204,6 +209,7 @@ impl AlphaZeroTier {
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
         }
     }
@@ -228,6 +234,10 @@ pub struct MctsConfig {
     pub gumbel_noise: bool,
     /// KataGo-style policy target pruning & sharpening for PUCT self-play targets.
     pub prune_policy_target: bool,
+    /// When `true`, always populate `SearchResult::{state_feat, action_feats}` (needed for self-play
+    /// training replay). When `false` (eval/inference), `MctsSession` reuses expanded cached root
+    /// logits/priors/values directly without spending a redundant root encode + GPU eval!
+    pub record_features: bool,
 }
 
 impl Default for MctsConfig {
@@ -244,6 +254,7 @@ impl Default for MctsConfig {
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
+            record_features: true,
         }
     }
 }
@@ -268,10 +279,14 @@ struct MctsNode {
     state: GameState,
     actor_id: Option<PlayerId>,
     actions: Vec<GameAction>,
+    logits: Vec<f32>,
     priors: Vec<f32>,
+    eval_ego_v: [f32; MAX_PLAYERS],
     children: Vec<Option<usize>>,
     visits: u32,
     in_flight: u16,
+    auto_steps: u8,
+    noised_priors: bool,
     /// Cumulative backed-up win probability for each absolute seat `0..N-1`.
     value_sum: [f32; MAX_PLAYERS],
     expanded: bool,
@@ -280,16 +295,24 @@ struct MctsNode {
 
 impl MctsNode {
     fn new(state: GameState) -> Self {
+        Self::new_with_auto_steps(state, 0)
+    }
+
+    fn new_with_auto_steps(state: GameState, auto_steps: u8) -> Self {
         let terminal_values = terminal_outcome(&state);
         let actor_id = get_acting_player_index(&state);
         Self {
             state,
             actor_id,
             actions: Vec::new(),
+            logits: Vec::new(),
             priors: Vec::new(),
+            eval_ego_v: [0.0; MAX_PLAYERS],
             children: Vec::new(),
             visits: 0,
             in_flight: 0,
+            auto_steps,
+            noised_priors: false,
             value_sum: [0.0; MAX_PLAYERS],
             expanded: terminal_values.is_some(),
             terminal_values,
@@ -307,7 +330,7 @@ pub struct MctsSession {
     last_turn: u32,
     last_draw_len: usize,
     last_discard_len: usize,
-    last_goal: Option<labyrinth_deck::CardId>,
+    last_goals: [Option<labyrinth_deck::CardId>; MAX_PLAYERS],
 }
 
 struct CachedTree {
@@ -315,7 +338,7 @@ struct CachedTree {
     root_idx: usize,
 }
 
-/// Lightweight 24-byte snapshot of pre-action metadata needed by `MctsSession::advance_after_action_meta`
+/// Lightweight stack snapshot of pre-action metadata needed by `MctsSession::advance_after_action_meta`
 /// (replaces full `GameState::clone()` on every real move in eval/self-play!).
 #[derive(Debug, Clone, Copy)]
 pub struct SessionPrevMeta {
@@ -323,20 +346,74 @@ pub struct SessionPrevMeta {
     pub turn: u32,
     pub draw_len: usize,
     pub discard_len: usize,
-    pub actor_goal: Option<labyrinth_deck::CardId>,
+    pub goals: [Option<labyrinth_deck::CardId>; MAX_PLAYERS],
+}
+
+#[inline]
+fn capture_all_goals(state: &GameState) -> [Option<labyrinth_deck::CardId>; MAX_PLAYERS] {
+    let mut goals = [None; MAX_PLAYERS];
+    for p in &state.players {
+        goals[p.id as usize] = p.goal_card_id;
+    }
+    goals
+}
+
+/// Checks exact equality of all public state + `actor`'s private hand between a cached
+/// determinized MCTS node and the live `root_state` (~50ns, catches opponent goal swaps,
+/// board rotations, sanctuary/ward flags, sudden death, overdrive reshuffles, and caller edits).
+#[inline]
+fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> bool {
+    if a.phase != b.phase
+        || a.turn != b.turn
+        || a.active_player_index != b.active_player_index
+        || a.sudden_death != b.sudden_death
+        || a.turn_moved != b.turn_moved
+        || a.turn_played_card != b.turn_played_card
+        || a.turn_used_avatar != b.turn_used_avatar
+        || a.pending_hand_trim != b.pending_hand_trim
+        || a.bonus_move_steps != b.bonus_move_steps
+        || a.draw_pile.len() != b.draw_pile.len()
+        || a.discard_pile.len() != b.discard_pile.len()
+        || a.telemetry.reshuffles != b.telemetry.reshuffles
+        || a.telemetry.dead_ends != b.telemetry.dead_ends
+        || a.telemetry.voids != b.telemetry.voids
+        || a.players.len() != b.players.len()
+        || a.board != b.board
+    {
+        return false;
+    }
+    for (pa, pb) in a.players.iter().zip(b.players.iter()) {
+        if pa.id != pb.id
+            || pa.score != pb.score
+            || pa.goal_card_id != pb.goal_card_id
+            || pa.explorer != pb.explorer
+            || pa.avatar_ability != pb.avatar_ability
+            || pa.avatar_charges != pb.avatar_charges
+            || pa.ward_until_turn != pb.ward_until_turn
+            || pa.sabotage_immune_until_turn != pb.sabotage_immune_until_turn
+            || pa.perimeter_shield_coord != pb.perimeter_shield_coord
+            || pa.perimeter_shield_until_turn != pb.perimeter_shield_until_turn
+            || pa.perimeter_protects_inhabitants != pb.perimeter_protects_inhabitants
+            || pa.hand.len() != pb.hand.len()
+        {
+            return false;
+        }
+        if pa.id == actor && pa.hand != pb.hand {
+            return false;
+        }
+    }
+    true
 }
 
 impl SessionPrevMeta {
     #[inline]
     pub fn capture(state: &GameState) -> Self {
-        let actor = get_acting_player_index(state);
-        let actor_goal = actor.and_then(|pid| state.players[pid as usize].goal_card_id);
         Self {
-            actor,
+            actor: get_acting_player_index(state),
             turn: state.turn,
             draw_len: state.draw_pile.len(),
             discard_len: state.discard_pile.len(),
-            actor_goal,
+            goals: capture_all_goals(state),
         }
     }
 }
@@ -372,8 +449,8 @@ impl MctsSession {
             return;
         }
         if let Some(pid) = next_actor {
-            let next_goal = next_state.players[pid as usize].goal_card_id;
-            if prev.actor_goal != next_goal {
+            let next_goals = capture_all_goals(next_state);
+            if prev.goals != next_goals {
                 self.clear();
                 return;
             }
@@ -382,6 +459,7 @@ impl MctsSession {
                 let r = &t.nodes[t.root_idx];
                 if let Some(slot) = r.actions.iter().position(|&a| a == chosen_action)
                     && let Some(child_idx) = r.children[slot]
+                        && t.nodes[child_idx].auto_steps == 0
                         && t.nodes[child_idx].state.phase == next_state.phase {
                             t.root_idx = child_idx;
                             next_trees.push(t);
@@ -392,7 +470,7 @@ impl MctsSession {
             self.last_turn = next_state.turn;
             self.last_draw_len = next_state.draw_pile.len();
             self.last_discard_len = next_state.discard_pile.len();
-            self.last_goal = next_goal;
+            self.last_goals = next_goals;
         } else {
             self.clear();
         }
@@ -404,7 +482,7 @@ impl MctsSession {
             && self.last_turn == state.turn
             && self.last_draw_len == state.draw_pile.len()
             && self.last_discard_len == state.discard_pile.len()
-            && self.last_goal == state.players[actor as usize].goal_card_id
+            && self.last_goals == capture_all_goals(state)
     }
 }
 
@@ -577,9 +655,9 @@ fn select_index_from_weights(weights_in: &[f32], temperature: f32, rng_state: &m
 }
 
 #[inline]
-fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameState {
+fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameState, u8) {
     let Ok(mut next_state) = apply_action(parent_state, action) else {
-        return parent_state.clone();
+        return (parent_state.clone(), 0);
     };
     let mut auto_steps = 0u8;
     while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
@@ -614,7 +692,7 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> GameSta
             break;
         }
     }
-    next_state
+    (next_state, auto_steps)
 }
 
 #[inline]
@@ -699,9 +777,9 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
             child_idx
         } else {
             let action = nodes[root_idx].actions[first_slot];
-            let next_state = advance_forced_child(&nodes[root_idx].state, action);
+            let (next_state, auto_steps) = advance_forced_child(&nodes[root_idx].state, action);
             let new_idx = nodes.len();
-            nodes.push(MctsNode::new(next_state));
+            nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
             nodes[root_idx].children[first_slot] = Some(new_idx);
             new_idx
         };
@@ -723,9 +801,9 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
                 curr = next_idx;
             } else {
                 let action = nodes[curr].actions[best_slot];
-                let next_state = advance_forced_child(&nodes[curr].state, action);
+                let (next_state, auto_steps) = advance_forced_child(&nodes[curr].state, action);
                 let new_idx = nodes.len();
-                nodes.push(MctsNode::new(next_state));
+                nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
                 nodes[curr].children[best_slot] = Some(new_idx);
                 curr = new_idx;
                 path.push(curr);
@@ -756,15 +834,14 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
 
         for &leaf_idx in &unique_leaves {
             let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let sf = encode_state(&nodes[leaf_idx].state);
-            let af = encode_actions(&nodes[leaf_idx].state, &cand);
+            let (sf, af) = encode_state_and_actions(&nodes[leaf_idx].state, &cand);
             state_feats.push(sf);
             cand_lists.push(cand);
             action_vecs.push(af);
         }
         let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
 
-        for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
+        for ((&leaf_idx, cand), (ev, logits, priors)) in unique_leaves
             .iter()
             .zip(cand_lists)
             .zip(batch_out)
@@ -774,7 +851,9 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
                 .unwrap_or(nodes[leaf_idx].state.active_player_index);
             nodes[leaf_idx].actions = cand;
             nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].logits = logits;
             nodes[leaf_idx].priors = priors;
+            nodes[leaf_idx].eval_ego_v = ev;
             nodes[leaf_idx].expanded = true;
             evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
         }
@@ -820,9 +899,9 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
         child_idx
     } else {
         let action = nodes[root_idx].actions[first_slot];
-        let next_state = advance_forced_child(&nodes[root_idx].state, action);
+        let (next_state, auto_steps) = advance_forced_child(&nodes[root_idx].state, action);
         let new_idx = nodes.len();
-        nodes.push(MctsNode::new(next_state));
+        nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
         nodes[root_idx].children[first_slot] = Some(new_idx);
         new_idx
     };
@@ -871,9 +950,9 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             curr = next_idx;
         } else {
             let action = nodes[curr].actions[best_slot];
-            let next_state = advance_forced_child(&nodes[curr].state, action);
+            let (next_state, auto_steps) = advance_forced_child(&nodes[curr].state, action);
             let new_idx = nodes.len();
-            nodes.push(MctsNode::new(next_state));
+            nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
             nodes[curr].children[best_slot] = Some(new_idx);
             curr = new_idx;
             path.push(curr);
@@ -889,9 +968,8 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             return;
         };
         let cand = get_candidate_actions(&nodes[curr].state, rng_state);
-        let sf = encode_state(&nodes[curr].state);
-        let af = encode_actions(&nodes[curr].state, &cand);
-        let (ev, _, priors) = eval
+        let (sf, af) = encode_state_and_actions(&nodes[curr].state, &cand);
+        let (ev, logits, priors) = eval
             .eval_batch_owned(vec![sf], vec![af], n)
             .await
             .into_iter()
@@ -899,7 +977,9 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             .unwrap_or_else(|| uniform_eval_output(n, cand.len()));
         nodes[curr].actions = cand;
         nodes[curr].children = vec![None; nodes[curr].actions.len()];
+        nodes[curr].logits = logits;
         nodes[curr].priors = priors;
+        nodes[curr].eval_ego_v = ev;
         nodes[curr].expanded = true;
         ego_to_abs(&ev, leaf_actor, n)
     };
@@ -942,9 +1022,9 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             child_idx
         } else {
             let action = nodes[root_idx].actions[first_slot];
-            let next_state = advance_forced_child(&nodes[root_idx].state, action);
+            let (next_state, auto_steps) = advance_forced_child(&nodes[root_idx].state, action);
             let new_idx = nodes.len();
-            nodes.push(MctsNode::new(next_state));
+            nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
             nodes[root_idx].children[first_slot] = Some(new_idx);
             new_idx
         };
@@ -966,9 +1046,9 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
                 curr = next_idx;
             } else {
                 let action = nodes[curr].actions[best_slot];
-                let next_state = advance_forced_child(&nodes[curr].state, action);
+                let (next_state, auto_steps) = advance_forced_child(&nodes[curr].state, action);
                 let new_idx = nodes.len();
-                nodes.push(MctsNode::new(next_state));
+                nodes.push(MctsNode::new_with_auto_steps(next_state, auto_steps));
                 nodes[curr].children[best_slot] = Some(new_idx);
                 curr = new_idx;
                 path.push(curr);
@@ -994,15 +1074,14 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
 
         for &leaf_idx in &unique_leaves {
             let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let sf = encode_state(&nodes[leaf_idx].state);
-            let af = encode_actions(&nodes[leaf_idx].state, &cand);
+            let (sf, af) = encode_state_and_actions(&nodes[leaf_idx].state, &cand);
             state_feats.push(sf);
             cand_lists.push(cand);
             action_vecs.push(af);
         }
         let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
 
-        for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
+        for ((&leaf_idx, cand), (ev, logits, priors)) in unique_leaves
             .iter()
             .zip(cand_lists)
             .zip(batch_out)
@@ -1012,7 +1091,9 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
                 .unwrap_or(nodes[leaf_idx].state.active_player_index);
             nodes[leaf_idx].actions = cand;
             nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].logits = logits;
             nodes[leaf_idx].priors = priors;
+            nodes[leaf_idx].eval_ego_v = ev;
             nodes[leaf_idx].expanded = true;
             evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
         }
@@ -1068,7 +1149,8 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree) {
     let n = det_root.players.len();
     let k = root_actions.len();
-    if !cfg.use_gumbel && cfg.dirichlet_eps > 0.0 {
+    let applied_dirichlet = !cfg.use_gumbel && cfg.dirichlet_eps > 0.0;
+    if applied_dirichlet {
         add_dirichlet_noise(
             &mut root_priors,
             cfg.dirichlet_alpha,
@@ -1083,14 +1165,20 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         if !r.expanded || r.actions.len() != k {
             r.actions = root_actions.to_vec();
             r.children = vec![None; k];
+            r.logits = root_logits.to_vec();
             r.priors = root_priors;
+            r.eval_ego_v = ego_v;
+            r.noised_priors = applied_dirichlet;
             r.expanded = true;
             if r.visits == 0 {
                 r.visits = 1;
                 r.value_sum = ego_to_abs(&ego_v, root_actor, n);
             }
         } else {
+            r.logits = root_logits.to_vec();
             r.priors = root_priors;
+            r.eval_ego_v = ego_v;
+            r.noised_priors = applied_dirichlet;
         }
         (ct.nodes, ct.root_idx)
     } else {
@@ -1098,7 +1186,10 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         let mut root = MctsNode::new(det_root);
         root.actions = root_actions.to_vec();
         root.children = vec![None; k];
+        root.logits = root_logits.to_vec();
         root.priors = root_priors;
+        root.eval_ego_v = ego_v;
+        root.noised_priors = applied_dirichlet;
         root.expanded = true;
         root.visits = 1;
         root.value_sum = ego_to_abs(&ego_v, root_actor, n);
@@ -1288,38 +1379,133 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
 ) -> SearchResult {
     let n = root_state.players.len();
     let root_actor = get_acting_player_index(root_state).unwrap_or(root_state.active_player_index);
-    let root_actions = get_candidate_actions(root_state, rng_state);
 
-    // Tier 1 quick win: skip full state+action feature encoding on forced 1-action roots (~40-60% of steps!)
-    if root_actions.len() == 1 {
-        let mut eq = [0.0f32; MAX_PLAYERS];
-        for v in eq.iter_mut().take(n) {
-            *v = 1.0 / (n as f32);
+    // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
+    // automatically split the simulation budget across >= 8 independent determinizations so
+    // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
+    let is_blind_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
+        || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
+            let ps = root_state.card(played_card_id).powers;
+            ps.contains(&labyrinth_rules::types::Power::Luck)
+                || ps.contains(&labyrinth_rules::types::Power::Greed)
+        });
+
+    let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
+        if !is_blind_root && cfg.simulations > 0 && sess.matches_state(root_state, root_actor) {
+            std::mem::take(&mut sess.trees)
+                .into_iter()
+                .filter(|ct| {
+                    let r = &ct.nodes[ct.root_idx];
+                    r.auto_steps == 0
+                        && public_and_actor_state_eq(&r.state, root_state, root_actor)
+                })
+                .collect()
+        } else {
+            sess.clear();
+            Vec::new()
         }
-        return SearchResult {
-            chosen_action: root_actions[0],
-            state_feat: [0.0f32; STATE_DIM],
-            action_feats: Vec::new(),
-            visit_policy: vec![1.0],
-            root_value: eq,
-            root_actor,
-            kl_policy_prior: 0.0,
-            prior_top1_overthrown: false,
-            q_spread: 0.0,
+    } else {
+        Vec::new()
+    };
+
+    // Tier 2 MctsSession root-eval skip: when features aren't needed for training replay and the
+    // cached subtree's root was already expanded via a pure `auto_steps == 0` step on an identical
+    // public+actor state (with un-noised priors), reuse its exact `(actions, ego_v, logits, priors)`
+    // without re-encoding or spending a redundant GPU root eval!
+    let cached_root_eval = if !cfg.record_features && !is_blind_root && cfg.simulations > 0 {
+        reusable.iter().find_map(|ct| {
+            let r = &ct.nodes[ct.root_idx];
+            if r.expanded
+                && !r.noised_priors
+                && r.auto_steps == 0
+                && !r.actions.is_empty()
+                && r.logits.len() == r.actions.len()
+                && r.priors.len() == r.actions.len()
+            {
+                Some((
+                    r.actions.clone(),
+                    r.eval_ego_v,
+                    r.logits.clone(),
+                    r.priors.clone(),
+                ))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let (root_actions, root_state_feat, root_action_feats, ego_v, root_logits, root_priors) =
+        if let Some((acts, ev, logits, priors)) = cached_root_eval {
+            if acts.len() == 1 {
+                let mut eq = [0.0f32; MAX_PLAYERS];
+                for v in eq.iter_mut().take(n) {
+                    *v = 1.0 / (n as f32);
+                }
+                return SearchResult {
+                    chosen_action: acts[0],
+                    state_feat: [0.0f32; STATE_DIM],
+                    action_feats: Vec::new(),
+                    visit_policy: vec![1.0],
+                    root_value: eq,
+                    root_actor,
+                    kl_policy_prior: 0.0,
+                    prior_top1_overthrown: false,
+                    q_spread: 0.0,
+                };
+            }
+            (
+                acts,
+                [0.0f32; STATE_DIM],
+                Vec::new(),
+                ev,
+                logits,
+                priors,
+            )
+        } else {
+            let root_actions = get_candidate_actions(root_state, rng_state);
+            // Tier 1 quick win: skip full state+action feature encoding on forced 1-action roots (~40-60% of steps!)
+            if root_actions.len() == 1 {
+                let mut eq = [0.0f32; MAX_PLAYERS];
+                for v in eq.iter_mut().take(n) {
+                    *v = 1.0 / (n as f32);
+                }
+                return SearchResult {
+                    chosen_action: root_actions[0],
+                    state_feat: [0.0f32; STATE_DIM],
+                    action_feats: Vec::new(),
+                    visit_policy: vec![1.0],
+                    root_value: eq,
+                    root_actor,
+                    kl_policy_prior: 0.0,
+                    prior_top1_overthrown: false,
+                    q_spread: 0.0,
+                };
+            }
+
+            let (sf, af) = encode_state_and_actions(root_state, &root_actions);
+            let (ev, logits, priors, saved_sf, saved_af) = if cfg.record_features {
+                let root_s_arr = [sf];
+                let root_a_arr = [af.as_slice()];
+                let (ev, logits, priors) = eval
+                    .eval_batch(&root_s_arr, &root_a_arr, n)
+                    .await
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| uniform_eval_output(n, root_actions.len()));
+                (ev, logits, priors, sf, af)
+            } else {
+                let (ev, logits, priors) = eval
+                    .eval_batch_owned(vec![sf], vec![af], n)
+                    .await
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| uniform_eval_output(n, root_actions.len()));
+                (ev, logits, priors, [0.0f32; STATE_DIM], Vec::new())
+            };
+            (root_actions, saved_sf, saved_af, ev, logits, priors)
         };
-    }
-
-    let root_state_feat = encode_state(root_state);
-    let root_action_feats = encode_actions(root_state, &root_actions);
-
-    let root_s_arr = [root_state_feat];
-    let root_a_arr = [root_action_feats.as_slice()];
-    let (ego_v, root_logits, root_priors) = eval
-        .eval_batch(&root_s_arr, &root_a_arr, n)
-        .await
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| uniform_eval_output(n, root_actions.len()));
 
     // Policy-Only fast mode (Novice difficulty: 0 tree simulations)
     if cfg.simulations == 0 {
@@ -1338,15 +1524,6 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     }
 
     let k = root_actions.len();
-    // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
-    // automatically split the simulation budget across >= 8 independent determinizations so
-    // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
-    let is_blind_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
-        || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
-            let ps = root_state.card(played_card_id).powers;
-            ps.contains(&labyrinth_rules::types::Power::Luck)
-                || ps.contains(&labyrinth_rules::types::Power::Greed)
-        });
     let mut eff_cfg = *cfg;
     let dets = if is_blind_root && cfg.simulations >= 16 && cfg.determinizations < 8 {
         let d = 8usize;
@@ -1359,17 +1536,6 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let mut agg_visits = vec![0.0f32; k];
     let mut agg_q_sum = vec![0.0f32; k];
     let mut agg_q_cnt = vec![0.0f32; k];
-
-    let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
-        if !is_blind_root && sess.matches_state(root_state, root_actor) {
-            std::mem::take(&mut sess.trees)
-        } else {
-            sess.clear();
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
 
     let mut new_trees = Vec::with_capacity(dets);
     let mut agg_root_abs_val = [0.0f32; MAX_PLAYERS];
@@ -1428,7 +1594,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             sess.last_turn = root_state.turn;
             sess.last_draw_len = root_state.draw_pile.len();
             sess.last_discard_len = root_state.discard_pile.len();
-            sess.last_goal = root_state.players[root_actor as usize].goal_card_id;
+            sess.last_goals = capture_all_goals(root_state);
         }
     }
 

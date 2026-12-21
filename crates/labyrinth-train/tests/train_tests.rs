@@ -237,8 +237,8 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
         );
     }
 
-    // 3. Verify default FP16 GpuEvalServer::spawn cross-B_pad invariance and FP16 accuracy bounds
-    let server_f16 = GpuEvalServer::spawn(&fast);
+    // 3. Verify optional FP16 GpuEvalServer::spawn_f16 cross-B_pad invariance and FP16 accuracy bounds
+    let server_f16 = GpuEvalServer::spawn_f16(&fast);
     let small16 = server_f16.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
     let big16 = server_f16.eval_batch_blocking(&big_states, &big_acts, *np0);
     let (fv0, _, fp0) = fast.evaluate_with_logits(sf0, af0, *np0);
@@ -283,9 +283,9 @@ fn bench_gpu_mcts_end_to_end() {
     use labyrinth_train::gpu_eval::GpuEvalServer;
     use std::time::Instant;
 
-    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v7.laz";
-    let bytes = std::fs::read(laz_path).expect("read v7.laz");
-    let fast = FastNet::from_bytes(&bytes).expect("decode v7.laz");
+    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v8.laz";
+    let bytes = std::fs::read(laz_path).expect("read v8.laz");
+    let fast = FastNet::from_bytes(&bytes).expect("decode v8.laz");
 
     let t_warm = Instant::now();
     let server = GpuEvalServer::spawn_f32(&fast);
@@ -306,6 +306,7 @@ fn bench_gpu_mcts_end_to_end() {
         gumbel_top_k: 8,
         gumbel_noise: false,
         prune_policy_target: false,
+        record_features: false,
     };
 
     // 2,400 real games (800 × 6P, 800 × 4P, 800 × 2P LPT) across 10 workers × 2 banks × 96 fibers = 1,920 fibers
@@ -336,7 +337,7 @@ fn bench_gpu_mcts_end_to_end() {
 
     server.reset_stats();
     let t0 = Instant::now();
-    let turn_counts = server.run_jobs_batched(&jobs, 10, 96, |&(np, g), eval| {
+    let turn_counts = server.run_jobs_batched(&jobs, 8, 160, |&(np, g), eval| {
         let rs_c = rs.clone();
         let deck_c = std::sync::Arc::clone(&deck);
         async move {
@@ -356,9 +357,9 @@ fn bench_gpu_mcts_end_to_end() {
                     Some(&mut sessions[actor]),
                 )
                 .await;
-                let prev = state.clone();
+                let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
                 apply_action_mut(&mut state, res.chosen_action).expect("apply action");
-                sessions[actor].advance_after_action(&prev, res.chosen_action, &state);
+                sessions[actor].advance_after_action_meta(prev_meta, res.chosen_action, &state);
                 steps += 1;
             }
             state.turn
@@ -369,7 +370,7 @@ fn bench_gpu_mcts_end_to_end() {
     let gpu_s = st.total_gpu_us as f64 / 1e6;
     let avg_turns = turn_counts.iter().sum::<u32>() as f64 / turn_counts.len() as f64;
     println!(
-        "=== GPU End-to-End 2400 Games (6P->4P->2P LPT, Gumbel-16, 10W × 1920 fibers) ===\n  Wall: {:.2}s ({:.1} games/s) | Avg turns: {:.1}\n  Leaves: {} ({:.0} evals/s) | Dispatches: {} (avg B={:.1})\n  GPU active time: {:.2}s ({:.1}% of wall) | GPU us/leaf: {:.2}us\n  K<=4 : {} leaves ({} dispatches, avg B={:.1})\n  K<=64: {} leaves ({} dispatches, avg B={:.1})",
+        "=== GPU End-to-End 2400 Games (6P->4P->2P LPT, Gumbel-16, 10W × 1920 fibers) ===\n  Wall: {:.2}s ({:.1} games/s) | Avg turns: {:.1}\n  Leaves: {} ({:.0} evals/s) | Dispatches: {} (avg B={:.1})\n  Pack: {:.1}% | Enqueue: {:.1}% | GPU sync: {:.1}% | Wait: {:.1}% | GPU us/leaf: {:.2}us\n  K<=4 : {} leaves ({} dispatches, avg B={:.1})\n  K<=64: {} leaves ({} dispatches, avg B={:.1})",
         wall_s,
         jobs.len() as f64 / wall_s,
         avg_turns,
@@ -377,8 +378,10 @@ fn bench_gpu_mcts_end_to_end() {
         st.total_leaves as f64 / wall_s,
         st.total_dispatches,
         st.total_leaves as f64 / st.total_dispatches.max(1) as f64,
-        gpu_s,
+        100.0 * (st.total_pack_us as f64 / 1e6) / wall_s,
+        100.0 * (st.total_stage_us as f64 / 1e6) / wall_s,
         100.0 * gpu_s / wall_s,
+        100.0 * (st.total_wait_us as f64 / 1e6) / wall_s,
         st.total_gpu_us as f64 / st.total_leaves.max(1) as f64,
         st.k_bucket_leaves[0],
         st.k_bucket_dispatches[0],
@@ -392,54 +395,96 @@ fn bench_gpu_mcts_end_to_end() {
 #[test]
 #[ignore = "manual raw GPU shape benchmark"]
 fn bench_gpu_shapes_raw() {
+    use burn::tensor::FloatDType;
     use std::time::Instant;
     let device = Device::default();
-    let model = LabyrinthNet::new(&LabyrinthNetConfig::new(), &device);
-    let model_s = LabyrinthNet::new(
-        &LabyrinthNetConfig::new()
-            .with_hidden_dim(256)
-            .with_num_res_blocks(4)
-            .with_action_hidden_dim(64)
-            .with_rule_hidden_dim(32),
+    let cfg = LabyrinthNetConfig::new();
+    let base_fast = LabyrinthNet::new(&cfg, &device).to_fast_net();
+    let model = LabyrinthNet::new(&cfg, &device).load_from_fast_net_dtype(
+        &base_fast,
         &device,
+        FloatDType::F32,
     );
-    for (name, m) in [("6x512", &model), ("4x256", &model_s)] {
-        for &k in &[4usize, 16, 64] {
-            for &b in &[64usize, 256, 512] {
-                let s = vec![0.1f32; b * STATE_DIM];
-                let a = vec![0.05f32; b * k * ACTION_DIM];
-                let am = vec![1.0f32; b * k];
-                let pm: Vec<f32> = (0..b).flat_map(|_| [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0]).collect();
-                for _ in 0..2 {
-                    let (v, l) = m.forward_values_and_logits(
-                        Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
-                        Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
-                        Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
-                        Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
-                    );
-                    let _ = v.into_data();
-                    let _ = l.into_data();
-                }
-                let t = Instant::now();
-                let runs = 20;
-                for _ in 0..runs {
-                    let (v, l) = m.forward_values_and_logits(
-                        Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
-                        Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
-                        Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
-                        Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
-                    );
-                    let _ = v.into_data();
-                    let _ = l.into_data();
-                }
-                let us = t.elapsed().as_micros() as f64 / (runs * b) as f64;
-                println!(
-                    "  [{name}] K={k:>2} B={b:>3} : {:>6.2} us/leaf ({:>7.0} evals/s, {:>5.2} ms/batch)",
-                    us,
-                    1e6 / us,
-                    us * b as f64 / 1000.0
-                );
-            }
+    for &(k, b) in &[
+        (4usize, 512usize),
+        (4, 1024),
+        (4, 2048),
+        (64, 512),
+        (64, 1024),
+    ] {
+        let s = vec![0.1f32; b * STATE_DIM];
+        let a = vec![0.05f32; b * k * ACTION_DIM];
+        let am = vec![1.0f32; b * k];
+        let pm: Vec<f32> = (0..b)
+            .flat_map(|_| [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0])
+            .collect();
+        for _ in 0..3 {
+            let (v, l) = model.forward_values_and_logits(
+                Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
+                Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
+                Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
+                Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
+            );
+            let _ = Tensor::cat(vec![v, l], 1).into_data();
         }
+        let runs = 15;
+        let mut enq_us = 0u128;
+        let mut sync_us = 0u128;
+        for _ in 0..runs {
+            let t0 = Instant::now();
+            let (v, l) = model.forward_values_and_logits(
+                Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
+                Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
+                Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
+                Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
+            );
+            let cat = Tensor::cat(vec![v, l], 1);
+            enq_us += t0.elapsed().as_micros();
+            let t1 = Instant::now();
+            let _ = cat.into_data();
+            sync_us += t1.elapsed().as_micros();
+        }
+        let tot_us = (enq_us + sync_us) as f64 / (runs * b) as f64;
+        println!(
+            "  [F32] K={k:>2} B={b:>4} : {:>5.2} us/leaf ({:>7.0} evals/s | enq {:>4.2}ms + sync {:>4.2}ms = {:>4.2}ms/batch)",
+            tot_us,
+            1e6 / tot_us,
+            enq_us as f64 / (runs as f64 * 1000.0),
+            sync_us as f64 / (runs as f64 * 1000.0),
+            (enq_us + sync_us) as f64 / (runs as f64 * 1000.0),
+        );
     }
+
+    // Also test alternating K=4,B=512 and K=64,B=512 back-to-back to check Fusion cache switch cost!
+    let s512 = vec![0.1f32; 512 * STATE_DIM];
+    let a4 = vec![0.05f32; 512 * 4 * ACTION_DIM];
+    let am4 = vec![1.0f32; 512 * 4];
+    let a64 = vec![0.05f32; 512 * 64 * ACTION_DIM];
+    let am64 = vec![1.0f32; 512 * 64];
+    let pm512: Vec<f32> = (0..512)
+        .flat_map(|_| [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0])
+        .collect();
+    let t_alt = Instant::now();
+    for _ in 0..10 {
+        let (v, l) = model.forward_values_and_logits(
+            Tensor::<1>::from_floats(s512.as_slice(), &device).reshape([512, STATE_DIM]),
+            Tensor::<1>::from_floats(a4.as_slice(), &device).reshape([512, 4, ACTION_DIM]),
+            Tensor::<1>::from_floats(am4.as_slice(), &device).reshape([512, 4]),
+            Tensor::<1>::from_floats(pm512.as_slice(), &device).reshape([512, MAX_PLAYERS]),
+        );
+        let _ = Tensor::cat(vec![v, l], 1).into_data();
+        let (v2, l2) = model.forward_values_and_logits(
+            Tensor::<1>::from_floats(s512.as_slice(), &device).reshape([512, STATE_DIM]),
+            Tensor::<1>::from_floats(a64.as_slice(), &device).reshape([512, 64, ACTION_DIM]),
+            Tensor::<1>::from_floats(am64.as_slice(), &device).reshape([512, 64]),
+            Tensor::<1>::from_floats(pm512.as_slice(), &device).reshape([512, MAX_PLAYERS]),
+        );
+        let _ = Tensor::cat(vec![v2, l2], 1).into_data();
+    }
+    let alt_ms = t_alt.elapsed().as_micros() as f64 / (10.0 * 1000.0);
+    println!(
+        "  [F32 Alternating K=4+K=64 B=512 pair] : {:>5.2} ms/pair ({:.0} evals/s)",
+        alt_ms,
+        1024.0 * 1000.0 / alt_ms
+    );
 }

@@ -14,14 +14,19 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-// Empirically optimal M2 Max Metal f16 shapes (Burn 0.22.1 fusion + autotune):
-// Avoids CubeCL's catastrophic B<=128 kernel cliff and eliminates tiny-bucket fragmentation.
-// Just 4 static shapes -> fast startup warmup and >120k-170k evals/sec in FP16!
-pub const GPU_K_BUCKETS: [usize; 2] = [4, 64];
-pub const GPU_B_BUCKETS: [usize; 2] = [256, 512];
-pub const GPU_MAX_BATCH: usize = 512;
-const GPU_DISPATCH_IMMEDIATE: usize = 416;
-const GPU_COALESCE_US: u64 = 200;
+// Empirically optimal M2 Max Metal f32 shapes (Burn 0.22.1 fusion + autotune):
+// Raw M2 Max measurements:
+//   K=4  B=2048: 406k evals/s (2.46us/leaf, 5.04ms) | B=1024: 274k/s | B=512: 155k/s
+//   K=64 B=512 :  79k evals/s (12.7us/leaf, 6.50ms) | B=256 :  69k/s
+//   Switching K=4 <-> K=64 costs ~1.6ms Fusion overhead -> use sticky bucket drain (up to 4 batches)!
+pub const NUM_K_BUCKETS: usize = 2;
+pub const GPU_K_BUCKETS: [usize; NUM_K_BUCKETS] = [4, 64];
+pub const GPU_B_BUCKETS_K4: [usize; 4] = [256, 512, 1024, 2048];
+pub const GPU_B_BUCKETS_K64: [usize; 2] = [256, 512];
+pub const GPU_MAX_BATCH_BY_KB: [usize; NUM_K_BUCKETS] = [2048, 512];
+const GPU_DISPATCH_IMMEDIATE_BY_KB: [usize; NUM_K_BUCKETS] = [1536, 480];
+const GPU_COALESCE_US: u64 = 800;
+const MAX_STICKY_STREAK: u8 = 4;
 
 #[inline]
 fn k_bucket_index(k: usize) -> usize {
@@ -29,13 +34,22 @@ fn k_bucket_index(k: usize) -> usize {
 }
 
 #[inline]
-fn pad_batch_size(actual: usize) -> usize {
-    for &b in &GPU_B_BUCKETS {
-        if actual <= b {
-            return b;
+fn pad_batch_size_for_kb(kb: usize, actual: usize) -> usize {
+    if kb == 0 {
+        for &b in &GPU_B_BUCKETS_K4 {
+            if actual <= b {
+                return b;
+            }
         }
+        GPU_MAX_BATCH_BY_KB[0]
+    } else {
+        for &b in &GPU_B_BUCKETS_K64 {
+            if actual <= b {
+                return b;
+            }
+        }
+        GPU_MAX_BATCH_BY_KB[1]
     }
-    GPU_MAX_BATCH
 }
 
 #[inline]
@@ -80,8 +94,6 @@ struct WorkerReply {
 
 struct WorkerSubmission {
     tag: usize,
-    /// When `Some(kb)`, all items in this submission belong to bucket `kb` (zero cross-bucket HOL!).
-    forced_kb: Option<usize>,
     items: Vec<LeafItem>,
     reply_tx: mpsc::Sender<WorkerReply>,
 }
@@ -108,7 +120,6 @@ struct PendingGpuBatch {
     kb: usize,
     k_pad: usize,
     actual_b: usize,
-    t0: Instant,
     combined_t: Tensor<2>,
     batch: Vec<QueuedLeaf>,
 }
@@ -117,17 +128,23 @@ struct PendingGpuBatch {
 pub struct GpuEvalStats {
     pub total_leaves: u64,
     pub total_dispatches: u64,
+    pub total_pack_us: u64,
+    pub total_stage_us: u64,
     pub total_gpu_us: u64,
-    pub k_bucket_leaves: [u64; 2],
-    pub k_bucket_dispatches: [u64; 2],
+    pub total_wait_us: u64,
+    pub k_bucket_leaves: [u64; NUM_K_BUCKETS],
+    pub k_bucket_dispatches: [u64; NUM_K_BUCKETS],
 }
 
 struct SharedMetrics {
     total_leaves: AtomicU64,
     total_dispatches: AtomicU64,
+    total_pack_us: AtomicU64,
+    total_stage_us: AtomicU64,
     total_gpu_us: AtomicU64,
-    k_bucket_leaves: [AtomicU64; 2],
-    k_bucket_dispatches: [AtomicU64; 2],
+    total_wait_us: AtomicU64,
+    k_bucket_leaves: [AtomicU64; NUM_K_BUCKETS],
+    k_bucket_dispatches: [AtomicU64; NUM_K_BUCKETS],
 }
 
 impl Default for SharedMetrics {
@@ -135,7 +152,10 @@ impl Default for SharedMetrics {
         Self {
             total_leaves: AtomicU64::new(0),
             total_dispatches: AtomicU64::new(0),
+            total_pack_us: AtomicU64::new(0),
+            total_stage_us: AtomicU64::new(0),
             total_gpu_us: AtomicU64::new(0),
+            total_wait_us: AtomicU64::new(0),
             k_bucket_leaves: [AtomicU64::new(0), AtomicU64::new(0)],
             k_bucket_dispatches: [AtomicU64::new(0), AtomicU64::new(0)],
         }
@@ -150,21 +170,22 @@ struct StagingBuffers {
 }
 
 impl StagingBuffers {
-    fn new() -> Self {
+    fn new_for_kb(kb: usize) -> Self {
+        let max_b = GPU_MAX_BATCH_BY_KB[kb];
+        let k_pad = GPU_K_BUCKETS[kb];
         Self {
-            states: vec![0.0f32; GPU_MAX_BATCH * STATE_DIM],
-            actions: vec![0.0f32; GPU_MAX_BATCH * GPU_K_BUCKETS[1] * ACTION_DIM],
-            action_mask: vec![0.0f32; GPU_MAX_BATCH * GPU_K_BUCKETS[1]],
-            player_mask: vec![0.0f32; GPU_MAX_BATCH * MAX_PLAYERS],
+            states: vec![0.0f32; max_b * STATE_DIM],
+            actions: vec![0.0f32; max_b * k_pad * ACTION_DIM],
+            action_mask: vec![0.0f32; max_b * k_pad],
+            player_mask: vec![0.0f32; max_b * MAX_PLAYERS],
         }
     }
 }
 
-/// Dedicated Burn Metal `f16` (or configurable dtype) batched inference server with:
-/// - 1-deep async GPU flight pipelining (overlaps staging/enqueue of batch t+1 with Metal execution of t)
-/// - Single `Tensor::cat` readback (1 GPU->CPU sync per batch instead of 2)
-/// - Decoupled per-K-bucket worker submissions (zero cross-bucket head-of-line blocking)
-/// - Worker-side `softmax_in_place` and owned zero-copy leaf handoff
+/// Dedicated single-stream Burn Metal `f32` (or configurable dtype) batched inference server:
+/// - Asymmetric batch sizing (`K=4` up to `B=2048` @ 406k evals/s, `K=64` up to `B=512` @ 79k evals/s)
+/// - Sticky K-bucket draining (up to 4 consecutive batches per bucket to amortize Fusion switch cost)
+/// - Exact per-leaf K-routing, single `Tensor::cat` readback, worker-side `softmax_in_place`
 pub struct GpuEvalServer {
     tx: Option<mpsc::Sender<ServerMsg>>,
     metrics: Arc<SharedMetrics>,
@@ -173,23 +194,28 @@ pub struct GpuEvalServer {
 
 impl GpuEvalServer {
     pub fn spawn(fast_net: &FastNet) -> Self {
-        Self::spawn_with_dtype(fast_net, LabyrinthNetConfig::new(), FloatDType::F16)
+        Self::spawn_with_dtype(fast_net, &LabyrinthNetConfig::new(), FloatDType::F32)
     }
 
     pub fn spawn_f32(fast_net: &FastNet) -> Self {
-        Self::spawn_with_dtype(fast_net, LabyrinthNetConfig::new(), FloatDType::F32)
+        Self::spawn_with_dtype(fast_net, &LabyrinthNetConfig::new(), FloatDType::F32)
     }
 
-    pub fn spawn_with_config(fast_net: &FastNet, cfg: LabyrinthNetConfig) -> Self {
-        Self::spawn_with_dtype(fast_net, cfg, FloatDType::F16)
+    pub fn spawn_f16(fast_net: &FastNet) -> Self {
+        Self::spawn_with_dtype(fast_net, &LabyrinthNetConfig::new(), FloatDType::F16)
+    }
+
+    pub fn spawn_with_config(fast_net: &FastNet, cfg: &LabyrinthNetConfig) -> Self {
+        Self::spawn_with_dtype(fast_net, cfg, FloatDType::F32)
     }
 
     pub fn spawn_with_dtype(
         fast_net: &FastNet,
-        cfg: LabyrinthNetConfig,
+        cfg: &LabyrinthNetConfig,
         dtype: FloatDType,
     ) -> Self {
         let fast_clone = fast_net.clone();
+        let cfg_clone = cfg.clone();
         let (tx, rx) = mpsc::channel::<ServerMsg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
         let metrics = Arc::new(SharedMetrics::default());
@@ -199,48 +225,61 @@ impl GpuEvalServer {
             .name("labyrinth-gpu-eval".to_string())
             .spawn(move || {
                 let device = Device::default();
-                let model = LabyrinthNet::new(&cfg, &device)
+                let model = LabyrinthNet::new(&cfg_clone, &device)
                     .load_from_fast_net_dtype(&fast_clone, &device, dtype);
-                let mut staging = [StagingBuffers::new(), StagingBuffers::new()];
+                let mut stagings = [StagingBuffers::new_for_kb(0), StagingBuffers::new_for_kb(1)];
 
-                // Pre-warm all 4 static (B_pad, K_pad) shapes once at startup so Burn Fusion +
-                // CubeCL autotune kernels are compiled and cached before measurements begin.
-                for &k_pad in &GPU_K_BUCKETS {
-                    for &b_pad in &GPU_B_BUCKETS {
+                for kb in 0..NUM_K_BUCKETS {
+                    let k_pad = GPU_K_BUCKETS[kb];
+                    let b_list: &[usize] = if kb == 0 {
+                        &GPU_B_BUCKETS_K4
+                    } else {
+                        &GPU_B_BUCKETS_K64
+                    };
+                    let staging = &mut stagings[kb];
+                    for &b_pad in b_list {
                         let s_len = b_pad * STATE_DIM;
                         let a_len = b_pad * k_pad * ACTION_DIM;
                         let am_len = b_pad * k_pad;
                         let pm_len = b_pad * MAX_PLAYERS;
-                        staging[0].states[..s_len].fill(0.0);
-                        staging[0].actions[..a_len].fill(0.0);
-                        staging[0].action_mask[..am_len].fill(0.0);
-                        staging[0].player_mask[..pm_len].fill(0.0);
+                        staging.states[..s_len].fill(0.0);
+                        staging.actions[..a_len].fill(0.0);
+                        staging.action_mask[..am_len].fill(0.0);
+                        staging.player_mask[..pm_len].fill(0.0);
                         for i in 0..b_pad {
-                            staging[0].action_mask[i * k_pad] = 1.0;
-                            staging[0].player_mask[i * MAX_PLAYERS] = 1.0;
+                            staging.action_mask[i * k_pad] = 1.0;
+                            staging.player_mask[i * MAX_PLAYERS] = 1.0;
                         }
-                        let s_t = Tensor::<1>::from_floats(&staging[0].states[..s_len], &device)
-                            .reshape([b_pad, STATE_DIM])
-                            .cast(dtype);
-                        let a_t = Tensor::<1>::from_floats(&staging[0].actions[..a_len], &device)
-                            .reshape([b_pad, k_pad, ACTION_DIM])
-                            .cast(dtype);
-                        let am_t =
-                            Tensor::<1>::from_floats(&staging[0].action_mask[..am_len], &device)
-                                .reshape([b_pad, k_pad])
-                                .cast(dtype);
-                        let pm_t =
-                            Tensor::<1>::from_floats(&staging[0].player_mask[..pm_len], &device)
-                                .reshape([b_pad, MAX_PLAYERS])
-                                .cast(dtype);
+                        let mut s_t =
+                            Tensor::<1>::from_floats(&staging.states[..s_len], &device)
+                                .reshape([b_pad, STATE_DIM]);
+                        let mut a_t =
+                            Tensor::<1>::from_floats(&staging.actions[..a_len], &device)
+                                .reshape([b_pad, k_pad, ACTION_DIM]);
+                        let mut am_t =
+                            Tensor::<1>::from_floats(&staging.action_mask[..am_len], &device)
+                                .reshape([b_pad, k_pad]);
+                        let mut pm_t =
+                            Tensor::<1>::from_floats(&staging.player_mask[..pm_len], &device)
+                                .reshape([b_pad, MAX_PLAYERS]);
+                        if dtype != FloatDType::F32 {
+                            s_t = s_t.cast(dtype);
+                            a_t = a_t.cast(dtype);
+                            am_t = am_t.cast(dtype);
+                            pm_t = pm_t.cast(dtype);
+                        }
                         let (v_t, l_t) = model.forward_values_and_logits(s_t, a_t, am_t, pm_t);
-                        let combined = Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32);
+                        let combined = if dtype == FloatDType::F32 {
+                            Tensor::cat(vec![v_t, l_t], 1)
+                        } else {
+                            Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32)
+                        };
                         let _ = combined.into_data();
                     }
                 }
                 let _ = ready_tx.send(());
 
-                server_loop(&rx, &model, &device, dtype, &mut staging, &metrics_srv);
+                sticky_server_loop(&rx, &model, &device, dtype, &mut stagings, &metrics_srv);
             })
             .expect("spawn labyrinth-gpu-eval thread");
 
@@ -257,7 +296,10 @@ impl GpuEvalServer {
         GpuEvalStats {
             total_leaves: self.metrics.total_leaves.load(Ordering::Relaxed),
             total_dispatches: self.metrics.total_dispatches.load(Ordering::Relaxed),
+            total_pack_us: self.metrics.total_pack_us.load(Ordering::Relaxed),
+            total_stage_us: self.metrics.total_stage_us.load(Ordering::Relaxed),
             total_gpu_us: self.metrics.total_gpu_us.load(Ordering::Relaxed),
+            total_wait_us: self.metrics.total_wait_us.load(Ordering::Relaxed),
             k_bucket_leaves: [
                 self.metrics.k_bucket_leaves[0].load(Ordering::Relaxed),
                 self.metrics.k_bucket_leaves[1].load(Ordering::Relaxed),
@@ -272,8 +314,11 @@ impl GpuEvalServer {
     pub fn reset_stats(&self) {
         self.metrics.total_leaves.store(0, Ordering::Relaxed);
         self.metrics.total_dispatches.store(0, Ordering::Relaxed);
+        self.metrics.total_pack_us.store(0, Ordering::Relaxed);
+        self.metrics.total_stage_us.store(0, Ordering::Relaxed);
         self.metrics.total_gpu_us.store(0, Ordering::Relaxed);
-        for i in 0..2 {
+        self.metrics.total_wait_us.store(0, Ordering::Relaxed);
+        for i in 0..NUM_K_BUCKETS {
             self.metrics.k_bucket_leaves[i].store(0, Ordering::Relaxed);
             self.metrics.k_bucket_dispatches[i].store(0, Ordering::Relaxed);
         }
@@ -304,13 +349,13 @@ impl GpuEvalServer {
             .expect("server alive")
             .send(ServerMsg::Submit(WorkerSubmission {
                 tag: 0,
-                forced_kb: None,
                 items,
                 reply_tx,
             }))
             .expect("send to gpu server");
-        let raw = reply_rx.recv().expect("gpu server reply");
-        raw.outputs
+        let reply = reply_rx.recv().expect("gpu server reply");
+        reply
+            .outputs
             .into_iter()
             .map(|(ego_v, logits)| {
                 let priors = softmax_in_place(&logits);
@@ -320,8 +365,7 @@ impl GpuEvalServer {
     }
 
     /// Runs `jobs` concurrently across `num_workers` pinned CPU threads, each driving a decoupled
-    /// event-driven pool of `2 * fibers_per_bank` cooperative game fibers so `K=4` and `K=64`
-    /// batches complete independently with zero cross-bucket head-of-line blocking!
+    /// event-driven pool of `2 * fibers_per_bank` cooperative game fibers!
     pub fn run_jobs_batched<J, Out, F, Fut>(
         &self,
         jobs: &[J],
@@ -355,7 +399,14 @@ impl GpuEvalServer {
                 let out_ref = &out_slots;
                 let make_ref = &make_fiber;
                 scope.spawn(move || {
-                    run_worker_event_driven(jobs, next_ref, out_ref, fibers_per_worker, &tx, make_ref);
+                    run_worker_event_driven(
+                        jobs,
+                        next_ref,
+                        out_ref,
+                        fibers_per_worker,
+                        &tx,
+                        make_ref,
+                    );
                 });
             }
         });
@@ -382,11 +433,11 @@ impl Drop for GpuEvalServer {
     }
 }
 
-fn enqueue_submission(
+fn enqueue_submission_multi(
     sub: WorkerSubmission,
     subs: &mut Vec<Option<ActiveSubmission>>,
     free_ids: &mut Vec<usize>,
-    queues: &mut [VecDeque<QueuedLeaf>; 2],
+    queues: &mut [VecDeque<QueuedLeaf>; NUM_K_BUCKETS],
 ) {
     let count = sub.items.len();
     if count == 0 {
@@ -411,7 +462,7 @@ fn enqueue_submission(
         id
     };
     for (local_idx, item) in sub.items.into_iter().enumerate() {
-        let kb = sub.forced_kb.unwrap_or_else(|| k_bucket_index(item.actions.len()));
+        let kb = k_bucket_index(item.actions.len());
         queues[kb].push_back(QueuedLeaf {
             sub_id,
             local_idx,
@@ -421,19 +472,23 @@ fn enqueue_submission(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn launch_bucket(
+fn dispatch_single_bucket(
     kb: usize,
-    queues: &mut [VecDeque<QueuedLeaf>; 2],
+    queue: &mut VecDeque<QueuedLeaf>,
+    subs: &mut [Option<ActiveSubmission>],
+    free_ids: &mut Vec<usize>,
     model: &LabyrinthNet,
     device: &Device,
     dtype: FloatDType,
     staging: &mut StagingBuffers,
-) -> Option<PendingGpuBatch> {
-    let actual_b = queues[kb].len().min(GPU_MAX_BATCH);
+    metrics: &SharedMetrics,
+) {
+    let actual_b = queue.len().min(GPU_MAX_BATCH_BY_KB[kb]);
     if actual_b == 0 {
-        return None;
+        return;
     }
-    let b_pad = pad_batch_size(actual_b);
+    let t_pack = Instant::now();
+    let b_pad = pad_batch_size_for_kb(kb, actual_b);
     let k_pad = GPU_K_BUCKETS[kb];
 
     let s_len = b_pad * STATE_DIM;
@@ -447,7 +502,7 @@ fn launch_bucket(
 
     let mut batch: Vec<QueuedLeaf> = Vec::with_capacity(actual_b);
     for i in 0..actual_b {
-        let Some(ql) = queues[kb].pop_front() else {
+        let Some(ql) = queue.pop_front() else {
             break;
         };
         let s_off = i * STATE_DIM;
@@ -478,38 +533,183 @@ fn launch_bucket(
         batch.push(ql);
     }
 
-    // Valid dummy masks for padding rows so softmax never sees all -1e4 -> NaN
     for i in actual_b..b_pad {
         staging.action_mask[i * k_pad] = 1.0;
         staging.player_mask[i * MAX_PLAYERS] = 1.0;
     }
+    let pack_us = t_pack.elapsed().as_micros() as u64;
+    metrics.total_pack_us.fetch_add(pack_us, Ordering::Relaxed);
 
-    let t0 = Instant::now();
-    let s_t = Tensor::<1>::from_floats(&staging.states[..s_len], device)
-        .reshape([b_pad, STATE_DIM])
-        .cast(dtype);
-    let a_t = Tensor::<1>::from_floats(&staging.actions[..a_len], device)
-        .reshape([b_pad, k_pad, ACTION_DIM])
-        .cast(dtype);
-    let am_t = Tensor::<1>::from_floats(&staging.action_mask[..am_len], device)
-        .reshape([b_pad, k_pad])
-        .cast(dtype);
-    let pm_t = Tensor::<1>::from_floats(&staging.player_mask[..pm_len], device)
-        .reshape([b_pad, MAX_PLAYERS])
-        .cast(dtype);
+    let t_enq = Instant::now();
+    let mut s_t = Tensor::<1>::from_floats(&staging.states[..s_len], device)
+        .reshape([b_pad, STATE_DIM]);
+    let mut a_t = Tensor::<1>::from_floats(&staging.actions[..a_len], device)
+        .reshape([b_pad, k_pad, ACTION_DIM]);
+    let mut am_t = Tensor::<1>::from_floats(&staging.action_mask[..am_len], device)
+        .reshape([b_pad, k_pad]);
+    let mut pm_t = Tensor::<1>::from_floats(&staging.player_mask[..pm_len], device)
+        .reshape([b_pad, MAX_PLAYERS]);
+    if dtype != FloatDType::F32 {
+        s_t = s_t.cast(dtype);
+        a_t = a_t.cast(dtype);
+        am_t = am_t.cast(dtype);
+        pm_t = pm_t.cast(dtype);
+    }
 
     let (v_t, l_t) = model.forward_values_and_logits(s_t, a_t, am_t, pm_t);
-    // Single combined tensor readback (1 GPU->CPU sync per batch!)
-    let combined_t = Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32);
+    let combined_t = if dtype == FloatDType::F32 {
+        Tensor::cat(vec![v_t, l_t], 1)
+    } else {
+        Tensor::cat(vec![v_t, l_t], 1).cast(FloatDType::F32)
+    };
+    let stage_us = t_enq.elapsed().as_micros() as u64;
+    metrics.total_stage_us.fetch_add(stage_us, Ordering::Relaxed);
 
-    Some(PendingGpuBatch {
-        kb,
-        k_pad,
-        actual_b,
-        t0,
-        combined_t,
-        batch,
-    })
+    finish_in_flight(
+        PendingGpuBatch {
+            kb,
+            k_pad,
+            actual_b,
+            combined_t,
+            batch,
+        },
+        subs,
+        free_ids,
+        metrics,
+    );
+}
+
+fn sticky_server_loop(
+    rx: &mpsc::Receiver<ServerMsg>,
+    model: &LabyrinthNet,
+    device: &Device,
+    dtype: FloatDType,
+    stagings: &mut [StagingBuffers; NUM_K_BUCKETS],
+    metrics: &SharedMetrics,
+) {
+    let mut queues: [VecDeque<QueuedLeaf>; NUM_K_BUCKETS] = [
+        VecDeque::with_capacity(4096),
+        VecDeque::with_capacity(2048),
+    ];
+    let mut subs: Vec<Option<ActiveSubmission>> = Vec::with_capacity(512);
+    let mut free_ids: Vec<usize> = Vec::with_capacity(512);
+    let mut shutting_down = false;
+    let mut active_kb: usize = 0;
+    let mut streak: u8 = 0;
+
+    let any_ready_immediate = |qs: &[VecDeque<QueuedLeaf>; NUM_K_BUCKETS]| -> bool {
+        qs[0].len() >= GPU_DISPATCH_IMMEDIATE_BY_KB[0]
+            || qs[1].len() >= GPU_DISPATCH_IMMEDIATE_BY_KB[1]
+    };
+
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                ServerMsg::Submit(sub) => {
+                    enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
+                }
+                ServerMsg::Shutdown => {
+                    shutting_down = true;
+                }
+            }
+        }
+
+        if queues[0].is_empty() && queues[1].is_empty() {
+            if shutting_down {
+                break;
+            }
+            let tw = Instant::now();
+            match rx.recv() {
+                Ok(ServerMsg::Submit(sub)) => {
+                    metrics
+                        .total_wait_us
+                        .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
+                }
+                Ok(ServerMsg::Shutdown) | Err(_) => break,
+            }
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    ServerMsg::Submit(sub) => {
+                        enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
+                    }
+                    ServerMsg::Shutdown => shutting_down = true,
+                }
+            }
+        }
+
+        if !any_ready_immediate(&queues) && !shutting_down {
+            let tw = Instant::now();
+            let deadline = tw + Duration::from_micros(GPU_COALESCE_US);
+            while !any_ready_immediate(&queues) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(rem) {
+                    Ok(ServerMsg::Submit(sub)) => {
+                        enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
+                        while let Ok(msg) = rx.try_recv() {
+                            match msg {
+                                ServerMsg::Submit(s2) => {
+                                    enqueue_submission_multi(
+                                        s2,
+                                        &mut subs,
+                                        &mut free_ids,
+                                        &mut queues,
+                                    );
+                                }
+                                ServerMsg::Shutdown => shutting_down = true,
+                            }
+                        }
+                    }
+                    Ok(ServerMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        shutting_down = true;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                }
+            }
+            metrics
+                .total_wait_us
+                .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+
+        // Sticky K-bucket selection: keep draining `active_kb` up to MAX_STICKY_STREAK times
+        // while it has a strong batch (>= 512 for K4 or >= 256 for K64) to avoid Fusion's 1.6ms K-switch tax!
+        let other_kb = 1 - active_kb;
+        let sticky_min = if active_kb == 0 { 512 } else { 256 };
+        let chosen_kb = if !queues[active_kb].is_empty()
+            && (queues[other_kb].is_empty()
+                || (streak < MAX_STICKY_STREAK && queues[active_kb].len() >= sticky_min))
+        {
+            active_kb
+        } else if !queues[other_kb].is_empty() {
+            other_kb
+        } else {
+            active_kb
+        };
+
+        if !queues[chosen_kb].is_empty() {
+            dispatch_single_bucket(
+                chosen_kb,
+                &mut queues[chosen_kb],
+                &mut subs,
+                &mut free_ids,
+                model,
+                device,
+                dtype,
+                &mut stagings[chosen_kb],
+                metrics,
+            );
+            if chosen_kb == active_kb {
+                streak = streak.saturating_add(1);
+            } else {
+                active_kb = chosen_kb;
+                streak = 1;
+            }
+        }
+    }
 }
 
 fn finish_in_flight(
@@ -518,12 +718,13 @@ fn finish_in_flight(
     free_ids: &mut Vec<usize>,
     metrics: &SharedMetrics,
 ) {
+    let t_sync = Instant::now();
     let flat = pending
         .combined_t
         .into_data()
         .try_to_vec::<f32>()
         .expect("gpu combined f32");
-    let gpu_us = pending.t0.elapsed().as_micros() as u64;
+    let gpu_us = t_sync.elapsed().as_micros() as u64;
     let stride = MAX_PLAYERS + pending.k_pad;
 
     metrics
@@ -568,165 +769,25 @@ fn finish_in_flight(
     }
 }
 
-fn pick_bucket(queues: &[VecDeque<QueuedLeaf>; 2], stale_rounds: [u8; 2]) -> Option<usize> {
-    for kb in 0..2 {
-        if !queues[kb].is_empty() && stale_rounds[kb] >= 3 {
-            return Some(kb);
-        }
-    }
-    if queues[0].len() >= queues[1].len() && !queues[0].is_empty() {
-        Some(0)
-    } else if !queues[1].is_empty() {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-fn server_loop(
-    rx: &mpsc::Receiver<ServerMsg>,
-    model: &LabyrinthNet,
-    device: &Device,
-    dtype: FloatDType,
-    staging: &mut [StagingBuffers; 2],
-    metrics: &SharedMetrics,
-) {
-    let mut queues: [VecDeque<QueuedLeaf>; 2] = [
-        VecDeque::with_capacity(2048),
-        VecDeque::with_capacity(2048),
-    ];
-    let mut stale_rounds = [0u8; 2];
-    let mut subs: Vec<Option<ActiveSubmission>> = Vec::with_capacity(256);
-    let mut free_ids: Vec<usize> = Vec::with_capacity(256);
-    let mut shutting_down = false;
-    let mut in_flight: Option<PendingGpuBatch> = None;
-    let mut stage_idx: usize = 0;
-
-    loop {
-        // Drain all immediately queued submissions without blocking
-        while let Ok(msg) = rx.try_recv() {
-            match msg {
-                ServerMsg::Submit(sub) => {
-                    enqueue_submission(sub, &mut subs, &mut free_ids, &mut queues);
-                }
-                ServerMsg::Shutdown => {
-                    shutting_down = true;
-                }
-            }
-        }
-
-        let max_len = queues.iter().map(VecDeque::len).max().unwrap_or(0);
-
-        // If a batch is in flight and we don't have another big batch ready to overlap,
-        // flush in_flight immediately so workers wake up with zero added latency!
-        if max_len < GPU_DISPATCH_IMMEDIATE
-            && let Some(prev) = in_flight.take()
-        {
-            finish_in_flight(prev, &mut subs, &mut free_ids, metrics);
-            continue;
-        }
-
-        let total_queued: usize = queues.iter().map(VecDeque::len).sum();
-        if total_queued == 0 {
-            if let Some(prev) = in_flight.take() {
-                finish_in_flight(prev, &mut subs, &mut free_ids, metrics);
-                continue;
-            }
-            if shutting_down {
-                break;
-            }
-            match rx.recv() {
-                Ok(ServerMsg::Submit(sub)) => {
-                    enqueue_submission(sub, &mut subs, &mut free_ids, &mut queues);
-                }
-                Ok(ServerMsg::Shutdown) | Err(_) => break,
-            }
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    ServerMsg::Submit(sub) => {
-                        enqueue_submission(sub, &mut subs, &mut free_ids, &mut queues);
-                    }
-                    ServerMsg::Shutdown => shutting_down = true,
-                }
-            }
-        }
-
-        // Short adaptive coalesce window (200us) only when idle and below immediate threshold
-        let max_len = queues.iter().map(VecDeque::len).max().unwrap_or(0);
-        if in_flight.is_none() && max_len < GPU_DISPATCH_IMMEDIATE && !shutting_down {
-            let deadline = Instant::now() + Duration::from_micros(GPU_COALESCE_US);
-            while queues.iter().map(VecDeque::len).max().unwrap_or(0) < GPU_DISPATCH_IMMEDIATE {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                match rx.recv_timeout(rem) {
-                    Ok(ServerMsg::Submit(sub)) => {
-                        enqueue_submission(sub, &mut subs, &mut free_ids, &mut queues);
-                        while let Ok(msg) = rx.try_recv() {
-                            match msg {
-                                ServerMsg::Submit(s2) => {
-                                    enqueue_submission(s2, &mut subs, &mut free_ids, &mut queues);
-                                }
-                                ServerMsg::Shutdown => shutting_down = true,
-                            }
-                        }
-                    }
-                    Ok(ServerMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        shutting_down = true;
-                        break;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                }
-            }
-        }
-
-        if let Some(kb) = pick_bucket(&queues, stale_rounds) {
-            // Launch batch t+1 onto Metal BEFORE awaiting batch t's readback (1-deep GPU overlap!)
-            let next_batch = launch_bucket(
-                kb,
-                &mut queues,
-                model,
-                device,
-                dtype,
-                &mut staging[stage_idx],
-            );
-            stage_idx ^= 1;
-            stale_rounds[kb] = 0;
-            let other = 1 - kb;
-            if queues[other].is_empty() {
-                stale_rounds[other] = 0;
-            } else {
-                stale_rounds[other] = stale_rounds[other].saturating_add(1);
-            }
-            if let Some(prev) = in_flight.take() {
-                finish_in_flight(prev, &mut subs, &mut free_ids, metrics);
-            }
-            in_flight = next_batch;
-        } else if let Some(prev) = in_flight.take() {
-            finish_in_flight(prev, &mut subs, &mut free_ids, metrics);
-        }
-    }
-
-    if let Some(prev) = in_flight.take() {
-        finish_in_flight(prev, &mut subs, &mut free_ids, metrics);
-    }
-}
-
 // ================================================================================================
 // Single-threaded per-worker decoupled event-driven cooperative fiber pool (zero locks, zero tokio!)
 // ================================================================================================
 
-struct PendingWaiter {
+struct PendingLeafRef {
     fiber_slot: usize,
-    start: usize,
-    end: usize,
+    leaf_idx: usize,
+}
+
+struct FiberEvalSlot {
+    remaining: usize,
+    results: Vec<Option<EvalOutput>>,
 }
 
 struct BankCollector {
     current_slot: usize,
-    pending_items: [Vec<LeafItem>; 2],
-    pending_waiters: [Vec<PendingWaiter>; 2],
+    pending_items: [Vec<LeafItem>; NUM_K_BUCKETS],
+    pending_refs: [Vec<PendingLeafRef>; NUM_K_BUCKETS],
+    fiber_slots: Vec<Option<FiberEvalSlot>>,
     ready_outputs: Vec<Option<Vec<EvalOutput>>>,
 }
 
@@ -734,8 +795,9 @@ impl BankCollector {
     fn new(num_slots: usize) -> Self {
         Self {
             current_slot: 0,
-            pending_items: [Vec::with_capacity(256), Vec::with_capacity(512)],
-            pending_waiters: [Vec::with_capacity(128), Vec::with_capacity(256)],
+            pending_items: [Vec::with_capacity(256), Vec::with_capacity(256)],
+            pending_refs: [Vec::with_capacity(256), Vec::with_capacity(256)],
+            fiber_slots: (0..num_slots).map(|_| None).collect(),
             ready_outputs: (0..num_slots).map(|_| None).collect(),
         }
     }
@@ -768,25 +830,25 @@ impl Future for BankEvalFuture {
             return Poll::Pending;
         }
         let items = std::mem::take(&mut this.pending_items);
-        if items.is_empty() {
+        let count = items.len();
+        if count == 0 {
             return Poll::Ready(Vec::new());
         }
-        // Assign the fiber's entire batch to the max K-bucket needed by its leaves so each fiber
-        // wakes up on ONE single bucket dispatch (zero cross-bucket HOL blocking!).
-        let kb = items
-            .iter()
-            .map(|it| k_bucket_index(it.actions.len()))
-            .max()
-            .unwrap_or(0);
+        // Route EVERY individual leaf to its exact K-bucket (`[4, 24, 64]`) so small K<=4
+        // leaves never pay K=64 padding even inside mixed virtual-loss MCTS batches!
         let slot = col.current_slot;
-        let start = col.pending_items[kb].len();
-        col.pending_items[kb].extend(items);
-        let end = col.pending_items[kb].len();
-        col.pending_waiters[kb].push(PendingWaiter {
-            fiber_slot: slot,
-            start,
-            end,
+        col.fiber_slots[slot] = Some(FiberEvalSlot {
+            remaining: count,
+            results: (0..count).map(|_| None).collect(),
         });
+        for (leaf_idx, item) in items.into_iter().enumerate() {
+            let kb = k_bucket_index(item.actions.len());
+            col.pending_items[kb].push(item);
+            col.pending_refs[kb].push(PendingLeafRef {
+                fiber_slot: slot,
+                leaf_idx,
+            });
+        }
         this.parked_slot = Some(slot);
         Poll::Pending
     }
@@ -891,7 +953,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
     }
 
     let (reply_tx, reply_rx) = mpsc::channel::<WorkerReply>();
-    let mut in_flight_waiters: Vec<Option<Vec<PendingWaiter>>> = Vec::with_capacity(32);
+    let mut in_flight_refs: Vec<Option<Vec<PendingLeafRef>>> = Vec::with_capacity(32);
     let mut free_tags: Vec<usize> = Vec::with_capacity(32);
     let mut in_flight_count: usize = 0;
 
@@ -918,31 +980,30 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
             }
         }
 
-        // 2. Submit newly parked leaves per K-bucket (independent wakeups!)
-        for kb in 0..2 {
-            let (items, waiters) = {
+        // 2. Submit newly parked leaves per K-bucket (independent per-leaf wakeups!)
+        for kb in 0..NUM_K_BUCKETS {
+            let (items, refs) = {
                 let mut col = collector.borrow_mut();
                 if col.pending_items[kb].is_empty() {
                     continue;
                 }
                 (
                     std::mem::take(&mut col.pending_items[kb]),
-                    std::mem::take(&mut col.pending_waiters[kb]),
+                    std::mem::take(&mut col.pending_refs[kb]),
                 )
             };
             let tag = if let Some(t) = free_tags.pop() {
-                in_flight_waiters[t] = Some(waiters);
+                in_flight_refs[t] = Some(refs);
                 t
             } else {
-                let t = in_flight_waiters.len();
-                in_flight_waiters.push(Some(waiters));
+                let t = in_flight_refs.len();
+                in_flight_refs.push(Some(refs));
                 t
             };
             in_flight_count += 1;
             server_tx
                 .send(ServerMsg::Submit(WorkerSubmission {
                     tag,
-                    forced_kb: Some(kb),
                     items,
                     reply_tx: reply_tx.clone(),
                 }))
@@ -963,21 +1024,29 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
         let mut col = collector.borrow_mut();
         for reply in replies {
             in_flight_count -= 1;
-            let waiters = in_flight_waiters[reply.tag]
+            let refs = in_flight_refs[reply.tag]
                 .take()
-                .expect("waiters for tag");
+                .expect("leaf refs for tag");
             free_tags.push(reply.tag);
-            let mut raw_iter: Vec<Option<RawEvalOutput>> =
-                reply.outputs.into_iter().map(Some).collect();
-            for w in waiters {
-                let mut out_vec = Vec::with_capacity(w.end - w.start);
-                for slot_out in &mut raw_iter[w.start..w.end] {
-                    let (ego_v, logits) = slot_out.take().expect("raw output");
-                    let priors = softmax_in_place(&logits);
-                    out_vec.push((ego_v, logits, priors));
+            for (lref, (ego_v, logits)) in refs.into_iter().zip(reply.outputs) {
+                let priors = softmax_in_place(&logits);
+                let fslot = col.fiber_slots[lref.fiber_slot]
+                    .as_mut()
+                    .expect("active fiber eval slot");
+                fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
+                fslot.remaining -= 1;
+                if fslot.remaining == 0 {
+                    let done = col.fiber_slots[lref.fiber_slot]
+                        .take()
+                        .expect("completed fiber eval slot");
+                    let out_vec: Vec<EvalOutput> = done
+                        .results
+                        .into_iter()
+                        .map(|r| r.expect("filled fiber output"))
+                        .collect();
+                    col.ready_outputs[lref.fiber_slot] = Some(out_vec);
+                    ready_slots.push(lref.fiber_slot);
                 }
-                col.ready_outputs[w.fiber_slot] = Some(out_vec);
-                ready_slots.push(w.fiber_slot);
             }
         }
     }
@@ -994,7 +1063,7 @@ mod tests {
     fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
         let device = Device::default();
         let net = LabyrinthNet::new(&LabyrinthNetConfig::new(), &device).to_fast_net();
-        let server = GpuEvalServer::spawn(&net);
+        let server = GpuEvalServer::spawn_f16(&net);
 
         let mut states = Vec::new();
         let mut actions_owned = Vec::new();

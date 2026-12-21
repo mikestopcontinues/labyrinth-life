@@ -1,9 +1,11 @@
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 use labyrinth_ai::encoder::{
-    encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
+    encode_state_and_actions, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
     MAX_PLAYERS, STATE_DIM,
 };
+#[cfg(test)]
+use labyrinth_ai::encoder::encode_state;
 use labyrinth_ai::fast_net::{f16_to_f32, f32_to_f16};
 use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
 use labyrinth_ai::mcts::{
@@ -676,6 +678,7 @@ async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator
             gumbel_top_k: if is_full_search { cfg.gumbel_top_k } else { 8 },
             gumbel_noise: true,
             prune_policy_target: is_full_search && !cfg.use_gumbel,
+            record_features: is_current_actor,
         };
         let sr = if let Some(opp_net) = league_opp.filter(|_| !is_current_actor) {
             run_mcts_with_session(
@@ -913,9 +916,10 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
             let mut pol = vec![other_p; k];
             pol[idx] = 1.0 - smooth;
 
+            let (state_feat, action_feats) = encode_state_and_actions(&state, &cand);
             trajectory.push(PendingRec {
-                state_feat: encode_state(&state),
-                action_feats: encode_actions(&state, &cand),
+                state_feat,
+                action_feats,
                 visit_policy: pol,
                 actor,
                 turn: state.turn,

@@ -4,8 +4,9 @@ use super::{
     is_player_sabotage_protected, place_card_in_board, remove_card_from_board,
 };
 use crate::graph::{
-    get_all_board_tiles, get_candidate_placement_coords, get_stealth_shortcuts,
-    has_any_path_connection_at, is_board_connectivity_valid, step_explorer, StepOutcome,
+    card_outer_portal_mask, compute_neighbor_portal_mask, get_all_board_tiles,
+    get_candidate_placement_coords, get_stealth_shortcuts, has_any_path_connection_at,
+    is_board_connectivity_valid, rotate_portal_mask, step_explorer, StepOutcome,
 };
 use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use crate::types::{
@@ -212,8 +213,10 @@ fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut [HexCoord])
 struct PlacementFrontier {
     inhabited: std::collections::HashSet<HexCoord>,
     coords: Vec<HexCoord>,
+    /// Precomputed 6-bit neighbor outer-portal mask for each coord in `coords` (18x fewer lookups!).
+    neighbor_masks: Vec<u8>,
     is_skyscraper: bool,
-    scoped_coords: Option<Vec<HexCoord>>,
+    scoped_coords: Option<Vec<(HexCoord, u8)>>,
     effective_radius: Option<i16>,
     scope: BoardModifyScope,
 }
@@ -225,6 +228,15 @@ impl PlacementFrontier {
         let (mut coords, is_skyscraper) =
             get_candidate_placement_coords(&state.board, &inhabited, effective_radius);
         sort_coords_by_explorer_proximity(state, &mut coords);
+        let playmat_spec = state.ruleset.effective_playmat_spec();
+        let neighbor_masks: Vec<u8> = if state.board.is_empty() {
+            vec![0x3F; coords.len()]
+        } else {
+            coords
+                .iter()
+                .map(|&c| compute_neighbor_portal_mask(&state.board, &state.cards, c, playmat_spec))
+                .collect()
+        };
         let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
         let scope = if is_setup {
             BoardModifyScope::AnyBoard
@@ -236,7 +248,8 @@ impl PlacementFrontier {
                 coords
                     .iter()
                     .copied()
-                    .filter(|&c| is_coord_in_scope(state, c, scope, &inhabited))
+                    .zip(neighbor_masks.iter().copied())
+                    .filter(|&(c, _)| is_coord_in_scope(state, c, scope, &inhabited))
                     .collect(),
             )
         } else {
@@ -245,6 +258,7 @@ impl PlacementFrontier {
         Self {
             inhabited,
             coords,
+            neighbor_masks,
             is_skyscraper,
             scoped_coords,
             effective_radius,
@@ -259,6 +273,41 @@ fn get_legal_placements_for_card_with_frontier(
     card_id: CardId,
     limit: usize,
 ) -> Vec<PlacementSlot> {
+    let card_mask = card_outer_portal_mask(&state.cards, card_id);
+    let board_empty = state.board.is_empty();
+    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
+
+    let evaluate_masked =
+        |coords: &[HexCoord], masks: &[u8], stack_mode: bool| -> Vec<PlacementSlot> {
+            let mut found = Vec::with_capacity(limit.min(coords.len() * 6));
+            let fast_bitmask = !stack_mode || touched_only;
+            for (&coord, &nmask) in coords.iter().zip(masks.iter()) {
+                if !board_empty && fast_bitmask && nmask == 0 {
+                    continue;
+                }
+                for rotation in ALL_EDGES {
+                    let ok = if board_empty {
+                        coord == HexCoord::ORIGIN
+                    } else if fast_bitmask {
+                        (rotate_portal_mask(card_mask, rotation) & nmask) != 0
+                    } else {
+                        is_placement_valid_at(state, card_id, coord, rotation, stack_mode)
+                    };
+                    if ok {
+                        found.push(PlacementSlot {
+                            coord,
+                            rotation,
+                            is_skyscraper: stack_mode,
+                        });
+                        if found.len() >= limit {
+                            return found;
+                        }
+                    }
+                }
+            }
+            found
+        };
+
     let evaluate_coords = |candidate_coords: &[HexCoord], stack_mode: bool| -> Vec<PlacementSlot> {
         let mut found = Vec::with_capacity(limit.min(candidate_coords.len() * 6));
         for &coord in candidate_coords {
@@ -278,9 +327,11 @@ fn get_legal_placements_for_card_with_frontier(
         found
     };
 
-    if let Some(scoped_coords) = &frontier.scoped_coords {
-        if !scoped_coords.is_empty() {
-            let scoped_primary = evaluate_coords(scoped_coords, frontier.is_skyscraper);
+    if let Some(scoped_pairs) = &frontier.scoped_coords {
+        if !scoped_pairs.is_empty() {
+            let sc_coords: Vec<HexCoord> = scoped_pairs.iter().map(|&(c, _)| c).collect();
+            let sc_masks: Vec<u8> = scoped_pairs.iter().map(|&(_, m)| m).collect();
+            let scoped_primary = evaluate_masked(&sc_coords, &sc_masks, frontier.is_skyscraper);
             if !scoped_primary.is_empty() {
                 return scoped_primary;
             }
@@ -302,7 +353,7 @@ fn get_legal_placements_for_card_with_frontier(
         }
     }
 
-    let primary = evaluate_coords(&frontier.coords, frontier.is_skyscraper);
+    let primary = evaluate_masked(&frontier.coords, &frontier.neighbor_masks, frontier.is_skyscraper);
     if !primary.is_empty() || frontier.is_skyscraper {
         return primary;
     }
@@ -412,7 +463,7 @@ pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
     any_with_cards
 }
 
-fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
+pub(super) fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
     let acts = get_legal_power_actions(state, pending, 1);
     !acts.is_empty() && !matches!(acts[0], GameAction::PowerFizzle)
 }

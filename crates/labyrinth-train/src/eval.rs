@@ -41,6 +41,7 @@ impl<'a> SeatAgent<'a> {
                 gumbel_top_k: 16,
                 gumbel_noise: false,
                 prune_policy_target: false,
+                record_features: false,
             },
         }
     }
@@ -567,7 +568,8 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                         search_cnt += 1;
                     }
                 }
-                if state.turn >= 6
+                if sr.visit_policy.len() >= 2
+                    && state.turn >= 6
                     && state.turn <= 42
                     && (state.turn - 6).is_multiple_of(n as u32 + 1)
                     && state.turn != last_brier_turn
@@ -967,7 +969,8 @@ pub fn run_arena_match(
                                 search_cnt += 1;
                             }
                         }
-                        if state.turn >= 6
+                        if sr.visit_policy.len() >= 2
+                            && state.turn >= 6
                             && state.turn <= 42
                             && (state.turn - 6).is_multiple_of(n as u32 + 1)
                             && state.turn != last_brier_turn
@@ -1702,6 +1705,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         gumbel_top_k: 16,
         gumbel_noise: false,
         prune_policy_target: false,
+        record_features: false,
     };
     let budgets: Vec<(&str, MctsConfig)> = vec![
         ("0 (Policy T=1.0)", mk_cfg(0, 1, 1.0)),
@@ -1909,6 +1913,12 @@ pub fn run_perf_bench(net: &FastNet) {
         }
         let act_us = t2.elapsed().as_micros() as f64 / iters as f64;
 
+        let t2f = Instant::now();
+        for _ in 0..iters {
+            let _ = labyrinth_ai::encoder::encode_state_and_actions(&state, &cand);
+        }
+        let fused_us = t2f.elapsed().as_micros() as f64 / iters as f64;
+
         let t3 = Instant::now();
         for _ in 0..iters {
             let _ = net.evaluate_with_logits(&sf, &af, n);
@@ -1937,17 +1947,19 @@ pub fn run_perf_bench(net: &FastNet) {
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
+            record_features: false,
         };
         let _ = run_mcts_with_session(&state, net, &cfg, &mut rng, None);
         let mcts64_ms = t4.elapsed().as_secs_f64() * 1000.0;
 
         println!(
-            "  {n}P (board={}, K={:>2}) | cand {:>5.1}us | enc_st {:>5.1}us | enc_act {:>6.1}us | FastNet 1x {:>6.1}us | Batch8 {:>6.1}us/leaf ({:.2}x) | 64-sim MCTS {:>5.1}ms",
+            "  {n}P (board={}, K={:>2}) | cand {:>5.1}us | enc_st {:>5.1}us | enc_act {:>6.1}us | fused {:>6.1}us | FastNet 1x {:>6.1}us | Batch8 {:>6.1}us/leaf ({:.2}x) | 64-sim MCTS {:>5.1}ms",
             state.board.len(),
             cand.len(),
             cand_us,
             state_us,
             act_us,
+            fused_us,
             net_us,
             batch8_us_per_leaf,
             net_us / batch8_us_per_leaf.max(1e-6),
@@ -2165,6 +2177,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             gumbel_top_k: top_k,
             gumbel_noise: false,
             prune_policy_target: false,
+            record_features: false,
         };
 
         let modes: [(&str, MctsConfig); 5] = [
@@ -2222,6 +2235,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
+            record_features: false,
         };
         let a0 = SeatAgent::AlphaZero { net: net0, cfg };
         let a1 = SeatAgent::AlphaZero { net: net1, cfg };
@@ -2370,6 +2384,7 @@ pub fn run_balance_lab(
             gumbel_top_k: 16,
             gumbel_noise: false,
             prune_policy_target: false,
+            record_features: false,
         },
     };
     // Stage 1 (40 configs) uses high-budget MCTS; Stage 2 (384 full-factorial configs) uses crisp

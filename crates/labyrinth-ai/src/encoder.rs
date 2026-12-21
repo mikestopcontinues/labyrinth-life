@@ -1,6 +1,6 @@
 use crate::heuristic::{
-    count_board_goal_matches, evaluate_move_outlook, evaluate_move_outlook_with_overlay,
-    measure_safe_runway, measure_safe_runway_with_overlay, opponent_threat_weight,
+    count_board_goal_matches, evaluate_move_outlook,
+    evaluate_move_outlook_and_runway_with_overlay2, measure_safe_runway, opponent_threat_weight,
     prune_candidate_indices,
 };
 use labyrinth_deck::TileType;
@@ -8,7 +8,9 @@ use labyrinth_rules::engine::{
     active_goal_power_mask, apply_action, get_acting_player_index, get_legal_actions,
     is_coord_perimeter_shielded, is_player_sabotage_protected, shares_power_with_goal,
 };
-use labyrinth_rules::graph::{BoardOverlay, HexFootprint, StepOutcome, step_explorer};
+use labyrinth_rules::graph::{
+    BoardOverlay2, BoardOverlayEntry, HexFootprint, StepOutcome, step_explorer,
+};
 use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
 use labyrinth_rules::types::{
     AvatarAbility, CommandController, CommandMode, ConnectivityMode, DeadlockMode,
@@ -147,13 +149,155 @@ fn local_neighborhood_stats(
     (occ / 6.0, matches / 6.0, on_match)
 }
 
+/// Shared precomputed per-state context so `encode_state_and_actions` computes board goal-match
+/// counts, seen power histograms, threat weights, and fused `(outlook, runway, footprint)` ONCE
+/// per leaf instead of scanning the board 14 times and running 24 separate depth-7 walks.
+struct EncodedContext {
+    actor_id: PlayerId,
+    t1_opt: Option<PlayerId>,
+    t2_opt: Option<PlayerId>,
+    scores_before: [i16; MAX_PLAYERS],
+    outlook_before: [f32; MAX_PLAYERS],
+    runway_before: [f32; MAX_PLAYERS],
+    matches_before_u32: [u32; MAX_PLAYERS],
+    matches_before: [f32; MAX_PLAYERS],
+    footprints: [HexFootprint; MAX_PLAYERS],
+    opp_weights: [f32; MAX_PLAYERS],
+    inv_opp_w: f32,
+    seen_counts: [u16; 16],
+}
+
+impl EncodedContext {
+    fn compute(state: &GameState, record_footprints: bool) -> Self {
+        let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
+        let me = &state.players[actor_id as usize];
+        let (t1_opt, t2_opt) = find_top_threats(state, actor_id);
+        let steps = state.ruleset.steps_per_move;
+
+        // Precompute active goal power masks once, then compute BOTH per-player board goal matches
+        // AND seen card power histograms in ONE single board scan!
+        let mut goal_masks = [0u16; MAX_PLAYERS];
+        for p in &state.players {
+            goal_masks[p.id as usize] = active_goal_power_mask(state, p);
+        }
+        let mut matches_before_u32 = [0u32; MAX_PLAYERS];
+        let mut seen_counts = [0u16; 16];
+        for placed in state.board.values() {
+            let c = state.card(placed.card_id);
+            let cmask = c.power_mask();
+            for p in &state.players {
+                let i = p.id as usize;
+                if (goal_masks[i] & cmask) != 0 {
+                    matches_before_u32[i] += 1;
+                }
+            }
+            seen_counts[c.powers[0].index()] += 1;
+            seen_counts[c.powers[1].index()] += 1;
+            for &u in placed.under_stack_slice() {
+                let uc = state.card(u);
+                seen_counts[uc.powers[0].index()] += 1;
+                seen_counts[uc.powers[1].index()] += 1;
+            }
+        }
+        for &cid in &state.discard_pile {
+            let c = state.card(cid);
+            seen_counts[c.powers[0].index()] += 1;
+            seen_counts[c.powers[1].index()] += 1;
+        }
+        for p in &state.players {
+            if let Some(gid) = p.goal_card_id {
+                let g = state.card(gid);
+                seen_counts[g.powers[0].index()] += 1;
+                seen_counts[g.powers[1].index()] += 1;
+            }
+        }
+
+        let mut scores_before = [0i16; MAX_PLAYERS];
+        let mut outlook_before = [0.0f32; MAX_PLAYERS];
+        let mut runway_before = [0.0f32; MAX_PLAYERS];
+        let mut matches_before = [0.0f32; MAX_PLAYERS];
+        let mut footprints = [HexFootprint::new(); MAX_PLAYERS];
+        let mut opp_weights = [0.0f32; MAX_PLAYERS];
+        let mut opp_weight_sum = 0.0f32;
+
+        for p in &state.players {
+            let i = p.id as usize;
+            scores_before[i] = p.score;
+            let mb = matches_before_u32[i];
+            matches_before[i] = mb as f32;
+            if let Some(ex) = p.explorer {
+                let fp_opt = if record_footprints {
+                    Some(&mut footprints[i])
+                } else {
+                    None
+                };
+                let (out, rw) = evaluate_move_outlook_and_runway_with_overlay2(
+                    state,
+                    p.id,
+                    ex,
+                    steps,
+                    true,
+                    2,
+                    BoardOverlay2::None,
+                    Some(mb),
+                    fp_opt,
+                );
+                outlook_before[i] = out;
+                runway_before[i] = rw as f32;
+            }
+            if p.id != actor_id {
+                let w = opponent_threat_weight(state, p, me.score);
+                opp_weights[i] = w;
+                opp_weight_sum += w;
+            }
+        }
+        let inv_opp_w = if opp_weight_sum > 1e-6 {
+            1.0 / opp_weight_sum
+        } else {
+            0.0
+        };
+
+        Self {
+            actor_id,
+            t1_opt,
+            t2_opt,
+            scores_before,
+            outlook_before,
+            runway_before,
+            matches_before_u32,
+            matches_before,
+            footprints,
+            opp_weights,
+            inv_opp_w,
+            seen_counts,
+        }
+    }
+}
+
+/// Fused state + action encoder sharing a single `EncodedContext` (bit-for-bit identical to
+/// `(encode_state(state), encode_actions(state, actions))` at ~3x lower CPU cost).
+pub fn encode_state_and_actions(
+    state: &GameState,
+    actions: &[GameAction],
+) -> ([f32; STATE_DIM], Vec<[f32; ACTION_DIM]>) {
+    let ctx = EncodedContext::compute(state, true);
+    let sf = encode_state_with_ctx(state, &ctx);
+    let af = encode_actions_with_ctx(state, actions, &ctx);
+    (sf, af)
+}
+
 /// Extracts a 384-dim generalist v5 state vector whose leading `RULE_DIM = 64` dims form the
 /// dedicated `FiLM` rule-conditioning input for every residual block.
 /// Uses ONLY public information + actor's own hand.
 pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
+    let ctx = EncodedContext::compute(state, false);
+    encode_state_with_ctx(state, &ctx)
+}
+
+fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE_DIM] {
     let mut f = [0.0f32; STATE_DIM];
     let n = state.players.len();
-    let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
+    let actor_id = ctx.actor_id;
     let eff_target = state.effective_target_points().max(1);
     let target = eff_target as f32;
     let rs = &state.ruleset;
@@ -404,10 +548,10 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
             f[idx + 4] = if p.score == best_score { 1.0 } else { 0.0 };
             f[idx + 5] = (p.hand.len() as f32) / 5.0;
             f[idx + 6] = if p.goal_card_id.is_some() { 1.0 } else { 0.0 };
-            f[idx + 7] = (count_board_goal_matches(state, p) as f32) / board_denom;
+            f[idx + 7] = ctx.matches_before[pid as usize] / board_denom;
             if let Some(ex) = p.explorer {
-                let outlook = evaluate_move_outlook(state, pid, ex, rs.steps_per_move, true, 2);
-                let runway = measure_safe_runway(state, ex, rs.steps_per_move) as f32;
+                let outlook = ctx.outlook_before[pid as usize];
+                let runway = ctx.runway_before[pid as usize];
                 let step = step_explorer(&state.board, &state.cards, ex, playmat_rad);
                 let void_or_dead = matches!(step, StepOutcome::Void | StepOutcome::DeadEnd);
                 let on_rim = hex_distance(HexCoord::ORIGIN, ex.pos.coord) >= INFINITE_PLAYMAT_RADIUS;
@@ -473,40 +617,18 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     }
     idx += 16;
 
-    let mut seen_counts = [0u16; 16];
-    for placed in state.board.values() {
-        let c = state.card(placed.card_id);
-        seen_counts[c.powers[0].index()] += 1;
-        seen_counts[c.powers[1].index()] += 1;
-        for &u in placed.under_stack_slice() {
-            let uc = state.card(u);
-            seen_counts[uc.powers[0].index()] += 1;
-            seen_counts[uc.powers[1].index()] += 1;
-        }
-    }
-    for &cid in &state.discard_pile {
-        let c = state.card(cid);
-        seen_counts[c.powers[0].index()] += 1;
-        seen_counts[c.powers[1].index()] += 1;
-    }
-    for p in &state.players {
-        if let Some(gid) = p.goal_card_id {
-            let g = state.card(gid);
-            seen_counts[g.powers[0].index()] += 1;
-            seen_counts[g.powers[1].index()] += 1;
-        }
-    }
     for p in Power::ALL {
         let tot = deck_power_counts[p.index()];
         if tot > 0 {
-            f[idx + p.index()] = ((seen_counts[p.index()] as f32) / (tot as f32)).clamp(0.0, 1.0);
+            f[idx + p.index()] =
+                ((ctx.seen_counts[p.index()] as f32) / (tot as f32)).clamp(0.0, 1.0);
         }
     }
     idx += 16;
     debug_assert_eq!(idx, 352);
 
     // --- 6. Local Spatial & Phase Tactical Context (32 dims: 352..384) ---
-    let (t1_opt, t2_opt) = find_top_threats(state, actor_id);
+    let (t1_opt, t2_opt) = (ctx.t1_opt, ctx.t2_opt);
     let my_coord = me.explorer.map(|e| e.pos.coord);
     let t1_coord = t1_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
     let t2_coord = t2_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
@@ -613,7 +735,7 @@ pub fn encode_state(state: &GameState) -> [f32; STATE_DIM] {
     // 4 new v5 tactical context dims (380..384)
     f[idx] = my_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
     f[idx + 1] = t1_coord.map_or(0.0, |c| if is_coord_perimeter_shielded(state, c) { 1.0 } else { 0.0 });
-    f[idx + 2] = (count_board_goal_matches(state, me) as f32) / board_denom;
+    f[idx + 2] = ctx.matches_before[actor_id as usize] / board_denom;
     let mut hand_pmask = 0u16;
     for &cid in &me.hand {
         hand_pmask |= state.card(cid).power_mask();
@@ -961,14 +1083,23 @@ fn preview_playcard_powers(
     [live_cnt / 2.0, move_or_reorient, sabotage_live, greed_or_fizzle]
 }
 
-/// Extracts a 96-dim v5 feature vector for every candidate action, including multi-opponent
+/// Extracts a 112-dim v7/v8/v9 feature vector for every candidate action, including multi-opponent
 /// 1-step tactical deltas, `PlayCard` best-power preview, ruleset-aware semantic power tags,
 /// and dedicated Sanctuary / Luck-Keep / `ChooseVoidGoal` quality signals.
 pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; ACTION_DIM]> {
+    let ctx = EncodedContext::compute(state, true);
+    encode_actions_with_ctx(state, actions, &ctx)
+}
+
+fn encode_actions_with_ctx(
+    state: &GameState,
+    actions: &[GameAction],
+    ctx: &EncodedContext,
+) -> Vec<[f32; ACTION_DIM]> {
     let n = state.players.len();
-    let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
+    let actor_id = ctx.actor_id;
     let me = &state.players[actor_id as usize];
-    let (t1_opt, t2_opt) = find_top_threats(state, actor_id);
+    let (t1_opt, t2_opt) = (ctx.t1_opt, ctx.t2_opt);
     let target = (state.effective_target_points().max(1)) as f32;
     let steps = state.ruleset.steps_per_move;
     let rs = &state.ruleset;
@@ -978,73 +1109,39 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
     let t1_coord = t1_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
     let t2_coord = t2_opt.and_then(|id| state.players[id as usize].explorer.map(|e| e.pos.coord));
 
-    let mut scores_before = [0i16; MAX_PLAYERS];
-    let mut outlook_before = [0.0f32; MAX_PLAYERS];
-    let mut runway_before = [0.0f32; MAX_PLAYERS];
-    let mut matches_before_u32 = [0u32; MAX_PLAYERS];
-    let mut matches_before = [0.0f32; MAX_PLAYERS];
-    let mut footprints = [HexFootprint::new(); MAX_PLAYERS];
-    let mut opp_weights = [0.0f32; MAX_PLAYERS];
-    let mut opp_weight_sum = 0.0f32;
+    let scores_before = &ctx.scores_before;
+    let outlook_before = &ctx.outlook_before;
+    let runway_before = &ctx.runway_before;
+    let matches_before_u32 = &ctx.matches_before_u32;
+    let matches_before = &ctx.matches_before;
+    let footprints = &ctx.footprints;
+    let opp_weights = &ctx.opp_weights;
+    let inv_opp_w = ctx.inv_opp_w;
 
-    for p in &state.players {
-        let i = p.id as usize;
-        scores_before[i] = p.score;
-        let mb = count_board_goal_matches(state, p);
-        matches_before_u32[i] = mb;
-        matches_before[i] = mb as f32;
-        if let Some(ex) = p.explorer {
-            outlook_before[i] = evaluate_move_outlook_with_overlay(
-                state,
-                p.id,
-                ex,
-                steps,
-                true,
-                2,
-                None,
-                Some(mb),
-                Some(&mut footprints[i]),
-            );
-            runway_before[i] = measure_safe_runway_with_overlay(
-                state,
-                ex,
-                steps,
-                None,
-                Some(&mut footprints[i]),
-            ) as f32;
-        }
-        if p.id != actor_id {
-            let w = opponent_threat_weight(state, p, me.score);
-            opp_weights[i] = w;
-            opp_weight_sum += w;
-        }
-    }
-    let inv_opp_w = if opp_weight_sum > 1e-6 {
-        1.0 / opp_weight_sum
-    } else {
-        0.0
+    // Lazy my_flip_gain: only computed when an action actually needs it (<2% of leaves)!
+    let mut my_flip_gain_cache: Option<f32> = None;
+    let mut get_my_flip_gain = || -> f32 {
+        *my_flip_gain_cache.get_or_insert_with(|| {
+            me.explorer.map_or(0.0, |ex| {
+                let flipped = labyrinth_rules::types::ExplorerState {
+                    pos: ex.pos,
+                    facing: ex.facing.flip(),
+                };
+                let (flip_out, _) = evaluate_move_outlook_and_runway_with_overlay2(
+                    state,
+                    actor_id,
+                    flipped,
+                    steps,
+                    true,
+                    2,
+                    BoardOverlay2::None,
+                    Some(matches_before_u32[actor_id as usize]),
+                    None,
+                );
+                ((flip_out - outlook_before[actor_id as usize]) / 5.0).clamp(-1.5, 1.5)
+            })
+        })
     };
-
-    let my_flip_gain = me
-        .explorer
-        .map_or(0.0, |ex| {
-            let flipped = labyrinth_rules::types::ExplorerState {
-                pos: ex.pos,
-                facing: ex.facing.flip(),
-            };
-            let flip_out = evaluate_move_outlook_with_overlay(
-                state,
-                actor_id,
-                flipped,
-                steps,
-                true,
-                2,
-                None,
-                Some(matches_before_u32[actor_id as usize]),
-                None,
-            );
-            ((flip_out - outlook_before[actor_id as usize]) / 5.0).clamp(-1.5, 1.5)
-        });
 
     // Precompute how many occupied adjacent hexes Perimeter Sanctuary would protect
     let my_adj_board_frac = my_coord.map_or(0.0, |mc| {
@@ -1303,21 +1400,25 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
             GameAction::ChooseVoidGoal { swap_goal: true } | GameAction::PowerLuck
         );
 
+        let any_ward_expiring = state
+            .players
+            .iter()
+            .any(|p| p.ward_until_turn == state.turn + 1);
+        let can_overlay_playcard_stack = !state.sudden_death
+            && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
+        let can_overlay_board_power = !state.sudden_death
+            && state.draw_pile.len() >= 2
+            && !any_ward_expiring
+            && rs.deadlock_mode != DeadlockMode::DrawTie;
+
         let fast_handled = match action {
             GameAction::PlayCard {
                 card_id,
                 coord,
                 rotation,
-            } if !state.board.contains_key(&coord)
-                || (!state.sudden_death
-                    && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty())) =>
-            {
+            } if !state.board.contains_key(&coord) || can_overlay_playcard_stack => {
                 let old_card_id = state.board.get(&coord).map(|p| p.card_id);
-                let overlay = Some(BoardOverlay {
-                    coord,
-                    card_id,
-                    rotation,
-                });
+                let overlay = BoardOverlay2::single_placed(coord, card_id, rotation);
                 let ai = actor_id as usize;
                 let my_matches_new = shares_power_with_goal(state, &state.players[ai], card_id);
                 let my_matches_old = old_card_id
@@ -1329,26 +1430,20 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 {
                     let matches_after =
                         (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
-                    let my_out_after = evaluate_move_outlook_with_overlay(
-                        state,
-                        actor_id,
-                        ex,
-                        steps,
-                        true,
-                        2,
-                        overlay,
-                        Some(matches_after),
-                        None,
-                    );
-                    let my_rw_after = measure_safe_runway_with_overlay(
-                        state,
-                        ex,
-                        steps,
-                        overlay,
-                        None,
-                    ) as f32;
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_after),
+                            None,
+                        );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
-                    a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                 }
                 if my_match_delta != 0 {
                     a[52] = (my_match_delta as f32) * 0.2;
@@ -1363,34 +1458,28 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     let opp_matches_new = shares_power_with_goal(state, p, card_id);
                     let opp_matches_old =
                         old_card_id.is_some_and(|oid| shares_power_with_goal(state, p, oid));
-                    let opp_match_delta = (opp_matches_new as i32) - (opp_matches_old as i32);
+                    let opp_match_delta = i32::from(opp_matches_new) - i32::from(opp_matches_old);
                     let (od, rd) = if let Some(ex) = p.explorer {
                         if footprints[pi].contains(coord)
                             || (matches_before_u32[pi] <= 2 && opp_match_delta != 0)
                         {
                             let matches_after =
                                 (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
-                            let out_after = evaluate_move_outlook_with_overlay(
-                                state,
-                                p.id,
-                                ex,
-                                steps,
-                                true,
-                                2,
-                                overlay,
-                                Some(matches_after),
-                                None,
-                            );
-                            let rw_after = measure_safe_runway_with_overlay(
-                                state,
-                                ex,
-                                steps,
-                                overlay,
-                                None,
-                            ) as f32;
+                            let (out_after, rw_after_u8) =
+                                evaluate_move_outlook_and_runway_with_overlay2(
+                                    state,
+                                    p.id,
+                                    ex,
+                                    steps,
+                                    true,
+                                    2,
+                                    overlay,
+                                    Some(matches_after),
+                                    None,
+                                );
                             (
                                 ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
-                                ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                                ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
                             )
                         } else {
                             (0.0, 0.0)
@@ -1430,22 +1519,18 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 true
             }
             GameAction::PowerLogic { coord, rotation }
-                if state.board.contains_key(&coord)
-                    && !state.sudden_death
-                    && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty()) =>
+                if can_overlay_board_power && state.board.contains_key(&coord) =>
             {
                 let Some(placed_logic) = state.board.get(&coord) else {
                     continue;
                 };
-                let overlay = Some(BoardOverlay {
-                    coord,
-                    card_id: placed_logic.card_id,
-                    rotation,
-                });
+                let overlay = BoardOverlay2::single_placed(coord, placed_logic.card_id, rotation);
                 let ai = actor_id as usize;
                 if let Some(ex) = state.players[ai].explorer
-                    && footprints[ai].contains(coord) {
-                        let my_out_after = evaluate_move_outlook_with_overlay(
+                    && footprints[ai].contains(coord)
+                {
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
                             state,
                             actor_id,
                             ex,
@@ -1456,16 +1541,9 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                             Some(matches_before_u32[ai]),
                             None,
                         );
-                        let my_rw_after = measure_safe_runway_with_overlay(
-                            state,
-                            ex,
-                            steps,
-                            overlay,
-                            None,
-                        ) as f32;
-                        a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
-                        a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
-                    }
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
                 let mut w_out_d = 0.0f32;
                 let mut w_rw_d = 0.0f32;
                 for p in &state.players {
@@ -1473,9 +1551,11 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                         continue;
                     }
                     let pi = p.id as usize;
-                    let (od, rd) = if let Some(ex) = p.explorer {
-                        if footprints[pi].contains(coord) {
-                            let out_after = evaluate_move_outlook_with_overlay(
+                    let (od, rd) = if let Some(ex) = p.explorer
+                        && footprints[pi].contains(coord)
+                    {
+                        let (out_after, rw_after_u8) =
+                            evaluate_move_outlook_and_runway_with_overlay2(
                                 state,
                                 p.id,
                                 ex,
@@ -1486,20 +1566,10 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                                 Some(matches_before_u32[pi]),
                                 None,
                             );
-                            let rw_after = measure_safe_runway_with_overlay(
-                                state,
-                                ex,
-                                steps,
-                                overlay,
-                                None,
-                            ) as f32;
-                            (
-                                ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
-                                ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
-                            )
-                        } else {
-                            (0.0, 0.0)
-                        }
+                        (
+                            ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                            ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                        )
                     } else {
                         (0.0, 0.0)
                     };
@@ -1512,6 +1582,365 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     } else if Some(p.id) == t2_opt {
                         a[58] = od;
                         a[59] = rd;
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                true
+            }
+            GameAction::PowerBrawn { from, to, rotation }
+                if can_overlay_board_power
+                    && !state.board.contains_key(&to)
+                    && state
+                        .board
+                        .get(&from)
+                        .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+            {
+                let Some(placed_from) = state.board.get(&from) else {
+                    continue;
+                };
+                let overlay = BoardOverlay2::Two(
+                    BoardOverlayEntry::Removed { coord: from },
+                    BoardOverlayEntry::Placed {
+                        coord: to,
+                        card_id: placed_from.card_id,
+                        rotation,
+                    },
+                );
+                let ai = actor_id as usize;
+                if let Some(ex) = state.players[ai].explorer
+                    && footprints[ai].contains_any_two(from, to)
+                {
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_before_u32[ai]),
+                            None,
+                        );
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let (od, rd) = if let Some(ex) = p.explorer
+                        && footprints[pi].contains_any_two(from, to)
+                    {
+                        let (out_after, rw_after_u8) =
+                            evaluate_move_outlook_and_runway_with_overlay2(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_before_u32[pi]),
+                                None,
+                            );
+                        (
+                            ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                            ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                true
+            }
+            GameAction::PowerDeviance {
+                coord_a,
+                coord_b,
+                rotation_a,
+                rotation_b,
+            } if can_overlay_board_power
+                && state
+                    .board
+                    .get(&coord_a)
+                    .is_some_and(|p| p.under_stack_slice().is_empty())
+                && state
+                    .board
+                    .get(&coord_b)
+                    .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+            {
+                let (Some(pa), Some(pb)) = (state.board.get(&coord_a), state.board.get(&coord_b))
+                else {
+                    continue;
+                };
+                let overlay = BoardOverlay2::Two(
+                    BoardOverlayEntry::Placed {
+                        coord: coord_a,
+                        card_id: pb.card_id,
+                        rotation: rotation_a,
+                    },
+                    BoardOverlayEntry::Placed {
+                        coord: coord_b,
+                        card_id: pa.card_id,
+                        rotation: rotation_b,
+                    },
+                );
+                let ai = actor_id as usize;
+                if let Some(ex) = state.players[ai].explorer
+                    && footprints[ai].contains_any_two(coord_a, coord_b)
+                {
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_before_u32[ai]),
+                            None,
+                        );
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let (od, rd) = if let Some(ex) = p.explorer
+                        && footprints[pi].contains_any_two(coord_a, coord_b)
+                    {
+                        let (out_after, rw_after_u8) =
+                            evaluate_move_outlook_and_runway_with_overlay2(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_before_u32[pi]),
+                                None,
+                            );
+                        (
+                            ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                            ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                true
+            }
+            GameAction::PowerKnowHow { coord }
+                if can_overlay_board_power
+                    && rs.know_how_mode == KnowHowMode::RemoveOnly
+                    && state
+                        .board
+                        .get(&coord)
+                        .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+            {
+                let Some(removed_p) = state.board.get(&coord) else {
+                    continue;
+                };
+                let old_cid = removed_p.card_id;
+                let overlay = BoardOverlay2::single_removed(coord);
+                let ai = actor_id as usize;
+                let my_match_delta = -i32::from(shares_power_with_goal(
+                    state,
+                    &state.players[ai],
+                    old_cid,
+                ));
+                if let Some(ex) = state.players[ai].explorer
+                    && (footprints[ai].contains(coord)
+                        || (matches_before_u32[ai] <= 2 && my_match_delta != 0))
+                {
+                    let matches_after =
+                        (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_after),
+                            None,
+                        );
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                if my_match_delta != 0 {
+                    a[52] = (my_match_delta as f32) * 0.2;
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let opp_match_delta = -i32::from(shares_power_with_goal(state, p, old_cid));
+                    let (od, rd) = if let Some(ex) = p.explorer
+                        && (footprints[pi].contains(coord)
+                            || (matches_before_u32[pi] <= 2 && opp_match_delta != 0))
+                    {
+                        let matches_after =
+                            (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
+                        let (out_after, rw_after_u8) =
+                            evaluate_move_outlook_and_runway_with_overlay2(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_after),
+                                None,
+                            );
+                        (
+                            ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                            ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                        a[56] = (opp_match_delta as f32) * 0.2;
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                        a[60] = (opp_match_delta as f32) * 0.2;
+                    }
+                }
+                a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
+                a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                true
+            }
+            GameAction::PowerCreativity {
+                hand_card_id,
+                target: target_coord,
+                rotation,
+            } if can_overlay_board_power && state.board.contains_key(&target_coord) => {
+                let Some(old_p) = state.board.get(&target_coord) else {
+                    continue;
+                };
+                let old_cid = old_p.card_id;
+                let overlay = BoardOverlay2::single_placed(target_coord, hand_card_id, rotation);
+                let ai = actor_id as usize;
+                let my_matches_new = shares_power_with_goal(state, &state.players[ai], hand_card_id);
+                let my_matches_old = shares_power_with_goal(state, &state.players[ai], old_cid);
+                let my_match_delta = i32::from(my_matches_new) - i32::from(my_matches_old);
+                if let Some(ex) = state.players[ai].explorer
+                    && (footprints[ai].contains(target_coord)
+                        || (matches_before_u32[ai] <= 2 && my_match_delta != 0))
+                {
+                    let matches_after =
+                        (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            ex,
+                            steps,
+                            true,
+                            2,
+                            overlay,
+                            Some(matches_after),
+                            None,
+                        );
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                if my_match_delta != 0 {
+                    a[52] = (my_match_delta as f32) * 0.2;
+                }
+                let mut w_out_d = 0.0f32;
+                let mut w_rw_d = 0.0f32;
+                for p in &state.players {
+                    if p.id == actor_id {
+                        continue;
+                    }
+                    let pi = p.id as usize;
+                    let opp_matches_new = shares_power_with_goal(state, p, hand_card_id);
+                    let opp_matches_old = shares_power_with_goal(state, p, old_cid);
+                    let opp_match_delta = i32::from(opp_matches_new) - i32::from(opp_matches_old);
+                    let (od, rd) = if let Some(ex) = p.explorer
+                        && (footprints[pi].contains(target_coord)
+                            || (matches_before_u32[pi] <= 2 && opp_match_delta != 0))
+                    {
+                        let matches_after =
+                            (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
+                        let (out_after, rw_after_u8) =
+                            evaluate_move_outlook_and_runway_with_overlay2(
+                                state,
+                                p.id,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_after),
+                                None,
+                            );
+                        (
+                            ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
+                            ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let w = opp_weights[pi];
+                    w_out_d += w * od;
+                    w_rw_d += w * rd;
+                    if Some(p.id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                        a[56] = (opp_match_delta as f32) * 0.2;
+                    } else if Some(p.id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                        a[60] = (opp_match_delta as f32) * 0.2;
                     }
                 }
                 a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
@@ -1687,14 +2116,14 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 AvatarAbility::QuickStep => a[80] = 1.0,
                 AvatarAbility::FreeReorient => {
                     a[81] = 1.0;
-                    a[84] = my_flip_gain;
+                    a[84] = get_my_flip_gain();
                 }
                 AvatarAbility::CycleHand => a[82] = 1.0,
                 AvatarAbility::Ward => a[83] = 1.0,
             }
         }
         if matches!(action, GameAction::PowerCuriosity { .. }) {
-            a[84] = my_flip_gain;
+            a[84] = get_my_flip_gain();
         }
         if let Some(tid) = target_pid {
             a[85] = if Some(tid) == t1_opt { 1.0 } else { 0.0 };
