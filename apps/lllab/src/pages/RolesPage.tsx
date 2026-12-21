@@ -371,7 +371,6 @@ export default function RolesPage() {
       if (parsed.filter) setFilter(parsed.filter);
       if (parsed.sort) setSort(parsed.sort);
       if (typeof parsed.query === 'string') setQuery(parsed.query);
-      if (parsed.viewMode) setViewMode(parsed.viewMode);
       if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
       if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
       if (parsed.chosenFlatName) setChosenFlatName(parsed.chosenFlatName);
@@ -380,7 +379,12 @@ export default function RolesPage() {
 
     if (searchParams.filter) setFilter(searchParams.filter);
     if (searchParams.sort) setSort(searchParams.sort);
-    if (searchParams.view) setViewMode(searchParams.view);
+    const resolvedView =
+      searchParams.view ??
+      (parsed?.viewMode === 'gradient' && (searchParams.filter || searchParams.focus)
+        ? 'grid'
+        : parsed?.viewMode);
+    if (resolvedView) setViewMode(resolvedView);
     if (searchParams.focus && searchParams.focus.length > 0) {
       setQuery(searchParams.focus);
     }
@@ -504,6 +508,7 @@ export default function RolesPage() {
   function handleFilterChange(next: FilterKey) {
     refreshBaselineSortSnapshot();
     setFilter(next);
+    if (viewMode() === 'gradient') setViewMode('grid');
   }
 
   function handleSortChange(next: SortKey) {
