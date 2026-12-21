@@ -67,7 +67,7 @@ describe('AI difficulty levels and headless simulation', () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const modelPath = path.resolve(
       here,
-      '../../../apps/playtest/public/models/alphazero-generalist-v8.laz',
+      '../../../apps/playtest/public/models/alphazero-generalist-v9.laz',
     );
     expect(fs.existsSync(modelPath)).toBe(true);
     await initEngine({ alphazeroWeightsPath: modelPath });

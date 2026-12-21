@@ -283,9 +283,9 @@ fn bench_gpu_mcts_end_to_end() {
     use labyrinth_train::gpu_eval::GpuEvalServer;
     use std::time::Instant;
 
-    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v8.laz";
-    let bytes = std::fs::read(laz_path).expect("read v8.laz");
-    let fast = FastNet::from_bytes(&bytes).expect("decode v8.laz");
+    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v9.laz";
+    let bytes = std::fs::read(laz_path).expect("read v9.laz");
+    let fast = FastNet::from_bytes(&bytes).expect("decode v9.laz");
 
     let t_warm = Instant::now();
     let server = GpuEvalServer::spawn_f32(&fast);
