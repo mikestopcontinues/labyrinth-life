@@ -238,27 +238,27 @@ export default function IconsPage() {
       <div class={styles.iconStudio}>
         <header class={styles.pageHead}>
           <div class={styles.headTop}>
-            <h1 class={styles.pageTitle}>
-              4×4 hue-paired pentagon matrix &amp; live 8-card spread
-            </h1>
+            <h1 class={styles.pageTitle}>16 Power Icons &amp; Live 8-Card Preview</h1>
             <div class={styles.headActions}>
               <button
                 type="button"
                 class={cx('btn', microRound() === 1 && 'btn-active')}
                 onClick={() => setMicroRound(microRound() === 1 ? 0 : 1)}
+                title="Toggle soft micro-rounded hex corners vs. sharp corners"
               >
-                {microRound() === 1 ? 'Micro-round: ON' : 'Sharp corners'}
+                {microRound() === 1 ? 'Rounded corners: ON' : 'Sharp corners'}
               </button>
               <button
                 type="button"
                 class={cx('btn', useBalancedPath() && 'btn-active')}
                 onClick={() => setUseBalancedPath(!useBalancedPath())}
+                title="Toggle optically balanced icon strokes vs. original raw vector paths"
               >
-                {useBalancedPath() ? 'Iso-balanced paths' : 'Raw paths'}
+                {useBalancedPath() ? 'Balanced line weight' : 'Raw shapes'}
               </button>
               <button type="button" class="btn" onClick={resetToLockedCanonical}>
                 <RotateCcw size={12} />
-                <span>Locked r=0.022</span>
+                <span>Production default</span>
               </button>
               <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
                 <Download size={13} />
@@ -271,7 +271,7 @@ export default function IconsPage() {
         <section class={`plate ${styles.presetBar}`} aria-label="16-icon set presets">
           <div class={styles.presetHead}>
             <span class="eyebrow">
-              Preset Sets (updates both 4×4 matrix &amp; 8-card spread live)
+              Icon Set Presets (updates both 4×4 grid &amp; 8-card preview live)
             </span>
             <span class={`mono ${styles.activeSet}`}>
               Active: <strong>{activeSetId()}</strong>
@@ -283,8 +283,8 @@ export default function IconsPage() {
               class={cx(styles.presetBtn, activeSetId() === 'LOCKED_CANONICAL' && styles.isActive)}
               onClick={resetToLockedCanonical}
             >
-              <strong>Locked Production r=0.022</strong>
-              <span class="mono">canonical-theme.json</span>
+              <strong>Production Default</strong>
+              <span class="mono">canonical theme</span>
             </button>
             <Show when={Object.keys(mikeWorking()).length > 0}>
               <button
@@ -293,7 +293,7 @@ export default function IconsPage() {
                 onClick={() => applySet('MIKE_WORKING', mikeWorking())}
               >
                 <strong>Mike&apos;s Working 16</strong>
-                <span class="mono">v8 working selection</span>
+                <span class="mono">working selection</span>
               </button>
             </Show>
             <For each={rankedSets()}>
@@ -310,7 +310,7 @@ export default function IconsPage() {
                   <span class="mono">
                     {rs.totalSetScore100 !== undefined ? rs.totalSetScore100.toFixed(1) : '—'}
                     <Show when={rs.maxPairwiseRotationalIou !== undefined}>
-                      {` · IoU ${rs.maxPairwiseRotationalIou!.toFixed(2)}`}
+                      {` · overlap ${rs.maxPairwiseRotationalIou!.toFixed(2)}`}
                     </Show>
                   </span>
                 </button>
@@ -323,8 +323,8 @@ export default function IconsPage() {
           <section class="plate">
             <PlateHeader
               number="#01"
-              title="Matching OKLCH hues side-by-side at exact 120° geometry"
-              caption="Click any corner pentagon to inspect and swap candidate glyphs"
+              title="All 16 corner icons paired by color family"
+              caption="Click any corner to inspect and swap icon options"
             />
             <div class={styles.pentGrid}>
               <For each={HUE_PAIRED_ORDER}>
@@ -364,8 +364,8 @@ export default function IconsPage() {
           <section class="plate">
             <PlateHeader
               number="#02"
-              title="All 16 powers rendered inside full micro-rounded Card_N geometry"
-              caption="Paired by OKLCH hue family · mirrors live icon swaps and corner-fillet toggle"
+              title="All 16 powers previewed on full hex cards"
+              caption="Paired by color family · updates live when you swap icons or toggle rounded corners"
             />
             <div class={styles.spreadGrid}>
               <For each={EIGHT_SHOWCASE_PAIRS}>
@@ -389,8 +389,8 @@ export default function IconsPage() {
         <section class="plate">
           <PlateHeader
             number="#03"
-            title={`${activeCandidates().length} vetted glyphs for ${activeMeta()?.displayName ?? activePower()} — click to swap live`}
-            caption={`Blurb: ${activeMeta()?.blurb ?? ''} · Ranked by composite multi-model + empirical BGG player score`}
+            title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()} — click to swap live`}
+            caption={`${activeMeta()?.blurb ?? ''} · Ranked by multi-model + player clarity score`}
           />
           <div class={styles.candGrid}>
             <For each={activeCandidates()}>
@@ -426,16 +426,16 @@ export default function IconsPage() {
                         <Show
                           when={cand.empiricalPlayerModel?.empiricalPlayerScore100 !== undefined}
                         >
-                          {` · BGG ${cand.empiricalPlayerModel!.empiricalPlayerScore100!.toFixed(0)}`}
+                          {` · Player ${cand.empiricalPlayerModel!.empiricalPlayerScore100!.toFixed(0)}`}
                         </Show>
                         <Show when={cand.decisionEval?.meanTruePowerPosterior !== undefined}>
-                          {` · Dec2 ${(cand.decisionEval!.meanTruePowerPosterior! * 100).toFixed(0)}%`}
+                          {` · Clarity ${(cand.decisionEval!.meanTruePowerPosterior! * 100).toFixed(0)}%`}
                         </Show>
                       </div>
                       <div class={`${styles.candJury} mono`}>
-                        {`A:${cand.astraJury?.compositeRaw10?.toFixed(1) ?? '—'} F:${cand.fableJury?.compositeRaw10?.toFixed(1) ?? '—'} C:${cand.carbonJury?.compositeRaw10?.toFixed(1) ?? '—'}`}
+                        {`Astra ${cand.astraJury?.compositeRaw10?.toFixed(1) ?? '—'} · Fable ${cand.fableJury?.compositeRaw10?.toFixed(1) ?? '—'} · Carbon ${cand.carbonJury?.compositeRaw10?.toFixed(1) ?? '—'}`}
                         <Show when={cand.opticalBalance?.balancedOpticalMass !== undefined}>
-                          {` · M:${cand.opticalBalance!.balancedOpticalMass!.toFixed(2)}`}
+                          {` · Ink ${cand.opticalBalance!.balancedOpticalMass!.toFixed(2)}`}
                         </Show>
                       </div>
                     </div>

@@ -60,13 +60,13 @@ export function ConfigDossier(props: ConfigDossierProps) {
   const frictions = createMemo(() => props.detail?.frictions ?? props.record.audience.frictions);
 
   return (
-    <aside class={`${styles.dossier} plate`} aria-label="Selected ruleset dossier">
+    <aside class={`${styles.dossier} plate`} aria-label="Selected ruleset details">
       <header class={styles.dosHead}>
         <div class={styles.dosEyebrowRow}>
-          <span class="eyebrow">Selected Dossier</span>
+          <span class="eyebrow">Selected Ruleset</span>
           <div class={styles.dosTags}>
             <Show when={props.record.jointParetoStd}>
-              <span class="mark-tag mark-tag-select">Joint Pareto</span>
+              <span class="mark-tag mark-tag-select">Top Trade-Off</span>
             </Show>
             <Show when={has5p()}>
               <span class="mark-tag mark-tag-select">2P–6P</span>
@@ -80,30 +80,32 @@ export function ConfigDossier(props: ConfigDossierProps) {
                       b().source === 'surrogate' ? 'mark-tag-caution' : 'mark-tag-select',
                     )}
                   >
-                    {b().source === 'surrogate' ? 'Surrogate (N=0)' : 'Measured'}
+                    {b().source === 'surrogate' ? 'Predicted (0 games)' : 'Tested'}
                   </span>
                   <span class="mark-tag">{b().acquisitionBucket.toUpperCase()}</span>
                 </>
               )}
             </Show>
             <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
-              <span class="mark-tag mark-tag-caution">No tension floor</span>
+              <span class="mark-tag mark-tag-caution">No hazard stakes</span>
             </Show>
             <Show
               when={props.record.ai.avgN <= 36}
-              fallback={<span class="mark-tag">N={props.record.ai.avgN}</span>}
+              fallback={<span class="mark-tag">{props.record.ai.avgN} games</span>}
             >
-              <span class="mark-tag mark-tag-caution">N={props.record.ai.avgN} unconfirmed</span>
+              <span class="mark-tag mark-tag-caution">
+                {props.record.ai.avgN} games · low sample
+              </span>
             </Show>
             <Show
               when={!props.record.coherent}
               fallback={
                 <Show when={!props.record.okAll}>
-                  <span class="mark-tag mark-tag-caution">Gate fail</span>
+                  <span class="mark-tag mark-tag-caution">Failed check</span>
                 </Show>
               }
             >
-              <span class="mark-tag mark-tag-caution">Incoherent</span>
+              <span class="mark-tag mark-tag-caution">Invalid rules</span>
             </Show>
           </div>
         </div>
@@ -130,7 +132,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
               />
               <span>
-                Sanc→{formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
+                Sanctuary: {formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
               </span>
             </span>
           </Show>
@@ -140,7 +142,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           </span>
           <span class={styles.powItem}>
             <i class="power-swatch" style={{ background: POWER_HUES.command }} />
-            <span>Cmd: {formatAxisValue('command', props.record.axes.command)}</span>
+            <span>Command: {formatAxisValue('command', props.record.axes.command)}</span>
           </span>
         </div>
       </header>
@@ -148,8 +150,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
       <section class={styles.dosSection}>
         <div class={styles.metricTable}>
           <div class={styles.mtRow}>
-            <span>
-              AI EB246 <em class={styles.mtSub}>raw {props.record.ai.raw.toFixed(1)}</em>
+            <span title="Sample-size-adjusted AI balance across 2, 4, and 6 players">
+              AI Score (2·4·6P) <em class={styles.mtSub}>unadj {props.record.ai.raw.toFixed(1)}</em>
             </span>
             <span class="num mono">
               <strong>{props.record.ai.eb246.toFixed(2)}</strong>
@@ -163,14 +165,14 @@ export function ConfigDossier(props: ConfigDossierProps) {
           </div>
           <Show when={has5p()}>
             <div class={styles.mtRow}>
-              <span>
-                AI EB5{' '}
+              <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
+                AI Score (2–6P){' '}
                 <em class={styles.mtSub}>
                   {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
-                    ? `90% CI ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
+                    ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
                     : props.record.ai.se !== undefined
-                      ? `±${props.record.ai.se.toFixed(2)} SE`
-                      : '2P–6P shrunk'}
+                      ? `±${props.record.ai.se.toFixed(2)} margin`
+                      : 'all 5 player counts'}
                 </em>
               </span>
               <span class="num mono">
@@ -185,8 +187,9 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </div>
             <Show when={props.record.jointScore5p !== undefined}>
               <div class={styles.mtRow}>
-                <span>
-                  Joint5_EB <em class={styles.mtSub}>246: {props.record.jointScore.toFixed(2)}</em>
+                <span title="Single headline score blending 2P–6P AI balance and expected player rating">
+                  Combined Score{' '}
+                  <em class={styles.mtSub}>2·4·6P: {props.record.jointScore.toFixed(2)}</em>
                 </span>
                 <span class="num mono">
                   <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
@@ -210,8 +213,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </Show>
           </Show>
           <div class={styles.mtRow}>
-            <span>
-              BGG Coalition{' '}
+            <span title="Predicted BoardGameGeek rating across target player groups">
+              Expected BGG{' '}
               <em class={styles.mtSub}>core {props.record.audience.coreBgg.toFixed(2)}</em>
             </span>
             <span class="num mono">
@@ -232,9 +235,9 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </span>
           </div>
           <div class={styles.mtRow}>
-            <span>
-              Loss / Sting{' '}
-              <em class={styles.mtSub}>LA {props.record.audience.lossAversion.toFixed(3)}</em>
+            <span title="Share of turns with a setback and modeled emotional sting">
+              Turn Setbacks{' '}
+              <em class={styles.mtSub}>sting {props.record.audience.lossAversion.toFixed(3)}</em>
             </span>
             <span class="num mono">
               {props.record.ai.lossPct.toFixed(1)}%
@@ -248,22 +251,26 @@ export function ConfigDossier(props: ConfigDossierProps) {
           </div>
           <div class={styles.mtRow}>
             <span>
-              Teach / Time{' '}
-              <em class={styles.mtSub}>wt {props.record.audience.weight.toFixed(2)}</em>
+              Teach &amp; Play Time{' '}
+              <em class={styles.mtSub}>complexity {props.record.audience.weight.toFixed(2)}</em>
             </span>
             <span class="num mono">
               {props.record.audience.teachMin.toFixed(1)}m · {props.record.audience.playTimeMin}m
             </span>
           </div>
           <div class={styles.mtRow}>
-            <span>Turns / p95 / SD</span>
+            <span title="Average turns, 95th-percentile long game, and tiebreak rate">
+              Turns / 95th / Tiebreak
+            </span>
             <span class="num mono">
               {props.record.ai.turns.toFixed(1)} / {props.record.ai.p95.toFixed(0)} /{' '}
               {props.record.ai.sdPct.toFixed(1)}%
             </span>
           </div>
           <div class={styles.mtRow}>
-            <span>DE dodge / Live void</span>
+            <span title="Exploit watch: dead-end wall dodges and live void-loop cycling per game">
+              Dead-End Dodges / Void Loops
+            </span>
             <span class="num mono">
               {props.record.ai.ded.toFixed(2)} / {props.record.ai.vl.toFixed(2)}
             </span>
@@ -276,15 +283,15 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <span class="mono">{props.record.ai.skill.toFixed(1)}</span>
           </div>
           <div class={styles.pillar}>
-            <span class="eyebrow">Pace</span>
+            <span class="eyebrow">Pacing</span>
             <span class="mono">{props.record.ai.pacing.toFixed(1)}</span>
           </div>
           <div class={styles.pillar}>
-            <span class="eyebrow">Arc</span>
+            <span class="eyebrow">Drama</span>
             <span class="mono">{props.record.ai.arc.toFixed(1)}</span>
           </div>
           <div class={styles.pillar}>
-            <span class="eyebrow">Fair</span>
+            <span class="eyebrow">Fairness</span>
             <span class="mono">{props.record.ai.fairness.toFixed(1)}</span>
           </div>
         </div>
@@ -313,18 +320,18 @@ export function ConfigDossier(props: ConfigDossierProps) {
         {(b) => (
           <section class={styles.dosSection}>
             <div class={styles.secHead}>
-              <span class="eyebrow">Bayesian Posterior &amp; Acquisition</span>
+              <span class="eyebrow">Confidence &amp; Next Sample</span>
               <span class={`mono ${styles.secSub}`}>
-                N={b().minCellN}–{b().maxCellN}
+                {b().minCellN}–{b().maxCellN} games
                 {b().nextTargetP ? ` · next ${b().nextTargetP}P` : ''}
               </span>
             </div>
             <div class={styles.metricTable}>
               <div class={styles.mtRow}>
                 <span>
-                  Joint5 Posterior{' '}
+                  Combined Estimate{' '}
                   <em class={styles.mtSub}>
-                    90% CI [{b().joint5Ci90[0].toFixed(2)}, {b().joint5Ci90[1].toFixed(2)}]
+                    90% range [{b().joint5Ci90[0].toFixed(2)}, {b().joint5Ci90[1].toFixed(2)}]
                   </em>
                 </span>
                 <span class="num mono">
@@ -333,14 +340,14 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </div>
               <div class={styles.mtRow}>
                 <span>
-                  BGG 90% CI <em class={styles.mtSub}>coalition</em>
+                  Expected BGG Range <em class={styles.mtSub}>90% confidence</em>
                 </span>
                 <span class="num mono">
                   [{b().bggCi90[0].toFixed(3)}, {b().bggCi90[1].toFixed(3)}]
                 </span>
               </div>
               <div class={styles.mtRow}>
-                <span>P(Pareto) · P(Top-4) · P(Gate)</span>
+                <span>Top Trade-Off · Top-4 · Pass</span>
                 <span class="num mono">
                   <strong>{(b().pPareto * 100).toFixed(0)}%</strong> ·{' '}
                   <strong>{(b().pTopK * 100).toFixed(0)}%</strong> ·{' '}
@@ -354,7 +361,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
 
       <section class={styles.dosSection}>
         <div class={styles.secHead}>
-          <span class="eyebrow">2P–6P Player Poll &amp; AI</span>
+          <span class="eyebrow">Player Count Breakdown (2P–6P)</span>
           <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
         </div>
         <PlayerCountStrip
@@ -368,9 +375,9 @@ export function ConfigDossier(props: ConfigDossierProps) {
       <Show when={!props.compact}>
         <section class={styles.dosSection}>
           <div class={styles.secHead}>
-            <span class="eyebrow">6-Cohort BGG Forecast</span>
+            <span class="eyebrow">Rating by Player Group</span>
             <span class={`mono ${styles.secSub}`}>
-              bounce {props.record.audience.churnPct.toFixed(1)}%
+              quit risk {props.record.audience.churnPct.toFixed(1)}%
             </span>
           </div>
           <div class={styles.cohorts}>
@@ -405,7 +412,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
 
       <Show when={frictions().length > 0}>
         <section class={`${styles.dosSection} ${styles.frictionBox}`}>
-          <span class="eyebrow">Audience Friction Notes</span>
+          <span class="eyebrow">Player Friction Notes</span>
           <ul class={styles.frictionList}>
             <For each={frictions()}>{(f) => <li>{f}</li>}</For>
           </ul>
@@ -427,7 +434,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <Show when={props.exploreHref}>
             {(href) => (
               <a href={href()} class="btn btn-active">
-                <span>Explore neighbors</span>
+                <span>Test rule swaps</span>
                 <ArrowRight size={13} strokeWidth={1.9} />
               </a>
             )}

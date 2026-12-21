@@ -165,15 +165,15 @@ const TIER_LABEL: Record<string, string> = {
   top_classic: 'Top classic',
   solid_keeper: 'Solid keeper',
   borderline_polish: 'Borderline',
-  consensus_iterate: 'Consensus iterate',
+  consensus_iterate: 'Needs rewrite',
 };
 
 const ONTOLOGY_BADGE: Record<string, { label: string; tone: 'select' | 'caution' | 'neutral' }> = {
-  sentient_mythic_or_anthropomorphic_agent: { label: 'Sentient Mythic', tone: 'select' },
-  low_agency_creature: { label: 'Creature', tone: 'caution' },
-  inanimate_object_or_abstract: { label: 'Inanimate', tone: 'caution' },
-  human_vocational_aspirational: { label: 'Human · Vocational', tone: 'neutral' },
-  human_relational_persona: { label: 'Human · Relational', tone: 'neutral' },
+  sentient_mythic_or_anthropomorphic_agent: { label: 'Mythic Character', tone: 'select' },
+  low_agency_creature: { label: 'Animal', tone: 'caution' },
+  inanimate_object_or_abstract: { label: 'Object', tone: 'caution' },
+  human_vocational_aspirational: { label: 'Human · Career', tone: 'neutral' },
+  human_relational_persona: { label: 'Human · Personal', tone: 'neutral' },
 };
 
 const isNonHumanOntology = (ontology?: string): boolean =>
@@ -222,12 +222,12 @@ const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
   { key: 'writers_room', label: "Writers' Room" },
   { key: 'queued', label: 'Queued' },
   { key: 'bottom15', label: 'Bottom 15' },
-  { key: 'mythic_nonhuman', label: 'Mythic / Non-Human' },
-  { key: 'pop_mythic', label: 'Pop-Mythic Lore' },
-  { key: 'votes4', label: '4/4 Consensus' },
-  { key: 'votes3', label: '3/4 Votes' },
-  { key: 'newly_surfaced', label: 'Newly Surfaced' },
-  { key: 'vindicated', label: 'Clinic 18 Vindicated' },
+  { key: 'mythic_nonhuman', label: 'Mythic & Non-Human' },
+  { key: 'pop_mythic', label: 'Labyrinth Lore' },
+  { key: 'votes4', label: '4/4 Flagged' },
+  { key: 'votes3', label: '3/4 Flagged' },
+  { key: 'newly_surfaced', label: 'New Weak Spots' },
+  { key: 'vindicated', label: 'Original 18 Confirmed' },
   { key: 'top_classic', label: 'Top Classics' },
 ];
 
@@ -834,10 +834,10 @@ export default function RolesPage() {
             >
               <option value="weakest">Weakest first (#120 → #1)</option>
               <option value="strongest">Strongest first (#1 → #120)</option>
-              <option value="grok_low">Grok 4.7 lowest</option>
-              <option value="fable_low">Fable 5.2 lowest</option>
+              <option value="grok_low">Lowest Grok score</option>
+              <option value="fable_low">Lowest Fable score</option>
               <option value="punch_low">Lowest phrasing punch</option>
-              <option value="id">Canonical ID</option>
+              <option value="id">Card ID</option>
             </select>
 
             <button
@@ -913,19 +913,25 @@ export default function RolesPage() {
                   <tr>
                     <th class="num">#</th>
                     <th>ID</th>
-                    <th>Active Role Copy</th>
+                    <th>Active Card Text</th>
                     <th>Powers</th>
                     <th>Tier</th>
-                    <th class="num">Comp</th>
+                    <th class="num">Score</th>
                     <th class="num">Grok</th>
                     <th class="num">Fable</th>
                     <th class="num">Astra</th>
                     <th class="num">Carbon</th>
-                    <th class="num">Dec2</th>
+                    <th class="num" title="Playtest / player-appeal decision model score">
+                      Playtest
+                    </th>
                     <th class="num">Punch</th>
                     <th class="num">Appeal</th>
-                    <th class="num">Votes</th>
-                    <th class="num">Clr</th>
+                    <th class="num" title="How many of 4 reviewers flagged this role for rewrite">
+                      Flagged
+                    </th>
+                    <th class="num" title="Minimum text clearance from card borders">
+                      Margin
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1044,7 +1050,7 @@ export default function RolesPage() {
                             <span class={`${styles.optOrigPill} mono`}>Original</span>
                           </Show>
                           <Show when={props.item.opt.isCoordinateAscentOptimal}>
-                            <span class={`${styles.optPill} mono`}>Optimal</span>
+                            <span class={`${styles.optPill} mono`}>Top Pick</span>
                           </Show>
                           <Show when={props.item.opt.isUserCustom}>
                             <span class={`${styles.optCustomPill} mono`}>Custom</span>
@@ -1148,15 +1154,15 @@ export default function RolesPage() {
                               Object.hasOwn(customPrint(), r.id)
                             }
                           >
-                            <span class="mark-tag mark-tag-select">Baseline</span>
+                            <span class="mark-tag mark-tag-select">Edited</span>
                           </Show>
                           <Show when={r.iterateVotesOutOf4 >= 2}>
                             <span class="mark-tag mark-tag-caution">
-                              {r.iterateVotesOutOf4}/4 iterate
+                              {r.iterateVotesOutOf4}/4 flagged
                             </span>
                           </Show>
                           <Show when={r.wasInInitial18Clinic}>
-                            <span class="mark-tag mark-tag-select">clinic 18</span>
+                            <span class="mark-tag mark-tag-select">original 18</span>
                           </Show>
                         </div>
                         <label class={styles.queueToggle}>
@@ -1183,16 +1189,16 @@ export default function RolesPage() {
                             />
                           </div>
                           <div class={`${styles.svgMeta} mono`}>
-                            <span>
-                              Clr <strong>{activeClr().toFixed(2)}mm</strong>
+                            <span title="Minimum text clearance from card edges">
+                              Margin <strong>{activeClr().toFixed(2)}mm</strong>
                             </span>
                             <Show when={r.inhabitableAgency10 !== undefined}>
-                              <span>
-                                Agy <strong>{r.inhabitableAgency10!.toFixed(1)}</strong>
+                              <span title="How fun and natural this character is to play as (out of 10)">
+                                Playability <strong>{r.inhabitableAgency10!.toFixed(1)}</strong>
                               </span>
                             </Show>
-                            <span>
-                              Comp <strong>{activeComp().toFixed(1)}</strong>
+                            <span title="Overall blended role quality score (out of 100)">
+                              Score <strong>{activeComp().toFixed(1)}</strong>
                               <Show when={activeDelta() !== undefined}>
                                 {' '}
                                 <span class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
@@ -1222,8 +1228,8 @@ export default function RolesPage() {
                               <span class="eyebrow">Carbon</span>
                               <strong>{activeRaw().carbon.toFixed(1)}</strong>
                             </div>
-                            <div>
-                              <span class="eyebrow">Dec2</span>
+                            <div title="Playtest / player-appeal decision model score">
+                              <span class="eyebrow">Playtest</span>
                               <strong>{activeRaw().decision2.toFixed(1)}</strong>
                             </div>
                             <div>
@@ -1286,7 +1292,7 @@ export default function RolesPage() {
                           <div class={styles.editorBox}>
                             <div class={styles.editorHead}>
                               <label for={`copy-${r.id}`} class="eyebrow">
-                                Live Card_N Role Hex copy (\n for line breaks)
+                                Card text (press Enter for line breaks)
                               </label>
                               <button
                                 type="button"

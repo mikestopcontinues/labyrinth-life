@@ -100,18 +100,28 @@ const TIER_LABELS: Record<string, string> = {
   top_classic: 'Top classic',
   solid_keeper: 'Solid keeper',
   borderline_polish: 'Borderline',
-  consensus_iterate: 'Iterate',
+  consensus_iterate: 'Needs rewrite',
 };
 
 const STORAGE_KEY = 'lllab-sims-state-v1';
 
+function formatMarketRole(role: string): string {
+  const map: Record<string, string> = {
+    core_target: 'Core target',
+    swing_persuadable: 'Swing audience',
+    guardrail: 'Guardrail',
+    anti_avatar_guardrail: 'Guardrail',
+  };
+  return map[role] ?? role.replaceAll('_', ' ');
+}
+
 function humanModelName(id: string): string {
   const names: Record<string, string> = {
-    Null0_GrandMean: 'Null 0 · Grand Mean',
-    Null1_UserTrainMean: 'Null 1 · User Train Mean',
-    Null2_HomogeneousExAnteFeatures: 'Null 2 · Homogeneous Ex-Ante',
-    DualProcessAvatarEngine_6Cohorts_ExAnte: 'Dual-Process 6-Cohort Engine (Prod)',
-    ReferenceCeiling_ExPostOracleBggConsensus: 'Oracle Ceiling (Ex-Post Consensus)',
+    Null0_GrandMean: 'Baseline 0 · Overall Average',
+    Null1_UserTrainMean: 'Baseline 1 · Rater Average',
+    Null2_HomogeneousExAnteFeatures: 'Baseline 2 · Single-Group Features',
+    DualProcessAvatarEngine_6Cohorts_ExAnte: '6-Group Player Model (Active)',
+    ReferenceCeiling_ExPostOracleBggConsensus: 'Ceiling (Actual BGG Consensus)',
   };
   return names[id] ?? id.replaceAll('_', ' ');
 }
@@ -313,24 +323,24 @@ export default function SimsPage() {
     <div class={styles.simsPage}>
       <header class={styles.pageHead}>
         <h1 class={styles.pageTitle}>
-          Six BGG cohorts (r={(bt().unseenCohortRatingPearsonR ?? 0).toFixed(3)} cohort-matrix)
-          anchor rules, Card_N geometry, and 120 roles
+          Six player groups (r={(bt().unseenCohortRatingPearsonR ?? 0).toFixed(3)} holdout accuracy)
+          anchor rules, card design, and all 120 roles
         </h1>
       </header>
 
       <Tabs.Root value={activeTab()} onChange={setActiveTab} class={styles.tabsShell}>
-        <Tabs.List class={styles.tabsList} aria-label="Audience study sections">
+        <Tabs.List class={styles.tabsList} aria-label="Player study sections">
           <Tabs.Trigger value="cohorts" class={styles.tabBtn}>
-            Calibration &amp; Cohorts
+            Player Groups &amp; Accuracy
           </Tabs.Trigger>
           <Tabs.Trigger value="top50" class={styles.tabBtn}>
-            BGG Top-50 Comps
+            50 Comparable Games
           </Tabs.Trigger>
           <Tabs.Trigger value="icons" class={styles.tabBtn}>
-            Card_N &amp; 16 Icons
+            Card &amp; Icon Studies
           </Tabs.Trigger>
           <Tabs.Trigger value="roles" class={styles.tabBtn}>
-            120-Role Satire Audit
+            All 120 Roles
           </Tabs.Trigger>
         </Tabs.List>
 
@@ -339,14 +349,14 @@ export default function SimsPage() {
             <section class="plate">
               <PlateHeader
                 number="#01"
-                title={`Core target accounts for ${(Number(data().bundle.avatarCohorts?.coreTargetShare ?? 0) * 100).toFixed(1)}%, addressable coalition ${(Number(data().bundle.avatarCohorts?.addressableCoalitionShare ?? 0) * 100).toFixed(1)}%`}
-                caption={`${Number(data().bundle.avatarCohorts?.totalLongitudinalUsers ?? 0).toLocaleString()} clustered users · ${Number(data().bundle.avatarCohorts?.totalRatingsGrounded ?? 0).toLocaleString()} ratings · dark = core, slate = swing, muted = guardrail`}
+                title={`Core players make up ${(Number(data().bundle.avatarCohorts?.coreTargetShare ?? 0) * 100).toFixed(1)}% of the market; total target audience is ${(Number(data().bundle.avatarCohorts?.addressableCoalitionShare ?? 0) * 100).toFixed(1)}%`}
+                caption={`${Number(data().bundle.avatarCohorts?.totalLongitudinalUsers ?? 0).toLocaleString()} real players · ${Number(data().bundle.avatarCohorts?.totalRatingsGrounded ?? 0).toLocaleString()} ratings · dark = core, slate = swing, muted = guardrail`}
               />
               <div class={styles.chartPad}>
                 <EChart
                   option={cohortBarOption()}
                   height="280px"
-                  ariaLabel="Six BGG cohort population shares"
+                  ariaLabel="Six player group population shares"
                 />
               </div>
             </section>
@@ -354,17 +364,32 @@ export default function SimsPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title={`Zero-leakage holdout validation across ${formatScalar(twin().twinsEvaluated, '120')} longitudinal twins`}
-                caption={`Test-game ratings and cohort labels masked at inference · ${formatScalar(twin().heldOutRatingsEvaluated, '0')} held-out ratings`}
+                title={`Blind accuracy test across ${formatScalar(twin().twinsEvaluated, '120')} held-out games`}
+                caption={`Game ratings and player groups hidden during testing · ${formatScalar(twin().heldOutRatingsEvaluated, '0')} held-out ratings`}
               />
               <div class={styles.tblScroll}>
                 <table class="ledger">
                   <thead>
                     <tr>
                       <th>Model</th>
-                      <th class="num">Pearson r</th>
-                      <th class="num">MAE</th>
-                      <th class="num">Pairwise</th>
+                      <th
+                        class="num"
+                        title="Pearson correlation between predicted and real ratings (higher is better)"
+                      >
+                        Correlation (r)
+                      </th>
+                      <th
+                        class="num"
+                        title="Mean absolute error in BGG rating points (lower is better)"
+                      >
+                        Avg Error
+                      </th>
+                      <th
+                        class="num"
+                        title="How often the model ranks the better-liked game higher"
+                      >
+                        Pairwise Acc.
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -398,19 +423,19 @@ export default function SimsPage() {
           <section class="plate">
             <PlateHeader
               number="#03"
-              title="Functional table roles and BGG rating baselines"
-              caption="Derived from two-way fixed-effects residual clustering"
+              title="Player group profiles and baseline BGG ratings"
+              caption="Grouped by real rating patterns across comparable tabletop games"
             />
             <div class={styles.tblScroll}>
               <table class="ledger">
                 <thead>
                   <tr>
-                    <th>Cohort</th>
+                    <th>Player Group</th>
                     <th>Market Role</th>
-                    <th class="num">Users</th>
+                    <th class="num">Players</th>
                     <th class="num">Share</th>
                     <th class="num">Base BGG</th>
-                    <th>Functional Role</th>
+                    <th>What They Look For</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -420,7 +445,7 @@ export default function SimsPage() {
                         <td>
                           <strong>{c.title}</strong>
                         </td>
-                        <td class="mono">{c.marketRole}</td>
+                        <td class="mono">{formatMarketRole(c.marketRole)}</td>
                         <td class="num">{c.sampleSize.toLocaleString()}</td>
                         <td class="num">{(c.weight * 100).toFixed(1)}%</td>
                         <td class="num">{c.meanBggBaseline.toFixed(2)}</td>
@@ -438,8 +463,8 @@ export default function SimsPage() {
           <section class="plate">
             <PlateHeader
               number="#01"
-              title="Top 50 comparable BGG games anchoring audience scoring"
-              caption={`${Number(data().bundle.bggTop50?.totalWrittenComments ?? 0).toLocaleString()} written comments analyzed across ${Number(data().bundle.bggTop50?.catalogRowsEvaluated ?? 0).toLocaleString()} catalog rows`}
+              title="Top 50 comparable tabletop games anchoring player scoring"
+              caption={`${Number(data().bundle.bggTop50?.totalWrittenComments ?? 0).toLocaleString()} written reviews analyzed across ${Number(data().bundle.bggTop50?.catalogRowsEvaluated ?? 0).toLocaleString()} catalog entries`}
             />
             <div class={styles.tblScroll}>
               <table class="ledger">
@@ -449,9 +474,9 @@ export default function SimsPage() {
                     <th class="num">Year</th>
                     <th>Players / Best</th>
                     <th class="num">Time</th>
-                    <th class="num">Weight</th>
+                    <th class="num">Complexity</th>
                     <th class="num">Rating</th>
-                    <th class="num">Churn</th>
+                    <th class="num">Quit Risk</th>
                     <th class="num">Raters</th>
                   </tr>
                 </thead>
@@ -487,11 +512,11 @@ export default function SimsPage() {
             <section class="plate">
               <PlateHeader
                 number="#01"
-                title="Ranked blind Card_N geometry & corner-fillet studies"
-                caption={`Rounded card win share holding icons constant: ${formatScalar(data().bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct, '—')}%`}
+                title="Blind card-shape & rounded-corner preference tests"
+                caption={`Rounded corners win share (same icons): ${formatScalar(data().bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct, '—')}%`}
                 controls={
                   <a href={paths.sims.icons()} class="btn btn-active">
-                    Open 745-Icon Explorer →
+                    Open Icon Explorer →
                   </a>
                 }
               />
@@ -499,7 +524,7 @@ export default function SimsPage() {
                 <EChart
                   option={microBarOption()}
                   height="280px"
-                  ariaLabel="Card_N micro-rounding study composite scores"
+                  ariaLabel="Card rounded-corner study scores"
                 />
               </div>
             </section>
@@ -507,17 +532,22 @@ export default function SimsPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title="Zero indistinguishable pairs across color-vision modes"
-                caption="16 canonical corner power fills evaluated in ΔE2000"
+                title="Color-blind readability check (zero indistinguishable pairs)"
+                caption="All 16 power colors tested across color-vision modes (ΔE2000 color distance)"
               />
               <div class={styles.tblScroll}>
                 <table class="ledger">
                   <thead>
                     <tr>
                       <th>Vision Mode</th>
-                      <th class="num">Min ΔE2000</th>
-                      <th class="num">Pairs &lt; 10</th>
-                      <th class="num">Pairs &lt; 6</th>
+                      <th
+                        class="num"
+                        title="Smallest perceptual color gap between any two powers (higher is easier to tell apart)"
+                      >
+                        Min Color Gap
+                      </th>
+                      <th class="num">Tight (&lt; 10)</th>
+                      <th class="num">Too Close (&lt; 6)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -542,7 +572,7 @@ export default function SimsPage() {
           <section class="plate">
             <PlateHeader
               number="#03"
-              title={`Locked 16-glyph audit · max rotational IoU ${Number(iconSummary().maxPairwiseRotationalIou ?? 0).toFixed(3)} · min black contrast ${Number(iconSummary().minWcagBlackContrastAcross16Colors ?? 0).toFixed(2)}:1`}
+              title={`Locked 16-icon audit · max rotated overlap ${Number(iconSummary().maxPairwiseRotationalIou ?? 0).toFixed(3)} · min black contrast ${Number(iconSummary().minWcagBlackContrastAcross16Colors ?? 0).toFixed(2)}:1`}
               caption={`${formatScalar(iconSummary().totalRotatedComparisons, '720')} rotated pairwise comparisons`}
             />
             <div class={styles.tblScroll}>
@@ -550,8 +580,8 @@ export default function SimsPage() {
                 <thead>
                   <tr>
                     <th>Power</th>
-                    <th>Metaphor</th>
-                    <th class="num">Ink Ratio</th>
+                    <th>Visual Metaphor</th>
+                    <th class="num">Ink Coverage</th>
                     <th class="num">Black Contrast</th>
                   </tr>
                 </thead>
@@ -581,8 +611,8 @@ export default function SimsPage() {
           <section class="plate">
             <PlateHeader
               number="#01"
-              title={`${roleSummary().topClassicsCount ?? 0} top classics · ${roleSummary().solidKeepersCount ?? 0} solid keepers · ${roleSummary().consensusIterateCount ?? 0} consensus iterate`}
-              caption="Zero-priming full 120-card audit · click any role to open in Role Explorer"
+              title={`${roleSummary().topClassicsCount ?? 0} top classics · ${roleSummary().solidKeepersCount ?? 0} solid keepers · ${roleSummary().consensusIterateCount ?? 0} need rewrite`}
+              caption="Full 120-card blind audit · click any role to open in Role Explorer"
               controls={
                 <>
                   <select
@@ -597,10 +627,10 @@ export default function SimsPage() {
                     <option value="top_classic">Top classics</option>
                     <option value="solid_keeper">Solid keepers</option>
                     <option value="borderline">Borderline</option>
-                    <option value="iterate">Consensus iterate</option>
+                    <option value="iterate">Needs rewrite</option>
                   </select>
                   <a href={paths.sims.roles()} class="btn btn-active">
-                    Open Card_N Role Explorer →
+                    Open Role Explorer →
                   </a>
                 </>
               }
@@ -613,16 +643,22 @@ export default function SimsPage() {
                     <th>Role</th>
                     <th>Powers</th>
                     <th>Tier</th>
-                    <th class="num">Comp</th>
+                    <th class="num">Score</th>
                     <th class="num">Grok</th>
                     <th class="num">Fable</th>
                     <th class="num">Astra</th>
                     <th class="num">Carbon</th>
-                    <th class="num">Dec2</th>
+                    <th class="num" title="Playtest / player-appeal decision model score">
+                      Playtest
+                    </th>
                     <th class="num">Punch</th>
                     <th class="num">Appeal</th>
-                    <th class="num">Votes</th>
-                    <th class="num">Clr</th>
+                    <th class="num" title="How many of 4 reviewers flagged this role for rewrite">
+                      Flagged
+                    </th>
+                    <th class="num" title="Minimum text clearance from card borders">
+                      Margin
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -635,7 +671,7 @@ export default function SimsPage() {
                             <strong>{r.flatName}</strong>
                           </a>
                           <Show when={r.wasInInitial18Clinic}>
-                            <span class={`mark-tag ${styles.tinyTag}`}>clinic 18</span>
+                            <span class={`mark-tag ${styles.tinyTag}`}>original 18</span>
                           </Show>
                         </td>
                         <td>

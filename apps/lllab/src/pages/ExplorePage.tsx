@@ -33,12 +33,12 @@ export default function ExplorePage() {
   return (
     <div class={styles.explorePage}>
       <header class={styles.pageHead}>
-        <h1 class={styles.pageTitle}>Explore Peer Pages</h1>
+        <h1 class={styles.pageTitle}>Custom Reports</h1>
       </header>
 
       <section class="plate">
         <PlateHeader
-          title={`${manifest().pages.length} dynamic peer page${manifest().pages.length === 1 ? '' : 's'} registered`}
+          title={`${manifest().pages.length} custom report${manifest().pages.length === 1 ? '' : 's'} available`}
           caption={manifest().dataDir}
         />
 
@@ -47,10 +47,9 @@ export default function ExplorePage() {
           fallback={
             <div class={styles.emptyPages}>
               <p class="prose-muted">
-                No custom peer pages have been dropped into <code>lllab-data/pages/</code> yet. Both{' '}
+                No custom reports have been published to <code>lllab-data/pages/</code> yet. Both{' '}
                 <strong>Labyrinth Life Rules</strong> and <strong>Labyrinth Life Sims</strong> can
-                publish declarative plates using the schema below — or request dedicated Solid
-                components for bespoke interactions.
+                drop new JSON reports there using the format below.
               </p>
             </div>
           }
@@ -79,41 +78,41 @@ export default function ExplorePage() {
       <div class={styles.twoCol}>
         <section class="plate">
           <PlateHeader
-            title="Optional manifest.json registry"
-            caption="Auto-discovery still finds root *.json and pages/*.json without manifest.json"
+            title="Report Registry Format (Optional)"
+            caption="Files in lllab-data/ and pages/ are discovered automatically even without manifest.json"
           />
           <pre class={`${styles.codeBox} mono`}>{EXAMPLE_MANIFEST}</pre>
         </section>
 
         <section class="plate">
           <PlateHeader
-            title="Supported dynamic page blocks"
-            caption="Validated via Valibot before rendering"
+            title="Supported Report Blocks"
+            caption="Checked automatically before rendering"
           />
           <ul class={styles.blockGuide}>
             <li>
-              <span class="mono">prose</span> — Editorial text block (
-              <span class="mono">title?</span>, <span class="mono">body</span>)
+              <span class="mono">prose</span> — Text section (<span class="mono">title?</span>,{' '}
+              <span class="mono">body</span>)
             </li>
             <li>
-              <span class="mono">callout</span> — Margin finding/caution (
+              <span class="mono">callout</span> — Highlighted finding or caution (
               <span class="mono">tone</span>, <span class="mono">title</span>,{' '}
               <span class="mono">body</span>)
             </li>
             <li>
-              <span class="mono">facts</span> — Structured key/value definitions (
+              <span class="mono">facts</span> — Key-value summary list (
               <span class="mono">items[]</span>)
             </li>
             <li>
-              <span class="mono">table</span> — Aligned monograph table (
-              <span class="mono">columns[]</span>, <span class="mono">rows[]</span>)
+              <span class="mono">table</span> — Data table (<span class="mono">columns[]</span>,{' '}
+              <span class="mono">rows[]</span>)
             </li>
             <li>
-              <span class="mono">bar</span> — Horizontal ink/cobalt ECharts bar chart (
-              <span class="mono">data[]</span>)
+              <span class="mono">bar</span> — Horizontal bar chart (<span class="mono">data[]</span>
+              )
             </li>
             <li>
-              <span class="mono">scatter</span> — Interactive ECharts XY scatter (
+              <span class="mono">scatter</span> — Interactive scatter plot (
               <span class="mono">points[]</span>)
             </li>
           </ul>

@@ -79,12 +79,12 @@ const TunerStorageSchema = v.object({
 });
 
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
-  { key: 'eb246', label: 'ΔEB246' },
-  { key: 'eb5', label: 'ΔEB5' },
-  { key: 'coalition', label: 'ΔBGG' },
-  { key: 'lossPct', label: 'ΔLoss%' },
-  { key: 'teachMin', label: 'ΔTeach' },
-  { key: 'raw', label: 'ΔRaw' },
+  { key: 'eb246', label: 'Δ AI (2·4·6P)' },
+  { key: 'eb5', label: 'Δ AI (2–6P)' },
+  { key: 'coalition', label: 'Δ BGG' },
+  { key: 'lossPct', label: 'Δ Setbacks' },
+  { key: 'teachMin', label: 'Δ Teach' },
+  { key: 'raw', label: 'Δ Raw' },
 ];
 
 export default function TunerPage() {
@@ -349,7 +349,7 @@ export default function TunerPage() {
         <div class={styles.tuner}>
           <header class={styles.tunerHead}>
             <h1 class={styles.tunerTitle}>
-              Start from a working ruleset, then inspect its observed 1-edit neighborhood
+              Start from a working ruleset, then compare every tested single-rule swap
             </h1>
 
             <BayesianRunBanner
@@ -361,20 +361,22 @@ export default function TunerPage() {
               onSelectTopKey={selectKey}
             />
 
-            <div class={styles.filterStrip} aria-label="Eligibility filters">
+            <div class={styles.filterStrip} aria-label="Ruleset filters">
               <button
                 type="button"
                 class={cx('btn', filter().requireCoherent && 'btn-active')}
                 onClick={() => setFilter((f) => ({ ...f, requireCoherent: !f.requireCoherent }))}
+                title="Hide rule combinations that contradict each other"
               >
-                Coherent
+                Valid rules
               </button>
               <button
                 type="button"
                 class={cx('btn', filter().requireGatePass && 'btn-active')}
                 onClick={() => setFilter((f) => ({ ...f, requireGatePass: !f.requireGatePass }))}
+                title="Hide rulesets that failed minimum balance or pacing checks"
               >
-                Gate pass
+                Passes checks
               </button>
               <button
                 type="button"
@@ -382,8 +384,9 @@ export default function TunerPage() {
                 onClick={() =>
                   setFilter((f) => ({ ...f, excludeZeroTension: !f.excludeZeroTension }))
                 }
+                title="Hide rulesets where walls/hazards carry no meaningful penalty"
               >
-                Tension floor
+                Require stakes
               </button>
               <select
                 id="tuner-board-filter"
@@ -398,9 +401,9 @@ export default function TunerPage() {
               >
                 <option value="all">All boards</option>
                 <option value="open">Open table</option>
-                <option value="pm18">PM18</option>
-                <option value="pm9">PM9</option>
-                <option value="pm0">PM0</option>
+                <option value="pm18">Play Mat · 18 loops</option>
+                <option value="pm9">Play Mat · 9 loops</option>
+                <option value="pm0">Play Mat · 0 loops</option>
               </select>
               <select
                 id="tuner-turn-order-filter"
@@ -422,22 +425,22 @@ export default function TunerPage() {
                 id="tuner-min-n-filter"
                 name="minAvgN"
                 class={styles.sel}
-                aria-label="Minimum sample precision N"
+                aria-label="Minimum games tested"
                 value={String(filter().minAvgN)}
                 onChange={(e) => {
                   const val = Number(e.currentTarget.value);
                   setFilter((f) => ({ ...f, minAvgN: val }));
                 }}
               >
-                <option value="0">Any N</option>
-                <option value="24">N ≥ 24</option>
-                <option value="36">N ≥ 36</option>
-                <option value="84">N ≥ 84</option>
-                <option value="180">N ≥ 180</option>
+                <option value="0">Any sample</option>
+                <option value="24">24+ games</option>
+                <option value="36">36+ games</option>
+                <option value="84">84+ games</option>
+                <option value="180">180+ games</option>
               </select>
               <span class={`mono ${styles.eligCount}`}>
                 {eligibleRecords().length.toLocaleString()} shown ·{' '}
-                {(data().records.length - eligibleRecords().length).toLocaleString()} ghosted
+                {(data().records.length - eligibleRecords().length).toLocaleString()} filtered out
               </span>
             </div>
           </header>
@@ -461,8 +464,8 @@ export default function TunerPage() {
             <section class="plate">
               <PlateHeader
                 number="#01"
-                title="Every dot is a real observed single-axis edit — click to step"
-                caption="Zero line = current config · dot opacity tracks N · ringed dot = best passing edit"
+                title="Every dot is a tested single-rule swap — click to step there"
+                caption="Center line = current ruleset · darker dots = more games tested · ringed dot = best swap"
                 controls={
                   <For each={DELTA_OPTIONS}>
                     {(opt) => (
@@ -493,15 +496,15 @@ export default function TunerPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title="AI × BGG Audience space with live eligibility ghosts"
-                caption={`${eligibleRecords().length.toLocaleString()} eligible · ${frontier().length} non-dominated under active filters`}
+                title="AI playability vs. player appeal (filtered rulesets dimmed)"
+                caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
                 controls={
                   <>
                     <select
                       id="tuner-audience-lens"
                       name="audienceLens"
                       class={styles.sel}
-                      aria-label="Audience Y-axis lens"
+                      aria-label="Player metric for Y-axis"
                       value={audienceLens()}
                       onChange={(e) => {
                         const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
@@ -512,26 +515,28 @@ export default function TunerPage() {
                         {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}
                       </For>
                     </select>
-                    <div class={styles.segToggle} role="group" aria-label="AI metric mode">
+                    <div class={styles.segToggle} role="group" aria-label="AI score mode">
                       <button
                         type="button"
                         class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
                         onClick={() => setAiMode('eb246')}
+                        title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
                       >
-                        EB246
+                        2·4·6P
                       </button>
                       <button
                         type="button"
                         class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
                         onClick={() => setAiMode('eb5')}
-                        title="All-5-player-count Empirical Bayes (2P–6P)"
+                        title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
                       >
-                        EB5
+                        2–6P
                       </button>
                       <button
                         type="button"
                         class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
                         onClick={() => setAiMode('raw')}
+                        title="Unadjusted average AI score"
                       >
                         Raw
                       </button>
@@ -555,8 +560,8 @@ export default function TunerPage() {
             <section class="plate">
               <PlateHeader
                 number="#03"
-                title={`${neighbors().length} observed single-axis alternatives`}
-                caption="Click any row to step · press Backspace to return"
+                title={`${neighbors().length} tested single-rule swaps`}
+                caption="Click any row to step · press Backspace to go back"
               />
               <NeighborhoodTable edges={neighbors()} onSelect={selectKey} />
             </section>
@@ -565,8 +570,8 @@ export default function TunerPage() {
           <section class="plate">
             <PlateHeader
               number="#04"
-              title={`Search and sort all ${eligibleRecords().length.toLocaleString()} eligible rulesets`}
-              caption={`Default order: ${aiMode() === 'eb5' ? 'EB5 (2P–6P)' : 'EB246'} descending · raw scores shown beside N`}
+              title={`Search and sort all ${eligibleRecords().length.toLocaleString()} passing rulesets`}
+              caption={`Sorted by ${aiMode() === 'eb5' ? 'AI (2–6P)' : 'AI (2·4·6P)'} · unadjusted score shown beside games tested`}
             />
             <LedgerTable
               records={eligibleRecords()}

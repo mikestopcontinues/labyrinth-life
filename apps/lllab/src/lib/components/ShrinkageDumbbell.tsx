@@ -27,14 +27,14 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
   return (
     <div class={styles.dumbbellList}>
       <div class={styles.dbHead}>
-        <span>Local peak (ranked by EB246)</span>
+        <span>Top ruleset peaks (ranked by adjusted AI score)</span>
         <div class={`${styles.dbScale} mono`}>
           <span>{bounds().lo.toFixed(1)}</span>
-          <span>Raw ○ → EB246 ●</span>
+          <span>Unadjusted ○ → Adjusted ●</span>
           <span>{bounds().hi.toFixed(1)}</span>
         </div>
-        <span class="num">N</span>
-        <span class="num">EB / Raw</span>
+        <span class="num">Games</span>
+        <span class="num">Adj / Raw</span>
       </div>
 
       <For each={props.peaks}>
@@ -55,7 +55,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                     <span class="mark-tag mark-tag-select">Global</span>
                   </Show>
                   <Show when={entry.unconfirmed}>
-                    <span class="mark-tag mark-tag-caution">Unconfirmed</span>
+                    <span class="mark-tag mark-tag-caution">Low sample</span>
                   </Show>
                   <Show when={r.tags.length > 0}>
                     <span class={`${styles.tagTxt} mono`}>{r.tags.join(' ')}</span>
@@ -71,12 +71,12 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                 <span
                   class={`${styles.pt} ${styles.ptRaw}`}
                   style={{ left: `${xPct(r.ai.raw)}%` }}
-                  title={`Raw ${r.ai.raw.toFixed(2)}`}
+                  title={`Unadjusted ${r.ai.raw.toFixed(2)}`}
                 />
                 <span
                   class={cx(styles.pt, styles.ptEb, entry.isGlobal && styles.isGlobal)}
                   style={{ left: `${xPct(r.ai.eb246)}%` }}
-                  title={`EB246 ${r.ai.eb246.toFixed(2)}`}
+                  title={`Adjusted AI score ${r.ai.eb246.toFixed(2)}`}
                 />
               </div>
 

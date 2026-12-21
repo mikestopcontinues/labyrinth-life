@@ -21,12 +21,12 @@ interface SortSpec {
 }
 
 const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
-  { id: 'change', label: '1-Edit Change', numeric: false },
-  { id: 'dEb', label: 'ΔEB246', numeric: true },
-  { id: 'dBgg', label: 'ΔBGG', numeric: true },
-  { id: 'dLoss', label: 'ΔLoss%', numeric: true },
-  { id: 'dTeach', label: 'ΔTeach', numeric: true },
-  { id: 'avgN', label: 'N', numeric: true },
+  { id: 'change', label: 'Single Rule Swap', numeric: false },
+  { id: 'dEb', label: 'Δ AI', numeric: true },
+  { id: 'dBgg', label: 'Δ BGG', numeric: true },
+  { id: 'dLoss', label: 'Δ Setbacks', numeric: true },
+  { id: 'dTeach', label: 'Δ Teach', numeric: true },
+  { id: 'avgN', label: 'Games', numeric: true },
   { id: 'status', label: 'Status', numeric: false },
 ];
 
@@ -146,17 +146,17 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                   <td>
                     <Show
                       when={e.target.coherent}
-                      fallback={<span class="mark-tag mark-tag-caution">incoh</span>}
+                      fallback={<span class="mark-tag mark-tag-caution">invalid</span>}
                     >
                       <Show
                         when={e.target.okAll}
-                        fallback={<span class="mark-tag mark-tag-caution">gate</span>}
+                        fallback={<span class="mark-tag mark-tag-caution">failed</span>}
                       >
                         <Show
                           when={e.target.jointParetoStd}
                           fallback={<span class={`${styles.okTxt} mono`}>pass</span>}
                         >
-                          <span class="mark-tag mark-tag-select">Pareto</span>
+                          <span class="mark-tag mark-tag-select">Top</span>
                         </Show>
                       </Show>
                     </Show>
@@ -168,7 +168,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           <Show when={props.edges.length === 0}>
             <tr>
               <td colspan={7} class={styles.emptyRow}>
-                No observed 1-edit neighbors for this configuration.
+                No tested single-rule alternatives for this ruleset.
               </td>
             </tr>
           </Show>

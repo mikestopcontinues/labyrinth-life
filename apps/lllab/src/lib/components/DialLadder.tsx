@@ -61,14 +61,14 @@ export function DialLadder(props: DialLadderProps) {
   return (
     <div class={styles.ladder}>
       <div class={styles.ladderAxis}>
-        <span>Axis</span>
+        <span>Rule</span>
         <span class={styles.axisCur}>Current</span>
         <div class={styles.axisScale}>
           <span class="mono">{formatSigned(-extent(), decimals() === 3 ? 2 : 1)}</span>
           <span class="mono">0</span>
           <span class="mono">{formatSigned(extent(), decimals() === 3 ? 2 : 1)}</span>
         </div>
-        <span class={styles.axisBest}>Best 1-edit</span>
+        <span class={styles.axisBest}>Best swap</span>
       </div>
 
       <For each={props.rows}>
@@ -110,7 +110,7 @@ export function DialLadder(props: DialLadderProps) {
                 <Show when={missingCount > 0}>
                   <span
                     class={`${styles.sparseCount} mono`}
-                    title={`${missingCount} unsimulated values`}
+                    title={`${missingCount} untested options`}
                   >
                     {activeCount}/{row.values.length}
                   </span>
@@ -130,7 +130,7 @@ export function DialLadder(props: DialLadderProps) {
                       {(mv) => (
                         <i
                           class={styles.emptyTick}
-                          title={`Unsimulated: ${row.label} → ${formatCompactAxisValue(row.axis, mv.value)}`}
+                          title={`Not tested: ${row.label} → ${formatCompactAxisValue(row.axis, mv.value)}`}
                         />
                       )}
                     </For>
@@ -173,7 +173,7 @@ export function DialLadder(props: DialLadderProps) {
                               top: `calc(50% + ${yOffsets().get(item.value) ?? 0}px)`,
                               opacity: op,
                             }}
-                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${formatSigned(delta, decimals())}, N=${rec.ai.avgN}${isGhost ? ', excluded' : ''})`}
+                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${formatSigned(delta, decimals())}, ${rec.ai.avgN} games${isGhost ? ', filtered out' : ''})`}
                             onClick={() => props.onSelect(rec.key)}
                             onMouseEnter={() => props.onHover?.(rec.key)}
                             onMouseLeave={() => props.onHover?.(null)}

@@ -17,23 +17,23 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
 
   return (
     <Show when={showBar()}>
-      <section class={`plate ${styles.banner}`} aria-label="Dataset epoch and Bayesian run status">
+      <section class={`plate ${styles.banner}`} aria-label="Dataset version and live search status">
         <div class={styles.left}>
           <Show
             when={props.availableEpochs.length > 1}
             fallback={
               <span class="mark-tag mark-tag-select">
-                {props.epoch === 'v9' ? 'v9 Bayesian' : 'v7/v8 Archive'}
+                {props.epoch === 'v9' ? 'v9 Live Search' : 'v7/v8 Archive'}
               </span>
             }
           >
-            <div class={styles.epochGroup} role="group" aria-label="Dataset epoch">
+            <div class={styles.epochGroup} role="group" aria-label="Dataset version">
               <button
                 type="button"
                 class={cx(styles.epochBtn, props.epoch === 'v9' && styles.isOn)}
                 onClick={() => props.onSelectEpoch('v9')}
               >
-                v9 Bayesian
+                v9 Live Search
               </button>
               <button
                 type="button"
@@ -58,7 +58,7 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
                         : '',
                   )}
                 >
-                  {run().status} · iter {run().iteration}
+                  {run().status} · round {run().iteration}
                 </span>
                 <Show when={props.model}>{(m) => <span class="mark-tag">{m()}</span>}</Show>
               </>
@@ -69,26 +69,26 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
         <Show when={props.bayesianRun}>
           {(run) => (
             <div class={`${styles.metrics} mono`}>
-              <span>
-                Grid{' '}
+              <span title="Rulesets tested so far out of the active search grid">
+                Tested{' '}
                 <strong>
                   {run().measuredConfigs}/{run().activeGridSize}
                 </strong>
               </span>
-              <span>
-                HV <strong>{run().paretoHypervolume.toFixed(1)}</strong> (
-                {run().paretoFrontierCount} frontier)
+              <span title="Combined area under the top trade-off curve (higher is better)">
+                Coverage <strong>{run().paretoHypervolume.toFixed(1)}</strong> (
+                {run().paretoFrontierCount} top)
               </span>
-              <span>
-                Top Joint5 <strong>{run().topJoint5.toFixed(2)}</strong> [
+              <span title="Highest combined 2P–6P AI + player rating score with 90% confidence range">
+                Best Combined <strong>{run().topJoint5.toFixed(2)}</strong> [
                 {run().topJoint5Ci90[0].toFixed(1)}–{run().topJoint5Ci90[1].toFixed(1)}]
               </span>
               <span>
-                <strong>{Math.round(run().throughputEvalsPerSec).toLocaleString()}</strong> evals/s
+                <strong>{Math.round(run().throughputEvalsPerSec).toLocaleString()}</strong> games/s
               </span>
-              <span>
-                LUCB/Cov {Math.round(run().acquisitionMix.lucbFrac * 100)}/
-                {Math.round(run().acquisitionMix.coverageFrac * 100)}
+              <span title="Share of search budget spent refining top contenders vs. exploring new areas">
+                Focus/Explore {Math.round(run().acquisitionMix.lucbFrac * 100)}%/
+                {Math.round(run().acquisitionMix.coverageFrac * 100)}%
               </span>
               <Show when={props.onSelectTopKey && run().topConfigKey}>
                 <button
@@ -96,7 +96,7 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
                   class="btn"
                   onClick={() => props.onSelectTopKey?.(run().topConfigKey)}
                 >
-                  Inspect Top
+                  Inspect Best
                 </button>
               </Show>
             </div>

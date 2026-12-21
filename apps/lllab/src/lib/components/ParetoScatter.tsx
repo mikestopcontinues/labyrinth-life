@@ -200,19 +200,19 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec) return '';
           const fIdx = frontierMap.get(key);
           const flags: string[] = [];
-          if (fIdx) flags.push(`Pareto #${fIdx}`);
-          if (!rec.coherent) flags.push('incoherent');
-          if (!rec.okAll) flags.push('gate fail');
-          if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no tension floor');
-          if (rec.ai.avgN <= 36) flags.push('unconfirmed N');
+          if (fIdx) flags.push(`Top Trade-Off #${fIdx}`);
+          if (!rec.coherent) flags.push('invalid combo');
+          if (!rec.okAll) flags.push('failed check');
+          if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
+          if (rec.ai.avgN <= 36) flags.push('low sample');
           const has5p = hasFull5PlayerCounts(rec);
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${rec.label}</div>`,
-            `AI EB246 <b>${rec.ai.eb246.toFixed(2)}</b> · raw ${rec.ai.raw.toFixed(2)} · N=${rec.ai.avgN}`,
+            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${rec.ai.avgN} games`,
             has5p
-              ? `2P–6P EB5 <b>${rec.ai.eb5!.toFixed(2)}</b> · Joint5_EB <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
+              ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
               : '',
-            `BGG <b>${rec.audience.coalition.toFixed(3)}</b> · Loss ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
+            `Expected BGG <b>${rec.audience.coalition.toFixed(3)}</b> · Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
             flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
           ]
             .filter(Boolean)
@@ -223,10 +223,10 @@ export function ParetoScatter(props: ParetoScatterProps) {
         type: 'value',
         name:
           mode === 'raw'
-            ? 'AI Balance Score (raw)'
+            ? 'AI Balance Score (Unadjusted)'
             : mode === 'eb5'
-              ? 'AI Balance Score (EB5 · 2P–6P shrunk)'
-              : 'AI Balance Score (EB246 shrunk)',
+              ? 'AI Balance Score (2–6P Adjusted)'
+              : 'AI Balance Score (2·4·6P Adjusted)',
         nameLocation: 'middle',
         nameGap: 30,
         min: xLo,
@@ -309,7 +309,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
                     coord: [zeroTensionSample.value[0], zeroTensionSample.value[1]],
                     label: {
                       show: true,
-                      formatter: 'no tension floor (hollow)',
+                      formatter: 'no hazard stakes (hollow)',
                       position: 'top',
                       distance: 8,
                       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -332,7 +332,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           z: 4,
         },
         {
-          name: 'Pareto frontier',
+          name: 'Top trade-offs',
           type: 'scatter',
           data: frontierPts,
           emphasis: { scale: 1.3 },
@@ -391,22 +391,22 @@ export function ParetoScatter(props: ParetoScatterProps) {
       <EChart
         option={option()}
         height={props.height ?? '450px'}
-        ariaLabel="AI Balance Score vs BGG Coalition Rating scatterplot with Pareto step frontier"
+        ariaLabel="AI Balance Score vs Expected BGG Rating scatterplot highlighting top trade-offs"
         onPointClick={handleClick}
       />
       <div class={styles.legendStrip}>
         <span>
-          <i class={`${styles.sw} ${styles.swDot}`} /> Eligible ({eligibleCount().toLocaleString()})
+          <i class={`${styles.sw} ${styles.swDot}`} /> Passing ({eligibleCount().toLocaleString()})
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swGhost}`} /> Excluded (
+          <i class={`${styles.sw} ${styles.swGhost}`} /> Filtered out (
           {excludedCount().toLocaleString()})
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swTension}`} /> Zero-stakes / void-only
+          <i class={`${styles.sw} ${styles.swTension}`} /> No hazard stakes
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swFrontier}`} /> Pareto #{props.frontier.length}
+          <i class={`${styles.sw} ${styles.swFrontier}`} /> Top trade-off (#{props.frontier.length})
         </span>
         <span>
           <i class={`${styles.sw} ${styles.swSelected}`} /> Selected
@@ -416,7 +416,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
             <i class={`${styles.sw} ${styles.swBaseline}`} /> Baseline
           </span>
         </Show>
-        <span class={styles.opacityNote}>Dot opacity tracks sample N (brighter ≥ 120)</span>
+        <span class={styles.opacityNote}>Darker dots = more games tested (120+)</span>
       </div>
     </div>
   );

@@ -59,43 +59,43 @@ export const AUDIENCE_LENSES: readonly {
 }[] = [
   {
     key: 'coalition',
-    label: 'Coalition BGG',
-    shortLabel: 'Coalition',
-    axisLabel: 'BGG Coalition',
+    label: 'Expected BGG Rating',
+    shortLabel: 'BGG Rating',
+    axisLabel: 'Expected BGG Rating',
     decimals: 3,
   },
   {
     key: 'coreBgg',
-    label: 'Core Target (C1+C2)',
+    label: 'Core Players',
     shortLabel: 'Core',
-    axisLabel: 'Core BGG (C1+C2)',
+    axisLabel: 'Core Players BGG',
     decimals: 3,
   },
   {
     key: 'strategy24p',
-    label: '2P–4P Strategy (C1+C4)',
-    shortLabel: '2–4P Strat',
-    axisLabel: 'Strategy 2P–4P BGG',
+    label: '2–4P Strategy Players',
+    shortLabel: '2–4P Strategy',
+    axisLabel: '2–4P Strategy BGG',
     decimals: 3,
   },
   {
     key: 'social46p',
-    label: '4P–6P Social (C2+C3)',
-    shortLabel: '4–6P Soc',
-    axisLabel: 'Social 4P–6P BGG',
+    label: '4–6P Social Players',
+    shortLabel: '4–6P Social',
+    axisLabel: '4–6P Social BGG',
     decimals: 3,
   },
   {
     key: 'buyerBgg',
-    label: 'Buyer-Filtered BGG',
+    label: 'Likely Buyers',
     shortLabel: 'Buyers',
-    axisLabel: 'Buyer-Filtered BGG',
+    axisLabel: 'Likely Buyers BGG',
     decimals: 3,
   },
   {
     key: 'negChurn',
-    label: 'Retention (−Bounce%)',
-    shortLabel: '−Bounce',
+    label: 'Player Retention (−Bounce%)',
+    shortLabel: 'Retention',
     axisLabel: '−Predicted Bounce %',
     decimals: 2,
   },
@@ -150,13 +150,13 @@ export interface ExclusionInfo {
 export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter): ExclusionInfo {
   const reasons: string[] = [];
   if (filter.requireCoherent && !rec.coherent)
-    reasons.push('incoherent (0-pt void + optional swap)');
-  if (filter.requireGatePass && !rec.okAll) reasons.push('gate failed');
+    reasons.push('invalid combo (0-pt void + optional swap)');
+  if (filter.requireGatePass && !rec.okAll) reasons.push('failed playability check');
   if (filter.excludeZeroTension && isZeroTensionHazard(rec.axes.hazards)) {
-    reasons.push('no tension floor');
+    reasons.push('no hazard stakes');
   }
   if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {
-    reasons.push(`DEd ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
+    reasons.push(`Dead-end dodges ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
   }
   if (filter.boardFilter !== 'all' && rec.axes.board !== filter.boardFilter) {
     reasons.push(`board ≠ ${filter.boardFilter}`);
@@ -165,7 +165,7 @@ export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter)
     reasons.push(`turn order ≠ ${filter.turnOrderFilter}`);
   }
   if (filter.minAvgN > 0 && rec.ai.avgN < filter.minAvgN) {
-    reasons.push(`N=${rec.ai.avgN} < ${filter.minAvgN}`);
+    reasons.push(`${rec.ai.avgN} games < ${filter.minAvgN} min`);
   }
   return { excluded: reasons.length > 0, reasons };
 }

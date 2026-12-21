@@ -41,15 +41,15 @@ interface SortSpec {
 
 const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
   { id: 'label', label: 'Ruleset', numeric: false },
-  { id: 'eb246', label: 'EB246', numeric: true },
-  { id: 'raw', label: 'Raw', numeric: true },
-  { id: 'avgN', label: 'N', numeric: true },
+  { id: 'eb246', label: 'AI (2·4·6P)', numeric: true },
+  { id: 'raw', label: 'Unadj', numeric: true },
+  { id: 'avgN', label: 'Games', numeric: true },
   { id: 'coalition', label: 'BGG', numeric: true },
-  { id: 'lossPct', label: 'Loss%', numeric: true },
-  { id: 'ded', label: 'DEd', numeric: true },
+  { id: 'lossPct', label: 'Setbacks', numeric: true },
+  { id: 'ded', label: 'Dodges', numeric: true },
   { id: 'teachMin', label: 'Teach', numeric: true },
   { id: 'turns', label: 'Turns', numeric: true },
-  { id: 'jointScore', label: 'Joint*', numeric: true },
+  { id: 'jointScore', label: 'Combined*', numeric: true },
 ];
 
 const STORAGE_KEY = 'lllab-ledger-state-v1';
@@ -181,7 +181,7 @@ export function LedgerTable(props: LedgerTableProps) {
         </label>
         <span class={`mono ${styles.barMeta}`}>
           {filteredSorted().length.toLocaleString()} / {props.records.length.toLocaleString()}{' '}
-          configs · *Joint is reference only
+          rulesets · *Combined is a quick reference
         </span>
       </div>
 
@@ -195,9 +195,9 @@ export function LedgerTable(props: LedgerTableProps) {
                     <button type="button" class={styles.sortBtn} onClick={() => toggleSort(col.id)}>
                       <span>
                         {col.id === 'eb246' && isEb5()
-                          ? 'EB5'
+                          ? 'AI (2–6P)'
                           : col.id === 'jointScore' && isEb5()
-                            ? 'Joint5*'
+                            ? 'Combined (2–6P)*'
                             : col.label}
                       </span>
                       <ArrowUpDown size={10} strokeWidth={1.8} />
@@ -226,23 +226,23 @@ export function LedgerTable(props: LedgerTableProps) {
                       <span class={styles.lblMain}>{r.label}</span>
                       <span class={styles.lblFlags}>
                         <Show when={r.jointParetoStd}>
-                          <span class="mark-tag mark-tag-select">Pareto</span>
+                          <span class="mark-tag mark-tag-select">Top</span>
                         </Show>
                         <Show when={hasFull5PlayerCounts(r)}>
                           <span class="mark-tag">2P–6P</span>
                         </Show>
                         <Show when={isZeroTensionHazard(r.axes.hazards)}>
-                          <span class="mark-tag mark-tag-caution">no tension</span>
+                          <span class="mark-tag mark-tag-caution">no stakes</span>
                         </Show>
                         <Show
                           when={!r.coherent}
                           fallback={
                             <Show when={!r.okAll}>
-                              <span class="mark-tag mark-tag-caution">gate</span>
+                              <span class="mark-tag mark-tag-caution">failed</span>
                             </Show>
                           }
                         >
-                          <span class="mark-tag mark-tag-caution">incoh</span>
+                          <span class="mark-tag mark-tag-caution">invalid</span>
                         </Show>
                         <Show when={r.tags.length > 0}>
                           <span class={`mono ${styles.tagTiny}`}>{r.tags.join(' ')}</span>

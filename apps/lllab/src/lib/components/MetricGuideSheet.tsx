@@ -11,9 +11,9 @@ export interface MetricGuideSheetProps {
 }
 
 const BASE_GROUPS: readonly { id: MetricGuideItem['group']; label: string }[] = [
-  { id: 'ai', label: 'AlphaZero CRN Mechanics' },
-  { id: 'audience', label: 'BGG Audience & Market Model' },
-  { id: 'evidence', label: 'Sample Precision & Gates' },
+  { id: 'ai', label: 'AI Playtest Metrics' },
+  { id: 'audience', label: 'Player & Market Model' },
+  { id: 'evidence', label: 'Sample Size & Checks' },
   { id: 'roles', label: 'Role & Card Studio' },
 ];
 

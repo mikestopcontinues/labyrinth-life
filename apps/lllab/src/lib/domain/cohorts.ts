@@ -34,7 +34,7 @@ export const COHORT_META: Record<string, CohortMeta> = {
     id: 'C5_chaos_allergic_euro_purists',
     shortName: 'C5 Euro Purists',
     role: 'guardrail',
-    roleLabel: 'Anti-avatar guardrail',
+    roleLabel: 'Guardrail (avoid alienating)',
   },
   C6_cozy_gateway_tile_layers: {
     id: 'C6_cozy_gateway_tile_layers',

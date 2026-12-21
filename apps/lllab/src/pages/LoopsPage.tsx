@@ -42,20 +42,20 @@ export default function LoopsPage() {
       yAxis: [
         {
           type: 'value',
-          name: 'Pareto HV',
+          name: 'Coverage',
           splitLine: { lineStyle: { color: '#ecefed' } },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#1b5e7a' },
         },
         {
           type: 'value',
-          name: 'Top Joint5',
+          name: 'Best Combined',
           splitLine: { show: false },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
         },
       ],
       series: [
         {
-          name: 'Pareto Hypervolume',
+          name: 'Frontier Coverage',
           type: 'line',
           yAxisIndex: 0,
           data: history.map((pt) => Number(pt.paretoHypervolume.toFixed(2))),
@@ -64,7 +64,7 @@ export default function LoopsPage() {
           itemStyle: { color: '#1b5e7a' },
         },
         {
-          name: 'Top Joint5',
+          name: 'Best Combined Score',
           type: 'line',
           yAxisIndex: 1,
           data: history.map((pt) => Number(pt.topJoint5.toFixed(2))),
@@ -79,21 +79,21 @@ export default function LoopsPage() {
   return (
     <div class={styles.loopsPage}>
       <header class={styles.pageHead}>
-        <h1 class={styles.pageTitle}>Discovery Loops</h1>
+        <h1 class={styles.pageTitle}>Research Progress</h1>
       </header>
 
       <Show when={activeConvergenceLoop() && convergenceOption()}>
         <section class="plate">
           <PlateHeader
             number="#01"
-            title={`Loop ${activeConvergenceLoop()!.loop} Bayesian Convergence — Hypervolume & Top Joint5`}
-            caption={`${activeConvergenceLoop()!.convergenceHistory!.length} iterations · ${activeConvergenceLoop()!.acquisitionStrategy ?? 'rate-shrunk MC Pareto-LUCB'}`}
+            title={`Loop ${activeConvergenceLoop()!.loop} Search Convergence — Coverage & Best Combined Score`}
+            caption={`${activeConvergenceLoop()!.convergenceHistory!.length} rounds · adaptive simulation search`}
           />
           <div class={styles.chartPad}>
             <EChart
               option={convergenceOption()!}
               height="260px"
-              ariaLabel="Bayesian optimization convergence chart showing Pareto hypervolume and top Joint5 over iterations"
+              ariaLabel="Search convergence chart showing frontier coverage and best combined score over rounds"
             />
           </div>
         </section>
@@ -121,9 +121,9 @@ export default function LoopsPage() {
                     <h2>{entry.name}</h2>
                   </div>
                   <div class={`${styles.loopMeta} mono`}>
-                    <span>{entry.totalConfigs.toLocaleString()} configs</span>
+                    <span>{entry.totalConfigs.toLocaleString()} rulesets</span>
                     <span>·</span>
-                    <span>{entry.cumulativeGames.toLocaleString()} cumulative games</span>
+                    <span>{entry.cumulativeGames.toLocaleString()} total games</span>
                     <span>·</span>
                     <span>{entry.completedAt.slice(0, 10)}</span>
                   </div>
@@ -139,17 +139,17 @@ export default function LoopsPage() {
                   <div class={`${styles.bayesStrip} mono`}>
                     <Show when={entry.paretoHypervolume !== undefined}>
                       <span>
-                        HV <strong>{entry.paretoHypervolume!.toFixed(1)}</strong>
+                        Coverage <strong>{entry.paretoHypervolume!.toFixed(1)}</strong>
                       </span>
                     </Show>
                     <Show when={entry.topEb5 !== undefined}>
                       <span>
-                        Top EB5 <strong>{entry.topEb5!.toFixed(2)}</strong>
+                        Best AI (2–6P) <strong>{entry.topEb5!.toFixed(2)}</strong>
                       </span>
                     </Show>
                     <Show when={entry.topJoint5 !== undefined}>
                       <span>
-                        Top Joint5 <strong>{entry.topJoint5!.toFixed(2)}</strong>
+                        Best Combined <strong>{entry.topJoint5!.toFixed(2)}</strong>
                         <Show when={entry.topJoint5Ci90}>
                           {(ci) => ` [${ci()[0].toFixed(1)}–${ci()[1].toFixed(1)}]`}
                         </Show>
@@ -157,7 +157,7 @@ export default function LoopsPage() {
                     </Show>
                     <Show when={entry.configsEvaluated !== undefined}>
                       <span>
-                        Measured <strong>{entry.configsEvaluated}</strong>
+                        Tested <strong>{entry.configsEvaluated}</strong>
                         {entry.activeGridSize ? `/${entry.activeGridSize}` : ''}
                       </span>
                     </Show>
@@ -165,7 +165,7 @@ export default function LoopsPage() {
                       when={entry.promotedCount !== undefined || entry.prunedCount !== undefined}
                     >
                       <span>
-                        Frontier <strong>{entry.promotedCount ?? 0}</strong> · Pruned{' '}
+                        Contenders <strong>{entry.promotedCount ?? 0}</strong> · Ruled out{' '}
                         <strong>{entry.prunedCount ?? 0}</strong>
                       </span>
                     </Show>
@@ -212,7 +212,7 @@ export default function LoopsPage() {
                             })}
                             class="btn btn-active"
                           >
-                            Inspect Best Config
+                            Inspect Best Ruleset
                           </a>
                         )}
                       </Show>
@@ -222,7 +222,7 @@ export default function LoopsPage() {
                         })}
                         class="btn"
                       >
-                        Inspect in Tuner
+                        Open in Rule Tuner
                       </a>
                     </div>
                   </footer>
@@ -234,7 +234,7 @@ export default function LoopsPage() {
       </Show>
 
       <section class="plate">
-        <PlateHeader title="Files currently served from lllab-data/" caption={data().dataDir} />
+        <PlateHeader title="Live Data Files" caption={data().dataDir} />
         <div class={styles.tblScroll}>
           <table class="ledger">
             <thead>

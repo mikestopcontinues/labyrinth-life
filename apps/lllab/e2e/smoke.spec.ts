@@ -31,9 +31,9 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
 
   // 2. Frontier Command Deck (/) — tree-shaken ECharts scatter + preloaded ConfigDossier
   await page.goto('/');
-  await expect(page.getByText('Selected Dossier', { exact: true })).toBeVisible();
-  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
-  await expect(page.getByText('6-Cohort BGG Forecast')).toBeVisible();
+  await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
+  await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
+  await expect(page.getByText('Rating by Player Group')).toBeVisible();
 
   const frontierCanvas = page.locator('canvas').first();
   await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
@@ -41,14 +41,14 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   expect(canvasBox?.width ?? 0).toBeGreaterThan(200);
   expect(canvasBox?.height ?? 0).toBeGreaterThan(150);
 
-  // Switching AI mode to EB5 syncs to URL search params
-  await page.getByRole('button', { name: 'EB5', exact: true }).click();
+  // Switching AI mode to 2–6P (eb5) syncs to URL search params
+  await page.getByRole('button', { name: '2–6P', exact: true }).click();
   await expect(page).toHaveURL(/ai=eb5/);
 
   // 3. Tuner (/tuner?ai=eb5) — URL param hydration + DialLadder + on-demand ConfigDetail
   await page.goto('/tuner?ai=eb5');
-  await expect(page.getByText('Selected Dossier', { exact: true })).toBeVisible();
-  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
+  await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
+  await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
 
   const tunerCanvas = page.locator('canvas').first();
   await expect(tunerCanvas).toBeVisible();
@@ -57,7 +57,7 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   const neighborRow = page.locator('table.ledger tbody tr').first();
   await expect(neighborRow).toBeVisible();
   await neighborRow.click();
-  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
+  await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
 
   // 4. Loops (/loops)
   await page.goto('/loops');
@@ -87,10 +87,10 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   await expect(roleCards).toHaveCount(15);
   await expect(page.getByText(/Deck Score/)).toBeVisible();
 
-  // Verify 3-tier ontology filter (?filter=mythic_nonhuman) shows 12 non-human cards with Sentient Mythic badge
+  // Verify 3-tier ontology filter (?filter=mythic_nonhuman) shows 12 non-human cards with Mythic Character badge
   await page.goto('/sims/roles?filter=mythic_nonhuman');
   await expect(roleCards).toHaveCount(12);
-  await expect(page.getByText('Sentient Mythic').first()).toBeVisible();
+  await expect(page.getByText('Mythic Character').first()).toBeVisible();
 
   // Verify plain-English Deck Health view renders with zero horizontal overflow
   await page.goto('/sims/roles?view=gradient');

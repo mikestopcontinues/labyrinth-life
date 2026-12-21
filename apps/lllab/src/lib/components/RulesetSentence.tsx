@@ -84,7 +84,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                     fallback={
                       <div class={`${styles.popItem} ${styles.isUnsim}`}>
                         <span>{formatAxisValue(clauseProps.axis, item.value)}</span>
-                        <span class="mono">unsimulated</span>
+                        <span class="mono">not tested</span>
                       </div>
                     }
                   >
@@ -109,7 +109,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                           <span class={styles.popName}>
                             {formatAxisValue(clauseProps.axis, item.value)}
                             <Show when={!rec().coherent || !rec().okAll}>
-                              <span class={styles.popFlag}>excl</span>
+                              <span class={styles.popFlag}>filtered</span>
                             </Show>
                           </span>
                           <span class={`${styles.popMeta} mono`}>
@@ -118,7 +118,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                                 <span class={cx(good() && 'delta-pos', bad() && 'delta-neg')}>
                                   {formatSigned(item.delta!, decimals())}
                                 </span>
-                                {` · N=${rec().ai.avgN}`}
+                                {` · ${rec().ai.avgN}g`}
                               </Show>
                             </Show>
                           </span>
@@ -149,10 +149,10 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <div class={styles.clauseRow}>
           <span class={`eyebrow ${styles.rowTag}`}>Powers</span>
           <ClauseEditor axis="luck" prefix="Luck" />
-          <ClauseEditor axis="sanctuary_slot" prefix="Sanc" />
+          <ClauseEditor axis="sanctuary_slot" prefix="Sanctuary" />
           <ClauseEditor axis="sanctuary_mode" prefix="Scope" />
-          <ClauseEditor axis="command" prefix="Cmd" />
-          <ClauseEditor axis="know_how_override" prefix="KH" />
+          <ClauseEditor axis="command" prefix="Command" />
+          <ClauseEditor axis="know_how_override" prefix="Know-How" />
           <ClauseEditor axis="deck_exhaustion" prefix="Deck" />
           <ClauseEditor axis="target_offset" prefix="Target" compact />
         </div>
@@ -162,15 +162,15 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <div class={styles.cmdGroup}>
           <button type="button" class="btn" onClick={props.onJumpGlobalBest}>
             <Star size={12} strokeWidth={1.8} />
-            <span>Global best</span>
+            <span>Best AI score</span>
           </button>
           <button type="button" class="btn" onClick={props.onJumpTopPeak}>
             <Compass size={12} strokeWidth={1.8} />
-            <span>Top local peak</span>
+            <span>Top peak</span>
           </button>
           <button type="button" class="btn" onClick={props.onJumpPareto}>
             <GitCommitHorizontal size={12} strokeWidth={1.8} />
-            <span>Best joint Pareto</span>
+            <span>Best overall trade-off</span>
           </button>
         </div>
 

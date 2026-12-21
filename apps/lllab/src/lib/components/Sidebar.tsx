@@ -102,12 +102,12 @@ export function Sidebar(props: SidebarProps) {
             href={paths()}
             class={cx(styles.navItem, isActive('/', true) && styles.isActive)}
             aria-current={isActive('/', true) ? 'page' : undefined}
-            title="Frontier"
+            title="Top Rulesets"
             onClick={handleNavClick}
           >
             <Compass size={15} strokeWidth={1.75} />
             <Show when={showLabels()}>
-              <span>Frontier</span>
+              <span>Top Rulesets</span>
             </Show>
           </a>
 
@@ -128,7 +128,7 @@ export function Sidebar(props: SidebarProps) {
             >
               <SlidersHorizontal size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Tuner</span>
+                <span>Rule Tuner</span>
               </Show>
             </a>
             <a
@@ -139,12 +139,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/loops') && styles.isActive,
               )}
               aria-current={isActive('/loops') ? 'page' : undefined}
-              title="Discovery Loops"
+              title="Research Progress"
               onClick={handleNavClick}
             >
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Loops</span>
+                <span>Progress</span>
               </Show>
             </a>
           </div>
@@ -161,12 +161,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/sims', true) && styles.isActive,
               )}
               aria-current={isActive('/sims', true) ? 'page' : undefined}
-              title="Audience Overview"
+              title="Player Studies"
               onClick={handleNavClick}
             >
               <Users size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Overview</span>
+                <span>Player Studies</span>
               </Show>
             </a>
             <a
@@ -193,12 +193,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/sims/icons') && styles.isActive,
               )}
               aria-current={isActive('/sims/icons') ? 'page' : undefined}
-              title="Icons & Card_N (745)"
+              title="Icons & Cards"
               onClick={handleNavClick}
             >
               <Shapes size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Icons &amp; Card_N</span>
+                <span>Icons &amp; Cards</span>
               </Show>
             </a>
           </div>
@@ -208,12 +208,12 @@ export function Sidebar(props: SidebarProps) {
               href={paths.explore()}
               class={cx(styles.navItem, isActive('/explore', true) && styles.isActive)}
               aria-current={isActive('/explore', true) ? 'page' : undefined}
-              title="Explore"
+              title="Custom Reports"
               onClick={handleNavClick}
             >
               <FolderOpen size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Explore</span>
+                <span>Reports</span>
                 <Show when={props.pages.length > 0}>
                   <span class={`${styles.navCount} mono`}>{props.pages.length}</span>
                 </Show>
@@ -252,11 +252,11 @@ export function Sidebar(props: SidebarProps) {
               props.onOpenGuide();
               handleNavClick();
             }}
-            title="Metric field guide"
+            title="Metric Guide"
           >
             <BookOpen size={14} strokeWidth={1.75} />
             <Show when={showLabels()}>
-              <span>Metrics</span>
+              <span>Metric Guide</span>
             </Show>
           </button>
 
@@ -264,7 +264,7 @@ export function Sidebar(props: SidebarProps) {
             type="button"
             class={styles.footBtn}
             onClick={() => void liveSync.check(true)}
-            title="Check lllab-data/ for fresh drops"
+            title="Check for fresh data updates"
           >
             <span
               class={cx(

@@ -15,7 +15,7 @@ export default function ExploreSlugPage() {
       <div class={styles.backRow}>
         <a href={paths.explore()} class="btn btn-quiet">
           <ArrowLeft size={13} />
-          <span>All peer pages</span>
+          <span>All reports</span>
         </a>
       </div>
 
@@ -24,9 +24,9 @@ export default function ExploreSlugPage() {
         fallback={
           <section class={`plate ${styles.emptyPages}`}>
             <span class="eyebrow">404</span>
-            <h1 class={styles.pageTitle}>Peer page not found</h1>
+            <h1 class={styles.pageTitle}>Report not found</h1>
             <p class="prose-muted">
-              No dynamic peer page found for <code>{params.slug}</code>.
+              No custom report found for <code>{params.slug}</code>.
             </p>
           </section>
         }

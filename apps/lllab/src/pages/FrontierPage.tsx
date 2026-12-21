@@ -192,16 +192,16 @@ export default function FrontierPage() {
       })()}
       fallback={
         <section class={`plate ${styles.emptyPlate}`}>
-          <span class="eyebrow">Awaiting live data drop</span>
+          <span class="eyebrow">Awaiting live data</span>
           <h1>
-            No joint Rules × Audience dataset found in <code>lllab-data/</code>
+            No ruleset test data found in <code>lllab-data/</code>
           </h1>
           <p class="prose-muted">
-            Expecting <code>v7-joint-rules-audience.json</code> from Labyrinth Life Rules. Check{' '}
+            Waiting for the latest ruleset sweep from Labyrinth Life Rules. Check{' '}
             <a href={paths.explore()} class={styles.inlineLink}>
-              Explore
+              Reports
             </a>{' '}
-            for the manifest contract.
+            for available files.
           </p>
         </section>
       }
@@ -213,14 +213,14 @@ export default function FrontierPage() {
               <div class={styles.leadMain}>
                 <h1 class={styles.leadTitle}>
                   {formatAxisValue('hazards', d().meta.leadingHazard)} sweeps{' '}
-                  {d().meta.leadingHazardTop15Count}/15 top BGG configs and anchors the joint
-                  frontier.
+                  {d().meta.leadingHazardTop15Count}/15 top player-rated rulesets and leads the best
+                  trade-offs.
                 </h1>
               </div>
 
               <div class={styles.leadLinks}>
                 <a href={paths.tuner({ epoch: d().epoch })} class="btn btn-active">
-                  <span>Open Counterfactual Tuner</span>
+                  <span>Open Rule Tuner</span>
                   <ArrowRight size={13} strokeWidth={1.9} />
                 </a>
               </div>
@@ -239,15 +239,15 @@ export default function FrontierPage() {
               <section class="plate">
                 <PlateHeader
                   number="#01"
-                  title={`Standard-play frontier spans ${activeFrontier().length} non-dominated Open-Table configs`}
-                  caption={`${d().meta.passingCount.toLocaleString()} coherent & passing of ${d().meta.totalConfigs.toLocaleString()} configs · N=${d().meta.minAvgN}–${d().meta.maxAvgN} games/match`}
+                  title={`Top ${activeFrontier().length} ruleset trade-offs (Open Table)`}
+                  caption={`${d().meta.passingCount.toLocaleString()} passing of ${d().meta.totalConfigs.toLocaleString()} tested rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`}
                   controls={
                     <>
                       <select
                         id="frontier-audience-lens"
                         name="audienceLens"
                         class={styles.sel}
-                        aria-label="Audience Y-axis lens"
+                        aria-label="Player metric for Y-axis"
                         value={audienceLens()}
                         onChange={(e) => {
                           const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
@@ -262,29 +262,32 @@ export default function FrontierPage() {
                         type="button"
                         class={cx('btn', excludeZeroTension() && 'btn-active')}
                         onClick={() => setExcludeZeroTension(!excludeZeroTension())}
+                        title="Hide rulesets where walls/hazards have no meaningful setback penalty"
                       >
-                        {excludeZeroTension() ? 'Tension floor: ON' : 'Tension floor: OFF'}
+                        {excludeZeroTension() ? 'Hazard stakes: Required' : 'Hazard stakes: Any'}
                       </button>
-                      <div class={styles.segToggle} role="group" aria-label="AI metric mode">
+                      <div class={styles.segToggle} role="group" aria-label="AI score mode">
                         <button
                           type="button"
                           class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
                           onClick={() => setAiMode('eb246')}
+                          title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
                         >
-                          EB246
+                          2·4·6P
                         </button>
                         <button
                           type="button"
                           class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
                           onClick={() => setAiMode('eb5')}
-                          title="All-5-player-count Empirical Bayes (2P–6P)"
+                          title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
                         >
-                          EB5
+                          2–6P
                         </button>
                         <button
                           type="button"
                           class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
                           onClick={() => setAiMode('raw')}
+                          title="Unadjusted average AI score (can be noisy on low game counts)"
                         >
                           Raw
                         </button>
@@ -307,29 +310,27 @@ export default function FrontierPage() {
 
                 <div class={styles.marginNotes}>
                   <div class={styles.noteItem}>
-                    <span class="eyebrow">Tension Floor Calibration</span>
+                    <span class="eyebrow">Hazard Stakes</span>
                     <p>
-                      Spatial-stakes floor penalizes <span class="mono">0/0/0</span> and{' '}
-                      <span class="mono">0/0/−1</span> flatness (
-                      <span class="mono">[ToothlessWalls]</span>); toggle to inspect filtered
-                      rankings.
+                      Wall rules with no real setback (<span class="mono">0/0/0</span> or{' '}
+                      <span class="mono">0/0/−1</span>) flatten board tension. Toggle{' '}
+                      <strong>Hazard stakes</strong> above to hide them.
                     </p>
                   </div>
                   <div class={styles.noteItem}>
-                    <span class="eyebrow">Exploit Penalties Active</span>
+                    <span class="eyebrow">Exploit Checks</span>
                     <p>
-                      Audience model now flags dead-end wall ramming (
-                      <span class="mono">[WallRamExploit]</span>) and live-goal void cycling (
-                      <span class="mono">[VoidCycleExploit]</span>).
+                      Player ratings automatically penalize rulesets where players repeatedly dodge
+                      into dead ends or farm live void loops.
                     </p>
                   </div>
                   <div class={styles.noteItem}>
-                    <span class="eyebrow">Sample Precision · N</span>
+                    <span class="eyebrow">Sample Size</span>
                     <p>
-                      Gap 1 peaks (<span class="mono">raw 85.4–85.9</span>) sit at{' '}
-                      <span class="mono">N=24–36</span>; Wave 3 finalists sit at{' '}
-                      <span class="mono">N=180</span>. Compare <span class="mono">EB246</span>{' '}
-                      before adopting.
+                      Early scout runs (<span class="mono">24–36 games</span>) can spike from luck,
+                      while finalists run <span class="mono">180 games</span>. Compare adjusted
+                      scores (<span class="mono">2·4·6P</span> / <span class="mono">2–6P</span>)
+                      before locking a rule.
                     </p>
                   </div>
                 </div>
@@ -351,8 +352,8 @@ export default function FrontierPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title={`The ${activeFrontier().length} non-dominated Open-Table configurations`}
-                caption="Maximizing AI EB246 and active audience lens simultaneously · click any row to inspect dossier"
+                title={`The ${activeFrontier().length} top trade-off rulesets (Open Table)`}
+                caption="Best balance of AI playability and player appeal · click any row to inspect details"
               />
               <div class={styles.tblScroll}>
                 <table class="ledger">
@@ -360,14 +361,22 @@ export default function FrontierPage() {
                     <tr>
                       <th>#</th>
                       <th>Ruleset</th>
-                      <th class="num">EB246</th>
-                      <th class="num">Raw</th>
-                      <th class="num">N</th>
+                      <th class="num" title="Adjusted AI balance across 2, 4, and 6 players">
+                        AI (2·4·6P)
+                      </th>
+                      <th class="num" title="Unadjusted average AI score">
+                        Unadj
+                      </th>
+                      <th class="num">Games</th>
                       <th class="num">BGG</th>
-                      <th class="num">Loss%</th>
-                      <th class="num">DEd</th>
+                      <th class="num" title="Percentage of turns with a setback">
+                        Setbacks
+                      </th>
+                      <th class="num" title="Dead-end wall dodges per game">
+                        Dodges
+                      </th>
                       <th class="num">Teach</th>
-                      <th>Tension</th>
+                      <th>Stakes</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -391,9 +400,9 @@ export default function FrontierPage() {
                           <td>
                             <Show
                               when={isZeroTensionHazard(r.axes.hazards)}
-                              fallback={<span class={`mono ${styles.okTxt}`}>hazard active</span>}
+                              fallback={<span class={`mono ${styles.okTxt}`}>active</span>}
                             >
-                              <span class="mark-tag mark-tag-caution">no floor</span>
+                              <span class="mark-tag mark-tag-caution">no stakes</span>
                             </Show>
                           </td>
                         </tr>
@@ -408,8 +417,8 @@ export default function FrontierPage() {
               <section class="plate">
                 <PlateHeader
                   number="#03"
-                  title="Empirical-Bayes shrinkage separates sturdy N=180 winners from noisy peaks"
-                  caption="Top local peaks (beating every observed coherent 1-edit neighbor on EB246)"
+                  title="Sample-size adjustment separates sturdy 180-game winners from lucky spikes"
+                  caption="Top local peaks (beating every tested single-rule swap on adjusted AI score)"
                 />
                 <ShrinkageDumbbell
                   peaks={d().peaks}
@@ -421,7 +430,7 @@ export default function FrontierPage() {
               <section class="plate">
                 <PlateHeader
                   number={`Loop ${d().meta.latestLoopNumber}`}
-                  title={`Headline discoveries feeding Loop ${d().meta.latestLoopNumber + 1}`}
+                  title={`Key takeaways feeding Loop ${d().meta.latestLoopNumber + 1}`}
                   caption={d().meta.latestLoopName ?? undefined}
                 />
                 <ul class={styles.discList}>
@@ -429,7 +438,7 @@ export default function FrontierPage() {
                 </ul>
                 <div class={styles.discFoot}>
                   <a href={paths.loops()} class="btn">
-                    Read full loop chronicle
+                    View full progress log
                   </a>
                 </div>
               </section>

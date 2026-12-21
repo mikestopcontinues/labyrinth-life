@@ -140,7 +140,7 @@ describe('landscape domain analytics', () => {
     const withTension = { ...DEFAULT_ELIGIBILITY, excludeZeroTension: true };
     const res = classifyEligibility(sample[3]!, withTension);
     expect(res.excluded).toBe(true);
-    expect(res.reasons).toContain('no tension floor');
+    expect(res.reasons).toContain('no hazard stakes');
   });
 
   it('detects local EB246 peaks and diffs changed axes', () => {
@@ -186,7 +186,7 @@ describe('landscape domain analytics', () => {
     expect(edges.map((e) => e.toValue)).toEqual(['2p19-4p17-6p14', '2p19-4p17-6p15']);
     const diffs = diffAxes(t0, t191715);
     expect(diffs).toEqual([
-      { axis: 'target_offset', label: 'Target offset', baseVal: '0', candVal: '2p19-4p17-6p15' },
+      { axis: 'target_offset', label: 'Target score', baseVal: '0', candVal: '2p19-4p17-6p15' },
     ]);
   });
 
