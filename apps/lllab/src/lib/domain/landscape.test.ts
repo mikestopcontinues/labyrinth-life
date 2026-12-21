@@ -216,6 +216,8 @@ describe('landscape domain analytics', () => {
     };
     expect(hasFull5PlayerCounts(c3)).toBe(false);
     expect(hasFull5PlayerCounts(c5)).toBe(true);
+    expect(hasFull5PlayerCounts({ ...c5, cells: [], cellCount: 5 })).toBe(true);
+    expect(hasFull5PlayerCounts({ ...c5, cells: [], cellCount: 3 })).toBe(false);
     expect(aiMetricValue(c3, 'eb5')).toBe(84.0);
     expect(aiMetricValue(c5, 'eb5')).toBe(86.28);
     expect(jointScoreForMode(c5, 'eb5')).toBe(90.71);

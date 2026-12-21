@@ -1,0 +1,120 @@
+import { expect, test, type Page } from '@playwright/test';
+
+function trackErrors(page: Page) {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+  return { consoleErrors, pageErrors };
+}
+
+test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-shaken ECharts and on-demand ConfigDetail', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+
+  // 1. /api/manifest endpoint
+  const manifestRes = await page.request.get('/api/manifest');
+  expect(manifestRes.status()).toBe(200);
+  const manifest: unknown = await manifestRes.json();
+  expect(
+    typeof manifest === 'object' &&
+      manifest !== null &&
+      'datasets' in manifest &&
+      Array.isArray(manifest.datasets) &&
+      manifest.datasets.length,
+  ).toBeGreaterThan(0);
+
+  // 2. Frontier Command Deck (/) — tree-shaken ECharts scatter + preloaded ConfigDossier
+  await page.goto('/');
+  await expect(page.getByText('Selected Dossier', { exact: true })).toBeVisible();
+  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
+  await expect(page.getByText('6-Cohort BGG Forecast')).toBeVisible();
+
+  const frontierCanvas = page.locator('canvas').first();
+  await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
+  const canvasBox = await frontierCanvas.boundingBox();
+  expect(canvasBox?.width ?? 0).toBeGreaterThan(200);
+  expect(canvasBox?.height ?? 0).toBeGreaterThan(150);
+
+  // Switching AI mode to EB5 syncs to URL search params
+  await page.getByRole('button', { name: 'EB5', exact: true }).click();
+  await expect(page).toHaveURL(/ai=eb5/);
+
+  // 3. Tuner (/tuner?ai=eb5) — URL param hydration + DialLadder + on-demand ConfigDetail
+  await page.goto('/tuner?ai=eb5');
+  await expect(page.getByText('Selected Dossier', { exact: true })).toBeVisible();
+  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
+
+  const tunerCanvas = page.locator('canvas').first();
+  await expect(tunerCanvas).toBeVisible();
+
+  // Click a 1-edit neighbor row in the neighborhood table to trigger on-demand detail fetch
+  const neighborRow = page.locator('table.ledger tbody tr').first();
+  await expect(neighborRow).toBeVisible();
+  await neighborRow.click();
+  await expect(page.getByText('2P–6P Player Poll & AI')).toBeVisible();
+
+  // 4. Loops (/loops)
+  await page.goto('/loops');
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons) render @labyrinth-life/ui CardSvg and preserve localStorage', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+
+  // 1. Sims (/sims?tab=roles) — URL tab hydration + plain <a href> role links
+  await page.goto('/sims?tab=roles');
+  const firstRoleLink = page.locator('a[href*="/sims/roles?focus="]').first();
+  await expect(firstRoleLink).toBeVisible();
+
+  // Verify ECharts bar chart renders on the cohorts tab too
+  await page.goto('/sims?tab=cohorts');
+  await expect(page.locator('canvas').first()).toBeVisible();
+
+  // 2. Roles (/sims/roles?filter=bottom15) — 15 CardSvg cards + shared tokens + localStorage persistence
+  await page.goto('/sims/roles?filter=bottom15');
+  const roleCards = page.locator('svg[viewBox="-106 -94 212 188"]');
+  await expect(roleCards).toHaveCount(15);
+  await expect(page.getByText('base-057')).toBeVisible();
+
+  const tokens = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      gray100: cs.getPropertyValue('--gray-100').trim(),
+      powStealth: cs.getPropertyValue('--pow-stealth').trim(),
+      seat1: cs.getPropertyValue('--seat-1').trim(),
+    };
+  });
+  expect(tokens.gray100).toContain('oklch');
+  expect(tokens.powStealth).toContain('oklch');
+  expect(tokens.seat1).toBe('#e05347');
+
+  // Toggle sort to Strongest and verify it persists in localStorage across reload
+  const sortSelect = page.locator('select[aria-label="Sort roles"]');
+  await expect(sortSelect).toBeVisible();
+  await sortSelect.selectOption('strongest');
+  await expect(page).toHaveURL(/sort=strongest/);
+
+  await page.reload();
+  await expect(sortSelect).toHaveValue('strongest');
+  await expect(roleCards).toHaveCount(15);
+
+  // 3. Icons (/sims/icons?power=stealth) — 8 spread CardSvg cards + CornerPentagon candidates
+  await page.goto('/sims/icons?power=stealth');
+  await expect(page.locator('svg[viewBox="-106 -94 212 188"]')).toHaveCount(8);
+  const pentagonCount = await page.locator('svg[viewBox="-42 -42 84 48"]').count();
+  expect(pentagonCount).toBeGreaterThan(20);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

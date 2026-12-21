@@ -103,8 +103,16 @@ export default function IconsPage() {
     return map;
   });
 
-  const [activePower, setActivePower] = createSignal('lust');
-  const [activeSetId, setActiveSetId] = createSignal('LOCKED_CANONICAL');
+  const [activePower, setActivePower] = createSignal(
+    untrack(() =>
+      searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power)
+        ? searchParams.power
+        : 'lust',
+    ),
+  );
+  const [activeSetId, setActiveSetId] = createSignal(
+    untrack(() => searchParams.set ?? 'LOCKED_CANONICAL'),
+  );
   const [selectedByPower, setSelectedByPower] = createSignal<Record<string, string>>({});
   const [microRound, setMicroRound] = createSignal(1);
   const [useBalancedPath, setUseBalancedPath] = createSignal(true);

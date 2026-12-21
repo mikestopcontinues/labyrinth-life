@@ -1,6 +1,6 @@
 import * as Tabs from '@kobalte/core/tabs';
 import { useSearchParams } from '@solidjs/router';
-import type { EChartsCoreOption } from 'echarts';
+import type { EChartsCoreOption } from 'echarts/core';
 import {
   createDeferred,
   createEffect,

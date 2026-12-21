@@ -11,6 +11,7 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
+import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getFrontierQuery } from '~/lib/client/queries';
@@ -51,10 +52,14 @@ export default function FrontierPage() {
   const data = createDeferred(() => getFrontierQuery());
   const [searchParams, setSearchParams] = useSearchParams(paths);
 
-  const [excludeZeroTension, setExcludeZeroTension] = createSignal(false);
-  const [aiMode, setAiMode] = createSignal<AiMetricMode>('eb246');
-  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>('coalition');
-  const [selectedKey, setSelectedKey] = createSignal('');
+  const [excludeZeroTension, setExcludeZeroTension] = createSignal(
+    untrack(() => searchParams.tension === '1'),
+  );
+  const [aiMode, setAiMode] = createSignal<AiMetricMode>(untrack(() => searchParams.ai ?? 'eb246'));
+  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>(
+    untrack(() => searchParams.lens ?? 'coalition'),
+  );
+  const [selectedKey, setSelectedKey] = createSignal(untrack(() => searchParams.key ?? ''));
   const [hydrated, setHydrated] = createSignal(false);
 
   onSettled(() => {
@@ -158,6 +163,14 @@ export default function FrontierPage() {
       null
     );
   });
+
+  const detailFor = useConfigDetails(
+    () => {
+      const d = data();
+      return d.ready ? d.initialDetails : {};
+    },
+    () => [selectedRecord()?.key, baselineRecord()?.key],
+  );
 
   return (
     <Show
@@ -306,6 +319,8 @@ export default function FrontierPage() {
                   <ConfigDossier
                     record={rec()}
                     baseline={baselineRecord()}
+                    detail={detailFor(rec().key)}
+                    baselineDetail={detailFor(baselineRecord()?.key)}
                     exploreHref={paths.tuner({ key: rec().key })}
                   />
                 )}

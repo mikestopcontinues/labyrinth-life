@@ -119,10 +119,19 @@ export const JointRecordSchema = v.object({
   jointScore: v.number(),
   jointScore5p: v.optional(v.number()),
   cells: v.array(PlayerCellSchema),
+  cellCount: v.optional(v.number()),
   jointParetoStd: v.boolean(),
 });
 
 export type JointRecord = v.InferOutput<typeof JointRecordSchema>;
+
+export interface JointConfigDetail {
+  readonly key: string;
+  readonly cells: readonly PlayerCell[];
+  readonly cohorts: readonly CohortScore[];
+  readonly poll: readonly PollEntry[];
+  readonly frictions: readonly string[];
+}
 
 export const JointDatasetSchema = v.object({
   schemaVersion: v.number(),

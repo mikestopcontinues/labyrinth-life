@@ -10,13 +10,15 @@ import {
   POWER_HUES,
   readRecordAxisValue,
 } from '~/lib/domain/ruleset';
-import type { JointRecord } from '~/lib/domain/schemas';
+import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import { PlayerCountStrip } from './PlayerCountStrip';
 import styles from './ConfigDossier.module.css';
 
 export interface ConfigDossierProps {
   record: JointRecord;
   baseline?: JointRecord | null;
+  detail?: JointConfigDetail | null;
+  baselineDetail?: JointConfigDetail | null;
   exploreHref?: string;
   onPin?: () => void;
   compact?: boolean;
@@ -40,8 +42,10 @@ export function ConfigDossier(props: ConfigDossierProps) {
   );
 
   const orderedCohorts = createMemo(() => {
-    const map = new Map(props.record.audience.cohorts.map((c) => [c.id, c]));
-    const baseMap = new Map((props.baseline?.audience.cohorts ?? []).map((c) => [c.id, c]));
+    const cohorts = props.detail?.cohorts ?? props.record.audience.cohorts;
+    const baseCohorts = props.baselineDetail?.cohorts ?? props.baseline?.audience.cohorts ?? [];
+    const map = new Map(cohorts.map((c) => [c.id, c]));
+    const baseMap = new Map(baseCohorts.map((c) => [c.id, c]));
     return COHORT_ORDER.map((id) => {
       const c = map.get(id);
       if (!c) return null;
@@ -53,6 +57,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
       };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
   });
+  const frictions = createMemo(() => props.detail?.frictions ?? props.record.audience.frictions);
 
   return (
     <aside class={`${styles.dossier} plate`} aria-label="Selected ruleset dossier">
@@ -287,7 +292,12 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <span class="eyebrow">2P–6P Player Poll &amp; AI</span>
           <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
         </div>
-        <PlayerCountStrip record={props.record} baseline={props.baseline} />
+        <PlayerCountStrip
+          record={props.record}
+          baseline={props.baseline}
+          detail={props.detail}
+          baselineDetail={props.baselineDetail}
+        />
       </section>
 
       <Show when={!props.compact}>
@@ -328,11 +338,11 @@ export function ConfigDossier(props: ConfigDossierProps) {
         </section>
       </Show>
 
-      <Show when={props.record.audience.frictions.length > 0}>
+      <Show when={frictions().length > 0}>
         <section class={`${styles.dosSection} ${styles.frictionBox}`}>
           <span class="eyebrow">Audience Friction Notes</span>
           <ul class={styles.frictionList}>
-            <For each={props.record.audience.frictions}>{(f) => <li>{f}</li>}</For>
+            <For each={frictions()}>{(f) => <li>{f}</li>}</For>
           </ul>
         </section>
       </Show>

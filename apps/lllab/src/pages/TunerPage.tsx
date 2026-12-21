@@ -10,6 +10,7 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
+import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getTunerQuery } from '~/lib/client/queries';
@@ -112,12 +113,18 @@ export default function TunerPage() {
     return w3?.key ?? peaks()[0]?.record.key ?? records[0]?.key ?? '';
   });
 
-  const [selectedKey, setSelectedKey] = createSignal('');
-  const [baselineKey, setBaselineKey] = createSignal<string | null>(null);
+  const [selectedKey, setSelectedKey] = createSignal(untrack(() => searchParams.key ?? ''));
+  const [baselineKey, setBaselineKey] = createSignal<string | null>(
+    untrack(() => searchParams.base ?? null),
+  );
   const [history, setHistory] = createSignal<string[]>([]);
-  const [deltaMetric, setDeltaMetric] = createSignal<DeltaMetricKey>('eb246');
-  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>('coalition');
-  const [aiMode, setAiMode] = createSignal<AiMetricMode>('eb246');
+  const [deltaMetric, setDeltaMetric] = createSignal<DeltaMetricKey>(
+    untrack(() => searchParams.delta ?? 'eb246'),
+  );
+  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>(
+    untrack(() => searchParams.lens ?? 'coalition'),
+  );
+  const [aiMode, setAiMode] = createSignal<AiMetricMode>(untrack(() => searchParams.ai ?? 'eb246'));
   const [filter, setFilter] = createSignal<EligibilityFilter>({ ...DEFAULT_ELIGIBILITY });
   const [hydrated, setHydrated] = createSignal(false);
 
@@ -168,6 +175,11 @@ export default function TunerPage() {
     const bk = baselineKey();
     return bk ? (index().byKey.get(bk) ?? null) : null;
   });
+
+  const detailFor = useConfigDetails(
+    () => data().initialDetails,
+    () => [selectedRecord()?.key, baselineRecord()?.key],
+  );
 
   createEffect(
     () => ({
@@ -445,7 +457,13 @@ export default function TunerPage() {
               <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
             </section>
 
-            <ConfigDossier record={rec()} baseline={baselineRecord()} onPin={togglePin} />
+            <ConfigDossier
+              record={rec()}
+              baseline={baselineRecord()}
+              detail={detailFor(rec().key)}
+              baselineDetail={detailFor(baselineRecord()?.key)}
+              onPin={togglePin}
+            />
           </div>
 
           <div class={styles.midSplit}>

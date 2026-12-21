@@ -1,5 +1,6 @@
 import { createEffect, createSignal, untrack } from 'solid-js';
-import type { ECharts, EChartsCoreOption, ECElementEvent } from 'echarts';
+import type * as EChartsCore from 'echarts/core';
+import type { ECElementEvent, EChartsCoreOption, EChartsType } from 'echarts/core';
 import styles from './EChart.module.css';
 
 export interface EChartProps {
@@ -10,19 +11,30 @@ export interface EChartProps {
   onPointHover?: (params: ECElementEvent) => void;
 }
 
+type EChartsCoreModule = typeof EChartsCore;
+
+let echartsCorePromise: Promise<EChartsCoreModule> | null = null;
+
+function loadEChartsCore(): Promise<EChartsCoreModule> {
+  if (!echartsCorePromise) {
+    echartsCorePromise = import('~/lib/client/echartsCore').then((m) => m.echarts);
+  }
+  return echartsCorePromise;
+}
+
 export function EChart(props: EChartProps) {
   const [host, setHost] = createSignal<HTMLDivElement | undefined>();
-  const [chart, setChart] = createSignal<ECharts | null>(null);
+  const [chart, setChart] = createSignal<EChartsType | null>(null);
 
   createEffect(
     () => host(),
     (el) => {
       if (!el || typeof window === 'undefined') return undefined;
       let disposed = false;
-      let instance: ECharts | null = null;
+      let instance: EChartsType | null = null;
       let ro: ResizeObserver | null = null;
 
-      void import('echarts').then((echarts) => {
+      void loadEChartsCore().then((echarts) => {
         if (disposed || !el.isConnected) return;
         instance = echarts.init(el, undefined, { renderer: 'canvas' });
         instance.on('click', (params: ECElementEvent) => {

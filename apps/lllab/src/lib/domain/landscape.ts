@@ -19,7 +19,8 @@ export type DeltaMetricKey =
   | 'jointScore';
 
 export function hasFull5PlayerCounts(rec: JointRecord): boolean {
-  return rec.cells.length >= 5 && rec.ai.eb5 !== undefined;
+  const count = rec.cellCount ?? rec.cells.length;
+  return count >= 5 && rec.ai.eb5 !== undefined;
 }
 
 export function aiMetricValue(rec: JointRecord, mode: AiMetricMode): number {

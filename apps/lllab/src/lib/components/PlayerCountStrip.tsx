@@ -1,17 +1,22 @@
 import { createMemo, For, Show } from 'solid-js';
 import { verdictLabel } from '~/lib/domain/cohorts';
 import { PLAYER_COUNT_COLORS } from '~/lib/domain/ruleset';
-import type { JointRecord } from '~/lib/domain/schemas';
+import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import styles from './PlayerCountStrip.module.css';
 
 export interface PlayerCountStripProps {
   record: JointRecord;
   baseline?: JointRecord | null;
+  detail?: JointConfigDetail | null;
+  baselineDetail?: JointConfigDetail | null;
 }
 
 export function PlayerCountStrip(props: PlayerCountStripProps) {
-  const cellByP = createMemo(() => new Map(props.record.cells.map((c) => [c.p, c])));
-  const baseCellByP = createMemo(() => new Map((props.baseline?.cells ?? []).map((c) => [c.p, c])));
+  const cells = createMemo(() => props.detail?.cells ?? props.record.cells);
+  const baseCells = createMemo(() => props.baselineDetail?.cells ?? props.baseline?.cells ?? []);
+  const pollRows = createMemo(() => props.detail?.poll ?? props.record.audience.poll);
+  const cellByP = createMemo(() => new Map(cells().map((c) => [c.p, c])));
+  const baseCellByP = createMemo(() => new Map(baseCells().map((c) => [c.p, c])));
 
   return (
     <div class={styles.pstrip}>
@@ -23,7 +28,7 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
         <span class="num">AI</span>
       </div>
 
-      <For each={props.record.audience.poll}>
+      <For each={pollRows()}>
         {(row) => {
           const cell = () => cellByP().get(row.p);
           const bcell = () => baseCellByP().get(row.p);

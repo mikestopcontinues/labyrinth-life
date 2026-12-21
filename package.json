@@ -19,6 +19,7 @@
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
     "lllab": "pnpm --filter @labyrinth-life/lllab dev",
     "lllab:build": "pnpm --filter @labyrinth-life/lllab build",
+    "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
     "simulate": "dotenv -c -- ./src/commands/simulate.sh.ts",
     "spec:check": "everystate spec/PowerChains.tla && everystate spec/DeckExhaustion.tla && everystate -simulate num=200 -depth 100 spec/LabyrinthLife.tla",
     "clean": "rm -rf pnpm-lock.yaml node_modules .out .test drizzle",

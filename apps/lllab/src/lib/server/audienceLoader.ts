@@ -1,8 +1,81 @@
 import 'server-only';
+import { isRecord } from '~/lib/domain/narrow';
 import { getAudienceDataDir, getDataDir, readCachedJson, safeResolve } from './dataRoot';
 
 function asRecord(raw: unknown): Record<string, unknown> {
-  return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  return isRecord(raw) ? { ...raw } : {};
+}
+
+function pickSubRecord(
+  obj: Record<string, unknown>,
+  key: string,
+  fields: readonly string[],
+): Record<string, unknown> | undefined {
+  const val = obj[key];
+  if (!isRecord(val)) return undefined;
+  const out: Record<string, unknown> = {};
+  let found = false;
+  for (const f of fields) {
+    if (val[f] !== undefined) {
+      out[f] = val[f];
+      found = true;
+    }
+  }
+  return found ? out : undefined;
+}
+
+function projectIconCandidate(raw: unknown): Record<string, unknown> | null {
+  if (!isRecord(raw)) return null;
+  const c = raw;
+  const projected: Record<string, unknown> = {
+    id: c.id,
+    power: c.power,
+    authorModel: c.authorModel,
+    slot: c.slot,
+    register: c.register,
+    title: c.title,
+    metaphor: c.metaphor,
+    svgPathD: c.svgPathD,
+    totalScore100: c.totalScore100,
+    rankWithinPower: c.rankWithinPower,
+  };
+  if (c.balancedSvgPathD !== undefined) projected.balancedSvgPathD = c.balancedSvgPathD;
+  const printPhysics = pickSubRecord(c, 'printPhysics', ['inkCoverageRatio']);
+  if (printPhysics) projected.printPhysics = printPhysics;
+  const opticalBalance = pickSubRecord(c, 'opticalBalance', [
+    'balancedOpticalMass',
+    'p90InkDepth',
+    'solidityDiagnosis',
+  ]);
+  if (opticalBalance) projected.opticalBalance = opticalBalance;
+  const empiricalPlayerModel = pickSubRecord(c, 'empiricalPlayerModel', [
+    'empiricalPlayerScore100',
+  ]);
+  if (empiricalPlayerModel) projected.empiricalPlayerModel = empiricalPlayerModel;
+  const decisionEval = pickSubRecord(c, 'decisionEval', ['meanTruePowerPosterior', 'top1Power120']);
+  if (decisionEval) projected.decisionEval = decisionEval;
+  const astraJury = pickSubRecord(c, 'astraJury', ['compositeRaw10']);
+  if (astraJury) projected.astraJury = astraJury;
+  const fableJury = pickSubRecord(c, 'fableJury', ['compositeRaw10']);
+  if (fableJury) projected.fableJury = fableJury;
+  const carbonJury = pickSubRecord(c, 'carbonJury', ['compositeRaw10']);
+  if (carbonJury) projected.carbonJury = carbonJury;
+  return projected;
+}
+
+function projectIconPermutations(raw: Record<string, unknown>): Record<string, unknown> {
+  const candidatesRaw = Array.isArray(raw.candidates) ? raw.candidates : [];
+  const candidates = candidatesRaw
+    .map(projectIconCandidate)
+    .filter((c): c is Record<string, unknown> => c !== null);
+  return {
+    generatedAt: raw.generatedAt,
+    totalCandidates: raw.totalCandidates,
+    candidatesPerPower: raw.candidatesPerPower,
+    mikeWorkingSelection: raw.mikeWorkingSelection,
+    rankedSets: raw.rankedSets,
+    candidates,
+  };
 }
 
 async function loadAudienceFile(filename: string): Promise<{
@@ -95,36 +168,24 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
 }
 
 export async function loadRoleStudioData() {
-  const [audit, clinic, writersRoom, setGradient, canonicalRoles] = await Promise.all([
+  const [audit, writersRoom, setGradient] = await Promise.all([
     loadAudienceFile('all-120-roles-deck-audit.json'),
-    loadAudienceFile('role-satire-clinic-study.json'),
     loadAudienceFile('role-writers-room-32.json'),
     loadAudienceFile('deck-set-gradient-study.json'),
-    loadAudienceFile('canonical-roles.json'),
   ]);
   return {
     audit: audit?.data ?? null,
     auditSource: audit?.source ?? 'missing',
-    clinic: clinic?.data ?? null,
     writersRoom: writersRoom?.data ?? null,
     writersRoomMtime: writersRoom?.mtimeIso ?? null,
     setGradient: setGradient?.data ?? null,
-    canonicalRoles: canonicalRoles?.data ?? null,
   };
 }
 
 export async function loadIconStudioData() {
-  const [permutations, styleNorm, microRounding, iconAudit] = await Promise.all([
-    loadAudienceFile('icon-permutation-study.json'),
-    loadAudienceFile('icon-style-normalization-study.json'),
-    loadAudienceFile('card-micro-rounding-study.json'),
-    loadAudienceFile('icon-system-audit.json'),
-  ]);
+  const permutations = await loadAudienceFile('icon-permutation-study.json');
   return {
-    permutations: permutations?.data ?? null,
+    permutations: permutations ? projectIconPermutations(permutations.data) : null,
     permutationsMtime: permutations?.mtimeIso ?? null,
-    styleNorm: styleNorm?.data ?? null,
-    microRounding: microRounding?.data ?? null,
-    iconAudit: iconAudit?.data ?? null,
   };
 }

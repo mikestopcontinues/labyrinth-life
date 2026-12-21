@@ -32,6 +32,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
     exclude: ['@labyrinth-life/ui'],
   },
   ssr: {

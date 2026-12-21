@@ -40,7 +40,7 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 - `pnpm check` — Runs `vp check && vp test run && pnpm --filter @labyrinth-life/lllab test`.
 - `vp -C apps/playtest dev` / `vp -C apps/playtest build` (or `pnpm playtest` / `pnpm playtest:build`) — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
 - `pnpm lllab` / `pnpm lllab:build` — Run or build the SolidJS 2 Start Mode LLLab research hub (`http://localhost:4174`).
-- `pnpm playtest:e2e` — Run Playwright browser smoke tests against `apps/playtest`.
+- `pnpm playtest:e2e` / `pnpm lllab:e2e` — Run Playwright browser smoke tests against `apps/playtest` and `apps/lllab`.
 - `pnpm simulate` — Run headless CLI AI balance simulations (`pnpm simulate -- --games 50 --players 3 --ai medium`).
 - `pnpm spec:check` — Run native `everystate` TLA+ model checks on `spec/`.
 - `cargo test --release` — Run Rust workspace tests (`labyrinth-core` TS-parity & invariant tests + `labyrinth-az` Burn Metal GPU parity tests).

@@ -1,6 +1,6 @@
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import type { EChartsCoreOption } from 'echarts';
+import type { EChartsCoreOption } from 'echarts/core';
 import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
 import { EChart } from './EChart';
 import styles from './DynamicBlock.module.css';

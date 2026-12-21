@@ -283,10 +283,12 @@ export default function RolesPage() {
     parseRecordObject<SetGradientStudy>(data().setGradient ?? data().writersRoom?.setOptimization),
   );
 
-  const [filter, setFilter] = createSignal<FilterKey>('all');
-  const [sort, setSort] = createSignal<SortKey>('weakest');
-  const [query, setQuery] = createSignal('');
-  const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>('grid');
+  const [filter, setFilter] = createSignal<FilterKey>(untrack(() => searchParams.filter ?? 'all'));
+  const [sort, setSort] = createSignal<SortKey>(untrack(() => searchParams.sort ?? 'weakest'));
+  const [query, setQuery] = createSignal(untrack(() => searchParams.focus ?? ''));
+  const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>(
+    untrack(() => searchParams.view ?? 'grid'),
+  );
   const [guideOpen, setGuideOpen] = createSignal(false);
   const [exportOpen, setExportOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);

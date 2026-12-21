@@ -1,5 +1,5 @@
 import { createMemo, Show } from 'solid-js';
-import type { EChartsCoreOption, ECElementEvent } from 'echarts';
+import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,

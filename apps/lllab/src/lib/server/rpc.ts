@@ -6,13 +6,14 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as v from 'valibot';
 import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
+import type { JointConfigDetail } from '~/lib/domain/schemas';
 import {
   loadIconStudioData,
   loadRoleStudioData,
   loadSimsBundle,
 } from '~/lib/server/audienceLoader';
 import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/dataRoot';
-import { loadJointDataset } from '~/lib/server/jointLoader';
+import { extractConfigDetail, loadJointDataset } from '~/lib/server/jointLoader';
 import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
 
@@ -35,11 +36,23 @@ export async function fetchFrontierData() {
     };
   }
 
-  const records = joint.dataset.records;
+  const records = joint.summaryRecords;
   const index = buildLandscapeIndex(records);
   const stdEligible = records.filter((r) => r.axes.board === 'open' && r.coherent && r.okAll);
   const frontier = computeParetoFrontier(stdEligible);
   const peaks = findEbPeaks(records, index, 10);
+
+  const initialDetails: Record<string, JointConfigDetail> = {};
+  const seedKeys = new Set<string>();
+  for (const r of frontier) seedKeys.add(r.key);
+  for (const p of peaks.slice(0, 5)) seedKeys.add(p.record.key);
+  const w3 = records.find((r) => r.tags.includes('W3') && r.axes.board === 'open');
+  if (w3) seedKeys.add(w3.key);
+  if (records[0]) seedKeys.add(records[0].key);
+  for (const k of seedKeys) {
+    const full = joint.byKey.get(k);
+    if (full) initialDetails[k] = extractConfigDetail(full);
+  }
 
   const coherentCount = records.filter((r) => r.coherent).length;
   const passingCount = records.filter((r) => r.coherent && r.okAll).length;
@@ -107,6 +120,7 @@ export async function fetchFrontierData() {
     records,
     frontier,
     peaks,
+    initialDetails,
     keyDiscoveries: latestLoop?.keyDiscoveries ?? [],
   };
 }
@@ -117,14 +131,49 @@ export async function fetchTunerData() {
     return {
       ready: false as const,
       records: [],
+      initialDetails: {} as Record<string, JointConfigDetail>,
       generatedAt: null,
     };
   }
+  const records = joint.summaryRecords;
+  const initialDetails: Record<string, JointConfigDetail> = {};
+  const w3 = records.find(
+    (r) =>
+      r.coherent &&
+      r.okAll &&
+      r.tags.includes('W3') &&
+      r.axes.board === 'open' &&
+      r.axes.hazards === 'physical-only',
+  );
+  const seedKeys = new Set<string>();
+  if (w3) seedKeys.add(w3.key);
+  if (records[0]) seedKeys.add(records[0].key);
+  for (const r of records) {
+    if (r.jointParetoStd) seedKeys.add(r.key);
+  }
+  for (const k of seedKeys) {
+    const full = joint.byKey.get(k);
+    if (full) initialDetails[k] = extractConfigDetail(full);
+  }
   return {
     ready: true as const,
-    records: joint.dataset.records,
+    records,
+    initialDetails,
     generatedAt: joint.dataset.generatedAt,
   };
+}
+
+export async function fetchConfigDetails(
+  keys: readonly string[],
+): Promise<Record<string, JointConfigDetail>> {
+  const joint = await loadJointDataset();
+  if (!joint) return {};
+  const out: Record<string, JointConfigDetail> = {};
+  for (const k of keys.slice(0, 24)) {
+    const full = joint.byKey.get(k);
+    if (full) out[k] = extractConfigDetail(full);
+  }
+  return out;
 }
 
 export async function fetchLoopsData() {
