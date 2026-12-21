@@ -38,13 +38,13 @@ describe('AI difficulty levels and headless simulation', () => {
     expect(report.seatWinRates[1]!).toBeGreaterThan(report.seatWinRates[0]!);
   }, 30_000);
 
-  test('supports v7 human playtesting kit presets with 0 invariant failures', () => {
+  test('supports v8 human playtesting kit presets with 0 invariant failures', () => {
     for (const presetId of [
-      'v7-choice-canonical',
-      'v7-choice-spatial-ricochet',
-      'v7-choice-mismatch-flow',
-      'v7-classic-move-first',
-      'v7-playmat-9loop',
+      'v8-kit1-double-crown',
+      'v8-kit2-simpler-ring',
+      'v8-kit3-max-bgg-open',
+      'v8-kit4-purist-1edit',
+      'v8-kit1-playmat-pm9',
       'all-cards-connected',
     ]) {
       const preset = RULESET_PRESETS.find((p) => p.id === presetId);
@@ -73,15 +73,15 @@ describe('AI difficulty levels and headless simulation', () => {
     await initEngine({ alphazeroWeightsPath: modelPath });
     expect(hasAlphaZeroWeights()).toBe(true);
 
-    const kit2 = RULESET_PRESETS.find((p) => p.id === 'v7-choice-spatial-ricochet');
-    expect(kit2).toBeDefined();
+    const kit1 = RULESET_PRESETS.find((p) => p.id === 'v8-kit1-double-crown');
+    expect(kit1).toBeDefined();
     const report = runSimulation({
       games: 4,
-      seedPrefix: 'wasm-az-v7-test',
+      seedPrefix: 'wasm-az-v8-test',
       playerCount: 2,
       difficulties: ['az-club', 'az-novice'],
-      targetPoints: 9,
-      ruleset: kit2!,
+      targetPoints: 12,
+      ruleset: kit1!,
       alphazeroSims: 16,
       checkInvariants: true,
     });
