@@ -419,7 +419,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
     state.telemetry.steps_taken += 1;
 
     let phase = state.phase.clone();
-    match phase {
+    let res = match phase {
         GamePhase::SetupGoal { player_index } => {
             let GameAction::SetupGoal { card_id } = action else {
                 return Err(EngineError::InvalidPhase("expected SetupGoal"));
@@ -818,7 +818,18 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             Ok(())
         }
         GamePhase::GameOver { .. } => Err(EngineError::GameOver),
+    };
+    #[cfg(debug_assertions)]
+    if res.is_ok() {
+        let violations = validate_invariants(state);
+        debug_assert!(
+            violations.is_empty(),
+            "State invariant violation after action {:?}: {:?}",
+            action,
+            violations
+        );
     }
+    res
 }
 
 
@@ -854,12 +865,72 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
             mark(u, "under_stack", &mut violations);
         }
     }
+    let is_setup = matches!(
+        state.phase,
+        GamePhase::SetupGoal { .. }
+            | GamePhase::SetupPlace { .. }
+            | GamePhase::SetupExplorer { .. }
+    );
+    let active_max_hand: usize = match state.phase {
+        GamePhase::TrimHand { .. } | GamePhase::DrawExhausted { .. } => usize::MAX,
+        GamePhase::PlayCard {
+            is_greed_bonus: true,
+            ..
+        } => 4,
+        GamePhase::SetupGoal { .. }
+        | GamePhase::SetupPlace { .. }
+        | GamePhase::SetupExplorer { .. }
+        | GamePhase::ChooseTurnOrder
+        | GamePhase::Move(_)
+        | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::PlayCard {
+            is_greed_bonus: false,
+            ..
+        }
+        | GamePhase::ChoosePower { .. }
+        | GamePhase::ResolvePower { .. }
+        | GamePhase::GameOver { .. } => 3,
+    };
+    if let GamePhase::ResolvePower { ref pending, .. } = state.phase
+        && state.ruleset.is_power_disabled(pending.power)
+    {
+        violations.push(format!(
+            "Disabled power {:?} entered ResolvePower",
+            pending.power
+        ));
+    }
+    for (coord, placed) in state.board.iter() {
+        match state.board.get(coord) {
+            Some(found) if found.card_id == placed.card_id => {}
+            _ => violations.push(format!("BoardMap grid/entries mismatch at {:?}", coord)),
+        }
+    }
     for p in &state.players {
         if let Some(gid) = p.goal_card_id {
             mark(gid, "goal", &mut violations);
         }
         for &cid in &p.hand {
             mark(cid, "hand", &mut violations);
+        }
+        let mut max_allowed = if p.id == state.active_player_index {
+            active_max_hand
+        } else {
+            3
+        };
+        if p.id == state.active_player_index
+            && state.turn_used_avatar
+            && p.avatar_ability == AvatarAbility::CycleHand
+            && max_allowed < 6
+        {
+            max_allowed += 2;
+        }
+        if !is_setup && p.hand.len() > max_allowed {
+            violations.push(format!(
+                "Player {} exceeded {max_allowed}-card hand cap ({}) in phase {:?}",
+                p.id,
+                p.hand.len(),
+                state.phase
+            ));
         }
         if let Some(ex) = p.explorer
             && !is_valid_tile_pos(&state.board, &state.cards, ex.pos)

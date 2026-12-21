@@ -441,27 +441,54 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     rs.void_behavior = VoidBehavior::ReplaceGoal;
     let mut state = create_game("rwsv-test", 2, 11, rs, None).expect("create_game");
 
-    // Find a card that has a Wall tile on edge 0 and a non-Wall tile on some other edge
-    let card_idx = (0..state.cards.len())
-        .find(|&i| {
-            state.cards[i].tiles[0] == labyrinth_deck::TileType::Wall
-                && state.cards[i].tiles[3] != labyrinth_deck::TileType::Wall
+    // Build a valid post-setup state: assign goals & 3-card hands cleanly, and place 2 cards
+    // so edge 3 of card_b at (0, -1) connects/hits Wall on edge 0 of card_a at ORIGIN!
+    let card_a = state
+        .draw_pile
+        .iter()
+        .copied()
+        .find(|&cid| {
+            let c = state.card(cid);
+            c.tiles[0] == labyrinth_deck::TileType::Wall
+                && c.tiles[3] != labyrinth_deck::TileType::Wall
         })
-        .expect("canonical deck contains card with Wall on edge 0 and open tile on edge 3");
-    let cid = state.cards[card_idx].id;
+        .expect("draw pile contains card with Wall on edge 0 and open tile on edge 3");
+    state.draw_pile.retain(|&c| c != card_a);
+    let card_b = state
+        .draw_pile
+        .iter()
+        .copied()
+        .find(|&cid| state.card(cid).tiles[3].has_outer_portal())
+        .expect("draw pile contains card with outer portal on edge 3");
+    state.draw_pile.retain(|&c| c != card_b);
 
-    // Place a single card at origin so edge 3 facing Out hits Void, and edge 0 facing In hits DeadEnd!
+    for p in &mut state.players {
+        let g = p.hand.pop().unwrap();
+        p.goal_card_id = Some(g);
+        let d = p.hand.pop().unwrap();
+        state.discard_pile.push(d);
+    }
+
+    // Place card_a at ORIGIN (edge 0 is Wall, edge 3 is open -> Void) and card_b at neighbor(ORIGIN, 0)
+    // so card_b's edge 3 faces card_a's edge 0 (Wall) -> legal DeadEnd step!
+    let north = labyrinth_rules::hex::neighbor_coord(HexCoord::ORIGIN, 0);
     state.board.clear();
-    state.board.insert(
-        HexCoord::ORIGIN,
-        PlacedCard::new(cid, HexCoord::ORIGIN, 0),
-    );
+    state.board.insert(HexCoord::ORIGIN, PlacedCard::new(card_a, HexCoord::ORIGIN, 0));
+    state.board.insert(north, PlacedCard::new(card_b, north, 0));
 
-    // 1) DeadEnd step: facing In toward Wall on edge 0 must ricochet (flip facing & decrement steps_remaining: 4 -> 3)
+    // 1) DeadEnd step: standing on card_b edge 3 facing Out toward card_a's Wall on edge 0 must ricochet!
     state.players[0].explorer = Some(ExplorerState {
         pos: TilePos {
+            coord: north,
+            world_edge: 3,
+            portal: Portal::Outer,
+        },
+        facing: Facing::Out,
+    });
+    state.players[1].explorer = Some(ExplorerState {
+        pos: TilePos {
             coord: HexCoord::ORIGIN,
-            world_edge: 0,
+            world_edge: 3,
             portal: Portal::Outer,
         },
         facing: Facing::In,
@@ -477,9 +504,9 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
         panic!("expected Move phase after DeadEnd ricochet, got {:?}", state.phase);
     };
     assert_eq!(mv.steps_remaining, 3, "DeadEnd must ricochet and continue remaining steps");
-    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::Out);
+    assert_eq!(state.players[0].explorer.expect("explorer").facing, Facing::In);
 
-    // 2) Void step: facing Out on edge 3 into empty neighbor must STOP immediately (end Move phase -> EndTurn)
+    // 2) Void step: facing Out on card_a edge 3 into empty neighbor must STOP immediately (end Move phase -> EndTurn)
     state.players[0].explorer = Some(ExplorerState {
         pos: TilePos {
             coord: HexCoord::ORIGIN,
@@ -565,4 +592,140 @@ fn board_map_matches_btreemap_oracle_and_compact_placed_card() {
     oracle.clear();
     assert!(bm.is_empty());
     assert_eq!(bm.len(), oracle.len());
+}
+
+#[test]
+fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
+    use labyrinth_rules::types::{
+        BoardModifyScope, CommandController, CommandMode, DevianceMode, HazardMoveMode,
+        KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode,
+        VoidBehavior,
+    };
+
+    let lucks = [
+        LuckMode::DiscardAndDraw,
+        LuckMode::Draw2Keep3,
+        LuckMode::Draw3Keep3,
+    ];
+    let sanc_modes = [
+        SanctuaryMode::PerimeterOnly,
+        SanctuaryMode::PerimeterAndInhabitants,
+        SanctuaryMode::SelfAndPerimeter,
+        SanctuaryMode::SelfOnly,
+    ];
+    let hazard_moves = [
+        HazardMoveMode::StopOnHazard,
+        HazardMoveMode::RicochetWallsStopVoid,
+        HazardMoveMode::Ricochet,
+    ];
+
+    let mut rng = 0x9E37_79B9u32;
+    for case in 0..24usize {
+        let mut rs = RulesetConfig::canonical();
+        rs.match_points = 3;
+        rs.mismatch_points = 0;
+        rs.dead_end_penalty = -1;
+        rs.void_points = -1;
+        rs.board_modify_scope = BoardModifyScope::AnyBoard;
+        rs.turn_order_mode = match case % 3 {
+            0 | 1 => TurnOrderMode::ChoicePerTurn,
+            _ => TurnOrderMode::PlayMovePower,
+        };
+        rs.void_behavior = if case % 2 == 0 {
+            VoidBehavior::OptionalSwap
+        } else {
+            VoidBehavior::ReplaceGoal
+        };
+        rs.hazard_move_mode = hazard_moves[case % hazard_moves.len()];
+        rs.luck_mode = lucks[case % lucks.len()];
+        match case % 5 {
+            0 => {
+                rs.know_how_mode = KnowHowMode::RemoveOnly;
+            }
+            1 => {
+                rs.know_how_mode = KnowHowMode::RemoveAndDraw;
+            }
+            2 => {
+                rs.know_how_mode = KnowHowMode::Sanctuary;
+                rs.sanctuary_mode = sanc_modes[case % sanc_modes.len()];
+            }
+            3 => {
+                rs.deviance_mode = DevianceMode::Sanctuary;
+                rs.know_how_mode = KnowHowMode::RemoveOnly;
+                rs.sanctuary_mode = sanc_modes[case % sanc_modes.len()];
+            }
+            _ => {
+                rs.deviance_mode = DevianceMode::Sanctuary;
+                rs.know_how_mode = KnowHowMode::RemoveAndDraw;
+                rs.sanctuary_mode = sanc_modes[case % sanc_modes.len()];
+            }
+        }
+        match case % 3 {
+            0 => {
+                rs.command_controller = CommandController::TargetPlayer;
+                rs.command_steps = 5;
+            }
+            1 => {
+                rs.command_mode = CommandMode::PositionalOnly;
+                rs.command_steps = 5;
+            }
+            _ => {
+                rs.command_steps = 5;
+            }
+        }
+        if case % 4 == 3 {
+            rs.infinite_playmat = true;
+            rs.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+            rs.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+        }
+        let players = 2 + (case % 5);
+        let target = match players {
+            2 => 14,
+            3 => 12,
+            _ => 10,
+        };
+        let mut state = create_game(&format!("fuzz-v9-{case}"), players, target, rs, None);
+        for _step in 0..180 {
+            if matches!(state.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let legal = get_legal_actions(&state, 64);
+            assert!(!legal.is_empty(), "case {case} deadlocked in {:?}", state.phase);
+            let (ns, r) = labyrinth_deck::next_rng(rng);
+            rng = ns;
+            let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
+            let act = legal[idx].clone();
+            apply_action_mut(&mut state, act.clone())
+                .unwrap_or_else(|e| panic!("case {case} legal action {:?} failed: {:?}", act, e));
+            let violations = validate_invariants(&state);
+            assert!(
+                violations.is_empty(),
+                "case {case} invariant violation: {:?}",
+                violations
+            );
+        }
+    }
+
+    // Verify disabled powers cannot be executed directly via apply_action
+    let mut rs_dis = RulesetConfig::canonical();
+    rs_dis.disabled_powers_mask = Power::Gusto.bit();
+    let mut st = create_game("disabled-power-check", 2, 7, rs_dis, None);
+    for _ in 0..8 {
+        let legal = get_legal_actions(&st, 8);
+        apply_action_mut(&mut st, legal[0].clone()).unwrap();
+    }
+    st.phase = GamePhase::ResolvePower {
+        pending: labyrinth_rules::types::PendingPowerContext {
+            power: Power::Gusto,
+            source_key: labyrinth_rules::types::PowerSourceKey::Played(1),
+            chain_sources: vec![labyrinth_rules::types::PowerSourceKey::Played(1)],
+            chain_powers_mask: Power::Gusto.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    assert!(
+        apply_action_mut(&mut st, labyrinth_rules::GameAction::PowerGusto).is_err(),
+        "disabled power must be rejected even if called directly"
+    );
 }

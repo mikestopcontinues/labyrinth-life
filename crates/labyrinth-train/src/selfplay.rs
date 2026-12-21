@@ -108,27 +108,32 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
     resolve_deck_cards(&deck).expect("subset powers must resolve")
 }
 
-/// 100%-focused v8 domain randomization across ALL 5 player counts (`2P..6P`, 20% each):
-/// - `10%` Canonical anchor (`+2/-1`, T=7, `MoveThenPlay`, Open) so Canonical strength stays rock-solid
-/// - `90%` v8 Active Standard + Playmat Manifold (post 3-card universal hand-cap fix):
+/// 100%-focused v9 domain randomization across ALL 5 player counts (`2P..6P`, 20% each):
+/// - `8%` Canonical anchor (`+2/-1`, T=7, `MoveThenPlay`, Open)
+/// - `92%` v9 Active Standard + Playmat Manifold (post 3-card cap, zero dead FiLM columns, fixed PM9 targets!):
 ///   - `BoardModifyScope`: ALWAYS `AnyBoard`
-///   - `TurnOrderMode`: 82% `ChoicePerTurn`, 9% `MoveThenPlay`, 9% `PlayMovePower`
-///   - `Hazards` (`+3` Match): 78% `PhysicalOnly (0/-1/-1)`, 12% `DeadEndOnly (0/-1/0)`, 5% `Canonical`, 5% `AllThree`
-///   - `VoidBehavior`: 60% `OptionalSwap` / 40% `ReplaceGoal`
-///   - `HazardMoveMode`: 40% `StopOnHazard` / 40% `RicochetWallsStopVoid` / 20% `Ricochet`
+///   - `TurnOrderMode`: 90% `ChoicePerTurn`, 5% `MoveThenPlay`, 5% `PlayMovePower`
+///   - `Hazards` (`+3` Match): 88% `PhysicalOnly (0/-1/-1)`, 6% `DeadEndOnly`, 3% `Canonical`, 3% `AllThree`
+///   - `VoidBehavior`: 55% `OptionalSwap` / 45% `ReplaceGoal`
+///   - `HazardMoveMode`: 45% `StopOnHazard` / 35% `RicochetWallsStopVoid` / 20% `Ricochet`
 ///   - `LuckMode`: equal 1/3 each (`DiscardAndDraw` 3-card cap, `Draw2Keep3`, `Draw3Keep3`)
-///   - `Sanctuary + KnowHow`: 4% None, 32% `KnowHow::Sanctuary`×3, 32% `Deviance::Sanctuary + KH::RemoveOnly`×3, 32% `Deviance::Sanctuary + KH::RemoveAndDraw`×3
-///   - `Command`: 50% `TargetPlayer 5`, 20% `TargetPlayer 3`, 20% `PositionalOnly 3`, 10% `Canonical 5`
-///   - `DeckExhaustion`: 85% `ReshuffleThenSuddenDeath`, 15% `SuddenDeathOnly` (`no-reshuffle-sd`)
-///   - `Boards`: 72% Open Table, 14% PM9, 9% PM18, 5% PM0
-///   - `TargetPoints`: Centered on `[2P=22, 3P=19, 4P=17, 5P=16, 6P=15] ± 3` (`T ∈ [12..26]`) on Choice+Physical-Only Open Table so every Loop 2A/2B ladder has 100% in-distribution support!
+///   - `Sanctuary + KnowHow` (all 10 active states covered, waking dead FiLM col 52 `SelfOnly` & breaking `none+rem-draw` collinearity!):
+///     - 10% `None + KH::RemoveOnly`
+///     - 10% `None + KH::RemoveAndDraw`
+///     - 30% `KH::Sanctuary` × uniform 4 `SanctuaryMode`s (`PerimOnly`, `PerimInhab`, `SelfAndPerim`, `SelfOnly`)
+///     - 40% `Dev::Sanctuary + KH::RemoveOnly` × uniform 4 `SanctuaryMode`s
+///     - 10% `Dev::Sanctuary + KH::RemoveAndDraw` × uniform 4 `SanctuaryMode`s
+///   - `Command`: 45% `Target5`, 25% `Pos5`, 15% `Canon5`, 10% `Target3`, 5% `Pos3`
+///   - `DeckExhaustion`: 90% `ReshuffleThenSuddenDeath`, 10% `SuddenDeathOnly`
+///   - `Boards`: 72% Open Table, 18% PM9, 7% PM18, 3% PM0
+///   - `TargetPoints`: Centered on `[2P=24, 3P=20, 4P=18, 5P=16, 6P=15]` (`-2` on PM0) with `[-3..+2]` jitter for BOTH Open and Playmat!
 pub fn sample_generalist_game_spec(
     round: usize,
     game_idx: usize,
     _canonical_prob: f64,
     _rule_variant_prob: f64,
 ) -> GameSpec {
-    let seed = format!("az8-r{round}-g{game_idx}");
+    let seed = format!("az9-r{round}-g{game_idx}");
     let mut rng = hash_seed(&format!("spec:{seed}"));
     let mut draw = || -> f64 {
         let (ns, r) = next_rng(rng);
@@ -139,9 +144,9 @@ pub fn sample_generalist_game_spec(
     // Equal 2P..6P coverage (20% each)
     let player_count = 2 + ((draw() * 5.0).floor() as usize).min(4);
 
-    // 10% Canonical anchor so Move-First spatial/tactical skill stays rock-solid
+    // 8% Canonical anchor so Move-First spatial/tactical skill stays rock-solid
     let bucket = draw();
-    if bucket < 0.10 {
+    if bucket < 0.08 {
         return GameSpec {
             seed,
             player_count,
@@ -155,27 +160,27 @@ pub fn sample_generalist_game_spec(
     ruleset.match_points = 3;
     ruleset.board_modify_scope = BoardModifyScope::AnyBoard;
 
-    // 82% ChoicePerTurn, 9% MoveThenPlay, 9% PlayMovePower
+    // 90% ChoicePerTurn, 5% MoveThenPlay, 5% PlayMovePower
     let to_roll = draw();
-    ruleset.turn_order_mode = if to_roll < 0.82 {
+    ruleset.turn_order_mode = if to_roll < 0.90 {
         TurnOrderMode::ChoicePerTurn
-    } else if to_roll < 0.91 {
+    } else if to_roll < 0.95 {
         TurnOrderMode::MoveThenPlay
     } else {
         TurnOrderMode::PlayMovePower
     };
 
-    // 78% Physical-Only, 12% Dead-End-Only, 5% Canonical, 5% All-Three
+    // 88% Physical-Only, 6% Dead-End-Only, 3% Canonical, 3% All-Three
     let haz_roll = draw();
-    if haz_roll < 0.78 {
+    if haz_roll < 0.88 {
         ruleset.mismatch_points = 0;
         ruleset.dead_end_penalty = -1;
         ruleset.void_points = -1;
-    } else if haz_roll < 0.90 {
+    } else if haz_roll < 0.94 {
         ruleset.mismatch_points = 0;
         ruleset.dead_end_penalty = -1;
         ruleset.void_points = 0;
-    } else if haz_roll < 0.95 {
+    } else if haz_roll < 0.97 {
         ruleset.mismatch_points = -1;
         ruleset.dead_end_penalty = -1;
         ruleset.void_points = 0;
@@ -185,14 +190,14 @@ pub fn sample_generalist_game_spec(
         ruleset.void_points = -1;
     }
 
-    // Void Behavior (60% OptionalSwap / 40% ReplaceGoal)
-    if draw() < 0.60 {
+    // Void Behavior (55% OptionalSwap / 45% ReplaceGoal)
+    if draw() < 0.55 {
         ruleset.void_behavior = VoidBehavior::OptionalSwap;
     }
 
-    // Hazard Movement: 40% StopOnHazard, 40% RicochetWallsStopVoid, 20% Ricochet
+    // Hazard Movement: 45% StopOnHazard, 35% RicochetWallsStopVoid, 20% Ricochet
     let hm_roll = draw();
-    ruleset.hazard_move_mode = if hm_roll < 0.40 {
+    ruleset.hazard_move_mode = if hm_roll < 0.45 {
         HazardMoveMode::StopOnHazard
     } else if hm_roll < 0.80 {
         HazardMoveMode::RicochetWallsStopVoid
@@ -207,77 +212,92 @@ pub fn sample_generalist_game_spec(
         _ => LuckMode::Draw3Keep3,
     };
 
-    // Sanctuary + Know-How: 4% None, 32% KH::Sanctuary, 32% Dev::Sanctuary+KH::RemoveOnly, 32% Dev::Sanctuary+KH::RemoveAndDraw
-    let pick_top3_sanc = |d: &mut dyn FnMut() -> f64| -> SanctuaryMode {
-        match (d() * 3.0).floor() as usize {
+    // Sanctuary + Know-How: all 10 active states covered, including SelfOnly (wakes col 52) & None+RemoveAndDraw!
+    let pick_4_sanc = |d: &mut dyn FnMut() -> f64| -> SanctuaryMode {
+        match (d() * 4.0).floor() as usize {
             0 => SanctuaryMode::PerimeterOnly,
             1 => SanctuaryMode::PerimeterAndInhabitants,
-            _ => SanctuaryMode::SelfAndPerimeter,
+            2 => SanctuaryMode::SelfAndPerimeter,
+            _ => SanctuaryMode::SelfOnly,
         }
     };
     let sanc_roll = draw();
-    if sanc_roll < 0.04 {
-        // Canonical Know-How (RemoveOnly) + Deviance
-    } else if sanc_roll < 0.36 {
+    if sanc_roll < 0.10 {
+        // Canonical Know-How (RemoveOnly) + Deviance (SwapCards)
+        ruleset.know_how_mode = KnowHowMode::RemoveOnly;
+    } else if sanc_roll < 0.20 {
+        // Know-How (RemoveAndDraw) + Deviance (SwapCards) — breaks f[55]/f[57] collinearity
+        ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
+    } else if sanc_roll < 0.50 {
         ruleset.know_how_mode = KnowHowMode::Sanctuary;
-        ruleset.sanctuary_mode = pick_top3_sanc(&mut draw);
-    } else if sanc_roll < 0.68 {
+        ruleset.sanctuary_mode = pick_4_sanc(&mut draw);
+    } else if sanc_roll < 0.90 {
         ruleset.deviance_mode = DevianceMode::Sanctuary;
         ruleset.know_how_mode = KnowHowMode::RemoveOnly;
-        ruleset.sanctuary_mode = pick_top3_sanc(&mut draw);
+        ruleset.sanctuary_mode = pick_4_sanc(&mut draw);
     } else {
         ruleset.deviance_mode = DevianceMode::Sanctuary;
         ruleset.know_how_mode = KnowHowMode::RemoveAndDraw;
-        ruleset.sanctuary_mode = pick_top3_sanc(&mut draw);
+        ruleset.sanctuary_mode = pick_4_sanc(&mut draw);
     }
 
-    // Command: 50% Target5, 20% Target3, 20% Pos3, 10% Canon5
+    // Command: 45% Target5, 25% Pos5, 15% Canon5, 10% Target3, 5% Pos3
     let cmd_roll = draw();
-    if cmd_roll < 0.50 {
+    if cmd_roll < 0.45 {
         ruleset.command_controller = CommandController::TargetPlayer;
         ruleset.command_steps = 5;
     } else if cmd_roll < 0.70 {
+        ruleset.command_mode = CommandMode::PositionalOnly;
+        ruleset.command_steps = 5;
+    } else if cmd_roll < 0.85 {
+        // Canonical 5
+        ruleset.command_steps = 5;
+    } else if cmd_roll < 0.95 {
         ruleset.command_controller = CommandController::TargetPlayer;
         ruleset.command_steps = 3;
-    } else if cmd_roll < 0.90 {
+    } else {
         ruleset.command_mode = CommandMode::PositionalOnly;
         ruleset.command_steps = 3;
     }
 
-    // Deck exhaustion: 85% ReshuffleThenSuddenDeath, 15% SuddenDeathOnly (no-reshuffle-sd)
-    if draw() < 0.15 {
+    // Deck exhaustion: 90% ReshuffleThenSuddenDeath, 10% SuddenDeathOnly
+    if draw() < 0.10 {
         ruleset.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
     }
 
-    // Boards: 72% Open Table, 14% PM9, 9% PM18, 5% PM0
+    // Boards: 72% Open Table, 18% PM9, 7% PM18, 3% PM0
     let bd_roll = draw();
     if bd_roll >= 0.72 {
         ruleset.infinite_playmat = true;
         ruleset.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
-        ruleset.playmat_rim_mode = if bd_roll < 0.86 {
+        ruleset.playmat_rim_mode = if bd_roll < 0.90 {
             PlaymatRimMode::Half9Loops
-        } else if bd_roll < 0.95 {
+        } else if bd_roll < 0.97 {
             PlaymatRimMode::Full18Loops
         } else {
             PlaymatRimMode::NoLoops
         };
     }
 
-    // Target ladder covering T in [12..26] on Choice + Physical/Dead-End Open Table
-    // (centered directly on Loop 2A/2B's [2P=22, 3P=19, 4P=17, 5P=16, 6P=15] ± 3!)
-    let target_points = if !ruleset.infinite_playmat
-        && ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn
+    // Target ladder covering [24, 20, 18, 16, 15] ± 3 on BOTH Open Table AND Playmat (fixes PM9 OOD bug!)
+    let target_points = if ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn
         && ruleset.mismatch_points == 0
     {
+        let pm0_adj: i16 =
+            if ruleset.infinite_playmat && ruleset.playmat_rim_mode == PlaymatRimMode::NoLoops {
+                -2
+            } else {
+                0
+            };
         let center: i16 = match player_count {
-            2 => 22,
-            3 => 19,
-            4 => 17,
+            2 => 24,
+            3 => 20,
+            4 => 18,
             5 => 16,
             _ => 15,
-        };
-        let jitter: i16 = [-3, -2, -1, 0, 0, 1, 2, 3][(draw() * 8.0).floor() as usize];
-        (center + jitter).clamp(12, 26)
+        } + pm0_adj;
+        let jitter: i16 = [-3, -2, -1, 0, 0, 1, 2][(draw() * 7.0).floor() as usize];
+        (center + jitter).clamp(12, 27)
     } else {
         let pm0_adj: i16 =
             if ruleset.infinite_playmat && ruleset.playmat_rim_mode == PlaymatRimMode::NoLoops {
@@ -294,7 +314,7 @@ pub fn sample_generalist_game_spec(
         ) + pm0_adj)
             .clamp(7, 24);
         let jitter: i16 = [-2, -1, 0, 0, 1, 2, 3][(draw() * 7.0).floor() as usize];
-        (base_t + jitter).clamp(7, 25)
+        (base_t + jitter).clamp(7, 26)
     };
 
     GameSpec {
@@ -1020,4 +1040,99 @@ fn read_u32_io<R: Read>(r: &mut R) -> std::io::Result<u32> {
 
 fn read_f16_io<R: Read>(r: &mut R) -> std::io::Result<f32> {
     Ok(f16_to_f32(read_u16_io(r)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v9_selfplay_manifold_covers_all_active_axes_and_encoder_columns() {
+        let mut self_only_hits = 0usize;
+        let mut none_rem_draw_hits = 0usize;
+        let mut none_rem_only_hits = 0usize;
+        let mut pos5_hits = 0usize;
+        let mut target5_hits = 0usize;
+        let mut canon5_hits = 0usize;
+        let mut col52_nonzero = 0usize;
+
+        let mut open_t_min = [i16::MAX; 7];
+        let mut open_t_max = [i16::MIN; 7];
+        let mut pm9_t_min = [i16::MAX; 7];
+        let mut pm9_t_max = [i16::MIN; 7];
+
+        let mut dummy_deck = None;
+        for g in 0..5000usize {
+            let sp = sample_generalist_game_spec(0, g, 0.08, 0.92);
+            let rs = &sp.ruleset;
+            if rs.sanctuary_mode == SanctuaryMode::SelfOnly
+                && (rs.know_how_mode == KnowHowMode::Sanctuary
+                    || rs.deviance_mode == DevianceMode::Sanctuary)
+            {
+                self_only_hits += 1;
+            }
+            if rs.deviance_mode == DevianceMode::SwapCards {
+                match rs.know_how_mode {
+                    KnowHowMode::RemoveAndDraw => none_rem_draw_hits += 1,
+                    KnowHowMode::RemoveOnly => none_rem_only_hits += 1,
+                    KnowHowMode::Sanctuary => {}
+                }
+            }
+            if rs.command_mode == CommandMode::PositionalOnly && rs.command_steps == 5 {
+                pos5_hits += 1;
+            }
+            if rs.command_controller == CommandController::TargetPlayer && rs.command_steps == 5 {
+                target5_hits += 1;
+            }
+            if rs.command_mode == CommandMode::Canonical
+                && rs.command_controller == CommandController::ActivePlayer
+                && rs.command_steps == 5
+            {
+                canon5_hits += 1;
+            }
+            if rs.turn_order_mode == TurnOrderMode::ChoicePerTurn && rs.mismatch_points == 0 {
+                if !rs.infinite_playmat {
+                    open_t_min[sp.player_count] = open_t_min[sp.player_count].min(sp.target_points);
+                    open_t_max[sp.player_count] = open_t_max[sp.player_count].max(sp.target_points);
+                } else if rs.playmat_rim_mode == PlaymatRimMode::Half9Loops {
+                    pm9_t_min[sp.player_count] = pm9_t_min[sp.player_count].min(sp.target_points);
+                    pm9_t_max[sp.player_count] = pm9_t_max[sp.player_count].max(sp.target_points);
+                }
+            }
+            if g < 600 {
+                let st = create_game(&sp.seed, sp.player_count, sp.target_points, rs.clone(), dummy_deck.clone());
+                if dummy_deck.is_none() {
+                    dummy_deck = Some(Arc::clone(&st.cards));
+                }
+                let feat = encode_state(&st);
+                if feat[52] > 0.5 {
+                    col52_nonzero += 1;
+                }
+            }
+        }
+
+        assert!(self_only_hits >= 500, "SelfOnly under-sampled: {self_only_hits}");
+        assert!(col52_nonzero >= 40, "Encoder col 52 (SelfOnly) under-represented: {col52_nonzero}");
+        assert!(none_rem_draw_hits >= 300, "None+RemoveAndDraw under-sampled: {none_rem_draw_hits}");
+        assert!(none_rem_only_hits >= 300, "None+RemoveOnly under-sampled: {none_rem_only_hits}");
+        assert!(pos5_hits >= 800, "Command Pos5 under-sampled: {pos5_hits}");
+        assert!(target5_hits >= 1500, "Command Target5 under-sampled: {target5_hits}");
+        assert!(canon5_hits >= 500, "Command Canon5 under-sampled: {canon5_hits}");
+
+        let target_ladder = [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)];
+        for (p, t) in target_ladder {
+            assert!(
+                open_t_min[p] <= t && t <= open_t_max[p],
+                "Open {p}P target {t} outside trained [{}, {}]",
+                open_t_min[p],
+                open_t_max[p]
+            );
+            assert!(
+                pm9_t_min[p] <= t && t <= pm9_t_max[p],
+                "PM9 {p}P target {t} outside trained [{}, {}]",
+                pm9_t_min[p],
+                pm9_t_max[p]
+            );
+        }
+    }
 }

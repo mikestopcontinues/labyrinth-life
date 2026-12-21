@@ -698,7 +698,8 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
     r.turn_order_mode = match axes.turn_order.as_str() {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
-        _ => TurnOrderMode::ChoicePerTurn,
+        "choice" => TurnOrderMode::ChoicePerTurn,
+        other => panic!("unknown turn_order: {other}"),
     };
     match axes.hazards.as_str() {
         "canonical" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = 0; }
@@ -713,40 +714,76 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
     }
     r.void_behavior = match axes.void_rule.as_str() {
         "optional-swap" => VoidBehavior::OptionalSwap,
-        _ => VoidBehavior::ReplaceGoal,
+        "auto-replace" => VoidBehavior::ReplaceGoal,
+        other => panic!("unknown void_rule: {other}"),
     };
     r.hazard_move_mode = match axes.hazard_move.as_str() {
         "ricochet" => HazardMoveMode::Ricochet,
         "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
-        _ => HazardMoveMode::StopOnHazard,
+        "stop" => HazardMoveMode::StopOnHazard,
+        other => panic!("unknown hazard_move: {other}"),
     };
     r.luck_mode = match axes.luck.as_str() {
         "draw2-keep3" => LuckMode::Draw2Keep3,
         "draw3-keep3" => LuckMode::Draw3Keep3,
-        _ => LuckMode::DiscardAndDraw,
+        "replace-hand" => LuckMode::DiscardAndDraw,
+        other => panic!("unknown luck: {other}"),
     };
-    let sm = match axes.sanctuary_mode.as_str() {
-        "perim-inhab" => SanctuaryMode::PerimeterAndInhabitants,
-        "self-and-perim" => SanctuaryMode::SelfAndPerimeter,
-        _ => SanctuaryMode::PerimeterOnly,
+    let parse_sanctuary_mode = |m: &str| -> SanctuaryMode {
+        match m {
+            "perim-only" => SanctuaryMode::PerimeterOnly,
+            "perim-inhab" => SanctuaryMode::PerimeterAndInhabitants,
+            "self-and-perim" => SanctuaryMode::SelfAndPerimeter,
+            "self-only" => SanctuaryMode::SelfOnly,
+            "self-or-perim" => SanctuaryMode::SelfOrPerimeter,
+            other => panic!("unknown sanctuary_mode: {other}"),
+        }
     };
     match axes.sanctuary_slot.as_str() {
         "know-how" => {
+            assert!(
+                axes.sanctuary_mode != "none",
+                "sanctuary_slot=know-how requires a non-none sanctuary_mode"
+            );
+            assert!(
+                axes.know_how_override.is_empty(),
+                "sanctuary_slot=know-how cannot set know_how_override={}",
+                axes.know_how_override
+            );
             r.know_how_mode = KnowHowMode::Sanctuary;
-            r.sanctuary_mode = sm;
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode);
         }
         "deviance" => {
+            assert!(
+                axes.sanctuary_mode != "none",
+                "sanctuary_slot=deviance requires a non-none sanctuary_mode"
+            );
             r.deviance_mode = DevianceMode::Sanctuary;
-            r.know_how_mode = if axes.know_how_override == "remove-only" {
-                KnowHowMode::RemoveOnly
-            } else {
-                KnowHowMode::RemoveAndDraw
+            r.know_how_mode = match axes.know_how_override.as_str() {
+                "remove-only" => KnowHowMode::RemoveOnly,
+                "" | "remove-and-draw" => KnowHowMode::RemoveAndDraw,
+                other => panic!("unknown know_how_override for deviance slot: {other}"),
             };
-            r.sanctuary_mode = sm;
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode);
         }
-        _ => {}
+        "none" => {
+            assert!(
+                axes.sanctuary_mode == "none",
+                "sanctuary_slot=none requires sanctuary_mode=none, got {}",
+                axes.sanctuary_mode
+            );
+            r.know_how_mode = match axes.know_how_override.as_str() {
+                "" | "remove-only" => KnowHowMode::RemoveOnly,
+                "remove-and-draw" => KnowHowMode::RemoveAndDraw,
+                other => panic!("unknown know_how_override for none slot: {other}"),
+            };
+        }
+        other => panic!("unknown sanctuary_slot: {other}"),
     }
     match axes.command.as_str() {
+        "canon5" => {
+            r.command_steps = 5;
+        }
         "canon3" => {
             r.command_steps = 3;
         }
@@ -776,20 +813,33 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
             r.command_mode = CommandMode::PositionalOnly;
             r.command_steps = 5;
         }
-        _ => {}
+        other => panic!("unknown command: {other}"),
     }
-    if axes.deck_exhaustion == "no-reshuffle-sd" {
-        r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
+    match axes.deck_exhaustion.as_str() {
+        "" | "reshuffle-sd" => {}
+        "no-reshuffle-sd" => {
+            r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
+        }
+        other => panic!("unknown deck_exhaustion: {other}"),
     }
-    if axes.board != "open" {
-        r.infinite_playmat = true;
-        r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-        r.playmat_rim_mode = match axes.board.as_str() {
-            "pm9" => PlaymatRimMode::Half9Loops,
-            "pm18" => PlaymatRimMode::Full18Loops,
-            "pm0" => PlaymatRimMode::NoLoops,
-            other => panic!("unknown board: {other}"),
-        };
+    match axes.board.as_str() {
+        "open" => {}
+        "pm9" => {
+            r.infinite_playmat = true;
+            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+        }
+        "pm18" => {
+            r.infinite_playmat = true;
+            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
+            r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
+        }
+        "pm0" => {
+            r.infinite_playmat = true;
+            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
+            r.playmat_rim_mode = PlaymatRimMode::NoLoops;
+        }
+        other => panic!("unknown board: {other}"),
     }
     r
 }
@@ -802,7 +852,12 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.hazard_move != "stop" { w += 1; }
     if a.luck != "replace-hand" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
-    if a.sanctuary_slot == "deviance" && a.know_how_override != "remove-only" { w += 1; }
+    if a.sanctuary_slot != "know-how"
+        && (a.know_how_override == "remove-and-draw"
+            || (a.sanctuary_slot == "deviance" && a.know_how_override.is_empty()))
+    {
+        w += 1;
+    }
     if a.command != "canon5" { w += 1; }
     if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
     w
@@ -2525,5 +2580,74 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert!(matches!(parsed[0], SpecInput::Axes(_)));
         assert!(matches!(parsed[1], SpecInput::Custom { .. }));
+    }
+
+    #[test]
+    fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
+        let mk = |slot: &str, mode: &str, kh_ov: &str| V7Axes {
+            board: "open".to_string(),
+            turn_order: "choice".to_string(),
+            hazards: "physical-only".to_string(),
+            void_rule: "optional-swap".to_string(),
+            hazard_move: "stop".to_string(),
+            luck: "draw3-keep3".to_string(),
+            sanctuary_slot: slot.to_string(),
+            sanctuary_mode: mode.to_string(),
+            command: "target5".to_string(),
+            rules_weight: 0,
+            know_how_override: kh_ov.to_string(),
+            deck_exhaustion: String::new(),
+            target_offset: 0,
+        };
+
+        let r_none_ro = build_ruleset_from_axes(&mk("none", "none", "remove-only"));
+        assert_eq!(r_none_ro.know_how_mode, KnowHowMode::RemoveOnly);
+        assert_eq!(r_none_ro.deviance_mode, DevianceMode::SwapCards);
+        assert_eq!(count_rules_weight(&mk("none", "none", "remove-only")), 5);
+
+        let r_none_rd = build_ruleset_from_axes(&mk("none", "none", "remove-and-draw"));
+        assert_eq!(r_none_rd.know_how_mode, KnowHowMode::RemoveAndDraw);
+        assert_eq!(r_none_rd.deviance_mode, DevianceMode::SwapCards);
+        assert_eq!(count_rules_weight(&mk("none", "none", "remove-and-draw")), 6);
+
+        for (mode_str, expected_mode) in [
+            ("perim-only", SanctuaryMode::PerimeterOnly),
+            ("perim-inhab", SanctuaryMode::PerimeterAndInhabitants),
+            ("self-and-perim", SanctuaryMode::SelfAndPerimeter),
+            ("self-only", SanctuaryMode::SelfOnly),
+        ] {
+            let r_kh = build_ruleset_from_axes(&mk("know-how", mode_str, ""));
+            assert_eq!(r_kh.know_how_mode, KnowHowMode::Sanctuary);
+            assert_eq!(r_kh.deviance_mode, DevianceMode::SwapCards);
+            assert_eq!(r_kh.sanctuary_mode, expected_mode);
+            assert_eq!(count_rules_weight(&mk("know-how", mode_str, "")), 6);
+
+            let r_dev = build_ruleset_from_axes(&mk("deviance", mode_str, "remove-only"));
+            assert_eq!(r_dev.deviance_mode, DevianceMode::Sanctuary);
+            assert_eq!(r_dev.know_how_mode, KnowHowMode::RemoveOnly);
+            assert_eq!(r_dev.sanctuary_mode, expected_mode);
+            assert_eq!(count_rules_weight(&mk("deviance", mode_str, "remove-only")), 6);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown sanctuary_mode")]
+    fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
+        let ax = V7Axes {
+            board: "open".to_string(),
+            turn_order: "choice".to_string(),
+            hazards: "physical-only".to_string(),
+            void_rule: "optional-swap".to_string(),
+            hazard_move: "stop".to_string(),
+            luck: "draw3-keep3".to_string(),
+            sanctuary_slot: "deviance".to_string(),
+            sanctuary_mode: "typo-mode".to_string(),
+            command: "target5".to_string(),
+            rules_weight: 0,
+            know_how_override: "remove-only".to_string(),
+            deck_exhaustion: String::new(),
+            target_offset: 0,
+        };
+        let _ = build_ruleset_from_axes(&ax);
     }
 }
