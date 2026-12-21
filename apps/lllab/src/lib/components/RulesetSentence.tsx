@@ -1,29 +1,21 @@
 import * as Popover from '@kobalte/core/popover';
-import {
-  ChevronDown,
-  Compass,
-  GitCommitHorizontal,
-  Pin,
-  PinOff,
-  Star,
-  Undo2,
-} from '@lucide/solid';
+import { ChevronDown, Compass, GitCommitHorizontal, Pin, PinOff, Star, Undo2 } from '@lucide/solid';
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
+import { cx } from '~/lib/client/cx';
 import {
   formatSigned,
   type DeltaMetricKey,
   type DialLadderRow,
   type LandscapeIndex,
-} from '$lib/domain/landscape';
+} from '~/lib/domain/landscape';
 import {
   EDITABLE_AXES,
   formatAxisValue,
   formatCompactAxisValue,
   readRecordAxisValue,
   type EditableAxisKey,
-} from '$lib/domain/ruleset';
-import type { JointRecord } from '$lib/domain/schemas';
+} from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
 import styles from './RulesetSentence.module.css';
 
 export interface RulesetSentenceProps {
@@ -121,14 +113,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                             </Show>
                           </span>
                           <span class={`${styles.popMeta} mono`}>
-                            <Show
-                              when={!item.isCurrent}
-                              fallback="current"
-                            >
+                            <Show when={!item.isCurrent} fallback="current">
                               <Show when={item.delta !== null}>
-                                <span
-                                  class={cx(good() && 'delta-pos', bad() && 'delta-neg')}
-                                >
+                                <span class={cx(good() && 'delta-pos', bad() && 'delta-neg')}>
                                   {formatSigned(item.delta!, decimals())}
                                 </span>
                                 {` · N=${rec().ai.avgN}`}

@@ -37,7 +37,9 @@
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: border-color 110ms ease, background-color 110ms ease;
+  transition:
+    border-color 110ms ease,
+    background-color 110ms ease;
 }
 
 .clauseBtn:hover {

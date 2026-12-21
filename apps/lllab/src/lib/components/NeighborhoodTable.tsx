@@ -1,9 +1,10 @@
 import { ArrowUpDown } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { formatSigned, type NeighborEdge } from '$lib/domain/landscape';
-import { formatCompactAxisValue } from '$lib/domain/ruleset';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { formatSigned, type NeighborEdge } from '~/lib/domain/landscape';
+import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import styles from './NeighborhoodTable.module.css';
 
 export interface NeighborhoodTableProps {
@@ -31,6 +32,13 @@ const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
 
 const STORAGE_KEY = 'lllab-neighbors-sort-v1';
 
+const NeighborSortSpecSchema = v.object({
+  id: v.picklist(['change', 'dEb', 'dBgg', 'dLoss', 'dTeach', 'avgN', 'status']),
+  desc: v.boolean(),
+});
+
+const NeighborStorageSchema = v.union([v.array(NeighborSortSpecSchema), NeighborSortSpecSchema]);
+
 function dClass(val: number, lowerGood = false): string {
   if (Math.abs(val) < 0.005) return 'delta-flat';
   return (lowerGood ? val < 0 : val > 0) ? 'delta-pos' : 'delta-neg';
@@ -41,10 +49,10 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
   const [hydrated, setHydrated] = createSignal(false);
 
   onSettled(() => {
-    const saved = readStorage<SortSpec[] | SortSpec | null>(STORAGE_KEY, null);
+    const saved = readStorage(STORAGE_KEY, v.nullable(NeighborStorageSchema), null);
     if (Array.isArray(saved) && saved[0]) {
       setSort(saved[0]);
-    } else if (saved && !Array.isArray(saved) && saved.id) {
+    } else if (saved && !Array.isArray(saved)) {
       setSort(saved);
     }
     setHydrated(true);
@@ -59,9 +67,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
   );
 
   function toggleSort(id: SortId) {
-    setSort((prev) =>
-      prev.id === id ? { id, desc: !prev.desc } : { id, desc: id !== 'change' },
-    );
+    setSort((prev) => (prev.id === id ? { id, desc: !prev.desc } : { id, desc: id !== 'change' }));
   }
 
   const sortedEdges = createMemo(() => {
@@ -88,6 +94,10 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
             ((a.target.coherent && a.target.okAll ? 1 : 0) -
               (b.target.coherent && b.target.okAll ? 1 : 0))
           );
+        default: {
+          const exhaustive: never = id;
+          return exhaustive;
+        }
       }
     });
     return list;
@@ -101,11 +111,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
             <For each={COLUMNS}>
               {(col) => (
                 <th class={cx(col.numeric && 'num')}>
-                  <button
-                    type="button"
-                    class={styles.sortBtn}
-                    onClick={() => toggleSort(col.id)}
-                  >
+                  <button type="button" class={styles.sortBtn} onClick={() => toggleSort(col.id)}>
                     <span>{col.label}</span>
                     <ArrowUpDown size={10} strokeWidth={1.8} />
                   </button>

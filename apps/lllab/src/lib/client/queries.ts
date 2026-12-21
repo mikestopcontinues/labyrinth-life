@@ -8,7 +8,7 @@ import {
   fetchRoleStudioData,
   fetchSimsData,
   fetchTunerData,
-} from '$lib/server/rpc';
+} from '~/lib/server/rpc';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
 export const getFrontierQuery = query(() => fetchFrontierData(), 'lllab:frontier');

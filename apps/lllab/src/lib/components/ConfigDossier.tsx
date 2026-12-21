@@ -1,16 +1,16 @@
 import { ArrowRight, Pin } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { COHORT_ORDER, getCohortMeta } from '$lib/domain/cohorts';
-import { diffAxes, formatSigned, hasFull5PlayerCounts } from '$lib/domain/landscape';
+import { cx } from '~/lib/client/cx';
+import { COHORT_ORDER, getCohortMeta } from '~/lib/domain/cohorts';
+import { diffAxes, formatSigned, hasFull5PlayerCounts } from '~/lib/domain/landscape';
 import {
   formatAxisValue,
   formatCompactAxisValue,
   isZeroTensionHazard,
   POWER_HUES,
   readRecordAxisValue,
-} from '$lib/domain/ruleset';
-import type { JointRecord } from '$lib/domain/schemas';
+} from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
 import { PlayerCountStrip } from './PlayerCountStrip';
 import styles from './ConfigDossier.module.css';
 
@@ -73,9 +73,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
               when={props.record.ai.avgN <= 36}
               fallback={<span class="mark-tag">N={props.record.ai.avgN}</span>}
             >
-              <span class="mark-tag mark-tag-caution">
-                N={props.record.ai.avgN} unconfirmed
-              </span>
+              <span class="mark-tag mark-tag-caution">N={props.record.ai.avgN} unconfirmed</span>
             </Show>
             <Show
               when={!props.record.coherent}
@@ -101,9 +99,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <Show when={targetVal() !== '0'}>
             <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
           </Show>
-          <Show when={props.record.axes.know_how_override}>
-            {(kh) => <span>KH:{kh()}</span>}
-          </Show>
+          <Show when={props.record.axes.know_how_override}>{(kh) => <span>KH:{kh()}</span>}</Show>
         </div>
 
         <div class={styles.dosPowers}>
@@ -113,7 +109,9 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 class="power-swatch"
                 style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
               />
-              <span>Sanc→{formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}</span>
+              <span>
+                Sanc→{formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
+              </span>
             </span>
           </Show>
           <span class={styles.powItem}>
@@ -161,8 +159,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <Show when={props.record.jointScore5p !== undefined}>
               <div class={styles.mtRow}>
                 <span>
-                  Joint5_EB{' '}
-                  <em class={styles.mtSub}>246: {props.record.jointScore.toFixed(2)}</em>
+                  Joint5_EB <em class={styles.mtSub}>246: {props.record.jointScore.toFixed(2)}</em>
                 </span>
                 <span class="num mono">
                   <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
@@ -178,10 +175,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                     <span
                       class={dClass(props.record.jointScore5p! - props.baseline!.jointScore5p!)}
                     >
-                      {formatSigned(
-                        props.record.jointScore5p! - props.baseline!.jointScore5p!,
-                        2,
-                      )}
+                      {formatSigned(props.record.jointScore5p! - props.baseline!.jointScore5p!, 2)}
                     </span>
                   </Show>
                 </span>

@@ -10,14 +10,78 @@ import {
   getRoleStudioQuery,
   getSimsQuery,
   getTunerQuery,
-} from '$lib/client/queries';
+} from '~/lib/client/queries';
+
+const AUDIENCE_LENS_VALUES = [
+  'coalition',
+  'coreBgg',
+  'strategy24p',
+  'social46p',
+  'buyerBgg',
+  'negChurn',
+] as const;
+
+const AI_MODE_VALUES = ['eb246', 'eb5', 'raw'] as const;
+
+const DELTA_METRIC_VALUES = [
+  'eb246',
+  'eb5',
+  'raw',
+  'coalition',
+  'lossPct',
+  'teachMin',
+  'jointScore',
+] as const;
+
+const FrontierSearchSchema = v.object({
+  key: v.optional(v.string()),
+  lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
+  ai: v.optional(v.picklist(AI_MODE_VALUES)),
+  tension: v.optional(v.picklist(['0', '1'])),
+});
 
 const TunerSearchSchema = v.object({
   key: v.optional(v.string()),
+  base: v.optional(v.string()),
+  lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
+  ai: v.optional(v.picklist(AI_MODE_VALUES)),
+  delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
+  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
+  turn: v.optional(v.picklist(['all', 'choice', 'play-move-power', 'move-first'])),
+  minN: v.optional(v.string()),
+});
+
+const SimsSearchSchema = v.object({
+  tab: v.optional(v.picklist(['cohorts', 'top50', 'icons', 'roles'])),
+  roleFilter: v.optional(
+    v.picklist(['all', 'top_classic', 'solid_keeper', 'borderline', 'iterate']),
+  ),
 });
 
 const RoleSearchSchema = v.object({
   focus: v.optional(v.string()),
+  filter: v.optional(
+    v.picklist([
+      'all',
+      'writers_room',
+      'queued',
+      'bottom15',
+      'votes4',
+      'votes3',
+      'newly_surfaced',
+      'vindicated',
+      'top_classic',
+    ]),
+  ),
+  sort: v.optional(
+    v.picklist(['weakest', 'strongest', 'grok_low', 'fable_low', 'punch_low', 'id']),
+  ),
+  view: v.optional(v.picklist(['grid', 'table', 'gradient'])),
+});
+
+const IconSearchSchema = v.object({
+  power: v.optional(v.string()),
+  set: v.optional(v.string()),
 });
 
 export const Router = createRouter({
@@ -28,6 +92,7 @@ export const Router = createRouter({
   routes: [
     {
       path: '/',
+      search: FrontierSearchSchema,
       preload: () => {
         void getFrontierQuery();
       },
@@ -50,6 +115,7 @@ export const Router = createRouter({
     },
     {
       path: '/sims',
+      search: SimsSearchSchema,
       preload: () => {
         void getSimsQuery();
       },
@@ -65,6 +131,7 @@ export const Router = createRouter({
     },
     {
       path: '/sims/icons',
+      search: IconSearchSchema,
       preload: () => {
         void getIconStudioQuery();
       },

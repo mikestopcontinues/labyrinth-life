@@ -140,7 +140,9 @@
 }
 
 .dotBtn.isBest {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--ink-primary);
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3px var(--ink-primary);
   z-index: 4;
 }
 

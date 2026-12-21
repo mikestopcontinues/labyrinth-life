@@ -1,5 +1,11 @@
 import { revalidate } from '@solidjs/router';
 import { createSignal } from 'solid-js';
+import * as v from 'valibot';
+
+const ManifestPingSchema = v.object({
+  fingerprint: v.string(),
+  updatedAt: v.nullable(v.string()),
+});
 
 export type SyncStatus = 'synced' | 'checking' | 'updated' | 'offline';
 
@@ -60,7 +66,13 @@ class LiveSyncController {
         this.statusSig[1]('offline');
         return;
       }
-      const data = (await res.json()) as { fingerprint: string; updatedAt: string | null };
+      const rawJson: unknown = await res.json();
+      const parsed = v.safeParse(ManifestPingSchema, rawJson);
+      if (!parsed.success) {
+        this.statusSig[1]('offline');
+        return;
+      }
+      const data = parsed.output;
       this.lastCheckedSig[1](
         new Date().toLocaleTimeString([], {
           hour: '2-digit',

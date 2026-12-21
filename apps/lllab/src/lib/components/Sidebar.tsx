@@ -14,9 +14,9 @@ import {
   X,
 } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { liveSync } from '$lib/client/liveSync';
-import type { ManifestPage } from '$lib/domain/schemas';
+import { cx } from '~/lib/client/cx';
+import { liveSync } from '~/lib/client/liveSync';
+import type { ManifestPage } from '~/lib/domain/schemas';
 import { paths } from '../../router';
 import styles from './Sidebar.module.css';
 
@@ -71,12 +71,7 @@ export function Sidebar(props: SidebarProps) {
         aria-label="Primary navigation"
       >
         <div class={styles.sbTop}>
-          <a
-            href={paths()}
-            class={styles.brand}
-            aria-label="LLLab home"
-            onClick={handleNavClick}
-          >
+          <a href={paths()} class={styles.brand} aria-label="LLLab home" onClick={handleNavClick}>
             <span class={styles.brandMark}>{showLabels() ? 'LLLab' : 'LL'}</span>
           </a>
 
@@ -87,10 +82,7 @@ export function Sidebar(props: SidebarProps) {
             aria-label={props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            <Show
-              when={props.collapsed}
-              fallback={<PanelLeftClose size={15} strokeWidth={1.75} />}
-            >
+            <Show when={props.collapsed} fallback={<PanelLeftClose size={15} strokeWidth={1.75} />}>
               <PanelLeftOpen size={15} strokeWidth={1.75} />
             </Show>
           </button>

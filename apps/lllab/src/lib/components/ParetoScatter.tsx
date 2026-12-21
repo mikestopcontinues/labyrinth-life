@@ -9,9 +9,9 @@ import {
   type AiMetricMode,
   type AudienceLensKey,
   type EligibilityFilter,
-} from '$lib/domain/landscape';
-import { isZeroTensionHazard } from '$lib/domain/ruleset';
-import type { JointRecord } from '$lib/domain/schemas';
+} from '~/lib/domain/landscape';
+import { isZeroTensionHazard } from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
 import { EChart } from './EChart';
 import styles from './ParetoScatter.module.css';
 
@@ -47,8 +47,10 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const xVal = (r: JointRecord) => aiMetricValue(r, mode);
     const yVal = (r: JointRecord) => audienceLensValue(r, lens);
 
-    const eligibleDots: { value: [number, number, string, number]; itemStyle: { opacity: number } }[] =
-      [];
+    const eligibleDots: {
+      value: [number, number, string, number];
+      itemStyle: { opacity: number };
+    }[] = [];
     const zeroTensionDots: { value: [number, number, string, number] }[] = [];
     const ghostDots: { value: [number, number, string, string] }[] = [];
     let selectedPt: { value: [number, number, string, number] } | null = null;
@@ -88,7 +90,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const byKey = new Map(records.map((r) => [r.key, r]));
     const frontierPts = frontier.map((r, i) => {
       const isSel = r.key === selectedKey;
-      const angleOrder = [
+      const angleOrder: readonly [number, number][] = [
         [0, -14],
         [-12, -12],
         [0, 15],
@@ -103,7 +105,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
         const dx = Math.abs(xVal(r) - xVal(prev));
         const dy = Math.abs(yVal(r) - yVal(prev));
         if (dx < 0.8 && dy < 0.08) {
-          offset = (angleOrder[(i + 2) % angleOrder.length] ?? [14, -10]) as [number, number];
+          const picked = angleOrder[(i + 2) % angleOrder.length];
+          offset = picked ? [picked[0], picked[1]] : [14, -10];
         } else if (i % 2 === 1 && dy < 0.04) {
           offset = [0, 15];
         }
@@ -157,13 +160,9 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const xHi = Math.min(94, Math.ceil((maxX + padX) / 2) * 2);
     const padY = Math.max(0.06, (maxY - minY) * 0.08);
     const yLo =
-      lens === 'negChurn'
-        ? Math.floor((minY - padY) * 2) / 2
-        : Math.floor((minY - padY) * 5) / 5;
+      lens === 'negChurn' ? Math.floor((minY - padY) * 2) / 2 : Math.floor((minY - padY) * 5) / 5;
     const yHi =
-      lens === 'negChurn'
-        ? Math.ceil((maxY + padY) * 2) / 2
-        : Math.ceil((maxY + padY) * 5) / 5;
+      lens === 'negChurn' ? Math.ceil((maxY + padY) * 2) / 2 : Math.ceil((maxY + padY) * 5) / 5;
 
     const zeroTensionSample = zeroTensionDots.reduce<(typeof zeroTensionDots)[number] | null>(
       (best, cur) => (!best || cur.value[1] > best.value[1] ? cur : best),
@@ -188,8 +187,14 @@ export function ParetoScatter(props: ParetoScatterProps) {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         },
         formatter: (params: unknown) => {
-          const p = params as { value?: unknown[] };
-          const key = typeof p.value?.[2] === 'string' ? p.value[2] : null;
+          const val =
+            params !== null &&
+            typeof params === 'object' &&
+            'value' in params &&
+            Array.isArray(params.value)
+              ? params.value
+              : null;
+          const key = typeof val?.[2] === 'string' ? val[2] : null;
           if (!key) return '';
           const rec = byKey.get(key);
           if (!rec) return '';
@@ -376,7 +381,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
   const excludedCount = createMemo(() => props.records.length - eligibleCount());
 
   function handleClick(params: ECElementEvent) {
-    const val = params.value as unknown[] | undefined;
+    const val = Array.isArray(params.value) ? params.value : null;
     const key = typeof val?.[2] === 'string' ? val[2] : null;
     if (key) props.onSelect(key);
   }
@@ -394,7 +399,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
           <i class={`${styles.sw} ${styles.swDot}`} /> Eligible ({eligibleCount().toLocaleString()})
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swGhost}`} /> Excluded ({excludedCount().toLocaleString()})
+          <i class={`${styles.sw} ${styles.swGhost}`} /> Excluded (
+          {excludedCount().toLocaleString()})
         </span>
         <span>
           <i class={`${styles.sw} ${styles.swTension}`} /> Zero-stakes / void-only

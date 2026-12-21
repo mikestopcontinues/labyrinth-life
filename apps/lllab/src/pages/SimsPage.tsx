@@ -1,5 +1,5 @@
 import * as Tabs from '@kobalte/core/tabs';
-import { useNavigate } from '@solidjs/router';
+import { useSearchParams } from '@solidjs/router';
 import type { EChartsCoreOption } from 'echarts';
 import {
   createDeferred,
@@ -9,13 +9,21 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getSimsQuery } from '$lib/client/queries';
-import { EChart } from '$lib/components/EChart';
-import { PlateHeader } from '$lib/components/PlateHeader';
-import { POWER_HUES } from '$lib/domain/ruleset';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getSimsQuery } from '~/lib/client/queries';
+import { EChart } from '~/lib/components/EChart';
+import { PlateHeader } from '~/lib/components/PlateHeader';
+import {
+  formatScalar,
+  parseNumberRecord,
+  parseRecordArray,
+  parseRecordObject,
+} from '~/lib/domain/narrow';
+import { POWER_HUES } from '~/lib/domain/ruleset';
 import { paths } from '../router';
 import styles from './SimsPage.module.css';
 
@@ -120,38 +128,50 @@ function shortCohortTitle(c: CohortRow): string {
   return map[c.cohortId] ?? c.cohortId.replace(/^C\d+_/, '').replaceAll('_', ' ');
 }
 
+const SimsTabSchema = v.picklist(['cohorts', 'top50', 'icons', 'roles']);
+const SimsRoleFilterSchema = v.picklist([
+  'all',
+  'top_classic',
+  'solid_keeper',
+  'borderline',
+  'iterate',
+]);
+const SimsStorageSchema = v.object({
+  activeTab: v.optional(SimsTabSchema),
+  roleFilter: v.optional(SimsRoleFilterSchema),
+});
+
 export default function SimsPage() {
   const data = createDeferred(() => getSimsQuery());
-  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams(paths.sims);
 
-  const bt = createMemo(
-    () => (data().bundle.backtest?.cohortMatrixValidation ?? {}) as Record<string, number>,
-  );
+  const bt = createMemo(() => parseNumberRecord(data().bundle.backtest?.cohortMatrixValidation));
   const twin = createMemo(
-    () => (data().bundle.backtest?.twinHoldoutValidation ?? {}) as Record<string, unknown>,
-  );
-  const benchmarks = createMemo(() => (twin().benchmarks ?? []) as BenchmarkRow[]);
-  const cohorts = createMemo(() => (data().bundle.avatarCohorts?.cohorts ?? []) as CohortRow[]);
-  const top50 = createMemo(() => (data().bundle.bggTop50?.games ?? []) as Top50Game[]);
-  const glyphs = createMemo(() => (data().bundle.iconAudit?.glyphs ?? []) as IconGlyph[]);
-  const iconSummary = createMemo(() => (data().bundle.iconAudit ?? {}) as Record<string, unknown>);
-  const microArms = createMemo(
-    () => (data().bundle.microRounding?.rankedCardAndSetArms ?? []) as MicroArm[],
-  );
-  const roleSummary = createMemo(
-    () => (data().bundle.roleDeckAudit?.summary ?? {}) as Record<string, number>,
-  );
-  const ranked120 = createMemo(
-    () => (data().bundle.roleDeckAudit?.ranked120 ?? []) as RoleEntry[],
-  );
-  const cvdAudits = createMemo(
     () =>
-      (data().bundle.legibilityAudit?.cvdAudits ?? []) as {
-        mode: string;
-        minDeltaE2000: number;
-        pairsUnder10SmallPatchRisk: number;
-        pairsUnder6Indistinguishable: number;
-      }[],
+      parseRecordObject<Record<string, unknown>>(data().bundle.backtest?.twinHoldoutValidation) ??
+      {},
+  );
+  const benchmarks = createMemo(() => parseRecordArray<BenchmarkRow>(twin().benchmarks));
+  const cohorts = createMemo(() =>
+    parseRecordArray<CohortRow>(data().bundle.avatarCohorts?.cohorts),
+  );
+  const top50 = createMemo(() => parseRecordArray<Top50Game>(data().bundle.bggTop50?.games));
+  const glyphs = createMemo(() => parseRecordArray<IconGlyph>(data().bundle.iconAudit?.glyphs));
+  const iconSummary = createMemo(() => data().bundle.iconAudit ?? {});
+  const microArms = createMemo(() =>
+    parseRecordArray<MicroArm>(data().bundle.microRounding?.rankedCardAndSetArms),
+  );
+  const roleSummary = createMemo(() => parseNumberRecord(data().bundle.roleDeckAudit?.summary));
+  const ranked120 = createMemo(() =>
+    parseRecordArray<RoleEntry>(data().bundle.roleDeckAudit?.ranked120),
+  );
+  const cvdAudits = createMemo(() =>
+    parseRecordArray<{
+      mode: string;
+      minDeltaE2000: number;
+      pairsUnder10SmallPatchRisk: number;
+      pairsUnder6Indistinguishable: number;
+    }>(data().bundle.legibilityAudit?.cvdAudits),
   );
 
   const [activeTab, setActiveTab] = createSignal('cohorts');
@@ -159,22 +179,33 @@ export default function SimsPage() {
   const [hydrated, setHydrated] = createSignal(false);
 
   onSettled(() => {
-    const saved = readStorage<{ activeTab?: string; roleFilter?: string } | null>(
-      STORAGE_KEY,
-      null,
-    );
+    const saved = readStorage(STORAGE_KEY, v.nullable(SimsStorageSchema), null);
     if (saved) {
       if (saved.activeTab) setActiveTab(saved.activeTab);
       if (saved.roleFilter) setRoleFilter(saved.roleFilter);
     }
+    if (searchParams.tab) setActiveTab(searchParams.tab);
+    if (searchParams.roleFilter) setRoleFilter(searchParams.roleFilter);
     setHydrated(true);
   });
 
   createEffect(
     () => ({ h: hydrated(), activeTab: activeTab(), roleFilter: roleFilter() }),
-    ({ h, ...state }) => {
+    ({ h, activeTab: tab, roleFilter: rf }) => {
       if (!h) return;
-      writeStorage(STORAGE_KEY, state);
+      writeStorage(STORAGE_KEY, { activeTab: tab, roleFilter: rf });
+      const parsedTab = v.safeParse(SimsTabSchema, tab);
+      const nextTab =
+        parsedTab.success && parsedTab.output !== 'cohorts' ? parsedTab.output : undefined;
+      const parsedRf = v.safeParse(SimsRoleFilterSchema, rf);
+      const nextRf = parsedRf.success && parsedRf.output !== 'all' ? parsedRf.output : undefined;
+      const cur = untrack(() => ({
+        tab: searchParams.tab,
+        roleFilter: searchParams.roleFilter,
+      }));
+      if (cur.tab !== nextTab || cur.roleFilter !== nextRf) {
+        setSearchParams({ tab: nextTab, roleFilter: nextRf }, { replace: true, scroll: false });
+      }
     },
   );
 
@@ -203,7 +234,7 @@ export default function SimsPage() {
         fontFamily: 'ui-monospace, monospace',
         fontSize: 10.5,
         color: '#5a605e',
-        formatter: (v: number) => `${v}%`,
+        formatter: (val: number) => `${val}%`,
       },
     },
     yAxis: {
@@ -218,7 +249,13 @@ export default function SimsPage() {
         label: {
           show: true,
           position: 'right',
-          formatter: (p: unknown) => `${Number((p as { value: number }).value).toFixed(1)}%`,
+          formatter: (p: unknown) => {
+            const val =
+              p !== null && typeof p === 'object' && 'value' in p && typeof p.value === 'number'
+                ? p.value
+                : 0;
+            return `${val.toFixed(1)}%`;
+          },
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
           color: '#1a1e1d',
@@ -276,8 +313,8 @@ export default function SimsPage() {
     <div class={styles.simsPage}>
       <header class={styles.pageHead}>
         <h1 class={styles.pageTitle}>
-          Six BGG cohorts (r={Number(bt().unseenCohortRatingPearsonR ?? 0).toFixed(3)}{' '}
-          cohort-matrix) anchor rules, Card_N geometry, and 120 roles
+          Six BGG cohorts (r={(bt().unseenCohortRatingPearsonR ?? 0).toFixed(3)} cohort-matrix)
+          anchor rules, Card_N geometry, and 120 roles
         </h1>
       </header>
 
@@ -317,8 +354,8 @@ export default function SimsPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title={`Zero-leakage holdout validation across ${String(twin().twinsEvaluated ?? 120)} longitudinal twins`}
-                caption={`Test-game ratings and cohort labels masked at inference · ${String(twin().heldOutRatingsEvaluated ?? 0)} held-out ratings`}
+                title={`Zero-leakage holdout validation across ${formatScalar(twin().twinsEvaluated, '120')} longitudinal twins`}
+                caption={`Test-game ratings and cohort labels masked at inference · ${formatScalar(twin().heldOutRatingsEvaluated, '0')} held-out ratings`}
               />
               <div class={styles.tblScroll}>
                 <table class="ledger">
@@ -451,7 +488,7 @@ export default function SimsPage() {
               <PlateHeader
                 number="#01"
                 title="Ranked blind Card_N geometry & corner-fillet studies"
-                caption={`Rounded card win share holding icons constant: ${String(data().bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct ?? '—')}%`}
+                caption={`Rounded card win share holding icons constant: ${formatScalar(data().bundle.microRounding?.roundedCardWinShareHoldingIconsConstantPct, '—')}%`}
                 controls={
                   <a href={paths.sims.icons()} class="btn btn-active">
                     Open 745-Icon Explorer →
@@ -506,7 +543,7 @@ export default function SimsPage() {
             <PlateHeader
               number="#03"
               title={`Locked 16-glyph audit · max rotational IoU ${Number(iconSummary().maxPairwiseRotationalIou ?? 0).toFixed(3)} · min black contrast ${Number(iconSummary().minWcagBlackContrastAcross16Colors ?? 0).toFixed(2)}:1`}
-              caption={`${String(iconSummary().totalRotatedComparisons ?? 720)} rotated pairwise comparisons`}
+              caption={`${formatScalar(iconSummary().totalRotatedComparisons, '720')} rotated pairwise comparisons`}
             />
             <div class={styles.tblScroll}>
               <table class="ledger">
@@ -591,13 +628,10 @@ export default function SimsPage() {
                 <tbody>
                   <For each={filteredRoles()}>
                     {(r) => (
-                      <tr onClick={() => navigate(paths.sims.roles({ focus: r.id }))}>
+                      <tr>
                         <td class="num mono">{r.deckRank}</td>
                         <td>
-                          <a
-                            href={paths.sims.roles({ focus: r.id })}
-                            class={styles.roleLink}
-                          >
+                          <a href={paths.sims.roles({ focus: r.id })} class={styles.roleLink}>
                             <strong>{r.flatName}</strong>
                           </a>
                           <Show when={r.wasInInitial18Clinic}>

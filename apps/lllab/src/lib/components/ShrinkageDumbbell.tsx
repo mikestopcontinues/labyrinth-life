@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import type { PeakEntry } from '$lib/domain/landscape';
+import { cx } from '~/lib/client/cx';
+import type { PeakEntry } from '~/lib/domain/landscape';
 import styles from './ShrinkageDumbbell.module.css';
 
 export interface ShrinkageDumbbellProps {
@@ -51,10 +51,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
               <div class={styles.dbLabel}>
                 <span class={styles.dbTitle}>{r.label}</span>
                 <span class={styles.dbFlags}>
-                  <Show
-                    when={entry.isGlobal}
-                    fallback={<span class="mark-tag">Peak</span>}
-                  >
+                  <Show when={entry.isGlobal} fallback={<span class="mark-tag">Peak</span>}>
                     <span class="mark-tag mark-tag-select">Global</span>
                   </Show>
                   <Show when={entry.unconfirmed}>
@@ -83,9 +80,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                 />
               </div>
 
-              <span
-                class={cx('num', styles.dbN, entry.unconfirmed && styles.isLow)}
-              >
+              <span class={cx('num', styles.dbN, entry.unconfirmed && styles.isLow)}>
                 {r.ai.avgN}
               </span>
               <span class={`num ${styles.dbVals}`}>

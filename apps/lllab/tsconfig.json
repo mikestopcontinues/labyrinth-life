@@ -15,9 +15,8 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "$lib": ["./src/lib"],
-      "$lib/*": ["./src/lib/*"]
+      "~/*": ["./src/*"]
     }
   },
-  "include": ["src", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "env.ts", "solid-env.d.ts", "vite.config.ts", "vitest.config.ts"]
 }

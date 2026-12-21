@@ -1,4 +1,5 @@
 import * as Dialog from '@kobalte/core/dialog';
+import { useSearchParams } from '@solidjs/router';
 import { Check, Copy, Download, RotateCcw, X } from '@lucide/solid';
 import {
   createDeferred,
@@ -8,18 +9,22 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getIconStudioQuery } from '$lib/client/queries';
-import { CardN } from '$lib/components/CardN';
-import { CornerPentagon } from '$lib/components/CornerPentagon';
-import { PlateHeader } from '$lib/components/PlateHeader';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getIconStudioQuery } from '~/lib/client/queries';
+import { CardN } from '~/lib/components/CardN';
+import { CornerPentagon } from '~/lib/components/CornerPentagon';
+import { PlateHeader } from '~/lib/components/PlateHeader';
 import {
   CANONICAL_POWER_META,
   EIGHT_SHOWCASE_PAIRS,
   HUE_PAIRED_ORDER,
-} from '$lib/domain/cardTheme';
+} from '~/lib/domain/cardTheme';
+import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
+import { paths } from '~/router';
 import styles from './IconsPage.module.css';
 
 interface IconCandidate {
@@ -63,17 +68,24 @@ interface RankedSet {
 
 const STORAGE_KEY = 'lllab-icon-explorer-state-v1';
 
+const IconStorageSchema = v.object({
+  activePower: v.optional(v.string()),
+  activeSetId: v.optional(v.string()),
+  selectedByPower: v.optional(v.record(v.string(), v.string())),
+  microRound: v.optional(v.number()),
+  useBalancedPath: v.optional(v.boolean()),
+});
+
 export default function IconsPage() {
   const data = createDeferred(() => getIconStudioQuery());
+  const [searchParams, setSearchParams] = useSearchParams(paths.sims.icons);
 
-  const candidates = createMemo(
-    () => (data().permutations?.candidates ?? []) as IconCandidate[],
+  const candidates = createMemo(() =>
+    parseRecordArray<IconCandidate>(data().permutations?.candidates),
   );
-  const rankedSets = createMemo(
-    () => (data().permutations?.rankedSets ?? []) as RankedSet[],
-  );
-  const mikeWorking = createMemo(
-    () => (data().permutations?.mikeWorkingSelection ?? {}) as Record<string, string>,
+  const rankedSets = createMemo(() => parseRecordArray<RankedSet>(data().permutations?.rankedSets));
+  const mikeWorking = createMemo(() =>
+    parseStringRecord(data().permutations?.mikeWorkingSelection),
   );
 
   const candidateById = createMemo(() => new Map(candidates().map((c) => [c.id, c])));
@@ -100,13 +112,7 @@ export default function IconsPage() {
   const [initialized, setInitialized] = createSignal(false);
 
   onSettled(() => {
-    const parsed = readStorage<{
-      activePower?: string;
-      activeSetId?: string;
-      selectedByPower?: Record<string, string>;
-      microRound?: number;
-      useBalancedPath?: boolean;
-    } | null>(STORAGE_KEY, null);
+    const parsed = readStorage(STORAGE_KEY, v.nullable(IconStorageSchema), null);
     if (parsed) {
       if (parsed.activePower && HUE_PAIRED_ORDER.includes(parsed.activePower)) {
         setActivePower(parsed.activePower);
@@ -116,6 +122,10 @@ export default function IconsPage() {
       if (parsed.microRound === 0 || parsed.microRound === 1) setMicroRound(parsed.microRound);
       if (typeof parsed.useBalancedPath === 'boolean') setUseBalancedPath(parsed.useBalancedPath);
     }
+    if (searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power)) {
+      setActivePower(searchParams.power);
+    }
+    if (searchParams.set) setActiveSetId(searchParams.set);
     setInitialized(true);
   });
 
@@ -131,6 +141,12 @@ export default function IconsPage() {
     ({ i, ...state }) => {
       if (!i) return;
       writeStorage(STORAGE_KEY, state);
+      const nextPower = state.activePower === 'lust' ? undefined : state.activePower;
+      const nextSet = state.activeSetId === 'LOCKED_CANONICAL' ? undefined : state.activeSetId;
+      const cur = untrack(() => ({ power: searchParams.power, set: searchParams.set }));
+      if (cur.power !== nextPower || cur.set !== nextSet) {
+        setSearchParams({ power: nextPower, set: nextSet }, { replace: true, scroll: false });
+      }
     },
   );
 

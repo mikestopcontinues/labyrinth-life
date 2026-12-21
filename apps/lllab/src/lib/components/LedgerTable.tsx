@@ -1,15 +1,16 @@
 import { ArrowUpDown, Search } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
 import {
   aiMetricValue,
   hasFull5PlayerCounts,
   jointScoreForMode,
   type AiMetricMode,
-} from '$lib/domain/landscape';
-import { isZeroTensionHazard } from '$lib/domain/ruleset';
-import type { JointRecord } from '$lib/domain/schemas';
+} from '~/lib/domain/landscape';
+import { isZeroTensionHazard } from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
 import styles from './LedgerTable.module.css';
 
 export interface LedgerTableProps {
@@ -53,6 +54,25 @@ const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
 
 const STORAGE_KEY = 'lllab-ledger-state-v1';
 
+const SortIdSchema = v.picklist([
+  'label',
+  'eb246',
+  'raw',
+  'avgN',
+  'coalition',
+  'lossPct',
+  'ded',
+  'teachMin',
+  'turns',
+  'jointScore',
+]);
+
+const LedgerStorageSchema = v.object({
+  sorting: v.optional(v.array(v.object({ id: SortIdSchema, desc: v.boolean() }))),
+  globalFilter: v.optional(v.string()),
+  pageIndex: v.optional(v.number()),
+});
+
 export function LedgerTable(props: LedgerTableProps) {
   const pageSize = () => props.pageSize ?? 25;
   const aiMode = (): AiMetricMode => props.aiMode ?? 'eb246';
@@ -63,13 +83,9 @@ export function LedgerTable(props: LedgerTableProps) {
   const [hydrated, setHydrated] = createSignal(false);
 
   onSettled(() => {
-    const saved = readStorage<{
-      sorting?: SortSpec[];
-      globalFilter?: string;
-      pageIndex?: number;
-    } | null>(STORAGE_KEY, null);
+    const saved = readStorage(STORAGE_KEY, v.nullable(LedgerStorageSchema), null);
     if (saved) {
-      if (Array.isArray(saved.sorting) && saved.sorting[0]) setSort(saved.sorting[0]);
+      if (saved.sorting?.[0]) setSort(saved.sorting[0]);
       if (typeof saved.globalFilter === 'string') setGlobalFilter(saved.globalFilter);
       if (typeof saved.pageIndex === 'number' && saved.pageIndex >= 0) {
         setPageIndex(saved.pageIndex);
@@ -87,9 +103,7 @@ export function LedgerTable(props: LedgerTableProps) {
   );
 
   function toggleSort(id: SortId) {
-    setSort((prev) =>
-      prev.id === id ? { id, desc: !prev.desc } : { id, desc: id !== 'label' },
-    );
+    setSort((prev) => (prev.id === id ? { id, desc: !prev.desc } : { id, desc: id !== 'label' }));
   }
 
   const filteredSorted = createMemo(() => {
@@ -111,7 +125,11 @@ export function LedgerTable(props: LedgerTableProps) {
         case 'label':
           return dir * a.label.localeCompare(b.label);
         case 'eb246':
-          return dir * (aiMetricValue(a, mode === 'eb5' ? 'eb5' : 'eb246') - aiMetricValue(b, mode === 'eb5' ? 'eb5' : 'eb246'));
+          return (
+            dir *
+            (aiMetricValue(a, mode === 'eb5' ? 'eb5' : 'eb246') -
+              aiMetricValue(b, mode === 'eb5' ? 'eb5' : 'eb246'))
+          );
         case 'raw':
           return dir * (a.ai.raw - b.ai.raw);
         case 'avgN':
@@ -128,6 +146,10 @@ export function LedgerTable(props: LedgerTableProps) {
           return dir * (a.ai.turns - b.ai.turns);
         case 'jointScore':
           return dir * (jointScoreForMode(a, mode) - jointScoreForMode(b, mode));
+        default: {
+          const exhaustive: never = id;
+          return exhaustive;
+        }
       }
     });
     return list;
@@ -170,11 +192,7 @@ export function LedgerTable(props: LedgerTableProps) {
               <For each={COLUMNS}>
                 {(col) => (
                   <th class={cx(col.numeric && 'num')}>
-                    <button
-                      type="button"
-                      class={styles.sortBtn}
-                      onClick={() => toggleSort(col.id)}
-                    >
+                    <button type="button" class={styles.sortBtn} onClick={() => toggleSort(col.id)}>
                       <span>
                         {col.id === 'eb246' && isEb5()
                           ? 'EB5'
@@ -237,9 +255,7 @@ export function LedgerTable(props: LedgerTableProps) {
                       </strong>
                     </td>
                     <td class="num">{r.ai.raw.toFixed(1)}</td>
-                    <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>
-                      {r.ai.avgN}
-                    </td>
+                    <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>{r.ai.avgN}</td>
                     <td class="num">{r.audience.coalition.toFixed(3)}</td>
                     <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
                     <td class="num">{r.ai.ded.toFixed(2)}</td>

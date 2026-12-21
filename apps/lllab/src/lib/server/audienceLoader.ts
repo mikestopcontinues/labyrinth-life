@@ -1,20 +1,26 @@
+import 'server-only';
 import { getAudienceDataDir, getDataDir, readCachedJson, safeResolve } from './dataRoot';
 
-async function loadAudienceFile<T>(filename: string): Promise<{
-  data: T;
+function asRecord(raw: unknown): Record<string, unknown> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+}
+
+async function loadAudienceFile(filename: string): Promise<{
+  data: Record<string, unknown>;
   source: 'drop' | 'sims-worktree';
   mtimeIso: string;
 } | null> {
-  for (const rel of [`audience/${filename}`, filename]) {
-    const dropPath = safeResolve(getDataDir(), rel);
-    if (dropPath) {
-      const drop = await readCachedJson<T>(dropPath);
-      if (drop) return { data: drop.data, source: 'drop', mtimeIso: drop.mtimeIso };
-    }
+  const dropCandidates = [`audience/${filename}`, filename]
+    .map((rel) => safeResolve(getDataDir(), rel))
+    .filter((p): p is string => p !== null);
+  const dropResults = await Promise.all(dropCandidates.map((p) => readCachedJson(p, asRecord)));
+  const dropHit = dropResults.find((res) => res !== null);
+  if (dropHit) {
+    return { data: dropHit.data, source: 'drop', mtimeIso: dropHit.mtimeIso };
   }
   const simsPath = safeResolve(getAudienceDataDir(), filename);
   if (simsPath) {
-    const sims = await readCachedJson<T>(simsPath);
+    const sims = await readCachedJson(simsPath, asRecord);
     if (sims) return { data: sims.data, source: 'sims-worktree', mtimeIso: sims.mtimeIso };
   }
   return null;
@@ -54,7 +60,7 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
     files.map(async ([key, filename]) => ({
       key,
       filename,
-      loaded: await loadAudienceFile<Record<string, unknown>>(filename),
+      loaded: await loadAudienceFile(filename),
     })),
   );
 
@@ -90,11 +96,11 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
 
 export async function loadRoleStudioData() {
   const [audit, clinic, writersRoom, setGradient, canonicalRoles] = await Promise.all([
-    loadAudienceFile<Record<string, unknown>>('all-120-roles-deck-audit.json'),
-    loadAudienceFile<Record<string, unknown>>('role-satire-clinic-study.json'),
-    loadAudienceFile<Record<string, unknown>>('role-writers-room-32.json'),
-    loadAudienceFile<Record<string, unknown>>('deck-set-gradient-study.json'),
-    loadAudienceFile<Record<string, unknown>>('canonical-roles.json'),
+    loadAudienceFile('all-120-roles-deck-audit.json'),
+    loadAudienceFile('role-satire-clinic-study.json'),
+    loadAudienceFile('role-writers-room-32.json'),
+    loadAudienceFile('deck-set-gradient-study.json'),
+    loadAudienceFile('canonical-roles.json'),
   ]);
   return {
     audit: audit?.data ?? null,
@@ -109,10 +115,10 @@ export async function loadRoleStudioData() {
 
 export async function loadIconStudioData() {
   const [permutations, styleNorm, microRounding, iconAudit] = await Promise.all([
-    loadAudienceFile<Record<string, unknown>>('icon-permutation-study.json'),
-    loadAudienceFile<Record<string, unknown>>('icon-style-normalization-study.json'),
-    loadAudienceFile<Record<string, unknown>>('card-micro-rounding-study.json'),
-    loadAudienceFile<Record<string, unknown>>('icon-system-audit.json'),
+    loadAudienceFile('icon-permutation-study.json'),
+    loadAudienceFile('icon-style-normalization-study.json'),
+    loadAudienceFile('card-micro-rounding-study.json'),
+    loadAudienceFile('icon-system-audit.json'),
   ]);
   return {
     permutations: permutations?.data ?? null,

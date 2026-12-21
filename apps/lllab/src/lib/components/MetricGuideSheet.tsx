@@ -1,7 +1,7 @@
 import * as Dialog from '@kobalte/core/dialog';
 import { X } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
-import { METRIC_GUIDE, type MetricGuideItem } from '$lib/domain/ruleset';
+import { METRIC_GUIDE, type MetricGuideItem } from '~/lib/domain/ruleset';
 import styles from './MetricGuideSheet.module.css';
 
 export interface MetricGuideSheetProps {
@@ -21,10 +21,7 @@ export function MetricGuideSheet(props: MetricGuideSheetProps) {
   const orderedGroups = createMemo(() => {
     const fg = props.focusGroup;
     if (!fg) return BASE_GROUPS;
-    return [
-      ...BASE_GROUPS.filter((g) => g.id === fg),
-      ...BASE_GROUPS.filter((g) => g.id !== fg),
-    ];
+    return [...BASE_GROUPS.filter((g) => g.id === fg), ...BASE_GROUPS.filter((g) => g.id !== fg)];
   });
 
   return (

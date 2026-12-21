@@ -1,7 +1,7 @@
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
-import { cx } from '$lib/client/cx';
+import { cx } from '~/lib/client/cx';
 import type { EChartsCoreOption } from 'echarts';
-import type { DynamicBlock as DynamicBlockModel } from '$lib/domain/schemas';
+import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
 import { EChart } from './EChart';
 import styles from './DynamicBlock.module.css';
 
@@ -62,8 +62,10 @@ export function DynamicBlock(props: DynamicBlockProps) {
         borderWidth: 1,
         textStyle: { color: '#1a1e1d', fontFamily: 'ui-monospace, monospace', fontSize: 11 },
         formatter: (p: unknown) => {
-          const item = p as { name?: string; value?: [number, number] };
-          return `${item.name ?? ''}<br/>x: ${item.value?.[0]} · y: ${item.value?.[1]}`;
+          if (p === null || typeof p !== 'object') return '';
+          const name = 'name' in p && typeof p.name === 'string' ? p.name : '';
+          const vals = 'value' in p && Array.isArray(p.value) ? p.value : [];
+          return `${name}<br/>x: ${String(vals[0] ?? '')} · y: ${String(vals[1] ?? '')}`;
         },
       },
       xAxis: {
@@ -149,9 +151,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
                 <span class={styles.blkSep}>·</span>
                 {b().title}
               </h2>
-              <Show when={b().caption}>
-                {(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}
-              </Show>
+              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
             </div>
             <div class={styles.tblScroll}>
               <table class="ledger">
@@ -168,9 +168,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
                       <tr>
                         <For each={b().columns}>
                           {(col) => (
-                            <td class={cx(col.numeric && 'num')}>
-                              {String(row[col.key] ?? '—')}
-                            </td>
+                            <td class={cx(col.numeric && 'num')}>{String(row[col.key] ?? '—')}</td>
                           )}
                         </For>
                       </tr>
@@ -191,9 +189,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
                 <span class={styles.blkSep}>·</span>
                 {b().title}
               </h2>
-              <Show when={b().caption}>
-                {(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}
-              </Show>
+              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
             </div>
             <div class={styles.chartPad}>
               <EChart option={barOption()!} height="320px" ariaLabel={b().title} />
@@ -210,9 +206,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
                 <span class={styles.blkSep}>·</span>
                 {b().title}
               </h2>
-              <Show when={b().caption}>
-                {(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}
-              </Show>
+              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
             </div>
             <div class={styles.chartPad}>
               <EChart option={scatterOption()!} height="340px" ariaLabel={b().title} />

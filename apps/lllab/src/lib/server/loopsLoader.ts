@@ -1,5 +1,6 @@
+import 'server-only';
 import * as v from 'valibot';
-import { LoopsFileSchema, type LoopsFile } from '$lib/domain/schemas';
+import { LoopsFileSchema, type LoopsFile } from '~/lib/domain/schemas';
 import { getDataDir, readCachedJson, safeResolve } from './dataRoot';
 
 export const LOOPS_FILENAME = 'loops.json';

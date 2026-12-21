@@ -13,7 +13,9 @@
   background: var(--surface);
   border-right: 1px solid var(--border-strong);
   z-index: 40;
-  transition: width 140ms ease, transform 160ms ease;
+  transition:
+    width 140ms ease,
+    transform 160ms ease;
 }
 
 .sidebar.isCollapsed {
@@ -116,7 +118,9 @@
   color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
 }
 
 .sidebar.isCollapsed .navItem {

@@ -18,7 +18,7 @@
     "@libsql/client": "0.15.0",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "22.13.10",
-    "typescript": "5.8.2",
+    "typescript": "7.1.2",
     "vite": "8.4.1"
   }
 }

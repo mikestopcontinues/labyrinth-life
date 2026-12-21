@@ -4,20 +4,17 @@ import { execFile } from 'node:child_process';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import {
-  buildLandscapeIndex,
-  computeParetoFrontier,
-  findEbPeaks,
-} from '$lib/domain/landscape';
+import * as v from 'valibot';
+import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
 import {
   loadIconStudioData,
   loadRoleStudioData,
   loadSimsBundle,
-} from '$lib/server/audienceLoader';
-import { formatBytes, getDataDir } from '$lib/server/dataRoot';
-import { loadJointDataset } from '$lib/server/jointLoader';
-import { loadLoops } from '$lib/server/loopsLoader';
-import { loadDynamicPage, loadManifest } from '$lib/server/manifestLoader';
+} from '~/lib/server/audienceLoader';
+import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/dataRoot';
+import { loadJointDataset } from '~/lib/server/jointLoader';
+import { loadLoops } from '~/lib/server/loopsLoader';
+import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
 
 export async function fetchManifest() {
   return loadManifest();
@@ -40,9 +37,7 @@ export async function fetchFrontierData() {
 
   const records = joint.dataset.records;
   const index = buildLandscapeIndex(records);
-  const stdEligible = records.filter(
-    (r) => r.axes.board === 'open' && r.coherent && r.okAll,
-  );
+  const stdEligible = records.filter((r) => r.axes.board === 'open' && r.coherent && r.okAll);
   const frontier = computeParetoFrontier(stdEligible);
   const peaks = findEbPeaks(records, index, 10);
 
@@ -52,26 +47,38 @@ export async function fetchFrontierData() {
   const minAvgN = records.reduce((m, r) => Math.min(m, r.ai.avgN), Infinity);
   const latestLoop = loops?.loops.loops.at(-1) ?? null;
 
-  const topBgg = [...records]
+  const topBgg = records
     .filter((r) => r.coherent && r.okAll)
-    .sort((a, b) => b.audience.coalition - a.audience.coalition)
+    .toSorted((a, b) => b.audience.coalition - a.audience.coalition)
     .slice(0, 15);
   const topHazardCounts = new Map<string, number>();
   for (const r of topBgg) {
     topHazardCounts.set(r.axes.hazards, (topHazardCounts.get(r.axes.hazards) ?? 0) + 1);
   }
-  const topHazardEntry = [...topHazardCounts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [
+  const topHazardEntry = [...topHazardCounts.entries()].toSorted((a, b) => b[1] - a[1])[0] ?? [
     'physical-only',
     0,
   ];
   const topJoint =
-    [...records]
+    records
       .filter((r) => r.coherent && r.okAll)
-      .sort((a, b) => b.jointScore - a.jointScore)[0] ?? null;
+      .toSorted((a, b) => b.jointScore - a.jointScore)[0] ?? null;
 
-  const bt = sims.backtest?.cohortMatrixValidation as
-    | { unseenCohortRatingPearsonR?: number; gamesEvaluated?: number }
-    | undefined;
+  const btRaw = sims.backtest?.cohortMatrixValidation;
+  const bt =
+    btRaw !== null && typeof btRaw === 'object' && !Array.isArray(btRaw)
+      ? {
+          unseenCohortRatingPearsonR:
+            'unseenCohortRatingPearsonR' in btRaw &&
+            typeof btRaw.unseenCohortRatingPearsonR === 'number'
+              ? btRaw.unseenCohortRatingPearsonR
+              : undefined,
+          gamesEvaluated:
+            'gamesEvaluated' in btRaw && typeof btRaw.gamesEvaluated === 'number'
+              ? btRaw.gamesEvaluated
+              : undefined,
+        }
+      : undefined;
 
   return {
     ready: true as const,
@@ -152,9 +159,54 @@ export async function fetchDynamicPage(slug: string) {
 }
 
 const execFileAsync = promisify(execFile);
-const AUDIENCE_WORKTREE = '/Users/mike/Code/labyrinth-life-audience';
-const TSX_BIN = `${AUDIENCE_WORKTREE}/node_modules/.bin/tsx`;
-const EVAL_CUSTOM_ROLE_SCRIPT = `${AUDIENCE_WORKTREE}/src/commands/evaluateCustomRole.sh.ts`;
+
+const CustomRoleEvalResponseSchema = v.object({
+  ok: v.optional(v.boolean()),
+  error: v.optional(v.string()),
+  elapsedMs: v.optional(v.number()),
+  optionCountOnCard: v.optional(v.number()),
+  formatted: v.optional(
+    v.object({
+      flatName: v.string(),
+      printName: v.string(),
+      minClearanceMm: v.number(),
+      lineCount: v.number(),
+      preservedExplicitLineBreaks: v.boolean(),
+    }),
+  ),
+  savedOption: v.optional(
+    v.object({
+      optionNumber: v.number(),
+      isOriginal: v.boolean(),
+      isCoordinateAscentOptimal: v.optional(v.boolean()),
+      isPriorSuggestion: v.optional(v.boolean()),
+      isUserCustom: v.optional(v.boolean()),
+      mechanism: v.optional(v.string()),
+      authorModel: v.optional(v.string()),
+      flatName: v.string(),
+      printName: v.string(),
+      minClearanceMm: v.number(),
+      composite100: v.number(),
+      deltaVsOriginal100: v.number(),
+      meanPunch10: v.number(),
+      meanAppeal10: v.number(),
+      raw10: v.object({
+        grok: v.number(),
+        fable: v.number(),
+        astra: v.number(),
+        carbon: v.number(),
+        decision2: v.number(),
+      }),
+      notes: v.object({
+        grok: v.optional(v.string()),
+        fable: v.optional(v.string()),
+        astra: v.optional(v.string()),
+        carbon: v.optional(v.string()),
+      }),
+      punchNote: v.optional(v.string()),
+    }),
+  ),
+});
 
 export interface CustomRoleEvaluationResult {
   ok: true;
@@ -204,7 +256,9 @@ export interface CustomRoleEvaluationResult {
 export async function evaluateAndAddCustomRole(
   cardId: string,
   customText: string,
-): Promise<Pick<CustomRoleEvaluationResult, 'savedOption' | 'formatted' | 'elapsedMs' | 'optionCountOnCard'>> {
+): Promise<
+  Pick<CustomRoleEvaluationResult, 'savedOption' | 'formatted' | 'elapsedMs' | 'optionCountOnCard'>
+> {
   if (!/^base-\d{3}$/.test(cardId)) {
     throw new Error(`Invalid card ID "${cardId}". Expected format base-NNN.`);
   }
@@ -216,24 +270,27 @@ export async function evaluateAndAddCustomRole(
     throw new Error(`Custom role text is too long (${trimmed.length}/140 characters).`);
   }
 
+  const audienceWorktree = getAudienceWorktreeDir();
+  const tsxBin = path.join(audienceWorktree, 'node_modules', '.bin', 'tsx');
+  const evalScript = path.join(audienceWorktree, 'src', 'commands', 'evaluateCustomRole.sh.ts');
+
   let stdout = '';
   let stderr = '';
   try {
-    const res = await execFileAsync(
-      TSX_BIN,
-      [EVAL_CUSTOM_ROLE_SCRIPT, '--card', cardId, '--text', trimmed],
-      {
-        cwd: AUDIENCE_WORKTREE,
-        timeout: 150_000,
-        maxBuffer: 4 * 1024 * 1024,
-      },
-    );
+    const res = await execFileAsync(tsxBin, [evalScript, '--card', cardId, '--text', trimmed], {
+      cwd: audienceWorktree,
+      timeout: 150_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
     stdout = res.stdout ?? '';
     stderr = res.stderr ?? '';
   } catch (err) {
-    const e = err as { stderr?: string; stdout?: string; message?: string };
-    const detail = (e.stderr || e.stdout || e.message || 'Unknown error').trim().slice(-400);
-    throw new Error(`Evaluation failed: ${detail}`);
+    const errObj = err !== null && typeof err === 'object' ? err : {};
+    const stderrTxt = 'stderr' in errObj && typeof errObj.stderr === 'string' ? errObj.stderr : '';
+    const stdoutTxt = 'stdout' in errObj && typeof errObj.stdout === 'string' ? errObj.stdout : '';
+    const messageTxt = err instanceof Error ? err.message : '';
+    const detail = (stderrTxt || stdoutTxt || messageTxt || 'Unknown error').trim().slice(-400);
+    throw new Error(`Evaluation failed: ${detail}`, { cause: err });
   }
 
   const lines = stdout
@@ -242,10 +299,13 @@ export async function evaluateAndAddCustomRole(
     .filter((l) => l.startsWith('{'));
   const jsonLine = lines.at(-1);
   if (!jsonLine) {
-    throw new Error(`Evaluator returned no JSON output.${stderr ? ` ${stderr.trim().slice(-240)}` : ''}`);
+    throw new Error(
+      `Evaluator returned no JSON output.${stderr ? ` ${stderr.trim().slice(-240)}` : ''}`,
+    );
   }
 
-  const parsed = JSON.parse(jsonLine) as Partial<CustomRoleEvaluationResult> & { error?: string };
+  const parsedRaw: unknown = JSON.parse(jsonLine);
+  const parsed = v.parse(CustomRoleEvalResponseSchema, parsedRaw);
   if (!parsed.ok || !parsed.savedOption || !parsed.formatted) {
     throw new Error(parsed.error ?? 'Evaluator returned an invalid payload.');
   }

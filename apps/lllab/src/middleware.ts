@@ -1,5 +1,5 @@
 import type { StartMiddleware } from '@solidjs/vite-plugin';
-import { loadManifest } from '$lib/server/manifestLoader';
+import { loadManifest } from '~/lib/server/manifestLoader';
 
 const middleware: StartMiddleware = async (event, next) => {
   const url = new URL(event.request.url);

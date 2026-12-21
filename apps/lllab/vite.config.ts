@@ -3,7 +3,14 @@ import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { defineConfig } from 'vite';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(appDir, '../..');
+
+const extraAllowedDirs = [
+  process.env.LLLAB_DATA_DIR,
+  process.env.LLLAB_AUDIENCE_DATA_DIR,
+  process.env.LLLAB_AUDIENCE_WORKTREE,
+].filter((dir): dir is string => Boolean(dir && dir.trim().length > 0));
 
 export default defineConfig({
   plugins: [
@@ -16,22 +23,19 @@ export default defineConfig({
       },
       ssr: true,
       serverFunctions: true,
+      env: true,
     }),
   ],
   resolve: {
     alias: {
-      $lib: path.resolve(__dirname, 'src/lib'),
+      '~': path.resolve(appDir, 'src'),
     },
   },
   server: {
     port: 4174,
     strictPort: true,
     fs: {
-      allow: [
-        '.',
-        '/Users/mike/.gemini/antigravity/brain/6d3e3685-3aa0-4c5d-b96a-86835ff47971/lllab-data',
-        '/Users/mike/Code/labyrinth-life-audience/data/audience',
-      ],
+      allow: ['.', repoRoot, ...extraAllowedDirs],
     },
   },
   preview: {

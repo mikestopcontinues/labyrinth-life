@@ -1,3 +1,4 @@
+import { useSearchParams } from '@solidjs/router';
 import { ArrowRight } from '@lucide/solid';
 import {
   createDeferred,
@@ -7,29 +8,48 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getFrontierQuery } from '$lib/client/queries';
-import { ConfigDossier } from '$lib/components/ConfigDossier';
-import { ParetoScatter } from '$lib/components/ParetoScatter';
-import { PlateHeader } from '$lib/components/PlateHeader';
-import { ShrinkageDumbbell } from '$lib/components/ShrinkageDumbbell';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getFrontierQuery } from '~/lib/client/queries';
+import { ConfigDossier } from '~/lib/components/ConfigDossier';
+import { ParetoScatter } from '~/lib/components/ParetoScatter';
+import { PlateHeader } from '~/lib/components/PlateHeader';
+import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
 import {
   AUDIENCE_LENSES,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   type AiMetricMode,
   type AudienceLensKey,
-} from '$lib/domain/landscape';
-import { formatAxisValue, isZeroTensionHazard } from '$lib/domain/ruleset';
+} from '~/lib/domain/landscape';
+import { formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import { paths } from '../router';
 import styles from './FrontierPage.module.css';
 
 const STORAGE_KEY = 'lllab-frontier-state-v1';
 
+const AudienceLensSchema = v.picklist([
+  'coalition',
+  'coreBgg',
+  'strategy24p',
+  'social46p',
+  'buyerBgg',
+  'negChurn',
+]);
+
+const FrontierStorageSchema = v.object({
+  excludeZeroTension: v.optional(v.boolean()),
+  aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
+  audienceLens: v.optional(AudienceLensSchema),
+  selectedKey: v.optional(v.string()),
+});
+
 export default function FrontierPage() {
   const data = createDeferred(() => getFrontierQuery());
+  const [searchParams, setSearchParams] = useSearchParams(paths);
 
   const [excludeZeroTension, setExcludeZeroTension] = createSignal(false);
   const [aiMode, setAiMode] = createSignal<AiMetricMode>('eb246');
@@ -39,23 +59,23 @@ export default function FrontierPage() {
 
   onSettled(() => {
     const d = data();
-    const saved = readStorage<{
-      excludeZeroTension?: boolean;
-      aiMode?: AiMetricMode;
-      audienceLens?: AudienceLensKey;
-      selectedKey?: string;
-    } | null>(STORAGE_KEY, null);
+    const saved = readStorage(STORAGE_KEY, v.nullable(FrontierStorageSchema), null);
     if (saved) {
       if (typeof saved.excludeZeroTension === 'boolean') {
         setExcludeZeroTension(saved.excludeZeroTension);
       }
-      if (saved.aiMode === 'eb246' || saved.aiMode === 'eb5' || saved.aiMode === 'raw') {
-        setAiMode(saved.aiMode);
-      }
+      if (saved.aiMode) setAiMode(saved.aiMode);
       if (saved.audienceLens) setAudienceLens(saved.audienceLens);
       if (saved.selectedKey && d.ready && d.records.some((r) => r.key === saved.selectedKey)) {
         setSelectedKey(saved.selectedKey);
       }
+    }
+    if (searchParams.tension === '1') setExcludeZeroTension(true);
+    else if (searchParams.tension === '0') setExcludeZeroTension(false);
+    if (searchParams.ai) setAiMode(searchParams.ai);
+    if (searchParams.lens) setAudienceLens(searchParams.lens);
+    if (searchParams.key && d.ready && d.records.some((r) => r.key === searchParams.key)) {
+      setSelectedKey(searchParams.key);
     }
     setHydrated(true);
   });
@@ -71,6 +91,27 @@ export default function FrontierPage() {
     ({ h, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
+      const nextLens = state.audienceLens === 'coalition' ? undefined : state.audienceLens;
+      const nextAi = state.aiMode === 'eb246' ? undefined : state.aiMode;
+      const nextTension = state.excludeZeroTension ? '1' : undefined;
+      const nextKey = state.selectedKey || undefined;
+      const cur = untrack(() => ({
+        lens: searchParams.lens,
+        ai: searchParams.ai,
+        tension: searchParams.tension,
+        key: searchParams.key,
+      }));
+      if (
+        cur.lens !== nextLens ||
+        cur.ai !== nextAi ||
+        cur.tension !== nextTension ||
+        cur.key !== nextKey
+      ) {
+        setSearchParams(
+          { lens: nextLens, ai: nextAi, tension: nextTension, key: nextKey },
+          { replace: true, scroll: false },
+        );
+      }
     },
   );
 
@@ -120,7 +161,10 @@ export default function FrontierPage() {
 
   return (
     <Show
-      when={data().ready ? data() : false}
+      when={(() => {
+        const cur = data();
+        return cur.ready ? cur : false;
+      })()}
       fallback={
         <section class={`plate ${styles.emptyPlate}`}>
           <span class="eyebrow">Awaiting live data drop</span>
@@ -137,8 +181,7 @@ export default function FrontierPage() {
         </section>
       }
     >
-      {(readyData) => {
-        const d = () => readyData() as Extract<ReturnType<typeof data>, { ready: true }>;
+      {(d) => {
         return (
           <div class={styles.deck}>
             <header class={styles.editorialLead}>
@@ -172,7 +215,10 @@ export default function FrontierPage() {
                         class={styles.sel}
                         aria-label="Audience Y-axis lens"
                         value={audienceLens()}
-                        onChange={(e) => setAudienceLens(e.currentTarget.value as AudienceLensKey)}
+                        onChange={(e) => {
+                          const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
+                          if (parsed.success) setAudienceLens(parsed.output);
+                        }}
                       >
                         <For each={AUDIENCE_LENSES}>
                           {(lens) => <option value={lens.key}>{lens.label}</option>}
@@ -301,9 +347,7 @@ export default function FrontierPage() {
                             <strong>{r.ai.eb246.toFixed(2)}</strong>
                           </td>
                           <td class="num">{r.ai.raw.toFixed(1)}</td>
-                          <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>
-                            {r.ai.avgN}
-                          </td>
+                          <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>{r.ai.avgN}</td>
                           <td class="num">{r.audience.coalition.toFixed(3)}</td>
                           <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
                           <td class="num">{r.ai.ded.toFixed(2)}</td>

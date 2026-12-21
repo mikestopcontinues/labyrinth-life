@@ -26,13 +26,16 @@ import {
   Switch,
   untrack,
 } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getRoleStudioQuery } from '$lib/client/queries';
-import { CardN } from '$lib/components/CardN';
-import { MetricGuideSheet } from '$lib/components/MetricGuideSheet';
-import { POWER_HUES } from '$lib/domain/ruleset';
-import { evaluateAndAddCustomRole, saveRoleExplorerBrowserState } from '$lib/server/rpc';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getRoleStudioQuery } from '~/lib/client/queries';
+import { CardN } from '~/lib/components/CardN';
+import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
+import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
+import { POWER_HUES } from '~/lib/domain/ruleset';
+import { evaluateAndAddCustomRole, saveRoleExplorerBrowserState } from '~/lib/server/rpc';
+import { paths } from '~/router';
 import styles from './RolesPage.module.css';
 
 interface ModelScores {
@@ -190,6 +193,38 @@ const TIER_LABEL: Record<string, string> = {
 
 const STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
+const FilterKeySchema = v.picklist([
+  'all',
+  'writers_room',
+  'queued',
+  'bottom15',
+  'votes4',
+  'votes3',
+  'newly_surfaced',
+  'vindicated',
+  'top_classic',
+]);
+
+const SortKeySchema = v.picklist([
+  'weakest',
+  'strongest',
+  'grok_low',
+  'fable_low',
+  'punch_low',
+  'id',
+]);
+
+const RoleStorageSchema = v.object({
+  filter: v.optional(FilterKeySchema),
+  sort: v.optional(SortKeySchema),
+  query: v.optional(v.string()),
+  viewMode: v.optional(v.picklist(['grid', 'table', 'gradient'])),
+  chosenOption: v.optional(v.record(v.string(), v.number())),
+  chosenFlatName: v.optional(v.record(v.string(), v.string())),
+  customPrint: v.optional(v.record(v.string(), v.string())),
+  queuedMap: v.optional(v.record(v.string(), v.boolean())),
+});
+
 const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
   { key: 'all', label: 'All 120' },
   { key: 'writers_room', label: "Writers' Room" },
@@ -214,35 +249,38 @@ const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
 
 export default function RolesPage() {
   const data = createDeferred(() => getRoleStudioQuery());
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams(paths.sims.roles);
 
-  const roles = createMemo(() => (data().audit?.ranked120 ?? []) as RoleItem[]);
+  const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
   const newlySurfacedIds = createMemo(
     () =>
       new Set(
-        ((data().audit?.newlySurfacedOutsideInitial18 ?? []) as { id: string }[]).map((x) => x.id),
+        parseRecordArray<{ id: string }>(data().audit?.newlySurfacedOutsideInitial18).map(
+          (x) => x.id,
+        ),
       ),
   );
   const vindicatedIds = createMemo(
     () =>
       new Set(
-        ((data().audit?.initial18VindicatedInFullDeck ?? []) as { id: string }[]).map((x) => x.id),
+        parseRecordArray<{ id: string }>(data().audit?.initial18VindicatedInFullDeck).map(
+          (x) => x.id,
+        ),
       ),
   );
-  const writersRoomSummary = createMemo(
-    () => (data().writersRoom?.summary ?? null) as WritersRoomSummary | null,
+  const writersRoomSummary = createMemo(() =>
+    parseRecordObject<WritersRoomSummary>(data().writersRoom?.summary),
   );
   const writersRoomMap = createMemo(() => {
-    const cards = (data().writersRoom?.cards ?? []) as WritersRoomCard[];
+    const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.cards);
     return new Map(cards.map((c) => [c.id, c]));
   });
   const priorClinicMap = createMemo(() => {
-    const cards = (data().writersRoom?.priorClinicCards ?? []) as WritersRoomCard[];
+    const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.priorClinicCards);
     return new Map(cards.map((c) => [c.id, c]));
   });
-  const setGradient = createMemo(
-    () =>
-      (data().setGradient ?? data().writersRoom?.setOptimization ?? null) as SetGradientStudy | null,
+  const setGradient = createMemo(() =>
+    parseRecordObject<SetGradientStudy>(data().setGradient ?? data().writersRoom?.setOptimization),
   );
 
   const [filter, setFilter] = createSignal<FilterKey>('all');
@@ -267,36 +305,23 @@ export default function RolesPage() {
   > | null>(null);
 
   onSettled(() => {
-    const parsed = readStorage<{
-      filter?: FilterKey;
-      sort?: SortKey;
-      query?: string;
-      viewMode?: 'grid' | 'table' | 'gradient';
-      chosenOption?: Record<string, number>;
-      chosenFlatName?: Record<string, string>;
-      customPrint?: Record<string, string>;
-      queuedMap?: Record<string, boolean>;
-    } | null>(STORAGE_KEY, null);
+    const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
     if (parsed) {
       if (parsed.filter) setFilter(parsed.filter);
       if (parsed.sort) setSort(parsed.sort);
       if (typeof parsed.query === 'string') setQuery(parsed.query);
-      if (
-        parsed.viewMode === 'grid' ||
-        parsed.viewMode === 'table' ||
-        parsed.viewMode === 'gradient'
-      ) {
-        setViewMode(parsed.viewMode);
-      }
+      if (parsed.viewMode) setViewMode(parsed.viewMode);
       if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
       if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
       if (parsed.chosenFlatName) setChosenFlatName(parsed.chosenFlatName);
       if (parsed.customPrint) setCustomPrint(parsed.customPrint);
     }
 
-    const focus = searchParams.focus;
-    if (typeof focus === 'string' && focus.length > 0) {
-      setQuery(focus);
+    if (searchParams.filter) setFilter(searchParams.filter);
+    if (searchParams.sort) setSort(searchParams.sort);
+    if (searchParams.view) setViewMode(searchParams.view);
+    if (searchParams.focus && searchParams.focus.length > 0) {
+      setQuery(searchParams.focus);
     }
     setHydratedStorage(true);
   });
@@ -316,6 +341,27 @@ export default function RolesPage() {
     ({ h, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
+      const nextFilter = state.filter === 'all' ? undefined : state.filter;
+      const nextSort = state.sort === 'weakest' ? undefined : state.sort;
+      const nextView = state.viewMode === 'grid' ? undefined : state.viewMode;
+      const nextFocus = state.query.trim() || undefined;
+      const cur = untrack(() => ({
+        filter: searchParams.filter,
+        sort: searchParams.sort,
+        view: searchParams.view,
+        focus: searchParams.focus,
+      }));
+      if (
+        cur.filter !== nextFilter ||
+        cur.sort !== nextSort ||
+        cur.view !== nextView ||
+        cur.focus !== nextFocus
+      ) {
+        setSearchParams(
+          { filter: nextFilter, sort: nextSort, view: nextView, focus: nextFocus },
+          { replace: true, scroll: false },
+        );
+      }
     },
   );
 
@@ -480,7 +526,12 @@ export default function RolesPage() {
       const byNum = allOpts.find((o) => o.optionNumber === optNum);
       if (byNum) return byNum;
     }
-    return allOpts.find((o) => o.isOriginal) ?? allOpts.find((o) => o.optionNumber === 1) ?? allOpts[0] ?? null;
+    return (
+      allOpts.find((o) => o.isOriginal) ??
+      allOpts.find((o) => o.optionNumber === 1) ??
+      allOpts[0] ??
+      null
+    );
   }
 
   function activeText(r: RoleItem): string {
@@ -625,6 +676,10 @@ export default function RolesPage() {
           return sa.punch - sb.punch || sa.comp - sb.comp;
         case 'id':
           return a.id.localeCompare(b.id);
+        default: {
+          const exhaustive: never = s;
+          return exhaustive;
+        }
       }
     });
     return sorted;
@@ -766,7 +821,10 @@ export default function RolesPage() {
               class={styles.sel}
               aria-label="Sort roles"
               value={sort()}
-              onChange={(e) => handleSortChange(e.currentTarget.value as SortKey)}
+              onChange={(e) => {
+                const parsed = v.safeParse(SortKeySchema, e.currentTarget.value);
+                if (parsed.success) handleSortChange(parsed.output);
+              }}
             >
               <option value="weakest">Weakest first (#120 → #1)</option>
               <option value="strongest">Strongest first (#1 → #120)</option>
@@ -903,7 +961,7 @@ export default function RolesPage() {
                                 const distAfter = optB()!.empiricalDistributions?.[axis] ?? {};
                                 const prior = sg().priors?.[axis] ?? {};
                                 return Object.entries(distAfter)
-                                  .sort((a, b) => b[1] - a[1])
+                                  .toSorted((a, b) => b[1] - a[1])
                                   .slice(0, 4)
                                   .map(
                                     ([cat, share]) =>
@@ -1111,8 +1169,7 @@ export default function RolesPage() {
                     merged.sort(
                       (a, b) =>
                         (b.composite100 ?? r.deckComposite100) -
-                          (a.composite100 ?? r.deckComposite100) ||
-                        a.optionNumber - b.optionNumber,
+                          (a.composite100 ?? r.deckComposite100) || a.optionNumber - b.optionNumber,
                     );
                     return merged.map((opt, idx) => ({ opt, displayRank: idx + 1 }));
                   });
@@ -1218,9 +1275,7 @@ export default function RolesPage() {
                   const canEvaluate = () => !isEvaluating() && hasModifiedText();
 
                   return (
-                    <article
-                      class={cx('plate', styles.roleCard, queued() && styles.isQueued)}
-                    >
+                    <article class={cx('plate', styles.roleCard, queued() && styles.isQueued)}>
                       <header class={styles.rcHead}>
                         <div class={styles.rcIdRow}>
                           <span class={`mono ${styles.rcRank}`}>
@@ -1275,9 +1330,7 @@ export default function RolesPage() {
                               Comp <strong>{activeComp().toFixed(1)}</strong>
                               <Show when={activeDelta() !== undefined}>
                                 {' '}
-                                <span
-                                  class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}
-                                >
+                                <span class={activeDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
                                   ({activeDelta()! >= 0 ? '+' : ''}
                                   {activeDelta()!.toFixed(1)})
                                 </span>
@@ -1372,11 +1425,7 @@ export default function RolesPage() {
                               </label>
                               <button
                                 type="button"
-                                class={cx(
-                                  'btn',
-                                  styles.evalBtn,
-                                  canEvaluate() && 'btn-active',
-                                )}
+                                class={cx('btn', styles.evalBtn, canEvaluate() && 'btn-active')}
                                 disabled={!canEvaluate()}
                                 title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
                                 onClick={() => void handleEvaluateCustom(r)}
@@ -1390,11 +1439,7 @@ export default function RolesPage() {
                                     </>
                                   }
                                 >
-                                  <LoaderCircle
-                                    size={11}
-                                    strokeWidth={2}
-                                    class={styles.spinIcon}
-                                  />
+                                  <LoaderCircle size={11} strokeWidth={2} class={styles.spinIcon} />
                                   <span>Evaluating 5 models…</span>
                                 </Show>
                               </button>
@@ -1407,7 +1452,11 @@ export default function RolesPage() {
                               value={liveText()}
                               onInput={(e) => updateCustomText(r.id, e.currentTarget.value)}
                               onKeyDown={(e) => {
-                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canEvaluate()) {
+                                if (
+                                  (e.metaKey || e.ctrlKey) &&
+                                  e.key === 'Enter' &&
+                                  canEvaluate()
+                                ) {
                                   e.preventDefault();
                                   void handleEvaluateCustom(r);
                                 }
@@ -1459,11 +1508,7 @@ export default function RolesPage() {
         </Switch>
       </div>
 
-      <MetricGuideSheet
-        open={guideOpen()}
-        onOpenChange={setGuideOpen}
-        focusGroup="roles"
-      />
+      <MetricGuideSheet open={guideOpen()} onOpenChange={setGuideOpen} focusGroup="roles" />
 
       <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>
         <Dialog.Portal>

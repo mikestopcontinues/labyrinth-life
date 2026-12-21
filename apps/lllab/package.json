@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --port 4174",
     "type": "tsc --noEmit",
-    "check": "tsc --noEmit",
+    "check": "vp check .",
     "test": "vitest run"
   },
   "dependencies": {
@@ -18,13 +18,13 @@
     "@solidjs/web": "^2.0.6",
     "echarts": "^6.1.0",
     "solid-js": "^2.0.6",
-    "valibot": "^1.1.0"
+    "valibot": "1.6.0"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/node": "^22.13.10",
-    "typescript": "^5.8.2",
+    "typescript": "7.1.2",
     "vite": "^8.4.1",
-    "vitest": "^3.0.9"
+    "vitest": "5.1.2"
   }
 }

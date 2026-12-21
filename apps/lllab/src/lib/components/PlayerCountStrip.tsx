@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
-import { verdictLabel } from '$lib/domain/cohorts';
-import { PLAYER_COUNT_COLORS } from '$lib/domain/ruleset';
-import type { JointRecord } from '$lib/domain/schemas';
+import { verdictLabel } from '~/lib/domain/cohorts';
+import { PLAYER_COUNT_COLORS } from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
 import styles from './PlayerCountStrip.module.css';
 
 export interface PlayerCountStripProps {
@@ -11,9 +11,7 @@ export interface PlayerCountStripProps {
 
 export function PlayerCountStrip(props: PlayerCountStripProps) {
   const cellByP = createMemo(() => new Map(props.record.cells.map((c) => [c.p, c])));
-  const baseCellByP = createMemo(
-    () => new Map((props.baseline?.cells ?? []).map((c) => [c.p, c])),
-  );
+  const baseCellByP = createMemo(() => new Map((props.baseline?.cells ?? []).map((c) => [c.p, c])));
 
   return (
     <div class={styles.pstrip}>
@@ -51,14 +49,8 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
                 aria-label={`${row.p} players: ${row.best.toFixed(0)}% best, ${row.rec.toFixed(0)}% recommended, ${row.notRec.toFixed(0)}% not recommended`}
                 title={`Best ${row.best.toFixed(1)}% · Rec ${row.rec.toFixed(1)}% · Not Rec ${row.notRec.toFixed(1)}%`}
               >
-                <span
-                  class={`${styles.seg} ${styles.segBest}`}
-                  style={{ width: `${row.best}%` }}
-                />
-                <span
-                  class={`${styles.seg} ${styles.segRec}`}
-                  style={{ width: `${row.rec}%` }}
-                />
+                <span class={`${styles.seg} ${styles.segBest}`} style={{ width: `${row.best}%` }} />
+                <span class={`${styles.seg} ${styles.segRec}`} style={{ width: `${row.rec}%` }} />
                 <span
                   class={`${styles.seg} ${styles.segNot}`}
                   style={{ width: `${row.notRec}%` }}
@@ -72,9 +64,7 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
                   {(c) => (
                     <>
                       {c().pm.toFixed(1)}
-                      <Show
-                        when={delta() !== null && Math.abs(delta()!) >= 0.1}
-                      >
+                      <Show when={delta() !== null && Math.abs(delta()!) >= 0.1}>
                         {' '}
                         <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
                           ({delta()! > 0 ? '+' : '−'}

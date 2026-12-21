@@ -1,5 +1,6 @@
+import 'server-only';
 import * as v from 'valibot';
-import { JointDatasetSchema, type JointDataset } from '$lib/domain/schemas';
+import { JointDatasetSchema, type JointDataset } from '~/lib/domain/schemas';
 import { getDataDir, readCachedJson, safeResolve } from './dataRoot';
 
 export const JOINT_FILENAME = 'v7-joint-rules-audience.json';

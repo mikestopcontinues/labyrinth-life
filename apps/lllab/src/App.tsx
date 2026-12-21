@@ -1,19 +1,13 @@
 import { useLocation, useNavigate } from '@solidjs/router';
 import { Menu } from '@lucide/solid';
-import {
-  createDeferred,
-  createEffect,
-  createSignal,
-  Loading,
-  onSettled,
-  untrack,
-} from 'solid-js';
+import { createDeferred, createEffect, createSignal, Loading, onSettled, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { liveSync } from '$lib/client/liveSync';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getManifestQuery } from '$lib/client/queries';
-import { MetricGuideSheet } from '$lib/components/MetricGuideSheet';
-import { Sidebar } from '$lib/components/Sidebar';
+import * as v from 'valibot';
+import { liveSync } from '~/lib/client/liveSync';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getManifestQuery } from '~/lib/client/queries';
+import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
+import { Sidebar } from '~/lib/components/Sidebar';
 import './app.css';
 import styles from './App.module.css';
 import { Router } from './router';
@@ -32,14 +26,24 @@ function AppShell(props: { children?: JSX.Element }) {
   const [restored, setRestored] = createSignal(false);
 
   onSettled(() => {
-    setSidebarCollapsed(readStorage<boolean>(SIDEBAR_KEY, false));
+    setSidebarCollapsed(readStorage(SIDEBAR_KEY, v.boolean(), false));
     setRestored(true);
 
     const current = window.location.pathname + window.location.search;
     const navEntries = performance.getEntriesByType('navigation');
-    const navType = (navEntries[0] as PerformanceNavigationTiming | undefined)?.type;
-    const saved = readStorage<string | null>(LAST_ROUTE_KEY, null);
-    if (navType === 'reload' && current === '/' && saved && saved !== '/' && saved.startsWith('/')) {
+    const navEntry = navEntries[0];
+    const navType =
+      navEntry && 'type' in navEntry && typeof navEntry.type === 'string'
+        ? navEntry.type
+        : undefined;
+    const saved = readStorage(LAST_ROUTE_KEY, v.nullable(v.string()), null);
+    if (
+      navType === 'reload' &&
+      current === '/' &&
+      saved &&
+      saved !== '/' &&
+      saved.startsWith('/')
+    ) {
       navigate(saved, { replace: true });
     }
   });

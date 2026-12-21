@@ -1,6 +1,6 @@
 import { createDeferred, createMemo, For, Show } from 'solid-js';
-import { getLoopsQuery } from '$lib/client/queries';
-import { PlateHeader } from '$lib/components/PlateHeader';
+import { getLoopsQuery } from '~/lib/client/queries';
+import { PlateHeader } from '~/lib/components/PlateHeader';
 import { paths } from '../router';
 import styles from './LoopsPage.module.css';
 
@@ -9,7 +9,7 @@ export default function LoopsPage() {
 
   const sortedLoops = createMemo(() => {
     const loops = data().loops;
-    return loops ? [...loops.loops].sort((a, b) => b.loop - a.loop) : [];
+    return loops ? loops.loops.toSorted((a, b) => b.loop - a.loop) : [];
   });
 
   return (
@@ -86,10 +86,7 @@ export default function LoopsPage() {
       </Show>
 
       <section class="plate">
-        <PlateHeader
-          title="Files currently served from lllab-data/"
-          caption={data().dataDir}
-        />
+        <PlateHeader title="Files currently served from lllab-data/" caption={data().dataDir} />
         <div class={styles.tblScroll}>
           <table class="ledger">
             <thead>

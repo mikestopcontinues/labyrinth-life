@@ -1,8 +1,8 @@
 import { createMemo, For, Show } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import type { DeltaMetricKey, DialLadderRow } from '$lib/domain/landscape';
-import { formatSigned } from '$lib/domain/landscape';
-import { formatCompactAxisValue } from '$lib/domain/ruleset';
+import { cx } from '~/lib/client/cx';
+import type { DeltaMetricKey, DialLadderRow } from '~/lib/domain/landscape';
+import { formatSigned } from '~/lib/domain/landscape';
+import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import styles from './DialLadder.module.css';
 
 export interface DialLadderProps {
@@ -39,16 +39,14 @@ export function DialLadder(props: DialLadderProps) {
     const pts = values
       .filter((v) => !v.isCurrent && v.observed && v.delta !== null)
       .map((v) => ({ val: v.value, x: xPct(v.delta!) }))
-      .sort((a, b) => a.x - b.x);
+      .toSorted((a, b) => a.x - b.x);
     const out = new Map<string, number>();
     const placed: { x: number; y: number }[] = [];
     const lanes = [0, -9, 9, -15, 15];
     for (const p of pts) {
       let chosen = 0;
       for (const lane of lanes) {
-        const collision = placed.some(
-          (q) => Math.abs(q.x - p.x) < 3.6 && Math.abs(q.y - lane) < 6,
-        );
+        const collision = placed.some((q) => Math.abs(q.x - p.x) < 3.6 && Math.abs(q.y - lane) < 6);
         if (!collision) {
           chosen = lane;
           break;
@@ -98,6 +96,10 @@ export function DialLadder(props: DialLadderProps) {
                 return be.dTeach;
               case 'jointScore':
                 return be.dJoint;
+              default: {
+                const exhaustive: never = props.metric;
+                return exhaustive;
+              }
             }
           };
 
@@ -123,10 +125,7 @@ export function DialLadder(props: DialLadderProps) {
                 <div class={styles.zeroLine} />
 
                 <Show when={missingCount > 0}>
-                  <span
-                    class={styles.unsimTicks}
-                    aria-label={`${missingCount} unsimulated values`}
-                  >
+                  <span class={styles.unsimTicks} aria-label={`${missingCount} unsimulated values`}>
                     <For each={row.values.filter((v) => !v.observed)}>
                       {(mv) => (
                         <i
@@ -146,7 +145,9 @@ export function DialLadder(props: DialLadderProps) {
 
                 <For each={row.values}>
                   {(item) => (
-                    <Show when={!item.isCurrent && item.observed && item.record && item.delta !== null}>
+                    <Show
+                      when={!item.isCurrent && item.observed && item.record && item.delta !== null}
+                    >
                       {(() => {
                         const delta = item.delta!;
                         const rec = item.record!;
@@ -205,8 +206,12 @@ export function DialLadder(props: DialLadderProps) {
                       <span
                         class={cx(
                           'mono',
-                          isPositiveDelta(bestDelta()) && Math.abs(bestDelta()) > 0.001 && 'delta-pos',
-                          !isPositiveDelta(bestDelta()) && Math.abs(bestDelta()) > 0.001 && 'delta-neg',
+                          isPositiveDelta(bestDelta()) &&
+                            Math.abs(bestDelta()) > 0.001 &&
+                            'delta-pos',
+                          !isPositiveDelta(bestDelta()) &&
+                            Math.abs(bestDelta()) > 0.001 &&
+                            'delta-neg',
                         )}
                       >
                         {formatSigned(bestDelta(), decimals())}

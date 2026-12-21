@@ -1,15 +1,19 @@
-export function readStorage<T>(key: string, fallback: T): T {
+import * as v from 'valibot';
+
+export function readStorage<T>(key: string, schema: v.GenericSchema<unknown, T>, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
   try {
     const raw = localStorage.getItem(key);
     if (raw === null) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed: unknown = JSON.parse(raw);
+    const result = v.safeParse(schema, parsed);
+    return result.success ? result.output : fallback;
   } catch {
     return fallback;
   }
 }
 
-export function writeStorage<T>(key: string, value: T): void {
+export function writeStorage(key: string, value: unknown): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(key, JSON.stringify(value));

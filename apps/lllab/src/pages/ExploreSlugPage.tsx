@@ -1,8 +1,8 @@
 import { useParams } from '@solidjs/router';
 import { ArrowLeft } from '@lucide/solid';
 import { createDeferred, For, Show } from 'solid-js';
-import { getDynamicPageQuery } from '$lib/client/queries';
-import { DynamicBlock } from '$lib/components/DynamicBlock';
+import { getDynamicPageQuery } from '~/lib/client/queries';
+import { DynamicBlock } from '~/lib/components/DynamicBlock';
 import { paths } from '../router';
 import styles from './ExplorePage.module.css';
 

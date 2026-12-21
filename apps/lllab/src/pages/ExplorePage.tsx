@@ -1,7 +1,7 @@
 import { ArrowRight } from '@lucide/solid';
 import { createDeferred, For, Show } from 'solid-js';
-import { getManifestQuery } from '$lib/client/queries';
-import { PlateHeader } from '$lib/components/PlateHeader';
+import { getManifestQuery } from '~/lib/client/queries';
+import { PlateHeader } from '~/lib/components/PlateHeader';
 import { paths } from '../router';
 import styles from './ExplorePage.module.css';
 
@@ -47,9 +47,9 @@ export default function ExplorePage() {
           fallback={
             <div class={styles.emptyPages}>
               <p class="prose-muted">
-                No custom peer pages have been dropped into <code>lllab-data/pages/</code> yet.
-                Both <strong>Labyrinth Life Rules</strong> and <strong>Labyrinth Life Sims</strong>{' '}
-                can publish declarative plates using the schema below — or request dedicated Solid
+                No custom peer pages have been dropped into <code>lllab-data/pages/</code> yet. Both{' '}
+                <strong>Labyrinth Life Rules</strong> and <strong>Labyrinth Life Sims</strong> can
+                publish declarative plates using the schema below — or request dedicated Solid
                 components for bespoke interactions.
               </p>
             </div>

@@ -107,7 +107,8 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Sanctuary scope',
     shortLabel: 'Sanc scope',
     group: 'powers',
-    description: 'What Sanctuary shields: perimeter only, self + perimeter, or perimeter + inhabitants.',
+    description:
+      'What Sanctuary shields: perimeter only, self + perimeter, or perimeter + inhabitants.',
   },
   {
     key: 'command',
@@ -215,11 +216,7 @@ export function extractTargetLadderFromKey(recordKey?: string): string | null {
   return match?.[1] ? match[1] : null;
 }
 
-export function readAxisValue(
-  axes: ConfigAxes,
-  key: EditableAxisKey,
-  recordKey?: string,
-): string {
+export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?: string): string {
   switch (key) {
     case 'board':
       return axes.board;
@@ -247,6 +244,10 @@ export function readAxisValue(
       const ladder = extractTargetLadderFromKey(recordKey);
       if (ladder) return ladder;
       return String(axes.target_offset ?? 0);
+    }
+    default: {
+      const exhaustive: never = key;
+      return exhaustive;
     }
   }
 }
@@ -339,7 +340,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     direction: 'Higher is better',
     plainEnglish:
       'Empirical-Bayes shrunk balance score across 2P, 4P, and 6P (mean of Skill, Pacing, Arc, and Fairness). Pulls noisy low-N peaks toward the prior mean.',
-    caveat: 'Always rank by EB246, not raw score, so N=24 waves cannot masquerade as N=180 winners.',
+    caveat:
+      'Always rank by EB246, not raw score, so N=24 waves cannot masquerade as N=180 winners.',
   },
   {
     key: 'eb5',
@@ -365,7 +367,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'evidence',
     unit: 'games/match',
     direction: 'Higher = tighter CI',
-    plainEnglish: 'Mean paired CRN games per match cell. N ≤ 36 is marked unconfirmed; W3 finalists run at N=180.',
+    plainEnglish:
+      'Mean paired CRN games per match cell. N ≤ 36 is marked unconfirmed; W3 finalists run at N=180.',
   },
   {
     key: 'skill',
@@ -373,7 +376,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
-    plainEnglish: 'Rewards playing smarter: combines Expert vs. Club AI rank lift and search-depth advantage on identical deals.',
+    plainEnglish:
+      'Rewards playing smarter: combines Expert vs. Club AI rank lift and search-depth advantage on identical deals.',
   },
   {
     key: 'pacing',
@@ -381,7 +385,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
-    plainEnglish: 'Targets crisp ~30–48 turn duration with bounded p95 tail length and near-zero Sudden Death.',
+    plainEnglish:
+      'Targets crisp ~30–48 turn duration with bounded p95 tail length and near-zero Sudden Death.',
   },
   {
     key: 'arc',
@@ -389,7 +394,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
-    plainEnglish: 'Measures late lead changes, contested second-half games, and close runner-up margins.',
+    plainEnglish:
+      'Measures late lead changes, contested second-half games, and close runner-up margins.',
   },
   {
     key: 'fairness',
@@ -397,7 +403,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'ai',
     unit: '0–100',
     direction: 'Higher is better',
-    plainEnglish: 'Equal seat win chances, all 16 powers remaining playable, and low pure-grief turns.',
+    plainEnglish:
+      'Equal seat win chances, all 16 powers remaining playable, and low pure-grief turns.',
   },
   {
     key: 'lossPct',
@@ -413,8 +420,10 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'ai',
     unit: 'per 100 turns',
     direction: 'Ideal: 0.00',
-    plainEnglish: 'How often players deliberately ram 0-point dead-end walls to abort a risky walk.',
-    caveat: 'Mismatch-only lets players dodge ~1.0/100t without paying a penalty in the current audience model.',
+    plainEnglish:
+      'How often players deliberately ram 0-point dead-end walls to abort a risky walk.',
+    caveat:
+      'Mismatch-only lets players dodge ~1.0/100t without paying a penalty in the current audience model.',
   },
   {
     key: 'vl',
@@ -430,8 +439,10 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'audience',
     unit: '1–10 BGG',
     direction: 'Higher is better',
-    plainEnglish: 'Weighted expected BoardGameGeek rating across the addressable player coalition from telemetryBridge.',
-    caveat: 'Zero-stakes and void-only rulesets float high until a tension floor is added to Loop 1 calibration.',
+    plainEnglish:
+      'Weighted expected BoardGameGeek rating across the addressable player coalition from telemetryBridge.',
+    caveat:
+      'Zero-stakes and void-only rulesets float high until a tension floor is added to Loop 1 calibration.',
   },
   {
     key: 'lossAversion',
@@ -439,7 +450,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'audience',
     unit: '0–0.85',
     direction: 'Lower = kinder',
-    plainEnglish: 'Kahneman–Tversky (λ=2.25) asymmetric penalty from point deductions, involuntary pushes, and below-zero scores.',
+    plainEnglish:
+      'Kahneman–Tversky (λ=2.25) asymmetric penalty from point deductions, involuntary pushes, and below-zero scores.',
   },
   {
     key: 'teachMin',
@@ -447,7 +459,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'audience',
     unit: 'minutes',
     direction: 'Lower = easier entry',
-    plainEnglish: 'Modelled rules explanation time driven by active powers, turn-order choice, distinct penalty magnitudes, and exceptions.',
+    plainEnglish:
+      'Modelled rules explanation time driven by active powers, turn-order choice, distinct penalty magnitudes, and exceptions.',
   },
   {
     key: 'churnPct',
@@ -463,7 +476,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'audience',
     unit: '0–100',
     direction: 'Reference only',
-    plainEnglish: 'Composite combining 2P/4P/6P AI EB246 and normalized BGG Coalition scores. Never treat it as the sole truth — inspect both axes independently.',
+    plainEnglish:
+      'Composite combining 2P/4P/6P AI EB246 and normalized BGG Coalition scores. Never treat it as the sole truth — inspect both axes independently.',
   },
   {
     key: 'jointScore5p',
@@ -471,7 +485,8 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     group: 'audience',
     unit: '0–100',
     direction: 'Reference only',
-    plainEnglish: 'All-5-player-count composite combining EB5 (2P–6P) with normalized BGG Coalition score for champions evaluated across all five player counts.',
+    plainEnglish:
+      'All-5-player-count composite combining EB5 (2P–6P) with normalized BGG Coalition score for champions evaluated across all five player counts.',
   },
   {
     key: 'role_comp',

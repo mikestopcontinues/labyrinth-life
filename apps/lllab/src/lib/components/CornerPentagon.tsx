@@ -1,6 +1,6 @@
 import { createMemo, Show } from 'solid-js';
-import { computeCardNLayoutMetrics } from '$lib/domain/cardLayout';
-import { CANONICAL_POWER_META } from '$lib/domain/cardTheme';
+import { computeCardNLayoutMetrics } from '~/lib/domain/cardLayout';
+import { CANONICAL_POWER_META } from '~/lib/domain/cardTheme';
 import styles from './CardN.module.css';
 
 export interface CornerPentagonProps {

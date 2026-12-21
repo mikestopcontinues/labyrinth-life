@@ -1,3 +1,4 @@
+import 'server-only';
 import path from 'node:path';
 import * as v from 'valibot';
 import {
@@ -6,7 +7,7 @@ import {
   type DynamicPageSpec,
   type ManifestDataset,
   type ManifestPage,
-} from '$lib/domain/schemas';
+} from '~/lib/domain/schemas';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
 
 export interface ResolvedManifest {
@@ -77,22 +78,24 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   for (const p of manifestRes?.data.pages ?? []) {
     pagesMap.set(p.slug, p);
   }
-  for (const pf of pageFiles) {
-    const slug = pf.name.replace(/\.json$/, '');
-    if (pagesMap.has(slug)) continue;
-    const full = safeResolve(path.join(dir, 'pages'), pf.name);
-    const loaded = full
-      ? await readCachedJson(full, (raw) => v.parse(DynamicPageSpecSchema, raw))
-      : null;
-    if (loaded) {
-      pagesMap.set(slug, {
-        slug: loaded.data.slug,
-        title: loaded.data.title,
-        owner: loaded.data.owner,
-        summary: loaded.data.lead,
-        specFile: `pages/${pf.name}`,
-      });
-    }
+  const missingPageFiles = pageFiles.filter((pf) => !pagesMap.has(pf.name.replace(/\.json$/, '')));
+  const loadedPages = await Promise.all(
+    missingPageFiles.map(async (pf) => {
+      const full = safeResolve(path.join(dir, 'pages'), pf.name);
+      if (!full) return null;
+      const loaded = await readCachedJson(full, (raw) => v.parse(DynamicPageSpecSchema, raw));
+      return loaded ? { pf, spec: loaded.data } : null;
+    }),
+  );
+  for (const item of loadedPages) {
+    if (!item) continue;
+    pagesMap.set(item.pf.name.replace(/\.json$/, ''), {
+      slug: item.spec.slug,
+      title: item.spec.title,
+      owner: item.spec.owner,
+      summary: item.spec.lead,
+      specFile: `pages/${item.pf.name}`,
+    });
   }
 
   const fingerprintParts = [
@@ -105,7 +108,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const latestMtime =
     [...rootFiles, ...audienceFiles, ...pageFiles]
       .map((f) => f.mtimeIso)
-      .sort()
+      .toSorted()
       .at(-1) ?? null;
 
   return {

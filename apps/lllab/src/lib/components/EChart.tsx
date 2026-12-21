@@ -17,7 +17,7 @@ export function EChart(props: EChartProps) {
   createEffect(
     () => host(),
     (el) => {
-      if (!el || typeof window === 'undefined') return;
+      if (!el || typeof window === 'undefined') return undefined;
       let disposed = false;
       let instance: ECharts | null = null;
       let ro: ResizeObserver | null = null;

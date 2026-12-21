@@ -3,8 +3,8 @@ import {
   buildCardCorridorSvgData,
   computeCardNLayoutMetrics,
   type TileType,
-} from '$lib/domain/cardLayout';
-import { CANONICAL_POWER_META, corridorsForKey } from '$lib/domain/cardTheme';
+} from '~/lib/domain/cardLayout';
+import { CANONICAL_POWER_META, corridorsForKey } from '~/lib/domain/cardTheme';
 import styles from './CardN.module.css';
 
 export interface CardNProps {
@@ -72,9 +72,7 @@ export function CardN(props: CardNProps) {
         <path d={layout().innerMaskPath} fill="#ffffff" />
 
         <g clip-path={`url(#cn-in-${safeId()})`}>
-          <For each={tileData().paths}>
-            {(d) => <path d={d} fill="oklch(66% 0.005 180)" />}
-          </For>
+          <For each={tileData().paths}>{(d) => <path d={d} fill="oklch(66% 0.005 180)" />}</For>
 
           <For each={tileData().allWhiteLines}>
             {(seg) => (
@@ -102,7 +100,10 @@ export function CardN(props: CardNProps) {
             {(line, idx) => (
               <text
                 x="0"
-                y={(idx() - (lines().length - 1) / 2) * layout().roleLineHeight + layout().roleBaselineShift}
+                y={
+                  (idx() - (lines().length - 1) / 2) * layout().roleLineHeight +
+                  layout().roleBaselineShift
+                }
                 fill="#000000"
                 text-anchor="middle"
                 font-family={FONT}

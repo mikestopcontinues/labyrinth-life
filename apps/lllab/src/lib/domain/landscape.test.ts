@@ -112,7 +112,7 @@ describe('landscape domain analytics', () => {
   it('finds exact observed 1-edit neighbors and skips multi-axis jumps', () => {
     const idx = buildLandscapeIndex(sample);
     const edges = getOneEditNeighbors(idx, sample[0]!);
-    expect(edges.map((e) => e.target.key).sort()).toEqual(['pm9', 'rico', 'zero']);
+    expect(edges.map((e) => e.target.key).toSorted()).toEqual(['pm9', 'rico', 'zero']);
     const rico = edges.find((e) => e.target.key === 'rico')!;
     expect(rico.axis).toBe('hazard_move');
     expect(rico.dEb).toBeCloseTo(0.8);
@@ -146,7 +146,13 @@ describe('landscape domain analytics', () => {
   it('detects local EB246 peaks and diffs changed axes', () => {
     const rich = [
       ...sample,
-      makeRecord({ key: 'rico-pm9', board: 'pm9', hazard_move: 'ricochet', eb246: 81.5, coalition: 7.7 }),
+      makeRecord({
+        key: 'rico-pm9',
+        board: 'pm9',
+        hazard_move: 'ricochet',
+        eb246: 81.5,
+        coalition: 7.7,
+      }),
     ];
     const idx = buildLandscapeIndex(rich);
     const peaks = findEbPeaks(rich, idx, 10);
@@ -159,9 +165,21 @@ describe('landscape domain analytics', () => {
   });
 
   it('distinguishes custom -to- target ladders from numeric target_offset=0 as 1-edit neighbors', () => {
-    const t0 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0', eb246: 80.5, coalition: 7.72 });
-    const t191714 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p14', eb246: 81.2, coalition: 7.75 });
-    const t191715 = makeRecord({ key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p15', eb246: 82.3, coalition: 7.78 });
+    const t0 = makeRecord({
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0',
+      eb246: 80.5,
+      coalition: 7.72,
+    });
+    const t191714 = makeRecord({
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p14',
+      eb246: 81.2,
+      coalition: 7.75,
+    });
+    const t191715 = makeRecord({
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p15',
+      eb246: 82.3,
+      coalition: 7.78,
+    });
     const idx = buildLandscapeIndex([t0, t191714, t191715]);
     expect(idx.axisDomain.get('target_offset')).toEqual(['0', '2p19-4p17-6p14', '2p19-4p17-6p15']);
     const edges = getOneEditNeighbors(idx, t0);
@@ -175,8 +193,8 @@ describe('landscape domain analytics', () => {
   it('surfaces eb5 and jointScore5p when all 5 player counts exist while falling back cleanly on 3-count configs', () => {
     const c3 = makeRecord({ key: 'c3', eb246: 84.0, coalition: 7.78 });
     const c5: JointRecord = {
-      ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.80 }),
-      ai: { ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.80 }).ai, eb5: 86.28 },
+      ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.8 }),
+      ai: { ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.8 }).ai, eb5: 86.28 },
       jointScore5p: 90.71,
       cells: [2, 3, 4, 5, 6].map((p) => ({
         p,

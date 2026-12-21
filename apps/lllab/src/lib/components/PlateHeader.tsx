@@ -24,9 +24,7 @@ export function PlateHeader(props: PlateHeaderProps) {
           </Show>
           {props.title}
         </h2>
-        <Show when={props.caption}>
-          {(cap) => <p class={styles.plateCaption}>{cap()}</p>}
-        </Show>
+        <Show when={props.caption}>{(cap) => <p class={styles.plateCaption}>{cap()}</p>}</Show>
       </div>
       <Show when={props.controls}>
         {(ctrl) => <div class={styles.plateControls}>{ctrl()}</div>}

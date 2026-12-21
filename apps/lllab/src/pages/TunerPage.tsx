@@ -7,17 +7,19 @@ import {
   For,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
-import { cx } from '$lib/client/cx';
-import { readStorage, writeStorage } from '$lib/client/persisted';
-import { getTunerQuery } from '$lib/client/queries';
-import { ConfigDossier } from '$lib/components/ConfigDossier';
-import { DialLadder } from '$lib/components/DialLadder';
-import { LedgerTable } from '$lib/components/LedgerTable';
-import { NeighborhoodTable } from '$lib/components/NeighborhoodTable';
-import { ParetoScatter } from '$lib/components/ParetoScatter';
-import { PlateHeader } from '$lib/components/PlateHeader';
-import { RulesetSentence } from '$lib/components/RulesetSentence';
+import * as v from 'valibot';
+import { cx } from '~/lib/client/cx';
+import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { getTunerQuery } from '~/lib/client/queries';
+import { ConfigDossier } from '~/lib/components/ConfigDossier';
+import { DialLadder } from '~/lib/components/DialLadder';
+import { LedgerTable } from '~/lib/components/LedgerTable';
+import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
+import { ParetoScatter } from '~/lib/components/ParetoScatter';
+import { PlateHeader } from '~/lib/components/PlateHeader';
+import { RulesetSentence } from '~/lib/components/RulesetSentence';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,
@@ -33,10 +35,45 @@ import {
   type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
-} from '$lib/domain/landscape';
+} from '~/lib/domain/landscape';
+import { paths } from '~/router';
 import styles from './TunerPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
+
+const AudienceLensSchema = v.picklist([
+  'coalition',
+  'coreBgg',
+  'strategy24p',
+  'social46p',
+  'buyerBgg',
+  'negChurn',
+]);
+
+const BoardSearchSchema = v.picklist(['open', 'pm18', 'pm9', 'pm0']);
+const TurnSearchSchema = v.picklist(['choice', 'play-move-power', 'move-first']);
+
+const TunerStorageSchema = v.object({
+  selectedKey: v.optional(v.string()),
+  baselineKey: v.optional(v.nullable(v.string())),
+  history: v.optional(v.array(v.string())),
+  deltaMetric: v.optional(
+    v.picklist(['eb246', 'eb5', 'raw', 'coalition', 'lossPct', 'teachMin', 'jointScore']),
+  ),
+  audienceLens: v.optional(AudienceLensSchema),
+  aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
+  filter: v.optional(
+    v.object({
+      requireCoherent: v.optional(v.boolean()),
+      requireGatePass: v.optional(v.boolean()),
+      excludeZeroTension: v.optional(v.boolean()),
+      maxDeadEndDodge: v.optional(v.nullable(v.number())),
+      boardFilter: v.optional(v.string()),
+      turnOrderFilter: v.optional(v.string()),
+      minAvgN: v.optional(v.number()),
+    }),
+  ),
+});
 
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
   { key: 'eb246', label: 'ΔEB246' },
@@ -49,7 +86,7 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
 
 export default function TunerPage() {
   const data = createDeferred(() => getTunerQuery());
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams(paths.tuner);
 
   const initialKey = createMemo(() => {
     const k = searchParams.key;
@@ -86,15 +123,7 @@ export default function TunerPage() {
 
   onSettled(() => {
     const idx = index();
-    const saved = readStorage<{
-      selectedKey?: string;
-      baselineKey?: string | null;
-      history?: string[];
-      deltaMetric?: DeltaMetricKey;
-      audienceLens?: AudienceLensKey;
-      aiMode?: AiMetricMode;
-      filter?: Partial<EligibilityFilter>;
-    } | null>(STORAGE_KEY, null);
+    const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
     if (saved) {
       if (!initialKey() && saved.selectedKey && idx.byKey.has(saved.selectedKey)) {
         setSelectedKey(saved.selectedKey);
@@ -102,15 +131,31 @@ export default function TunerPage() {
       if (saved.baselineKey && idx.byKey.has(saved.baselineKey)) {
         setBaselineKey(saved.baselineKey);
       }
-      if (Array.isArray(saved.history)) {
+      if (saved.history) {
         setHistory(saved.history.filter((k) => idx.byKey.has(k)));
       }
       if (saved.deltaMetric) setDeltaMetric(saved.deltaMetric);
       if (saved.audienceLens) setAudienceLens(saved.audienceLens);
-      if (saved.aiMode === 'eb246' || saved.aiMode === 'eb5' || saved.aiMode === 'raw') {
-        setAiMode(saved.aiMode);
-      }
+      if (saved.aiMode) setAiMode(saved.aiMode);
       if (saved.filter) setFilter({ ...DEFAULT_ELIGIBILITY, ...saved.filter });
+    }
+    if (searchParams.key && idx.byKey.has(searchParams.key)) {
+      setSelectedKey(searchParams.key);
+    }
+    if (searchParams.base && idx.byKey.has(searchParams.base)) {
+      setBaselineKey(searchParams.base);
+    }
+    if (searchParams.lens) setAudienceLens(searchParams.lens);
+    if (searchParams.ai) setAiMode(searchParams.ai);
+    if (searchParams.delta) setDeltaMetric(searchParams.delta);
+    if (searchParams.board || searchParams.turn || searchParams.minN) {
+      const parsedMinN = searchParams.minN ? Number(searchParams.minN) : Number.NaN;
+      setFilter((prev) => ({
+        ...prev,
+        boardFilter: searchParams.board ?? prev.boardFilter,
+        turnOrderFilter: searchParams.turn ?? prev.turnOrderFilter,
+        minAvgN: Number.isFinite(parsedMinN) && parsedMinN >= 0 ? parsedMinN : prev.minAvgN,
+      }));
     }
     setHydrated(true);
   });
@@ -138,6 +183,50 @@ export default function TunerPage() {
     ({ h, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
+      const nextKey = state.selectedKey || undefined;
+      const nextBase = state.baselineKey || undefined;
+      const nextLens = state.audienceLens === 'coalition' ? undefined : state.audienceLens;
+      const nextAi = state.aiMode === 'eb246' ? undefined : state.aiMode;
+      const nextDelta = state.deltaMetric === 'eb246' ? undefined : state.deltaMetric;
+      const parsedBoard = v.safeParse(BoardSearchSchema, state.filter.boardFilter);
+      const nextBoard = parsedBoard.success ? parsedBoard.output : undefined;
+      const parsedTurn = v.safeParse(TurnSearchSchema, state.filter.turnOrderFilter);
+      const nextTurn = parsedTurn.success ? parsedTurn.output : undefined;
+      const nextMinN = state.filter.minAvgN > 0 ? String(state.filter.minAvgN) : undefined;
+      const cur = untrack(() => ({
+        key: searchParams.key,
+        base: searchParams.base,
+        lens: searchParams.lens,
+        ai: searchParams.ai,
+        delta: searchParams.delta,
+        board: searchParams.board,
+        turn: searchParams.turn,
+        minN: searchParams.minN,
+      }));
+      if (
+        cur.key !== nextKey ||
+        cur.base !== nextBase ||
+        cur.lens !== nextLens ||
+        cur.ai !== nextAi ||
+        cur.delta !== nextDelta ||
+        cur.board !== nextBoard ||
+        cur.turn !== nextTurn ||
+        cur.minN !== nextMinN
+      ) {
+        setSearchParams(
+          {
+            key: nextKey,
+            base: nextBase,
+            lens: nextLens,
+            ai: nextAi,
+            delta: nextDelta,
+            board: nextBoard,
+            turn: nextTurn,
+            minN: nextMinN,
+          },
+          { replace: true, scroll: false },
+        );
+      }
     },
   );
 
@@ -179,7 +268,7 @@ export default function TunerPage() {
 
   function jumpGlobalBest() {
     const mode = aiMode();
-    const best = [...eligibleRecords()].sort(
+    const best = eligibleRecords().toSorted(
       (a, b) => aiMetricValue(b, mode) - aiMetricValue(a, mode),
     )[0];
     if (best) selectKey(best.key);
@@ -192,28 +281,29 @@ export default function TunerPage() {
 
   function jumpBestPareto() {
     const mode = aiMode();
-    const best = [...frontier()].sort(
+    const best = frontier().toSorted(
       (a, b) => jointScoreForMode(b, mode) - jointScoreForMode(a, mode),
     )[0];
     if (best) selectKey(best.key);
   }
 
+  function handleKeydown(ev: KeyboardEvent) {
+    if (
+      ev.key === 'Backspace' &&
+      !(ev.target instanceof HTMLInputElement) &&
+      !(ev.target instanceof HTMLTextAreaElement)
+    ) {
+      ev.preventDefault();
+      stepBack();
+    }
+  }
+
   createEffect(
     () => true,
     () => {
-      if (typeof window === 'undefined') return;
-      const onKeydown = (ev: KeyboardEvent) => {
-        if (
-          ev.key === 'Backspace' &&
-          !(ev.target instanceof HTMLInputElement) &&
-          !(ev.target instanceof HTMLTextAreaElement)
-        ) {
-          ev.preventDefault();
-          stepBack();
-        }
-      };
-      window.addEventListener('keydown', onKeydown);
-      return () => window.removeEventListener('keydown', onKeydown);
+      if (typeof window === 'undefined') return undefined;
+      window.addEventListener('keydown', handleKeydown);
+      return () => window.removeEventListener('keydown', handleKeydown);
     },
   );
 
@@ -240,18 +330,14 @@ export default function TunerPage() {
               <button
                 type="button"
                 class={cx('btn', filter().requireCoherent && 'btn-active')}
-                onClick={() =>
-                  setFilter((f) => ({ ...f, requireCoherent: !f.requireCoherent }))
-                }
+                onClick={() => setFilter((f) => ({ ...f, requireCoherent: !f.requireCoherent }))}
               >
                 Coherent
               </button>
               <button
                 type="button"
                 class={cx('btn', filter().requireGatePass && 'btn-active')}
-                onClick={() =>
-                  setFilter((f) => ({ ...f, requireGatePass: !f.requireGatePass }))
-                }
+                onClick={() => setFilter((f) => ({ ...f, requireGatePass: !f.requireGatePass }))}
               >
                 Gate pass
               </button>
@@ -359,11 +445,7 @@ export default function TunerPage() {
               <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
             </section>
 
-            <ConfigDossier
-              record={rec()}
-              baseline={baselineRecord()}
-              onPin={togglePin}
-            />
+            <ConfigDossier record={rec()} baseline={baselineRecord()} onPin={togglePin} />
           </div>
 
           <div class={styles.midSplit}>
@@ -380,7 +462,10 @@ export default function TunerPage() {
                       class={styles.sel}
                       aria-label="Audience Y-axis lens"
                       value={audienceLens()}
-                      onChange={(e) => setAudienceLens(e.currentTarget.value as AudienceLensKey)}
+                      onChange={(e) => {
+                        const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
+                        if (parsed.success) setAudienceLens(parsed.output);
+                      }}
                     >
                       <For each={AUDIENCE_LENSES}>
                         {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}

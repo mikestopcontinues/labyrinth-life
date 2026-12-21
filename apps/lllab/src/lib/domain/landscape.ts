@@ -30,6 +30,10 @@ export function aiMetricValue(rec: JointRecord, mode: AiMetricMode): number {
       return rec.ai.eb5 ?? rec.ai.eb246;
     case 'raw':
       return rec.ai.raw;
+    default: {
+      const exhaustive: never = mode;
+      return exhaustive;
+    }
   }
 }
 
@@ -52,12 +56,48 @@ export const AUDIENCE_LENSES: readonly {
   readonly axisLabel: string;
   readonly decimals: number;
 }[] = [
-  { key: 'coalition', label: 'Coalition BGG', shortLabel: 'Coalition', axisLabel: 'BGG Coalition', decimals: 3 },
-  { key: 'coreBgg', label: 'Core Target (C1+C2)', shortLabel: 'Core', axisLabel: 'Core BGG (C1+C2)', decimals: 3 },
-  { key: 'strategy24p', label: '2P–4P Strategy (C1+C4)', shortLabel: '2–4P Strat', axisLabel: 'Strategy 2P–4P BGG', decimals: 3 },
-  { key: 'social46p', label: '4P–6P Social (C2+C3)', shortLabel: '4–6P Soc', axisLabel: 'Social 4P–6P BGG', decimals: 3 },
-  { key: 'buyerBgg', label: 'Buyer-Filtered BGG', shortLabel: 'Buyers', axisLabel: 'Buyer-Filtered BGG', decimals: 3 },
-  { key: 'negChurn', label: 'Retention (−Bounce%)', shortLabel: '−Bounce', axisLabel: '−Predicted Bounce %', decimals: 2 },
+  {
+    key: 'coalition',
+    label: 'Coalition BGG',
+    shortLabel: 'Coalition',
+    axisLabel: 'BGG Coalition',
+    decimals: 3,
+  },
+  {
+    key: 'coreBgg',
+    label: 'Core Target (C1+C2)',
+    shortLabel: 'Core',
+    axisLabel: 'Core BGG (C1+C2)',
+    decimals: 3,
+  },
+  {
+    key: 'strategy24p',
+    label: '2P–4P Strategy (C1+C4)',
+    shortLabel: '2–4P Strat',
+    axisLabel: 'Strategy 2P–4P BGG',
+    decimals: 3,
+  },
+  {
+    key: 'social46p',
+    label: '4P–6P Social (C2+C3)',
+    shortLabel: '4–6P Soc',
+    axisLabel: 'Social 4P–6P BGG',
+    decimals: 3,
+  },
+  {
+    key: 'buyerBgg',
+    label: 'Buyer-Filtered BGG',
+    shortLabel: 'Buyers',
+    axisLabel: 'Buyer-Filtered BGG',
+    decimals: 3,
+  },
+  {
+    key: 'negChurn',
+    label: 'Retention (−Bounce%)',
+    shortLabel: '−Bounce',
+    axisLabel: '−Predicted Bounce %',
+    decimals: 2,
+  },
 ];
 
 export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): number {
@@ -74,6 +114,10 @@ export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): numb
       return rec.audience.buyerBgg;
     case 'negChurn':
       return -rec.audience.churnPct;
+    default: {
+      const exhaustive: never = lens;
+      return exhaustive;
+    }
   }
 }
 
@@ -82,8 +126,8 @@ export interface EligibilityFilter {
   readonly requireGatePass: boolean;
   readonly excludeZeroTension: boolean;
   readonly maxDeadEndDodge: number | null;
-  readonly boardFilter: string | 'all';
-  readonly turnOrderFilter: string | 'all';
+  readonly boardFilter: string;
+  readonly turnOrderFilter: string;
   readonly minAvgN: number;
 }
 
@@ -102,12 +146,10 @@ export interface ExclusionInfo {
   readonly reasons: readonly string[];
 }
 
-export function classifyEligibility(
-  rec: JointRecord,
-  filter: EligibilityFilter,
-): ExclusionInfo {
+export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter): ExclusionInfo {
   const reasons: string[] = [];
-  if (filter.requireCoherent && !rec.coherent) reasons.push('incoherent (0-pt void + optional swap)');
+  if (filter.requireCoherent && !rec.coherent)
+    reasons.push('incoherent (0-pt void + optional swap)');
   if (filter.requireGatePass && !rec.okAll) reasons.push('gate failed');
   if (filter.excludeZeroTension && isZeroTensionHazard(rec.axes.hazards)) {
     reasons.push('no tension floor');
@@ -152,6 +194,10 @@ export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
       return rec.audience.teachMin;
     case 'jointScore':
       return rec.jointScore;
+    default: {
+      const exhaustive: never = key;
+      return exhaustive;
+    }
   }
 }
 
@@ -341,7 +387,7 @@ export function computeParetoFrontier(
   aiMode: AiMetricMode = 'eb246',
 ): readonly JointRecord[] {
   const xVal = (r: JointRecord) => aiMetricValue(r, aiMode);
-  const sorted = [...records].sort((a, b) => {
+  const sorted = records.toSorted((a, b) => {
     const dx = xVal(b) - xVal(a);
     if (dx !== 0) return dx;
     return audienceLensValue(b, lens) - audienceLensValue(a, lens);
@@ -355,7 +401,7 @@ export function computeParetoFrontier(
       maxAud = val;
     }
   }
-  return frontier.sort((a, b) => xVal(a) - xVal(b));
+  return frontier.toSorted((a, b) => xVal(a) - xVal(b));
 }
 
 export interface PeakEntry {
@@ -386,9 +432,7 @@ export function findEbPeaks(
 
   const peaks: PeakEntry[] = [];
   for (const r of eligible) {
-    const edges = getOneEditNeighbors(index, r).filter(
-      (e) => e.target.coherent && e.target.okAll,
-    );
+    const edges = getOneEditNeighbors(index, r).filter((e) => e.target.coherent && e.target.okAll);
     const beatsAll = edges.every((e) => r.ai.eb246 >= e.target.ai.eb246);
     if (beatsAll && edges.length >= 2) {
       peaks.push({
