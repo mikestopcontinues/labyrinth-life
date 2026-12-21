@@ -240,7 +240,11 @@ export default function FrontierPage() {
                 <PlateHeader
                   number="#01"
                   title={`Top ${activeFrontier().length} ruleset trade-offs (Open Table)`}
-                  caption={`${d().meta.passingCount.toLocaleString()} passing of ${d().meta.totalConfigs.toLocaleString()} tested rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`}
+                  caption={
+                    d().bayesianRun
+                      ? `${d().bayesianRun!.measuredConfigs.toLocaleString()} tested · ${Math.max(0, d().meta.totalConfigs - d().bayesianRun!.measuredConfigs).toLocaleString()} predicted of ${d().meta.totalConfigs.toLocaleString()} rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`
+                      : `${d().meta.passingCount.toLocaleString()} passing of ${d().meta.totalConfigs.toLocaleString()} tested rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`
+                  }
                   controls={
                     <>
                       <select

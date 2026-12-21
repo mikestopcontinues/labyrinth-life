@@ -49,6 +49,7 @@ export default function LoopsPage() {
         {
           type: 'value',
           name: 'Best Combined',
+          scale: true,
           splitLine: { show: false },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
         },
@@ -117,7 +118,13 @@ export default function LoopsPage() {
                 <header class={styles.loopHead}>
                   <div class={styles.loopId}>
                     <span class="mark-tag mark-tag-select">Loop {entry.loop}</span>
-                    <Show when={entry.mode}>{(m) => <span class="mark-tag">{m()}</span>}</Show>
+                    <Show when={entry.mode}>
+                      {(m) => (
+                        <span class="mark-tag">
+                          {m() === 'bayesian-streaming' ? 'Live Search' : m()}
+                        </span>
+                      )}
+                    </Show>
                     <h2>{entry.name}</h2>
                   </div>
                   <div class={`${styles.loopMeta} mono`}>

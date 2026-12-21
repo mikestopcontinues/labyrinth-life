@@ -24,6 +24,23 @@ export interface ConfigDossierProps {
   compact?: boolean;
 }
 
+function bucketLabel(bucket: string): string {
+  switch (bucket) {
+    case 'lucb':
+      return 'Top Contender';
+    case 'coverage':
+      return 'Exploring';
+    case 'pruned':
+      return 'Ruled Out';
+    case 'verified':
+      return 'Verified';
+    case 'surrogate':
+      return 'Predicted';
+    default:
+      return bucket;
+  }
+}
+
 function dClass(val: number | null, lowerGood = false): string {
   if (val === null || Math.abs(val) < 0.005) return 'delta-flat';
   const good = lowerGood ? val < 0 : val > 0;
@@ -82,7 +99,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                   >
                     {b().source === 'surrogate' ? 'Predicted (0 games)' : 'Tested'}
                   </span>
-                  <span class="mark-tag">{b().acquisitionBucket.toUpperCase()}</span>
+                  <span class="mark-tag">{bucketLabel(b().acquisitionBucket)}</span>
                 </>
               )}
             </Show>

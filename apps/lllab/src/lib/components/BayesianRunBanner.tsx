@@ -83,9 +83,19 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
                 Best Combined <strong>{run().topJoint5.toFixed(2)}</strong> [
                 {run().topJoint5Ci90[0].toFixed(1)}–{run().topJoint5Ci90[1].toFixed(1)}]
               </span>
-              <span>
-                <strong>{Math.round(run().throughputEvalsPerSec).toLocaleString()}</strong> games/s
-              </span>
+              <Show
+                when={run().throughputEvalsPerSec > 0}
+                fallback={
+                  <span>
+                    <strong>{run().totalGames.toLocaleString()}</strong> games
+                  </span>
+                }
+              >
+                <span title="Neural network leaf evaluations per second across live simulation workers">
+                  <strong>{Math.round(run().throughputEvalsPerSec).toLocaleString()}</strong>{' '}
+                  evals/s
+                </span>
+              </Show>
               <span title="Share of search budget spent refining top contenders vs. exploring new areas">
                 Focus/Explore {Math.round(run().acquisitionMix.lucbFrac * 100)}%/
                 {Math.round(run().acquisitionMix.coverageFrac * 100)}%
