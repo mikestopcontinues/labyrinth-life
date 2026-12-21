@@ -183,7 +183,8 @@ impl LabyrinthNet {
         let scale = 1.0 / (hd as f32).sqrt();
         let scores = q.matmul(k_t.swap_dims(2, 3)) * scale; // [B, H, K, K]
         let key_mask: Tensor<4> = action_mask.reshape([batch, 1, 1, k]);
-        let neg_large = (key_mask.neg() + 1.0) * (-1e9);
+        // Use -1e4 (not -1e9!) so IEEE-754 f16 (max 65504) never overflows to -inf -> 0*(-inf)=NaN!
+        let neg_large = (key_mask.neg() + 1.0) * (-1e4);
         let attn_w = softmax(scores + neg_large, 3);
         let ctx = attn_w
             .matmul(v)
@@ -211,11 +212,11 @@ impl LabyrinthNet {
 
         let v_h = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(v_h);
-        let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
+        let neg_large_p = (player_mask.neg() + 1.0) * (-1e4);
         let v_log_probs = log_softmax(v_raw + neg_large_p, 1);
 
         let logits = self.action_logits(h.clone(), actions, action_mask.clone());
-        let neg_large_a = (action_mask.neg() + 1.0) * (-1e9);
+        let neg_large_a = (action_mask.neg() + 1.0) * (-1e4);
         let p_log_probs = log_softmax(logits + neg_large_a, 1);
 
         let aux_rank = sigmoid(
@@ -242,7 +243,7 @@ impl LabyrinthNet {
         let h = self.trunk(states);
 
         let v_raw = self.val_fc2.forward(gelu(self.val_fc1.forward(h.clone())));
-        let neg_large_p = (player_mask.neg() + 1.0) * (-1e9);
+        let neg_large_p = (player_mask.neg() + 1.0) * (-1e4);
         let v_probs = softmax(v_raw + neg_large_p, 1);
 
         let logits = self.action_logits(h, actions, action_mask);
@@ -258,7 +259,7 @@ impl LabyrinthNet {
     ) -> (Tensor<2>, Tensor<2>) {
         let (v_probs, logits) =
             self.forward_values_and_logits(states, actions, action_mask.clone(), player_mask);
-        let neg_large_a = (action_mask.neg() + 1.0) * (-1e9);
+        let neg_large_a = (action_mask.neg() + 1.0) * (-1e4);
         let p_probs = softmax(logits + neg_large_a, 1);
 
         (v_probs, p_probs)
@@ -290,42 +291,58 @@ impl LabyrinthNet {
     /// Loads every shared inference layer directly from a `FastNet` (either native `LAZ4` or an
     /// auto-adapted `LAZ3` v4 checkpoint!), preserving fresh training-only auxiliary heads.
     #[must_use]
-    pub fn load_from_fast_net(mut self, fn_net: &FastNet, device: &Device) -> Self {
-        self.rule_fc = load_linear_from_fast(self.rule_fc, &fn_net.rule_fc, device);
-        self.in_fc = load_linear_from_fast(self.in_fc, &fn_net.in_fc, device);
-        self.in_ln = load_ln_from_fast(self.in_ln, &fn_net.in_ln, device);
+    pub fn load_from_fast_net(self, fn_net: &FastNet, device: &Device) -> Self {
+        self.load_from_fast_net_dtype(fn_net, device, burn::tensor::FloatDType::F32)
+    }
+
+    #[must_use]
+    pub fn load_from_fast_net_dtype(
+        mut self,
+        fn_net: &FastNet,
+        device: &Device,
+        dtype: burn::tensor::FloatDType,
+    ) -> Self {
+        self.rule_fc = load_linear_from_fast(self.rule_fc, &fn_net.rule_fc, device, dtype);
+        self.in_fc = load_linear_from_fast(self.in_fc, &fn_net.in_fc, device, dtype);
+        self.in_ln = load_ln_from_fast(self.in_ln, &fn_net.in_ln, device, dtype);
         assert_eq!(self.res_blocks.len(), fn_net.res_blocks.len());
         self.res_blocks = self
             .res_blocks
             .into_iter()
             .zip(fn_net.res_blocks.iter())
             .map(|(rb, frb)| ResBlock {
-                ln1: load_ln_from_fast(rb.ln1, &frb.ln1, device),
-                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device),
-                ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device),
-                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device),
-                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device),
+                ln1: load_ln_from_fast(rb.ln1, &frb.ln1, device, dtype),
+                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device, dtype),
+                ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device, dtype),
+                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device, dtype),
+                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device, dtype),
             })
             .collect();
-        self.trunk_ln = load_ln_from_fast(self.trunk_ln, &fn_net.trunk_ln, device);
-        self.val_fc1 = load_linear_from_fast(self.val_fc1, &fn_net.val_fc1, device);
-        self.val_fc2 = load_linear_from_fast(self.val_fc2, &fn_net.val_fc2, device);
-        self.state_to_act = load_linear_from_fast(self.state_to_act, &fn_net.state_to_act, device);
-        self.act_fc1 = load_linear_from_fast(self.act_fc1, &fn_net.act_fc1, device);
-        self.act_ln1 = load_ln_from_fast(self.act_ln1, &fn_net.act_ln1, device);
-        self.attn_ln = load_ln_from_fast(self.attn_ln, &fn_net.attn_ln, device);
-        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &fn_net.attn_qkv, device);
-        self.attn_out = load_linear_from_fast(self.attn_out, &fn_net.attn_out, device);
-        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &fn_net.act_ffn_ln, device);
-        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &fn_net.act_ffn1, device);
-        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &fn_net.act_ffn2, device);
-        self.act_score = load_linear_from_fast(self.act_score, &fn_net.act_score, device);
-        self.act_out = load_linear_from_fast(self.act_out, &fn_net.act_out, device);
+        self.trunk_ln = load_ln_from_fast(self.trunk_ln, &fn_net.trunk_ln, device, dtype);
+        self.val_fc1 = load_linear_from_fast(self.val_fc1, &fn_net.val_fc1, device, dtype);
+        self.val_fc2 = load_linear_from_fast(self.val_fc2, &fn_net.val_fc2, device, dtype);
+        self.state_to_act =
+            load_linear_from_fast(self.state_to_act, &fn_net.state_to_act, device, dtype);
+        self.act_fc1 = load_linear_from_fast(self.act_fc1, &fn_net.act_fc1, device, dtype);
+        self.act_ln1 = load_ln_from_fast(self.act_ln1, &fn_net.act_ln1, device, dtype);
+        self.attn_ln = load_ln_from_fast(self.attn_ln, &fn_net.attn_ln, device, dtype);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &fn_net.attn_qkv, device, dtype);
+        self.attn_out = load_linear_from_fast(self.attn_out, &fn_net.attn_out, device, dtype);
+        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &fn_net.act_ffn_ln, device, dtype);
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &fn_net.act_ffn1, device, dtype);
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &fn_net.act_ffn2, device, dtype);
+        self.act_score = load_linear_from_fast(self.act_score, &fn_net.act_score, device, dtype);
+        self.act_out = load_linear_from_fast(self.act_out, &fn_net.act_out, device, dtype);
         self
     }
 }
 
-fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> Linear {
+fn load_linear_from_fast(
+    mut lin: Linear,
+    src: &FastLinear,
+    device: &Device,
+    dtype: burn::tensor::FloatDType,
+) -> Linear {
     let in_dim = src.in_dim;
     let out_dim = src.out_dim;
     // Transpose `[out_dim, in_dim]` back to Burn's `[in_dim, out_dim]` layout
@@ -339,26 +356,38 @@ fn load_linear_from_fast(mut lin: Linear, src: &FastLinear, device: &Device) -> 
         let req = old.is_require_grad();
         Tensor::<1>::from_floats(w_raw.as_slice(), device)
             .reshape([in_dim, out_dim])
+            .cast(dtype)
             .set_require_grad(req)
     });
     if let Some(bias) = lin.bias {
         lin.bias = Some(bias.map(|old| {
             let req = old.is_require_grad();
-            Tensor::<1>::from_floats(src.b.as_slice(), device).set_require_grad(req)
+            Tensor::<1>::from_floats(src.b.as_slice(), device)
+                .cast(dtype)
+                .set_require_grad(req)
         }));
     }
     lin
 }
 
-fn load_ln_from_fast(mut ln: LayerNorm, src: &FastLayerNorm, device: &Device) -> LayerNorm {
+fn load_ln_from_fast(
+    mut ln: LayerNorm,
+    src: &FastLayerNorm,
+    device: &Device,
+    dtype: burn::tensor::FloatDType,
+) -> LayerNorm {
     ln.gamma = ln.gamma.map(|old| {
         let req = old.is_require_grad();
-        Tensor::<1>::from_floats(src.gamma.as_slice(), device).set_require_grad(req)
+        Tensor::<1>::from_floats(src.gamma.as_slice(), device)
+            .cast(dtype)
+            .set_require_grad(req)
     });
     if let Some(beta) = ln.beta {
         ln.beta = Some(beta.map(|old| {
             let req = old.is_require_grad();
-            Tensor::<1>::from_floats(src.beta.as_slice(), device).set_require_grad(req)
+            Tensor::<1>::from_floats(src.beta.as_slice(), device)
+                .cast(dtype)
+                .set_require_grad(req)
         }));
     }
     ln

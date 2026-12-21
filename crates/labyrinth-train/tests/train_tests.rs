@@ -166,7 +166,7 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device);
     let fast = model.to_fast_net();
-    let server = GpuEvalServer::spawn(&fast);
+    let server = GpuEvalServer::spawn_f32(&fast);
 
     // Build states across K=2, K=12, K=64 (hitting all 3 K-buckets: 4, 16, 64!)
     let mut rng = hash_seed("gpu-parity-rng");
@@ -236,6 +236,42 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
             big[0].2[a]
         );
     }
+
+    // 3. Verify default FP16 GpuEvalServer::spawn cross-B_pad invariance and FP16 accuracy bounds
+    let server_f16 = GpuEvalServer::spawn(&fast);
+    let small16 = server_f16.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
+    let big16 = server_f16.eval_batch_blocking(&big_states, &big_acts, *np0);
+    let (fv0, _, fp0) = fast.evaluate_with_logits(sf0, af0, *np0);
+    for p in 0..MAX_PLAYERS {
+        assert!(small16[0].0[p].is_finite() && big16[0].0[p].is_finite());
+        assert!(
+            (small16[0].0[p] - fv0[p]).abs() < 5e-3,
+            "FP16 value drift vs f32 CPU: {} vs {}",
+            small16[0].0[p],
+            fv0[p]
+        );
+        assert!(
+            (small16[0].0[p] - big16[0].0[p]).abs() < 3e-3,
+            "FP16 cross-B_pad value drift: {} vs {}",
+            small16[0].0[p],
+            big16[0].0[p]
+        );
+    }
+    for a in 0..af0.len() {
+        assert!(small16[0].2[a].is_finite() && big16[0].2[a].is_finite());
+        assert!(
+            (small16[0].2[a] - fp0[a]).abs() < 1e-2,
+            "FP16 prior drift vs f32 CPU: {} vs {}",
+            small16[0].2[a],
+            fp0[a]
+        );
+        assert!(
+            (small16[0].2[a] - big16[0].2[a]).abs() < 3e-3,
+            "FP16 cross-B_pad prior drift: {} vs {}",
+            small16[0].2[a],
+            big16[0].2[a]
+        );
+    }
 }
 
 #[test]
@@ -252,7 +288,7 @@ fn bench_gpu_mcts_end_to_end() {
     let fast = FastNet::from_bytes(&bytes).expect("decode v7.laz");
 
     let t_warm = Instant::now();
-    let server = GpuEvalServer::spawn(&fast);
+    let server = GpuEvalServer::spawn_f32(&fast);
     println!(
         "GpuEvalServer 15-shape warmup (fusion+autotune): {:.2}s",
         t_warm.elapsed().as_secs_f64()

@@ -479,17 +479,34 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
     power_subset: Option<&[Power]>,
     g: usize,
 ) -> SingleGameStats {
+    play_single_arena_game_async_ex(label, agents, eval, target_points, ruleset, power_subset, None, g, None, true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
+    label: &str,
+    agents: &[AsyncSeatAgent],
+    eval: &E,
+    target_points: i16,
+    ruleset: &RulesetConfig,
+    power_subset: Option<&[Power]>,
+    cached_deck: Option<std::sync::Arc<[labyrinth_rules::types::CardDef]>>,
+    g: usize,
+    deal_idx_override: Option<usize>,
+    collect_full_telemetry: bool,
+) -> SingleGameStats {
     let n = agents.len();
     let use_crn = label.starts_with("crn");
+    let deal_idx = deal_idx_override.unwrap_or(g);
     let seed = if use_crn {
-        format!("crn-{n}p-g{g}")
+        format!("crn-{n}p-g{deal_idx}")
     } else {
-        format!("arena-{label}-{n}p-T{target_points}-{g}")
+        format!("arena-{label}-{n}p-T{target_points}-{deal_idx}")
     };
-    let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
+    let prebuilt = cached_deck.or_else(|| power_subset.map(|sub| build_subset_deck(&seed, sub)));
     let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
         .expect("valid arena game config");
-    let mut rng = hash_seed(&format!("play:{seed}"));
+    let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
     let rot = g % n;
     let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
 
@@ -563,36 +580,42 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
             }
         };
 
-        if let GamePhase::ChoosePower { played_card_id, .. } = state.phase {
-            if let GameAction::ChoosePower { power } = action {
-                let ps = state.card(played_card_id).powers;
-                let other = if ps[0] == power { ps[1] } else { ps[0] };
-                power_pair_wins[power.index()][other.index()] += 1;
-                last_choose_other_was_live =
-                    apply_action(&state, GameAction::ChoosePower { power: other }).is_ok_and(|alt| {
-                            let la = get_legal_actions(&alt, 2);
-                            !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
-                        });
-            }
-        } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
-            if matches!(action, GameAction::PowerFizzle)
-                && (pending.chain_sources.len() > 1 || !last_choose_other_was_live) {
+        if collect_full_telemetry {
+            if let GamePhase::ChoosePower { played_card_id, .. } = state.phase {
+                if let GameAction::ChoosePower { power } = action {
+                    let ps = state.card(played_card_id).powers;
+                    let other = if ps[0] == power { ps[1] } else { ps[0] };
+                    power_pair_wins[power.index()][other.index()] += 1;
+                    last_choose_other_was_live =
+                        apply_action(&state, GameAction::ChoosePower { power: other }).is_ok_and(
+                            |alt| {
+                                let la = get_legal_actions(&alt, 2);
+                                !(la.len() == 1 && matches!(la[0], GameAction::PowerFizzle))
+                            },
+                        );
+                }
+            } else if let GamePhase::ResolvePower { ref pending, .. } = state.phase {
+                if matches!(action, GameAction::PowerFizzle)
+                    && (pending.chain_sources.len() > 1 || !last_choose_other_was_live)
+                {
                     forced_power_fizzles[pending.power.index()] += 1;
                 }
-            last_choose_other_was_live = false;
-        } else {
-            last_choose_other_was_live = false;
+                last_choose_other_was_live = false;
+            } else {
+                last_choose_other_was_live = false;
+            }
         }
 
-        let track_spatial = matches!(
-            action,
-            GameAction::PlayCard { .. }
-                | GameAction::PowerLogic { .. }
-                | GameAction::PowerBrawn { .. }
-                | GameAction::PowerDeviance { .. }
-                | GameAction::PowerCreativity { .. }
-                | GameAction::PowerKnowHow { .. }
-        );
+        let track_spatial = collect_full_telemetry
+            && matches!(
+                action,
+                GameAction::PlayCard { .. }
+                    | GameAction::PowerLogic { .. }
+                    | GameAction::PowerBrawn { .. }
+                    | GameAction::PowerDeviance { .. }
+                    | GameAction::PowerCreativity { .. }
+                    | GameAction::PowerKnowHow { .. }
+            );
         let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
             let s_out = state.players[actor]
                 .explorer
@@ -633,9 +656,9 @@ pub async fn play_single_arena_game_async<E: AsyncLeafEvaluator>(
             (0.0, 0.0, None)
         };
 
-        let prev_snap = state.clone();
+        let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
         apply_action_mut(&mut state, action).expect("arena action legal");
-        sessions[actor].advance_after_action(&prev_snap, action, &state);
+        sessions[actor].advance_after_action_meta(prev_meta, action, &state);
         for (si, sess) in sessions.iter_mut().enumerate() {
             if si != actor {
                 sess.clear();

@@ -149,6 +149,26 @@ pub(super) fn validate_single_placement(
         }
     }
 
+    // Fast path 2: full bounded Playmat skyscraper (all hexes within radius R are occupied ->
+    // 0 empty hexes exist, so no empty-frontier scan is needed!)
+    if !is_setup && scope == BoardModifyScope::AnyBoard
+        && let Some(rad) = effective_radius {
+            let max_hexes = 1usize + 3 * (rad as usize) * (rad as usize + 1);
+            if state.board.len() >= max_hexes && state.board.contains_key(&coord) {
+                let inhabited = get_inhabited_coords(state);
+                if !inhabited.contains(&coord)
+                    && !super::is_coord_perimeter_shielded(state, coord)
+                    && is_placement_valid_at(state, card_id, coord, rotation, true)
+                {
+                    return Some(PlacementSlot {
+                        coord,
+                        rotation,
+                        is_skyscraper: true,
+                    });
+                }
+            }
+        }
+
     // Slow path (skyscraper overflow, scoped fallback, or deadlock fallback): exact check
     get_legal_placements_for_card(state, card_id, usize::MAX)
         .into_iter()

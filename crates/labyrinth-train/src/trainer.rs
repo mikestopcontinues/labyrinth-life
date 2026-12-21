@@ -704,13 +704,14 @@ fn train_step(
 
     let total_loss = v_loss.clone() * 1.25 + p_loss.clone() + aux_loss.clone() * aux_scale;
 
-    let v_val: f32 = v_loss.into_scalar();
-    let p_val: f32 = p_loss.into_scalar();
-    let aux_val: f32 = aux_loss.into_scalar();
-
     let grads = total_loss.backward();
     let grads = GradientsParams::from_grads(grads, model);
     *model = optim.step(lr, model.clone(), grads);
+
+    // Read loss scalars AFTER queuing backward + optimizer step so Metal stays pipelined!
+    let v_val: f32 = v_loss.into_scalar();
+    let p_val: f32 = p_loss.into_scalar();
+    let aux_val: f32 = aux_loss.into_scalar();
 
     (v_val, p_val, aux_val)
 }

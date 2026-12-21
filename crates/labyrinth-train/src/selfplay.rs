@@ -1,4 +1,4 @@
-use crate::gpu_eval::{GpuEvalServer, LocalBankEval};
+use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 use labyrinth_ai::encoder::{
     encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
@@ -110,14 +110,14 @@ pub fn build_subset_deck(seed: &str, powers: &[Power]) -> Arc<[CardDef]> {
 
 /// 100%-focused v9 domain randomization across ALL 5 player counts (`2P..6P`, 20% each):
 /// - `8%` Canonical anchor (`+2/-1`, T=7, `MoveThenPlay`, Open)
-/// - `92%` v9 Active Standard + Playmat Manifold (post 3-card cap, zero dead FiLM columns, fixed PM9 targets!):
+/// - `92%` v9 Active Standard + Playmat Manifold (post 3-card cap, zero dead `FiLM` columns, fixed PM9 targets!):
 ///   - `BoardModifyScope`: ALWAYS `AnyBoard`
 ///   - `TurnOrderMode`: 90% `ChoicePerTurn`, 5% `MoveThenPlay`, 5% `PlayMovePower`
 ///   - `Hazards` (`+3` Match): 88% `PhysicalOnly (0/-1/-1)`, 6% `DeadEndOnly`, 3% `Canonical`, 3% `AllThree`
 ///   - `VoidBehavior`: 55% `OptionalSwap` / 45% `ReplaceGoal`
 ///   - `HazardMoveMode`: 45% `StopOnHazard` / 35% `RicochetWallsStopVoid` / 20% `Ricochet`
 ///   - `LuckMode`: equal 1/3 each (`DiscardAndDraw` 3-card cap, `Draw2Keep3`, `Draw3Keep3`)
-///   - `Sanctuary + KnowHow` (all 10 active states covered, waking dead FiLM col 52 `SelfOnly` & breaking `none+rem-draw` collinearity!):
+///   - `Sanctuary + KnowHow` (all 10 active states covered, waking dead `FiLM` col 52 `SelfOnly` & breaking `none+rem-draw` collinearity!):
 ///     - 10% `None + KH::RemoveOnly`
 ///     - 10% `None + KH::RemoveAndDraw`
 ///     - 30% `KH::Sanctuary` × uniform 4 `SanctuaryMode`s (`PerimOnly`, `PerimInhab`, `SelfAndPerim`, `SelfOnly`)
@@ -456,30 +456,70 @@ pub fn run_self_play_batch(
         sb.cmp(&sa)
     });
 
+    // Partition pure self-play games (GPU fiber pool, zero CPU MCTS stalls!) from league-opponent games
+    // (run concurrently on CPU Rayon so synchronous league seats never freeze GPU fiber banks!).
+    let mut pure_specs: Vec<(usize, GameSpec)> = Vec::with_capacity(specs.len());
+    let mut league_specs: Vec<(usize, GameSpec)> = Vec::new();
+    for (g_idx, spec) in specs {
+        let mut r_check = hash_seed(&format!("mcts:r{round}:g{g_idx}:{}", spec.seed));
+        let (ns_l, r_league) = next_rng(r_check);
+        r_check = ns_l;
+        let _ = r_check;
+        if !league.is_empty() && r_league < cfg.league_prob {
+            league_specs.push((g_idx, spec));
+        } else {
+            pure_specs.push((g_idx, spec));
+        }
+    }
+
     let done_cnt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let total_games = specs.len();
+    let total_games = pure_specs.len() + league_specs.len();
     let gpu = GpuEvalServer::spawn(net);
     let t_run = std::time::Instant::now();
 
-    let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
-        &specs,
-        10,
-        24,
-        |(g_idx, spec), eval| {
-            let g_idx = *g_idx;
-            let spec = spec.clone();
-            let dc = Arc::clone(&done_cnt);
-            async move {
-                let res =
-                    play_one_self_play_game_async(league, round, g_idx, &spec, cfg, &eval).await;
-                let d = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if total_games >= 60 && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games) {
-                    println!("    [self-play R{round:02}] {d}/{total_games} games done");
+    let (mut per_game, league_results) = std::thread::scope(|scope| {
+        let dc_league = Arc::clone(&done_cnt);
+        let league_handle = scope.spawn(move || {
+            league_specs
+                .par_iter()
+                .map(|(g_idx, spec)| {
+                    let res = play_one_self_play_game_sync(net, league, round, *g_idx, spec, cfg);
+                    let d = dc_league.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if total_games >= 60
+                        && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games)
+                    {
+                        println!("    [self-play R{round:02}] {d}/{total_games} games done");
+                    }
+                    res
+                })
+                .collect::<Vec<_>>()
+        });
+
+        let gpu_res: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
+            &pure_specs,
+            8,
+            24,
+            |(g_idx, spec), eval| {
+                let g_idx = *g_idx;
+                let spec = spec.clone();
+                let dc = Arc::clone(&done_cnt);
+                async move {
+                    let res =
+                        play_one_self_play_game_async(&[], round, g_idx, &spec, cfg, &eval).await;
+                    let d = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if total_games >= 60
+                        && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games)
+                    {
+                        println!("    [self-play R{round:02}] {d}/{total_games} games done");
+                    }
+                    res
                 }
-                res
-            }
-        },
-    );
+            },
+        );
+        let cpu_res = league_handle.join().expect("league self-play thread");
+        (gpu_res, cpu_res)
+    });
+    per_game.extend(league_results);
 
     let st = gpu.stats();
     let wall_s = t_run.elapsed().as_secs_f64().max(1e-6);
@@ -525,13 +565,39 @@ pub fn run_self_play_batch(
     }
 }
 
-async fn play_one_self_play_game_async(
+fn play_one_self_play_game_sync(
+    net: &FastNet,
     league: &[FastNet],
     round: usize,
     game_idx: usize,
     spec: &GameSpec,
     cfg: &SelfPlayConfig,
-    gpu_eval: &LocalBankEval,
+) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
+    fn no_op(_: *const ()) {}
+    fn clone_noop(p: *const ()) -> core::task::RawWaker {
+        core::task::RawWaker::new(p, &VT)
+    }
+    static VT: core::task::RawWakerVTable =
+        core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
+    let waker = unsafe {
+        core::task::Waker::from_raw(core::task::RawWaker::new(core::ptr::null(), &VT))
+    };
+    let mut cx = core::task::Context::from_waker(&waker);
+    let fut = play_one_self_play_game_async(league, round, game_idx, spec, cfg, net);
+    let mut pinned = core::pin::pin!(fut);
+    match pinned.as_mut().poll(&mut cx) {
+        core::task::Poll::Ready(out) => out,
+        core::task::Poll::Pending => panic!("sync FastNet self-play must not suspend"),
+    }
+}
+
+async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator>(
+    league: &[FastNet],
+    round: usize,
+    game_idx: usize,
+    spec: &GameSpec,
+    cfg: &SelfPlayConfig,
+    gpu_eval: &E,
 ) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
     struct PendingRec {
         state_feat: [f32; STATE_DIM],
@@ -648,9 +714,9 @@ async fn play_one_self_play_game_async(
             });
         }
 
-        let prev_snapshot = state.clone();
+        let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
         apply_action_mut(&mut state, sr.chosen_action).expect("MCTS action must be legal");
-        session.advance_after_action(&prev_snapshot, sr.chosen_action, &state);
+        session.advance_after_action_meta(prev_meta, sr.chosen_action, &state);
         steps += 1;
     }
 
@@ -1100,7 +1166,14 @@ mod tests {
                 }
             }
             if g < 600 {
-                let st = create_game(&sp.seed, sp.player_count, sp.target_points, rs.clone(), dummy_deck.clone());
+                let st = create_game(
+                    &sp.seed,
+                    sp.player_count,
+                    sp.target_points,
+                    rs.clone(),
+                    dummy_deck.clone(),
+                )
+                .expect("valid v9 manifold game");
                 if dummy_deck.is_none() {
                     dummy_deck = Some(Arc::clone(&st.cards));
                 }

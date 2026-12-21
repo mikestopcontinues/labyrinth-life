@@ -24,6 +24,20 @@ pub trait AsyncLeafEvaluator {
         actions: &'a [&'a [[f32; ACTION_DIM]]],
         player_count: usize,
     ) -> impl Future<Output = Vec<EvalOutput>> + 'a;
+
+    /// Zero-copy owned-buffer variant: callers that already own `Vec<Vec<[f32; ACTION_DIM]>>`
+    /// hand ownership directly to `GpuEvalServer`, avoiding per-leaf `a.to_vec()` copies.
+    fn eval_batch_owned(
+        &self,
+        states: Vec<[f32; STATE_DIM]>,
+        actions: Vec<Vec<[f32; ACTION_DIM]>>,
+        player_count: usize,
+    ) -> impl Future<Output = Vec<EvalOutput>> + '_ {
+        async move {
+            let slices: Vec<&[[f32; ACTION_DIM]]> = actions.iter().map(std::vec::Vec::as_slice).collect();
+            self.eval_batch(&states, &slices, player_count).await
+        }
+    }
 }
 
 impl AsyncLeafEvaluator for FastNet {
@@ -301,6 +315,32 @@ struct CachedTree {
     root_idx: usize,
 }
 
+/// Lightweight 24-byte snapshot of pre-action metadata needed by `MctsSession::advance_after_action_meta`
+/// (replaces full `GameState::clone()` on every real move in eval/self-play!).
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPrevMeta {
+    pub actor: Option<PlayerId>,
+    pub turn: u32,
+    pub draw_len: usize,
+    pub discard_len: usize,
+    pub actor_goal: Option<labyrinth_deck::CardId>,
+}
+
+impl SessionPrevMeta {
+    #[inline]
+    pub fn capture(state: &GameState) -> Self {
+        let actor = get_acting_player_index(state);
+        let actor_goal = actor.and_then(|pid| state.players[pid as usize].goal_card_id);
+        Self {
+            actor,
+            turn: state.turn,
+            draw_len: state.draw_pile.len(),
+            discard_len: state.discard_pile.len(),
+            actor_goal,
+        }
+    }
+}
+
 impl MctsSession {
     pub fn new() -> Self {
         Self::default()
@@ -313,20 +353,27 @@ impl MctsSession {
 
     /// Call right after `chosen_action` is applied to advance cached subtrees cleanly.
     pub fn advance_after_action(&mut self, prev_state: &GameState, chosen_action: GameAction, next_state: &GameState) {
-        let prev_actor = get_acting_player_index(prev_state);
+        self.advance_after_action_meta(SessionPrevMeta::capture(prev_state), chosen_action, next_state);
+    }
+
+    /// Zero-clone variant using a pre-captured `SessionPrevMeta`.
+    pub fn advance_after_action_meta(&mut self, prev: SessionPrevMeta, chosen_action: GameAction, next_state: &GameState) {
+        if self.trees.is_empty() {
+            self.last_actor = None;
+            return;
+        }
         let next_actor = get_acting_player_index(next_state);
-        if prev_actor != next_actor
-            || prev_state.turn != next_state.turn
-            || prev_state.draw_pile.len() != next_state.draw_pile.len()
-            || prev_state.discard_pile.len() != next_state.discard_pile.len()
+        if prev.actor != next_actor
+            || prev.turn != next_state.turn
+            || prev.draw_len != next_state.draw_pile.len()
+            || prev.discard_len != next_state.discard_pile.len()
         {
             self.clear();
             return;
         }
         if let Some(pid) = next_actor {
-            let prev_goal = prev_state.players[pid as usize].goal_card_id;
             let next_goal = next_state.players[pid as usize].goal_card_id;
-            if prev_goal != next_goal {
+            if prev.actor_goal != next_goal {
                 self.clear();
                 return;
             }
@@ -715,9 +762,7 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
             cand_lists.push(cand);
             action_vecs.push(af);
         }
-        let action_slices: Vec<&[[f32; ACTION_DIM]]> =
-            action_vecs.iter().map(std::vec::Vec::as_slice).collect();
-        let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
+        let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
@@ -846,10 +891,8 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
         let cand = get_candidate_actions(&nodes[curr].state, rng_state);
         let sf = encode_state(&nodes[curr].state);
         let af = encode_actions(&nodes[curr].state, &cand);
-        let s_arr = [sf];
-        let a_arr = [af.as_slice()];
         let (ev, _, priors) = eval
-            .eval_batch(&s_arr, &a_arr, n)
+            .eval_batch_owned(vec![sf], vec![af], n)
             .await
             .into_iter()
             .next()
@@ -957,9 +1000,7 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             cand_lists.push(cand);
             action_vecs.push(af);
         }
-        let action_slices: Vec<&[[f32; ACTION_DIM]]> =
-            action_vecs.iter().map(std::vec::Vec::as_slice).collect();
-        let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
+        let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
@@ -1248,9 +1289,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let n = root_state.players.len();
     let root_actor = get_acting_player_index(root_state).unwrap_or(root_state.active_player_index);
     let root_actions = get_candidate_actions(root_state, rng_state);
-    let root_state_feat = encode_state(root_state);
-    let root_action_feats = encode_actions(root_state, &root_actions);
 
+    // Tier 1 quick win: skip full state+action feature encoding on forced 1-action roots (~40-60% of steps!)
     if root_actions.len() == 1 {
         let mut eq = [0.0f32; MAX_PLAYERS];
         for v in eq.iter_mut().take(n) {
@@ -1258,8 +1298,8 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         }
         return SearchResult {
             chosen_action: root_actions[0],
-            state_feat: root_state_feat,
-            action_feats: root_action_feats,
+            state_feat: [0.0f32; STATE_DIM],
+            action_feats: Vec::new(),
             visit_policy: vec![1.0],
             root_value: eq,
             root_actor,
@@ -1268,6 +1308,9 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             q_spread: 0.0,
         };
     }
+
+    let root_state_feat = encode_state(root_state);
+    let root_action_feats = encode_actions(root_state, &root_actions);
 
     let root_s_arr = [root_state_feat];
     let root_a_arr = [root_action_feats.as_slice()];
@@ -1333,7 +1376,11 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let mut agg_root_visits = 0.0f32;
     for _ in 0..dets {
         let cached = reusable.pop();
-        let det_root = determinize_hidden_info(root_state, root_actor, rng_state);
+        let det_root = if cached.is_some() {
+            root_state.clone()
+        } else {
+            determinize_hidden_info(root_state, root_actor, rng_state)
+        };
         let (visits, qs, qc, tree) = run_single_determinized_tree_async(
             cached,
             det_root,

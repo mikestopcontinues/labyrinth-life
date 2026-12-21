@@ -463,9 +463,9 @@ fn ricochet_walls_stop_void_bounces_dead_ends_and_stops_on_void() {
     state.draw_pile.retain(|&c| c != card_b);
 
     for p in &mut state.players {
-        let g = p.hand.pop().unwrap();
+        let g = p.hand.pop().expect("initial hand card for goal");
         p.goal_card_id = Some(g);
-        let d = p.hand.pop().unwrap();
+        let d = p.hand.pop().expect("initial hand card for discard");
         state.discard_pile.push(d);
     }
 
@@ -684,7 +684,8 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
             3 => 12,
             _ => 10,
         };
-        let mut state = create_game(&format!("fuzz-v9-{case}"), players, target, rs, None);
+        let mut state = create_game(&format!("fuzz-v9-{case}"), players, target, rs, None)
+            .expect("valid fuzz config");
         for _step in 0..180 {
             if matches!(state.phase, GamePhase::GameOver { .. }) {
                 break;
@@ -694,14 +695,13 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
             let (ns, r) = labyrinth_deck::next_rng(rng);
             rng = ns;
             let idx = ((r * (legal.len() as f64)).floor() as usize).min(legal.len() - 1);
-            let act = legal[idx].clone();
-            apply_action_mut(&mut state, act.clone())
-                .unwrap_or_else(|e| panic!("case {case} legal action {:?} failed: {:?}", act, e));
+            let act = legal[idx];
+            apply_action_mut(&mut state, act)
+                .unwrap_or_else(|e| panic!("case {case} legal action {act:?} failed: {e:?}"));
             let violations = validate_invariants(&state);
             assert!(
                 violations.is_empty(),
-                "case {case} invariant violation: {:?}",
-                violations
+                "case {case} invariant violation: {violations:?}",
             );
         }
     }
@@ -709,10 +709,10 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
     // Verify disabled powers cannot be executed directly via apply_action
     let mut rs_dis = RulesetConfig::canonical();
     rs_dis.disabled_powers_mask = Power::Gusto.bit();
-    let mut st = create_game("disabled-power-check", 2, 7, rs_dis, None);
+    let mut st = create_game("disabled-power-check", 2, 7, rs_dis, None).expect("valid config");
     for _ in 0..8 {
         let legal = get_legal_actions(&st, 8);
-        apply_action_mut(&mut st, legal[0].clone()).unwrap();
+        apply_action_mut(&mut st, legal[0]).expect("apply legal action");
     }
     st.phase = GamePhase::ResolvePower {
         pending: labyrinth_rules::types::PendingPowerContext {

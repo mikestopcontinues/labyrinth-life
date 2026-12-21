@@ -1308,42 +1308,50 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                 card_id,
                 coord,
                 rotation,
-            } if !state.board.contains_key(&coord) => {
+            } if !state.board.contains_key(&coord)
+                || (!state.sudden_death
+                    && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty())) =>
+            {
+                let old_card_id = state.board.get(&coord).map(|p| p.card_id);
                 let overlay = Some(BoardOverlay {
                     coord,
                     card_id,
                     rotation,
                 });
                 let ai = actor_id as usize;
-                let my_matches_card = shares_power_with_goal(state, &state.players[ai], card_id);
+                let my_matches_new = shares_power_with_goal(state, &state.players[ai], card_id);
+                let my_matches_old = old_card_id
+                    .is_some_and(|oid| shares_power_with_goal(state, &state.players[ai], oid));
+                let my_match_delta = i32::from(my_matches_new) - i32::from(my_matches_old);
                 if let Some(ex) = state.players[ai].explorer
                     && (footprints[ai].contains(coord)
-                        || (matches_before_u32[ai] <= 1 && my_matches_card))
-                    {
-                        let matches_after = matches_before_u32[ai] + u32::from(my_matches_card);
-                        let my_out_after = evaluate_move_outlook_with_overlay(
-                            state,
-                            actor_id,
-                            ex,
-                            steps,
-                            true,
-                            2,
-                            overlay,
-                            Some(matches_after),
-                            None,
-                        );
-                        let my_rw_after = measure_safe_runway_with_overlay(
-                            state,
-                            ex,
-                            steps,
-                            overlay,
-                            None,
-                        ) as f32;
-                        a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
-                        a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
-                    }
-                if my_matches_card {
-                    a[52] = 0.2; // +1.0 / 5.0
+                        || (matches_before_u32[ai] <= 2 && my_match_delta != 0))
+                {
+                    let matches_after =
+                        (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
+                    let my_out_after = evaluate_move_outlook_with_overlay(
+                        state,
+                        actor_id,
+                        ex,
+                        steps,
+                        true,
+                        2,
+                        overlay,
+                        Some(matches_after),
+                        None,
+                    );
+                    let my_rw_after = measure_safe_runway_with_overlay(
+                        state,
+                        ex,
+                        steps,
+                        overlay,
+                        None,
+                    ) as f32;
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                if my_match_delta != 0 {
+                    a[52] = (my_match_delta as f32) * 0.2;
                 }
                 let mut w_out_d = 0.0f32;
                 let mut w_rw_d = 0.0f32;
@@ -1352,13 +1360,16 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                         continue;
                     }
                     let pi = p.id as usize;
-                    let opp_matches_card = shares_power_with_goal(state, p, card_id);
+                    let opp_matches_new = shares_power_with_goal(state, p, card_id);
+                    let opp_matches_old =
+                        old_card_id.is_some_and(|oid| shares_power_with_goal(state, p, oid));
+                    let opp_match_delta = (opp_matches_new as i32) - (opp_matches_old as i32);
                     let (od, rd) = if let Some(ex) = p.explorer {
                         if footprints[pi].contains(coord)
-                            || (matches_before_u32[pi] <= 1 && opp_matches_card)
+                            || (matches_before_u32[pi] <= 2 && opp_match_delta != 0)
                         {
                             let matches_after =
-                                matches_before_u32[pi] + u32::from(opp_matches_card);
+                                (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
                             let out_after = evaluate_move_outlook_with_overlay(
                                 state,
                                 p.id,
@@ -1393,22 +1404,27 @@ pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; AC
                     if Some(p.id) == t1_opt {
                         a[54] = od;
                         a[55] = rd;
-                        a[56] = if opp_matches_card { 0.2 } else { 0.0 };
+                        a[56] = (opp_match_delta as f32) * 0.2;
                     } else if Some(p.id) == t2_opt {
                         a[58] = od;
                         a[59] = rd;
-                        a[60] = if opp_matches_card { 0.2 } else { 0.0 };
+                        a[60] = (opp_match_delta as f32) * 0.2;
                     }
                 }
                 a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                let board_len_after = if old_card_id.is_some() {
+                    state.board.len()
+                } else {
+                    state.board.len() + 1
+                };
                 let pv = preview_playcard_powers(
                     state,
                     actor_id,
                     card_id,
                     t1_opt,
                     me.hand.len().saturating_sub(1),
-                    state.board.len() + 1,
+                    board_len_after,
                 );
                 a[64..68].copy_from_slice(&pv);
                 true

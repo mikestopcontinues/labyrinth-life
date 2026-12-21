@@ -824,9 +824,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
         let violations = validate_invariants(state);
         debug_assert!(
             violations.is_empty(),
-            "State invariant violation after action {:?}: {:?}",
-            action,
-            violations
+            "State invariant violation after action {action:?}: {violations:?}"
         );
     }
     res
@@ -902,7 +900,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
     for (coord, placed) in state.board.iter() {
         match state.board.get(coord) {
             Some(found) if found.card_id == placed.card_id => {}
-            _ => violations.push(format!("BoardMap grid/entries mismatch at {:?}", coord)),
+            _ => violations.push(format!("BoardMap grid/entries mismatch at {coord:?}")),
         }
     }
     for p in &state.players {

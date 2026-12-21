@@ -146,10 +146,9 @@ pub(super) fn apply_power_action(
     is_greed_bonus: bool,
     action: GameAction,
 ) -> Result<(), EngineError> {
-    let legal = get_legal_power_actions(state, pending, 1);
-    let only_fizzle = legal.len() == 1 && matches!(legal[0], GameAction::PowerFizzle);
-
     if matches!(action, GameAction::PowerFizzle) {
+        let legal = get_legal_power_actions(state, pending, 1);
+        let only_fizzle = legal.len() == 1 && matches!(legal[0], GameAction::PowerFizzle);
         if !only_fizzle {
             return Err(EngineError::InvalidAction("power cannot fizzle"));
         }
@@ -158,8 +157,8 @@ pub(super) fn apply_power_action(
         return Ok(());
     }
 
-    if only_fizzle {
-        return Err(EngineError::IllegalTarget("power must fizzle"));
+    if state.ruleset.is_power_disabled(pending.power) {
+        return Err(EngineError::IllegalTarget("power disabled"));
     }
 
     state.telemetry.total_powers += 1;
@@ -220,6 +219,9 @@ pub(super) fn apply_power_action(
         Power::Gusto => {
             if !matches!(action, GameAction::PowerGusto) {
                 return Err(EngineError::InvalidAction("expected PowerGusto"));
+            }
+            if state.players[a_idx].explorer.is_none() {
+                return Err(EngineError::IllegalTarget("no explorer"));
             }
             state.phase = GamePhase::Move(ActiveMoveContext {
                 target_player_id: state.active_player_index,
@@ -665,6 +667,28 @@ pub(super) fn apply_power_action(
         Power::Greed => {
             if !matches!(action, GameAction::PowerGreed) {
                 return Err(EngineError::InvalidAction("expected PowerGreed"));
+            }
+            let within = state
+                .ruleset
+                .greed_chain_limit
+                .is_none_or(|lim| pending.greed_depth < lim);
+            let can_play = !state.players[a_idx].hand.is_empty()
+                || !state.draw_pile.is_empty()
+                || (!state.sudden_death
+                    && matches!(
+                        state.ruleset.deck_exhaustion_mode,
+                        crate::types::DeckExhaustionMode::ReshuffleDiscard
+                            | crate::types::DeckExhaustionMode::ReshuffleThenSuddenDeath
+                    )
+                    && !state.discard_pile.is_empty())
+                || (state.ruleset.deck_exhaustion_mode
+                    == crate::types::DeckExhaustionMode::ArmageddonOnly
+                    && super::scoring::can_invoke_armageddon(state))
+                || (state.ruleset.deck_exhaustion_mode
+                    == crate::types::DeckExhaustionMode::SuddenDeathOrArmageddon
+                    && !state.sudden_death);
+            if !within || !can_play {
+                return Err(EngineError::IllegalTarget("greed unavailable"));
             }
             let next_depth = pending.greed_depth.saturating_add(1);
             if is_greed_bonus {

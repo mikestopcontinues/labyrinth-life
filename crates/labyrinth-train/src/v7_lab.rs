@@ -1,6 +1,6 @@
 use crate::eval::{
-    play_single_arena_game_async, run_arena_match, ArenaMatchAccumulator, ArenaMatchResult,
-    AsyncSeatAgent, SeatAgent, SingleGameStats,
+    run_arena_match, ArenaMatchAccumulator, ArenaMatchResult, AsyncSeatAgent, SeatAgent,
+    SingleGameStats,
 };
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
@@ -1785,16 +1785,6 @@ impl AshaMatchKind {
             Self::Mix => "crn-mix",
         }
     }
-
-    /// LPT priority (higher = schedule earlier so longest games finish before tail drain).
-    fn lpt_rank(self) -> u8 {
-        match self {
-            Self::Mix => 4,
-            Self::Ec => 3,
-            Self::Sym => 2,
-            Self::Cp => 1,
-        }
-    }
 }
 
 struct AshaGameJob {
@@ -2147,6 +2137,21 @@ pub fn run_v8_asha(
     let clb0 = AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0));
     let pol0 = AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0));
 
+    let max_rung_n = rungs.iter().copied().max().unwrap_or(0);
+    let mut crn_decks: std::collections::HashMap<(usize, usize), std::sync::Arc<[labyrinth_rules::types::CardDef]>> =
+        std::collections::HashMap::new();
+    for &p in players {
+        for g in 0..max_rung_n {
+            let seed = format!("crn-{p}p-g{g}");
+            let (deck, _) = labyrinth_rules::types::default_canonical_deck(
+                &seed,
+                labyrinth_deck::DeckGenerationConfig::default(),
+            )
+            .expect("canonical CRN deck");
+            crn_decks.insert((p, g), deck);
+        }
+    }
+
     let mut active_indices: Vec<usize> = (0..specs.len()).collect();
 
     for (ri, &rung_n) in rungs.iter().enumerate() {
@@ -2205,11 +2210,32 @@ pub fn run_v8_asha(
             }
         }
 
-        // LPT ordering: 6P -> 5P -> 4P -> 3P -> 2P, longest Expert matches first!
+        // Fixed LPT ordering: sort by estimated total GPU leaves descending (2P Ec=72 sims/turn first,
+        // 6P/3P/4P Mix next, Sym middle, 2P Cp=16 sims/turn dead last for tight tail packing!).
+        let est_leaves = |j: &AshaGameJob| -> u32 {
+            let sims_per_turn: u32 = match j.kind {
+                AshaMatchKind::Ec => 72,
+                AshaMatchKind::Mix => match j.players {
+                    6 | 3 => 48,
+                    4 => 44,
+                    _ => 36,
+                },
+                AshaMatchKind::Sym => 32,
+                AshaMatchKind::Cp => 16,
+            };
+            let est_turns: u32 = match j.players {
+                2 => 34,
+                3 => 38,
+                4 => 40,
+                5 => 42,
+                _ => 44,
+            };
+            sims_per_turn * est_turns
+        };
         jobs.sort_by(|a, b| {
-            b.players
-                .cmp(&a.players)
-                .then(b.kind.lpt_rank().cmp(&a.kind.lpt_rank()))
+            est_leaves(b)
+                .cmp(&est_leaves(a))
+                .then(b.players.cmp(&a.players))
                 .then(a.spec_idx.cmp(&b.spec_idx))
                 .then(a.game_idx.cmp(&b.game_idx))
         });
@@ -2234,6 +2260,8 @@ pub fn run_v8_asha(
                     let tgt = job.target;
                     let g = job.game_idx;
                     let label = job.kind.label();
+                    let collect_full = job.kind == AshaMatchKind::Sym;
+                    let deck = crn_decks.get(&(p, g)).cloned();
                     let agents: Vec<AsyncSeatAgent> = match job.kind {
                         AshaMatchKind::Sym => vec![club_sym; p],
                         AshaMatchKind::Ec => vec![exp0, clb0],
@@ -2246,7 +2274,19 @@ pub fn run_v8_asha(
                         },
                     };
                     async move {
-                        play_single_arena_game_async(label, &agents, &eval, tgt, &rs, None, g).await
+                        crate::eval::play_single_arena_game_async_ex(
+                            label,
+                            &agents,
+                            &eval,
+                            tgt,
+                            &rs,
+                            None,
+                            deck,
+                            g,
+                            None,
+                            collect_full,
+                        )
+                        .await
                     }
                 });
 
@@ -2382,6 +2422,7 @@ pub fn run_v8_asha(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::play_single_arena_game_async;
 
     #[test]
     fn move_first_5p_6p_targets_are_unclamped() {
