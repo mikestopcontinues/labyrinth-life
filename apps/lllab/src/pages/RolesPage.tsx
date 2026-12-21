@@ -30,7 +30,7 @@ import * as v from 'valibot';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getRoleStudioQuery } from '~/lib/client/queries';
-import { CardN } from '~/lib/components/CardN';
+import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
 import { POWER_HUES } from '~/lib/domain/ruleset';
@@ -1315,11 +1315,12 @@ export default function RolesPage() {
                       <div class={styles.rcBody}>
                         <div class={styles.rcSvgCol}>
                           <div class={styles.svgFrame}>
-                            <CardN
+                            <CardSvg
                               roleText={liveText()}
                               powers={r.powers}
                               clipId={`role-${r.id}`}
                               microRoundScale={1}
+                              corridorFill={CARD_N_CORRIDOR_COLOR}
                             />
                           </div>
                           <div class={`${styles.svgMeta} mono`}>

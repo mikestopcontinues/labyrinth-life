@@ -12,17 +12,18 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
+import {
+  CANONICAL_POWER_META,
+  CARD_N_CORRIDOR_COLOR,
+  CardSvg,
+  EIGHT_SHOWCASE_PAIRS,
+  HUE_PAIRED_ORDER,
+} from '@labyrinth-life/ui';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
-import { CardN } from '~/lib/components/CardN';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
 import { PlateHeader } from '~/lib/components/PlateHeader';
-import {
-  CANONICAL_POWER_META,
-  EIGHT_SHOWCASE_PAIRS,
-  HUE_PAIRED_ORDER,
-} from '~/lib/domain/cardTheme';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { paths } from '~/router';
 import styles from './IconsPage.module.css';
@@ -362,12 +363,13 @@ export default function IconsPage() {
               <For each={EIGHT_SHOWCASE_PAIRS}>
                 {(pair, idx) => (
                   <div class={styles.spreadCard}>
-                    <CardN
+                    <CardSvg
                       roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
                       powers={pair}
                       clipId={`spread-${idx()}`}
                       microRoundScale={microRound()}
                       iconOverrides={iconOverrides()}
+                      corridorFill={CARD_N_CORRIDOR_COLOR}
                     />
                   </div>
                 )}

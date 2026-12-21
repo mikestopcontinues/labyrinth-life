@@ -102,6 +102,9 @@ importers:
       '@kobalte/core':
         specifier: ^2.1.1
         version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
+      '@labyrinth-life/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@lucide/solid':
         specifier: ^1.94.0
         version: 1.94.0(solid-js@2.0.6)

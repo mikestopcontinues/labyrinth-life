@@ -1,7 +1,6 @@
+import { CANONICAL_POWER_META, computeCardNLayoutMetrics } from '@labyrinth-life/ui';
 import { createMemo, Show } from 'solid-js';
-import { computeCardNLayoutMetrics } from '~/lib/domain/cardLayout';
-import { CANONICAL_POWER_META } from '~/lib/domain/cardTheme';
-import styles from './CardN.module.css';
+import styles from './CornerPentagon.module.css';
 
 export interface CornerPentagonProps {
   power: string;

@@ -31,6 +31,12 @@ export default defineConfig({
       '~': path.resolve(appDir, 'src'),
     },
   },
+  optimizeDeps: {
+    exclude: ['@labyrinth-life/ui'],
+  },
+  ssr: {
+    noExternal: ['@labyrinth-life/ui'],
+  },
   server: {
     port: 4174,
     strictPort: true,

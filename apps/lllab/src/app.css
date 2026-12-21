@@ -1,19 +1,21 @@
+@import '@labyrinth-life/ui/tokens.css';
+
 /* LLLab Design System — "Plates on Paper" Research Monograph
- * Neutral palette, typography, power hues, and seat colors derived directly from
- * data/themes/canonical.json. Zero Tailwind, zero drop shadows, max 2px radius.
+ * Shared stone-gray ramp, typography, 16 power hues, and 6 seat colors come from
+ * @labyrinth-life/ui/tokens.css. Zero Tailwind, zero drop shadows, max 2px radius.
  */
 
 :root {
-  /* Canonical Labyrinth Life paper & ink neutrals */
-  --surface: oklch(100% 0 0);
-  --surface-soft: oklch(97.8% 0.003 180);
-  --app-bg: oklch(95% 0.004 180);
-  --board-bg: oklch(92.2% 0.005 180);
-  --border-subtle: oklch(87.5% 0.005 180);
-  --border-strong: oklch(76.75% 0.005 180);
-  --ink-muted: oklch(42% 0.005 180);
+  /* Semantic LLLab aliases over canonical stone-gray tokens */
+  --surface: var(--gray-0);
+  --surface-soft: var(--gray-50);
+  --app-bg: var(--gray-100);
+  --board-bg: var(--gray-150);
+  --border-subtle: var(--gray-200);
+  --border-strong: var(--gray-300);
+  --ink-muted: var(--gray-600);
   --ink-subtle: oklch(54% 0.005 180);
-  --ink-primary: oklch(11% 0.005 180);
+  --ink-primary: var(--gray-950);
 
   /* Two-accent CVD-safe research palette (distinct from seat colors) */
   --accent-select: #1b5e7a;
@@ -34,36 +36,6 @@
   --pcount-4: #465359;
   --pcount-5: #283338;
   --pcount-6: #141a1d;
-
-  /* Canonical 6 player seat colors (use strictly for seats, never counts) */
-  --seat-1: #e05347;
-  --seat-2: #2d7dd2;
-  --seat-3: #2ca564;
-  --seat-4: #d98b1e;
-  --seat-5: #8c4dd6;
-  --seat-6: #0f9aa8;
-
-  /* Canonical 16 power hues (fills = pastel/token, borders = bold; never text) */
-  --pow-deviance: oklch(0.892 0.068 345);
-  --pow-charm: oklch(0.812 0.106 23);
-  --pow-philosophy: oklch(0.903 0.05 23);
-  --pow-brawn: oklch(0.807 0.1378 62);
-  --pow-logic: oklch(0.883 0.0651 62);
-  --pow-creativity: oklch(0.856 0.175 91);
-  --pow-wit: oklch(0.945 0.07 97.2);
-  --pow-greed: oklch(0.822 0.1559 139);
-  --pow-luck: oklch(0.908 0.0546 139);
-  --pow-gusto: oklch(0.853 0.1415 203.1);
-  --pow-know-how: oklch(0.899 0.0617 203.1);
-  --pow-command: oklch(0.824 0.0886 257);
-  --pow-stealth: oklch(0.898 0.0501 257);
-  --pow-faith: oklch(0.853 0.0958 309);
-  --pow-curiosity: oklch(0.912 0.0559 309);
-  --pow-lust: oklch(0.83 0.119 345);
-
-  /* Typography */
-  --font-sans: Avenir, 'Century Gothic', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Radii & rhythm */
   --radius: 2px;
