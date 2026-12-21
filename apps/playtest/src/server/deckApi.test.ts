@@ -1,3 +1,4 @@
+import { createClient } from '@libsql/client';
 import { describe, expect, test } from 'vitest';
 import { createDeckApiApp } from './deckApi';
 import { createSqlitePlaytestDeckRepository } from './deckStore';
@@ -56,5 +57,19 @@ describe('playtest Hono deck API', () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toContain('empty');
+  });
+
+  test('rebuilds stale engine_deck cache table when required columns like spec_hash are missing', async () => {
+    const client = createClient({ url: ':memory:' });
+    await client.execute(
+      `CREATE TABLE engine_deck (id integer PRIMARY KEY NOT NULL, seed text NOT NULL, cards_json text NOT NULL)`,
+    );
+
+    const app = createDeckApiApp(createSqlitePlaytestDeckRepository(client));
+    const res = await app.request('/api/decks/rebuilt-seed');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { seed: string; cards: unknown[] };
+    expect(body.seed).toBe('rebuilt-seed');
+    expect(body.cards).toHaveLength(120);
   });
 });

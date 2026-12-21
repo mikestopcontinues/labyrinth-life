@@ -76,14 +76,44 @@ const parsePowersJson = (raw: string): readonly string[] => {
   return v.parse(powersArraySchema, parsed);
 };
 
-export const createSqlitePlaytestDeckRepository = (dbUrl: string): PlaytestDeckRepository => {
-  let client: Client | null = null;
+const REQUIRED_ENGINE_DECK_COLUMNS = [
+  'id',
+  'seed',
+  'spec_hash',
+  'powers_json',
+  'max_delta',
+  'span_value',
+  'exit_value',
+  'power_value_delta',
+  'cards_json',
+  'created_at',
+] as const;
+
+const pragmaColumnSchema = v.object({
+  name: v.string(),
+});
+
+export const createSqlitePlaytestDeckRepository = (
+  dbUrlOrClient: string | Client,
+): PlaytestDeckRepository => {
+  let client: Client | null = typeof dbUrlOrClient === 'string' ? null : dbUrlOrClient;
   let readyPromise: Promise<void> | null = null;
 
   const ensureDb = async (): Promise<Client> => {
-    client ??= createClient({ url: dbUrl });
-    readyPromise ??= client
-      .execute(
+    client ??= createClient({
+      url: typeof dbUrlOrClient === 'string' ? dbUrlOrClient : ':memory:',
+    });
+    const activeClient = client;
+    readyPromise ??= (async () => {
+      const info = await activeClient.execute(`PRAGMA table_info(engine_deck)`);
+      if (info.rows.length > 0) {
+        const cols = new Set(info.rows.map((row) => v.parse(pragmaColumnSchema, row).name));
+        const hasAllRequired = REQUIRED_ENGINE_DECK_COLUMNS.every((col) => cols.has(col));
+        if (!hasAllRequired) {
+          await activeClient.execute(`DROP TABLE engine_deck`);
+        }
+      }
+      await activeClient.execute(
         `CREATE TABLE IF NOT EXISTS engine_deck (
           id integer PRIMARY KEY NOT NULL,
           seed text NOT NULL,
@@ -96,14 +126,13 @@ export const createSqlitePlaytestDeckRepository = (dbUrl: string): PlaytestDeckR
           cards_json text NOT NULL,
           created_at text NOT NULL
         )`,
-      )
-      .then(async () => {
-        await client?.execute(
-          `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
-        );
-      });
+      );
+      await activeClient.execute(
+        `CREATE UNIQUE INDEX IF NOT EXISTS engine_deck_seed_spec_idx ON engine_deck (seed, spec_hash)`,
+      );
+    })();
     await readyPromise;
-    return client;
+    return activeClient;
   };
 
   return {
