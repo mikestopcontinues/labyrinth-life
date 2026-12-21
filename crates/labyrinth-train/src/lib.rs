@@ -1,3 +1,4 @@
+pub mod bayes_worker;
 pub mod eval;
 pub mod gpu_eval;
 pub mod model;

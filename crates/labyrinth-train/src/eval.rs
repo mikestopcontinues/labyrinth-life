@@ -157,6 +157,64 @@ pub struct SingleGameStats {
     pub power_pair_wins: [[u32; 16]; 16],
 }
 
+impl SingleGameStats {
+    /// Reorders agent-indexed `wins` and `rank_scores` according to `perm` (`new[i] = old[perm[i]]`).
+    /// Used for interleaved 6P duplicate-deal pairing (`[E, C, P, E, C, P]` -> `[E, E, C, C, P, P]`).
+    pub fn permute_agents(&mut self, perm: &[usize]) {
+        debug_assert_eq!(perm.len(), self.wins.len());
+        debug_assert_eq!(perm.len(), self.rank_scores.len());
+        let new_wins: Vec<f32> = perm.iter().map(|&idx| self.wins[idx]).collect();
+        let new_ranks: Vec<f32> = perm.iter().map(|&idx| self.rank_scores[idx]).collect();
+        self.wins = new_wins;
+        self.rank_scores = new_ranks;
+    }
+
+    #[inline]
+    pub fn rank_scores(&self) -> &[f32] {
+        &self.rank_scores
+    }
+
+    #[inline]
+    pub fn turns(&self) -> u32 {
+        self.turns
+    }
+
+    #[inline]
+    pub fn late_lead_changes(&self) -> u32 {
+        self.late_lead_changes
+    }
+
+    #[inline]
+    pub fn close_tension_2nd(&self) -> f32 {
+        self.close_tension_2nd
+    }
+
+    #[inline]
+    pub fn runner_up_margin(&self) -> f32 {
+        self.runner_up_margin
+    }
+
+    #[inline]
+    pub fn avg_kl(&self) -> f32 {
+        self.avg_kl
+    }
+
+    #[inline]
+    pub fn avg_q_spread(&self) -> f32 {
+        self.avg_q_spread
+    }
+
+    #[inline]
+    pub fn dead_ends(&self) -> u32 {
+        self.dead_ends
+    }
+
+    #[inline]
+    pub fn voids(&self) -> u32 {
+        self.voids
+    }
+}
+
 /// Lossless, associative per-match accumulator enabling prefix-preserving CRN ASHA
 /// (`merge(acc(0..12), acc(12..24)).finalize()` is bit-identical to monolithic `acc(0..24)`!).
 #[derive(Debug, Clone, Serialize, Deserialize)]

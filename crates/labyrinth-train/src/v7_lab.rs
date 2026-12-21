@@ -103,7 +103,7 @@ pub struct V7LabRow {
     pub gate_failures: Vec<String>,
 }
 
-fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
+pub(crate) fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
     MctsConfig {
         simulations: sims,
         determinizations: dets,
@@ -179,7 +179,7 @@ fn band(v: f32, lo: f32, hi: f32, slack: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_v7_lab_row(
+pub(crate) fn build_v7_lab_row(
     wave: u8,
     id: &str,
     label: &str,
@@ -692,7 +692,7 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     out
 }
 
-fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
+pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
     let mut r = RulesetConfig::canonical();
     r.match_points = 3;
     r.board_modify_scope = BoardModifyScope::AnyBoard;
@@ -817,7 +817,7 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         other => panic!("unknown command: {other}"),
     }
     match axes.deck_exhaustion.as_str() {
-        "" | "reshuffle-sd" => {}
+        "" | "reshuffle" | "reshuffle-sd" => {}
         "no-reshuffle-sd" => {
             r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
         }
@@ -845,7 +845,7 @@ fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
     r
 }
 
-fn count_rules_weight(a: &V7Axes) -> u8 {
+pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
     let mut w = 0u8;
     if a.turn_order != "move-first" { w += 1; }
     if a.hazards != "canonical" { w += 1; }
@@ -1666,7 +1666,7 @@ fn default_top4_power_pkgs(
 }
 
 /// Atomically writes serialized JSON to `out_path` via a sibling temp file, fsync, and rename.
-fn atomic_write_json<T: Serialize>(out_path: &Path, value: &T) {
+pub(crate) fn atomic_write_json<T: Serialize>(out_path: &Path, value: &T) {
     use std::io::Write;
     let json = serde_json::to_string_pretty(value).expect("serialize v7 lab json");
     let file_name = out_path
@@ -1743,7 +1743,7 @@ pub struct RawCellAccumulator {
 }
 
 impl RawCellAccumulator {
-    fn new(id: String, players: usize, target: i16) -> Self {
+    pub(crate) fn new(id: String, players: usize, target: i16) -> Self {
         Self {
             id,
             players,
@@ -1755,7 +1755,7 @@ impl RawCellAccumulator {
         }
     }
 
-    fn completed_games(&self) -> usize {
+    pub(crate) fn completed_games(&self) -> usize {
         if self.players == 2 {
             self.sym
                 .games
@@ -1796,7 +1796,7 @@ struct AshaGameJob {
     game_idx: usize,
 }
 
-fn asha_cell_key(id: &str, players: usize, target: i16) -> String {
+pub(crate) fn asha_cell_key(id: &str, players: usize, target: i16) -> String {
     format!("{id}::{players}::{target}")
 }
 

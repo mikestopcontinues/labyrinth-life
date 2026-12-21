@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use labyrinth_train::bayes_worker::run_bayes_worker;
 use labyrinth_train::eval::{
     evaluate_round_suite, run_balance_lab, run_balance_sweep, run_capability_study, run_perf_bench,
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
@@ -195,6 +196,19 @@ enum Commands {
         fibers_per_bank: usize,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Persistent Metal GPU batch worker for the Streaming Rate-Shrunk Bayesian Explorer (JSONL stdin/stdout)
+    BayesWorker {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        wave: u8,
+        #[arg(long, default_value_t = 8)]
+        workers: usize,
+        #[arg(long, default_value_t = 160)]
+        fibers_per_bank: usize,
     },
 }
 
@@ -445,6 +459,16 @@ fn main() {
                 fibers_per_bank,
                 &out,
             );
+        }
+        Commands::BayesWorker {
+            checkpoint,
+            state_dir,
+            wave,
+            workers,
+            fibers_per_bank,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            run_bayes_worker(&net, &state_dir, wave, workers, fibers_per_bank);
         }
     }
 }
