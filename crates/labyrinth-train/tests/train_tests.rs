@@ -145,3 +145,245 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     );
     assert!((mcts_res.visit_policy.iter().sum::<f32>() - 1.0).abs() < 1e-4);
 }
+
+#[test]
+fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
+    use labyrinth_train::gpu_eval::GpuEvalServer;
+
+    let device = Device::default();
+    let cfg = LabyrinthNetConfig::new();
+    let model = LabyrinthNet::new(&cfg, &device);
+    let fast = model.to_fast_net();
+    let server = GpuEvalServer::spawn(&fast);
+
+    // Build states across K=2, K=12, K=64 (hitting all 3 K-buckets: 4, 16, 64!)
+    let mut rng = hash_seed("gpu-parity-rng");
+    let mut states_vec = Vec::new();
+    let mut actions_vec = Vec::new();
+    for (gi, &np) in [2usize, 4, 6].iter().enumerate() {
+        let mut st = create_game(&format!("gpu-par-{gi}"), np, 7, RulesetConfig::canonical(), None);
+        for _ in 0..18 {
+            if matches!(st.phase, labyrinth_rules::types::GamePhase::GameOver { .. }) {
+                break;
+            }
+            let cands = get_candidate_actions(&st, &mut rng);
+            let sf = encode_state(&st);
+            let af = encode_actions(&st, &cands);
+            states_vec.push((sf, np));
+            actions_vec.push(af);
+            st = labyrinth_rules::engine::apply_action(&st, cands[0]).unwrap();
+        }
+    }
+
+    // 1. Check < 1e-4 parity vs CPU FastNet across all K buckets
+    for (idx, ((sf, np), af)) in states_vec.iter().zip(actions_vec.iter()).enumerate() {
+        let (fv, fl, fp) = fast.evaluate_with_logits(sf, af, *np);
+        let gpu_out = server.eval_batch_blocking(&[*sf], &[af.as_slice()], *np);
+        let (gv, gl, gp) = &gpu_out[0];
+        for p in 0..MAX_PLAYERS {
+            let d = (fv[p] - gv[p]).abs();
+            assert!(
+                d < 1e-4,
+                "GPU server value mismatch at item {idx} seat {p}: fast={} gpu={} diff={d}",
+                fv[p],
+                gv[p]
+            );
+        }
+        assert_eq!(fl.len(), gl.len());
+        for a in 0..fl.len() {
+            let dl = (fl[a] - gl[a]).abs();
+            let dp = (fp[a] - gp[a]).abs();
+            assert!(
+                dl < 2e-3 && dp < 1e-4,
+                "GPU server policy mismatch at item {idx} act {a}: logit diff={dl}, prior diff={dp}"
+            );
+        }
+    }
+
+    // 2. Check cross-B_pad invariance: B=1 (padded to 32) vs B=300 (padded to 512) on row 0!
+    let (sf0, np0) = states_vec.last().unwrap();
+    let af0 = actions_vec.last().unwrap();
+    let small = server.eval_batch_blocking(&[*sf0], &[af0.as_slice()], *np0);
+    let big_states = vec![*sf0; 300];
+    let big_acts = vec![af0.as_slice(); 300];
+    let big = server.eval_batch_blocking(&big_states, &big_acts, *np0);
+    for p in 0..MAX_PLAYERS {
+        assert!(
+            (small[0].0[p] - big[0].0[p]).abs() < 1e-5,
+            "cross-B_pad value drift: B=32 {} vs B=512 {}",
+            small[0].0[p],
+            big[0].0[p]
+        );
+    }
+    for a in 0..af0.len() {
+        assert!(
+            (small[0].2[a] - big[0].2[a]).abs() < 1e-5,
+            "cross-B_pad prior drift: B=32 {} vs B=512 {}",
+            small[0].2[a],
+            big[0].2[a]
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_gpu_mcts_end_to_end() {
+    use labyrinth_ai::mcts::{run_mcts_with_session_async, MctsSession};
+    use labyrinth_rules::engine::apply_action_mut;
+    use labyrinth_rules::types::GamePhase;
+    use labyrinth_train::gpu_eval::GpuEvalServer;
+    use std::time::Instant;
+
+    let laz_path = "../../apps/playtest/public/models/alphazero-generalist-v7.laz";
+    let bytes = std::fs::read(laz_path).expect("read v7.laz");
+    let fast = FastNet::from_bytes(&bytes).expect("decode v7.laz");
+
+    let t_warm = Instant::now();
+    let server = GpuEvalServer::spawn(&fast);
+    println!(
+        "GpuEvalServer 15-shape warmup (fusion+autotune): {:.2}s",
+        t_warm.elapsed().as_secs_f64()
+    );
+
+    let cfg = MctsConfig {
+        simulations: 16,
+        determinizations: 1,
+        c_puct: 1.4,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: 0.0,
+        use_gumbel: true,
+        gumbel_top_k: 8,
+        gumbel_noise: false,
+        prune_policy_target: false,
+    };
+
+    // 2,400 real games (800 × 6P, 800 × 4P, 800 × 2P LPT) across 10 workers × 2 banks × 96 fibers = 1,920 fibers
+    let mut jobs: Vec<(usize, usize)> = Vec::new();
+    for g in 0..800 {
+        jobs.push((6, g));
+    }
+    for g in 0..800 {
+        jobs.push((4, g));
+    }
+    for g in 0..800 {
+        jobs.push((2, g));
+    }
+    let mut rs = RulesetConfig::canonical();
+    rs.match_points = 3;
+    rs.mismatch_points = 0;
+    rs.dead_end_penalty = -1;
+    rs.void_points = -1;
+    rs.turn_order_mode = labyrinth_rules::types::TurnOrderMode::ChoicePerTurn;
+    rs.void_behavior = labyrinth_rules::types::VoidBehavior::OptionalSwap;
+    rs.hazard_move_mode = labyrinth_rules::types::HazardMoveMode::Ricochet;
+    let deck = labyrinth_rules::default_canonical_deck("gpu-bench-deck", Default::default()).0;
+
+    server.reset_stats();
+    let t0 = Instant::now();
+    let turn_counts = server.run_jobs_batched(&jobs, 10, 96, |&(np, g), eval| {
+        let rs_c = rs.clone();
+        let deck_c = std::sync::Arc::clone(&deck);
+        async move {
+            let mut state = create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c));
+            let mut rng = hash_seed(&format!("gpu-e2e-rng-{np}-{g}"));
+            let mut sessions: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();
+            let mut steps = 0u32;
+            while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 400 {
+                let actor = labyrinth_rules::engine::get_acting_player_index(&state).unwrap() as usize;
+                let res = run_mcts_with_session_async(
+                    &state,
+                    &eval,
+                    &cfg,
+                    &mut rng,
+                    Some(&mut sessions[actor]),
+                )
+                .await;
+                let prev = state.clone();
+                apply_action_mut(&mut state, res.chosen_action).unwrap();
+                sessions[actor].advance_after_action(&prev, res.chosen_action, &state);
+                steps += 1;
+            }
+            state.turn
+        }
+    });
+    let wall_s = t0.elapsed().as_secs_f64();
+    let st = server.stats();
+    let gpu_s = st.total_gpu_us as f64 / 1e6;
+    let avg_turns = turn_counts.iter().sum::<u32>() as f64 / turn_counts.len() as f64;
+    println!(
+        "=== GPU End-to-End 2400 Games (6P->4P->2P LPT, Gumbel-16, 10W × 1920 fibers) ===\n  Wall: {:.2}s ({:.1} games/s) | Avg turns: {:.1}\n  Leaves: {} ({:.0} evals/s) | Dispatches: {} (avg B={:.1})\n  GPU active time: {:.2}s ({:.1}% of wall) | GPU us/leaf: {:.2}us\n  K<=4 : {} leaves ({} dispatches, avg B={:.1})\n  K<=64: {} leaves ({} dispatches, avg B={:.1})",
+        wall_s,
+        jobs.len() as f64 / wall_s,
+        avg_turns,
+        st.total_leaves,
+        st.total_leaves as f64 / wall_s,
+        st.total_dispatches,
+        st.total_leaves as f64 / st.total_dispatches.max(1) as f64,
+        gpu_s,
+        100.0 * gpu_s / wall_s,
+        st.total_gpu_us as f64 / st.total_leaves.max(1) as f64,
+        st.k_bucket_leaves[0],
+        st.k_bucket_dispatches[0],
+        st.k_bucket_leaves[0] as f64 / st.k_bucket_dispatches[0].max(1) as f64,
+        st.k_bucket_leaves[1],
+        st.k_bucket_dispatches[1],
+        st.k_bucket_leaves[1] as f64 / st.k_bucket_dispatches[1].max(1) as f64,
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_gpu_shapes_raw() {
+    use std::time::Instant;
+    let device = Device::default();
+    let model = LabyrinthNet::new(&LabyrinthNetConfig::new(), &device);
+    let model_s = LabyrinthNet::new(
+        &LabyrinthNetConfig::new()
+            .with_hidden_dim(256)
+            .with_num_res_blocks(4)
+            .with_action_hidden_dim(64)
+            .with_rule_hidden_dim(32),
+        &device,
+    );
+    for (name, m) in [("6x512", &model), ("4x256", &model_s)] {
+        for &k in &[4usize, 16, 64] {
+            for &b in &[64usize, 256, 512] {
+                let s = vec![0.1f32; b * STATE_DIM];
+                let a = vec![0.05f32; b * k * ACTION_DIM];
+                let am = vec![1.0f32; b * k];
+                let pm: Vec<f32> = (0..b).flat_map(|_| [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0]).collect();
+                for _ in 0..2 {
+                    let (v, l) = m.forward_values_and_logits(
+                        Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
+                        Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
+                        Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
+                        Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
+                    );
+                    let _ = v.into_data();
+                    let _ = l.into_data();
+                }
+                let t = Instant::now();
+                let runs = 20;
+                for _ in 0..runs {
+                    let (v, l) = m.forward_values_and_logits(
+                        Tensor::<1>::from_floats(s.as_slice(), &device).reshape([b, STATE_DIM]),
+                        Tensor::<1>::from_floats(a.as_slice(), &device).reshape([b, k, ACTION_DIM]),
+                        Tensor::<1>::from_floats(am.as_slice(), &device).reshape([b, k]),
+                        Tensor::<1>::from_floats(pm.as_slice(), &device).reshape([b, MAX_PLAYERS]),
+                    );
+                    let _ = v.into_data();
+                    let _ = l.into_data();
+                }
+                let us = t.elapsed().as_micros() as f64 / (runs * b) as f64;
+                println!(
+                    "  [{name}] K={k:>2} B={b:>3} : {:>6.2} us/leaf ({:>7.0} evals/s, {:>5.2} ms/batch)",
+                    us,
+                    1e6 / us,
+                    us * b as f64 / 1000.0
+                );
+            }
+        }
+    }
+}

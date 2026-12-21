@@ -5,7 +5,7 @@ use labyrinth_train::eval::{
 };
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
 use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
-use labyrinth_train::v7_lab::{run_v7_calibration, run_v7_lab};
+use labyrinth_train::v7_lab::{run_v7_calibration, run_v7_lab, run_v8_asha};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -169,6 +169,30 @@ enum Commands {
         /// Optional comma-separated `luck:slot:sm:cmd` power packages for Wave 1B
         #[arg(long)]
         power_pkgs: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Run GPU-batched prefix-preserving CRN ASHA over any custom JSON spec list
+    V8Asha {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long)]
+        spec_file: PathBuf,
+        #[arg(long, default_value_t = 21)]
+        wave: u8,
+        /// Comma-separated player counts (e.g. `2,4,6` or `2,3,4,5,6`)
+        #[arg(long, default_value = "2,4,6")]
+        players: String,
+        /// Comma-separated seat-balanced CRN rungs (e.g. `12,24,60,180`)
+        #[arg(long, default_value = "12,24,60,180")]
+        rungs: String,
+        /// Comma-separated survivor counts promoted after each rung (len = rungs.len() - 1)
+        #[arg(long, default_value = "48,24,12")]
+        keep: String,
+        #[arg(long, default_value_t = 10)]
+        workers: usize,
+        #[arg(long, default_value_t = 96)]
+        fibers_per_bank: usize,
         #[arg(long)]
         out: PathBuf,
     },
@@ -382,6 +406,45 @@ fn main() {
                 incoherent_games,
                 from_wave.as_deref(),
                 power_pkgs.as_deref(),
+                &out,
+            );
+        }
+        Commands::V8Asha {
+            checkpoint,
+            spec_file,
+            wave,
+            players,
+            rungs,
+            keep,
+            workers,
+            fibers_per_bank,
+            out,
+        } => {
+            let net = load_fast_net_from_checkpoint(&checkpoint);
+            let p_vec: Vec<usize> = players
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse::<usize>().expect("parse player count"))
+                .collect();
+            let r_vec: Vec<usize> = rungs
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse::<usize>().expect("parse rung"))
+                .collect();
+            let k_vec: Vec<usize> = keep
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse::<usize>().expect("parse keep count"))
+                .collect();
+            run_v8_asha(
+                &net,
+                &spec_file,
+                wave,
+                &p_vec,
+                &r_vec,
+                &k_vec,
+                workers,
+                fibers_per_bank,
                 &out,
             );
         }

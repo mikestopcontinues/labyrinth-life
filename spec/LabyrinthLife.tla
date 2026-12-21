@@ -419,26 +419,17 @@ PowerPhilosophy ==
               /\ UNCHANGED deckCount
   /\ UNCHANGED <<boardCount, suddenDeath, totalCards>>
 
-\* LUCK: discard entire hand, draw up to 3 (+ optional end-turn draw)
+\* LUCK: discard entire hand and draw up to 3 (respecting universal 3-card hand cap; no extra end-turn draw)
 PowerLuck ==
   /\ phase = "power"
   /\ LET h == handCounts[activePlayer]
      IN /\ discardCount' = discardCount + h
-        /\ \/ /\ deckCount >= 4
-              /\ ~suddenDeath
-              /\ deckCount' = deckCount - 4
-              /\ handCounts' = [handCounts EXCEPT ![activePlayer] = 4]
-              /\ activePlayer' = NextP
-              /\ phase' \in {"move", "play"}
-           \/ /\ deckCount >= 3
+        /\ \/ /\ deckCount >= 3
               /\ ~suddenDeath
               /\ deckCount' = deckCount - 3
               /\ handCounts' = [handCounts EXCEPT ![activePlayer] = 3]
-              /\ \/ /\ activePlayer' = NextP
-                    /\ phase' \in {"move", "play"}
-                 \/ /\ deckCount = 3
-                    /\ phase' = "exhausted"
-                    /\ UNCHANGED activePlayer
+              /\ activePlayer' = NextP
+              /\ phase' \in {"move", "play"}
            \/ /\ deckCount < 3
               /\ ~suddenDeath
               /\ handCounts' = [handCounts EXCEPT ![activePlayer] = deckCount]

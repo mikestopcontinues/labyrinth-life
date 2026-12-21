@@ -181,7 +181,7 @@ impl WirePlacedCard {
             card_id: p.card_id,
             coord: p.coord,
             rotation: p.rotation,
-            under_stack: p.under_stack.clone(),
+            under_stack: p.under_stack_slice().to_vec(),
         }
     }
 
@@ -190,7 +190,11 @@ impl WirePlacedCard {
             card_id: self.card_id,
             coord: self.coord,
             rotation: self.rotation,
-            under_stack: self.under_stack.clone(),
+            under_stack: if self.under_stack.is_empty() {
+                None
+            } else {
+                Some(Box::new(self.under_stack.clone()))
+            },
         }
     }
 }
@@ -934,8 +938,8 @@ pub fn wire_cards_to_slice(cards_by_id: &BTreeMap<String, WireCardDef>) -> Resul
 
 pub fn wire_board_to_core(
     board: &BTreeMap<String, WirePlacedCard>,
-) -> Result<BTreeMap<HexCoord, PlacedCard>, String> {
-    let mut out = BTreeMap::new();
+) -> Result<labyrinth_rules::BoardMap, String> {
+    let mut out = labyrinth_rules::BoardMap::with_capacity(board.len());
     for (k, v) in board {
         let coord = parse_coord_key(k)?;
         out.insert(coord, v.to_core());

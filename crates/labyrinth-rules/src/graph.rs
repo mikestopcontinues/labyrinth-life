@@ -3,8 +3,8 @@ use crate::hex::{
     hex_distance, neighbor_coord, opposite_edge, world_to_local_edge,
 };
 use crate::types::{
-    CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard,
-    PlaymatSpec, Portal, TilePos, TileType,
+    board_grid_slot, BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing,
+    HexCoord, PlacedCard, PlaymatSpec, Portal, TilePos, TileType,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -34,6 +34,69 @@ pub struct StealthDestination {
     pub entered_coords: Vec<HexCoord>,
 }
 
+/// Stack-allocated set of hex coordinates probed during a bounded movement/runway traversal.
+/// If more than 48 unique coordinates are visited, `overflow` flips to `true` and `contains()`
+/// conservatively returns `true` for every coordinate.
+#[derive(Debug, Clone, Copy)]
+pub struct HexFootprint {
+    coords: [HexCoord; 48],
+    len: u8,
+    overflow: bool,
+}
+
+impl Default for HexFootprint {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HexFootprint {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            coords: [HexCoord::ORIGIN; 48],
+            len: 0,
+            overflow: false,
+        }
+    }
+
+    #[inline]
+    pub fn record(&mut self, coord: HexCoord) {
+        if self.overflow {
+            return;
+        }
+        let n = self.len as usize;
+        for &c in &self.coords[..n] {
+            if c == coord {
+                return;
+            }
+        }
+        if n < 48 {
+            self.coords[n] = coord;
+            self.len += 1;
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, coord: HexCoord) -> bool {
+        if self.overflow {
+            return true;
+        }
+        self.coords[..(self.len as usize)].contains(&coord)
+    }
+}
+
+/// Zero-allocation single-card board override used by action-feature lookahead (`PlayCard` / `PowerLogic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardOverlay {
+    pub coord: HexCoord,
+    pub card_id: CardId,
+    pub rotation: EdgeIdx,
+}
+
 #[inline]
 pub fn get_world_tile_type(
     placed: &PlacedCard,
@@ -60,7 +123,7 @@ pub fn get_card_tiles(placed: &PlacedCard, cards: &[CardDef]) -> Vec<TilePos> {
 }
 
 pub fn get_all_board_tiles(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
 ) -> Vec<TilePos> {
     let mut out = Vec::with_capacity(board.len() * 12);
@@ -72,7 +135,7 @@ pub fn get_all_board_tiles(
 
 #[inline]
 pub fn is_valid_tile_pos(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     pos: TilePos,
 ) -> bool {
@@ -98,28 +161,46 @@ pub fn resolve_outer_neighbor(
 }
 
 #[inline]
-pub fn step_explorer(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+pub fn step_explorer_with_overlay(
+    board: &BoardMap,
     cards: &[CardDef],
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
+    overlay: Option<BoardOverlay>,
+    mut footprint: Option<&mut HexFootprint>,
 ) -> StepOutcome {
     let pos = explorer.pos;
-    let Some(placed) = board.get(&pos.coord) else {
-        return StepOutcome::Void;
+    if let Some(fp) = footprint.as_deref_mut() {
+        fp.record(pos.coord);
+    }
+    let (card_id, rotation) = match overlay {
+        Some(ov) if ov.coord == pos.coord => (ov.card_id, ov.rotation),
+        _ => match board.get(&pos.coord) {
+            Some(placed) => (placed.card_id, placed.rotation),
+            None => return StepOutcome::Void,
+        },
     };
 
-    let tile_type = get_world_tile_type(placed, cards, pos.world_edge);
+    let tile_type =
+        cards[(card_id as usize) - 1].tiles[world_to_local_edge(pos.world_edge, rotation) as usize];
 
     if explorer.facing == Facing::Out {
         match pos.portal {
             Portal::Outer => {
                 let (next_coord, target_edge) =
-                    resolve_outer_neighbor(placed.coord, pos.world_edge, playmat_radius);
-                let Some(neighbor) = board.get(&next_coord) else {
-                    return StepOutcome::Void;
+                    resolve_outer_neighbor(pos.coord, pos.world_edge, playmat_radius);
+                if let Some(fp) = footprint {
+                    fp.record(next_coord);
+                }
+                let (n_card_id, n_rotation) = match overlay {
+                    Some(ov) if ov.coord == next_coord => (ov.card_id, ov.rotation),
+                    _ => match board.get(&next_coord) {
+                        Some(neighbor) => (neighbor.card_id, neighbor.rotation),
+                        None => return StepOutcome::Void,
+                    },
                 };
-                let n_type = get_world_tile_type(neighbor, cards, target_edge);
+                let n_type = cards[(n_card_id as usize) - 1].tiles
+                    [world_to_local_edge(target_edge, n_rotation) as usize];
                 if !n_type.has_outer_portal() {
                     return StepOutcome::DeadEnd;
                 }
@@ -212,8 +293,18 @@ pub fn step_explorer(
     }
 }
 
+#[inline]
+pub fn step_explorer(
+    board: &BoardMap,
+    cards: &[CardDef],
+    explorer: ExplorerState,
+    playmat_radius: Option<PlaymatSpec>,
+) -> StepOutcome {
+    step_explorer_with_overlay(board, cards, explorer, playmat_radius, None, None)
+}
+
 pub fn get_path_connected_neighbors(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     coord: HexCoord,
     playmat_radius: Option<PlaymatSpec>,
@@ -242,7 +333,7 @@ pub fn get_path_connected_neighbors(
 /// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.
 #[inline]
 pub fn has_any_path_connection_at(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     card_id: CardId,
     coord: HexCoord,
@@ -286,7 +377,7 @@ pub fn has_any_path_connection_at(
 }
 
 pub fn is_board_connectivity_valid(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     touched: &[HexCoord],
     mode: ConnectivityMode,
@@ -372,7 +463,7 @@ pub fn is_board_connectivity_valid(
 }
 
 pub fn get_candidate_placement_coords(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     inhabited: &HashSet<HexCoord>,
     board_radius_limit: Option<i16>,
 ) -> (Vec<HexCoord>, bool) {
@@ -380,7 +471,10 @@ pub fn get_candidate_placement_coords(
         return (vec![HexCoord::ORIGIN], false);
     }
 
-    let mut candidates = BTreeSet::new();
+    // Fast stack bitset over the 24x24 BoardMap grid (9 * 64 = 576 bits) avoids BTreeSet node allocs!
+    let mut seen_grid = [0u64; 9];
+    let mut candidates = Vec::with_capacity(board.len().saturating_mul(2).max(8));
+    let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
     for &coord in board.keys() {
         for edge in ALL_EDGES {
             let n = neighbor_coord(coord, edge);
@@ -390,13 +484,26 @@ pub fn get_candidate_placement_coords(
                 }
             }
             if !board.contains_key(&n) {
-                candidates.insert(n);
+                if let Some(slot) = board_grid_slot(n) {
+                    let word = slot >> 6;
+                    let bit = 1u64 << (slot & 63);
+                    if (seen_grid[word] & bit) == 0 {
+                        seen_grid[word] |= bit;
+                        candidates.push(n);
+                    }
+                } else {
+                    let set = overflow_seen.get_or_insert_with(BTreeSet::new);
+                    if set.insert(n) {
+                        candidates.push(n);
+                    }
+                }
             }
         }
     }
 
     if !candidates.is_empty() {
-        return (candidates.into_iter().collect(), false);
+        candidates.sort_unstable();
+        return (candidates, false);
     }
 
     if let Some(lim) = board_radius_limit {
@@ -421,7 +528,7 @@ pub fn get_candidate_placement_coords(
 
 /// Computes all valid STEALTH shortcuts through unmarked white space adjacent to `start_pos`.
 pub fn get_stealth_shortcuts(
-    board: &BTreeMap<HexCoord, PlacedCard>,
+    board: &BoardMap,
     cards: &[CardDef],
     start_pos: TilePos,
     allow_revisit_card: bool,

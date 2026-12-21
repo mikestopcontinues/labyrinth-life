@@ -2,11 +2,59 @@ use crate::encoder::{
     encode_actions, encode_state, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
 };
 use crate::fast_net::FastNet;
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use labyrinth_deck::{next_rng, shuffle_in_place};
 use labyrinth_rules::engine::{
     apply_action, apply_action_mut, get_acting_player_index, get_legal_actions,
 };
 use labyrinth_rules::types::{GameAction, GamePhase, GameState, PlayerId};
+
+/// Output of one evaluated state: `(ego_value_probs, raw_action_logits, policy_priors)`.
+pub type EvalOutput = ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>);
+
+/// Zero-runtime async leaf evaluator trait (`wasm32`-safe, zero `tokio` dependency).
+/// `FastNet` implements it synchronously via `core::future::ready`; the Metal GPU server
+/// suspends cooperative game fibers across 300+ concurrent games to fill `B=256..512` GPU batches.
+pub trait AsyncLeafEvaluator {
+    fn eval_batch<'a>(
+        &'a self,
+        states: &'a [[f32; STATE_DIM]],
+        actions: &'a [&'a [[f32; ACTION_DIM]]],
+        player_count: usize,
+    ) -> impl Future<Output = Vec<EvalOutput>> + 'a;
+}
+
+impl AsyncLeafEvaluator for FastNet {
+    #[inline]
+    fn eval_batch<'a>(
+        &'a self,
+        states: &'a [[f32; STATE_DIM]],
+        actions: &'a [&'a [[f32; ACTION_DIM]]],
+        player_count: usize,
+    ) -> impl Future<Output = Vec<EvalOutput>> + 'a {
+        core::future::ready(self.evaluate_batch(states, actions, player_count))
+    }
+}
+
+#[inline]
+fn poll_ready_once<F: Future>(fut: F) -> F::Output {
+    fn no_op(_: *const ()) {}
+    fn clone_noop(p: *const ()) -> RawWaker {
+        RawWaker::new(p, &VTABLE)
+    }
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut pinned = pin!(fut);
+    match pinned.as_mut().poll(&mut cx) {
+        Poll::Ready(out) => out,
+        Poll::Pending => panic!("synchronous FastNet future returned Pending"),
+    }
+}
+
+const GUMBEL_LEAF_CHUNK: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlphaZeroTier {
@@ -556,14 +604,15 @@ fn select_puct_slot(
 }
 
 /// Runs `batch_size` parallel PUCT descents using virtual loss, evaluates all unique unexpanded
-/// leaves in a single batched `FastNet::evaluate_batch` AMX GEMM call, and backs up all paths.
-fn simulate_puct_batch(
+/// leaves in a single batched evaluator call, and backs up all paths.
+async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
     root_actor: usize,
+    forced_first_slot: Option<usize>,
     batch_size: usize,
     n: usize,
-    net: &FastNet,
+    eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
 ) {
@@ -573,13 +622,15 @@ fn simulate_puct_batch(
     for _ in 0..batch_size {
         let mut path: Vec<usize> = Vec::with_capacity(16);
         path.push(root_idx);
-        let first_slot = select_puct_slot(
-            nodes,
-            root_idx,
-            root_actor,
-            cfg.c_puct,
-            cfg.fpu_reduction * 0.75,
-        );
+        let first_slot = forced_first_slot.unwrap_or_else(|| {
+            select_puct_slot(
+                nodes,
+                root_idx,
+                root_actor,
+                cfg.c_puct,
+                cfg.fpu_reduction * 0.75,
+            )
+        });
         let mut curr = if let Some(child_idx) = nodes[root_idx].children[first_slot] {
             child_idx
         } else {
@@ -628,7 +679,7 @@ fn simulate_puct_batch(
         paths.push((path, curr));
     }
 
-    // Batched leaf encoding & neural network evaluation (single AMX SGEMM pass!)
+    // Batched leaf encoding & neural network evaluation
     let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
         Vec::with_capacity(unique_leaves.len());
     if !unique_leaves.is_empty() {
@@ -646,7 +697,7 @@ fn simulate_puct_batch(
         }
         let action_slices: Vec<&[[f32; ACTION_DIM]]> =
             action_vecs.iter().map(|v| v.as_slice()).collect();
-        let batch_out = net.evaluate_batch(&state_feats, &action_slices, n);
+        let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
@@ -686,12 +737,12 @@ fn simulate_puct_batch(
     }
 }
 
-fn simulate_from_child(
+async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
     first_slot: usize,
     n: usize,
-    net: &FastNet,
+    eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
 ) {
@@ -768,7 +819,14 @@ fn simulate_from_child(
         let cand = get_candidate_actions(&nodes[curr].state, rng_state);
         let sf = encode_state(&nodes[curr].state);
         let af = encode_actions(&nodes[curr].state, &cand);
-        let (ev, _, priors) = net.evaluate_with_logits(&sf, &af, n);
+        let s_arr = [sf];
+        let a_arr = [af.as_slice()];
+        let (ev, _, priors) = eval
+            .eval_batch(&s_arr, &a_arr, n)
+            .await
+            .into_iter()
+            .next()
+            .expect("single leaf eval output");
         nodes[curr].actions = cand;
         nodes[curr].children = vec![None; nodes[curr].actions.len()];
         nodes[curr].priors = priors;
@@ -785,20 +843,20 @@ fn simulate_from_child(
     }
 }
 
-/// Batched Gumbel root-sweep over up to `MAX_LEAF_BATCH` distinct active root slots in a single
-/// AMX `cblas_sgemm` forward pass (zero root collision, mathematically identical to serial sweep!).
-fn simulate_batch_from_children(
+/// Batched Gumbel root-sweep over up to `GUMBEL_LEAF_CHUNK` distinct active root slots in a single
+/// evaluator batch (zero root collision, mathematically identical to serial sweep!).
+async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
     slots: &[usize],
     n: usize,
-    net: &FastNet,
+    eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
 ) {
     if slots.len() <= 1 {
         if let Some(&s) = slots.first() {
-            simulate_from_child(nodes, root_idx, s, n, net, cfg, rng_state);
+            simulate_from_child_async(nodes, root_idx, s, n, eval, cfg, rng_state).await;
         }
         return;
     }
@@ -871,7 +929,7 @@ fn simulate_batch_from_children(
         }
         let action_slices: Vec<&[[f32; ACTION_DIM]]> =
             action_vecs.iter().map(|v| v.as_slice()).collect();
-        let batch_out = net.evaluate_batch(&state_feats, &action_slices, n);
+        let batch_out = eval.eval_batch(&state_feats, &action_slices, n).await;
 
         for ((&leaf_idx, cand), (ev, _, priors)) in unique_leaves
             .iter()
@@ -922,7 +980,8 @@ fn sigma_q(q: f32, max_visits: f32, player_count: usize) -> f32 {
 
 /// Runs one determinized tree (reusing `existing_tree` if present) and returns:
 /// `(visit_counts, q_sums, q_counts, updated_tree)`.
-fn run_single_determinized_tree(
+#[allow(clippy::too_many_arguments)]
+async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
     existing_tree: Option<CachedTree>,
     det_root: GameState,
     root_actor: PlayerId,
@@ -930,7 +989,7 @@ fn run_single_determinized_tree(
     ego_v: [f32; MAX_PLAYERS],
     root_logits: &[f32],
     mut root_priors: Vec<f32>,
-    net: &FastNet,
+    eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree) {
@@ -1005,21 +1064,22 @@ fn run_single_determinized_tree(
             let visits_per_cand = (phase_budget / active.len()).max(1);
 
             for _ in 0..visits_per_cand {
-                for chunk in active.chunks(crate::fast_net::MAX_LEAF_BATCH) {
+                for chunk in active.chunks(GUMBEL_LEAF_CHUNK) {
                     let rem = cfg.simulations.saturating_sub(sims_used);
                     if rem == 0 {
                         break;
                     }
                     let take = chunk.len().min(rem);
-                    simulate_batch_from_children(
+                    simulate_batch_from_children_async(
                         &mut nodes,
                         root_idx,
                         &chunk[..take],
                         n,
-                        net,
+                        eval,
                         cfg,
                         rng_state,
-                    );
+                    )
+                    .await;
                     sims_used += take;
                 }
             }
@@ -1056,15 +1116,47 @@ fn run_single_determinized_tree(
             active.truncate(next_len);
         }
 
-        // Spend any remaining sims on the winning finalist(s)
+        // Spend any remaining sims on the winning finalist(s), batched up to B=4 to avoid serial tail
         while sims_used < cfg.simulations && !active.is_empty() {
-            let slot = active[sims_used % active.len()];
-            simulate_from_child(&mut nodes, root_idx, slot, n, net, cfg, rng_state);
-            sims_used += 1;
+            let rem = cfg.simulations - sims_used;
+            if active.len() == 1 && rem > 1 {
+                let b = rem.min(4);
+                simulate_puct_batch_async(
+                    &mut nodes,
+                    root_idx,
+                    actor_u,
+                    Some(active[0]),
+                    b,
+                    n,
+                    eval,
+                    cfg,
+                    rng_state,
+                )
+                .await;
+                sims_used += b;
+            } else if active.len() > 1 && rem >= active.len() {
+                let take = active.len().min(GUMBEL_LEAF_CHUNK);
+                simulate_batch_from_children_async(
+                    &mut nodes,
+                    root_idx,
+                    &active[..take],
+                    n,
+                    eval,
+                    cfg,
+                    rng_state,
+                )
+                .await;
+                sims_used += take;
+            } else {
+                let slot = active[sims_used % active.len()];
+                simulate_from_child_async(&mut nodes, root_idx, slot, n, eval, cfg, rng_state)
+                    .await;
+                sims_used += 1;
+            }
         }
     } else {
         // Gentle Visit-Only Virtual-Loss Batched PUCT (B=4 for >=48 sims, B=2 for >=16 sims):
-        // preserves full tree depth and sharp policy targets while accelerating leaves via AMX SGEMM!
+        // preserves full tree depth and sharp policy targets while accelerating leaves!
         let leaf_batch = if cfg.simulations >= 48 {
             4usize
         } else if cfg.simulations >= 16 {
@@ -1076,7 +1168,10 @@ fn run_single_determinized_tree(
         while remaining > 0 {
             let b = remaining.min(leaf_batch);
             if b > 1 {
-                simulate_puct_batch(&mut nodes, root_idx, actor_u, b, n, net, cfg, rng_state);
+                simulate_puct_batch_async(
+                    &mut nodes, root_idx, actor_u, None, b, n, eval, cfg, rng_state,
+                )
+                .await;
             } else {
                 let best_slot = select_puct_slot(
                     &nodes,
@@ -1085,7 +1180,8 @@ fn run_single_determinized_tree(
                     cfg.c_puct,
                     cfg.fpu_reduction * 0.75,
                 );
-                simulate_from_child(&mut nodes, root_idx, best_slot, n, net, cfg, rng_state);
+                simulate_from_child_async(&mut nodes, root_idx, best_slot, n, eval, cfg, rng_state)
+                    .await;
             }
             remaining -= b;
         }
@@ -1110,10 +1206,10 @@ fn run_single_determinized_tree(
     (visits, q_sums, q_counts, CachedTree { nodes, root_idx })
 }
 
-/// Runs fair Information-Set Determinized Multiplayer MCTS (with optional within-turn subtree reuse).
-pub fn run_mcts_with_session(
+/// Runs fair Information-Set Determinized Multiplayer MCTS asynchronously over any `AsyncLeafEvaluator`.
+pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     root_state: &GameState,
-    net: &FastNet,
+    eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
     mut session: Option<&mut MctsSession>,
@@ -1142,8 +1238,14 @@ pub fn run_mcts_with_session(
         };
     }
 
-    let (ego_v, root_logits, root_priors) =
-        net.evaluate_with_logits(&root_state_feat, &root_action_feats, n);
+    let root_s_arr = [root_state_feat];
+    let root_a_arr = [root_action_feats.as_slice()];
+    let (ego_v, root_logits, root_priors) = eval
+        .eval_batch(&root_s_arr, &root_a_arr, n)
+        .await
+        .into_iter()
+        .next()
+        .expect("root eval output");
 
     // Policy-Only fast mode (Novice difficulty: 0 tree simulations)
     if cfg.simulations == 0 {
@@ -1201,7 +1303,7 @@ pub fn run_mcts_with_session(
     for _ in 0..dets {
         let cached = reusable.pop();
         let det_root = determinize_hidden_info(root_state, root_actor, rng_state);
-        let (visits, qs, qc, tree) = run_single_determinized_tree(
+        let (visits, qs, qc, tree) = run_single_determinized_tree_async(
             cached,
             det_root,
             root_actor,
@@ -1209,10 +1311,11 @@ pub fn run_mcts_with_session(
             ego_v,
             &root_logits,
             root_priors.clone(),
-            net,
+            eval,
             &eff_cfg,
             rng_state,
-        );
+        )
+        .await;
         for i in 0..k {
             agg_visits[i] += visits[i];
             agg_q_sum[i] += qs[i];
@@ -1422,6 +1525,20 @@ pub fn run_mcts_with_session(
         prior_top1_overthrown: search_top != prior_top,
         q_spread,
     }
+}
+
+/// Runs fair Information-Set Determinized Multiplayer MCTS (with optional within-turn subtree reuse).
+#[inline]
+pub fn run_mcts_with_session(
+    root_state: &GameState,
+    net: &FastNet,
+    cfg: &MctsConfig,
+    rng_state: &mut u32,
+    session: Option<&mut MctsSession>,
+) -> SearchResult {
+    poll_ready_once(run_mcts_with_session_async(
+        root_state, net, cfg, rng_state, session,
+    ))
 }
 
 /// Stateless convenience entrypoint (no cross-turn session reuse).

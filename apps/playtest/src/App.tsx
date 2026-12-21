@@ -16,6 +16,7 @@ import {
   getStealthShortcuts,
   PLAYER_COLORS,
   POWER_META,
+  RULESET_PRESETS,
   stepExplorer,
   tilePosEqual,
   type CardDef,
@@ -144,8 +145,8 @@ const getActivePowerCopy = (
     if (rs.commandMode === 'positional-only') {
       return {
         label: base.name.toUpperCase(),
-        blurb: `Move foe ${rs.commandSteps} steps (0 pts)`,
-        description: `Move another player ${rs.commandSteps} steps purely for position (0 points gained or lost).`,
+        blurb: `Move foe ${rs.commandSteps} steps (no hazard penalties)`,
+        description: `Move another player ${rs.commandSteps} steps without hazard penalties (matches still score).`,
       };
     }
     if (rs.commandController === 'target-player') {
@@ -164,15 +165,16 @@ const getActivePowerCopy = (
 };
 
 export function App() {
+  const initialRuleset = RULESET_PRESETS[0] ?? CANONICAL_RULESET;
   const [seed, setSeed] = createSignal(INITIAL_SEED);
   const [playerConfigs, setPlayerConfigs] = createSignal<readonly PlayerConfig[]>(INITIAL_PLAYERS);
-  const [ruleset, setRuleset] = createSignal<RulesetConfig>(CANONICAL_RULESET);
+  const [ruleset, setRuleset] = createSignal<RulesetConfig>(initialRuleset);
   const [state, setState] = createSignal<GameState>(
     createGame({
       seed: INITIAL_SEED,
       players: INITIAL_PLAYERS,
-      targetPoints: getDefaultTargetPoints(INITIAL_PLAYERS.length),
-      ruleset: CANONICAL_RULESET,
+      targetPoints: getDefaultTargetPoints(INITIAL_PLAYERS.length, initialRuleset),
+      ruleset: initialRuleset,
     }),
   );
   const [history, setHistory] = createSignal<GameState[]>([]);

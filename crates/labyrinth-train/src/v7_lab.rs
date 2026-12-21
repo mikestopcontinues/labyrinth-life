@@ -1,4 +1,8 @@
-use crate::eval::{run_arena_match, SeatAgent};
+use crate::eval::{
+    play_single_arena_game_async, run_arena_match, ArenaMatchAccumulator, ArenaMatchResult,
+    AsyncSeatAgent, SeatAgent, SingleGameStats,
+};
+use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 use labyrinth_ai::heuristic::AiDifficulty;
 use labyrinth_ai::mcts::MctsConfig;
@@ -98,22 +102,26 @@ pub struct V7LabRow {
     pub gate_failures: Vec<String>,
 }
 
+fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
+    MctsConfig {
+        simulations: sims,
+        determinizations: dets,
+        c_puct: 1.4,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: temp,
+        use_gumbel: sims >= 4,
+        gumbel_top_k: if sims <= 40 { 8 } else { 16 },
+        gumbel_noise: false,
+        prune_policy_target: false,
+    }
+}
+
 fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> SeatAgent<'_> {
     SeatAgent::AlphaZero {
         net,
-        cfg: MctsConfig {
-            simulations: sims,
-            determinizations: dets,
-            c_puct: 1.4,
-            fpu_reduction: 0.24,
-            dirichlet_alpha: 0.35,
-            dirichlet_eps: 0.0,
-            temperature: temp,
-            use_gumbel: sims >= 4,
-            gumbel_top_k: if sims <= 40 { 8 } else { 16 },
-            gumbel_noise: false,
-            prune_policy_target: false,
-        },
+        cfg: az_mcts_cfg(sims, dets, temp),
     }
 }
 
@@ -168,117 +176,84 @@ fn band(v: f32, lo: f32, hi: f32, slack: f32) -> f32 {
     }
 }
 
-/// Evaluates one `(ruleset, players, target)` config with 2-match CRN efficiency:
-/// - Match 1: Symmetric `Club(28 sims, T=0.05)` for unbiased dynamics, physical seat skew & 16-power telemetry
-/// - Match 2: Stratified Mixed-Tier (`Expert(96, T=0)` vs `Club(24, T=0)` vs `Policy(0, T=0)`) for continuous rank skill!
-fn evaluate_v7_config_cell(
-    net: &FastNet,
+#[allow(clippy::too_many_arguments)]
+fn build_v7_lab_row(
     wave: u8,
     id: &str,
     label: &str,
     axes: &V7Axes,
-    ruleset: &RulesetConfig,
     players: usize,
     target: i16,
     games: usize,
+    r_sym: ArenaMatchResult,
+    r_ec: Option<&ArenaMatchResult>,
+    r_cp: Option<&ArenaMatchResult>,
+    r_mix: Option<&ArenaMatchResult>,
 ) -> V7LabRow {
-    let club_sym = az_det(net, 32, 1, 0.05);
-    let sym_agents = vec![club_sym; players];
-
-    let exp0 = az_det(net, 112, 1, 0.0);
-    let clb0 = az_det(net, 32, 1, 0.0);
-    let pol0 = az_det(net, 0, 1, 0.0);
-
-    // Expose symmetric + skill matches concurrently to Rayon's work-stealing pool
-    // (zero change to seeds, RNGs, or aggregation — bit-for-bit identical to serial calls!).
-    let (r_sym, (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr)) =
-        rayon::join(
-            || run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games),
-            || {
-                if players == 2 {
-                    // Direct head-to-head full-N CRN matches so Expert vs Club and Club vs Policy
-                    // are measured cleanly on [-1, 1] without cross-match algebraic cancellation!
-                    let (r_ec, r_cp) = rayon::join(
-                        || run_arena_match("crn-ec", &[exp0, clb0], target, ruleset, None, games),
-                        || run_arena_match("crn-cp", &[clb0, pol0], target, ruleset, None, games),
-                    );
-                    let er = r_ec.avg_rank_scores[0];
-                    let cr = 0.5 * (r_ec.avg_rank_scores[1] + r_cp.avg_rank_scores[0]);
-                    let pr = r_cp.avg_rank_scores[1];
-                    let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
-                    let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
-                    (er, cr, pr, ec_gap, cp_gap, r_ec.win_rates[0])
-                } else {
-                    let mixed_agents: Vec<SeatAgent<'_>> = match players {
-                        3 => vec![exp0, clb0, pol0],
-                        4 => vec![exp0, clb0, clb0, pol0],
-                        5 => vec![exp0, clb0, clb0, pol0, pol0],
-                        _ => vec![exp0, exp0, clb0, clb0, pol0, pol0],
-                    };
-                    let r_mix =
-                        run_arena_match("crn-mix", &mixed_agents, target, ruleset, None, games);
-                    let (er, cr, pr, wr_ec, max_ec, max_cp) = match players {
-                        3 => (
-                            r_mix.avg_rank_scores[0],
-                            r_mix.avg_rank_scores[1],
-                            r_mix.avg_rank_scores[2],
-                            r_mix.win_rates[0]
-                                / (r_mix.win_rates[0] + r_mix.win_rates[1]).max(1e-6),
-                            0.50f32,
-                            0.50f32,
-                        ),
-                        4 => {
-                            let c_avg =
-                                0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                            let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
-                            (
-                                r_mix.avg_rank_scores[0],
-                                c_avg,
-                                r_mix.avg_rank_scores[3],
-                                r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
-                                0.50f32,
-                                0.50f32,
-                            )
-                        }
-                        5 => {
-                            let c_avg =
-                                0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
-                            let p_avg =
-                                0.5 * (r_mix.avg_rank_scores[3] + r_mix.avg_rank_scores[4]);
-                            let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
-                            (
-                                r_mix.avg_rank_scores[0],
-                                c_avg,
-                                p_avg,
-                                r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
-                                0.375f32,
-                                0.50f32,
-                            )
-                        }
-                        _ => {
-                            let e_avg =
-                                0.5 * (r_mix.avg_rank_scores[0] + r_mix.avg_rank_scores[1]);
-                            let c_avg =
-                                0.5 * (r_mix.avg_rank_scores[2] + r_mix.avg_rank_scores[3]);
-                            let p_avg =
-                                0.5 * (r_mix.avg_rank_scores[4] + r_mix.avg_rank_scores[5]);
-                            let e_wr = 0.5 * (r_mix.win_rates[0] + r_mix.win_rates[1]);
-                            let c_wr = 0.5 * (r_mix.win_rates[2] + r_mix.win_rates[3]);
-                            (
-                                e_avg,
-                                c_avg,
-                                p_avg,
-                                e_wr / (e_wr + c_wr).max(1e-6),
-                                0.40f32,
-                                0.40f32,
-                            )
-                        }
-                    };
-                    // Scale-invariant normalized rank gap in [-1, 1] matching 2P head-to-head scale!
-                    (er, cr, pr, (er - cr) / max_ec, (cr - pr) / max_cp, wr_ec)
+    let (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr) =
+        if players == 2 {
+            let r_ec = r_ec.expect("2P requires r_ec");
+            let r_cp = r_cp.expect("2P requires r_cp");
+            let er = r_ec.avg_rank_scores[0];
+            let cr = 0.5 * (r_ec.avg_rank_scores[1] + r_cp.avg_rank_scores[0]);
+            let pr = r_cp.avg_rank_scores[1];
+            let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
+            let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
+            (er, cr, pr, ec_gap, cp_gap, r_ec.win_rates[0])
+        } else {
+            let r_mix = r_mix.expect("3P..6P requires r_mix");
+            let (er, cr, pr, wr_ec, max_ec, max_cp) = match players {
+                3 => (
+                    r_mix.avg_rank_scores[0],
+                    r_mix.avg_rank_scores[1],
+                    r_mix.avg_rank_scores[2],
+                    r_mix.win_rates[0] / (r_mix.win_rates[0] + r_mix.win_rates[1]).max(1e-6),
+                    0.50f32,
+                    0.50f32,
+                ),
+                4 => {
+                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
+                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                    (
+                        r_mix.avg_rank_scores[0],
+                        c_avg,
+                        r_mix.avg_rank_scores[3],
+                        r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
+                        0.50f32,
+                        0.50f32,
+                    )
                 }
-            },
-        );
+                5 => {
+                    let c_avg = 0.5 * (r_mix.avg_rank_scores[1] + r_mix.avg_rank_scores[2]);
+                    let p_avg = 0.5 * (r_mix.avg_rank_scores[3] + r_mix.avg_rank_scores[4]);
+                    let c_wr = 0.5 * (r_mix.win_rates[1] + r_mix.win_rates[2]);
+                    (
+                        r_mix.avg_rank_scores[0],
+                        c_avg,
+                        p_avg,
+                        r_mix.win_rates[0] / (r_mix.win_rates[0] + c_wr).max(1e-6),
+                        0.375f32,
+                        0.50f32,
+                    )
+                }
+                _ => {
+                    let e_avg = 0.5 * (r_mix.avg_rank_scores[0] + r_mix.avg_rank_scores[1]);
+                    let c_avg = 0.5 * (r_mix.avg_rank_scores[2] + r_mix.avg_rank_scores[3]);
+                    let p_avg = 0.5 * (r_mix.avg_rank_scores[4] + r_mix.avg_rank_scores[5]);
+                    let e_wr = 0.5 * (r_mix.win_rates[0] + r_mix.win_rates[1]);
+                    let c_wr = 0.5 * (r_mix.win_rates[2] + r_mix.win_rates[3]);
+                    (
+                        e_avg,
+                        c_avg,
+                        p_avg,
+                        e_wr / (e_wr + c_wr).max(1e-6),
+                        0.40f32,
+                        0.40f32,
+                    )
+                }
+            };
+            (er, cr, pr, (er - cr) / max_ec, (cr - pr) / max_cp, wr_ec)
+        };
 
     let fair = 1.0 / (players as f32);
     let max_seat_skew = r_sym
@@ -461,6 +436,77 @@ fn evaluate_v7_config_cell(
         pareto_mean,
         hard_gate_passed: gate_failures.is_empty(),
         gate_failures,
+    }
+}
+
+/// Evaluates one `(ruleset, players, target)` config with 2-match CRN efficiency:
+/// - Match 1: Symmetric `Club(32 sims, T=0.05)` for unbiased dynamics, physical seat skew & 16-power telemetry
+/// - Match 2: Stratified Mixed-Tier (`Expert(112, T=0)` vs `Club(32, T=0)` vs `Policy(0, T=0)`) for continuous rank skill!
+#[allow(clippy::too_many_arguments)]
+fn evaluate_v7_config_cell(
+    net: &FastNet,
+    wave: u8,
+    id: &str,
+    label: &str,
+    axes: &V7Axes,
+    ruleset: &RulesetConfig,
+    players: usize,
+    target: i16,
+    games: usize,
+) -> V7LabRow {
+    let club_sym = az_det(net, 32, 1, 0.05);
+    let sym_agents = vec![club_sym; players];
+    let exp0 = az_det(net, 112, 1, 0.0);
+    let clb0 = az_det(net, 32, 1, 0.0);
+    let pol0 = az_det(net, 0, 1, 0.0);
+
+    if players == 2 {
+        let (r_sym, (r_ec, r_cp)) = rayon::join(
+            || run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games),
+            || {
+                rayon::join(
+                    || run_arena_match("crn-ec", &[exp0, clb0], target, ruleset, None, games),
+                    || run_arena_match("crn-cp", &[clb0, pol0], target, ruleset, None, games),
+                )
+            },
+        );
+        build_v7_lab_row(
+            wave,
+            id,
+            label,
+            axes,
+            players,
+            target,
+            games,
+            r_sym,
+            Some(&r_ec),
+            Some(&r_cp),
+            None,
+        )
+    } else {
+        let mixed_agents: Vec<SeatAgent<'_>> = match players {
+            3 => vec![exp0, clb0, pol0],
+            4 => vec![exp0, clb0, clb0, pol0],
+            5 => vec![exp0, clb0, clb0, pol0, pol0],
+            _ => vec![exp0, exp0, clb0, clb0, pol0, pol0],
+        };
+        let (r_sym, r_mix) = rayon::join(
+            || run_arena_match("crn-sym", &sym_agents, target, ruleset, None, games),
+            || run_arena_match("crn-mix", &mixed_agents, target, ruleset, None, games),
+        );
+        build_v7_lab_row(
+            wave,
+            id,
+            label,
+            axes,
+            players,
+            target,
+            games,
+            r_sym,
+            None,
+            None,
+            Some(&r_mix),
+        )
     }
 }
 
@@ -757,6 +803,7 @@ fn count_rules_weight(a: &V7Axes) -> u8 {
     if a.hazard_move != "stop" { w += 1; }
     if a.luck != "replace-hand" { w += 1; }
     if a.sanctuary_slot != "none" { w += 1; }
+    if a.sanctuary_slot == "deviance" && a.know_how_override != "remove-only" { w += 1; }
     if a.command != "canon5" { w += 1; }
     if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
     w
@@ -1608,6 +1655,668 @@ fn load_existing_cells_from_csv(
     cells
 }
 
+// ================================================================================================
+// Layer 3: GPU-Batched Continuous Streaming + Prefix-Preserving CRN ASHA Runner (`v8-asha`)
+// ================================================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SpecInput {
+    Custom {
+        axes: V7Axes,
+        #[serde(default)]
+        targets_override: Option<std::collections::BTreeMap<String, i16>>,
+    },
+    Axes(V7Axes),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawCellAccumulator {
+    pub id: String,
+    pub players: usize,
+    pub target: i16,
+    pub sym: ArenaMatchAccumulator,
+    pub ec: Option<ArenaMatchAccumulator>,
+    pub cp: Option<ArenaMatchAccumulator>,
+    pub mix: Option<ArenaMatchAccumulator>,
+}
+
+impl RawCellAccumulator {
+    fn new(id: String, players: usize, target: i16) -> Self {
+        Self {
+            id,
+            players,
+            target,
+            sym: ArenaMatchAccumulator::new(players),
+            ec: (players == 2).then(|| ArenaMatchAccumulator::new(2)),
+            cp: (players == 2).then(|| ArenaMatchAccumulator::new(2)),
+            mix: (players != 2).then(|| ArenaMatchAccumulator::new(players)),
+        }
+    }
+
+    fn completed_games(&self) -> usize {
+        if self.players == 2 {
+            self.sym
+                .games
+                .min(self.ec.as_ref().map_or(0, |a| a.games))
+                .min(self.cp.as_ref().map_or(0, |a| a.games))
+        } else {
+            self.sym
+                .games
+                .min(self.mix.as_ref().map_or(0, |a| a.games))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AshaMatchKind {
+    Mix,
+    Ec,
+    Sym,
+    Cp,
+}
+
+impl AshaMatchKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sym => "crn-sym",
+            Self::Ec => "crn-ec",
+            Self::Cp => "crn-cp",
+            Self::Mix => "crn-mix",
+        }
+    }
+
+    /// LPT priority (higher = schedule earlier so longest games finish before tail drain).
+    fn lpt_rank(self) -> u8 {
+        match self {
+            Self::Mix => 4,
+            Self::Ec => 3,
+            Self::Sym => 2,
+            Self::Cp => 1,
+        }
+    }
+}
+
+struct AshaGameJob {
+    spec_idx: usize,
+    players: usize,
+    target: i16,
+    kind: AshaMatchKind,
+    game_idx: usize,
+}
+
+fn asha_cell_key(id: &str, players: usize, target: i16) -> String {
+    format!("{id}::{players}::{target}")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AshaCheckpointSidecar {
+    accumulators: std::collections::BTreeMap<String, RawCellAccumulator>,
+    /// Persisted survivor config IDs after each completed rung index `ri`, ensuring
+    /// idempotent crash-resume without re-running `select_asha_survivors` on mixed sample sizes!
+    rung_survivors: Vec<Vec<String>>,
+}
+
+fn rpp_gate_for_players(players: usize) -> f32 {
+    match players {
+        2 => 10.0,
+        3 => 8.0,
+        4 => 6.5,
+        5 => 5.5,
+        _ => 4.8,
+    }
+}
+
+/// Calibrated BGG-Audience alignment proxy (`r = 0.90` overall, `r = 0.80` inside Choice+Physical-Only
+/// vs `telemetryBridge.ts` `bggNorm100`) used alongside AI Pareto during ASHA pruning so high-BGG /
+/// low-loss-aversion Pareto frontier configs are never dropped early.
+fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
+    let n = arr.len().max(1) as f32;
+    let mean_loss = arr
+        .iter()
+        .map(|r| r.unclamped_punished_turn_rate)
+        .sum::<f32>()
+        / n;
+    let mean_sd = arr.iter().map(|r| r.sd_rate + r.draw_rate).sum::<f32>() / n;
+    let mean_vl = arr
+        .iter()
+        .map(|r| r.void_rate_when_goal_live)
+        .sum::<f32>()
+        / n;
+    let mean_ded = arr.iter().map(|r| r.dead_end_dodge_rate).sum::<f32>() / n;
+    let mean_skill = arr.iter().map(|r| r.exp_vs_clb_wr).sum::<f32>() / n;
+    let mean_turns = arr.iter().map(|r| r.avg_turns).sum::<f32>() / n;
+    let wait_pen_6p = arr
+        .iter()
+        .find(|r| r.players == 6)
+        .map_or(0.0, |r| (r.avg_turns - 39.0).max(0.0) * 0.14);
+    let rpp_short_2p = arr
+        .iter()
+        .find(|r| r.players == 2)
+        .map_or(0.0, |r| (13.0 - r.rounds_per_player).max(0.0) * 0.15);
+
+    let mut score = 93.8f32;
+    if a.turn_order != "choice" {
+        score -= 1.8;
+    }
+    if a.hazards == "dead-end-only" {
+        score -= 0.7;
+    }
+    if a.luck == "draw2-keep3" || a.luck == "draw3-keep3" {
+        score += 1.0;
+    }
+    if a.luck == "draw3-keep3" {
+        score += 0.35;
+    }
+    if a.sanctuary_slot == "know-how" {
+        score += 0.35;
+    }
+    if a.know_how_override == "remove-only" {
+        score += 0.35;
+    }
+    if a.hazard_move == "ricochet" {
+        score -= 0.55;
+    }
+    if a.command == "pos3" {
+        score += 0.45;
+    } else if a.command == "canon5" {
+        score -= 0.30;
+    }
+    score += 3.0 * (mean_skill - 0.55);
+    score -= 3.2 * (mean_vl - 0.58).max(0.0);
+    score -= 2.5 * mean_ded;
+    score -= 10.0 * mean_loss;
+    score -= 22.0 * mean_sd;
+    score -= wait_pen_6p + rpp_short_2p + (mean_turns - 36.0).max(0.0) * 0.08;
+    score
+}
+
+fn select_asha_survivors(
+    active_indices: &[usize],
+    specs: &[V7Spec],
+    rows_by_spec: &std::collections::HashMap<usize, Vec<V7LabRow>>,
+    rung_n: usize,
+    keep_k: usize,
+) -> Vec<usize> {
+    if active_indices.len() <= keep_k {
+        return active_indices.to_vec();
+    }
+    let early = rung_n <= 24;
+    let sd_slack = if early {
+        1.5 * (0.20f32 * 0.80 / (rung_n.max(1) as f32)).sqrt()
+    } else {
+        0.0
+    };
+    let p95_slack = if early {
+        12.0 / ((rung_n as f32 / 12.0).max(1.0)).sqrt()
+    } else {
+        0.0
+    };
+    let rpp_slack = if early { 0.8 } else { 0.0 };
+
+    #[derive(Clone)]
+    struct Cand {
+        si: usize,
+        eligible: bool,
+        ai_score: f32,
+        bgg_proxy: f32,
+        joint_proxy: f32,
+    }
+
+    let mut cands: Vec<Cand> = active_indices
+        .iter()
+        .filter_map(|&si| {
+            let arr = rows_by_spec.get(&si)?;
+            if arr.is_empty() {
+                return None;
+            }
+            let catastrophic = arr.iter().any(|r| {
+                (r.sd_rate + r.draw_rate) > 0.40
+                    || r.void_rate_when_goal_live > 6.0
+                    || r.dead_end_dodge_rate > 8.0
+                    || r.max_power_fizzle_rate > 0.18
+            });
+            let eligible = if early {
+                let soft_pass = arr.iter().all(|r| {
+                    let p95_lim = 108.0 + 4.0 * (r.players.saturating_sub(4) as f32) + p95_slack;
+                    (r.sd_rate + r.draw_rate) <= (0.20 + sd_slack)
+                        && r.void_rate_when_goal_live <= 4.3
+                        && r.dead_end_dodge_rate <= 6.0
+                        && r.max_power_fizzle_rate <= 0.13
+                        && r.p95_turns <= p95_lim
+                        && r.rounds_per_player >= (rpp_gate_for_players(r.players) - rpp_slack)
+                });
+                !catastrophic
+                    && (soft_pass
+                        || arr.iter().filter(|r| r.hard_gate_passed).count() + 1 >= arr.len())
+            } else {
+                // Rung N >= 60: require strict okAll across all player counts (matching score_joint_audience.ts)
+                !catastrophic && arr.iter().all(|r| r.hard_gate_passed)
+            };
+            let mean_p = arr.iter().map(|r| r.pareto_mean).sum::<f32>() / (arr.len() as f32);
+            let min_p = arr
+                .iter()
+                .map(|r| r.pareto_mean)
+                .fold(f32::INFINITY, f32::min);
+            let mean_sk = arr.iter().map(|r| r.pillar_skill).sum::<f32>() / (arr.len() as f32);
+            let ai_score = 0.75 * mean_p + 0.15 * min_p + 0.10 * mean_sk;
+            let bgg_proxy = bgg_proxy_score(arr, &specs[si].axes);
+            let joint_proxy = 0.55 * ai_score + 0.45 * bgg_proxy;
+            Some(Cand {
+                si,
+                eligible,
+                ai_score,
+                bgg_proxy,
+                joint_proxy,
+            })
+        })
+        .collect();
+
+    // 1. Preserve non-dominated (ai_score, bgg_proxy) Pareto frontier among eligible candidates first
+    let mut picked: Vec<usize> = Vec::with_capacity(keep_k);
+    let mut picked_set = std::collections::HashSet::with_capacity(keep_k);
+    let eligible_cands: Vec<&Cand> = cands.iter().filter(|c| c.eligible).collect();
+    let mut pareto_front: Vec<&Cand> = eligible_cands
+        .iter()
+        .copied()
+        .filter(|c| {
+            !eligible_cands.iter().any(|o| {
+                o.si != c.si
+                    && o.ai_score >= c.ai_score
+                    && o.bgg_proxy >= c.bgg_proxy
+                    && (o.ai_score > c.ai_score || o.bgg_proxy > c.bgg_proxy)
+            })
+        })
+        .collect();
+    pareto_front.sort_by(|a, b| {
+        b.joint_proxy
+            .total_cmp(&a.joint_proxy)
+            .then(specs[a.si].id.cmp(&specs[b.si].id))
+    });
+    for c in pareto_front {
+        if picked.len() >= keep_k {
+            break;
+        }
+        if picked_set.insert(c.si) {
+            picked.push(c.si);
+        }
+    }
+
+    // 2. Fill remaining survivor slots by eligible + BGG-aware joint_proxy
+    cands.sort_by(|a, b| {
+        b.eligible
+            .cmp(&a.eligible)
+            .then(b.joint_proxy.total_cmp(&a.joint_proxy))
+            .then(specs[a.si].id.cmp(&specs[b.si].id))
+    });
+    for c in cands {
+        if picked.len() >= keep_k {
+            break;
+        }
+        if picked_set.insert(c.si) {
+            picked.push(c.si);
+        }
+    }
+    picked
+}
+
+/// Runs continuous-streaming GPU-batched prefix-preserving CRN ASHA over any JSON spec list!
+/// - Persists exact `RawCellAccumulator` sidecar at `<out>.acc.json` after every rung.
+/// - Reuses `0..prev_n` CRN games identically when advancing to `next_n` (only runs `prev_n..next_n`!).
+/// - Schedules all incremental games LPT (`6P -> 4P -> 2P`, longest matches first) across 10 CPU
+///   workers × 2 banks × 96 fibers (`1,920` concurrent games) feeding the 4-shape Metal `f32` GPU server.
+#[allow(clippy::too_many_arguments)]
+pub fn run_v8_asha(
+    net: &FastNet,
+    spec_file: &Path,
+    wave: u8,
+    players: &[usize],
+    rungs: &[usize],
+    keep_counts: &[usize],
+    workers: usize,
+    fibers_per_bank: usize,
+    out_path: &Path,
+) {
+    assert!(!rungs.is_empty(), "at least one ASHA rung required");
+    assert!(!players.is_empty(), "at least one player count required");
+    for w in rungs.windows(2) {
+        assert!(w[1] > w[0], "ASHA rungs must be strictly increasing: {rungs:?}");
+    }
+    for &rung_n in rungs {
+        for &p in players {
+            assert_eq!(
+                rung_n % p,
+                0,
+                "ASHA rung N={rung_n} must be divisible by player count {p} for exact seat rotation balance"
+            );
+        }
+    }
+
+    let raw_specs = std::fs::read_to_string(spec_file)
+        .unwrap_or_else(|e| panic!("read spec file {}: {e}", spec_file.display()));
+    let inputs: Vec<SpecInput> = serde_json::from_str(&raw_specs)
+        .unwrap_or_else(|e| panic!("parse spec file {}: {e}", spec_file.display()));
+
+    let mut specs: Vec<V7Spec> = Vec::with_capacity(inputs.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    for inp in inputs {
+        let (mut ax, ov) = match inp {
+            SpecInput::Axes(a) => (a, None),
+            SpecInput::Custom {
+                axes,
+                targets_override,
+            } => (axes, targets_override),
+        };
+        // Normalize rules_weight to match v7_lab::count_rules_weight canonical schema!
+        ax.rules_weight = count_rules_weight(&ax);
+        let mut sp = make_spec(ax);
+        if let Some(map) = ov {
+            let mut applied: Vec<(usize, i16)> = Vec::new();
+            for (p_str, t) in map {
+                if let Ok(p) = p_str.parse::<usize>() {
+                    if p < sp.targets_by_p.len() {
+                        sp.targets_by_p[p] = t;
+                        applied.push((p, t));
+                    }
+                }
+            }
+            if !applied.is_empty() {
+                applied.sort_by_key(|&(p, _)| p);
+                let suffix = applied
+                    .iter()
+                    .map(|(p, t)| format!("{p}p{t}"))
+                    .collect::<Vec<_>>()
+                    .join("-");
+                sp.id.push_str(&format!("-to-{suffix}"));
+                sp.label.push_str(&format!(" [{suffix}]"));
+            }
+        }
+        if seen_ids.insert(sp.id.clone()) {
+            specs.push(sp);
+        }
+    }
+
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create asha out dir");
+    }
+    let acc_path = Path::new(&format!("{}.acc.json", out_path.display())).to_path_buf();
+
+    let mut sidecar: AshaCheckpointSidecar = if acc_path.exists()
+        && std::fs::metadata(&acc_path).map_or(false, |m| m.len() > 0)
+    {
+        let raw = std::fs::read_to_string(&acc_path).expect("read asha acc sidecar");
+        let loaded: AshaCheckpointSidecar =
+            serde_json::from_str(&raw).expect("parse asha acc sidecar");
+        println!(
+            "Resumed {} cell accumulators ({} recorded rung promotions) from {}",
+            loaded.accumulators.len(),
+            loaded.rung_survivors.len(),
+            acc_path.display()
+        );
+        loaded
+    } else {
+        AshaCheckpointSidecar::default()
+    };
+    let id_to_spec_idx: std::collections::HashMap<String, usize> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.clone(), i))
+        .collect();
+
+    println!(
+        "=== Labyrinth-AZ v8 GPU CRN ASHA ===\n  Specs: {} | Players: {:?} | Rungs: {:?} | Keep: {:?} | Workers: {} × 2 × {} fibers",
+        specs.len(),
+        players,
+        rungs,
+        keep_counts,
+        workers,
+        fibers_per_bank
+    );
+
+    let t_warm = std::time::Instant::now();
+    let server = GpuEvalServer::spawn(net);
+    println!(
+        "  Metal f32 GpuEvalServer warmed up in {:.2}s",
+        t_warm.elapsed().as_secs_f64()
+    );
+
+    let club_sym = AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05));
+    let exp0 = AsyncSeatAgent::AlphaZero(az_mcts_cfg(112, 1, 0.0));
+    let clb0 = AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0));
+    let pol0 = AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0));
+
+    let mut active_indices: Vec<usize> = (0..specs.len()).collect();
+
+    for (ri, &rung_n) in rungs.iter().enumerate() {
+        let mut jobs: Vec<AshaGameJob> = Vec::new();
+        for &si in &active_indices {
+            let sp = &specs[si];
+            for &p in players {
+                let tgt = sp.targets_by_p[p];
+                let key = asha_cell_key(&sp.id, p, tgt);
+                let acc = sidecar
+                    .accumulators
+                    .entry(key)
+                    .or_insert_with(|| RawCellAccumulator::new(sp.id.clone(), p, tgt));
+                for g in acc.sym.games..rung_n {
+                    jobs.push(AshaGameJob {
+                        spec_idx: si,
+                        players: p,
+                        target: tgt,
+                        kind: AshaMatchKind::Sym,
+                        game_idx: g,
+                    });
+                }
+                if p == 2 {
+                    let ec_done = acc.ec.as_ref().map_or(0, |a| a.games);
+                    for g in ec_done..rung_n {
+                        jobs.push(AshaGameJob {
+                            spec_idx: si,
+                            players: 2,
+                            target: tgt,
+                            kind: AshaMatchKind::Ec,
+                            game_idx: g,
+                        });
+                    }
+                    let cp_done = acc.cp.as_ref().map_or(0, |a| a.games);
+                    for g in cp_done..rung_n {
+                        jobs.push(AshaGameJob {
+                            spec_idx: si,
+                            players: 2,
+                            target: tgt,
+                            kind: AshaMatchKind::Cp,
+                            game_idx: g,
+                        });
+                    }
+                } else {
+                    let mix_done = acc.mix.as_ref().map_or(0, |a| a.games);
+                    for g in mix_done..rung_n {
+                        jobs.push(AshaGameJob {
+                            spec_idx: si,
+                            players: p,
+                            target: tgt,
+                            kind: AshaMatchKind::Mix,
+                            game_idx: g,
+                        });
+                    }
+                }
+            }
+        }
+
+        // LPT ordering: 6P -> 5P -> 4P -> 3P -> 2P, longest Expert matches first!
+        jobs.sort_by(|a, b| {
+            b.players
+                .cmp(&a.players)
+                .then(b.kind.lpt_rank().cmp(&a.kind.lpt_rank()))
+                .then(a.spec_idx.cmp(&b.spec_idx))
+                .then(a.game_idx.cmp(&b.game_idx))
+        });
+
+        println!(
+            "\n--- ASHA Rung {}/{} (N={}, active={} configs, {} incremental games) ---",
+            ri + 1,
+            rungs.len(),
+            rung_n,
+            active_indices.len(),
+            jobs.len()
+        );
+
+        if !jobs.is_empty() {
+            server.reset_stats();
+            let t0 = std::time::Instant::now();
+            let results: Vec<SingleGameStats> =
+                server.run_jobs_batched(&jobs, workers, fibers_per_bank, |job, eval| {
+                    let sp = &specs[job.spec_idx];
+                    let rs = sp.ruleset.clone();
+                    let p = job.players;
+                    let tgt = job.target;
+                    let g = job.game_idx;
+                    let label = job.kind.label();
+                    let agents: Vec<AsyncSeatAgent> = match job.kind {
+                        AshaMatchKind::Sym => vec![club_sym; p],
+                        AshaMatchKind::Ec => vec![exp0, clb0],
+                        AshaMatchKind::Cp => vec![clb0, pol0],
+                        AshaMatchKind::Mix => match p {
+                            3 => vec![exp0, clb0, pol0],
+                            4 => vec![exp0, clb0, clb0, pol0],
+                            5 => vec![exp0, clb0, clb0, pol0, pol0],
+                            _ => vec![exp0, exp0, clb0, clb0, pol0, pol0],
+                        },
+                    };
+                    async move {
+                        play_single_arena_game_async(label, &agents, &eval, tgt, &rs, None, g).await
+                    }
+                });
+
+            let wall_s = t0.elapsed().as_secs_f64();
+            let gs = server.stats();
+            println!(
+                "  Rung N={} complete in {:.1}s ({:.1} games/s | {} leaves @ {:.0} evals/s | avg B={:.1} | GPU {:.1}%)",
+                rung_n,
+                wall_s,
+                jobs.len() as f64 / wall_s.max(1e-6),
+                gs.total_leaves,
+                gs.total_leaves as f64 / wall_s.max(1e-6),
+                gs.total_leaves as f64 / gs.total_dispatches.max(1) as f64,
+                100.0 * (gs.total_gpu_us as f64 / 1e6) / wall_s.max(1e-6)
+            );
+
+            for (job, res) in jobs.iter().zip(results.iter()) {
+                let sp = &specs[job.spec_idx];
+                let key = asha_cell_key(&sp.id, job.players, job.target);
+                let acc = sidecar
+                    .accumulators
+                    .get_mut(&key)
+                    .expect("accumulator exists");
+                match job.kind {
+                    AshaMatchKind::Sym => acc.sym.push(res),
+                    AshaMatchKind::Ec => acc.ec.as_mut().unwrap().push(res),
+                    AshaMatchKind::Cp => acc.cp.as_mut().unwrap().push(res),
+                    AshaMatchKind::Mix => acc.mix.as_mut().unwrap().push(res),
+                }
+            }
+            atomic_write_json(&acc_path, &sidecar);
+        }
+
+        // Rebuild full V7LabRow list across all evaluated specs so out_path is always up-to-date
+        let mut all_rows: Vec<V7LabRow> = Vec::new();
+        let mut rows_by_spec: std::collections::HashMap<usize, Vec<V7LabRow>> =
+            std::collections::HashMap::new();
+        for (si, sp) in specs.iter().enumerate() {
+            for &p in players {
+                let tgt = sp.targets_by_p[p];
+                let key = asha_cell_key(&sp.id, p, tgt);
+                let Some(acc) = sidecar.accumulators.get(&key) else {
+                    continue;
+                };
+                let n_done = acc.completed_games();
+                if n_done == 0 {
+                    continue;
+                }
+                let r_sym = acc.sym.finalize();
+                let r_ec = acc.ec.as_ref().map(ArenaMatchAccumulator::finalize);
+                let r_cp = acc.cp.as_ref().map(ArenaMatchAccumulator::finalize);
+                let r_mix = acc.mix.as_ref().map(ArenaMatchAccumulator::finalize);
+                let row = build_v7_lab_row(
+                    wave,
+                    &sp.id,
+                    &sp.label,
+                    &sp.axes,
+                    p,
+                    tgt,
+                    n_done,
+                    r_sym,
+                    r_ec.as_ref(),
+                    r_cp.as_ref(),
+                    r_mix.as_ref(),
+                );
+                rows_by_spec.entry(si).or_default().push(row.clone());
+                all_rows.push(row);
+            }
+        }
+        atomic_write_json(out_path, &all_rows);
+
+        // Print top-10 leaderboard for this rung
+        let mut lb: Vec<(usize, f32, f32, usize, bool)> = active_indices
+            .iter()
+            .filter_map(|&si| {
+                let arr = rows_by_spec.get(&si)?;
+                let mean_p = arr.iter().map(|r| r.pareto_mean).sum::<f32>() / (arr.len() as f32);
+                let min_p = arr.iter().map(|r| r.pareto_mean).fold(f32::INFINITY, f32::min);
+                let ok = arr.iter().all(|r| r.hard_gate_passed);
+                Some((si, mean_p, min_p, arr[0].games_per_match, ok))
+            })
+            .collect();
+        lb.sort_by(|a, b| b.4.cmp(&a.4).then(b.1.total_cmp(&a.1)));
+        println!("  Top 10 after Rung N={rung_n}:");
+        for (rank, (si, mp, mnp, n_g, ok)) in lb.iter().take(10).enumerate() {
+            println!(
+                "    #{:<2} {:<56} | P:{:>5.2} (min {:>5.2}) | N={:<3} | {}",
+                rank + 1,
+                &specs[*si].id[..specs[*si].id.len().min(56)],
+                mp,
+                mnp,
+                n_g,
+                if *ok { "OK" } else { "NO" }
+            );
+        }
+
+        if ri + 1 < rungs.len() {
+            // Idempotent crash-resume: replay exact persisted survivors if this rung already completed!
+            if let Some(saved_ids) = sidecar.rung_survivors.get(ri) {
+                active_indices = saved_ids
+                    .iter()
+                    .filter_map(|id| id_to_spec_idx.get(id).copied())
+                    .collect();
+                println!(
+                    "  Replayed {} persisted survivors for Rung N={}",
+                    active_indices.len(),
+                    rungs[ri + 1]
+                );
+            } else {
+                let keep_k = keep_counts.get(ri).copied().unwrap_or(active_indices.len());
+                active_indices =
+                    select_asha_survivors(&active_indices, &specs, &rows_by_spec, rung_n, keep_k);
+                let survivor_ids: Vec<String> =
+                    active_indices.iter().map(|&si| specs[si].id.clone()).collect();
+                sidecar.rung_survivors.push(survivor_ids);
+                atomic_write_json(&acc_path, &sidecar);
+                println!(
+                    "  Promoted {} survivors to Rung N={}",
+                    active_indices.len(),
+                    rungs[ri + 1]
+                );
+            }
+        }
+    }
+
+    println!(
+        "Saved v8 ASHA results -> {} (accumulators -> {})",
+        out_path.display(),
+        acc_path.display()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1730,5 +2439,82 @@ mod tests {
         ax.void_rule = "optional-swap".into();
         ax.hazards = "physical-only".into();
         assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
+    }
+
+    #[test]
+    fn arena_accumulator_prefix_merge_is_bit_exact() {
+        let mut mono = ArenaMatchAccumulator::new(4);
+        let mut part_a = ArenaMatchAccumulator::new(4);
+        let mut part_b = ArenaMatchAccumulator::new(4);
+        let rs = RulesetConfig::canonical();
+        let agents = vec![AsyncSeatAgent::Heuristic(AiDifficulty::Easy); 4];
+        let dummy_net = crate::model::LabyrinthNet::new(
+            &crate::model::LabyrinthNetConfig::new(),
+            &burn::prelude::Device::default(),
+        )
+        .to_fast_net();
+
+        for g in 0..8 {
+            let fut = play_single_arena_game_async("crn-sym", &agents, &dummy_net, 5, &rs, None, g);
+            // Poll sync heuristic game to completion
+            fn no_op(_: *const ()) {}
+            fn clone_noop(p: *const ()) -> core::task::RawWaker {
+                core::task::RawWaker::new(p, &VT)
+            }
+            static VT: core::task::RawWakerVTable =
+                core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
+            let waker = unsafe {
+                core::task::Waker::from_raw(core::task::RawWaker::new(core::ptr::null(), &VT))
+            };
+            let mut cx = core::task::Context::from_waker(&waker);
+            let mut pinned = core::pin::pin!(fut);
+            let st = match pinned.as_mut().poll(&mut cx) {
+                core::task::Poll::Ready(s) => s,
+                core::task::Poll::Pending => panic!("heuristic game must not suspend"),
+            };
+            mono.push(&st);
+            if g < 4 {
+                part_a.push(&st);
+            } else {
+                part_b.push(&st);
+            }
+        }
+        part_a.merge(&part_b);
+        let m = mono.finalize();
+        let p = part_a.finalize();
+        assert_eq!(m.avg_turns, p.avg_turns);
+        assert_eq!(m.p95_turns, p.p95_turns);
+        assert!((m.turns_cv - p.turns_cv).abs() < 1e-6);
+        for i in 0..4 {
+            assert!((m.win_rates[i] - p.win_rates[i]).abs() < 1e-6);
+            assert!((m.physical_seat_win_rates[i] - p.physical_seat_win_rates[i]).abs() < 1e-6);
+            assert!((m.avg_rank_scores[i] - p.avg_rank_scores[i]).abs() < 1e-6);
+        }
+        assert_eq!(m.power_pair_wins, p.power_pair_wins);
+    }
+
+    #[test]
+    fn spec_input_parses_plain_and_custom_targets() {
+        let json = r#"[
+            {
+                "board": "open", "turn_order": "choice", "hazards": "physical-only",
+                "void_rule": "optional-swap", "hazard_move": "ricochet",
+                "luck": "draw2-keep3", "sanctuary_slot": "deviance",
+                "sanctuary_mode": "perim-inhab", "command": "target5", "rules_weight": 5
+            },
+            {
+                "axes": {
+                    "board": "open", "turn_order": "choice", "hazards": "physical-only",
+                    "void_rule": "optional-swap", "hazard_move": "ricochet",
+                    "luck": "replace-hand", "sanctuary_slot": "know-how",
+                    "sanctuary_mode": "self-and-perim", "command": "target5", "rules_weight": 5
+                },
+                "targets_override": { "2": 18, "4": 16, "6": 15 }
+            }
+        ]"#;
+        let parsed: Vec<SpecInput> = serde_json::from_str(json).expect("parse SpecInput");
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], SpecInput::Axes(_)));
+        assert!(matches!(parsed[1], SpecInput::Custom { .. }));
     }
 }

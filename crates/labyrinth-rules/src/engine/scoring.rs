@@ -1,5 +1,5 @@
 use super::actions::{has_any_placement_for_hand, is_maze_sealed_deadlock};
-use super::powers::{enter_greed_play, finish_after_power};
+use super::powers::{enter_greed_play, finish_after_power, finish_after_power_no_draw};
 use super::{
     get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_command_penalty_shielded,
     is_player_warded, shares_power_with_goal,
@@ -265,7 +265,9 @@ pub(super) fn invoke_armageddon(state: &mut GameState, resume: ExhaustionResume)
     for coord in uninhabited {
         if let Some(placed) = state.board.remove(&coord) {
             reclaimed.push(placed.card_id);
-            reclaimed.extend(placed.under_stack);
+            if let Some(under) = placed.under_stack {
+                reclaimed.extend(*under);
+            }
         }
     }
     let (shuffled, next_rng) = shuffle_with_rng(&reclaimed, state.rng_state);
@@ -337,7 +339,12 @@ pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: Exhaustio
 }
 
 pub(super) fn finish_or_trim_hand(state: &mut GameState, resume: ExhaustionResume) {
-    if state.pending_hand_trim {
+    let enforce_cap = state.pending_hand_trim
+        || matches!(
+            resume,
+            ExhaustionResume::EndTurn | ExhaustionResume::AfterPlayMove
+        );
+    if enforce_cap {
         state.pending_hand_trim = false;
         let active_idx = state.active_player_index as usize;
         let max_hand = 3u8;
@@ -368,8 +375,8 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
                     finish_after_power(state, is_greed_bonus);
                 }
-                ExhaustionResume::LuckDraw { is_greed_bonus, .. } => {
-                    finish_after_power(state, is_greed_bonus);
+                ExhaustionResume::LuckDraw { .. } => {
+                    finish_after_power_no_draw(state);
                 }
                 ExhaustionResume::VoidGoal { .. } => advance_turn(state),
             }
@@ -424,7 +431,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
                     },
                 );
             } else {
-                finish_after_power(state, is_greed_bonus);
+                finish_after_power_no_draw(state);
             }
         }
         ExhaustionResume::VoidGoal { .. } => advance_turn(state),
