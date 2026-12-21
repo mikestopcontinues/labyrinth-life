@@ -1,4 +1,3 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
   ALL_EDGES,
   CANONICAL_THEME,
@@ -11,17 +10,20 @@ import {
   getTileVisualAnchor,
   hexToPixel,
   neighborCoord,
+  tilePosEqual,
   type CoordKey,
   type EdgeIdx,
   type Facing,
   type GameState,
   type HexCoord,
   type PlacedCard,
+  type PowerName,
   type TilePos,
-  tilePosEqual,
 } from '@labyrinth-life/engine';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { CARD_INNER_R, CARD_OUTER_R, OUTER_HEX_PATH } from '../cardGeometry';
 import { CardSvgGroup } from './CardSvg';
+import styles from './HexBoard.module.css';
 
 export type PlacementPreview = {
   readonly cardId: number;
@@ -47,15 +49,12 @@ export type HexBoardProps = {
   readonly onSelectBoardCard: (key: CoordKey) => void;
   readonly tileHighlights: readonly TileHighlight[];
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
-  readonly goalPowerFilter?: readonly [string, string] | null;
+  readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
 };
 
 // Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
 const HEX_GRID_R = CARD_OUTER_R;
 
-// All 8 bold power colors from the active theme's style layer (tone: 'bold').
-// Across the 24 rim features (18 U-turn loops + 6 corner nexus portals), each of the 8 colors
-// appears EXACTLY 3 times with 120° 3-fold rotational symmetry.
 const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
   (c) => c.hex,
 );
@@ -77,6 +76,27 @@ const edgeOutNormal = (edge: EdgeIdx): readonly [number, number] => {
   return [Math.cos(angleRad), Math.sin(angleRad)];
 };
 
+const tileTargetKindClass = (kind: TileHighlight['kind']): string => {
+  switch (kind) {
+    case 'stealth':
+      return styles.targetStealth ?? '';
+    case 'branch':
+      return styles.targetBranch ?? '';
+    case 'next-step':
+      return styles.targetNextStep ?? '';
+    case 'dead-end':
+      return styles.targetDeadEnd ?? '';
+    case 'void':
+      return styles.targetVoid ?? '';
+    case 'explorer-start':
+      return '';
+    default: {
+      const exhaustive: never = kind;
+      return String(exhaustive);
+    }
+  }
+};
+
 export function HexBoard(props: HexBoardProps) {
   const [svgEl, setSvgEl] = createSignal<SVGSVGElement | null>(null);
 
@@ -88,7 +108,7 @@ export function HexBoard(props: HexBoardProps) {
   createEffect(
     () => svgEl(),
     (el) => {
-      if (!el) return;
+      if (!el) return undefined;
       const update = () => {
         const rect = el.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
@@ -115,14 +135,23 @@ export function HexBoard(props: HexBoardProps) {
   let movedDistance = 0;
   let capturedPointerId: number | null = null;
 
-  const boardKeys = createMemo(() => Object.keys(props.state.board) as CoordKey[]);
   const placedCards = createMemo(() => Object.values(props.state.board));
+  const boardKeys = createMemo<CoordKey[]>(() => placedCards().map((c) => coordKey(c.coord)));
   const playmatRadius = createMemo(() => getEffectivePlaymatRadius(props.state.ruleset));
   const playmatRimMode = createMemo(() => getEffectivePlaymatRimMode(props.state.ruleset));
   const playmatRim = createMemo(() => {
     const r = playmatRadius();
     return r !== null ? getPlaymatRimFeatures(r, playmatRimMode()) : null;
   });
+
+  const explorerPreviewPlayer = createMemo(
+    () =>
+      props.state.players[
+        props.state.phase.kind === 'setup-explorer'
+          ? props.state.phase.playerIndex
+          : props.state.activePlayerIndex
+      ],
+  );
 
   const fitBoard = (maxZoom = 1.5) => {
     const el = svgEl();
@@ -167,7 +196,6 @@ export function HexBoard(props: HexBoardProps) {
     setPan({ x: -midX * nextZoom, y: -midY * nextZoom });
   };
 
-  // Auto-fit on initial mount/new game (including Infinite Play Mat), first card, and setup completion
   let lastCardCount = -1;
   let lastPhaseKind = '';
   let lastPlaymat: number | null | undefined = undefined;
@@ -311,9 +339,6 @@ export function HexBoard(props: HexBoardProps) {
     }
   };
 
-  // Background hex grid:
-  // - Infinite Play Mat: exact 37-hex radius-3 mat
-  // - Standard open table: starts as a 7-hex flower (center + 6 neighbors) and expands 1 ring around placed cards
   const bgGridKeys = createMemo<CoordKey[]>(() => {
     const pmRadius = playmatRadius();
     if (pmRadius !== null) {
@@ -332,8 +357,6 @@ export function HexBoard(props: HexBoardProps) {
     return Array.from(keySet);
   });
 
-  // Group explorers sharing the exact same gray tile using a FIXED tile-local perpendicular axis
-  // (independent of each explorer's facing, so opposite-facing explorers don't cancel out and stack!)
   const explorerGeometryById = createMemo(() => {
     const groups = new Map<string, number[]>();
     for (const p of props.state.players) {
@@ -366,7 +389,6 @@ export function HexBoard(props: HexBoardProps) {
         exp.facing,
         CARD_INNER_R,
       );
-      // Use canonical 'out' angle for sibling spread so two explorers facing opposite directions separate cleanly
       const canonicalAnchor = getTileVisualAnchor(
         exp.pos.worldEdge,
         exp.pos.portal,
@@ -390,7 +412,6 @@ export function HexBoard(props: HexBoardProps) {
     return map;
   });
 
-  // Render active player LAST so their token & halo always stay clearly visible on top
   const orderedExplorerIds = createMemo<number[]>(() => {
     const activeId = props.state.activePlayerIndex;
     const ids = props.state.players.filter((p) => p.explorer !== null).map((p) => p.id);
@@ -417,7 +438,7 @@ export function HexBoard(props: HexBoardProps) {
     const filter = props.goalPowerFilter;
     if (filter) {
       const def = props.state.cardsById[placed.cardId]!;
-      if (def.powers.includes(filter[0] as never) || def.powers.includes(filter[1] as never)) {
+      if (def.powers.includes(filter[0]) || def.powers.includes(filter[1])) {
         return 'goal-match';
       }
     }
@@ -425,10 +446,10 @@ export function HexBoard(props: HexBoardProps) {
   };
 
   return (
-    <div class="board-shell">
+    <div class={styles.boardShell}>
       <svg
         ref={(el) => setSvgEl(el)}
-        class={`board-svg${isDragging() ? ' is-dragging' : ''}`}
+        class={`${styles.boardSvg}${isDragging() ? ` ${styles.isDragging}` : ''}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -438,10 +459,10 @@ export function HexBoard(props: HexBoardProps) {
         <g
           transform={`translate(${(viewport().w / 2 + pan().x).toFixed(2)} ${(viewport().h / 2 + pan().y).toFixed(2)}) scale(${zoom().toFixed(4)})`}
         >
-          {/* Infinite Play Mat perimeter connector loops (18) — rendered UNDER opaque hexes; 6 corner tips remain open voids */}
+          {/* Infinite Play Mat perimeter connector loops */}
           <Show when={playmatRim()}>
             {(rim) => (
-              <g class="playmat-rim-layer" pointer-events="none">
+              <g pointer-events="none">
                 <For each={rim().loops.map((l) => l.id)}>
                   {(id) => {
                     const loop = () => rim().loops.find((l) => l.id === id)!;
@@ -451,8 +472,6 @@ export function HexBoard(props: HexBoardProps) {
                       const [bx, by] = edgeMidpoint(l.coordB, l.edgeB);
                       const [nax, nay] = edgeOutNormal(l.edgeA);
                       const [nbx, nby] = edgeOutNormal(l.edgeB);
-                      // Exact 120° circular arc of radius HEX_GRID_R / 2 centered at the shared outer vertex,
-                      // perpendicular to both hex edges, with 8px stems tucked cleanly under the opaque hex cells.
                       const tuck = 8;
                       const sx = ax - nax * tuck;
                       const sy = ay - nay * tuck;
@@ -470,7 +489,7 @@ export function HexBoard(props: HexBoardProps) {
                         stroke={PLAYMAT_BOLD_COLORS[loop().colorIndex]}
                         stroke-width="15"
                         stroke-linecap="round"
-                        class="playmat-rim-loop"
+                        class={styles.playmatRimLoop}
                       />
                     );
                   }}
@@ -479,8 +498,8 @@ export function HexBoard(props: HexBoardProps) {
             )}
           </Show>
 
-          {/* Background hex grid (7-hex flower expanding with board, or 37-hex Infinite Play Mat) */}
-          <g class="bg-hex-grid" pointer-events="none">
+          {/* Background hex grid */}
+          <g pointer-events="none">
             <For each={bgGridKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -488,10 +507,10 @@ export function HexBoard(props: HexBoardProps) {
                   <g transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}>
                     <path
                       d={OUTER_HEX_PATH}
-                      class={playmatRadius() !== null ? 'playmat-hex-cell' : 'bg-hex-cell'}
+                      class={playmatRadius() !== null ? styles.playmatHexCell : styles.bgHexCell}
                     />
                     <Show when={playmatRadius() !== null}>
-                      <circle r="5" class="playmat-center-dot" />
+                      <circle r="5" class={styles.playmatCenterDot} />
                     </Show>
                   </g>
                 );
@@ -500,7 +519,7 @@ export function HexBoard(props: HexBoardProps) {
           </g>
 
           {/* Snapping placement slot ghosts */}
-          <g class="placement-slots">
+          <g>
             <For each={placementSlotKeys()}>
               {(key) => {
                 const coord = parseCoordKey(key);
@@ -510,7 +529,7 @@ export function HexBoard(props: HexBoardProps) {
                 return (
                   <g
                     transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
-                    class={`snap-slot${isPreviewHere() ? ' is-selected' : ''}`}
+                    class={`${styles.snapSlot}${isPreviewHere() ? ` ${styles.isSelected}` : ''}`}
                     role="button"
                     aria-label={`Place card at (${coord.q}, ${coord.r})`}
                     onClick={(e) => {
@@ -519,14 +538,14 @@ export function HexBoard(props: HexBoardProps) {
                       props.onSelectSlot(coord);
                     }}
                   >
-                    <path d={OUTER_HEX_PATH} class="snap-slot-hex" />
+                    <path d={OUTER_HEX_PATH} class={styles.snapSlotHex} />
                     <Show when={!isPreviewHere()}>
                       <text
                         x="0"
                         y="2"
                         text-anchor="middle"
                         dominant-baseline="middle"
-                        class="snap-slot-label"
+                        class={styles.snapSlotLabel}
                       >
                         +
                       </text>
@@ -537,8 +556,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Placed cards (keyed by primitive CoordKey for stable SVG DOM) */}
-          <g class="board-cards">
+          {/* Placed cards */}
+          <g>
             <For each={boardKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -577,8 +596,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Live snapped card preview(s) before confirming placement, rotation, exchange, or swap */}
-          <g class="preview-cards" pointer-events="none">
+          {/* Live snapped card preview(s) */}
+          <g pointer-events="none">
             <For each={Array.from({ length: props.previews.length }, (_, i) => i)}>
               {(idx) => {
                 const prev = () => props.previews[idx];
@@ -605,8 +624,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Clickable tile highlights (setup-explorer, fork branches, dead-end/void, STEALTH targets) */}
-          <g class="tile-highlights">
+          {/* Clickable tile highlights */}
+          <g>
             <For each={props.tileHighlights}>
               {(hl) => {
                 const pt = () => getTileWorldPos(hl.pos);
@@ -616,7 +635,7 @@ export function HexBoard(props: HexBoardProps) {
                 return (
                   <g
                     transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)})`}
-                    class={`tile-target target-${hl.kind}${isSelectedStart() ? ' is-selected' : ''}`}
+                    class={`${styles.tileTarget} ${tileTargetKindClass(hl.kind)}${isSelectedStart() ? ` ${styles.isSelected}` : ''}`}
                     role="button"
                     aria-label={`Tile ${hl.pos.cardKey} edge ${hl.pos.worldEdge} ${hl.pos.portal}`}
                     onClick={(e) => {
@@ -625,14 +644,17 @@ export function HexBoard(props: HexBoardProps) {
                       hl.onSelect();
                     }}
                   >
-                    <circle r={hl.kind === 'explorer-start' ? 9.5 : 13} class="tile-target-ring" />
+                    <circle
+                      r={hl.kind === 'explorer-start' ? 9.5 : 13}
+                      class={styles.tileTargetRing}
+                    />
                     <Show when={hl.label}>
                       <text
                         x="0"
                         y="0.5"
                         text-anchor="middle"
                         dominant-baseline="middle"
-                        class="tile-target-text"
+                        class={styles.tileTargetText}
                       >
                         {hl.label}
                       </text>
@@ -647,12 +669,6 @@ export function HexBoard(props: HexBoardProps) {
           <Show when={props.selectedExplorerStart}>
             {(sel) => {
               const pt = () => getTileWorldPos(sel().pos, sel().facing);
-              const acting = () =>
-                props.state.players[
-                  props.state.phase.kind === 'setup-explorer'
-                    ? props.state.phase.playerIndex
-                    : props.state.activePlayerIndex
-                ];
               return (
                 <g
                   transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)}) rotate(${pt().angleDeg})`}
@@ -660,7 +676,7 @@ export function HexBoard(props: HexBoardProps) {
                 >
                   <polygon
                     points="15,0 -9,-9 -5,0 -9,9"
-                    fill={acting()?.color ?? '#18181b'}
+                    fill={explorerPreviewPlayer()?.color ?? '#18181b'}
                     stroke="#ffffff"
                     stroke-width="2.5"
                     stroke-linejoin="round"
@@ -671,18 +687,15 @@ export function HexBoard(props: HexBoardProps) {
             }}
           </Show>
 
-          {/* Directional SVG Explorer tokens (keyed by primitive player ID) */}
-          <g class="explorers-layer" pointer-events="none">
+          {/* Directional SVG Explorer tokens */}
+          <g pointer-events="none">
             <For each={orderedExplorerIds()}>
               {(playerId) => {
                 const geom = () => explorerGeometryById().get(playerId);
                 return (
                   <Show when={geom()}>
                     {(g) => (
-                      <g
-                        transform={`translate(${g().x.toFixed(2)} ${g().y.toFixed(2)})`}
-                        class={`explorer-token${g().isActive ? ' is-active' : ''}`}
-                      >
+                      <g transform={`translate(${g().x.toFixed(2)} ${g().y.toFixed(2)})`}>
                         <Show when={g().isActive}>
                           <circle
                             r="17"
@@ -712,10 +725,10 @@ export function HexBoard(props: HexBoardProps) {
       </svg>
 
       {/* Google Maps-style floating zoom controls */}
-      <div class="board-zoom-hud">
+      <div class={styles.boardZoomHud}>
         <button
           type="button"
-          class="hud-icon-btn"
+          class={styles.hudIconBtn}
           title="Zoom in"
           onClick={() => {
             const el = svgEl();
@@ -726,10 +739,10 @@ export function HexBoard(props: HexBoardProps) {
         >
           +
         </button>
-        <span class="zoom-readout">{Math.round(zoom() * 100)}%</span>
+        <span class={styles.zoomReadout}>{Math.round(zoom() * 100)}%</span>
         <button
           type="button"
-          class="hud-icon-btn"
+          class={styles.hudIconBtn}
           title="Zoom out"
           onClick={() => {
             const el = svgEl();
@@ -742,7 +755,7 @@ export function HexBoard(props: HexBoardProps) {
         </button>
         <button
           type="button"
-          class="hud-fit-btn"
+          class={styles.hudFitBtn}
           title="Fit board in view"
           onClick={() => fitBoard(1.5)}
         >

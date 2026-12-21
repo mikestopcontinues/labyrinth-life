@@ -4,7 +4,7 @@
     "module": "preserve",
     "moduleResolution": "bundler",
     "lib": ["es2023", "dom", "dom.iterable"],
-    "types": ["vite/client", "node"],
+    "types": ["node", "vite/client"],
     "jsx": "preserve",
     "jsxImportSource": "@solidjs/web",
     "strict": true,

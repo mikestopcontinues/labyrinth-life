@@ -1,8 +1,12 @@
 import { initEngine } from '@labyrinth-life/engine';
 import { render } from '@solidjs/web';
 import { App } from './App';
-import './styles.css';
+import { Router } from './router';
+import './tokens.css';
 
 void initEngine({ alphazeroWeightsUrl: '/models/alphazero-generalist-v8.laz' }).then(() => {
-  render(() => <App />, document.getElementById('root')!);
+  render(
+    () => <Router>{(routeProps) => <App>{routeProps.children}</App>}</Router>,
+    document.getElementById('root')!,
+  );
 });

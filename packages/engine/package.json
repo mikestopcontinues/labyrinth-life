@@ -18,7 +18,7 @@
   },
   "scripts": {
     "type": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vp test run",
     "simulate": "tsx src/cli.ts"
   },
   "dependencies": {

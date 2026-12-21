@@ -4,7 +4,6 @@ import { createSVGWindow } from 'svgdom';
 import { registerWindow, Svg } from '@svgdotjs/svg.js';
 import fs from 'node:fs/promises';
 import { optimize } from 'svgo';
-import { format } from 'prettier';
 import path from 'node:path';
 
 // types
@@ -34,28 +33,31 @@ export const createSvg = (): Svg => {
 };
 
 export const stringifySvg = async (svg: Svg, opts?: SvgOpts): Promise<string> => {
-  opts = {
-    optimize: false,
-    format: false,
-    ...opts,
-  };
+  const { optimize: shouldOptimize = false, format: shouldFormat = false } = opts ?? {};
   let flat = svg.svg();
 
-  if (opts.optimize) {
+  if (shouldOptimize || shouldFormat) {
     flat = optimize(flat, {
-      floatPrecision: 0,
-      multipass: true,
+      ...(shouldOptimize
+        ? {
+            floatPrecision: 0,
+            multipass: true,
+          }
+        : {
+            plugins: [],
+          }),
+      ...(shouldFormat
+        ? {
+            js2svg: {
+              pretty: true,
+              indent: 2,
+            },
+          }
+        : {}),
     }).data;
   }
 
-  if (opts.format) {
-    flat = await format(flat, {
-      parser: 'html',
-      htmlWhitespaceSensitivity: 'strict',
-    });
-  }
-
-  return flat;
+  return Promise.resolve(flat);
 };
 
 export const writeSvg = async (file: string, svg: Svg, opts?: SvgOpts): Promise<void> => {

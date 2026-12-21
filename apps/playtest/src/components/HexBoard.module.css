@@ -1,0 +1,163 @@
+@layer components {
+  .boardShell {
+    position: relative;
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 45%, var(--gray-50) 0%, var(--bg-board) 100%);
+  }
+
+  .boardSvg {
+    inline-size: 100%;
+    block-size: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+
+    &.isDragging {
+      cursor: grabbing;
+    }
+  }
+
+  .bgHexCell {
+    fill: oklch(1 0 0 / 42%);
+    stroke: oklch(0.65 0.005 180 / 48%);
+    stroke-width: 1.5;
+  }
+
+  .playmatHexCell {
+    fill: #ffffff;
+    stroke: var(--gray-950);
+    stroke-width: 1.8;
+  }
+
+  .playmatCenterDot {
+    fill: var(--gray-800);
+    opacity: 0.72;
+  }
+
+  .playmatRimLoop {
+    opacity: 1;
+  }
+
+  .snapSlot {
+    cursor: pointer;
+
+    & .snapSlotHex {
+      fill: oklch(0.11 0.005 180 / 6%);
+      stroke: oklch(0.24 0.005 180 / 55%);
+      stroke-width: 2.2;
+      stroke-dasharray: 8 5;
+      transition:
+        fill 120ms ease,
+        stroke 120ms ease;
+    }
+
+    & .snapSlotLabel {
+      fill: oklch(0.24 0.005 180 / 72%);
+      font-size: 32px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+
+    &:hover .snapSlotHex,
+    &.isSelected .snapSlotHex {
+      fill: oklch(0.11 0.005 180 / 14%);
+      stroke: var(--ink-primary);
+      stroke-dasharray: none;
+    }
+  }
+
+  .tileTarget {
+    cursor: pointer;
+
+    & .tileTargetRing {
+      fill: oklch(0.24 0.005 180 / 32%);
+      stroke: var(--ink-primary);
+      stroke-width: 2.6;
+      transition:
+        transform 100ms ease,
+        fill 100ms ease;
+    }
+
+    &.targetStealth .tileTargetRing {
+      fill: oklch(0.42 0.005 180 / 28%);
+      stroke: var(--gray-800);
+      stroke-dasharray: 4 3;
+    }
+
+    &.targetBranch .tileTargetRing,
+    &.targetNextStep .tileTargetRing {
+      fill: oklch(0.11 0.005 180 / 78%);
+      stroke: var(--gray-0);
+      stroke-width: 2.8;
+    }
+
+    &.targetDeadEnd .tileTargetRing {
+      fill: oklch(0.42 0.005 180 / 72%);
+      stroke: var(--ink-primary);
+      stroke-dasharray: 3 2;
+    }
+
+    &.targetVoid .tileTargetRing {
+      fill: oklch(0.95 0.004 180 / 92%);
+      stroke: var(--ink-primary);
+      stroke-width: 3;
+    }
+
+    &.targetVoid .tileTargetText {
+      fill: var(--ink-primary);
+    }
+
+    &.isSelected .tileTargetRing,
+    &:hover .tileTargetRing {
+      fill: oklch(0.11 0.005 180 / 88%);
+      stroke: var(--gray-0);
+    }
+
+    & .tileTargetText {
+      fill: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+  }
+
+  .boardZoomHud {
+    position: absolute;
+    inset-block-end: 14px;
+    inset-inline-end: 14px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    background: rgb(255 255 255 / 92%);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(6px);
+  }
+
+  .hudIconBtn,
+  .hudFitBtn {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    border-radius: var(--radius-sm);
+    padding-block: 4px;
+    padding-inline: 9px;
+    font-size: 0.85rem;
+    font-weight: 700;
+
+    &:hover {
+      border-color: var(--ink-primary);
+    }
+  }
+
+  .zoomReadout {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    min-inline-size: 42px;
+    text-align: center;
+    color: var(--ink-muted);
+  }
+}

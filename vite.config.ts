@@ -20,37 +20,34 @@ export default defineConfig({
       'build',
       'drizzle',
       '.test',
-      '.turbo',
+      '.vitest',
       'dist',
       'dist-wasm',
-      'crates',
       'target',
-      'spec',
-      'data',
-      'docs',
+      'checkpoints',
+      'crates/**',
+      'data/**',
+      'docs/**',
       'Cargo.toml',
       'Cargo.lock',
-      'AGENTS.md',
-      'README.md',
-      '.ncurc.json',
-      'turbo.json',
-      'labyrinth-life.code-workspace',
       'pnpm-lock.yaml',
+      '.ncurc.json',
+      'labyrinth-life.code-workspace',
       'apps/lllab/solid-env.d.ts',
     ],
   },
 
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'import', 'vitest'],
-    jsPlugins: ['./lint/boundaries.js'],
+    jsPlugins: ['./lint/labyrinth-plugin.js', './lint/boundaries.js'],
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
     categories: {
       correctness: 'error',
       suspicious: 'error',
       perf: 'error',
-    },
-    options: {
-      typeAware: true,
-      typeCheck: true,
     },
     rules: {
       'no-unused-vars': [
@@ -63,12 +60,6 @@ export default defineConfig({
       eqeqeq: 'error',
       'no-var': 'error',
       'prefer-const': 'error',
-      'import/no-unassigned-import': [
-        'error',
-        {
-          allow: ['**/*.css', 'server-only', 'client-only'],
-        },
-      ],
       'oxc/no-map-spread': 'off',
       'typescript/no-unsafe-class-instance-assignment': 'off',
       'typescript/no-explicit-any': 'error',
@@ -84,18 +75,53 @@ export default defineConfig({
         },
       ],
       'unicorn/prefer-node-protocol': 'error',
+      'import/no-unassigned-import': [
+        'error',
+        {
+          allow: ['**/*.css', 'server-only', 'client-only'],
+        },
+      ],
       'lllab/no-sveltekit-alias': 'error',
       'lllab/no-client-server-import': 'error',
     },
     overrides: [
       {
-        files: ['**/*.test.ts', '**/*.mock.ts'],
+        files: ['**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
         rules: {
           'oxc/approx-constant': 'off',
           'vitest/require-to-throw-message': 'off',
           'vitest/require-mock-type-parameters': 'off',
           'vitest/no-conditional-expect': 'off',
           'typescript/no-unsafe-type-assertion': 'off',
+        },
+      },
+      {
+        files: [
+          'src/utils/grid.ts',
+          'src/utils/weighted.ts',
+          'packages/engine/src/result.ts',
+          'apps/playtest/src/cardGeometry.ts',
+          'apps/playtest/src/search.ts',
+        ],
+        rules: {
+          'labyrinth/no-throw-in-pure': 'error',
+        },
+      },
+      {
+        files: ['src/**/*.ts', 'packages/engine/src/**/*.ts'],
+        rules: {
+          'labyrinth/no-import-time-side-effects': 'error',
+        },
+      },
+      {
+        files: [
+          'src/commands/*.sh.ts',
+          'packages/engine/src/cli.ts',
+          '**/*.test.ts',
+          '**/*.mock.ts',
+        ],
+        rules: {
+          'labyrinth/no-import-time-side-effects': 'off',
         },
       },
     ],
@@ -105,15 +131,13 @@ export default defineConfig({
       'build',
       'drizzle',
       '.test',
-      '.turbo',
+      '.vitest',
       'dist',
       'dist-wasm',
-      'crates',
-      'target',
       'spec',
+      'target',
+      'checkpoints',
       'lint/**',
-      // Playtest lint alignment is tracked separately on feat/playtest-stack-alignment.
-      'apps/playtest/**',
       'apps/lllab/solid-env.d.ts',
     ],
   },
@@ -124,7 +148,7 @@ export default defineConfig({
     testTimeout: 30_000,
     hideSkippedTests: true,
     mockReset: true,
-    env: loadEnv('', process.cwd(), ''),
+    env: loadEnv('test', process.cwd(), ''),
 
     coverage: {
       enabled: !isWatch,
@@ -139,7 +163,9 @@ export default defineConfig({
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',
         'apps/**',
+        'lint/**',
       ],
+
       thresholds: {
         branches: coveredAt,
         functions: coveredAt,
@@ -149,6 +175,32 @@ export default defineConfig({
     },
 
     include: ['**/*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+
     exclude: ['**/.*/**', '**/node_modules/**', '**/*.{config,spec,mock}.*', 'apps/lllab/**'],
+  },
+
+  run: {
+    tasks: {
+      check: {
+        command: 'vp check',
+      },
+      test: {
+        command: 'vp test run',
+      },
+      'playtest:dev': {
+        command: 'vp -C apps/playtest dev',
+        cache: false,
+      },
+      'playtest:build': {
+        command: 'vp -C apps/playtest build',
+      },
+      'lllab:dev': {
+        command: 'pnpm --filter @labyrinth-life/lllab dev',
+        cache: false,
+      },
+      'lllab:build': {
+        command: 'pnpm --filter @labyrinth-life/lllab build',
+      },
+    },
   },
 });

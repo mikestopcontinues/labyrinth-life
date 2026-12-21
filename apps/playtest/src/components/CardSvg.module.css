@@ -1,0 +1,41 @@
+@layer components {
+  .cardSvgGroup {
+    &.isGhost {
+      opacity: 0.84;
+    }
+
+    &.isDimmed {
+      opacity: 0.25;
+    }
+
+    &.isTarget {
+      cursor: pointer;
+    }
+  }
+
+  .cardHighlightRing {
+    stroke-width: 5.5;
+  }
+
+  .ringSelected {
+    stroke: var(--ink-primary);
+  }
+
+  .ringTarget {
+    stroke: var(--gray-800);
+    stroke-dasharray: 10 5;
+  }
+
+  .ringGoalMatch {
+    stroke: var(--gray-500);
+    stroke-width: 4;
+    stroke-dasharray: 4 4;
+    opacity: 0.85;
+  }
+
+  .miniCardSvg {
+    inline-size: 100%;
+    block-size: auto;
+    display: block;
+  }
+}

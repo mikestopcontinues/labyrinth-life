@@ -1,4 +1,3 @@
-import { createSignal, For, Show } from 'solid-js';
 import {
   POWER_META,
   RULESET_PRESETS,
@@ -6,13 +5,23 @@ import {
   type AiDifficulty,
   type SimulationReport,
 } from '@labyrinth-life/engine';
+import { createSignal, For, Show } from 'solid-js';
+import { parseAiDifficulty, type LabSearchInput } from '../search';
+import styles from './BalanceLabModal.module.css';
+import ui from './ui.module.css';
 
-export function BalanceLabModal(props: { readonly onClose: () => void }) {
-  const [games, setGames] = createSignal(20);
-  const [players, setPlayers] = createSignal(3);
-  const [difficulty, setDifficulty] = createSignal<AiDifficulty>('medium');
-  const [presetA, setPresetA] = createSignal(RULESET_PRESETS[0]!.id);
-  const [presetB, setPresetB] = createSignal(RULESET_PRESETS[1]!.id);
+export type BalanceLabProps = {
+  readonly games: number;
+  readonly players: number;
+  readonly difficulty: AiDifficulty;
+  readonly presetA: string;
+  readonly presetB: string;
+  readonly closeHref: string;
+  readonly onUpdateParams: (patch: Partial<LabSearchInput>) => void;
+  readonly onClose: () => void;
+};
+
+export function BalanceLabModal(props: BalanceLabProps) {
   const [reportA, setReportA] = createSignal<SimulationReport | null>(null);
   const [reportB, setReportB] = createSignal<SimulationReport | null>(null);
   const [running, setRunning] = createSignal(false);
@@ -22,23 +31,23 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
     setRunning(true);
     setTimeout(() => {
       const t0 = performance.now();
-      const rA = RULESET_PRESETS.find((r) => r.id === presetA())!;
-      const rB = RULESET_PRESETS.find((r) => r.id === presetB())!;
-      const diffs = Array.from({ length: players() }, () => difficulty());
+      const rA = RULESET_PRESETS.find((r) => r.id === props.presetA) ?? RULESET_PRESETS[0]!;
+      const rB = RULESET_PRESETS.find((r) => r.id === props.presetB) ?? RULESET_PRESETS[1]!;
+      const diffs = Array.from({ length: props.players }, () => props.difficulty);
       const resA = runSimulation({
-        games: games(),
-        playerCount: players(),
+        games: props.games,
+        playerCount: props.players,
         difficulties: diffs,
         ruleset: rA,
         seedPrefix: 'lab-a',
         checkInvariants: false,
       });
       const resB =
-        presetB() === presetA()
+        rB.id === rA.id
           ? null
           : runSimulation({
-              games: games(),
-              playerCount: players(),
+              games: props.games,
+              playerCount: props.players,
               difficulties: diffs,
               ruleset: rB,
               seedPrefix: 'lab-a',
@@ -52,9 +61,14 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
   };
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
-        <header class="modal-header">
+    <div
+      class={ui.modalBackdrop}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) props.onClose();
+      }}
+    >
+      <div class={`${ui.modalCard} ${ui.modalWide}`}>
+        <header class={ui.modalHeader}>
           <div>
             <h2>Headless Balance Lab</h2>
             <p>
@@ -62,14 +76,14 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
               win-rate lift.
             </p>
           </div>
-          <button type="button" class="btn-ghost" onClick={props.onClose}>
+          <a href={props.closeHref} class={ui.btnGhost} aria-label="Close Balance Lab">
             &times;
-          </button>
+          </a>
         </header>
 
-        <div class="modal-body">
-          <div class="lab-controls">
-            <label class="field" for="lab-games">
+        <div class={ui.modalBody}>
+          <div class={styles.labControls}>
+            <label class={ui.field} for="lab-games">
               <span>Games</span>
               <input
                 id="lab-games"
@@ -77,28 +91,40 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 type="number"
                 min="4"
                 max="100"
-                value={games()}
-                onInput={(e) => setGames(Math.max(2, Number(e.currentTarget.value)))}
+                value={props.games}
+                onInput={(e) =>
+                  props.onUpdateParams({
+                    games: Math.max(2, Math.min(100, Number(e.currentTarget.value) || 20)),
+                  })
+                }
               />
             </label>
-            <label class="field" for="lab-players">
+            <label class={ui.field} for="lab-players">
               <span>Players</span>
               <select
                 id="lab-players"
                 name="labPlayers"
-                value={players()}
-                onChange={(e) => setPlayers(Number(e.currentTarget.value))}
+                value={props.players}
+                onChange={(e) =>
+                  props.onUpdateParams({
+                    players: Math.max(2, Math.min(6, Number(e.currentTarget.value) || 3)),
+                  })
+                }
               >
                 <For each={[2, 3, 4, 5, 6]}>{(n) => <option value={n}>{n}P</option>}</For>
               </select>
             </label>
-            <label class="field" for="lab-ai-level">
+            <label class={ui.field} for="lab-ai-level">
               <span>AI Level</span>
               <select
                 id="lab-ai-level"
                 name="labAiLevel"
-                value={difficulty()}
-                onChange={(e) => setDifficulty(e.currentTarget.value as AiDifficulty)}
+                value={props.difficulty}
+                onChange={(e) =>
+                  props.onUpdateParams({
+                    ai: parseAiDifficulty(e.currentTarget.value, props.difficulty),
+                  })
+                }
               >
                 <option value="easy">Easy (Heuristic)</option>
                 <option value="medium">Medium (Heuristic)</option>
@@ -111,38 +137,38 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                 <option value="az-oracle">AlphaZero — Oracle</option>
               </select>
             </label>
-            <label class="field" for="lab-ruleset-a">
+            <label class={ui.field} for="lab-ruleset-a">
               <span>Ruleset A</span>
               <select
                 id="lab-ruleset-a"
                 name="labRulesetA"
-                value={presetA()}
-                onChange={(e) => setPresetA(e.currentTarget.value)}
+                value={props.presetA}
+                onChange={(e) => props.onUpdateParams({ a: e.currentTarget.value })}
               >
                 <For each={RULESET_PRESETS}>{(p) => <option value={p.id}>{p.name}</option>}</For>
               </select>
             </label>
-            <label class="field" for="lab-ruleset-b">
+            <label class={ui.field} for="lab-ruleset-b">
               <span>Compare vs B</span>
               <select
                 id="lab-ruleset-b"
                 name="labRulesetB"
-                value={presetB()}
-                onChange={(e) => setPresetB(e.currentTarget.value)}
+                value={props.presetB}
+                onChange={(e) => props.onUpdateParams({ b: e.currentTarget.value })}
               >
                 <For each={RULESET_PRESETS}>{(p) => <option value={p.id}>{p.name}</option>}</For>
               </select>
             </label>
-            <button type="button" class="btn-primary" disabled={running()} onClick={handleRun}>
+            <button type="button" class={ui.btnPrimary} disabled={running()} onClick={handleRun}>
               {running() ? 'Simulating…' : 'Run Batch'}
             </button>
           </div>
 
           <Show when={reportA()}>
             {(rA) => (
-              <div class="lab-results">
-                <div class="lab-summary-grid">
-                  <div class="stat-card">
+              <div class={styles.labResults}>
+                <div class={styles.labSummaryGrid}>
+                  <div class={styles.statCard}>
                     <h3>{rA().rulesetId}</h3>
                     <dl>
                       <div>
@@ -176,7 +202,7 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
 
                   <Show when={reportB()}>
                     {(rB) => (
-                      <div class="stat-card">
+                      <div class={styles.statCard}>
                         <h3>{rB().rulesetId}</h3>
                         <dl>
                           <div>
@@ -211,7 +237,7 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                   </Show>
                 </div>
 
-                <table class="power-table">
+                <table class={styles.powerTable}>
                   <thead>
                     <tr>
                       <th>Power</th>
@@ -232,7 +258,7 @@ export function BalanceLabModal(props: { readonly onClose: () => void }) {
                           <tr>
                             <td>
                               <span
-                                class="power-pill"
+                                class={ui.powerPill}
                                 style={{ background: POWER_META[ps.power].hex }}
                               >
                                 {ps.power.toUpperCase()}

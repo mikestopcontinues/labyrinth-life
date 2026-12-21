@@ -2,5 +2,10 @@ packages:
   - 'packages/*'
   - 'apps/*'
 
-onlyBuiltDependencies:
-  - esbuild
+allowBuilds:
+  esbuild: true
+  sharp: true
+  sqlite3: false
+
+minimumReleaseAgeExclude:
+  - hono@5.0.4

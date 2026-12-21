@@ -1,4 +1,3 @@
-import { createSignal, For, untrack } from 'solid-js';
 import {
   CANONICAL_RULESET,
   getDefaultTargetPoints,
@@ -7,10 +6,20 @@ import {
   PLAYER_COLORS,
   RULESET_PRESETS,
   type PlayerConfig,
-  type PlayerControl,
   type PlaymatRimMode,
   type RulesetConfig,
 } from '@labyrinth-life/engine';
+import { createSignal, For, untrack } from 'solid-js';
+import {
+  parseConnectivityMode,
+  parseDeckExhaustionMode,
+  parseOverflowMode,
+  parsePlayerControl,
+  parsePlaymatRimMode,
+  parsePowerChainMode,
+} from '../search';
+import styles from './SetupModal.module.css';
+import ui from './ui.module.css';
 
 export type SetupResult = {
   readonly seed: string;
@@ -121,7 +130,7 @@ export function SetupModal(props: {
       placementOverflowMode: overflowMode(),
       boardRadiusLimit: radiusVal,
     };
-    const parsedTarget = Number(targetPoints());
+    const parsedTarget = targetPoints();
     props.onStart({
       seed: seed().trim() || `game-${Date.now()}`,
       players: slots().slice(0, playerCount()),
@@ -131,30 +140,40 @@ export function SetupModal(props: {
   };
 
   return (
-    <div class="modal-backdrop" onClick={props.onCancel}>
-      <form class="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
-        <header class="modal-header">
+    <div
+      class={ui.modalBackdrop}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) props.onCancel();
+      }}
+    >
+      <form class={ui.modalCard} onSubmit={handleSubmit}>
+        <header class={ui.modalHeader}>
           <div>
             <h2>New Labyrinth Life Game</h2>
             <p>
               Configure players, AI difficulty levels, target score, playmat, and ruleset variants.
             </p>
           </div>
-          <button type="button" class="btn-ghost" aria-label="Close modal" onClick={props.onCancel}>
+          <button
+            type="button"
+            class={ui.btnGhost}
+            aria-label="Close modal"
+            onClick={props.onCancel}
+          >
             &times;
           </button>
         </header>
 
-        <div class="modal-body">
-          <div class="form-row-3">
-            <div class="field">
+        <div class={ui.modalBody}>
+          <div class={ui.formRow3}>
+            <div class={ui.field}>
               <span>Players</span>
-              <div class="segmented">
+              <div class={styles.segmented}>
                 <For each={[2, 3, 4, 5, 6]}>
                   {(n) => (
                     <button
                       type="button"
-                      class={playerCount() === n ? 'is-active' : ''}
+                      class={playerCount() === n ? styles.isActive : ''}
                       onClick={() => handleCountChange(n)}
                     >
                       {n}
@@ -164,7 +183,7 @@ export function SetupModal(props: {
               </div>
             </div>
 
-            <label class="field" for="setup-target-points">
+            <label class={ui.field} for="setup-target-points">
               <span>Target Points</span>
               <input
                 id="setup-target-points"
@@ -177,9 +196,9 @@ export function SetupModal(props: {
               />
             </label>
 
-            <label class="field" for="setup-deck-seed">
+            <label class={ui.field} for="setup-deck-seed">
               <span>Deck Seed</span>
-              <div class="input-with-btn">
+              <div class={ui.inputWithBtn}>
                 <input
                   id="setup-deck-seed"
                   name="seed"
@@ -189,7 +208,7 @@ export function SetupModal(props: {
                 />
                 <button
                   type="button"
-                  class="btn-secondary"
+                  class={ui.btnSecondary}
                   onClick={() => setSeed(`seed-${Math.floor(Math.random() * 100_000)}`)}
                 >
                   Roll
@@ -198,21 +217,20 @@ export function SetupModal(props: {
             </label>
           </div>
 
-          <fieldset class="players-fieldset">
+          <fieldset class={styles.playersFieldset}>
             <legend>Players &amp; AI Difficulty</legend>
-            <div class="player-config-list">
+            <div class={styles.playerConfigList}>
               <For each={Array.from({ length: playerCount() }, (_, i) => i)}>
                 {(idx) => {
                   const slot = () => slots()[idx]!;
                   return (
-                    <div class="player-config-row">
-                      <span class="color-dot" style={{ background: slot().color }} />
+                    <div class={styles.playerConfigRow}>
+                      <span class={ui.colorDot} style={{ background: slot().color }} />
                       <input
                         id={`setup-player-name-${idx}`}
                         name={`playerName_${idx}`}
                         type="text"
                         aria-label={`Player ${idx + 1} name`}
-                        class="player-name-input"
                         value={slot().name}
                         onInput={(e) => updateSlot(idx, { name: e.currentTarget.value })}
                       />
@@ -222,7 +240,9 @@ export function SetupModal(props: {
                         aria-label={`Player ${idx + 1} control`}
                         value={slot().control}
                         onChange={(e) =>
-                          updateSlot(idx, { control: e.currentTarget.value as PlayerControl })
+                          updateSlot(idx, {
+                            control: parsePlayerControl(e.currentTarget.value, slot().control),
+                          })
                         }
                       >
                         <option value="human">Human</option>
@@ -243,10 +263,10 @@ export function SetupModal(props: {
             </div>
           </fieldset>
 
-          <fieldset class="ruleset-fieldset">
+          <fieldset class={styles.rulesetFieldset}>
             <legend>Playmat &amp; Ruleset Variants</legend>
-            <div class="form-row-2">
-              <label class="field" for="setup-ruleset-preset">
+            <div class={ui.formRow2}>
+              <label class={ui.field} for="setup-ruleset-preset">
                 <span>Preset</span>
                 <select
                   id="setup-ruleset-preset"
@@ -258,7 +278,7 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field" for="setup-deck-exhaustion">
+              <label class={ui.field} for="setup-deck-exhaustion">
                 <span>Deck Exhaustion</span>
                 <select
                   id="setup-deck-exhaustion"
@@ -266,7 +286,7 @@ export function SetupModal(props: {
                   value={deckExhaustionMode()}
                   onChange={(e) =>
                     setDeckExhaustionMode(
-                      e.currentTarget.value as RulesetConfig['deckExhaustionMode'],
+                      parseDeckExhaustionMode(e.currentTarget.value, deckExhaustionMode()),
                     )
                   }
                 >
@@ -283,14 +303,14 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field" for="setup-connectivity">
+              <label class={ui.field} for="setup-connectivity">
                 <span>Connectivity Rule</span>
                 <select
                   id="setup-connectivity"
                   name="connectivityMode"
                   value={connectivity()}
                   onChange={(e) =>
-                    setConnectivity(e.currentTarget.value as RulesetConfig['connectivityMode'])
+                    setConnectivity(parseConnectivityMode(e.currentTarget.value, connectivity()))
                   }
                 >
                   <option value="touched-only">Islands Allowed (Canonical)</option>
@@ -299,14 +319,14 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field" for="setup-power-chain">
+              <label class={ui.field} for="setup-power-chain">
                 <span>Power Chain Rule</span>
                 <select
                   id="setup-power-chain"
                   name="powerChainMode"
                   value={powerChainMode()}
                   onChange={(e) =>
-                    setPowerChainMode(e.currentTarget.value as RulesetConfig['powerChainMode'])
+                    setPowerChainMode(parsePowerChainMode(e.currentTarget.value, powerChainMode()))
                   }
                 >
                   <option value="no-repeat-power">Repeats Vanish (Canonical)</option>
@@ -315,14 +335,14 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field" for="setup-overflow-mode">
+              <label class={ui.field} for="setup-overflow-mode">
                 <span>Bounded Overflow (Skyscraper)</span>
                 <select
                   id="setup-overflow-mode"
                   name="placementOverflowMode"
                   value={overflowMode()}
                   onChange={(e) =>
-                    setOverflowMode(e.currentTarget.value as RulesetConfig['placementOverflowMode'])
+                    setOverflowMode(parseOverflowMode(e.currentTarget.value, overflowMode()))
                   }
                 >
                   <option value="replace-to-discard">Replace to Discard (Canonical)</option>
@@ -330,7 +350,7 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field" for="setup-board-radius">
+              <label class={ui.field} for="setup-board-radius">
                 <span>Board Radius Limit</span>
                 <input
                   id="setup-board-radius"
@@ -344,7 +364,7 @@ export function SetupModal(props: {
                 />
               </label>
 
-              <label class="field checkbox-field" for="setup-infinite-playmat">
+              <label class={`${ui.field} ${ui.checkboxField}`} for="setup-infinite-playmat">
                 <input
                   id="setup-infinite-playmat"
                   name="infinitePlaymat"
@@ -355,14 +375,16 @@ export function SetupModal(props: {
                 <span>Infinite Play Mat (37 hexes + rim loops)</span>
               </label>
 
-              <label class="field" for="setup-playmat-rim">
+              <label class={ui.field} for="setup-playmat-rim">
                 <span>Play Mat Rim Loops</span>
                 <select
                   id="setup-playmat-rim"
                   name="playmatRimMode"
                   disabled={!infinitePlaymat()}
                   value={playmatRimMode()}
-                  onChange={(e) => setPlaymatRimMode(e.currentTarget.value as PlaymatRimMode)}
+                  onChange={(e) =>
+                    setPlaymatRimMode(parsePlaymatRimMode(e.currentTarget.value, playmatRimMode()))
+                  }
                 >
                   <option value="half9-loops">9 Alternating Loops (PM9 · Recommended)</option>
                   <option value="full18-loops">18 Rim Loops (PM18 · Full Side Loops)</option>
@@ -371,7 +393,7 @@ export function SetupModal(props: {
                 </select>
               </label>
 
-              <label class="field checkbox-field" for="setup-stealth-revisit">
+              <label class={`${ui.field} ${ui.checkboxField}`} for="setup-stealth-revisit">
                 <input
                   id="setup-stealth-revisit"
                   name="stealthAllowRevisitCard"
@@ -382,7 +404,7 @@ export function SetupModal(props: {
                 <span>STEALTH allows card revisits</span>
               </label>
 
-              <label class="field checkbox-field" for="setup-allow-negative">
+              <label class={`${ui.field} ${ui.checkboxField}`} for="setup-allow-negative">
                 <input
                   id="setup-allow-negative"
                   name="allowNegativeScores"
@@ -396,11 +418,11 @@ export function SetupModal(props: {
           </fieldset>
         </div>
 
-        <footer class="modal-footer">
-          <button type="button" class="btn-secondary" onClick={props.onCancel}>
+        <footer class={ui.modalFooter}>
+          <button type="button" class={ui.btnSecondary} onClick={props.onCancel}>
             Cancel
           </button>
-          <button type="submit" class="btn-primary">
+          <button type="submit" class={ui.btnPrimary}>
             Start Game
           </button>
         </footer>

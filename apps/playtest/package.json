@@ -4,21 +4,29 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --port 4173",
-    "build": "vite build",
-    "preview": "vite preview --port 4173",
+    "dev": "vp dev --port 4173",
+    "build": "vp build",
+    "preview": "vp preview --port 4173",
+    "server": "tsx src/server/index.ts",
     "type": "tsc --noEmit"
   },
   "dependencies": {
+    "@hono/node-server": "2.1.13",
     "@labyrinth-life/engine": "workspace:*",
-    "@solidjs/web": "2.0.4",
-    "solid-js": "2.0.4"
+    "@libsql/client": "0.15.0",
+    "@solidjs/router": "2.0.1",
+    "@solidjs/web": "2.0.6",
+    "hono": "5.0.4",
+    "solid-js": "2.0.6",
+    "valibot": "1.6.0"
   },
   "devDependencies": {
-    "@libsql/client": "0.15.0",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "22.13.10",
+    "tsx": "4.19.3",
     "typescript": "7.1.2",
-    "vite": "8.4.1"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
+    "vite-plus": "1.11.1",
+    "vitest": "5.1.2"
   }
 }

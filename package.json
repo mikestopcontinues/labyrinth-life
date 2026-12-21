@@ -5,23 +5,23 @@
   "sideEffects": false,
   "scripts": {
     "ready": "echo '👍'",
-    "type": "tsc --noEmit && pnpm --filter @labyrinth-life/engine type && pnpm --filter @labyrinth-life/playtest type && pnpm --filter @labyrinth-life/lllab type",
-    "type:watch": "tsc --noEmit --watch",
+    "type": "vp check",
     "lint": "vp lint",
     "lint:fix": "vp lint --fix",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
     "test": "vp test run",
     "test:watch": "vp test",
-    "check": "vp check && pnpm test && pnpm --filter @labyrinth-life/lllab test",
+    "check": "vp check && vp test run && pnpm --filter @labyrinth-life/lllab test",
     "wasm:build": "cargo build -p labyrinth-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/engine/dist-wasm target/wasm32-unknown-unknown/release/labyrinth_wasm.wasm",
-    "playtest": "pnpm --filter @labyrinth-life/playtest dev",
-    "playtest:build": "pnpm --filter @labyrinth-life/playtest build",
+    "playtest": "vp -C apps/playtest dev",
+    "playtest:build": "vp -C apps/playtest build",
+    "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
     "lllab": "pnpm --filter @labyrinth-life/lllab dev",
     "lllab:build": "pnpm --filter @labyrinth-life/lllab build",
     "simulate": "dotenv -c -- ./src/commands/simulate.sh.ts",
     "spec:check": "everystate spec/PowerChains.tla && everystate spec/DeckExhaustion.tla && everystate -simulate num=200 -depth 100 spec/LabyrinthLife.tla",
-    "clean": "rm -rf pnpm-lock.yaml node_modules .out .test .turbo drizzle",
+    "clean": "rm -rf pnpm-lock.yaml node_modules .out .test drizzle",
     "run:seed": "dotenv -c -- ./src/commands/seed.sh.ts",
     "run:pack": "dotenv -c -- ./src/commands/pack.sh.ts",
     "run:draw": "dotenv -c -- ./src/commands/draw.sh.ts",
@@ -33,11 +33,9 @@
     "dk:studio": "drizzle-kit studio",
     "dk:viz": "drizzle-lab visualizer",
     "deps": "run-s 'deps:*' && pnpm install",
-    "deps:pnpm": "corepack enable && corepack use pnpm@latest",
     "deps:latest": "ncu",
     "deps:greatest": "ncu -t greatest --filterVersion '/-/'",
-    "deps:dedupe": "pnpm dedupe",
-    "dev": "turbo dev"
+    "deps:dedupe": "pnpm dedupe"
   },
   "dependencies": {
     "@labyrinth-life/engine": "workspace:*",
@@ -46,7 +44,6 @@
     "chroma-js": "3.1.2",
     "drizzle-orm": "0.40.1",
     "honeycomb-grid": "4.1.5",
-    "prettier": "3.5.3",
     "seed-random": "2.2.0",
     "sharp": "0.34.2",
     "svgdom": "0.1.20",
@@ -54,6 +51,7 @@
     "valibot": "1.6.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/chroma-js": "3.1.1",
     "@types/node": "22.13.10",
     "@types/seed-random": "2.2.4",
@@ -68,11 +66,9 @@
     "npm-run-all2": "7.0.2",
     "strip-ansi": "7.1.0",
     "tsx": "4.19.3",
-    "turbo": "2.4.4",
     "typescript": "7.1.2",
-    "vite": "8.4.1",
     "vite-plus": "1.11.1",
     "vitest": "5.1.2"
   },
-  "packageManager": "pnpm@10.6.4+sha512.da3d715bfd22a9a105e6e8088cfc7826699332ded60c423b14ec613a185f1602206702ff0fe4c438cb15c979081ce4cb02568e364b15174503a63c7a8e2a5f6c"
+  "packageManager": "pnpm@11.29.1"
 }

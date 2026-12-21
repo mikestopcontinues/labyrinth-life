@@ -19,7 +19,8 @@ Procedurally generated hexagonal board game card generator built with TypeScript
   - `data/roles/base.json` — Shared canonical role candidate pool (keyed by unordered power pairs, preserving print `\n` breaks).
   - `data/themes/canonical.json` — Two-layer theme (`content` role-pool extensions/replacements + optional copy overrides; `style` OKLCH colors with explicit `bold`/`pastel` tone, grays, fonts, player colors), supporting `"extends"` inheritance.
 - `packages/engine/` (`@labyrinth-life/engine`) — Thin typed TypeScript facade over the Rust WASM core (`dist-wasm/`, built from `crates/labyrinth-wasm`) plus Valibot theme/role resolution (`theme.ts`), UI/visual helpers (`hex.ts`, `deck.ts` `POWER_META`/`PLAYER_COLORS`), `RulesetConfig` Valibot schema (`ruleset.ts`), and `everystate` TLA+ trace recorder (`trace.ts`). All deck generation, game rules, graph traversal, heuristic AI, and AlphaZero MCTS run in Rust.
-- `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + Vite 8 + scoped native CSS SVG playtest UI with Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, Balance Lab, v8 human playtesting kit presets (Kits #1–#4 + `PM9` companion on `[24, 20, 18, 16, 15]`), and calibrated in-browser Burn AlphaZero v8 FiLM tiers (`public/models/alphazero-generalist-v8.laz`, `LAZ4` `f16`, `ACTION_DIM=112`, `Gumbel-16`).
+- `apps/playtest/` (`@labyrinth-life/playtest`) — Interactive SolidJS 2 + `@solidjs/router` v2 + Vite 8 + CSS Modules SVG playtest UI with shareable Valibot-validated URL state (`/` and `/lab`), thin Hono `/api/decks` SQLite boundary (`src/server/`), Google-Maps-style infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, Balance Lab, v8 human playtesting kit presets (Kits #1–#4 + `PM9` companion on `[24, 20, 18, 16, 15]`), and calibrated in-browser Burn AlphaZero v8 FiLM tiers (`public/models/alphazero-generalist-v8.laz`, `LAZ4` `f16`, `ACTION_DIM=112`, `Gumbel-16`).
+- `apps/lllab/` (`@labyrinth-life/lllab`) — Multi-page SolidJS 2 Start Mode + `@solidjs/router` v2 + `@kobalte/core` + CSS Modules research & investigation hub (`http://localhost:4174`) with `server-only` data loaders, typed Valibot `virtual:solid-env/server` env config (`env.ts`), shareable Valibot URL search params, Pareto Frontier Command Deck (`/`), CRN Rules & Counterfactual Tuner (`/tuner`), Discovery Loops (`/loops`), and Audience / Role / Icon Labs (`/sims`, `/sims/roles`, `/sims/icons`).
 - `Cargo.toml` + `crates/` — Unified Cargo Rust workspace sharing the repository root alongside `pnpm-workspace.yaml`:
   - `crates/labyrinth-deck/` — Pure generic deck builder (`DeckSpec` with arbitrary power sets + candidate role pool → `GeneratedDeck` via split `seed:roles` / `seed:loops` RNG streams, `CardId = u16`, `maxDelta <= 1` pairing, and `spec_hash`).
   - `crates/labyrinth-rules/` — Canonical single source of truth for concrete `enum Power` (mechanics + compiler-checked default rule copy), hex/graph traversal, modular `engine/{mod,actions,powers,scoring}`, `RulesetConfig`, and dynamic `Arc<[CardDef]>` state.
@@ -31,13 +32,14 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 
 ## Commands
 
-- `pnpm type` — TypeScript typecheck across root, `packages/engine`, and `apps/playtest`.
-- `pnpm lint` — Type-aware Oxlint check (`oxlint --type-aware src packages/engine/src`).
-- `pnpm format` / `pnpm format:check` — Oxfmt formatting (`oxfmt`).
-- `pnpm test` — Vitest suite (including `everystate` TLA+ tests) with V8 coverage thresholds (85%).
+- `vp check` (or `pnpm type` / `pnpm lint` / `pnpm format:check`) — Unified Vite+ formatting (Oxfmt), type-aware linting (Oxlint + custom `lint/labyrinth-plugin.js` and `lint/boundaries.js`), and TS 7 (`tsrs`) type-checking across `src/`, `packages/engine/`, `apps/playtest/`, and `apps/lllab/`.
+- `vp fmt` / `pnpm format` — Oxfmt formatting across the workspace.
+- `vp test run` / `pnpm test` — Vitest 5 suite (including `everystate` TLA+ tests) with V8 coverage thresholds (85%).
 - `pnpm wasm:build` — Compile `crates/labyrinth-wasm` to `wasm32-unknown-unknown` and regenerate `packages/engine/dist-wasm/`.
-- `pnpm check` — Runs `type`, `lint`, `format:check`, and `test`.
-- `pnpm playtest` / `pnpm playtest:build` — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
+- `pnpm check` — Runs `vp check && vp test run && pnpm --filter @labyrinth-life/lllab test`.
+- `vp -C apps/playtest dev` / `vp -C apps/playtest build` (or `pnpm playtest` / `pnpm playtest:build`) — Run or build the SolidJS 2 SVG playtest UI (`http://localhost:4173`).
+- `pnpm lllab` / `pnpm lllab:build` — Run or build the SolidJS 2 Start Mode LLLab research hub (`http://localhost:4174`).
+- `pnpm playtest:e2e` — Run Playwright browser smoke tests against `apps/playtest`.
 - `pnpm simulate` — Run headless CLI AI balance simulations (`pnpm simulate -- --games 50 --players 3 --ai medium`).
 - `pnpm spec:check` — Run native `everystate` TLA+ model checks on `spec/`.
 - `cargo test --release` — Run Rust workspace tests (`labyrinth-core` TS-parity & invariant tests + `labyrinth-az` Burn Metal GPU parity tests).
@@ -46,7 +48,7 @@ Procedurally generated hexagonal board game card generator built with TypeScript
 
 ## Hygiene Rules
 
-- Use `pnpm`, `oxlint` (`--type-aware`), `oxfmt`, and `vitest`.
+- Use `pnpm` (v11 with explicit `allowBuilds` in `pnpm-workspace.yaml`) and Vite+ (`vp` — unifying Vite 8, Oxlint, Oxfmt, `tsrs`, and Vitest 5 in root `vite.config.ts`).
 - Keep modules free of import-time side effects; CLI entrypoints live only in `src/commands/*.sh.ts`.
 - Inject external dependencies (DB clients, RNG instances, filesystem/HTTP adapters) rather than reading globals or mutating singletons inside logic modules.
 - Do not mutate function input arguments; keep inputs and outputs immutable and confine mutation to local state.
