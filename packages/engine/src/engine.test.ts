@@ -70,7 +70,10 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     // Place 2 extra cards so uninhabited cards exist for DEVIANCE / BRAWN / LOGIC / CREATIVITY / KNOW-HOW
     let s = base;
     const rng = createAiRng('powers-setup');
-    for (let i = 0; i < 40 && s.phase.kind !== 'game-over'; i++) {
+    for (let i = 0; i < 80 && s.phase.kind !== 'game-over'; i++) {
+      if (i >= 35 && (s.phase.kind === 'choose-power' || s.phase.kind === 'resolve-power')) {
+        break;
+      }
       const a = chooseAiAction(s, 'medium', rng);
       const r = applyAction(s, a);
       expect(r.ok).toBe(true);
