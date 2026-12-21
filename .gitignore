@@ -11,3 +11,5 @@ build/
 dist/
 /target
 /checkpoints
+test-results/
+playwright-report/

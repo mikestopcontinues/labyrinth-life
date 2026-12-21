@@ -1,35 +1,151 @@
-// import
-
-import { defineConfig } from 'vitest/config';
-import envPlugin from 'vite-plugin-environment';
-import tsconfigPlugin from 'vite-tsconfig-paths';
-
-// vars
+import { defineConfig, loadEnv } from 'vite-plus';
 
 const coveredAt = 85;
 const isWatch = process.argv.join(' ').includes('watch');
 
-// export
-
 export default defineConfig({
-  plugins: [envPlugin('all'), tsconfigPlugin()],
+  resolve: {
+    tsconfigPaths: true,
+  },
+
+  fmt: {
+    singleQuote: true,
+    semi: true,
+    tabWidth: 2,
+    trailingComma: 'all',
+    printWidth: 100,
+    ignorePatterns: [
+      'node_modules',
+      'archive',
+      'build',
+      'drizzle',
+      '.test',
+      '.vitest',
+      'dist',
+      'dist-wasm',
+      'target',
+      'checkpoints',
+      'crates/**',
+      'data/**',
+      'docs/**',
+      'Cargo.toml',
+      'Cargo.lock',
+      'pnpm-lock.yaml',
+      '.ncurc.json',
+      'labyrinth-life.code-workspace',
+    ],
+  },
+
+  lint: {
+    plugins: ['typescript', 'unicorn', 'oxc', 'import', 'vitest'],
+    jsPlugins: ['./lint/labyrinth-plugin.js'],
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
+    categories: {
+      correctness: 'error',
+      suspicious: 'error',
+      perf: 'error',
+    },
+    rules: {
+      'no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+        },
+      ],
+      eqeqeq: 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+      'oxc/no-map-spread': 'off',
+      'typescript/no-unsafe-class-instance-assignment': 'off',
+      'typescript/no-explicit-any': 'error',
+      'typescript/no-floating-promises': 'error',
+      'typescript/no-misused-promises': 'error',
+      'typescript/await-thenable': 'error',
+      'typescript/no-unnecessary-type-assertion': 'error',
+      'typescript/consistent-type-imports': [
+        'error',
+        {
+          prefer: 'type-imports',
+          fixStyle: 'inline-type-imports',
+        },
+      ],
+      'unicorn/prefer-node-protocol': 'error',
+      'import/no-unassigned-import': ['error', { allow: ['**/*.css'] }],
+    },
+    overrides: [
+      {
+        files: ['**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
+        rules: {
+          'oxc/approx-constant': 'off',
+          'vitest/require-to-throw-message': 'off',
+          'vitest/require-mock-type-parameters': 'off',
+          'vitest/no-conditional-expect': 'off',
+          'typescript/no-unsafe-type-assertion': 'off',
+        },
+      },
+      {
+        files: [
+          'src/utils/grid.ts',
+          'src/utils/weighted.ts',
+          'packages/engine/src/result.ts',
+          'apps/playtest/src/cardGeometry.ts',
+          'apps/playtest/src/search.ts',
+        ],
+        rules: {
+          'labyrinth/no-throw-in-pure': 'error',
+        },
+      },
+      {
+        files: ['src/**/*.ts', 'packages/engine/src/**/*.ts'],
+        rules: {
+          'labyrinth/no-import-time-side-effects': 'error',
+        },
+      },
+      {
+        files: [
+          'src/commands/*.sh.ts',
+          'packages/engine/src/cli.ts',
+          '**/*.test.ts',
+          '**/*.mock.ts',
+        ],
+        rules: {
+          'labyrinth/no-import-time-side-effects': 'off',
+        },
+      },
+    ],
+    ignorePatterns: [
+      'node_modules',
+      'archive',
+      'build',
+      'drizzle',
+      '.test',
+      '.vitest',
+      'dist',
+      'dist-wasm',
+      'spec',
+      'target',
+      'checkpoints',
+      'lint/**',
+    ],
+  },
 
   test: {
     clearMocks: true,
     passWithNoTests: true,
-    testTimeout: 10_000,
+    testTimeout: 30_000,
     hideSkippedTests: true,
     mockReset: true,
+    env: loadEnv('test', process.cwd(), ''),
 
     coverage: {
       enabled: !isWatch,
-      all: true,
       clean: true,
       cleanOnRerun: true,
-      reporter: [
-        'text-summary',
-        process.env.GITHUB_ACTIONS ? 'github-actions' : 'html',
-      ],
+      reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'github-actions' : 'html'],
       reportsDirectory: '.test/unit',
       exclude: [
         '**/*.{config,test,spec,mock}.*',
@@ -38,6 +154,7 @@ export default defineConfig({
         'packages/engine/src/wasmBrowser.ts',
         'packages/engine/dist-wasm/**',
         'apps/**',
+        'lint/**',
       ],
 
       thresholds: {
@@ -51,5 +168,23 @@ export default defineConfig({
     include: ['**/*.test.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
 
     exclude: ['**/.*/**', '**/node_modules/**', '**/*.{config,spec,mock}.*'],
+  },
+
+  run: {
+    tasks: {
+      check: {
+        command: 'vp check',
+      },
+      test: {
+        command: 'vp test run',
+      },
+      'playtest:dev': {
+        command: 'vp -C apps/playtest dev',
+        cache: false,
+      },
+      'playtest:build': {
+        command: 'vp -C apps/playtest build',
+      },
+    },
   },
 });

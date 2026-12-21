@@ -18,13 +18,13 @@
   },
   "scripts": {
     "type": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vp test run",
     "simulate": "tsx src/cli.ts"
   },
   "dependencies": {
     "chroma-js": "3.1.2",
     "seed-random": "2.2.0",
-    "valibot": "1.1.0"
+    "valibot": "1.6.0"
   },
   "devDependencies": {
     "@types/chroma-js": "3.1.1",
@@ -32,7 +32,7 @@
     "@types/seed-random": "2.2.4",
     "everystate": "0.4.6",
     "tsx": "4.19.3",
-    "typescript": "5.8.2",
-    "vitest": "3.0.9"
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   }
 }

@@ -41,12 +41,8 @@ describe('stringifySvg()', () => {
     const opts = { optimize: false, format: true };
 
     await expect(stringifySvg(svg, opts)).resolves.toMatchInlineSnapshot(`
-      "<svg
-        xmlns="http://www.w3.org/2000/svg"
-        version="1.1"
-        xmlns:xlink="http://www.w3.org/1999/xlink"
-      >
-        <rect width="100.11111" height="100.11111" fill="red"></rect>
+      "<svg xmlns="http://www.w3.org/2000/svg" version="1.1" xmlns:xlink="http://www.w3.org/1999/xlink">
+        <rect width="100.11111" height="100.11111" fill="red"/>
       </svg>
       "
     `);
@@ -68,7 +64,7 @@ describe('stringifySvg()', () => {
     await expect(stringifySvg(svg, { optimize: true, format: true })).resolves
       .toMatchInlineSnapshot(`
         "<svg xmlns="http://www.w3.org/2000/svg">
-          <path fill="red" d="M0 0h100v100H0z" />
+          <path fill="red" d="M0 0h100v100H0z"/>
         </svg>
         "
       `);
