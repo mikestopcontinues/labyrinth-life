@@ -19,6 +19,7 @@ import { ParetoScatter } from '$lib/components/ParetoScatter';
 import { PlateHeader } from '$lib/components/PlateHeader';
 import { RulesetSentence } from '$lib/components/RulesetSentence';
 import {
+  aiMetricValue,
   AUDIENCE_LENSES,
   buildDialLadder,
   buildLandscapeIndex,
@@ -27,6 +28,8 @@ import {
   DEFAULT_ELIGIBILITY,
   findEbPeaks,
   getOneEditNeighbors,
+  jointScoreForMode,
+  type AiMetricMode,
   type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
@@ -37,6 +40,7 @@ const STORAGE_KEY = 'lllab-tuner-state-v1';
 
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
   { key: 'eb246', label: 'ΔEB246' },
+  { key: 'eb5', label: 'ΔEB5' },
   { key: 'coalition', label: 'ΔBGG' },
   { key: 'lossPct', label: 'ΔLoss%' },
   { key: 'teachMin', label: 'ΔTeach' },
@@ -76,7 +80,7 @@ export default function TunerPage() {
   const [history, setHistory] = createSignal<string[]>([]);
   const [deltaMetric, setDeltaMetric] = createSignal<DeltaMetricKey>('eb246');
   const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>('coalition');
-  const [useRawAi, setUseRawAi] = createSignal(false);
+  const [aiMode, setAiMode] = createSignal<AiMetricMode>('eb246');
   const [filter, setFilter] = createSignal<EligibilityFilter>({ ...DEFAULT_ELIGIBILITY });
   const [hydrated, setHydrated] = createSignal(false);
 
@@ -88,7 +92,7 @@ export default function TunerPage() {
       history?: string[];
       deltaMetric?: DeltaMetricKey;
       audienceLens?: AudienceLensKey;
-      useRawAi?: boolean;
+      aiMode?: AiMetricMode;
       filter?: Partial<EligibilityFilter>;
     } | null>(STORAGE_KEY, null);
     if (saved) {
@@ -103,7 +107,9 @@ export default function TunerPage() {
       }
       if (saved.deltaMetric) setDeltaMetric(saved.deltaMetric);
       if (saved.audienceLens) setAudienceLens(saved.audienceLens);
-      if (typeof saved.useRawAi === 'boolean') setUseRawAi(saved.useRawAi);
+      if (saved.aiMode === 'eb246' || saved.aiMode === 'eb5' || saved.aiMode === 'raw') {
+        setAiMode(saved.aiMode);
+      }
       if (saved.filter) setFilter({ ...DEFAULT_ELIGIBILITY, ...saved.filter });
     }
     setHydrated(true);
@@ -126,7 +132,7 @@ export default function TunerPage() {
       history: history(),
       deltaMetric: deltaMetric(),
       audienceLens: audienceLens(),
-      useRawAi: useRawAi(),
+      aiMode: aiMode(),
       filter: filter(),
     }),
     ({ h, ...state }) => {
@@ -138,7 +144,9 @@ export default function TunerPage() {
   const eligibleRecords = createMemo(() =>
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
   );
-  const frontier = createMemo(() => computeParetoFrontier(eligibleRecords(), audienceLens()));
+  const frontier = createMemo(() =>
+    computeParetoFrontier(eligibleRecords(), audienceLens(), aiMode()),
+  );
   const neighbors = createMemo(() => {
     const rec = selectedRecord();
     return rec ? getOneEditNeighbors(index(), rec) : [];
@@ -170,7 +178,10 @@ export default function TunerPage() {
   }
 
   function jumpGlobalBest() {
-    const best = [...eligibleRecords()].sort((a, b) => b.ai.eb246 - a.ai.eb246)[0];
+    const mode = aiMode();
+    const best = [...eligibleRecords()].sort(
+      (a, b) => aiMetricValue(b, mode) - aiMetricValue(a, mode),
+    )[0];
     if (best) selectKey(best.key);
   }
 
@@ -180,7 +191,10 @@ export default function TunerPage() {
   }
 
   function jumpBestPareto() {
-    const best = [...frontier()].sort((a, b) => b.jointScore - a.jointScore)[0];
+    const mode = aiMode();
+    const best = [...frontier()].sort(
+      (a, b) => jointScoreForMode(b, mode) - jointScoreForMode(a, mode),
+    )[0];
     if (best) selectKey(best.key);
   }
 
@@ -372,13 +386,30 @@ export default function TunerPage() {
                         {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}
                       </For>
                     </select>
-                    <button
-                      type="button"
-                      class={cx('btn', useRawAi() && 'btn-active')}
-                      onClick={() => setUseRawAi(!useRawAi())}
-                    >
-                      {useRawAi() ? 'Raw AI' : 'EB246'}
-                    </button>
+                    <div class={styles.segToggle} role="group" aria-label="AI metric mode">
+                      <button
+                        type="button"
+                        class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
+                        onClick={() => setAiMode('eb246')}
+                      >
+                        EB246
+                      </button>
+                      <button
+                        type="button"
+                        class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
+                        onClick={() => setAiMode('eb5')}
+                        title="All-5-player-count Empirical Bayes (2P–6P)"
+                      >
+                        EB5
+                      </button>
+                      <button
+                        type="button"
+                        class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
+                        onClick={() => setAiMode('raw')}
+                      >
+                        Raw
+                      </button>
+                    </div>
                   </>
                 }
               />
@@ -388,7 +419,7 @@ export default function TunerPage() {
                 selectedKey={rec().key}
                 baselineKey={baselineRecord()?.key ?? null}
                 filter={filter()}
-                useRawAi={useRawAi()}
+                aiMode={aiMode()}
                 audienceLens={audienceLens()}
                 height="360px"
                 onSelect={selectKey}
@@ -409,12 +440,13 @@ export default function TunerPage() {
             <PlateHeader
               number="#04"
               title={`Search and sort all ${eligibleRecords().length.toLocaleString()} eligible rulesets`}
-              caption="Default order: EB246 descending · raw scores shown beside N"
+              caption={`Default order: ${aiMode() === 'eb5' ? 'EB5 (2P–6P)' : 'EB246'} descending · raw scores shown beside N`}
             />
             <LedgerTable
               records={eligibleRecords()}
               selectedKey={rec().key}
               baselineKey={baselineRecord()?.key ?? null}
+              aiMode={aiMode()}
               onSelect={selectKey}
             />
           </section>

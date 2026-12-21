@@ -7,7 +7,35 @@ import {
 } from './ruleset';
 import type { JointRecord } from './schemas';
 
-export type DeltaMetricKey = 'eb246' | 'raw' | 'coalition' | 'lossPct' | 'teachMin' | 'jointScore';
+export type AiMetricMode = 'eb246' | 'eb5' | 'raw';
+
+export type DeltaMetricKey =
+  | 'eb246'
+  | 'eb5'
+  | 'raw'
+  | 'coalition'
+  | 'lossPct'
+  | 'teachMin'
+  | 'jointScore';
+
+export function hasFull5PlayerCounts(rec: JointRecord): boolean {
+  return rec.cells.length >= 5 && rec.ai.eb5 !== undefined;
+}
+
+export function aiMetricValue(rec: JointRecord, mode: AiMetricMode): number {
+  switch (mode) {
+    case 'eb246':
+      return rec.ai.eb246;
+    case 'eb5':
+      return rec.ai.eb5 ?? rec.ai.eb246;
+    case 'raw':
+      return rec.ai.raw;
+  }
+}
+
+export function jointScoreForMode(rec: JointRecord, mode: AiMetricMode): number {
+  return mode === 'eb5' ? (rec.jointScore5p ?? rec.jointScore) : rec.jointScore;
+}
 
 export type AudienceLensKey =
   | 'coalition'
@@ -112,6 +140,8 @@ export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
   switch (key) {
     case 'eb246':
       return rec.ai.eb246;
+    case 'eb5':
+      return rec.ai.eb5 ?? rec.ai.eb246;
     case 'raw':
       return rec.ai.raw;
     case 'coalition':
@@ -141,6 +171,7 @@ export interface NeighborEdge {
   readonly toValue: string;
   readonly target: JointRecord;
   readonly dEb: number;
+  readonly dEb5: number;
   readonly dRaw: number;
   readonly dBgg: number;
   readonly dLoss: number;
@@ -230,6 +261,7 @@ export function getOneEditNeighbors(
         toValue: toVal,
         target,
         dEb: target.ai.eb246 - origin.ai.eb246,
+        dEb5: (target.ai.eb5 ?? target.ai.eb246) - (origin.ai.eb5 ?? origin.ai.eb246),
         dRaw: target.ai.raw - origin.ai.raw,
         dBgg: target.audience.coalition - origin.audience.coalition,
         dLoss: target.ai.lossPct - origin.ai.lossPct,
@@ -302,13 +334,16 @@ export function buildDialLadder(
   });
 }
 
-/** Computes exact non-dominated Pareto step frontier maximizing AI EB246 and selected audience lens. */
+/** Computes exact non-dominated Pareto step frontier maximizing selected AI metric and audience lens. */
 export function computeParetoFrontier(
   records: readonly JointRecord[],
   lens: AudienceLensKey = 'coalition',
+  aiMode: AiMetricMode = 'eb246',
 ): readonly JointRecord[] {
+  const xVal = (r: JointRecord) => aiMetricValue(r, aiMode);
   const sorted = [...records].sort((a, b) => {
-    if (b.ai.eb246 !== a.ai.eb246) return b.ai.eb246 - a.ai.eb246;
+    const dx = xVal(b) - xVal(a);
+    if (dx !== 0) return dx;
     return audienceLensValue(b, lens) - audienceLensValue(a, lens);
   });
   const frontier: JointRecord[] = [];
@@ -320,7 +355,7 @@ export function computeParetoFrontier(
       maxAud = val;
     }
   }
-  return frontier.sort((a, b) => a.ai.eb246 - b.ai.eb246);
+  return frontier.sort((a, b) => xVal(a) - xVal(b));
 }
 
 export interface PeakEntry {

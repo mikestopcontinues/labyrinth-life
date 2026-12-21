@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aiMetricValue,
   buildDialLadder,
   buildLandscapeIndex,
   classifyEligibility,
@@ -8,6 +9,8 @@ import {
   diffAxes,
   findEbPeaks,
   getOneEditNeighbors,
+  hasFull5PlayerCounts,
+  jointScoreForMode,
 } from './landscape';
 import type { JointRecord } from './schemas';
 
@@ -167,5 +170,41 @@ describe('landscape domain analytics', () => {
     expect(diffs).toEqual([
       { axis: 'target_offset', label: 'Target offset', baseVal: '0', candVal: '2p19-4p17-6p15' },
     ]);
+  });
+
+  it('surfaces eb5 and jointScore5p when all 5 player counts exist while falling back cleanly on 3-count configs', () => {
+    const c3 = makeRecord({ key: 'c3', eb246: 84.0, coalition: 7.78 });
+    const c5: JointRecord = {
+      ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.80 }),
+      ai: { ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.80 }).ai, eb5: 86.28 },
+      jointScore5p: 90.71,
+      cells: [2, 3, 4, 5, 6].map((p) => ({
+        p,
+        t: 18,
+        n: 180,
+        pm: 87,
+        sk: 80,
+        pc: 90,
+        ar: 85,
+        fr: 92,
+        tr: 32,
+        p95: 50,
+        sd: 0,
+        ls: 10,
+        vl: 0.2,
+        de: 0,
+        ok: true,
+      })),
+    };
+    expect(hasFull5PlayerCounts(c3)).toBe(false);
+    expect(hasFull5PlayerCounts(c5)).toBe(true);
+    expect(aiMetricValue(c3, 'eb5')).toBe(84.0);
+    expect(aiMetricValue(c5, 'eb5')).toBe(86.28);
+    expect(jointScoreForMode(c5, 'eb5')).toBe(90.71);
+    expect(jointScoreForMode(c5, 'eb246')).toBe(c5.jointScore);
+    const f246 = computeParetoFrontier([c3, c5], 'coalition', 'eb246');
+    const f5 = computeParetoFrontier([c3, c5], 'coalition', 'eb5');
+    expect(f246.map((r) => r.key)).toEqual(['c5', 'c3']);
+    expect(f5.map((r) => r.key)).toEqual(['c5']);
   });
 });

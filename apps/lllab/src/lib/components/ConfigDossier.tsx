@@ -2,7 +2,7 @@ import { ArrowRight, Pin } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '$lib/client/cx';
 import { COHORT_ORDER, getCohortMeta } from '$lib/domain/cohorts';
-import { diffAxes, formatSigned } from '$lib/domain/landscape';
+import { diffAxes, formatSigned, hasFull5PlayerCounts } from '$lib/domain/landscape';
 import {
   formatAxisValue,
   formatCompactAxisValue,
@@ -30,6 +30,10 @@ function dClass(val: number | null, lowerGood = false): string {
 
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
+  const has5p = createMemo(() => hasFull5PlayerCounts(props.record));
+  const baseHas5p = createMemo(() =>
+    Boolean(props.baseline && hasFull5PlayerCounts(props.baseline)),
+  );
   const targetVal = createMemo(() => readRecordAxisValue(props.record, 'target_offset'));
   const diff = createMemo(() =>
     props.baseline && !isBaseline() ? diffAxes(props.baseline, props.record) : [],
@@ -58,6 +62,9 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <div class={styles.dosTags}>
             <Show when={props.record.jointParetoStd}>
               <span class="mark-tag mark-tag-select">Joint Pareto</span>
+            </Show>
+            <Show when={has5p()}>
+              <span class="mark-tag mark-tag-select">2P–6P</span>
             </Show>
             <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
               <span class="mark-tag mark-tag-caution">No tension floor</span>
@@ -136,6 +143,51 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </Show>
             </span>
           </div>
+          <Show when={has5p()}>
+            <div class={styles.mtRow}>
+              <span>
+                AI EB5 <em class={styles.mtSub}>2P–6P shrunk</em>
+              </span>
+              <span class="num mono">
+                <strong>{props.record.ai.eb5!.toFixed(2)}</strong>
+                <Show when={props.baseline && !isBaseline() && baseHas5p()}>
+                  {' '}
+                  <span class={dClass(props.record.ai.eb5! - props.baseline!.ai.eb5!)}>
+                    {formatSigned(props.record.ai.eb5! - props.baseline!.ai.eb5!, 2)}
+                  </span>
+                </Show>
+              </span>
+            </div>
+            <Show when={props.record.jointScore5p !== undefined}>
+              <div class={styles.mtRow}>
+                <span>
+                  Joint5_EB{' '}
+                  <em class={styles.mtSub}>246: {props.record.jointScore.toFixed(2)}</em>
+                </span>
+                <span class="num mono">
+                  <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
+                  <Show
+                    when={
+                      props.baseline &&
+                      !isBaseline() &&
+                      baseHas5p() &&
+                      props.baseline.jointScore5p !== undefined
+                    }
+                  >
+                    {' '}
+                    <span
+                      class={dClass(props.record.jointScore5p! - props.baseline!.jointScore5p!)}
+                    >
+                      {formatSigned(
+                        props.record.jointScore5p! - props.baseline!.jointScore5p!,
+                        2,
+                      )}
+                    </span>
+                  </Show>
+                </span>
+              </div>
+            </Show>
+          </Show>
           <div class={styles.mtRow}>
             <span>
               BGG Coalition{' '}

@@ -2,6 +2,12 @@ import { ArrowUpDown, Search } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import { cx } from '$lib/client/cx';
 import { readStorage, writeStorage } from '$lib/client/persisted';
+import {
+  aiMetricValue,
+  hasFull5PlayerCounts,
+  jointScoreForMode,
+  type AiMetricMode,
+} from '$lib/domain/landscape';
 import { isZeroTensionHazard } from '$lib/domain/ruleset';
 import type { JointRecord } from '$lib/domain/schemas';
 import styles from './LedgerTable.module.css';
@@ -10,6 +16,7 @@ export interface LedgerTableProps {
   records: readonly JointRecord[];
   selectedKey: string;
   baselineKey: string | null;
+  aiMode?: AiMetricMode;
   onSelect: (key: string) => void;
   pageSize?: number;
 }
@@ -48,6 +55,8 @@ const STORAGE_KEY = 'lllab-ledger-state-v1';
 
 export function LedgerTable(props: LedgerTableProps) {
   const pageSize = () => props.pageSize ?? 25;
+  const aiMode = (): AiMetricMode => props.aiMode ?? 'eb246';
+  const isEb5 = () => aiMode() === 'eb5';
   const [sort, setSort] = createSignal<SortSpec>({ id: 'eb246', desc: true });
   const [globalFilter, setGlobalFilter] = createSignal('');
   const [pageIndex, setPageIndex] = createSignal(0);
@@ -95,13 +104,14 @@ export function LedgerTable(props: LedgerTableProps) {
       : [...props.records];
 
     const { id, desc } = sort();
+    const mode = aiMode();
     const dir = desc ? -1 : 1;
     list.sort((a, b) => {
       switch (id) {
         case 'label':
           return dir * a.label.localeCompare(b.label);
         case 'eb246':
-          return dir * (a.ai.eb246 - b.ai.eb246);
+          return dir * (aiMetricValue(a, mode === 'eb5' ? 'eb5' : 'eb246') - aiMetricValue(b, mode === 'eb5' ? 'eb5' : 'eb246'));
         case 'raw':
           return dir * (a.ai.raw - b.ai.raw);
         case 'avgN':
@@ -117,7 +127,7 @@ export function LedgerTable(props: LedgerTableProps) {
         case 'turns':
           return dir * (a.ai.turns - b.ai.turns);
         case 'jointScore':
-          return dir * (a.jointScore - b.jointScore);
+          return dir * (jointScoreForMode(a, mode) - jointScoreForMode(b, mode));
       }
     });
     return list;
@@ -165,7 +175,13 @@ export function LedgerTable(props: LedgerTableProps) {
                       class={styles.sortBtn}
                       onClick={() => toggleSort(col.id)}
                     >
-                      <span>{col.label}</span>
+                      <span>
+                        {col.id === 'eb246' && isEb5()
+                          ? 'EB5'
+                          : col.id === 'jointScore' && isEb5()
+                            ? 'Joint5*'
+                            : col.label}
+                      </span>
                       <ArrowUpDown size={10} strokeWidth={1.8} />
                     </button>
                   </th>
@@ -194,6 +210,9 @@ export function LedgerTable(props: LedgerTableProps) {
                         <Show when={r.jointParetoStd}>
                           <span class="mark-tag mark-tag-select">Pareto</span>
                         </Show>
+                        <Show when={hasFull5PlayerCounts(r)}>
+                          <span class="mark-tag">2P–6P</span>
+                        </Show>
                         <Show when={isZeroTensionHazard(r.axes.hazards)}>
                           <span class="mark-tag mark-tag-caution">no tension</span>
                         </Show>
@@ -213,7 +232,9 @@ export function LedgerTable(props: LedgerTableProps) {
                       </span>
                     </td>
                     <td class="num">
-                      <strong>{r.ai.eb246.toFixed(2)}</strong>
+                      <strong>
+                        {(isEb5() ? (r.ai.eb5 ?? r.ai.eb246) : r.ai.eb246).toFixed(2)}
+                      </strong>
                     </td>
                     <td class="num">{r.ai.raw.toFixed(1)}</td>
                     <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>
@@ -224,7 +245,9 @@ export function LedgerTable(props: LedgerTableProps) {
                     <td class="num">{r.ai.ded.toFixed(2)}</td>
                     <td class="num">{r.audience.teachMin.toFixed(1)}m</td>
                     <td class="num">{r.ai.turns.toFixed(1)}</td>
-                    <td class={`num ${styles.mutedCol}`}>{r.jointScore.toFixed(2)}</td>
+                    <td class={`num ${styles.mutedCol}`}>
+                      {jointScoreForMode(r, aiMode()).toFixed(2)}
+                    </td>
                   </tr>
                 );
               }}

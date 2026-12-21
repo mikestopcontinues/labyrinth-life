@@ -19,6 +19,7 @@ import {
   AUDIENCE_LENSES,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
+  type AiMetricMode,
   type AudienceLensKey,
 } from '$lib/domain/landscape';
 import { formatAxisValue, isZeroTensionHazard } from '$lib/domain/ruleset';
@@ -31,7 +32,7 @@ export default function FrontierPage() {
   const data = createDeferred(() => getFrontierQuery());
 
   const [excludeZeroTension, setExcludeZeroTension] = createSignal(false);
-  const [useRawAi, setUseRawAi] = createSignal(false);
+  const [aiMode, setAiMode] = createSignal<AiMetricMode>('eb246');
   const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>('coalition');
   const [selectedKey, setSelectedKey] = createSignal('');
   const [hydrated, setHydrated] = createSignal(false);
@@ -40,7 +41,7 @@ export default function FrontierPage() {
     const d = data();
     const saved = readStorage<{
       excludeZeroTension?: boolean;
-      useRawAi?: boolean;
+      aiMode?: AiMetricMode;
       audienceLens?: AudienceLensKey;
       selectedKey?: string;
     } | null>(STORAGE_KEY, null);
@@ -48,7 +49,9 @@ export default function FrontierPage() {
       if (typeof saved.excludeZeroTension === 'boolean') {
         setExcludeZeroTension(saved.excludeZeroTension);
       }
-      if (typeof saved.useRawAi === 'boolean') setUseRawAi(saved.useRawAi);
+      if (saved.aiMode === 'eb246' || saved.aiMode === 'eb5' || saved.aiMode === 'raw') {
+        setAiMode(saved.aiMode);
+      }
       if (saved.audienceLens) setAudienceLens(saved.audienceLens);
       if (saved.selectedKey && d.ready && d.records.some((r) => r.key === saved.selectedKey)) {
         setSelectedKey(saved.selectedKey);
@@ -61,7 +64,7 @@ export default function FrontierPage() {
     () => ({
       h: hydrated(),
       excludeZeroTension: excludeZeroTension(),
-      useRawAi: useRawAi(),
+      aiMode: aiMode(),
       audienceLens: audienceLens(),
       selectedKey: selectedKey(),
     }),
@@ -95,7 +98,7 @@ export default function FrontierPage() {
         r.okAll &&
         (!excl || !isZeroTensionHazard(r.axes.hazards)),
     );
-    return computeParetoFrontier(pool, audienceLens());
+    return computeParetoFrontier(pool, audienceLens(), aiMode());
   });
 
   const selectedRecord = createMemo(() => {
@@ -185,15 +188,23 @@ export default function FrontierPage() {
                       <div class={styles.segToggle} role="group" aria-label="AI metric mode">
                         <button
                           type="button"
-                          class={cx(styles.segOpt, !useRawAi() && styles.isOn)}
-                          onClick={() => setUseRawAi(false)}
+                          class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
+                          onClick={() => setAiMode('eb246')}
                         >
                           EB246
                         </button>
                         <button
                           type="button"
-                          class={cx(styles.segOpt, useRawAi() && styles.isOn)}
-                          onClick={() => setUseRawAi(true)}
+                          class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
+                          onClick={() => setAiMode('eb5')}
+                          title="All-5-player-count Empirical Bayes (2P–6P)"
+                        >
+                          EB5
+                        </button>
+                        <button
+                          type="button"
+                          class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
+                          onClick={() => setAiMode('raw')}
                         >
                           Raw
                         </button>
@@ -208,7 +219,7 @@ export default function FrontierPage() {
                   selectedKey={selectedRecord()?.key ?? ''}
                   baselineKey={baselineRecord()?.key ?? null}
                   filter={filter()}
-                  useRawAi={useRawAi()}
+                  aiMode={aiMode()}
                   audienceLens={audienceLens()}
                   height="460px"
                   onSelect={setSelectedKey}

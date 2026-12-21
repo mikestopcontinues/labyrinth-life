@@ -342,6 +342,15 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     caveat: 'Always rank by EB246, not raw score, so N=24 waves cannot masquerade as N=180 winners.',
   },
   {
+    key: 'eb5',
+    name: 'AI Score (EB5 · 2P–6P)',
+    group: 'ai',
+    unit: '0–100',
+    direction: 'Higher is better',
+    plainEnglish:
+      'All-5-player-count Empirical-Bayes shrunk balance score incorporating 2P, 3P, 4P, 5P, and 6P cells when all five counts are simulated (falls back to EB246 on 3-count legacy configs).',
+  },
+  {
     key: 'raw',
     name: 'Raw AI Score',
     group: 'ai',
@@ -450,11 +459,19 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
   },
   {
     key: 'jointScore',
-    name: 'Joint Score',
+    name: 'Joint Score (246)',
     group: 'audience',
     unit: '0–100',
     direction: 'Reference only',
-    plainEnglish: 'Optional composite combining AI and BGG normalized scores. Never treat it as the sole truth — inspect both axes independently.',
+    plainEnglish: 'Composite combining 2P/4P/6P AI EB246 and normalized BGG Coalition scores. Never treat it as the sole truth — inspect both axes independently.',
+  },
+  {
+    key: 'jointScore5p',
+    name: 'Joint5_EB (2P–6P)',
+    group: 'audience',
+    unit: '0–100',
+    direction: 'Reference only',
+    plainEnglish: 'All-5-player-count composite combining EB5 (2P–6P) with normalized BGG Coalition score for champions evaluated across all five player counts.',
   },
   {
     key: 'role_comp',

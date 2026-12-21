@@ -1,9 +1,12 @@
 import { createMemo, Show } from 'solid-js';
 import type { EChartsCoreOption, ECElementEvent } from 'echarts';
 import {
+  aiMetricValue,
   AUDIENCE_LENSES,
   audienceLensValue,
   classifyEligibility,
+  hasFull5PlayerCounts,
+  type AiMetricMode,
   type AudienceLensKey,
   type EligibilityFilter,
 } from '$lib/domain/landscape';
@@ -18,7 +21,7 @@ export interface ParetoScatterProps {
   selectedKey: string;
   baselineKey: string | null;
   filter: EligibilityFilter;
-  useRawAi?: boolean;
+  aiMode?: AiMetricMode;
   audienceLens?: AudienceLensKey;
   height?: string;
   onSelect: (key: string) => void;
@@ -26,7 +29,7 @@ export interface ParetoScatterProps {
 
 export function ParetoScatter(props: ParetoScatterProps) {
   const audienceLens = () => props.audienceLens ?? 'coalition';
-  const useRawAi = () => props.useRawAi ?? false;
+  const aiMode = (): AiMetricMode => props.aiMode ?? 'eb246';
 
   const lensMeta = createMemo(
     () => AUDIENCE_LENSES.find((l) => l.key === audienceLens()) ?? AUDIENCE_LENSES[0]!,
@@ -38,10 +41,10 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const selectedKey = props.selectedKey;
     const baselineKey = props.baselineKey;
     const lens = audienceLens();
-    const rawAi = useRawAi();
+    const mode = aiMode();
 
     const frontierMap = new Map(frontier.map((r, i) => [r.key, i + 1]));
-    const xVal = (r: JointRecord) => (rawAi ? r.ai.raw : r.ai.eb246);
+    const xVal = (r: JointRecord) => aiMetricValue(r, mode);
     const yVal = (r: JointRecord) => audienceLensValue(r, lens);
 
     const eligibleDots: { value: [number, number, string, number]; itemStyle: { opacity: number } }[] =
@@ -197,9 +200,13 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec.okAll) flags.push('gate fail');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no tension floor');
           if (rec.ai.avgN <= 36) flags.push('unconfirmed N');
+          const has5p = hasFull5PlayerCounts(rec);
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${rec.label}</div>`,
             `AI EB246 <b>${rec.ai.eb246.toFixed(2)}</b> · raw ${rec.ai.raw.toFixed(2)} · N=${rec.ai.avgN}`,
+            has5p
+              ? `2P–6P EB5 <b>${rec.ai.eb5!.toFixed(2)}</b> · Joint5_EB <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
+              : '',
             `BGG <b>${rec.audience.coalition.toFixed(3)}</b> · Loss ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
             flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
           ]
@@ -209,7 +216,12 @@ export function ParetoScatter(props: ParetoScatterProps) {
       },
       xAxis: {
         type: 'value',
-        name: rawAi ? 'AI Balance Score (raw)' : 'AI Balance Score (EB246 shrunk)',
+        name:
+          mode === 'raw'
+            ? 'AI Balance Score (raw)'
+            : mode === 'eb5'
+              ? 'AI Balance Score (EB5 · 2P–6P shrunk)'
+              : 'AI Balance Score (EB246 shrunk)',
         nameLocation: 'middle',
         nameGap: 30,
         min: xLo,

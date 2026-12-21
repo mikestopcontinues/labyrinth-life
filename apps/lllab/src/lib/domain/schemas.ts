@@ -22,6 +22,7 @@ export const AiMetricsSchema = v.object({
   raw: v.number(),
   raw246: v.number(),
   eb246: v.number(),
+  eb5: v.optional(v.number()),
   avgN: v.number(),
   skill: v.number(),
   pacing: v.number(),
@@ -116,6 +117,7 @@ export const JointRecordSchema = v.object({
   ai: AiMetricsSchema,
   audience: AudienceMetricsSchema,
   jointScore: v.number(),
+  jointScore5p: v.optional(v.number()),
   cells: v.array(PlayerCellSchema),
   jointParetoStd: v.boolean(),
 });

@@ -86,6 +86,8 @@ export function DialLadder(props: DialLadderProps) {
             switch (props.metric) {
               case 'eb246':
                 return be.dEb;
+              case 'eb5':
+                return be.dEb5;
               case 'raw':
                 return be.dRaw;
               case 'coalition':
