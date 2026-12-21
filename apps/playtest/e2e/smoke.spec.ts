@@ -70,6 +70,26 @@ test('loads deck via URL params, places card via snap slot, runs AlphaZero AI tu
   await expect(page.getByText(/Turn 1 ·/)).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('ol li').first()).toBeVisible();
 
+  // 8b. Click an idle board card to inspect it up close with active ruleset descriptions
+  const inspectBoardCard = page
+    .locator('g[role="button"][aria-label^="Inspect board card at"]')
+    .first();
+  await expect(inspectBoardCard).toBeVisible();
+  await inspectBoardCard.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByText(/Board card at \(/)).toBeVisible();
+  await page.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+
+  // 8c. Scrub turn history back to step 0 and return to live cleanly
+  await page.getByRole('button', { name: 'First recorded step' }).click();
+  await expect(page.getByText(/Replay Mode:/)).toBeVisible();
+  await expect(page.getByText(/Board 0/)).toBeVisible();
+  await page.getByRole('button', { name: 'Return to Live' }).click();
+  await expect(page.getByText(/Replay Mode:/)).toBeHidden();
+  await expect(page.getByText(/Board 2/)).toBeVisible();
+  await expect(page.getByText(/Turn 1 ·/)).toBeVisible();
+
   // 9. Navigate to Balance Lab via real <a href> link, run a 4-game Worker batch, and return
   const labLink = page.getByRole('link', { name: 'Balance Lab' });
   await expect(labLink).toHaveAttribute('href', /\/lab\?/);

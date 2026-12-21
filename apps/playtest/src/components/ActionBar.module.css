@@ -1,0 +1,97 @@
+@layer components {
+  .actionBar {
+    padding-block: 8px;
+    padding-inline: 14px;
+    background: var(--bg-surface);
+    border-block-start: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .btnGroup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .actionPrompt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.85rem;
+
+    &.isVictory,
+    &.isReplay {
+      color: var(--ink-primary);
+      justify-content: space-between;
+    }
+
+    &.isVictory {
+      font-weight: 700;
+    }
+
+    & code {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding-block: 1px;
+      padding-inline: 5px;
+      border-radius: 4px;
+      background: var(--bg-app);
+      border: 1px solid var(--border-subtle);
+    }
+  }
+
+  .errorToast {
+    padding-block: 6px;
+    padding-inline: 10px;
+    border-radius: var(--radius-sm);
+    background: var(--gray-800);
+    color: var(--gray-0);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .thinkingPulse {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: ll-thinking-pulse 1s ease-in-out infinite;
+  }
+
+  @keyframes ll-thinking-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
+  }
+
+  .powerActionBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-block: 5px;
+    padding-inline: 11px;
+    border-radius: var(--radius-sm);
+    border: 1.5px solid #0e0e11;
+    color: #0e0e11;
+    font-size: 0.78rem;
+
+    & span {
+      opacity: 0.82;
+    }
+
+    &:hover {
+      filter: brightness(0.95);
+    }
+  }
+}

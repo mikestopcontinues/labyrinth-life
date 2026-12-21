@@ -1,0 +1,46 @@
+@layer components {
+  .inspectCardModal {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    inline-size: min(420px, 92vw);
+    padding: 18px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-md);
+  }
+
+  .inspectSubtitle {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+    letter-spacing: 0.02em;
+  }
+
+  .inspectSvg {
+    inline-size: 300px;
+    max-inline-size: 78vw;
+  }
+
+  .inspectPowerList {
+    inline-size: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-block: 8px;
+    padding-inline: 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-soft);
+  }
+
+  .inspectPowerRow {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 0.76rem;
+    line-height: 1.35;
+    color: var(--ink-primary);
+  }
+}

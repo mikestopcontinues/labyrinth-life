@@ -10,7 +10,6 @@ import {
   getEffectivePlaymatRimMode,
   getLegalActions,
   getStealthShortcuts,
-  POWER_META,
   POWER_NAMES,
   RULESET_PRESETS,
   stepExplorer,
@@ -28,21 +27,20 @@ import {
   type RulesetConfig,
   type TilePos,
 } from '@labyrinth-life/engine';
-import { CardSvg, PowerPill, SeatDot } from '@labyrinth-life/ui';
 import { useLocation, useNavigate, useSearchParams } from '@solidjs/router';
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import * as v from 'valibot';
 import styles from './App.module.css';
+import { ActionBar } from './components/ActionBar';
+import { HandDock } from './components/HandDock';
 import { HexBoard, type PlacementPreview, type TileHighlight } from './components/HexBoard';
+import { InspectCardModal } from './components/InspectCardModal';
+import { ScorekeeperSidebar } from './components/ScorekeeperSidebar';
 import { SetupModal, type SetupResult } from './components/SetupModal';
 import ui from './components/ui.module.css';
 import { BoardReturnHrefContext, paths } from './router';
-import {
-  getActivePowerCopy,
-  getCardFacePowerOverrides,
-  getPowerPillLabel,
-} from './rulesetCardCopy';
+import { getCardFacePowerOverrides } from './rulesetCardCopy';
 import {
   buildPlayersFromSearch,
   getPlaytestConfigKey,
@@ -60,6 +58,9 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   normal: 260,
   fast: 45,
 };
+
+const MAX_HISTORY_STEPS = 160;
+const EMPTY_COORD_KEYS: ReadonlySet<CoordKey> = new Set();
 
 const rollRandomSeed = (): string => `seed-${Math.floor(100_000 + Math.random() * 900_000)}`;
 
@@ -108,7 +109,41 @@ const cycleRotation = (valid: readonly EdgeIdx[], current: EdgeIdx, delta: 1 | -
   return toEdgeIdx(current + delta);
 };
 
-const pluralSteps = (n: number): string => `${n} ${n === 1 ? 'step' : 'steps'}`;
+const formatPhaseBadge = (s: GameState): string => {
+  switch (s.phase.kind) {
+    case 'setup-goal':
+      return 'Setup 1/3 · Choose Goal';
+    case 'setup-place':
+      return 'Setup 2/3 · Place Starting Card';
+    case 'setup-explorer':
+      return 'Setup 3/3 · Place Explorer';
+    case 'choose-turn-order':
+      return `Turn ${s.turn} · Choose Turn Order`;
+    case 'move': {
+      const m = s.phase.move;
+      const targetName = s.players[m.targetPlayerId]!.name;
+      return `Turn ${s.turn} · Move ${targetName} (${m.stepsRemaining} left)`;
+    }
+    case 'choose-void-goal':
+      return `Turn ${s.turn} · Void Hit — Keep or Swap Goal?`;
+    case 'play-card':
+      return `Turn ${s.turn} · ${s.phase.isGreedBonus ? 'GREED Bonus Play' : 'Play a Card'}`;
+    case 'choose-power':
+      return `Turn ${s.turn} · Choose Power`;
+    case 'resolve-power':
+      return `Turn ${s.turn} · Resolve ${s.phase.pending.power.toUpperCase()}`;
+    case 'trim-hand':
+      return `Turn ${s.turn} · Trim Hand to ${s.phase.maxHand} Cards`;
+    case 'draw-exhausted':
+      return `Turn ${s.turn} · Deck Empty!`;
+    case 'game-over':
+      return 'Game Over';
+    default: {
+      const exhaustive: never = s.phase;
+      return String(exhaustive);
+    }
+  }
+};
 
 export function App(props: { readonly children?: JSX.Element }) {
   const [search, setSearch] = useSearchParams(paths);
@@ -145,7 +180,6 @@ export function App(props: { readonly children?: JSX.Element }) {
       targetPoints: initialTarget,
       speed: initialSpeed,
       goals: initialGoals,
-      hadSeedInUrl: isBoardRoute && Boolean(search.seed),
     };
   });
 
@@ -171,15 +205,25 @@ export function App(props: { readonly children?: JSX.Element }) {
     }),
   );
   const [history, setHistory] = createSignal<GameState[]>([]);
+  const [replayIndex, setReplayIndex] = createSignal<number | null>(null);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>(initialConfig.speed);
   const [aiThinking, setAiThinking] = createSignal(false);
   const [showSetup, setShowSetup] = createSignal(false);
   const [setupDraftSeed, setSetupDraftSeed] = createSignal(initialConfig.seed);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
-  const [inspectedCardId, setInspectedCardId] = createSignal<number | null>(null);
+  const [inspectedCard, setInspectedCard] = createSignal<{
+    readonly cardId: number;
+    readonly subtitle?: string;
+  } | null>(null);
 
   const isLabOpen = createMemo(() => location.pathname === '/lab');
+  const isReplayMode = createMemo(() => replayIndex() !== null);
+  const displayedState = createMemo<GameState>(() => {
+    const idx = replayIndex();
+    if (idx === null) return state();
+    return history()[idx] ?? state();
+  });
 
   const boardHref = createMemo(() =>
     paths(
@@ -233,15 +277,17 @@ export function App(props: { readonly children?: JSX.Element }) {
   const [rawSelectedHandCardId, setSelectedHandCardId] = createSignal<number | null>(null);
   const [selectedSlot, setSelectedSlot] = createSignal<HexCoord | null>(null);
   const [selectedRotation, setSelectedRotation] = createSignal<EdgeIdx>(0);
-  const [explorerDraft, setExplorerDraft] = createSignal<{ pos: TilePos; facing: Facing } | null>(
-    null,
-  );
+  const [explorerDraft, setExplorerDraft] = createSignal<{
+    readonly pos: TilePos;
+    readonly facing: Facing;
+  } | null>(null);
   const [selectedBoardKey1, setSelectedBoardKey1] = createSignal<CoordKey | null>(null);
   const [selectedBoardKey2, setSelectedBoardKey2] = createSignal<CoordKey | null>(null);
   const [rotation2, setRotation2] = createSignal<EdgeIdx>(0);
-  const [stealthDraft, setStealthDraft] = createSignal<{ pos: TilePos; facing: Facing } | null>(
-    null,
-  );
+  const [stealthDraft, setStealthDraft] = createSignal<{
+    readonly pos: TilePos;
+    readonly facing: Facing;
+  } | null>(null);
 
   let aiTurnSeq = 0;
   let aiReqSeq = 0;
@@ -265,7 +311,7 @@ export function App(props: { readonly children?: JSX.Element }) {
     abortInFlightAi();
   });
 
-  const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(state().ruleset));
+  const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
   const clearDrafts = () => {
     setSelectedSlot(null);
@@ -280,6 +326,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const applyGameConfig = async (cfg: SetupResult, syncUrl: boolean) => {
     cancelInFlightAi();
+    setReplayIndex(null);
     const deck = await fetchOrStoreDeck(cfg.seed);
     const nextKey = getPlaytestConfigKey({
       seed: cfg.seed,
@@ -384,69 +431,11 @@ export function App(props: { readonly children?: JSX.Element }) {
   });
   const isHumanTurn = createMemo(() => actingPlayer()?.control === 'human');
 
-  const gameOverPhase = createMemo(() => {
-    const phase = state().phase;
-    return phase.kind === 'game-over' ? phase : null;
-  });
-
-  const movePhase = createMemo(() => {
-    const phase = state().phase;
-    return phase.kind === 'move' ? phase : null;
-  });
-
-  const resolvePowerPhase = createMemo(() => {
-    const phase = state().phase;
-    return phase.kind === 'resolve-power' ? phase : null;
-  });
-
   const legalActions = createMemo(() => {
     const s = state();
-    if (s.phase.kind === 'game-over' || !isHumanTurn()) return [];
+    if (isReplayMode() || s.phase.kind === 'game-over' || !isHumanTurn()) return [];
     return getLegalActions(s);
   });
-
-  const stepMoveActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'step-move' }> => a.type === 'step-move',
-    ),
-  );
-
-  const choosePowerActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'choose-power' }> => a.type === 'choose-power',
-    ),
-  );
-
-  const curiosityActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'power-curiosity' }> => a.type === 'power-curiosity',
-    ),
-  );
-
-  const charmOrCommandActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'power-charm' | 'power-command' }> =>
-        a.type === 'power-charm' || a.type === 'power-command',
-    ),
-  );
-
-  const faithOrWitActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'power-faith' | 'power-wit' }> =>
-        a.type === 'power-faith' || a.type === 'power-wit',
-    ),
-  );
-
-  const exhaustionActions = createMemo(() =>
-    legalActions().filter(
-      (a): a is Extract<GameAction, { type: 'choose-exhaustion' }> =>
-        a.type === 'choose-exhaustion',
-    ),
-  );
-
-  const hasSanctuaryActions = createMemo(() =>
-    legalActions().some((a) => a.type === 'power-sanctuary'),
-  );
 
   const selectedHandCardId = createMemo<number | null>(() => {
     const s = state();
@@ -472,13 +461,15 @@ export function App(props: { readonly children?: JSX.Element }) {
       setErrorMsg(res.error.message);
       return;
     }
-    setHistory((h) => [...h.slice(-80), curr]);
+    setReplayIndex(null);
+    setHistory((h) => [...h.slice(-(MAX_HISTORY_STEPS - 1)), curr]);
     setState(res.value);
     clearDrafts();
   };
 
   const handleUndo = () => {
     cancelInFlightAi();
+    setReplayIndex(null);
     const h = history();
     if (h.length === 0) return;
 
@@ -509,13 +500,34 @@ export function App(props: { readonly children?: JSX.Element }) {
     clearDrafts();
   };
 
+  const handleBranchFromReplay = () => {
+    const idx = replayIndex();
+    if (idx === null) return;
+    const h = history();
+    const target = h[idx];
+    if (!target) {
+      setReplayIndex(null);
+      return;
+    }
+    cancelInFlightAi();
+    setHistory(h.slice(0, idx));
+    setState(target);
+    setReplayIndex(null);
+    clearDrafts();
+    const actorIdx = getActingPlayerIndex(target);
+    const actor = actorIdx >= 0 ? target.players[actorIdx] : null;
+    if (actor && actor.control !== 'human' && aiSpeed() !== 'paused') {
+      setAiSpeed('paused');
+    }
+  };
+
   const openNewGameSetup = () => {
     setSetupDraftSeed(rollRandomSeed());
     setShowSetup(true);
   };
 
   const stepAiOnce = async () => {
-    if (aiThinking()) return;
+    if (aiThinking() || isReplayMode()) return;
     const curr = state();
     const actor = actingPlayer();
     if (!actor || actor.control === 'human' || curr.phase.kind === 'game-over') return;
@@ -537,7 +549,6 @@ export function App(props: { readonly children?: JSX.Element }) {
         controller.signal,
       );
       if (disposed || controller.signal.aborted || activeAiController !== controller) return;
-      // Guard against stale state if human undid or started a new game concurrently.
       if (state() !== curr) return;
       dispatch(res.action);
     } catch (err: unknown) {
@@ -561,23 +572,25 @@ export function App(props: { readonly children?: JSX.Element }) {
     }
   };
 
-  // Automatic AI loop when it's an AI player's turn, not paused, and no modal is open
+  // Automatic AI loop when it's an AI player's turn, not paused, not in replay, and no modal is open
   createEffect(
     () => ({
       curr: state(),
       speed: aiSpeed(),
       actor: actingPlayer(),
       modalOpen: showSetup() || isLabOpen(),
+      replaying: isReplayMode(),
     }),
-    ({ curr, speed, actor, modalOpen }) => {
+    ({ curr, speed, actor, modalOpen, replaying }) => {
       if (
         modalOpen ||
+        replaying ||
         curr.phase.kind === 'game-over' ||
         !actor ||
         actor.control === 'human' ||
         speed === 'paused'
       ) {
-        if (modalOpen || speed === 'paused') {
+        if (modalOpen || replaying || speed === 'paused') {
           abortInFlightAi();
         }
         return undefined;
@@ -610,7 +623,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const placementInfo = createMemo(() => {
     const s = state();
-    if (!isHumanTurn())
+    if (isReplayMode() || !isHumanTurn())
       return { coords: [] as HexCoord[], validRotationsFor: () => [] as EdgeIdx[] };
 
     if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
@@ -718,7 +731,7 @@ export function App(props: { readonly children?: JSX.Element }) {
   const targetableBoardKeys = createMemo(() => {
     const s = state();
     const keys = new Set<CoordKey>();
-    if (!isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
+    if (isReplayMode() || !isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
     const acts = legalActions();
     for (const a of acts) {
       if (a.type === 'power-logic') keys.add(a.cardKey);
@@ -737,6 +750,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const selectedBoardKeys = createMemo(() => {
     const keys = new Set<CoordKey>();
+    if (isReplayMode()) return keys;
     if (selectedBoardKey1()) keys.add(selectedBoardKey1()!);
     if (selectedBoardKey2()) keys.add(selectedBoardKey2()!);
     return keys;
@@ -745,7 +759,7 @@ export function App(props: { readonly children?: JSX.Element }) {
   const dimmedBoardKeys = createMemo(() => {
     const s = state();
     const keys = new Set<CoordKey>();
-    if (!isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
+    if (isReplayMode() || !isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
     const p = s.phase.pending.power;
     if ((p === 'logic' || p === 'creativity') && selectedBoardKey1()) {
       keys.add(selectedBoardKey1()!);
@@ -760,7 +774,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const tileHighlights = createMemo<TileHighlight[]>(() => {
     const s = state();
-    if (!isHumanTurn()) return [];
+    if (isReplayMode() || !isHumanTurn()) return [];
 
     if (s.phase.kind === 'setup-explorer') {
       return getAllBoardTiles(s.board, s.cardsById).map((pos) => ({
@@ -846,7 +860,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const placementPreviews = createMemo<readonly PlacementPreview[]>(() => {
     const s = state();
-    if (!isHumanTurn()) return [];
+    if (isReplayMode() || !isHumanTurn()) return [];
 
     if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
       const slot = selectedSlot();
@@ -1002,6 +1016,59 @@ export function App(props: { readonly children?: JSX.Element }) {
     }
   };
 
+  const handleSelectHandCard = (cardId: number) => {
+    const s = state();
+    if (isHumanTurn() && s.phase.kind === 'setup-goal') {
+      dispatch({ type: 'setup-goal', cardId });
+      return;
+    }
+    if (
+      isHumanTurn() &&
+      s.phase.kind === 'resolve-power' &&
+      s.phase.pending.power === 'philosophy'
+    ) {
+      dispatch({ type: 'power-philosophy', newGoalCardId: cardId });
+      return;
+    }
+    setSelectedHandCardId(cardId);
+    const slot = selectedSlot();
+    if (slot && (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card')) {
+      const rots = legalActions()
+        .filter(
+          (a): a is Extract<GameAction, { type: 'setup-place' | 'play-card' }> =>
+            (a.type === 'setup-place' || a.type === 'play-card') &&
+            a.cardId === cardId &&
+            a.coord.q === slot.q &&
+            a.coord.r === slot.r,
+        )
+        .map((a) => a.rotation);
+      if (rots.length > 0) {
+        setSelectedRotation(rots[0]!);
+      } else {
+        setSelectedSlot(null);
+      }
+    } else if (
+      s.phase.kind === 'resolve-power' &&
+      s.phase.pending.power === 'creativity' &&
+      selectedBoardKey1()
+    ) {
+      const key = selectedBoardKey1()!;
+      const rots = legalActions()
+        .filter(
+          (a): a is Extract<GameAction, { type: 'power-creativity' }> =>
+            a.type === 'power-creativity' && a.handCardId === cardId && a.targetKey === key,
+        )
+        .map((a) => a.rotation);
+      if (rots.length > 0) {
+        setSelectedRotation(rots[0]!);
+      } else {
+        setSelectedBoardKey1(null);
+      }
+    } else {
+      setSelectedSlot(null);
+    }
+  };
+
   const confirmStagedPreview = () => {
     const s = state();
     if (!isHumanTurn()) return;
@@ -1055,8 +1122,8 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
-      if (inspectedCardId() !== null) {
-        setInspectedCardId(null);
+      if (inspectedCard() !== null) {
+        setInspectedCard(null);
         return;
       }
       if (showSetup()) {
@@ -1067,11 +1134,15 @@ export function App(props: { readonly children?: JSX.Element }) {
         navigate(boardHref());
         return;
       }
+      if (isReplayMode()) {
+        setReplayIndex(null);
+        return;
+      }
       clearDrafts();
       return;
     }
 
-    if (showSetup() || isLabOpen() || inspectedCardId() !== null) return;
+    if (showSetup() || isLabOpen() || inspectedCard() !== null || isReplayMode()) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const s = state();
     if (!isHumanTurn()) return;
@@ -1113,70 +1184,22 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const goalFilter = createMemo<readonly [PowerName, PowerName] | null>(() => {
     if (!highlightGoalMatches()) return null;
-    const p = isHumanTurn() ? actingPlayer() : state().players[0];
+    const s = displayedState();
+    const p =
+      !isReplayMode() && isHumanTurn()
+        ? actingPlayer()
+        : (s.players.find((pl) => pl.control === 'human') ?? s.players[0]);
     if (!p || p.goalCardId === null) return null;
-    return state().cardsById[p.goalCardId]!.powers;
+    return s.cardsById[p.goalCardId]!.powers;
   });
 
-  const phaseBadgeText = createMemo(() => {
-    const s = state();
-    switch (s.phase.kind) {
-      case 'setup-goal':
-        return 'Setup 1/3 · Choose Goal';
-      case 'setup-place':
-        return 'Setup 2/3 · Place Starting Card';
-      case 'setup-explorer':
-        return 'Setup 3/3 · Place Explorer';
-      case 'choose-turn-order':
-        return `Turn ${s.turn} · Choose Turn Order`;
-      case 'move': {
-        const m = s.phase.move;
-        const targetName = s.players[m.targetPlayerId]!.name;
-        return `Turn ${s.turn} · Move ${targetName} (${m.stepsRemaining} left)`;
-      }
-      case 'choose-void-goal':
-        return `Turn ${s.turn} · Void Hit — Keep or Swap Goal?`;
-      case 'play-card':
-        return `Turn ${s.turn} · ${s.phase.isGreedBonus ? 'GREED Bonus Play' : 'Play a Card'}`;
-      case 'choose-power':
-        return `Turn ${s.turn} · Choose Power`;
-      case 'resolve-power':
-        return `Turn ${s.turn} · Resolve ${s.phase.pending.power.toUpperCase()}`;
-      case 'trim-hand':
-        return `Turn ${s.turn} · Trim Hand to ${s.phase.maxHand} Cards`;
-      case 'draw-exhausted':
-        return `Turn ${s.turn} · Deck Empty!`;
-      case 'game-over':
-        return 'Game Over';
-      default: {
-        const exhaustive: never = s.phase;
-        return String(exhaustive);
-      }
-    }
-  });
+  const phaseBadgeText = createMemo(() => formatPhaseBadge(displayedState()));
 
   const dockPlayer = createMemo(() => {
-    const s = state();
-    if (isHumanTurn() && actingPlayer()) return actingPlayer()!;
+    const s = displayedState();
+    if (!isReplayMode() && isHumanTurn() && actingPlayer()) return actingPlayer()!;
     const firstHuman = s.players.find((p) => p.control === 'human');
     return firstHuman ?? s.players[s.activePlayerIndex]!;
-  });
-
-  const onlyFizzle = createMemo(() => {
-    const acts = legalActions();
-    return acts.length === 1 && acts[0]!.type === 'power-fizzle';
-  });
-
-  const charmHasMultipleFacings = createMemo(() => {
-    const acts = legalActions();
-    const seen = new Set<number>();
-    for (const a of acts) {
-      if (a.type === 'power-charm') {
-        if (seen.has(a.targetPlayerId)) return true;
-        seen.add(a.targetPlayerId);
-      }
-    }
-    return false;
   });
 
   return (
@@ -1189,18 +1212,22 @@ export function App(props: { readonly children?: JSX.Element }) {
               <a href={boardHref()}>Labyrinth Life</a>
             </h1>
             <span class={styles.phasePill}>{phaseBadgeText()}</span>
-            <Show when={state().ruleset.infinitePlaymat}>
+            <Show when={isReplayMode()}>
+              <span class={`${styles.phasePill} ${styles.isWarning}`}>Replay</span>
+            </Show>
+            <Show when={displayedState().ruleset.infinitePlaymat}>
               <span class={`${styles.phasePill} ${styles.isPlaymat}`}>Infinite Play Mat</span>
             </Show>
-            <Show when={state().suddenDeath}>
+            <Show when={displayedState().suddenDeath}>
               <span class={`${styles.phasePill} ${styles.isWarning}`}>Sudden Death</span>
             </Show>
           </div>
 
           <div class={styles.topControls}>
             <span class={styles.deckPill} title="Draw pile / Discard pile / Cards in maze">
-              Deck {state().drawPile.length} · Board {Object.keys(state().board).length} · Discard{' '}
-              {state().discardPile.length}
+              Deck {displayedState().drawPile.length} · Board{' '}
+              {Object.keys(displayedState().board).length} · Discard{' '}
+              {displayedState().discardPile.length}
             </span>
 
             <label class={styles.speedControl} for="top-ai-speed">
@@ -1224,7 +1251,7 @@ export function App(props: { readonly children?: JSX.Element }) {
               </select>
             </label>
 
-            <Show when={!isHumanTurn() && state().phase.kind !== 'game-over'}>
+            <Show when={!isReplayMode() && !isHumanTurn() && state().phase.kind !== 'game-over'}>
               <button
                 type="button"
                 class={ui.btnSecondary}
@@ -1275,936 +1302,102 @@ export function App(props: { readonly children?: JSX.Element }) {
         <div class={styles.workspaceGrid}>
           <main class={styles.boardColumn}>
             <HexBoard
-              state={state()}
-              placementSlots={placementInfo().coords}
-              previews={placementPreviews()}
+              state={displayedState()}
+              placementSlots={isReplayMode() ? [] : placementInfo().coords}
+              previews={isReplayMode() ? [] : placementPreviews()}
               onSelectSlot={handleSelectSlot}
-              targetableCardKeys={targetableBoardKeys()}
-              selectedCardKeys={selectedBoardKeys()}
-              dimmedCardKeys={dimmedBoardKeys()}
+              targetableCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : targetableBoardKeys()}
+              selectedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : selectedBoardKeys()}
+              dimmedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : dimmedBoardKeys()}
               onSelectBoardCard={handleSelectBoardCard}
-              tileHighlights={tileHighlights()}
-              selectedExplorerStart={explorerDraft() ?? stealthDraft()}
+              onInspectBoardCard={(cardId, coord) =>
+                setInspectedCard({
+                  cardId,
+                  subtitle: `Board card at (${coord.q}, ${coord.r})`,
+                })
+              }
+              tileHighlights={isReplayMode() ? [] : tileHighlights()}
+              selectedExplorerStart={isReplayMode() ? null : (explorerDraft() ?? stealthDraft())}
               goalPowerFilter={goalFilter()}
               cardTitleOverrides={cardFaceOverrides().titleOverrides}
               cardBlurbOverrides={cardFaceOverrides().blurbOverrides}
             />
 
-            {/* Contextual Action Prompt Bar */}
-            <div class={styles.actionBar}>
-              <Show when={errorMsg()}>{(msg) => <div class={styles.errorToast}>{msg()}</div>}</Show>
+            <ActionBar
+              state={displayedState()}
+              actingPlayer={actingPlayer()}
+              isHumanTurn={isHumanTurn()}
+              errorMsg={errorMsg()}
+              aiSpeed={aiSpeed()}
+              aiThinking={aiThinking()}
+              replayIndex={replayIndex()}
+              historyLength={history().length}
+              legalActions={legalActions()}
+              currentMoveStep={currentMoveStep()}
+              selectedHandCardId={selectedHandCardId()}
+              selectedSlot={selectedSlot()}
+              selectedRotation={selectedRotation()}
+              explorerDraft={explorerDraft()}
+              selectedBoardKey1={selectedBoardKey1()}
+              selectedBoardKey2={selectedBoardKey2()}
+              stealthDraft={stealthDraft()}
+              onDispatch={dispatch}
+              onOpenNewGame={openNewGameSetup}
+              onStepAi={() => {
+                void stepAiOnce();
+              }}
+              onCancelAndPauseAi={handleCancelAndPauseAi}
+              onRotatePreview={rotatePreview}
+              onRotateDevianceCard={rotateDevianceCard}
+              onConfirmStagedPreview={confirmStagedPreview}
+              onSetExplorerDraft={setExplorerDraft}
+              onSetStealthDraft={setStealthDraft}
+              onExitReplay={() => setReplayIndex(null)}
+              onBranchFromReplay={handleBranchFromReplay}
+            />
 
-              <Show when={gameOverPhase()}>
-                {(over) => (
-                  <div class={`${styles.actionPrompt} ${styles.isVictory}`}>
-                    <strong>{over().reason}</strong>
-                    <button type="button" class={ui.btnPrimary} onClick={openNewGameSetup}>
-                      Play Again
-                    </button>
-                  </div>
-                )}
-              </Show>
-
-              <Show when={state().phase.kind !== 'game-over' && !isHumanTurn()}>
-                <div class={styles.actionPrompt}>
-                  <SeatDot color={actingPlayer()?.color} />
-                  <Show when={aiThinking()}>
-                    <span class={styles.thinkingPulse} aria-hidden="true" />
-                  </Show>
-                  <span>
-                    <strong>{actingPlayer()?.name}</strong> ({actingPlayer()?.control.toUpperCase()}{' '}
-                    AI){' '}
-                    {aiThinking()
-                      ? 'is thinking in worker…'
-                      : aiSpeed() === 'paused'
-                        ? 'is paused.'
-                        : 'is ready…'}
-                  </span>
-                  <Show
-                    when={aiThinking()}
-                    fallback={
-                      <button
-                        type="button"
-                        class={ui.btnSecondary}
-                        onClick={() => {
-                          void stepAiOnce();
-                        }}
-                      >
-                        Step Now
-                      </button>
-                    }
-                  >
-                    <button type="button" class={ui.btnSecondary} onClick={handleCancelAndPauseAi}>
-                      Cancel &amp; Pause
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-
-              <Show when={isHumanTurn()}>
-                <div class={styles.actionPrompt}>
-                  <SeatDot color={actingPlayer()?.color} />
-                  <strong>{actingPlayer()?.name}:</strong>
-
-                  {/* CHOOSE TURN ORDER */}
-                  <Show when={state().phase.kind === 'choose-turn-order'}>
-                    <div class={styles.btnGroup}>
-                      <span>Choose your action order for this turn:</span>
-                      <button
-                        type="button"
-                        class={ui.btnPrimary}
-                        onClick={() => dispatch({ type: 'choose-turn-order', order: 'move-first' })}
-                      >
-                        Move First, Then Play
-                      </button>
-                      <button
-                        type="button"
-                        class={ui.btnSecondary}
-                        onClick={() => dispatch({ type: 'choose-turn-order', order: 'play-first' })}
-                      >
-                        Play Card First, Then Move
-                      </button>
-                    </div>
-                  </Show>
-
-                  {/* AVATAR ABILITY */}
-                  <Show when={legalActions().some((a) => a.type === 'use-avatar-ability')}>
-                    <button
-                      type="button"
-                      class={ui.btnSecondary}
-                      onClick={() => dispatch({ type: 'use-avatar-ability' })}
-                    >
-                      Use Avatar Ability ({actingPlayer()?.avatarAbility ?? 'special'})
-                    </button>
-                  </Show>
-
-                  {/* SETUP GOAL */}
-                  <Show when={state().phase.kind === 'setup-goal'}>
-                    <span>Click a card in your hand below to set as your Goal.</span>
-                  </Show>
-
-                  {/* SETUP PLACE & PLAY CARD */}
-                  <Show
-                    when={
-                      state().phase.kind === 'setup-place' || state().phase.kind === 'play-card'
-                    }
-                  >
-                    <span>
-                      Pick a card in hand, click a <code>+</code> hex slot, rotate (<code>Q</code>/
-                      <code>E</code>), and confirm.
-                    </span>
-                    <Show when={selectedSlot()}>
-                      <div class={styles.btnGroup}>
-                        <button
-                          type="button"
-                          class={ui.btnSecondary}
-                          onClick={() => rotatePreview(-1)}
-                        >
-                          ↺ 60°
-                        </button>
-                        <button
-                          type="button"
-                          class={ui.btnSecondary}
-                          onClick={() => rotatePreview(1)}
-                        >
-                          ↻ 60°
-                        </button>
-                        <button type="button" class={ui.btnPrimary} onClick={confirmStagedPreview}>
-                          Confirm Placement
-                        </button>
-                      </div>
-                    </Show>
-                  </Show>
-
-                  {/* SETUP EXPLORER */}
-                  <Show when={state().phase.kind === 'setup-explorer'}>
-                    <span>Click any highlighted gray path tile to place your explorer.</span>
-                    <Show when={explorerDraft()}>
-                      {(draft) => (
-                        <div class={styles.btnGroup}>
-                          <button
-                            type="button"
-                            class={ui.btnSecondary}
-                            onClick={() =>
-                              setExplorerDraft({
-                                pos: draft().pos,
-                                facing: flipFacing(draft().facing),
-                              })
-                            }
-                          >
-                            Flip Direction ({draft().facing})
-                          </button>
-                          <button
-                            type="button"
-                            class={ui.btnPrimary}
-                            onClick={() =>
-                              dispatch({
-                                type: 'setup-explorer',
-                                pos: draft().pos,
-                                facing: draft().facing,
-                              })
-                            }
-                          >
-                            Place Explorer
-                          </button>
-                        </div>
-                      )}
-                    </Show>
-                  </Show>
-
-                  {/* MOVE */}
-                  <Show when={movePhase()}>
-                    {(mp) => (
-                      <Show
-                        when={stepMoveActions().length > 1}
-                        fallback={
-                          <div class={styles.btnGroup}>
-                            <span>
-                              {currentMoveStep()?.step.kind === 'void'
-                                ? `Void ahead — reorient & draw a new goal (${pluralSteps(mp().move.stepsRemaining)} left)`
-                                : currentMoveStep()?.step.kind === 'dead-end'
-                                  ? `Dead-end ahead — reverse direction (${pluralSteps(mp().move.stepsRemaining)} left)`
-                                  : `Move forward (${pluralSteps(mp().move.stepsRemaining)} left)`}
-                            </span>
-                            <button
-                              type="button"
-                              class={ui.btnPrimary}
-                              onClick={() => dispatch({ type: 'step-move' })}
-                            >
-                              {currentMoveStep()?.step.kind === 'void'
-                                ? 'Enter Void (Space)'
-                                : currentMoveStep()?.step.kind === 'dead-end'
-                                  ? 'Reverse Direction (Space)'
-                                  : 'Step Forward (Space)'}
-                            </button>
-                          </div>
-                        }
-                      >
-                        <div class={styles.btnGroup}>
-                          <span>
-                            Intersection! Pick branch A or B on the board (
-                            {pluralSteps(mp().move.stepsRemaining)} left):
-                          </span>
-                          <For each={stepMoveActions()}>
-                            {(act, idx) => (
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={() => dispatch(act)}
-                              >
-                                Branch {idx() === 0 ? 'A' : 'B'} ({act.branch})
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    )}
-                  </Show>
-
-                  {/* CHOOSE VOID GOAL */}
-                  <Show when={state().phase.kind === 'choose-void-goal'}>
-                    <div class={styles.btnGroup}>
-                      <span>You hit the Void! Keep your current Goal or draw a new one?</span>
-                      <button
-                        type="button"
-                        class={ui.btnPrimary}
-                        onClick={() => dispatch({ type: 'choose-void-goal', swapGoal: false })}
-                      >
-                        Keep Current Goal
-                      </button>
-                      <button
-                        type="button"
-                        class={ui.btnSecondary}
-                        onClick={() => dispatch({ type: 'choose-void-goal', swapGoal: true })}
-                      >
-                        Swap for New Goal
-                      </button>
-                    </div>
-                  </Show>
-
-                  {/* TRIM HAND */}
-                  <Show when={state().phase.kind === 'trim-hand'}>
-                    <div class={styles.btnGroup}>
-                      <span>Hand limit reached — choose 1 card to discard:</span>
-                      <For
-                        each={legalActions().filter(
-                          (a): a is Extract<GameAction, { type: 'discard-hand-card' }> =>
-                            a.type === 'discard-hand-card',
-                        )}
-                      >
-                        {(act) => {
-                          const card = state().cardsById[act.cardId];
-                          return (
-                            <button
-                              type="button"
-                              class={ui.btnSecondary}
-                              onClick={() => dispatch(act)}
-                            >
-                              Discard {card?.roleName ?? `#${act.cardId}`} (
-                              {card ? `${card.powers[0]}/${card.powers[1]}` : ''})
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </Show>
-
-                  {/* CHOOSE POWER */}
-                  <Show when={state().phase.kind === 'choose-power'}>
-                    <div class={styles.btnGroup}>
-                      <span>Choose which power to trigger:</span>
-                      <For each={choosePowerActions()}>
-                        {(act) => {
-                          const meta = POWER_META[act.power];
-                          const copy = getActivePowerCopy(act.power, state().ruleset);
-                          return (
-                            <button
-                              type="button"
-                              class={styles.powerActionBtn}
-                              style={{ background: meta.hex }}
-                              title={copy.description}
-                              onClick={() => dispatch(act)}
-                            >
-                              <strong>{copy.label}</strong>
-                              <span>{copy.blurb}</span>
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </Show>
-
-                  {/* RESOLVE POWER */}
-                  <Show when={resolvePowerPhase()}>
-                    {(rp) => (
-                      <div class={styles.btnGroup}>
-                        <PowerPill
-                          power={rp().pending.power}
-                          label={getActivePowerCopy(rp().pending.power, state().ruleset).label}
-                          title={
-                            getActivePowerCopy(rp().pending.power, state().ruleset).description
-                          }
-                        />
-
-                        <Show
-                          when={!onlyFizzle()}
-                          fallback={
-                            <>
-                              <span>No legal targets available.</span>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => dispatch({ type: 'power-fizzle' })}
-                              >
-                                Fizzle Power
-                              </button>
-                            </>
-                          }
-                        >
-                          <Show when={rp().pending.power === 'gusto'}>
-                            <button
-                              type="button"
-                              class={ui.btnPrimary}
-                              onClick={() => dispatch({ type: 'power-gusto' })}
-                            >
-                              Move +{state().ruleset.gustoSteps} Tiles
-                            </button>
-                          </Show>
-
-                          <Show when={hasSanctuaryActions()}>
-                            <span>Activate Sanctuary shield until your next turn:</span>
-                            <For
-                              each={legalActions().filter(
-                                (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
-                                  a.type === 'power-sanctuary',
-                              )}
-                            >
-                              {(act) => {
-                                const sm = state().ruleset.sanctuaryMode ?? 'self-or-perimeter';
-                                const label =
-                                  sm === 'self-and-perimeter'
-                                    ? 'Protect Self + 7-Card Perimeter'
-                                    : sm === 'perimeter-and-inhabitants'
-                                      ? 'Protect 7-Card Perimeter + All Inhabitants'
-                                      : sm === 'self-only'
-                                        ? 'Protect Self (Immune to Charm/Command)'
-                                        : sm === 'perimeter-only'
-                                          ? 'Protect 7-Card Perimeter (No Board Mutation)'
-                                          : act.protectPerimeter
-                                            ? 'Protect Adjacent Ring (No Board Mutation)'
-                                            : 'Protect Self (Immune to Charm/Command)';
-                                return (
-                                  <button
-                                    type="button"
-                                    class={ui.btnPrimary}
-                                    onClick={() => dispatch(act)}
-                                  >
-                                    {label}
-                                  </button>
-                                );
-                              }}
-                            </For>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'luck'}>
-                            <Show when={legalActions().some((a) => a.type === 'power-luck')}>
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={() => dispatch({ type: 'power-luck' })}
-                              >
-                                {state().ruleset.luckMode === 'draw2-keep3'
-                                  ? 'Draw 2 Cards (Keep 3)'
-                                  : state().ruleset.luckMode === 'draw3-keep3'
-                                    ? 'Draw 3 Cards (Keep 3)'
-                                    : `Discard Hand & Draw ${state().ruleset.luckDrawCount ?? 3}`}
-                              </button>
-                            </Show>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'greed'}>
-                            <button
-                              type="button"
-                              class={ui.btnPrimary}
-                              onClick={() => dispatch({ type: 'power-greed' })}
-                            >
-                              Draw &amp; Play Another Card
-                            </button>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'curiosity'}>
-                            <For each={curiosityActions()}>
-                              {(act) => (
-                                <button
-                                  type="button"
-                                  class={ui.btnPrimary}
-                                  onClick={() => dispatch(act)}
-                                >
-                                  Reorient ({act.facing})
-                                </button>
-                              )}
-                            </For>
-                          </Show>
-
-                          <Show
-                            when={
-                              rp().pending.power === 'charm' || rp().pending.power === 'command'
-                            }
-                          >
-                            <span>
-                              {rp().pending.power === 'command'
-                                ? `${getActivePowerCopy('command', state().ruleset).blurb} — choose target:`
-                                : 'Choose target player:'}
-                            </span>
-                            <For each={charmOrCommandActions()}>
-                              {(act) => {
-                                const target = state().players[act.targetPlayerId]!;
-                                const suffix =
-                                  act.type === 'power-charm' && charmHasMultipleFacings()
-                                    ? ` (${act.facing})`
-                                    : '';
-                                return (
-                                  <button
-                                    type="button"
-                                    class={ui.btnPrimary}
-                                    onClick={() => dispatch(act)}
-                                  >
-                                    {target.name}
-                                    {suffix}
-                                  </button>
-                                );
-                              }}
-                            </For>
-                          </Show>
-
-                          <Show
-                            when={rp().pending.power === 'faith' || rp().pending.power === 'wit'}
-                          >
-                            <span>Choose chained power:</span>
-                            <For each={faithOrWitActions()}>
-                              {(act) => {
-                                const copy = getActivePowerCopy(act.power, state().ruleset);
-                                return (
-                                  <button
-                                    type="button"
-                                    class={styles.powerActionBtn}
-                                    style={{ background: POWER_META[act.power].hex }}
-                                    title={copy.description}
-                                    onClick={() => dispatch(act)}
-                                  >
-                                    <strong>{copy.label}</strong>
-                                    <span>{copy.blurb}</span>
-                                  </button>
-                                );
-                              }}
-                            </For>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'lust'}>
-                            <span>Select a card in hand, then pick one of its powers:</span>
-                            <For
-                              each={legalActions().filter(
-                                (a): a is Extract<GameAction, { type: 'power-lust' }> =>
-                                  a.type === 'power-lust' && a.handCardId === selectedHandCardId(),
-                              )}
-                            >
-                              {(act) => {
-                                const copy = getActivePowerCopy(act.power, state().ruleset);
-                                return (
-                                  <button
-                                    type="button"
-                                    class={styles.powerActionBtn}
-                                    style={{ background: POWER_META[act.power].hex }}
-                                    title={copy.description}
-                                    onClick={() => dispatch(act)}
-                                  >
-                                    <strong>{copy.label}</strong>
-                                    <span>{copy.blurb}</span>
-                                  </button>
-                                );
-                              }}
-                            </For>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'philosophy'}>
-                            <span>Click a card in your hand below to become your new Goal.</span>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'know-how' && !hasSanctuaryActions()}>
-                            <span>
-                              Click any glowing uninhabited card on the board to remove it.
-                            </span>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'stealth'}>
-                            <span>Click a highlighted tile across white space, then confirm.</span>
-                            <Show when={stealthDraft()}>
-                              {(sd) => (
-                                <>
-                                  <button
-                                    type="button"
-                                    class={ui.btnSecondary}
-                                    onClick={() =>
-                                      setStealthDraft({
-                                        pos: sd().pos,
-                                        facing: flipFacing(sd().facing),
-                                      })
-                                    }
-                                  >
-                                    Flip Facing ({sd().facing})
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class={ui.btnPrimary}
-                                    onClick={() =>
-                                      dispatch({
-                                        type: 'power-stealth',
-                                        dest: sd().pos,
-                                        facing: sd().facing,
-                                      })
-                                    }
-                                  >
-                                    Jump Here
-                                  </button>
-                                </>
-                              )}
-                            </Show>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'logic'}>
-                            <span>
-                              {selectedBoardKey1()
-                                ? 'Rotate preview (Q/E) and confirm:'
-                                : 'Click an uninhabited card on the board to rotate.'}
-                            </span>
-                            <Show when={selectedBoardKey1()}>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(-1)}
-                              >
-                                ↺ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(1)}
-                              >
-                                ↻ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={confirmStagedPreview}
-                              >
-                                Confirm Rotation ({selectedRotation() * 60}°)
-                              </button>
-                            </Show>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'brawn'}>
-                            <span>
-                              {selectedBoardKey1()
-                                ? 'Click a + destination slot, rotate (Q/E), and confirm:'
-                                : 'Click an uninhabited card on the board to move.'}
-                            </span>
-                            <Show when={selectedBoardKey1() && selectedSlot()}>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(-1)}
-                              >
-                                ↺ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(1)}
-                              >
-                                ↻ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={confirmStagedPreview}
-                              >
-                                Move Card
-                              </button>
-                            </Show>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'deviance' && !hasSanctuaryActions()}>
-                            <span>
-                              {selectedBoardKey1() && selectedBoardKey2()
-                                ? `Swap (${selectedBoardKey1()}) ↔ (${selectedBoardKey2()}):`
-                                : selectedBoardKey1()
-                                  ? 'Now click a second uninhabited card to swap with.'
-                                  : 'Click two uninhabited cards on the board to swap.'}
-                            </span>
-                            <Show when={selectedBoardKey1() && selectedBoardKey2()}>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotateDevianceCard('A', 1)}
-                              >
-                                ↻ Rotate A
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotateDevianceCard('B', 1)}
-                              >
-                                ↻ Rotate B
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={confirmStagedPreview}
-                              >
-                                Confirm Swap
-                              </button>
-                            </Show>
-                          </Show>
-
-                          <Show when={rp().pending.power === 'creativity'}>
-                            <span>
-                              {selectedBoardKey1()
-                                ? 'Rotate preview (Q/E) and confirm exchange:'
-                                : 'Select a hand card, then click an uninhabited maze card:'}
-                            </span>
-                            <Show when={selectedHandCardId() !== null && selectedBoardKey1()}>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(-1)}
-                              >
-                                ↺ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnSecondary}
-                                onClick={() => rotatePreview(1)}
-                              >
-                                ↻ 60°
-                              </button>
-                              <button
-                                type="button"
-                                class={ui.btnPrimary}
-                                onClick={confirmStagedPreview}
-                              >
-                                Exchange Card
-                              </button>
-                            </Show>
-                          </Show>
-                        </Show>
-                      </div>
-                    )}
-                  </Show>
-
-                  {/* DRAW EXHAUSTED */}
-                  <Show when={state().phase.kind === 'draw-exhausted'}>
-                    <div class={styles.btnGroup}>
-                      <span>Draw pile is empty! Choose endgame mode:</span>
-                      <For each={exhaustionActions()}>
-                        {(act) => (
-                          <button type="button" class={ui.btnPrimary} onClick={() => dispatch(act)}>
-                            {act.mode === 'sudden-death' ? 'Sudden Death' : 'Armageddon'}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-
-            {/* Bottom Hand Dock */}
-            <section class={styles.handDock}>
-              <div class={styles.handHeader}>
-                <span>
-                  <strong>{dockPlayer().name}&rsquo;s Hand</strong> ({dockPlayer().hand.length}{' '}
-                  cards)
-                </span>
-                <Show when={dockPlayer().goalCardId}>
-                  {(gid) => {
-                    const goal = () => state().cardsById[gid()]!;
-                    return (
-                      <span class={styles.goalInline}>
-                        Goal:
-                        <PowerPill
-                          power={goal().powers[0]}
-                          label={getPowerPillLabel(goal().powers[0], state().ruleset)}
-                          title={getActivePowerCopy(goal().powers[0], state().ruleset).description}
-                        />
-                        <PowerPill
-                          power={goal().powers[1]}
-                          label={getPowerPillLabel(goal().powers[1], state().ruleset)}
-                          title={getActivePowerCopy(goal().powers[1], state().ruleset).description}
-                        />
-                      </span>
-                    );
-                  }}
-                </Show>
-              </div>
-              <div class={styles.handCards}>
-                <For each={dockPlayer().hand}>
-                  {(cardId) => {
-                    const card = () => state().cardsById[cardId]!;
-                    const isSelected = () => selectedHandCardId() === cardId;
-                    return (
-                      <button
-                        type="button"
-                        class={`${styles.handCardBtn}${isSelected() ? ` ${styles.isSelected}` : ''}`}
-                        onClick={() => {
-                          const s = state();
-                          if (isHumanTurn() && s.phase.kind === 'setup-goal') {
-                            dispatch({ type: 'setup-goal', cardId });
-                            return;
-                          }
-                          if (
-                            isHumanTurn() &&
-                            s.phase.kind === 'resolve-power' &&
-                            s.phase.pending.power === 'philosophy'
-                          ) {
-                            dispatch({ type: 'power-philosophy', newGoalCardId: cardId });
-                            return;
-                          }
-                          setSelectedHandCardId(cardId);
-                          const slot = selectedSlot();
-                          if (
-                            slot &&
-                            (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card')
-                          ) {
-                            const rots = legalActions()
-                              .filter(
-                                (
-                                  a,
-                                ): a is Extract<
-                                  GameAction,
-                                  { type: 'setup-place' | 'play-card' }
-                                > =>
-                                  (a.type === 'setup-place' || a.type === 'play-card') &&
-                                  a.cardId === cardId &&
-                                  a.coord.q === slot.q &&
-                                  a.coord.r === slot.r,
-                              )
-                              .map((a) => a.rotation);
-                            if (rots.length > 0) {
-                              setSelectedRotation(rots[0]!);
-                            } else {
-                              setSelectedSlot(null);
-                            }
-                          } else if (
-                            s.phase.kind === 'resolve-power' &&
-                            s.phase.pending.power === 'creativity' &&
-                            selectedBoardKey1()
-                          ) {
-                            const key = selectedBoardKey1()!;
-                            const rots = legalActions()
-                              .filter(
-                                (a): a is Extract<GameAction, { type: 'power-creativity' }> =>
-                                  a.type === 'power-creativity' &&
-                                  a.handCardId === cardId &&
-                                  a.targetKey === key,
-                              )
-                              .map((a) => a.rotation);
-                            if (rots.length > 0) {
-                              setSelectedRotation(rots[0]!);
-                            } else {
-                              setSelectedBoardKey1(null);
-                            }
-                          } else {
-                            setSelectedSlot(null);
-                          }
-                        }}
-                      >
-                        <CardSvg
-                          roleText={card().roleName}
-                          powers={card().powers}
-                          corridors={card().tiles}
-                          roleSpin={card().roleSpin}
-                          clipId={`hand-${cardId}`}
-                          titleOverrides={cardFaceOverrides().titleOverrides}
-                          blurbOverrides={cardFaceOverrides().blurbOverrides}
-                        />
-                        <div class={styles.handCardMeta}>
-                          <span
-                            class={styles.powerDot}
-                            style={{ background: POWER_META[card().powers[0]].hex }}
-                            title={card().powers[0]}
-                          />
-                          <span
-                            class={styles.powerDot}
-                            style={{ background: POWER_META[card().powers[1]].hex }}
-                            title={card().powers[1]}
-                          />
-                          <span class={styles.handRole}>
-                            {card().roleName.replace(/\s+/g, ' ').trim()}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
+            <HandDock
+              player={dockPlayer()}
+              state={displayedState()}
+              selectedHandCardId={selectedHandCardId()}
+              isReplayMode={isReplayMode()}
+              titleOverrides={cardFaceOverrides().titleOverrides}
+              blurbOverrides={cardFaceOverrides().blurbOverrides}
+              onSelectHandCard={handleSelectHandCard}
+              onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
+            />
           </main>
 
-          {/* Right Sidebar: Scorekeeper + Face-Up Goals + Turn Log */}
-          <aside class={styles.sidebar}>
-            <section class={styles.scorekeeperPanel}>
-              <div class={styles.panelHeading}>
-                <h2>Scorekeeper</h2>
-                <span class={styles.targetBadge}>Target {state().targetPoints}</span>
-              </div>
-
-              <div class={styles.scoreList}>
-                <For each={state().players.map((p) => p.id)}>
-                  {(playerId) => {
-                    const p = () => state().players[playerId]!;
-                    const pct = () =>
-                      Math.max(0, Math.min(100, (p().score / state().targetPoints) * 100));
-                    const isActive = () => playerId === state().activePlayerIndex;
-                    const goalCard = () =>
-                      p().goalCardId !== null ? state().cardsById[p().goalCardId!]! : null;
-                    return (
-                      <div class={`${styles.scoreRow}${isActive() ? ` ${styles.isActive}` : ''}`}>
-                        <div class={styles.scoreRowTop}>
-                          <div class={styles.playerId}>
-                            <SeatDot color={p().color} />
-                            <strong>{p().name}</strong>
-                            <span class={styles.roleBadge}>{p().control}</span>
-                          </div>
-                          <span
-                            class={`${styles.scoreValue}${p().score < 0 ? ` ${styles.isNegative}` : ''}`}
-                          >
-                            {p().score}
-                          </span>
-                        </div>
-                        <div class={styles.scoreBarTrack}>
-                          <div
-                            class={styles.scoreBarFill}
-                            style={{ width: `${pct()}%`, background: p().color }}
-                          />
-                        </div>
-                        <Show when={goalCard()}>
-                          {(g) => (
-                            <button
-                              type="button"
-                              class={styles.goalStrip}
-                              title="Click to inspect full Goal card"
-                              onClick={() => setInspectedCardId(g().id)}
-                            >
-                              <PowerPill
-                                power={g().powers[0]}
-                                size="sm"
-                                label={getPowerPillLabel(g().powers[0], state().ruleset)}
-                              />
-                              <PowerPill
-                                power={g().powers[1]}
-                                size="sm"
-                                label={getPowerPillLabel(g().powers[1], state().ruleset)}
-                              />
-                              <span class={styles.goalName}>
-                                {g().roleName.replace(/\s+/g, ' ').trim()}
-                              </span>
-                            </button>
-                          )}
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
-
-            <section class={styles.logPanel}>
-              <div class={styles.panelHeading}>
-                <h2>Turn Log</h2>
-                <span class={styles.mutedMeta}>{state().ruleset.id}</span>
-              </div>
-              <ol class={styles.eventLog}>
-                <For each={state().events.slice(-40).toReversed()}>
-                  {(ev) => (
-                    <li class={`${styles.logItem}${ev.fizzled ? ` ${styles.isFizzle}` : ''}`}>
-                      <span class={styles.logTurn}>T{ev.turn}</span>
-                      <span>{ev.summary}</span>
-                    </li>
-                  )}
-                </For>
-              </ol>
-            </section>
-          </aside>
+          <ScorekeeperSidebar
+            state={displayedState()}
+            historyLength={history().length}
+            replayIndex={replayIndex()}
+            onSetReplayIndex={setReplayIndex}
+            onInspectGoalCard={(cardId, ownerName) =>
+              setInspectedCard({ cardId, subtitle: `${ownerName}'s Goal card` })
+            }
+          />
         </div>
 
-        {/* Inspect Goal Card Popover */}
-        <Show when={inspectedCardId() !== null}>
-          <div
-            class={ui.modalBackdrop}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setInspectedCardId(null);
-            }}
-          >
-            <div class={styles.inspectCardModal}>
-              <CardSvg
-                roleText={state().cardsById[inspectedCardId()!]!.roleName}
-                powers={state().cardsById[inspectedCardId()!]!.powers}
-                corridors={state().cardsById[inspectedCardId()!]!.tiles}
-                roleSpin={state().cardsById[inspectedCardId()!]!.roleSpin}
-                clipId={`inspect-${inspectedCardId()}`}
-                titleOverrides={cardFaceOverrides().titleOverrides}
-                blurbOverrides={cardFaceOverrides().blurbOverrides}
-                class={styles.inspectSvg}
-              />
-              <button
-                type="button"
-                class={ui.btnSecondary}
-                onClick={() => setInspectedCardId(null)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
+        {/* Inspect Goal / Board Card Popover */}
+        <Show when={inspectedCard()}>
+          {(inspected) => {
+            const card = () => displayedState().cardsById[inspected().cardId];
+            return (
+              <Show when={card()}>
+                {(c) => (
+                  <InspectCardModal
+                    card={c()}
+                    ruleset={displayedState().ruleset}
+                    subtitle={inspected().subtitle}
+                    titleOverrides={cardFaceOverrides().titleOverrides}
+                    blurbOverrides={cardFaceOverrides().blurbOverrides}
+                    onClose={() => setInspectedCard(null)}
+                  />
+                )}
+              </Show>
+            );
+          }}
         </Show>
 
         <Show when={showSetup()}>

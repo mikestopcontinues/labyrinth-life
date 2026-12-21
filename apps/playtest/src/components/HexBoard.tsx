@@ -22,6 +22,7 @@ import {
 } from '@labyrinth-life/engine';
 import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@labyrinth-life/ui';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
 
 export type PlacementPreview = {
@@ -46,6 +47,7 @@ export type HexBoardProps = {
   readonly selectedCardKeys: ReadonlySet<CoordKey>;
   readonly dimmedCardKeys: ReadonlySet<CoordKey>;
   readonly onSelectBoardCard: (key: CoordKey) => void;
+  readonly onInspectBoardCard?: (cardId: number, coord: HexCoord) => void;
   readonly tileHighlights: readonly TileHighlight[];
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
@@ -138,6 +140,10 @@ export function HexBoard(props: HexBoardProps) {
 
   const placedCards = createMemo(() => Object.values(props.state.board));
   const boardKeys = createMemo<CoordKey[]>(() => placedCards().map((c) => coordKey(c.coord)));
+  const shieldVisuals = createMemo(() => computeShieldVisuals(props.state));
+  const shieldedHexKeys = createMemo<CoordKey[]>(() =>
+    Array.from(shieldVisuals().shieldedHexes.keys()),
+  );
   const playmatRadius = createMemo(() => getEffectivePlaymatRadius(props.state.ruleset));
   const playmatRimMode = createMemo(() => getEffectivePlaymatRimMode(props.state.ruleset));
   const playmatRim = createMemo(() => {
@@ -376,9 +382,11 @@ export function HexBoard(props: HexBoardProps) {
         readonly angleDeg: number;
         readonly color: string;
         readonly isActive: boolean;
+        readonly isShielded: boolean;
       }
     >();
 
+    const badges = shieldVisuals().playerBadges;
     for (const p of props.state.players) {
       if (!p.explorer) continue;
       const exp = p.explorer;
@@ -408,6 +416,7 @@ export function HexBoard(props: HexBoardProps) {
         angleDeg: anchor.angleDeg,
         color: p.color,
         isActive: p.id === props.state.activePlayerIndex,
+        isShielded: Boolean(badges.get(p.id)?.isExplorerShielded),
       });
     }
     return map;
@@ -568,9 +577,13 @@ export function HexBoard(props: HexBoardProps) {
                     {(p) => {
                       const def = () => props.state.cardsById[p().cardId]!;
                       const isTargetable = () => props.targetableCardKeys.has(key);
+                      const canInspect = () => !isTargetable() && Boolean(props.onInspectBoardCard);
                       const roleText = () => def().roleName.replace(/\s+/g, ' ').trim();
                       return (
-                        <g transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}>
+                        <g
+                          transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
+                          class={canInspect() ? styles.inspectableCard : undefined}
+                        >
                           <CardSvgGroup
                             roleText={def().roleName}
                             powers={def().powers}
@@ -583,16 +596,73 @@ export function HexBoard(props: HexBoardProps) {
                             highlight={cardHighlightFor(p())}
                             dimmed={props.dimmedCardKeys.has(key)}
                             stackCount={p().underStack.length}
-                            ariaLabel={`Select board card at (${p().coord.q}, ${p().coord.r}): ${roleText()}`}
+                            ariaLabel={
+                              isTargetable()
+                                ? `Select board card at (${p().coord.q}, ${p().coord.r}): ${roleText()}`
+                                : `Inspect board card at (${p().coord.q}, ${p().coord.r}): ${roleText()}`
+                            }
                             onClick={
                               isTargetable()
                                 ? () => {
                                     if (movedDistance > 6) return;
                                     props.onSelectBoardCard(key);
                                   }
-                                : undefined
+                                : props.onInspectBoardCard
+                                  ? () => {
+                                      if (movedDistance > 6) return;
+                                      props.onInspectBoardCard?.(p().cardId, p().coord);
+                                    }
+                                  : undefined
                             }
                           />
+                        </g>
+                      );
+                    }}
+                  </Show>
+                );
+              }}
+            </For>
+          </g>
+
+          {/* Active Sanctuary 7-card perimeter shield overlays */}
+          <g pointer-events="none" data-layer="sanctuary-shields">
+            <For each={shieldedHexKeys()}>
+              {(key) => {
+                const shield = () => shieldVisuals().shieldedHexes.get(key);
+                return (
+                  <Show when={shield()}>
+                    {(sh) => {
+                      const [px, py] = hexToPixel(sh().coord, HEX_GRID_R);
+                      return (
+                        <g
+                          transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
+                          data-sanctuary-hex={key}
+                          data-sanctuary-anchor={sh().isAnchor ? 'true' : undefined}
+                        >
+                          <path
+                            d={OUTER_HEX_PATH}
+                            fill={sh().primaryColor}
+                            fill-opacity={sh().isAnchor ? '0.13' : '0.075'}
+                            stroke={sh().primaryColor}
+                            stroke-width={sh().isAnchor ? '4.5' : '3.2'}
+                            stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
+                            stroke-linejoin="round"
+                            class={styles.sanctuaryHexRing}
+                          />
+                          <Show when={sh().isAnchor}>
+                            <g transform="translate(-62, -62)" class={styles.sanctuaryAnchorBadge}>
+                              <circle
+                                r="13"
+                                fill={sh().primaryColor}
+                                stroke="#ffffff"
+                                stroke-width="2.4"
+                              />
+                              <path
+                                d="M 0 -7 L 6 -4.2 L 6 1.2 C 6 5.2 3.2 7.4 0 8.5 C -3.2 7.4 -6 5.2 -6 1.2 L -6 -4.2 Z"
+                                fill="#ffffff"
+                              />
+                            </g>
+                          </Show>
                         </g>
                       );
                     }}
@@ -707,6 +777,23 @@ export function HexBoard(props: HexBoardProps) {
                   <Show when={geom()}>
                     {(g) => (
                       <g transform={`translate(${g().x.toFixed(2)} ${g().y.toFixed(2)})`}>
+                        <Show when={g().isShielded}>
+                          <circle
+                            r="22"
+                            fill="none"
+                            stroke="#ffffff"
+                            stroke-width="4.2"
+                            opacity="0.92"
+                          />
+                          <circle
+                            r="22"
+                            fill="none"
+                            stroke={g().color}
+                            stroke-width="2.6"
+                            stroke-dasharray="5 3"
+                            data-explorer-shield={playerId}
+                          />
+                        </Show>
                         <Show when={g().isActive}>
                           <circle
                             r="17"

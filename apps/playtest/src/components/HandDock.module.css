@@ -1,0 +1,85 @@
+@layer components {
+  .handDock {
+    padding-block: 8px 10px;
+    padding-inline: 14px;
+    background: var(--bg-surface-soft);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .handHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.78rem;
+    margin-block-end: 6px;
+    color: var(--ink-muted);
+
+    & strong {
+      color: var(--ink-primary);
+    }
+  }
+
+  .goalInline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .handCards {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding-block: 2px;
+  }
+
+  .handCardBtn {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    inline-size: 132px;
+    padding: 6px;
+    border-radius: var(--radius-md);
+    border: 2px solid var(--border-subtle);
+    background: var(--bg-surface);
+    transition:
+      border-color 120ms ease,
+      transform 120ms ease;
+
+    &:hover {
+      border-color: var(--ink-primary);
+      transform: translateY(-2px);
+    }
+
+    &.isSelected {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+  }
+
+  .handCardMeta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    inline-size: 100%;
+    font-size: 0.68rem;
+    color: var(--ink-muted);
+  }
+
+  .handRole {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .powerDot {
+    inline-size: 10px;
+    block-size: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    border: 1px solid rgb(14 14 17 / 35%);
+  }
+}

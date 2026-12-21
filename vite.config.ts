@@ -104,6 +104,7 @@ export default defineConfig({
           'packages/ui/src/cardTheme.ts',
           'apps/playtest/src/search.ts',
           'apps/playtest/src/rulesetCardCopy.ts',
+          'apps/playtest/src/shieldVisuals.ts',
           'apps/playtest/src/worker/protocol.ts',
         ],
         rules: {
