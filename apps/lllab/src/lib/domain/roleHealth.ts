@@ -535,3 +535,99 @@ export function matchesRoleSearch(
 
   return hay.includes(q);
 }
+
+export type RoleTierKey =
+  | 'top_classic'
+  | 'solid_keeper'
+  | 'borderline_polish'
+  | 'consensus_iterate';
+
+/**
+ * Derives a role's live quality tier from its active 0–100 composite score so edited
+ * cards shed stale pre-edit `Needs rewrite` badges immediately.
+ */
+export function deriveLiveRoleTier(score100: number): RoleTierKey {
+  if (score100 >= 80) return 'top_classic';
+  if (score100 >= 65) return 'solid_keeper';
+  if (score100 >= 50) return 'borderline_polish';
+  return 'consensus_iterate';
+}
+
+export interface LiveDeckObjectiveResult {
+  readonly totalObjective100: number;
+  readonly meanContextualUtility100: number;
+  readonly klPenaltyTotal: number;
+  readonly klByAxis: Record<string, number>;
+  readonly collisionPenaltyTotal: number;
+}
+
+/**
+ * Computes live overall deck health from the user's active 120 selections:
+ *   `totalObjective100 = meanQuality100 - klPenaltyTotal - collisionPenaltyTotal`
+ * where per-axis KL divergence is 0 inside each category's 95% credible band.
+ */
+export function computeLiveDeckHealthObjective(input: {
+  readonly meanQuality100: number;
+  readonly distributions: LiveDimensionDistributions;
+  readonly priors?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly priorBands?: Readonly<Record<string, Readonly<Record<string, CategoryCredibleBand>>>>;
+  readonly repeatedStems: readonly RepeatedStemEntry[];
+}): LiveDeckObjectiveResult {
+  const klByAxis: Record<string, number> = {};
+  let klSum = 0;
+  const eps = 1e-4;
+
+  for (const dim of ROLE_DIMENSIONS) {
+    const shares = input.distributions.shares[dim] ?? {};
+    const rawPrior = input.priors?.[dim];
+    const prior: Record<string, number> = {};
+    if (rawPrior) {
+      for (const [k, val] of Object.entries(rawPrior)) {
+        const norm = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
+        prior[norm] = (prior[norm] ?? 0) + val;
+      }
+    }
+    const bands = normalizeCredibleBandMap(dim, input.priorBands?.[dim]);
+    const keys = new Set([...Object.keys(shares), ...Object.keys(prior), ...Object.keys(bands)]);
+
+    let axisKl = 0;
+    for (const cat of keys) {
+      const p = shares[cat] ?? 0;
+      const band = bands[cat];
+      if (band) {
+        if (p >= band.low95 && p <= band.high95) continue;
+        const edge = p < band.low95 ? band.low95 : band.high95;
+        if (p > 0) axisKl += p * Math.log((p + eps) / (edge + eps));
+        else axisKl += edge * Math.log((edge + eps) / eps) * 0.05;
+      } else {
+        const q = prior[cat];
+        if (q !== undefined && q > 0 && p > 0) {
+          axisKl += p * Math.log((p + eps) / (q + eps));
+        }
+      }
+    }
+    const clampedAxisKl = Math.max(0, Math.round(axisKl * 10000) / 10000);
+    klByAxis[dim] = clampedAxisKl;
+    klSum += clampedAxisKl;
+  }
+
+  let excessStemOccurrences = 0;
+  for (const entry of input.repeatedStems) {
+    const allow = LORE_STEM_ALLOWANCE[entry.stem] ?? 1;
+    excessStemOccurrences += Math.max(0, entry.count - allow);
+  }
+
+  const klPenaltyTotal = Math.round(klSum * 5.5 * 10000) / 10000;
+  const collisionPenaltyTotal = Math.round(excessStemOccurrences * 0.11 * 10000) / 10000;
+  const meanContextualUtility100 = Math.round(input.meanQuality100 * 10000) / 10000;
+  const totalObjective100 =
+    Math.round((meanContextualUtility100 - klPenaltyTotal - collisionPenaltyTotal) * 10000) / 10000;
+
+  return {
+    totalObjective100,
+    meanContextualUtility100,
+    klPenaltyTotal,
+    klByAxis,
+    collisionPenaltyTotal,
+  };
+}

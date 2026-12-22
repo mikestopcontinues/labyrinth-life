@@ -32,7 +32,9 @@ import {
   DeckHealthView,
   type CategoryCredibleBand,
   type DeckHealthAudit,
+  type DeckHealthBottomRow,
   type DeckHealthBreakdown,
+  type DeckHealthNonHumanRow,
 } from '~/lib/components/DeckHealthView';
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
@@ -44,8 +46,10 @@ import {
 } from '~/lib/domain/jobs';
 import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
 import {
+  computeLiveDeckHealthObjective,
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
+  deriveLiveRoleTier,
   DIMENSION_META,
   humanCategory,
   isNonHumanOntologySlug,
@@ -164,16 +168,7 @@ interface SetGradientStudy {
   optimizedBreakdown?: DeckHealthBreakdown;
 }
 
-type FilterKey =
-  | 'all'
-  | 'writers_room'
-  | 'queued'
-  | 'bottom15'
-  | 'votes4'
-  | 'votes3'
-  | 'newly_surfaced'
-  | 'vindicated'
-  | 'top_classic';
+type FilterKey = 'all' | 'bottom15' | 'queued' | 'edited' | 'unedited' | 'top_classic';
 
 type DimensionFilters = Partial<Record<RoleDimensionKey, string>>;
 
@@ -212,13 +207,10 @@ const EMPTY_REPEATED_STEMS: LiveRepeatedStemsResult = {
 
 const FilterKeySchema = v.picklist([
   'all',
-  'writers_room',
-  'queued',
   'bottom15',
-  'votes4',
-  'votes3',
-  'newly_surfaced',
-  'vindicated',
+  'queued',
+  'edited',
+  'unedited',
   'top_classic',
 ]);
 
@@ -232,7 +224,7 @@ const SortKeySchema = v.picklist([
 ]);
 
 const RoleStorageSchema = v.object({
-  filter: v.optional(FilterKeySchema),
+  filter: v.optional(v.string()),
   dimFilters: v.optional(
     v.object({
       ontology: v.optional(v.string()),
@@ -254,13 +246,10 @@ const RoleStorageSchema = v.object({
 
 const SUBSET_OPTIONS: readonly { key: FilterKey; label: string }[] = [
   { key: 'all', label: 'Subset: All roles' },
+  { key: 'bottom15', label: 'Weakest 15' },
   { key: 'queued', label: 'Queued' },
-  { key: 'bottom15', label: 'Bottom 15' },
-  { key: 'writers_room', label: "Writers' Room" },
-  { key: 'votes4', label: '4/4 Flagged' },
-  { key: 'votes3', label: '3/4 Flagged' },
-  { key: 'newly_surfaced', label: 'New Weak Spots' },
-  { key: 'vindicated', label: 'Original 18 Confirmed' },
+  { key: 'edited', label: 'Edited' },
+  { key: 'unedited', label: 'Unedited' },
   { key: 'top_classic', label: 'Top Classics' },
 ];
 
@@ -280,22 +269,6 @@ export default function RolesPage() {
 
   const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
   const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
-  const newlySurfacedIds = createMemo(
-    () =>
-      new Set(
-        parseRecordArray<{ id: string }>(data().audit?.newlySurfacedOutsideInitial18).map(
-          (x) => x.id,
-        ),
-      ),
-  );
-  const vindicatedIds = createMemo(
-    () =>
-      new Set(
-        parseRecordArray<{ id: string }>(data().audit?.initial18VindicatedInFullDeck).map(
-          (x) => x.id,
-        ),
-      ),
-  );
   const writersRoomMap = createMemo(() => {
     const cards = parseRecordArray<WritersRoomCard>(data().writersRoom?.cards);
     return new Map(cards.map((c) => [c.id, c]));
@@ -366,14 +339,18 @@ export default function RolesPage() {
     string,
     ReadonlySet<string>
   > | null>(null);
-  const [writersRoomSnapshot, setWritersRoomSnapshot] = createSignal<ReadonlySet<string> | null>(
+  const [editedSnapshot, setEditedSnapshot] = createSignal<ReadonlySet<string> | null>(null);
+  const [topClassicSnapshot, setTopClassicSnapshot] = createSignal<ReadonlySet<string> | null>(
     null,
   );
 
   onSettled(() => {
     const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
     if (parsed) {
-      if (parsed.filter) setFilter(parsed.filter);
+      if (parsed.filter) {
+        const validFilter = v.safeParse(FilterKeySchema, parsed.filter);
+        setFilter(validFilter.success ? validFilter.output : 'all');
+      }
       if (parsed.dimFilters) {
         const cleaned: DimensionFilters = {};
         for (const dim of ROLE_DIMENSIONS) {
@@ -709,15 +686,15 @@ export default function RolesPage() {
     const snap: Record<string, BaselineScorePoint> = {};
     const qSet = new Set<string>();
     const dimSnap: Record<string, Partial<Record<RoleDimensionKey, string>>> = {};
-    const wrSet = new Set<string>();
-    const wrMap = untrack(() => writersRoomMap());
-    const priorMap = untrack(() => priorClinicMap());
+    const edSet = new Set<string>();
+    const tcSet = new Set<string>();
     const stemInputs: { id: string; activeText: string }[] = [];
 
     for (const r of allRoles) {
       snap[r.id] = untrack(() => liveScorePoint(r));
       if (untrack(() => isQueued(r))) qSet.add(r.id);
-      if (wrMap.has(r.id) || priorMap.has(r.id)) wrSet.add(r.id);
+      if (untrack(() => isCardEdited(r))) edSet.add(r.id);
+      if (untrack(() => activeTier(r)) === 'top_classic') tcSet.add(r.id);
       const dims: Partial<Record<RoleDimensionKey, string>> = {};
       for (const dim of ROLE_DIMENSIONS) {
         const val = untrack(() => activeDimensionValue(r, dim));
@@ -737,7 +714,8 @@ export default function RolesPage() {
     setQueuedSnapshot(qSet);
     setDimensionSnapshot(dimSnap);
     setStemIdsSnapshot(stemMap);
-    setWritersRoomSnapshot(wrSet);
+    setEditedSnapshot(edSet);
+    setTopClassicSnapshot(tcSet);
   }
 
   // Initialize snapshot once after localStorage hydration + roles load (never mid-click).
@@ -846,9 +824,19 @@ export default function RolesPage() {
     return { upgradedCount, meanComp: sum / list.length };
   });
 
+  function isCardEdited(r: RoleItem): boolean {
+    const opt = activeOption(r);
+    return (opt !== null && !opt.isOriginal) || Object.hasOwn(customPrint(), r.id);
+  }
+
+  function activeTier(r: RoleItem): string {
+    return isCardEdited(r) ? deriveLiveRoleTier(liveScorePoint(r).comp) : r.tier;
+  }
+
   function isQueued(r: RoleItem): boolean {
     const qm = queuedMap();
     if (Object.hasOwn(qm, r.id)) return Boolean(qm[r.id]);
+    if (isCardEdited(r)) return false;
     return r.iterateVotesOutOf4 >= 2;
   }
 
@@ -1053,27 +1041,111 @@ export default function RolesPage() {
 
   const counts = createMemo<Record<FilterKey, number>>(() => {
     const list = roles();
-    const wrMap = writersRoomMap();
-    const priorMap = priorClinicMap();
-    const ns = newlySurfacedIds();
-    const vi = vindicatedIds();
     const b15 = bottom15Ids();
+    let queuedCount = 0;
+    let editedCount = 0;
+    let topClassicCount = 0;
+    for (const r of list) {
+      if (isQueued(r)) queuedCount += 1;
+      if (isCardEdited(r)) editedCount += 1;
+      if (activeTier(r) === 'top_classic') topClassicCount += 1;
+    }
     return {
       all: list.length,
-      writers_room: list.filter((r) => wrMap.has(r.id) || priorMap.has(r.id)).length,
-      queued: list.filter((r) => isQueued(r)).length,
       bottom15: b15.size,
-      votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
-      votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
-      newly_surfaced: list.filter((r) => ns.has(r.id)).length,
-      vindicated: list.filter((r) => vi.has(r.id)).length,
-      top_classic: list.filter((r) => r.tier === 'top_classic').length,
+      queued: queuedCount,
+      edited: editedCount,
+      unedited: list.length - editedCount,
+      top_classic: topClassicCount,
     };
   });
 
   const activePriors = createMemo(
     () => workingBaselineAudit()?.priors ?? setGradient()?.priors ?? {},
   );
+  const activePriorBands = createMemo(
+    () => workingBaselineAudit()?.priorBands ?? setGradient()?.priorBands,
+  );
+
+  const liveDeckHealth = createMemo(() => {
+    const list = roles();
+    if (list.length === 0) return null;
+    const dists = liveDistributions();
+    const stems = computeLiveRepeatedStems(
+      list.map((r) => ({ id: r.id, activeText: activeText(r) })),
+    );
+    const objective = computeLiveDeckHealthObjective({
+      meanQuality100: baselineSummary().meanComp,
+      distributions: dists,
+      priors: activePriors(),
+      priorBands: activePriorBands(),
+      repeatedStems: stems.duplicateStems,
+    });
+
+    const scored = list.map((r) => {
+      const opt = activeOption(r);
+      const score = opt?.composite100 ?? r.deckComposite100;
+      const flat = activeText(r).replaceAll('\n', ' ').trim();
+      const ontology = activeDimensionValue(r, 'ontology') ?? 'human_vocational_aspirational';
+      const agency10 = opt?.inhabitableAgency10 ?? r.inhabitableAgency10 ?? 7.5;
+      return { r, opt, score, flat, ontology, agency10 };
+    });
+
+    const asc = scored.toSorted((a, b) => a.score - b.score || b.r.deckRank - a.r.deckRank);
+    const weakestRankById = new Map<string, number>();
+    asc.forEach((item, idx) => weakestRankById.set(item.r.id, idx + 1));
+
+    const bottom15Rows: DeckHealthBottomRow[] = asc.slice(0, 15).map((item, idx) => {
+      const entry = cardOptionsEntry(item.r.id);
+      const allOpts = entry ? [...entry.options, ...(entry.priorOptions ?? [])] : [];
+      const topIdeas = allOpts
+        .filter(
+          (o) =>
+            !o.isOriginal &&
+            o.composite100 !== undefined &&
+            normalizeFlatName(o.flatName) !== normalizeFlatName(item.flat),
+        )
+        .toSorted((a, b) => (b.composite100 ?? 0) - (a.composite100 ?? 0))
+        .slice(0, 3)
+        .map((o) => ({ flatName: o.flatName, score: o.composite100! }));
+      return {
+        weakestRank: idx + 1,
+        cardId: item.r.id,
+        powers: item.r.powers,
+        flatName: item.flat,
+        ontology: item.ontology,
+        setFit100: item.score,
+        topIdeas,
+      };
+    });
+
+    const nonHumanRows: DeckHealthNonHumanRow[] = scored
+      .filter((item) => isNonHumanOntology(item.ontology))
+      .toSorted((a, b) => b.score - a.score || a.r.id.localeCompare(b.r.id))
+      .map((item) => ({
+        cardId: item.r.id,
+        powers: item.r.powers,
+        flatName: item.flat,
+        ontology: item.ontology,
+        agency10: item.agency10,
+        workingSetFit100: item.score,
+        workingWeakestRank: weakestRankById.get(item.r.id) ?? 60,
+      }));
+
+    const breakdown: DeckHealthBreakdown = {
+      ...objective,
+      duplicateStems: stems.duplicateStems.map((s) => ({ stem: s.stem, count: s.count })),
+      empiricalDistributions: dists.shares,
+    };
+
+    return {
+      objective: breakdown,
+      modifiedCount: baselineSummary().upgradedCount,
+      bottom15: bottom15Rows,
+      nonHumans: nonHumanRows,
+      repeatedStems: stems.duplicateStems,
+    };
+  });
 
   const dimensionDropdownOptions = createMemo(() => {
     const distCounts = liveDistributions().counts;
@@ -1126,12 +1198,11 @@ export default function RolesPage() {
     const dfs = dimFilters();
     const sf = stemFilter();
     const s = sort();
-    const ns = newlySurfacedIds();
-    const vi = vindicatedIds();
     const b15 = bottom15Ids();
     const qSnap = queuedSnapshot();
     const dimSnap = dimensionSnapshot();
-    const wrSnap = writersRoomSnapshot();
+    const edSnap = editedSnapshot();
+    const tcSnap = topClassicSnapshot();
     const stemSnap = stemIdsSnapshot();
     const stemIds = sf
       ? (stemSnap?.get(sf) ??
@@ -1139,21 +1210,20 @@ export default function RolesPage() {
       : null;
 
     const list = roles().filter((r) => {
+      if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
+      if (f === 'bottom15' && !b15.has(r.id)) return false;
+      if (f === 'edited' && !(edSnap ? edSnap.has(r.id) : untrack(() => isCardEdited(r)))) {
+        return false;
+      }
+      if (f === 'unedited' && (edSnap ? edSnap.has(r.id) : untrack(() => isCardEdited(r)))) {
+        return false;
+      }
       if (
-        f === 'writers_room' &&
-        !(wrSnap
-          ? wrSnap.has(r.id)
-          : untrack(() => writersRoomMap().has(r.id) || priorClinicMap().has(r.id)))
+        f === 'top_classic' &&
+        !(tcSnap ? tcSnap.has(r.id) : untrack(() => activeTier(r)) === 'top_classic')
       ) {
         return false;
       }
-      if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
-      if (f === 'bottom15' && !b15.has(r.id)) return false;
-      if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
-      if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
-      if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
-      if (f === 'vindicated' && !vi.has(r.id)) return false;
-      if (f === 'top_classic' && r.tier !== 'top_classic') return false;
       for (const dim of ROLE_DIMENSIONS) {
         const wanted = dfs[dim];
         if (!wanted) continue;
@@ -1326,10 +1396,7 @@ export default function RolesPage() {
             <div class={styles.headTitleWrap}>
               <h1 class={styles.pageTitle}>Role Explorer (120)</h1>
               <Show
-                when={
-                  workingBaselineAudit()?.canonicalObjectiveBefore &&
-                  workingBaselineAudit()?.workingBaselineObjective
-                }
+                when={workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckHealth()}
                 fallback={
                   <Show when={baselineSummary().upgradedCount > 0}>
                     <span class="mark-tag">
@@ -1339,20 +1406,24 @@ export default function RolesPage() {
                   </Show>
                 }
               >
-                <button
-                  type="button"
-                  class="mark-tag mark-tag-select"
-                  onClick={() => setViewMode('gradient')}
-                  title="View full Deck Health breakdown"
-                >
-                  Deck Score{' '}
-                  {workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100.toFixed(1)} →{' '}
-                  {workingBaselineAudit()!.workingBaselineObjective!.totalObjective100.toFixed(1)} (
-                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0) >= 0 ? '+' : ''}
-                  {(workingBaselineAudit()!.objectiveLiftPts ?? 0).toFixed(1)}) ·{' '}
-                  {workingBaselineAudit()?.modifiedCards?.length ?? baselineSummary().upgradedCount}{' '}
-                  edited
-                </button>
+                {(() => {
+                  const beforeScore =
+                    workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100;
+                  const live = liveDeckHealth()!;
+                  const lift = live.objective.totalObjective100 - beforeScore;
+                  return (
+                    <button
+                      type="button"
+                      class="mark-tag mark-tag-select"
+                      onClick={() => setViewMode('gradient')}
+                      title="View full live Deck Health breakdown"
+                    >
+                      Deck Score {beforeScore.toFixed(1)} →{' '}
+                      {live.objective.totalObjective100.toFixed(1)} ({lift >= 0 ? '+' : ''}
+                      {lift.toFixed(1)}) · {live.modifiedCount} edited
+                    </button>
+                  );
+                })()}
               </Show>
             </div>
             <div class={styles.headActions}>
@@ -1661,7 +1732,13 @@ export default function RolesPage() {
                 priorBands={bundle().audit?.priorBands ?? bundle().sg?.priorBands}
                 fallbackBefore={bundle().sg?.initialBreakdown}
                 fallbackAfter={bundle().sg?.optimizedBreakdown}
-                liveRepeatedStems={liveRepeatedStems().duplicateStems}
+                liveObjective={liveDeckHealth()?.objective}
+                liveModifiedCount={liveDeckHealth()?.modifiedCount}
+                liveBottom15={liveDeckHealth()?.bottom15}
+                liveNonHumans={liveDeckHealth()?.nonHumans}
+                liveRepeatedStems={
+                  liveDeckHealth()?.repeatedStems ?? liveRepeatedStems().duplicateStems
+                }
                 liveDistributions={liveDistributions()}
                 onInspectCard={inspectCardFromFrontier}
                 onSearchStem={filterStemFromHealth}
@@ -1749,7 +1826,9 @@ export default function RolesPage() {
                                     </For>
                                   </span>
                                 </td>
-                                <td class="mono">{TIER_LABEL[r().tier] ?? r().tier}</td>
+                                <td class="mono">
+                                  {TIER_LABEL[activeTier(r())] ?? activeTier(r())}
+                                </td>
                                 <td class="num">
                                   <strong>
                                     {(currentOpt()?.composite100 ?? r().deckComposite100).toFixed(
@@ -1947,7 +2026,9 @@ export default function RolesPage() {
                                   #{baselineRankMap().get(roleId) ?? r().deckRank}
                                 </span>
                                 <span class={`mono ${styles.rcId}`}>{roleId}</span>
-                                <span class="mark-tag">{TIER_LABEL[r().tier] ?? r().tier}</span>
+                                <span class="mark-tag">
+                                  {TIER_LABEL[activeTier(r())] ?? activeTier(r())}
+                                </span>
                                 <Show
                                   when={isNonHumanOntology(activeDimensionValue(r(), 'ontology'))}
                                 >
@@ -1964,23 +2045,23 @@ export default function RolesPage() {
                                       ?.label ?? formatSlug(activeDimensionValue(r(), 'ontology'))}
                                   </span>
                                 </Show>
-                                <Show when={r().worldLayer === 'diegetic_labyrinth_lore'}>
-                                  <span class="mark-tag">Labyrinth Lore</span>
-                                </Show>
                                 <Show
                                   when={
-                                    Boolean(currentOpt() && !currentOpt()!.isOriginal) ||
-                                    Object.hasOwn(customPrint(), roleId)
+                                    activeDimensionValue(r(), 'worldLayer') ===
+                                    'diegetic_labyrinth_lore'
                                   }
                                 >
+                                  <span class="mark-tag">Labyrinth Lore</span>
+                                </Show>
+                                <Show when={isCardEdited(r())}>
                                   <span class="mark-tag mark-tag-select">Edited</span>
                                 </Show>
-                                <Show when={r().iterateVotesOutOf4 >= 2}>
+                                <Show when={!isCardEdited(r()) && r().iterateVotesOutOf4 >= 2}>
                                   <span class="mark-tag mark-tag-caution">
                                     {r().iterateVotesOutOf4}/4 flagged
                                   </span>
                                 </Show>
-                                <Show when={r().wasInInitial18Clinic}>
+                                <Show when={!isCardEdited(r()) && r().wasInInitial18Clinic}>
                                   <span class="mark-tag mark-tag-select">original 18</span>
                                 </Show>
                               </div>

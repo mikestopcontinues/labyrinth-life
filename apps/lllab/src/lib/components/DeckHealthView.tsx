@@ -64,6 +64,10 @@ export interface DeckHealthViewProps {
   priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
   fallbackBefore?: DeckHealthBreakdown;
   fallbackAfter?: DeckHealthBreakdown;
+  liveObjective?: DeckHealthBreakdown;
+  liveModifiedCount?: number;
+  liveBottom15?: readonly DeckHealthBottomRow[];
+  liveNonHumans?: readonly DeckHealthNonHumanRow[];
   liveRepeatedStems?: readonly RepeatedStemEntry[];
   liveDistributions?: LiveDimensionDistributions;
   onInspectCard: (cardId: string) => void;
@@ -97,19 +101,26 @@ function balanceStatus(beforeKl: number, afterKl: number): { label: string; good
 
 export function DeckHealthView(props: DeckHealthViewProps) {
   const before = createMemo(() => props.audit?.canonicalObjectiveBefore ?? props.fallbackBefore);
-  const after = createMemo(() => props.audit?.workingBaselineObjective ?? props.fallbackAfter);
+  const after = createMemo(
+    () => props.liveObjective ?? props.audit?.workingBaselineObjective ?? props.fallbackAfter,
+  );
   const liftPts = createMemo(() => {
-    if (props.audit?.objectiveLiftPts !== undefined) return props.audit.objectiveLiftPts;
     const b = before();
     const a = after();
+    if (props.liveObjective && b && a) return a.totalObjective100 - b.totalObjective100;
+    if (props.audit?.objectiveLiftPts !== undefined) return props.audit.objectiveLiftPts;
     return b && a ? a.totalObjective100 - b.totalObjective100 : 0;
   });
 
-  const modifiedCount = createMemo(() => props.audit?.modifiedCards?.length ?? 0);
+  const modifiedCount = createMemo(
+    () => props.liveModifiedCount ?? props.audit?.modifiedCards?.length ?? 0,
+  );
   const stemsBefore = createMemo(() => before()?.duplicateStems?.length ?? 0);
   const stemsAfter = createMemo(() => props.liveRepeatedStems ?? after()?.duplicateStems ?? []);
-  const bottom15 = createMemo(() => props.audit?.bottom15Overall ?? []);
-  const nonHumans = createMemo(() => props.audit?.sentientMythicAndNonHumanRolesInBaseline ?? []);
+  const bottom15 = createMemo(() => props.liveBottom15 ?? props.audit?.bottom15Overall ?? []);
+  const nonHumans = createMemo(
+    () => props.liveNonHumans ?? props.audit?.sentientMythicAndNonHumanRolesInBaseline ?? [],
+  );
 
   const klImprovementPct = createMemo(() => {
     const b = before()?.klPenaltyTotal ?? 0;

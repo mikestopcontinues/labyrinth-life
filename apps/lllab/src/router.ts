@@ -68,17 +68,7 @@ const SimsSearchSchema = v.object({
 const RoleSearchSchema = v.object({
   focus: v.optional(v.string()),
   filter: v.optional(
-    v.picklist([
-      'all',
-      'writers_room',
-      'queued',
-      'bottom15',
-      'votes4',
-      'votes3',
-      'newly_surfaced',
-      'vindicated',
-      'top_classic',
-    ]),
+    v.picklist(['all', 'bottom15', 'queued', 'edited', 'unedited', 'top_classic']),
   ),
   ontology: v.optional(v.string()),
   worldLayer: v.optional(v.string()),

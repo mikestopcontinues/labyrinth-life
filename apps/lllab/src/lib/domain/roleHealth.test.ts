@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   DIMENSION_META,
+  computeLiveDeckHealthObjective,
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
+  deriveLiveRoleTier,
   extractRoleContentStems,
   humanCategory,
   matchesRoleSearch,
@@ -155,5 +157,32 @@ describe('roleHealth', () => {
     expect(matchesRoleSearch(role, activeCopy, 'base-042')).toBe(true);
     expect(matchesRoleSearch(role, activeCopy, 'peek')).toBe(true);
     expect(matchesRoleSearch(role, activeCopy, 'minotaur')).toBe(false);
+  });
+
+  it('derives live role tiers and computes live deck health objective with banded KL and stem penalties', () => {
+    expect(deriveLiveRoleTier(84)).toBe('top_classic');
+    expect(deriveLiveRoleTier(70)).toBe('solid_keeper');
+    expect(deriveLiveRoleTier(55)).toBe('borderline_polish');
+    expect(deriveLiveRoleTier(32)).toBe('consensus_iterate');
+
+    const dist = computeLiveDimensionDistributions([
+      { ontology: 'human_vocational_aspirational', register: 'highbrow_intellectual_wit' },
+      { ontology: 'mythic_creature_or_oddity', register: 'sly_and_mischievous' },
+    ]);
+    const obj = computeLiveDeckHealthObjective({
+      meanQuality100: 70,
+      distributions: dist,
+      priorBands: {
+        ontology: {
+          human_vocational_aspirational: { target: 0.5, low95: 0.4, high95: 0.6 },
+          mythic_creature_or_oddity: { target: 0.5, low95: 0.4, high95: 0.6 },
+        },
+      },
+      repeatedStems: [{ stem: 'rat', count: 3, cardIds: ['a', 'b', 'c'] }],
+    });
+
+    expect(obj.klByAxis.ontology).toBe(0);
+    expect(obj.collisionPenaltyTotal).toBeCloseTo(0.22, 4);
+    expect(obj.totalObjective100).toBeCloseTo(70 - obj.klPenaltyTotal - 0.22, 4);
   });
 });
