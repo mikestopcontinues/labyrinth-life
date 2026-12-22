@@ -1,16 +1,20 @@
 use clap::{Parser, Subcommand};
+use labyrinth_train::bayes_explorer::{BayesExploreCliConfig, run_bayes_explore};
 use labyrinth_train::bayes_worker::run_bayes_worker;
 use labyrinth_train::eval::{
     evaluate_round_suite, run_balance_lab, run_balance_sweep, run_capability_study, run_perf_bench,
     run_search_diagnostics, run_tier_calibration, run_variant_fun_harness,
 };
 use labyrinth_train::model::{LabyrinthNet, LabyrinthNetConfig};
-use labyrinth_train::trainer::{load_fast_net_from_checkpoint, run_training, TrainConfig};
+use labyrinth_train::trainer::{TrainConfig, load_fast_net_from_checkpoint, run_training};
 use labyrinth_train::v7_lab::{run_v7_calibration, run_v7_lab, run_v8_asha};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "labyrinth-az", about = "Pure-Rust Burn AlphaZero v4 for Labyrinth Life")]
+#[command(
+    name = "labyrinth-az",
+    about = "Pure-Rust Burn AlphaZero v4 for Labyrinth Life"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -210,6 +214,43 @@ enum Commands {
         #[arg(long, default_value_t = 160)]
         fibers_per_bank: usize,
     },
+    /// Pure-Rust Streaming Rate-Shrunk Bayesian Explorer (direct Metal GPU + sqlx SQLite WAL, zero TS IPC)
+    BayesExplore {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long, default_value = "alphazero-generalist-v9.laz")]
+        model_label: String,
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        sweep_config: PathBuf,
+        #[arg(long)]
+        sqlite_path: PathBuf,
+        #[arg(long)]
+        loops_path: PathBuf,
+        #[arg(long)]
+        sweep_status_path: PathBuf,
+        #[arg(long)]
+        cohorts_path: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        wave: u8,
+        #[arg(long, default_value_t = 8)]
+        workers: usize,
+        #[arg(long, default_value_t = 160)]
+        fibers_per_bank: usize,
+        #[arg(long, default_value_t = 1_000_000)]
+        max_iterations: u64,
+        #[arg(long, default_value_t = 0)]
+        max_games: u64,
+        #[arg(long, default_value_t = 120)]
+        mc_draws: usize,
+        #[arg(long, default_value_t = false)]
+        continuous: bool,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = false)]
+        load_wal_in_dry_run: bool,
+    },
 }
 
 fn main() {
@@ -361,8 +402,10 @@ fn main() {
             let loaded: Vec<(String, labyrinth_ai::FastNet)> = checkpoints
                 .iter()
                 .map(|p| {
-                    let name = p
-                        .file_stem().map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned());
+                    let name = p.file_stem().map_or_else(
+                        || p.display().to_string(),
+                        |s| s.to_string_lossy().into_owned(),
+                    );
                     (name, load_fast_net_from_checkpoint(p))
                 })
                 .collect();
@@ -469,6 +512,49 @@ fn main() {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint);
             run_bayes_worker(&net, &state_dir, wave, workers, fibers_per_bank);
+        }
+        Commands::BayesExplore {
+            checkpoint,
+            model_label,
+            state_dir,
+            sweep_config,
+            sqlite_path,
+            loops_path,
+            sweep_status_path,
+            cohorts_path,
+            wave,
+            workers,
+            fibers_per_bank,
+            max_iterations,
+            max_games,
+            mc_draws,
+            continuous,
+            dry_run,
+            load_wal_in_dry_run,
+        } => {
+            let cfg = BayesExploreCliConfig {
+                checkpoint,
+                model_label,
+                state_dir,
+                sweep_config_path: sweep_config,
+                sqlite_path,
+                loops_path,
+                sweep_status_path,
+                cohorts_path,
+                wave,
+                workers,
+                fibers_per_bank,
+                max_iterations,
+                max_games,
+                mc_draws,
+                continuous,
+                dry_run,
+                load_wal_in_dry_run,
+            };
+            if let Err(err) = run_bayes_explore(&cfg) {
+                eprintln!("[rust-bayes-explore] FATAL: {err:#}");
+                std::process::exit(1);
+            }
         }
     }
 }

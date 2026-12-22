@@ -9,8 +9,8 @@ use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use labyrinth_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,12 +21,14 @@ use std::time::{Duration, Instant};
 //   Switching K=4 <-> K=64 costs ~1.6ms Fusion overhead -> use sticky bucket drain (up to 4 batches)!
 pub const NUM_K_BUCKETS: usize = 2;
 pub const GPU_K_BUCKETS: [usize; NUM_K_BUCKETS] = [4, 64];
-pub const GPU_B_BUCKETS_K4: [usize; 4] = [256, 512, 1024, 2048];
-pub const GPU_B_BUCKETS_K64: [usize; 2] = [256, 512];
+pub const GPU_B_BUCKETS_K4: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
+pub const GPU_B_BUCKETS_K64: [usize; 4] = [64, 128, 256, 512];
 pub const GPU_MAX_BATCH_BY_KB: [usize; NUM_K_BUCKETS] = [2048, 512];
 const GPU_DISPATCH_IMMEDIATE_BY_KB: [usize; NUM_K_BUCKETS] = [1536, 480];
 const GPU_COALESCE_US: u64 = 800;
 const MAX_STICKY_STREAK: u8 = 4;
+const CPU_STRAGGLER_MAX_B: usize = 12;
+const CPU_STRAGGLER_MAX_FIBERS: usize = 32;
 
 #[inline]
 fn k_bucket_index(k: usize) -> usize {
@@ -145,6 +147,8 @@ struct SharedMetrics {
     total_wait_us: AtomicU64,
     k_bucket_leaves: [AtomicU64; NUM_K_BUCKETS],
     k_bucket_dispatches: [AtomicU64; NUM_K_BUCKETS],
+    active_fibers: AtomicUsize,
+    server_alive: AtomicBool,
 }
 
 impl Default for SharedMetrics {
@@ -158,6 +162,34 @@ impl Default for SharedMetrics {
             total_wait_us: AtomicU64::new(0),
             k_bucket_leaves: [AtomicU64::new(0), AtomicU64::new(0)],
             k_bucket_dispatches: [AtomicU64::new(0), AtomicU64::new(0)],
+            active_fibers: AtomicUsize::new(0),
+            server_alive: AtomicBool::new(true),
+        }
+    }
+}
+
+/// RAII guard guaranteeing `metrics.server_alive` is cleared on ANY exit path (including panic)
+/// so workers holding their own `reply_tx` can never deadlock waiting on a dead server.
+struct ServerAliveGuard<'a>(&'a SharedMetrics);
+impl Drop for ServerAliveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.server_alive.store(false, Ordering::Release);
+    }
+}
+
+fn recv_reply_or_server_dead(
+    reply_rx: &mpsc::Receiver<WorkerReply>,
+    server_alive: &AtomicBool,
+) -> Option<WorkerReply> {
+    loop {
+        match reply_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(reply) => return Some(reply),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !server_alive.load(Ordering::Acquire) {
+                    return reply_rx.try_recv().ok();
+                }
+            }
         }
     }
 }
@@ -279,7 +311,15 @@ impl GpuEvalServer {
                 }
                 let _ = ready_tx.send(());
 
-                sticky_server_loop(&rx, &model, &device, dtype, &mut stagings, &metrics_srv);
+                sticky_server_loop(
+                    &rx,
+                    &model,
+                    &fast_clone,
+                    &device,
+                    dtype,
+                    &mut stagings,
+                    &metrics_srv,
+                );
             })
             .expect("spawn labyrinth-gpu-eval thread");
 
@@ -364,6 +404,54 @@ impl GpuEvalServer {
             .collect()
     }
 
+    /// Spawns a persistent worker pool of `num_workers` OS threads, each multiplexing
+    /// `fibers_per_worker` cooperative game fibers against this `GpuEvalServer`.
+    /// Submitting overlapping batches via `GpuStreamingPool::submit_batch` keeps the GPU
+    /// continuously saturated across batch boundaries with zero tail-drain stalls!
+    pub fn spawn_streaming_pool<J, Out, F, Fut>(
+        &self,
+        num_workers: usize,
+        fibers_per_worker: usize,
+        make_fiber: F,
+    ) -> GpuStreamingPool<J, Out>
+    where
+        J: Send + 'static,
+        Out: Send + 'static,
+        F: Fn(J, LocalBankEval) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Out> + 'static,
+    {
+        let workers = num_workers.max(1);
+        let fpw = fibers_per_worker.max(1);
+        let server_tx = self.tx.as_ref().expect("gpu server active").clone();
+        let metrics = Arc::clone(&self.metrics);
+        let shared = Arc::new(StreamingQueue::<J, Out> {
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+        });
+        let make_arc = Arc::new(make_fiber);
+        let mut handles = Vec::with_capacity(workers);
+
+        for wi in 0..workers {
+            let tx = server_tx.clone();
+            let q = Arc::clone(&shared);
+            let m = Arc::clone(&metrics);
+            let mf = Arc::clone(&make_arc);
+            let h = thread::Builder::new()
+                .name(format!("labyrinth-gpu-worker-{wi}"))
+                .spawn(move || {
+                    run_streaming_worker_loop(&q, fpw, &tx, &m, mf.as_ref());
+                })
+                .expect("spawn streaming gpu worker");
+            handles.push(h);
+        }
+
+        GpuStreamingPool {
+            shared,
+            handles,
+        }
+    }
+
     /// Runs `jobs` concurrently across `num_workers` pinned CPU threads, each driving a decoupled
     /// event-driven pool of `2 * fibers_per_bank` cooperative game fibers!
     pub fn run_jobs_batched<J, Out, F, Fut>(
@@ -391,6 +479,7 @@ impl GpuEvalServer {
         let out_slots: Vec<std::sync::Mutex<Option<Out>>> =
             (0..total).map(|_| std::sync::Mutex::new(None)).collect();
         let server_tx = self.tx.as_ref().expect("gpu server active");
+        let active_fibers = Arc::clone(&self.metrics);
 
         thread::scope(|scope| {
             for _ in 0..workers {
@@ -398,6 +487,7 @@ impl GpuEvalServer {
                 let next_ref = &next_idx;
                 let out_ref = &out_slots;
                 let make_ref = &make_fiber;
+                let metrics_ref = Arc::clone(&active_fibers);
                 scope.spawn(move || {
                     run_worker_event_driven(
                         jobs,
@@ -405,6 +495,7 @@ impl GpuEvalServer {
                         out_ref,
                         fibers_per_worker,
                         &tx,
+                        &metrics_ref,
                         make_ref,
                     );
                 });
@@ -579,14 +670,72 @@ fn dispatch_single_bucket(
     );
 }
 
+fn dispatch_cpu_stragglers(
+    kb: usize,
+    queue: &mut VecDeque<QueuedLeaf>,
+    subs: &mut [Option<ActiveSubmission>],
+    free_ids: &mut Vec<usize>,
+    fast_net: &FastNet,
+    metrics: &SharedMetrics,
+) {
+    let actual_b = queue.len().min(CPU_STRAGGLER_MAX_B);
+    if actual_b == 0 {
+        return;
+    }
+    let t0 = Instant::now();
+    let mut batch: Vec<QueuedLeaf> = Vec::with_capacity(actual_b);
+    for _ in 0..actual_b {
+        if let Some(ql) = queue.pop_front() {
+            batch.push(ql);
+        }
+    }
+    metrics
+        .total_leaves
+        .fetch_add(batch.len() as u64, Ordering::Relaxed);
+    metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
+    metrics.k_bucket_leaves[kb].fetch_add(batch.len() as u64, Ordering::Relaxed);
+    metrics.k_bucket_dispatches[kb].fetch_add(1, Ordering::Relaxed);
+
+    for ql in batch {
+        let (ego_v, raw_logits, _) = fast_net.evaluate_with_logits(
+            &ql.item.state,
+            &ql.item.actions,
+            ql.item.player_count.clamp(1, MAX_PLAYERS),
+        );
+        let slot = subs[ql.sub_id].as_mut().expect("active submission");
+        slot.results[ql.local_idx] = Some((ego_v, raw_logits));
+        slot.remaining -= 1;
+        if slot.remaining == 0 {
+            let done = subs[ql.sub_id].take().expect("active submission");
+            free_ids.push(ql.sub_id);
+            let outputs: Vec<RawEvalOutput> = done
+                .results
+                .into_iter()
+                .map(|r| r.expect("filled result"))
+                .collect();
+            if let Some(reply_tx) = done.reply_tx {
+                let _ = reply_tx.send(WorkerReply {
+                    tag: done.tag,
+                    outputs,
+                });
+            }
+        }
+    }
+    metrics
+        .total_gpu_us
+        .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
 fn sticky_server_loop(
     rx: &mpsc::Receiver<ServerMsg>,
     model: &LabyrinthNet,
+    fast_net: &FastNet,
     device: &Device,
     dtype: FloatDType,
     stagings: &mut [StagingBuffers; NUM_K_BUCKETS],
     metrics: &SharedMetrics,
 ) {
+    let _alive_guard = ServerAliveGuard(metrics);
     let mut queues: [VecDeque<QueuedLeaf>; NUM_K_BUCKETS] = [
         VecDeque::with_capacity(4096),
         VecDeque::with_capacity(2048),
@@ -598,8 +747,21 @@ fn sticky_server_loop(
     let mut streak: u8 = 0;
 
     let any_ready_immediate = |qs: &[VecDeque<QueuedLeaf>; NUM_K_BUCKETS]| -> bool {
-        qs[0].len() >= GPU_DISPATCH_IMMEDIATE_BY_KB[0]
+        if qs[0].len() >= GPU_DISPATCH_IMMEDIATE_BY_KB[0]
             || qs[1].len() >= GPU_DISPATCH_IMMEDIATE_BY_KB[1]
+        {
+            return true;
+        }
+        // Dynamic coalesce threshold gated on live active fibers: never sleep 800us waiting
+        // for leaves from fibers that have already finished!
+        let live = metrics.active_fibers.load(Ordering::Relaxed);
+        if live > 0 {
+            let total_q = qs[0].len() + qs[1].len();
+            if total_q >= (live.saturating_mul(3) / 4).max(1) {
+                return true;
+            }
+        }
+        false
     };
 
     loop {
@@ -626,7 +788,10 @@ fn sticky_server_loop(
                         .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
                     enqueue_submission_multi(sub, &mut subs, &mut free_ids, &mut queues);
                 }
-                Ok(ServerMsg::Shutdown) | Err(_) => break,
+                Ok(ServerMsg::Shutdown) => {
+                    shutting_down = true;
+                }
+                Err(_) => break,
             }
             while let Ok(msg) = rx.try_recv() {
                 match msg {
@@ -635,6 +800,9 @@ fn sticky_server_loop(
                     }
                     ServerMsg::Shutdown => shutting_down = true,
                 }
+            }
+            if shutting_down && queues[0].is_empty() && queues[1].is_empty() {
+                break;
             }
         }
 
@@ -676,9 +844,15 @@ fn sticky_server_loop(
         }
 
         // Sticky K-bucket selection: keep draining `active_kb` up to MAX_STICKY_STREAK times
-        // while it has a strong batch (>= 512 for K4 or >= 256 for K64) to avoid Fusion's 1.6ms K-switch tax!
+        // while it has a strong batch (scaled to live fibers) to avoid Fusion's 1.6ms K-switch tax!
         let other_kb = 1 - active_kb;
-        let sticky_min = if active_kb == 0 { 512 } else { 256 };
+        let live_fibers = metrics.active_fibers.load(Ordering::Relaxed);
+        let base_sticky_min = if active_kb == 0 { 512 } else { 256 };
+        let sticky_min = if live_fibers > 0 {
+            base_sticky_min.min((live_fibers / 2).max(16))
+        } else {
+            base_sticky_min
+        };
         let chosen_kb = if !queues[active_kb].is_empty()
             && (queues[other_kb].is_empty()
                 || (streak < MAX_STICKY_STREAK && queues[active_kb].len() >= sticky_min))
@@ -691,22 +865,37 @@ fn sticky_server_loop(
         };
 
         if !queues[chosen_kb].is_empty() {
-            dispatch_single_bucket(
-                chosen_kb,
-                &mut queues[chosen_kb],
-                &mut subs,
-                &mut free_ids,
-                model,
-                device,
-                dtype,
-                &mut stagings[chosen_kb],
-                metrics,
-            );
-            if chosen_kb == active_kb {
-                streak = streak.saturating_add(1);
+            if dtype == FloatDType::F32
+                && live_fibers > 0
+                && live_fibers <= CPU_STRAGGLER_MAX_FIBERS
+                && queues[chosen_kb].len() <= CPU_STRAGGLER_MAX_B
+            {
+                dispatch_cpu_stragglers(
+                    chosen_kb,
+                    &mut queues[chosen_kb],
+                    &mut subs,
+                    &mut free_ids,
+                    fast_net,
+                    metrics,
+                );
             } else {
-                active_kb = chosen_kb;
-                streak = 1;
+                dispatch_single_bucket(
+                    chosen_kb,
+                    &mut queues[chosen_kb],
+                    &mut subs,
+                    &mut free_ids,
+                    model,
+                    device,
+                    dtype,
+                    &mut stagings[chosen_kb],
+                    metrics,
+                );
+                if chosen_kb == active_kb {
+                    streak = streak.saturating_add(1);
+                } else {
+                    active_kb = chosen_kb;
+                    streak = 1;
+                }
             }
         }
     }
@@ -917,11 +1106,13 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
     out_slots: &[std::sync::Mutex<Option<Out>>],
     num_fibers: usize,
     server_tx: &mpsc::Sender<ServerMsg>,
+    metrics: &SharedMetrics,
     make_fiber: &'a F,
 ) where
     F: Fn(&'a J, LocalBankEval) -> Fut,
     Fut: Future<Output = Out> + 'a,
 {
+    let active_fibers = &metrics.active_fibers;
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
     let collector = Rc::new(RefCell::new(BankCollector::new(num_fibers)));
@@ -941,6 +1132,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
         };
         let fut = Box::pin(make_fiber(&jobs[idx], eval));
         fibers[slot] = Some((idx, fut));
+        active_fibers.fetch_add(1, Ordering::Relaxed);
         true
     };
 
@@ -972,6 +1164,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
                             .lock()
                             .expect("gpu job slot mutex not poisoned") = Some(out);
                         fibers[slot] = None;
+                        active_fibers.fetch_sub(1, Ordering::Relaxed);
                         if !spawn_into_slot(&mut fibers, &collector, slot) {
                             break;
                         }
@@ -1015,7 +1208,301 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
         }
 
         // 3. Wait for whichever bucket finishes first, plus drain any other ready replies
-        let first = reply_rx.recv().expect("gpu reply");
+        let Some(first) = recv_reply_or_server_dead(&reply_rx, &metrics.server_alive) else {
+            let live_left = fibers.iter().filter(|f| f.is_some()).count();
+            if live_left > 0 {
+                active_fibers.fetch_sub(live_left, Ordering::Relaxed);
+            }
+            return;
+        };
+        let mut replies = vec![first];
+        while let Ok(more) = reply_rx.try_recv() {
+            replies.push(more);
+        }
+
+        let mut col = collector.borrow_mut();
+        for reply in replies {
+            in_flight_count -= 1;
+            let refs = in_flight_refs[reply.tag]
+                .take()
+                .expect("leaf refs for tag");
+            free_tags.push(reply.tag);
+            for (lref, (ego_v, logits)) in refs.into_iter().zip(reply.outputs) {
+                let priors = softmax_in_place(&logits);
+                let fslot = col.fiber_slots[lref.fiber_slot]
+                    .as_mut()
+                    .expect("active fiber eval slot");
+                fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
+                fslot.remaining -= 1;
+                if fslot.remaining == 0 {
+                    let done = col.fiber_slots[lref.fiber_slot]
+                        .take()
+                        .expect("completed fiber eval slot");
+                    let out_vec: Vec<EvalOutput> = done
+                        .results
+                        .into_iter()
+                        .map(|r| r.expect("filled fiber output"))
+                        .collect();
+                    col.ready_outputs[lref.fiber_slot] = Some(out_vec);
+                    ready_slots.push(lref.fiber_slot);
+                }
+            }
+        }
+    }
+}
+
+struct BatchState<Out> {
+    slots: Mutex<Vec<Option<Out>>>,
+    remaining: AtomicUsize,
+    done_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+}
+
+struct QueuedBatchJob<J, Out> {
+    job: J,
+    batch: Arc<BatchState<Out>>,
+    local_idx: usize,
+}
+
+struct StreamingQueue<J, Out> {
+    queue: Mutex<VecDeque<QueuedBatchJob<J, Out>>>,
+    cv: Condvar,
+    shutdown: AtomicBool,
+}
+
+pub struct BatchHandle<Out> {
+    state: Arc<BatchState<Out>>,
+    done_rx: mpsc::Receiver<()>,
+}
+
+impl<Out> BatchHandle<Out> {
+    /// Blocks until every job in this submitted batch completes, even while newer batches
+    /// continue streaming on the same persistent fiber pool.
+    pub fn join(self) -> Vec<Out> {
+        if self.state.remaining.load(Ordering::Acquire) > 0 {
+            let _ = self.done_rx.recv();
+        }
+        let mut guard = self.state.slots.lock().expect("batch slots mutex");
+        std::mem::take(&mut *guard)
+            .into_iter()
+            .map(|o| o.expect("completed batch slot"))
+            .collect()
+    }
+}
+
+pub struct GpuStreamingPool<J: Send + 'static, Out: Send + 'static> {
+    shared: Arc<StreamingQueue<J, Out>>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl<J: Send + 'static, Out: Send + 'static> GpuStreamingPool<J, Out> {
+    pub fn submit_batch(&self, jobs: Vec<J>) -> BatchHandle<Out> {
+        let total = jobs.len();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let state = Arc::new(BatchState {
+            slots: Mutex::new((0..total).map(|_| None).collect()),
+            remaining: AtomicUsize::new(total),
+            done_tx: Mutex::new(Some(done_tx)),
+        });
+        if total == 0 {
+            if let Some(tx) = state.done_tx.lock().expect("done_tx").take() {
+                let _ = tx.send(());
+            }
+            return BatchHandle { state, done_rx };
+        }
+        {
+            let mut q = self.shared.queue.lock().expect("streaming queue mutex");
+            for (local_idx, job) in jobs.into_iter().enumerate() {
+                q.push_back(QueuedBatchJob {
+                    job,
+                    batch: Arc::clone(&state),
+                    local_idx,
+                });
+            }
+        }
+        self.shared.cv.notify_all();
+        BatchHandle { state, done_rx }
+    }
+}
+
+impl<J: Send + 'static, Out: Send + 'static> Drop for GpuStreamingPool<J, Out> {
+    fn drop(&mut self) {
+        self.shared.shutdown.store(true, Ordering::Release);
+        {
+            // Drain any unstarted queued jobs cleanly so no abandoned BatchState can hang
+            let mut q = self.shared.queue.lock().expect("streaming queue mutex");
+            while let Some(item) = q.pop_front() {
+                if item.batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
+                    && let Some(tx) = item.batch.done_tx.lock().expect("done_tx").take()
+                {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        self.shared.cv.notify_all();
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+type StreamFiberSlot<Out> = Option<(
+    Arc<BatchState<Out>>,
+    usize,
+    Pin<Box<dyn Future<Output = Out>>>,
+)>;
+
+fn cleanup_abandoned_stream_fibers<Out>(
+    fibers: &mut [StreamFiberSlot<Out>],
+    active_fibers: &AtomicUsize,
+) {
+    let mut dropped = 0usize;
+    for slot in fibers.iter_mut() {
+        if let Some((batch, _, _)) = slot.take() {
+            dropped += 1;
+            if batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
+                && let Some(tx) = batch.done_tx.lock().expect("done_tx").take()
+            {
+                let _ = tx.send(());
+            }
+        }
+    }
+    if dropped > 0 {
+        active_fibers.fetch_sub(dropped, Ordering::Relaxed);
+    }
+}
+
+fn run_streaming_worker_loop<J, Out, F, Fut>(
+    shared: &StreamingQueue<J, Out>,
+    num_fibers: usize,
+    server_tx: &mpsc::Sender<ServerMsg>,
+    metrics: &SharedMetrics,
+    make_fiber: &F,
+) where
+    F: Fn(J, LocalBankEval) -> Fut,
+    Fut: Future<Output = Out> + 'static,
+{
+    let active_fibers = &metrics.active_fibers;
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let collector = Rc::new(RefCell::new(BankCollector::new(num_fibers)));
+    let mut fibers: Vec<StreamFiberSlot<Out>> = (0..num_fibers).map(|_| None).collect();
+    let mut empty_slots: Vec<usize> = (0..num_fibers).rev().collect();
+    let mut ready_slots: Vec<usize> = Vec::with_capacity(num_fibers);
+
+    let (reply_tx, reply_rx) = mpsc::channel::<WorkerReply>();
+    let mut in_flight_refs: Vec<Option<Vec<PendingLeafRef>>> = Vec::with_capacity(32);
+    let mut free_tags: Vec<usize> = Vec::with_capacity(32);
+    let mut in_flight_count: usize = 0;
+
+    let fill_empty_slots = |fibers: &mut [StreamFiberSlot<Out>],
+                            empty_slots: &mut Vec<usize>,
+                            ready_slots: &mut Vec<usize>,
+                            collector: &Rc<RefCell<BankCollector>>| {
+        if empty_slots.is_empty() || shared.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let mut q = shared.queue.lock().expect("streaming queue mutex");
+        while let Some(slot) = empty_slots.pop() {
+            let Some(item) = q.pop_front() else {
+                empty_slots.push(slot);
+                break;
+            };
+            let eval = LocalBankEval {
+                collector: Rc::clone(collector),
+            };
+            let fut = Box::pin(make_fiber(item.job, eval));
+            fibers[slot] = Some((item.batch, item.local_idx, fut));
+            active_fibers.fetch_add(1, Ordering::Relaxed);
+            ready_slots.push(slot);
+        }
+    };
+
+    loop {
+        fill_empty_slots(&mut fibers, &mut empty_slots, &mut ready_slots, &collector);
+
+        // 1. Poll ready fibers until each parks at GPU eval or completes
+        while let Some(slot) = ready_slots.pop() {
+            let poll_res = {
+                let Some((_, _, ref mut fut)) = fibers[slot] else {
+                    continue;
+                };
+                collector.borrow_mut().current_slot = slot;
+                fut.as_mut().poll(&mut cx)
+            };
+            match poll_res {
+                Poll::Pending => {}
+                Poll::Ready(out) => {
+                    if let Some((batch, local_idx, _)) = fibers[slot].take() {
+                        {
+                            let mut slots = batch.slots.lock().expect("batch slots mutex");
+                            slots[local_idx] = Some(out);
+                        }
+                        if batch.remaining.fetch_sub(1, Ordering::AcqRel) == 1
+                            && let Some(tx) = batch.done_tx.lock().expect("done_tx").take()
+                        {
+                            let _ = tx.send(());
+                        }
+                    }
+                    active_fibers.fetch_sub(1, Ordering::Relaxed);
+                    empty_slots.push(slot);
+                    // Immediately backfill this freed slot before polling remaining slots
+                    fill_empty_slots(&mut fibers, &mut empty_slots, &mut ready_slots, &collector);
+                }
+            }
+        }
+
+        // 2. Submit newly parked leaves per K-bucket
+        for kb in 0..NUM_K_BUCKETS {
+            let (items, refs) = {
+                let mut col = collector.borrow_mut();
+                if col.pending_items[kb].is_empty() {
+                    continue;
+                }
+                (
+                    std::mem::take(&mut col.pending_items[kb]),
+                    std::mem::take(&mut col.pending_refs[kb]),
+                )
+            };
+            let tag = if let Some(t) = free_tags.pop() {
+                in_flight_refs[t] = Some(refs);
+                t
+            } else {
+                let t = in_flight_refs.len();
+                in_flight_refs.push(Some(refs));
+                t
+            };
+            in_flight_count += 1;
+            if server_tx
+                .send(ServerMsg::Submit(WorkerSubmission {
+                    tag,
+                    items,
+                    reply_tx: reply_tx.clone(),
+                }))
+                .is_err()
+            {
+                cleanup_abandoned_stream_fibers(&mut fibers, active_fibers);
+                return;
+            }
+        }
+
+        // 3. If nothing is in flight on this worker, wait cleanly on the queue Condvar
+        if in_flight_count == 0 {
+            let mut q = shared.queue.lock().expect("streaming queue mutex");
+            while q.is_empty() {
+                if shared.shutdown.load(Ordering::Acquire) {
+                    return;
+                }
+                q = shared.cv.wait(q).expect("streaming queue condvar");
+            }
+            drop(q);
+            continue;
+        }
+
+        // 4. Wait for GPU reply and wake completed fiber slots (liveness-guarded against server exit)
+        let Some(first) = recv_reply_or_server_dead(&reply_rx, &metrics.server_alive) else {
+            cleanup_abandoned_stream_fibers(&mut fibers, active_fibers);
+            return;
+        };
         let mut replies = vec![first];
         while let Ok(more) = reply_rx.try_recv() {
             replies.push(more);

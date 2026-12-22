@@ -1,0 +1,2797 @@
+//! Pure-Rust Streaming Rate-Shrunk Bayesian Explorer (`labyrinth-az bayes-explore`).
+//!
+//! Eliminates Node/TypeScript IPC and TS/Rust rule-mapping duplication:
+//! - Reads and hot-reloads `sweep-config.json` (uncapped mixed-radix Cartesian space)
+//! - Runs `BayesWorkerEngine` directly in-process on Metal GPU
+//! - Fits Rayon-parallelized CSR sparse weighted ridge surrogates (22 AI metrics x 5 player counts + 23 audience metrics)
+//! - Publishes atomic `sqlx` SQLite WAL snapshots to `v9-sweep.sqlite` alongside `loops.json` & `sweep-status.json`.
+
+use crate::audience::{
+    AudienceInput, AvatarCohortDeck, PlayerCountTelemetrySlice, RankedAudienceResult,
+    evaluate_single_permutation, rank_permutations_on_audience_pareto_frontier,
+};
+use crate::bayes_sqlite::{SqliteConfigRow, SqliteSurrogateRow, SweepSqliteWriter};
+use crate::bayes_surrogate::{
+    AiCellScore, BoardId, CARRY_OVER_PER_BOARD, CartesianSpace, EXACT_ENUM_THRESHOLD, GridConfig,
+    HierarchicalRidgeResult, MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
+    METRIC_DEFAULTS, METRIC_NAMES, Mulberry32, NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD,
+    NUM_METRICS, NormalSampler, PLAYERS, PROBE_TOTAL_BUDGET, PooledObs, SparseRow,
+    SweepConfig, TOP_K_KITS, adjust_cell_with_crn_cv, bivariate_margin_cokriging, cholesky_5x5,
+    cokriging_update_5p, compute_hypervolume, effective_deck_exhaustion, eval_feature_sparse,
+    eval_feature_sparse_for_cell, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
+    fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
+    predict_ridge_sparse, quad_form_sparse, quantile, resolve_targets, row_to_metrics,
+    sampling_se_for_metric, score_cell_ai, semantic_cell_key, sherman_morrison_update,
+};
+use crate::bayes_worker::{
+    BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
+    load_persisted_cells_readonly,
+};
+use crate::trainer::load_fast_net_from_checkpoint;
+use anyhow::{Context, Result, anyhow};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime};
+
+const COST_FACTOR: [f64; 7] = [1.0, 1.0, 1.45, 1.0, 1.0, 1.05, 1.15];
+/// Initial full-skill step per player count (guaranteed >= 3 duplicate-deal blocks for every p=2..=6!).
+const INIT_SKILL_STEP_N: [usize; 7] = [12, 12, 12, 12, 12, 15, 12];
+/// Paired-CRN `pol0` (`sims=0`, ~28 leaves/game) proxy games launched alongside first `Sym` scout.
+const POL0_PROXY_TARGET_N: usize = 24;
+/// Minimum `P(gate_pass | Sym)` required before graduating a `Sym`-scouted cell to expensive `Ec/Cp/Mix`.
+const SYM_SCOUT_GATE_THRESHOLD: f64 = 0.10;
+
+/// Rounds `max_cell_n` up to the nearest exact multiple of `block_size_for_players(p)`
+/// so `bayes_worker`'s duplicate-deal block-alignment invariant is ALWAYS satisfied
+/// (e.g., `LLLab`'s `36g` preset aligns to `40` for 5P where `bsz = 5`).
+#[inline]
+const fn cap_for_players(max_cell_n: usize, p: usize) -> usize {
+    let bsz = block_size_for_players(p);
+    let m = if max_cell_n > bsz { max_cell_n } else { bsz };
+    m.div_ceil(bsz) * bsz
+}
+
+#[inline]
+fn cell_match_counts(h: &CellOutput) -> (usize, usize, usize) {
+    let sym = if h.uncertainty.sym_games > 0 {
+        h.uncertainty.sym_games
+    } else {
+        h.row.games_per_match
+    };
+    let ec = if h.uncertainty.ec_games > 0 {
+        h.uncertainty.ec_games
+    } else if h.uncertainty.sym_games == 0 {
+        h.row.games_per_match
+    } else {
+        0
+    };
+    let cp = if h.uncertainty.cp_games > 0 {
+        h.uncertainty.cp_games
+    } else if h.uncertainty.sym_games == 0 {
+        h.row.games_per_match
+    } else {
+        0
+    };
+    (sym, ec, cp)
+}
+
+#[inline]
+fn cell_total_measured_games(h: &CellOutput) -> usize {
+    let (sym, ec, cp) = cell_match_counts(h);
+    if h.row.players == 2 {
+        sym + ec + cp
+    } else {
+        sym + ec
+    }
+}
+
+#[inline]
+fn cell_has_skill_data(h: &CellOutput) -> bool {
+    let (_, ec, cp) = cell_match_counts(h);
+    ec > 0 && cp > 0
+}
+
+#[derive(Debug, Clone)]
+pub struct BayesExploreCliConfig {
+    pub checkpoint: PathBuf,
+    pub model_label: String,
+    pub state_dir: PathBuf,
+    pub sweep_config_path: PathBuf,
+    pub sqlite_path: PathBuf,
+    pub loops_path: PathBuf,
+    pub sweep_status_path: PathBuf,
+    pub cohorts_path: PathBuf,
+    pub wave: u8,
+    pub workers: usize,
+    pub fibers_per_bank: usize,
+    pub max_iterations: u64,
+    pub max_games: u64,
+    pub mc_draws: usize,
+    pub continuous: bool,
+    pub dry_run: bool,
+    pub load_wal_in_dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConvergencePoint {
+    iteration: u64,
+    cumulative_games: u64,
+    measured_configs: usize,
+    pareto_hypervolume: f64,
+    top_eb5: f64,
+    top_joint5: f64,
+    top_joint5_ci90: [f64; 2],
+    frontier_width_mean: f64,
+    timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BggGradVec {
+    turns: f64,
+    sd_plus_draw: f64,
+    unclamp_loss: f64,
+    void_live: f64,
+    ded: f64,
+    max_fizzle: f64,
+    dead_ends: f64,
+    voids: f64,
+    skill_lift: f64,
+}
+
+#[derive(Debug, Clone)]
+struct PosteriorCell {
+    n: usize,
+    sym_n: usize,
+    ec_n: usize,
+    post_mean: [f64; NUM_METRICS],
+    prior_pm: f64,
+    point_ai: AiCellScore,
+    pm_draws: Vec<f32>,
+    bgg_delta_draws: Vec<f32>,
+    ok_draws: Vec<u8>,
+    pm_mean: f64,
+    se_pm: f64,
+    ci90_pm: [f64; 2],
+    p_ok: f64,
+}
+
+#[derive(Debug, Clone)]
+struct WeightedCellCandidate {
+    cfg: GridConfig,
+    p: usize,
+    p_ok: f64,
+    w_front: f64,
+    w_equal: f64,
+}
+
+struct CfgStat {
+    ci: usize,
+    j_mean: f64,
+    j_sd: f64,
+    j_ci90: [f64; 2],
+    j_ci95: [f64; 2],
+    ai_mean: f64,
+    prior_ai_mean: f64,
+    ai_se: f64,
+    ai_ci90: [f64; 2],
+    ai_ci95: [f64; 2],
+    bgg_ci90: [f64; 2],
+    p_gate_pass: f64,
+    p_pareto: f64,
+    p_top_k: f64,
+    min_cell_n: usize,
+    max_cell_n: usize,
+    total_cell_games: usize,
+    next_target_p: usize,
+}
+
+type JointDrawTuple = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>);
+
+struct SnapshotPlan {
+    is_lazy_mode: bool,
+    frontier_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>>,
+    measured_equal_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>>,
+    all_exact_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>>,
+    unmeas_board_count: HashMap<BoardId, usize>,
+    u_eff_by_board: HashMap<BoardId, usize>,
+    avg_unmeas_equal_w: HashMap<BoardId, f64>,
+    measured_keys_by_board: HashMap<BoardId, HashSet<String>>,
+    /// Base `dim x dim` parameter covariance from the hierarchical surrogate for Sherman-Morrison
+    /// D-optimal equalization (`x^T Cov_eff x / cost_p`).
+    d_opt_cov: Vec<f64>,
+    d_opt_dim: usize,
+    has_any_eligible: bool,
+}
+
+#[inline]
+fn round_n(x: f64, mult: f64) -> f64 {
+    (x * mult).round() / mult
+}
+
+fn to_telemetry_slice(p: usize, m: &[f64; NUM_METRICS]) -> PlayerCountTelemetrySlice {
+    let lift = (0.5 * m[0] + 0.5 * m[1]).clamp(0.0, 1.0);
+    let skill_wr = 1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * lift;
+    PlayerCountTelemetrySlice {
+        player_count: p,
+        avg_turns: m[4],
+        dead_ends_per_game: m[20],
+        voids_per_game: m[21],
+        sudden_death_rate: m[7] * 0.9,
+        deadlock_or_timeout_rate: m[7] * 0.1,
+        mean_power_fizzle_rate: m[16],
+        skill_win_rate: Some(skill_wr),
+        negative_sting_turn_rate: Some(m[12]),
+        dead_end_dodge_rate_per_100_turns: Some(m[19]),
+        void_rate_when_goal_live_per_100_turns: Some(m[18]),
+    }
+}
+
+fn atomic_write_json_value(out_path: &Path, val: &serde_json::Value) -> Result<()> {
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = out_path.with_extension(format!("tmp.{}", std::process::id()));
+    let body = serde_json::to_string(val)?;
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, out_path)?;
+    Ok(())
+}
+
+fn load_sweep_config_with_mtime(path: &Path) -> Result<(SweepConfig, Option<SystemTime>)> {
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("stat sweep-config at {}", path.display()))?;
+    let mtime = meta.modified().ok();
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("read sweep-config at {}", path.display()))?;
+    let cfg: SweepConfig = serde_json::from_str(&raw)
+        .with_context(|| format!("parse sweep-config JSON at {}", path.display()))?;
+    Ok((cfg, mtime))
+}
+
+fn compute_bgg_gradients(
+    space: &CartesianSpace,
+    deck: &AvatarCohortDeck,
+) -> HashMap<usize, BggGradVec> {
+    let anchor_cfg = space.decode_index(space.boards[0], 0);
+    let anchor_slices: Vec<PlayerCountTelemetrySlice> = PLAYERS
+        .iter()
+        .map(|&p| PlayerCountTelemetrySlice {
+            player_count: p,
+            avg_turns: match p {
+                2 => 35.0,
+                3 => 38.0,
+                4 => 40.0,
+                5 => 42.0,
+                _ => 44.0,
+            },
+            dead_ends_per_game: 1.6,
+            voids_per_game: 2.2,
+            sudden_death_rate: 0.02,
+            deadlock_or_timeout_rate: 0.0,
+            mean_power_fizzle_rate: 0.03,
+            skill_win_rate: Some(1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * 0.65),
+            negative_sting_turn_rate: Some(0.09),
+            dead_end_dodge_rate_per_100_turns: Some(0.15),
+            void_rate_when_goal_live_per_100_turns: Some(0.75),
+        })
+        .collect();
+
+    let base_score = evaluate_single_permutation(
+        &AudienceInput {
+            permutation_id: "a0",
+            label: "a0",
+            ruleset: &anchor_cfg.ruleset,
+            slices: &anchor_slices,
+        },
+        deck,
+    )
+    .coalition;
+
+    let mut out = HashMap::new();
+    for (pi, &p) in PLAYERS.iter().enumerate() {
+        let eval_delta = |delta: f64, mut_fn: fn(&mut PlayerCountTelemetrySlice, f64)| -> f64 {
+            let mut pert = anchor_slices.clone();
+            mut_fn(&mut pert[pi], delta);
+            let s = evaluate_single_permutation(
+                &AudienceInput {
+                    permutation_id: "p",
+                    label: "p",
+                    ruleset: &anchor_cfg.ruleset,
+                    slices: &pert,
+                },
+                deck,
+            )
+            .coalition;
+            (s - base_score) / delta
+        };
+
+        out.insert(
+            p,
+            BggGradVec {
+                turns: eval_delta(4.0, |s, d| s.avg_turns += d),
+                sd_plus_draw: eval_delta(0.05, |s, d| {
+                    s.sudden_death_rate += d * 0.9;
+                    s.deadlock_or_timeout_rate += d * 0.1;
+                }),
+                unclamp_loss: eval_delta(0.04, |s, d| {
+                    s.negative_sting_turn_rate =
+                        Some(s.negative_sting_turn_rate.unwrap_or(0.0) + d);
+                }),
+                void_live: eval_delta(0.35, |s, d| {
+                    s.void_rate_when_goal_live_per_100_turns =
+                        Some(s.void_rate_when_goal_live_per_100_turns.unwrap_or(0.0) + d);
+                }),
+                ded: eval_delta(0.35, |s, d| {
+                    s.dead_end_dodge_rate_per_100_turns =
+                        Some(s.dead_end_dodge_rate_per_100_turns.unwrap_or(0.0) + d);
+                }),
+                max_fizzle: eval_delta(0.03, |s, d| s.mean_power_fizzle_rate += d),
+                dead_ends: eval_delta(0.6, |s, d| s.dead_ends_per_game += d),
+                voids: eval_delta(0.6, |s, d| s.voids_per_game += d),
+                skill_lift: eval_delta(0.08, |s, d| {
+                    let cur = s.skill_win_rate.unwrap_or(0.5);
+                    let lift_scale = 1.0 - 1.0 / (s.player_count as f64);
+                    s.skill_win_rate = Some((cur + lift_scale * d).clamp(0.0, 1.0));
+                }),
+            },
+        );
+    }
+    out
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn run_bayes_explore(cfg: &BayesExploreCliConfig) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("build tokio current_thread runtime")?;
+    rt.block_on(run_bayes_explore_async(cfg))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
+    let deck_raw = std::fs::read_to_string(&cfg.cohorts_path)
+        .with_context(|| format!("read avatar cohorts from {}", cfg.cohorts_path.display()))?;
+    let cohort_deck: AvatarCohortDeck =
+        serde_json::from_str(&deck_raw).context("parse avatar-cohorts.json")?;
+    let cohort_ids: Vec<String> = cohort_deck
+        .cohorts
+        .iter()
+        .map(|c| c.cohort_id.clone())
+        .collect();
+
+    let (mut sweep_cfg, mut sweep_mtime) = load_sweep_config_with_mtime(&cfg.sweep_config_path)?;
+    let mut space = CartesianSpace::from_sweep_config(sweep_cfg.clone()).map_err(|e| anyhow!(e))?;
+    let mut board_weights = space.board_weights();
+    let mut last_config_warning: Option<String> = None;
+
+    eprintln!(
+        "[rust-bayes-explore] Loaded sweep-config ({}): {} Cartesian configs ({}, dim={}, boards={}) | cap N<={} | alpha={:.2}",
+        sweep_cfg.updated_at,
+        space.total_configs,
+        if space.total_configs > EXACT_ENUM_THRESHOLD {
+            "LAZY"
+        } else {
+            "EXACT"
+        },
+        space.feature_plan.dim,
+        space
+            .boards
+            .iter()
+            .map(|b| b.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        sweep_cfg.sampler.max_cell_n,
+        sweep_cfg.sampler.frontier_alpha
+    );
+
+    // Semantic WAL lookup: reuses cells across overlapping target ladders & config edits.
+    // Compares total measured games across (sym, ec, cp) + pol0 tie-breaker so a Sym-only scout
+    // can NEVER overwrite a richer full-skill cell!
+    let mut measured: HashMap<String, CellOutput> = HashMap::new();
+    let record_cell = |map: &mut HashMap<String, CellOutput>, c: CellOutput| {
+        let sk = semantic_cell_key(&c.row.axes, c.row.players, c.row.target);
+        let replace = map.get(&sk).is_none_or(|prev| {
+            (cell_total_measured_games(&c), c.uncertainty.pol0_games)
+                >= (cell_total_measured_games(prev), prev.uncertainty.pol0_games)
+        });
+        if replace {
+            map.insert(sk, c);
+        }
+    };
+
+    let mut carry_over_by_board: HashMap<BoardId, Vec<String>> =
+        BoardId::ALL.into_iter().map(|b| (b, Vec::new())).collect();
+
+    let mut total_games: u64 = 0;
+    let mut total_leaves: u64 = 0;
+    let mut last_evals_per_sec: f64 = 0.0;
+    let mut last_games_per_sec: f64 = 0.0;
+    let mut last_batch_summary = "Initializing".to_owned();
+    let mut iteration: u64 = 0;
+    let mut batches_since_ckpt: u64 = 0;
+
+    // Load existing loops.json preserving Loops 0..4 verbatim
+    let mut raw_other_loops: Vec<serde_json::Value> = Vec::new();
+    let mut convergence_history: Vec<ConvergencePoint> = Vec::new();
+    if cfg.loops_path.exists()
+        && let Ok(text) = std::fs::read_to_string(&cfg.loops_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(arr) = val.get("loops").and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if item.get("loop").and_then(serde_json::Value::as_u64) == Some(5) {
+                if let Some(ch) = item.get("convergenceHistory")
+                    && let Ok(pts) = serde_json::from_value::<Vec<ConvergencePoint>>(ch.clone())
+                {
+                    let mut by_iter: HashMap<u64, ConvergencePoint> = HashMap::new();
+                    for pt in pts {
+                        by_iter.insert(pt.iteration, pt);
+                    }
+                    let mut deduped: Vec<ConvergencePoint> = by_iter.into_values().collect();
+                    deduped.sort_by_key(|p| p.iteration);
+                    convergence_history = deduped;
+                }
+            } else {
+                raw_other_loops.push(item.clone());
+            }
+        }
+    }
+
+    if cfg.dry_run {
+        for ext in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{ext}", cfg.sqlite_path.display()));
+            if p.exists() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
+
+    let mut engine: Option<BayesWorkerEngine> = None;
+    if cfg.dry_run {
+        if cfg.load_wal_in_dry_run && cfg.state_dir.exists() {
+            let (b_id, tg, tl, cells) = load_persisted_cells_readonly(&cfg.state_dir, cfg.wave);
+            iteration = b_id;
+            total_games = tg;
+            total_leaves = tl;
+            for c in cells {
+                record_cell(&mut measured, c);
+            }
+            last_batch_summary = format!(
+                "Dry-run loaded {} WAL cells ({total_games} games, iter {iteration})",
+                measured.len()
+            );
+            eprintln!("[rust-bayes-explore] {last_batch_summary}");
+        }
+    } else {
+        let net = load_fast_net_from_checkpoint(&cfg.checkpoint);
+        let eng = BayesWorkerEngine::new(
+            &net,
+            &cfg.state_dir,
+            cfg.wave,
+            cfg.workers,
+            cfg.fibers_per_bank,
+        );
+        let ready = eng.ready_response();
+        iteration = ready.batch_id;
+        total_games = ready.total_games_run;
+        total_leaves = ready.total_leaves_run;
+        for c in ready.cells {
+            record_cell(&mut measured, c);
+        }
+        last_batch_summary = format!(
+            "Resumed {} WAL cells ({total_games} games, iter {iteration})",
+            measured.len()
+        );
+        eprintln!(
+            "[rust-bayes-explore] In-process Metal engine ready in {:.1}s — {last_batch_summary}",
+            ready.wall_sec
+        );
+        engine = Some(eng);
+    }
+
+    let bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck);
+
+    let maybe_reload = |sweep_cfg: &mut SweepConfig,
+                        sweep_mtime: &mut Option<SystemTime>,
+                        space: &mut CartesianSpace,
+                        board_weights: &mut HashMap<BoardId, f64>,
+                        last_warn: &mut Option<String>|
+     -> bool {
+        let Ok(meta) = std::fs::metadata(&cfg.sweep_config_path) else {
+            return false;
+        };
+        let cur_mtime = meta.modified().ok();
+        if cur_mtime == *sweep_mtime {
+            return false;
+        }
+        match load_sweep_config_with_mtime(&cfg.sweep_config_path).and_then(|(next_cfg, mt)| {
+            let next_space =
+                CartesianSpace::from_sweep_config(next_cfg.clone()).map_err(|e| anyhow!(e))?;
+            Ok((next_cfg, mt, next_space))
+        }) {
+            Ok((next_cfg, mt, next_space)) => {
+                *board_weights = next_space.board_weights();
+                *sweep_cfg = next_cfg;
+                *sweep_mtime = mt;
+                *space = next_space;
+                *last_warn = None;
+                eprintln!(
+                    "[rust-bayes-explore] Hot-reloaded sweep-config ({}): {} Cartesian configs (dim={}, cap={})",
+                    sweep_cfg.updated_at,
+                    space.total_configs,
+                    space.feature_plan.dim,
+                    sweep_cfg.sampler.max_cell_n
+                );
+                true
+            }
+            Err(err) => {
+                *last_warn = Some(format!("Rejected invalid sweep-config edit: {err}"));
+                *sweep_mtime = cur_mtime;
+                eprintln!(
+                    "[rust-bayes-explore] {}",
+                    last_warn.as_deref().unwrap_or("")
+                );
+                false
+            }
+        }
+    };
+
+    // Snapshot & posterior computation
+    #[allow(
+        clippy::items_after_statements,
+        clippy::too_many_arguments,
+        clippy::if_not_else
+    )]
+    async fn compute_and_publish(
+        status: &str,
+        cfg: &BayesExploreCliConfig,
+        sweep_cfg: &SweepConfig,
+        space: &CartesianSpace,
+        board_weights: &HashMap<BoardId, f64>,
+        measured: &HashMap<String, CellOutput>,
+        carry_over_by_board: &mut HashMap<BoardId, Vec<String>>,
+        cohort_deck: &AvatarCohortDeck,
+        cohort_ids: &[String],
+        bgg_grad_by_p: &HashMap<usize, BggGradVec>,
+        sqlite_writer: &mut SweepSqliteWriter,
+        raw_other_loops: &[serde_json::Value],
+        convergence_history: &mut Vec<ConvergencePoint>,
+        iteration: u64,
+        total_games: u64,
+        total_leaves: u64,
+        last_evals_per_sec: f64,
+        last_games_per_sec: f64,
+        last_batch_summary: &str,
+        last_config_warning: Option<&str>,
+        batches_since_ckpt: &mut u64,
+    ) -> Result<SnapshotPlan> {
+        let t_snap = Instant::now();
+        let total_cartesian = space.total_configs;
+        let is_lazy_mode = total_cartesian > EXACT_ENUM_THRESHOLD;
+        let fp = &space.feature_plan;
+        let max_cell_n = sweep_cfg.sampler.max_cell_n;
+        let active_boards = &space.boards;
+        let mut pool_rng = Mulberry32::new(
+            0x27d4_eb2fu32 ^ ((iteration.wrapping_add(1) as u32).wrapping_mul(2_246_822_519)),
+        );
+
+        let lookup_measured = |c: &GridConfig, p: usize| -> Option<&CellOutput> {
+            measured.get(&semantic_cell_key(&c.axes, p, c.targets_by_p[p]))
+        };
+
+        // 1. Build Active Evaluation Pool
+        let mut pool_map: HashMap<String, GridConfig> = HashMap::new();
+        let mut pool_keys_set: HashSet<String> = HashSet::new();
+        let mut measured_keys_by_board: HashMap<BoardId, HashSet<String>> = BoardId::ALL
+            .into_iter()
+            .map(|b| (b, HashSet::new()))
+            .collect();
+
+        if !is_lazy_mode {
+            for c in space.enumerate_all() {
+                for &p in &PLAYERS {
+                    if lookup_measured(&c, p).is_some_and(|h| h.row.games_per_match > 0) {
+                        if let Some(s) = measured_keys_by_board.get_mut(&c.board) {
+                            s.insert(c.key.clone());
+                        }
+                        break;
+                    }
+                }
+                pool_keys_set.insert(c.key.clone());
+                pool_map.insert(c.key.clone(), c);
+            }
+        } else {
+            let active_measured =
+                space.find_active_measured_configs(measured.values().map(|c| &c.row));
+            for c in &active_measured {
+                if let Some(s) = measured_keys_by_board.get_mut(&c.board) {
+                    s.insert(c.key.clone());
+                }
+                pool_keys_set.insert(c.key.clone());
+                pool_map.insert(c.key.clone(), c.clone());
+            }
+
+            // Carry-over elite pool
+            for &bd in active_boards {
+                if let Some(keys) = carry_over_by_board.get(&bd) {
+                    for k in keys {
+                        if pool_keys_set.contains(k) {
+                            continue;
+                        }
+                        if let Some(parsed) = space.parse_active_key(k)
+                            && parsed.board == bd
+                        {
+                            pool_keys_set.insert(parsed.key.clone());
+                            pool_map.insert(parsed.key.clone(), parsed);
+                        }
+                    }
+                }
+            }
+
+            // 1-edit neighbors of Top-24 measured leaders per board
+            for &bd in active_boards {
+                let mut bd_meas: Vec<(&GridConfig, f64)> = active_measured
+                    .iter()
+                    .filter(|c| c.board == bd)
+                    .map(|c| {
+                        let mut sum = 0.0f64;
+                        let mut cnt = 0usize;
+                        for &p in &PLAYERS {
+                            if let Some(h) = lookup_measured(c, p)
+                                && cell_has_skill_data(h)
+                            {
+                                sum += f64::from(h.row.pareto_mean);
+                                cnt += 1;
+                            }
+                        }
+                        (c, if cnt > 0 { sum / (cnt as f64) } else { 0.0 })
+                    })
+                    .collect();
+                bd_meas.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let mut added = 0usize;
+                'nb_outer: for (leader, _) in bd_meas.into_iter().take(NEIGHBOR_LEADERS_PER_BOARD) {
+                    for nb in space.one_edit_neighbors(leader) {
+                        if added >= NEIGHBOR_CAP_PER_BOARD {
+                            break 'nb_outer;
+                        }
+                        if pool_keys_set.insert(nb.key.clone()) {
+                            pool_map.insert(nb.key.clone(), nb);
+                            added += 1;
+                        }
+                    }
+                }
+            }
+
+            // Fresh stratified random probe
+            for &bd in active_boards {
+                let bw = board_weights.get(&bd).copied().unwrap_or(0.25);
+                let probe_target = ((PROBE_TOTAL_BUDGET as f64 * bw).round() as usize).max(80);
+                let mut added = 0usize;
+                while added < probe_target {
+                    let Some(c) = space.sample_unmeasured(bd, &pool_keys_set, &mut pool_rng) else {
+                        break;
+                    };
+                    pool_keys_set.insert(c.key.clone());
+                    pool_map.insert(c.key.clone(), c);
+                    added += 1;
+                }
+            }
+        }
+
+        let mut pool: Vec<GridConfig> = pool_map.into_values().collect();
+        pool.sort_by(|a, b| a.key.cmp(&b.key));
+        for (i, c) in pool.iter_mut().enumerate() {
+            c.idx = i;
+        }
+
+        // 2. Full-WAL Two-Regime Hierarchical Pooled Ridge + CRN Control Variates + Margin Co-Kriging
+        // Structural fix: train on ALL measured WAL cells (`measured.values()`), NEVER only `pool`,
+        // matching each cell against `space.active_ladders` so training features live in the EXACT
+        // same feature basis as `GridConfig.sparse` (with exact per-cell target fallback for historical cells).
+        let all_wal_cells: Vec<&CellOutput> = measured
+            .values()
+            .filter(|h| h.uncertainty.sym_games > 0 || h.row.games_per_match > 0)
+            .collect();
+        let crn_cv = fit_crn_control_variates(&all_wal_cells);
+
+        let single_fixed_targets: Option<[i16; 7]> =
+            if !fp.use_cont_target && space.active_ladders.len() == 1 {
+                let lad = &space.active_ladders[0];
+                if lad.mode == "fixed" {
+                    Some(resolve_targets("", "", lad))
+                } else {
+                    let first = resolve_targets(
+                        &space.turns[0],
+                        &space.hazard_void_pairs[0].hazards,
+                        lad,
+                    );
+                    let all_same = space.turns.iter().all(|to| {
+                        space
+                            .hazard_void_pairs
+                            .iter()
+                            .all(|hv| resolve_targets(to, &hv.hazards, lad) == first)
+                    });
+                    all_same.then_some(first)
+                }
+            } else {
+                None
+            };
+
+        // Precompute base sparse features, unclamped CV-adjusted metrics, and CV SE scales for EVERY WAL cell once
+        let wal_feats: Vec<(String, SparseRow, [f64; NUM_METRICS], [f64; 4])> = all_wal_cells
+            .par_iter()
+            .map(|h| {
+                let p = h.row.players.clamp(2, 6);
+                let ax = &h.row.axes;
+                let cfg_key = format!(
+                    "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                    ax.board,
+                    ax.turn_order,
+                    ax.hazards,
+                    ax.void_rule,
+                    ax.hazard_move,
+                    ax.luck,
+                    ax.sanctuary_slot,
+                    ax.sanctuary_mode,
+                    ax.command,
+                    ax.know_how_override,
+                    effective_deck_exhaustion(&ax.deck_exhaustion),
+                );
+                // Match active ladder so ladder one-hot & continuous target basis align exactly with `GridConfig.sparse`
+                let matched_ladder = space
+                    .active_ladders
+                    .iter()
+                    .find_map(|lad| {
+                        let t = resolve_targets(&ax.turn_order, &ax.hazards, lad);
+                        let id_match = h.row.id.ends_with(&format!("-{}", lad.id))
+                            || (lad.mode == "auto" && lad.auto_offset == Some(ax.target_offset));
+                        (id_match && t[p] == h.row.target).then_some((lad, t))
+                    })
+                    .or_else(|| {
+                        space.active_ladders.iter().find_map(|lad| {
+                            let t = resolve_targets(&ax.turn_order, &ax.hazards, lad);
+                            (t[p] == h.row.target).then_some((lad, t))
+                        })
+                    });
+                let sp = if let Some((lad, t)) = matched_ladder {
+                    eval_feature_sparse(fp, ax, &t, &lad.id)
+                } else {
+                    eval_feature_sparse_for_cell(fp, ax, p, h.row.target, None)
+                };
+                let mut m = row_to_metrics(&h.row);
+                // Apply unbiased paired-CRN `pol0` MFMC + CRN deal-effect centering WITHOUT intermediate clamping
+                // so WLS ridge inputs remain strictly unbiased (clamping happens only on posterior predictions).
+                let (t_adj, t_sc) = adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
+                let (sd_adj, sd_sc) = adjust_cell_with_crn_cv(m[7], &h.uncertainty, &crn_cv, 1);
+                let (de_adj, de_sc) = adjust_cell_with_crn_cv(m[20], &h.uncertainty, &crn_cv, 2);
+                let (vo_adj, vo_sc) = adjust_cell_with_crn_cv(m[21], &h.uncertainty, &crn_cv, 3);
+                m[4] = t_adj;
+                m[7] = sd_adj;
+                m[20] = de_adj;
+                m[21] = vo_adj;
+                (cfg_key, sp, m, [t_sc, sd_sc, de_sc, vo_sc])
+            })
+            .collect();
+
+        // Fit Rayon-parallel Two-Regime Hierarchical Ridge across all 22 AI metrics!
+        let hier_results: Vec<HierarchicalRidgeResult> = (0..NUM_METRICS)
+            .into_par_iter()
+            .map(|mi| {
+                let mut obs: Vec<PooledObs<'_>> = Vec::with_capacity(all_wal_cells.len());
+                for (i, h) in all_wal_cells.iter().enumerate() {
+                    let p = h.row.players.clamp(2, 6);
+                    let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
+                    if !se.is_finite() {
+                        continue;
+                    }
+                    if let Some(ch) = match mi {
+                        4 => Some(0),
+                        7 => Some(1),
+                        20 => Some(2),
+                        21 => Some(3),
+                        _ => None,
+                    } {
+                        se = (se * wal_feats[i].3[ch]).max(1e-4);
+                    }
+                    obs.push(PooledObs {
+                        config_key: &wal_feats[i].0,
+                        base_row: &wal_feats[i].1,
+                        players: p,
+                        target: h.row.target,
+                        y: wal_feats[i].2[mi],
+                        se,
+                    });
+                }
+                fit_hierarchical_ridge_and_project(
+                    &obs,
+                    fp,
+                    METRIC_BASE_PRIOR_SD[mi],
+                    METRIC_DEFAULTS[mi],
+                    single_fixed_targets,
+                )
+            })
+            .collect();
+
+        // Auxiliary Continuous Score-Margin Hierarchical Models (ec_margin & cp_margin) + empirical residual rho
+        let fit_margin_aux = |is_ec: bool| -> (HierarchicalRidgeResult, f64) {
+            let gap_mi = usize::from(!is_ec);
+            let mut obs: Vec<PooledObs<'_>> = Vec::new();
+            let mut sum_gm = 0.0;
+            let mut sum_gg = 0.0;
+            let mut sum_mm = 0.0;
+            let mut pair_cnt = 0usize;
+            for (i, h) in all_wal_cells.iter().enumerate() {
+                let p = h.row.players.clamp(2, 6);
+                let (m_opt, m_se_opt) = if is_ec {
+                    (h.uncertainty.ec_margin_mean, h.uncertainty.ec_margin_se)
+                } else {
+                    (h.uncertainty.cp_margin_mean, h.uncertainty.cp_margin_se)
+                };
+                if let Some(mv) = m_opt
+                    && mv.is_finite()
+                {
+                    let blocks = if is_ec {
+                        h.uncertainty.ec_block_count
+                    } else {
+                        h.uncertainty.cp_block_count
+                    };
+                    let se = crate::bayes_surrogate::empirical_bayes_block_se(
+                        m_se_opt,
+                        blocks.max(1),
+                        0.28,
+                        0.01,
+                    );
+                    obs.push(PooledObs {
+                        config_key: &wal_feats[i].0,
+                        base_row: &wal_feats[i].1,
+                        players: p,
+                        target: h.row.target,
+                        y: mv,
+                        se,
+                    });
+                }
+            }
+            let aux =
+                fit_hierarchical_ridge_and_project(&obs, fp, 0.25, 0.0, single_fixed_targets);
+            if obs.len() >= 12 {
+                for (i, h) in all_wal_cells.iter().enumerate() {
+                    let p = h.row.players.clamp(2, 6);
+                    let pi = p - 2;
+                    let m_opt = if is_ec {
+                        h.uncertainty.ec_margin_mean
+                    } else {
+                        h.uncertainty.cp_margin_mean
+                    };
+                    let g_se = sampling_se_for_metric(gap_mi, &h.uncertainty, p);
+                    if let Some(mv) = m_opt
+                        && mv.is_finite()
+                        && g_se.is_finite()
+                    {
+                        let (pred_g, _) =
+                            predict_ridge_sparse(&hier_results[gap_mi].per_p_fits[pi], &wal_feats[i].1);
+                        let (pred_m, _) = predict_ridge_sparse(&aux.per_p_fits[pi], &wal_feats[i].1);
+                        let rg = wal_feats[i].2[gap_mi] - pred_g;
+                        let rm = mv - pred_m;
+                        sum_gm += rg * rm;
+                        sum_gg += rg * rg;
+                        sum_mm += rm * rm;
+                        pair_cnt += 1;
+                    }
+                }
+            }
+            let rho = if pair_cnt >= 12 && sum_gg > 1e-8 && sum_mm > 1e-8 {
+                let raw_r = (sum_gm / (sum_gg * sum_mm).sqrt()).clamp(0.0, 0.92);
+                let shrink = (pair_cnt as f64) / ((pair_cnt as f64) + 16.0);
+                shrink * raw_r
+            } else {
+                0.0
+            };
+            (aux, rho)
+        };
+        let (ec_margin_aux, ec_margin_rho) = fit_margin_aux(true);
+        let (cp_margin_aux, cp_margin_rho) = fit_margin_aux(false);
+
+        let mut surrogate_rows: Vec<SqliteSurrogateRow> = Vec::with_capacity(140);
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            for mi in 0..NUM_METRICS {
+                let fit = &hier_results[mi].per_p_fits[pi];
+                let gm = hier_results[mi].grand_by_p[pi];
+                surrogate_rows.push(SqliteSurrogateRow {
+                    players: p as i32,
+                    metric: METRIC_NAMES[mi].to_owned(),
+                    dim: fit.dim as i32,
+                    n_obs: fit.n_obs as i32,
+                    tau2: fit.tau2,
+                    grand_mean: gm,
+                    beta_f32: pack_beta_f32(&fit.beta),
+                    cov_upper_f32: Some(pack_cov_upper_f32(&fit.cov_beta, fit.dim)),
+                });
+            }
+        }
+
+        // Build D-optimal equalization covariance matrix (normalized average of `exp_minus_clb` & `turns` 4P cov)
+        let d_opt_dim = fp.dim;
+        let mut d_opt_cov = vec![0.0f64; d_opt_dim * d_opt_dim];
+        let cov_ec = &hier_results[0].per_p_fits[2].cov_beta;
+        let cov_tr = &hier_results[4].per_p_fits[2].cov_beta;
+        let scale_ec = 1.0 / (METRIC_BASE_PRIOR_SD[0] * METRIC_BASE_PRIOR_SD[0]);
+        let scale_tr = 1.0 / (METRIC_BASE_PRIOR_SD[4] * METRIC_BASE_PRIOR_SD[4]);
+        for k in 0..(d_opt_dim * d_opt_dim) {
+            d_opt_cov[k] = 0.6 * cov_ec[k] * scale_ec + 0.4 * cov_tr[k] * scale_tr;
+        }
+
+        // 3. Parallel 5x5 Multi-Output Co-Kriging Posterior + Correlated 5-Vector Cholesky MC Draws
+        let s_draws = cfg.mc_draws.min(if pool.len() <= 4500 {
+            120
+        } else if pool.len() <= 10000 {
+            64
+        } else {
+            32
+        });
+
+        let post_and_slices: Vec<([PosteriorCell; 5], Vec<PlayerCountTelemetrySlice>)> = pool
+            .par_iter()
+            .enumerate()
+            .map(|(ci, c)| {
+                let seed = 0x9e37_79b9u32
+                    ^ ((iteration as u32).wrapping_mul(2_654_435_761))
+                    ^ ((ci as u32).wrapping_mul(0x85eb_ca6b));
+                let mut randn = NormalSampler::new(seed);
+
+                // Collect measurements across all 5 player counts for config `c`
+                let hits: [Option<&CellOutput>; 5] = [
+                    lookup_measured(c, 2),
+                    lookup_measured(c, 3),
+                    lookup_measured(c, 4),
+                    lookup_measured(c, 5),
+                    lookup_measured(c, 6),
+                ];
+                let obs_m_by_p: [Option<([f64; NUM_METRICS], [f64; 4])>; 5] =
+                    std::array::from_fn(|pi| {
+                        hits[pi].map(|h| {
+                            let mut m = row_to_metrics(&h.row);
+                            let (t_adj, t_sc) =
+                                adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
+                            let (sd_adj, sd_sc) =
+                                adjust_cell_with_crn_cv(m[7], &h.uncertainty, &crn_cv, 1);
+                            let (de_adj, de_sc) =
+                                adjust_cell_with_crn_cv(m[20], &h.uncertainty, &crn_cv, 2);
+                            let (vo_adj, vo_sc) =
+                                adjust_cell_with_crn_cv(m[21], &h.uncertainty, &crn_cv, 3);
+                            // Keep CV-adjusted observations unclamped into 5x5 Co-Kriging (unbiased);
+                            // posterior means and MC draws are clamped downstream.
+                            m[4] = t_adj;
+                            m[7] = sd_adj;
+                            m[20] = de_adj;
+                            m[21] = vo_adj;
+                            (m, [t_sc, sd_sc, de_sc, vo_sc])
+                        })
+                    });
+
+                let mut prior_vecs = [[0.0f64; NUM_METRICS]; 5];
+                let mut post_means = [[0.0f64; NUM_METRICS]; 5];
+                let mut chol_factors = [[[0.0f64; 5]; 5]; NUM_METRICS];
+
+                // For each metric `mi`, run joint 5x5 Co-Kriging conditioning across p = 2..=6!
+                for mi in 0..NUM_METRICS {
+                    let (lo, hi) = METRIC_BOUNDS[mi];
+                    let hr = &hier_results[mi];
+                    let mut mu_5 = [0.0f64; 5];
+                    let mut epi_5 = [0.0f64; 5];
+                    for pi in 0..5 {
+                        let fit = &hr.per_p_fits[pi];
+                        let (pr_mean, pr_var) = if fit.n_obs >= 12 {
+                            predict_ridge_sparse(fit, &c.sparse)
+                        } else {
+                            (
+                                hr.grand_by_p[pi],
+                                METRIC_BASE_PRIOR_SD[mi] * METRIC_BASE_PRIOR_SD[mi],
+                            )
+                        };
+                        mu_5[pi] = pr_mean.clamp(lo, hi);
+                        prior_vecs[pi][mi] = mu_5[pi];
+                        epi_5[pi] = (pr_var - fit.tau2).max(0.0);
+                    }
+                    // Prior 5x5 covariance = Sigma_tau + shared epistemic ridge variance
+                    let mut sigma_5 = hr.sigma_tau;
+                    for a in 0..5 {
+                        sigma_5[a][a] += epi_5[a];
+                        for b in (a + 1)..5 {
+                            let r_epi = if a == 0 { 0.35 } else { 0.75 };
+                            let e_ab = r_epi * (epi_5[a] * epi_5[b]).sqrt();
+                            sigma_5[a][b] += e_ab;
+                            sigma_5[b][a] += e_ab;
+                        }
+                    }
+
+                    let mut obs_5: [Option<f64>; 5] = [None; 5];
+                    let mut obs_var_5 = [f64::INFINITY; 5];
+                    for pi in 0..5 {
+                        let p = PLAYERS[pi];
+                        if let (Some(h), Some((om, se_scales))) = (hits[pi], obs_m_by_p[pi]) {
+                            let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
+                            if se.is_finite() {
+                                if let Some(ch) = match mi {
+                                    4 => Some(0),
+                                    7 => Some(1),
+                                    20 => Some(2),
+                                    21 => Some(3),
+                                    _ => None,
+                                } {
+                                    se = (se * se_scales[ch]).max(1e-4);
+                                }
+                                let mut obs_val = om[mi];
+                                let mut obs_v = (se * se).max(1e-8);
+
+                                // Auxiliary Continuous Score-Margin Bivariate Co-Kriging on skill gaps (`0 = ec`, `1 = cp`)
+                                if (mi == 0 && ec_margin_rho > 0.15)
+                                    || (mi == 1 && cp_margin_rho > 0.15)
+                                {
+                                    let (aux_res, rho_prior, m_opt, m_se_opt, blocks, emp_corr) =
+                                        if mi == 0 {
+                                            (
+                                                &ec_margin_aux,
+                                                ec_margin_rho,
+                                                h.uncertainty.ec_margin_mean,
+                                                h.uncertainty.ec_margin_se,
+                                                h.uncertainty.ec_block_count,
+                                                h.uncertainty.ec_gap_margin_corr,
+                                            )
+                                        } else {
+                                            (
+                                                &cp_margin_aux,
+                                                cp_margin_rho,
+                                                h.uncertainty.cp_margin_mean,
+                                                h.uncertainty.cp_margin_se,
+                                                h.uncertainty.cp_block_count,
+                                                h.uncertainty.cp_gap_margin_corr,
+                                            )
+                                        };
+                                    if let Some(mv) = m_opt
+                                        && mv.is_finite()
+                                        && blocks >= 1
+                                    {
+                                        let (mu_m, var_m) =
+                                            predict_ridge_sparse(&aux_res.per_p_fits[pi], &c.sparse);
+                                        let se_m = crate::bayes_surrogate::empirical_bayes_block_se(
+                                            m_se_opt, blocks, 0.28, 0.01,
+                                        );
+                                        // Shrink within-match block sampling correlation toward 0.82 prior
+                                        // so same-match sampling luck is NEVER double-counted!
+                                        let rho_obs = if let Some(r_emp) = emp_corr
+                                            && r_emp.is_finite()
+                                        {
+                                            let shrink = (blocks as f64) / ((blocks as f64) + 6.0);
+                                            (shrink * r_emp.clamp(0.0, 0.95)
+                                                + (1.0 - shrink) * 0.82)
+                                                .clamp(0.0, 0.95)
+                                        } else {
+                                            0.82
+                                        };
+                                        let (pg, pv) = bivariate_margin_cokriging(
+                                            mu_5[pi],
+                                            sigma_5[pi][pi],
+                                            mu_m,
+                                            var_m,
+                                            rho_prior,
+                                            obs_val,
+                                            obs_v,
+                                            mv,
+                                            se_m * se_m,
+                                            rho_obs,
+                                        );
+                                        // Convert bivariate posterior `(pg, pv)` back into an exact unclamped
+                                        // Gaussian pseudo-observation ONLY when the margin adds genuine precision!
+                                        let prec_prior = 1.0 / sigma_5[pi][pi].max(1e-8);
+                                        let prec_post = 1.0 / pv.max(1e-8);
+                                        let raw_prec_eff = prec_post - prec_prior;
+                                        if raw_prec_eff > (1.0 / obs_v) + 1e-12 {
+                                            obs_val = (prec_post * pg - prec_prior * mu_5[pi])
+                                                / raw_prec_eff;
+                                            obs_v = 1.0 / raw_prec_eff;
+                                        }
+                                    }
+                                }
+
+                                obs_5[pi] = Some(obs_val);
+                                obs_var_5[pi] = obs_v;
+                            }
+                        }
+                    }
+
+                    let (pm_5, pc_5) = cokriging_update_5p(&mu_5, &sigma_5, &obs_5, &obs_var_5);
+                    for pi in 0..5 {
+                        post_means[pi][mi] = pm_5[pi].clamp(lo, hi);
+                    }
+                    chol_factors[mi] = cholesky_5x5(&pc_5);
+                }
+
+                // Draw `s_draws` CORRELATED 5-player metric vectors via exact 5x5 Cholesky factors!
+                let mut pm_draws_5 = vec![vec![0.0f32; s_draws]; 5];
+                let mut bgg_delta_5 = vec![vec![0.0f32; s_draws]; 5];
+                let mut ok_draws_5 = vec![vec![0u8; s_draws]; 5];
+                let mut ok_sums = [0usize; 5];
+
+                for s in 0..s_draws {
+                    let mut tmp_by_p = post_means;
+                    for mi in 0..NUM_METRICS {
+                        let (lo, hi) = METRIC_BOUNDS[mi];
+                        let z = [
+                            randn.sample(),
+                            randn.sample(),
+                            randn.sample(),
+                            randn.sample(),
+                            randn.sample(),
+                        ];
+                        let l = &chol_factors[mi];
+                        for pi in 0..5 {
+                            let mut delta = 0.0;
+                            for k in 0..=pi {
+                                delta += l[pi][k] * z[k];
+                            }
+                            tmp_by_p[pi][mi] = (post_means[pi][mi] + delta).clamp(lo, hi);
+                        }
+                    }
+                    for pi in 0..5 {
+                        let p = PLAYERS[pi];
+                        let g_p = &bgg_grad_by_p[&p];
+                        let sc = score_cell_ai(&tmp_by_p[pi], p);
+                        pm_draws_5[pi][s] = sc.pm as f32;
+                        ok_draws_5[pi][s] = u8::from(sc.ok);
+                        if sc.ok {
+                            ok_sums[pi] += 1;
+                        }
+                        let d_lift = 0.5 * (tmp_by_p[pi][0] - post_means[pi][0])
+                            + 0.5 * (tmp_by_p[pi][1] - post_means[pi][1]);
+                        let bd = g_p.turns * (tmp_by_p[pi][4] - post_means[pi][4])
+                            + g_p.sd_plus_draw * (tmp_by_p[pi][7] - post_means[pi][7])
+                            + g_p.unclamp_loss * (tmp_by_p[pi][12] - post_means[pi][12])
+                            + g_p.void_live * (tmp_by_p[pi][18] - post_means[pi][18])
+                            + g_p.ded * (tmp_by_p[pi][19] - post_means[pi][19])
+                            + g_p.max_fizzle * (tmp_by_p[pi][16] - post_means[pi][16])
+                            + g_p.dead_ends * (tmp_by_p[pi][20] - post_means[pi][20])
+                            + g_p.voids * (tmp_by_p[pi][21] - post_means[pi][21])
+                            + g_p.skill_lift * d_lift;
+                        bgg_delta_5[pi][s] = bd as f32;
+                    }
+                }
+
+                let mut cells_vec: Vec<PosteriorCell> = Vec::with_capacity(5);
+                let mut slices: Vec<PlayerCountTelemetrySlice> = Vec::with_capacity(5);
+                for pi in 0..5 {
+                    let p = PLAYERS[pi];
+                    let n = hits[pi].map_or(0, |h| h.row.games_per_match);
+                    let (sym_n, ec_n, _) = hits[pi].map_or((0, 0, 0), cell_match_counts);
+                    let prior_pm = score_cell_ai(&prior_vecs[pi], p).pm;
+                    let point_ai = score_cell_ai(&post_means[pi], p);
+                    let mut sorted_pm: Vec<f64> =
+                        pm_draws_5[pi].iter().map(|&x| f64::from(x)).collect();
+                    sorted_pm.sort_by(f64::total_cmp);
+                    let pm_mean = sorted_pm.iter().sum::<f64>() / (s_draws as f64);
+                    let pm_var = sorted_pm
+                        .iter()
+                        .map(|&x| (x - pm_mean) * (x - pm_mean))
+                        .sum::<f64>()
+                        / ((s_draws.saturating_sub(1).max(1)) as f64);
+                    slices.push(to_telemetry_slice(p, &post_means[pi]));
+                    cells_vec.push(PosteriorCell {
+                        n,
+                        sym_n,
+                        ec_n,
+                        post_mean: post_means[pi],
+                        prior_pm,
+                        point_ai,
+                        pm_draws: std::mem::take(&mut pm_draws_5[pi]),
+                        bgg_delta_draws: std::mem::take(&mut bgg_delta_5[pi]),
+                        ok_draws: std::mem::take(&mut ok_draws_5[pi]),
+                        pm_mean,
+                        se_pm: pm_var.sqrt(),
+                        ci90_pm: [quantile(&sorted_pm, 0.05), quantile(&sorted_pm, 0.95)],
+                        p_ok: (ok_sums[pi] as f64) / (s_draws as f64),
+                    });
+                }
+
+                let arr: [PosteriorCell; 5] = match cells_vec.try_into() {
+                    Ok(a) => a,
+                    Err(_) => unreachable!("5 player counts"),
+                };
+                (arr, slices)
+            })
+            .collect();
+
+        // 4. Parallel exact Audience evaluation per active board + players=0 Audience Ridge Surrogates
+        let mut aud_by_key: HashMap<String, RankedAudienceResult> =
+            HashMap::with_capacity(pool.len());
+        for &bd in active_boards {
+            let bd_indices: Vec<usize> = pool
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| (c.board == bd).then_some(i))
+                .collect();
+            if bd_indices.is_empty() {
+                continue;
+            }
+            let inputs: Vec<AudienceInput<'_>> = bd_indices
+                .iter()
+                .map(|&i| AudienceInput {
+                    permutation_id: &pool[i].key,
+                    label: &pool[i].label,
+                    ruleset: &pool[i].ruleset,
+                    slices: &post_and_slices[i].1,
+                })
+                .collect();
+            for r in rank_permutations_on_audience_pareto_frontier(&inputs, cohort_deck) {
+                aud_by_key.insert(r.permutation_id.clone(), r);
+            }
+        }
+
+        // Fit players=0 Audience ridge surrogates on entire Active Evaluation Pool (Rayon-parallel!)
+        let aud_sparse_refs: Vec<&crate::bayes_surrogate::SparseRow> =
+            pool.iter().map(|c| &c.sparse).collect();
+        let aud_csr = pack_csr_matrix(&aud_sparse_refs, fp.dim);
+        let aud_ses = vec![0.015f64; pool.len()];
+
+        let mut aud_specs: Vec<(String, f64, Vec<f64>)> =
+            Vec::with_capacity(11 + cohort_ids.len() * 2);
+        let push_aud = |specs: &mut Vec<(String, f64, Vec<f64>)>,
+                        name: String,
+                        sd: f64,
+                        f: &dyn Fn(&RankedAudienceResult) -> f64| {
+            let ys: Vec<f64> = pool.iter().map(|c| f(&aud_by_key[&c.key])).collect();
+            specs.push((name, sd, ys));
+        };
+        push_aud(&mut aud_specs, "aud:coalition".to_owned(), 0.6, &|r| {
+            r.coalition
+        });
+        push_aud(&mut aud_specs, "aud:coreBgg".to_owned(), 0.6, &|r| {
+            r.core_bgg
+        });
+        push_aud(&mut aud_specs, "aud:addrBgg".to_owned(), 0.6, &|r| {
+            r.addr_bgg
+        });
+        push_aud(&mut aud_specs, "aud:buyerBgg".to_owned(), 0.6, &|r| {
+            r.buyer_bgg
+        });
+        push_aud(&mut aud_specs, "aud:churnPct".to_owned(), 6.0, &|r| {
+            r.churn_pct
+        });
+        push_aud(&mut aud_specs, "aud:strategy24p".to_owned(), 0.6, &|r| {
+            r.strategy_24p
+        });
+        push_aud(&mut aud_specs, "aud:social46p".to_owned(), 0.6, &|r| {
+            r.social_46p
+        });
+        push_aud(&mut aud_specs, "aud:lossAversion".to_owned(), 0.15, &|r| {
+            r.loss_aversion
+        });
+        push_aud(&mut aud_specs, "aud:teachMin".to_owned(), 2.0, &|r| {
+            r.teach_min
+        });
+        push_aud(&mut aud_specs, "aud:weight".to_owned(), 0.5, &|r| r.weight);
+        push_aud(&mut aud_specs, "aud:playTimeMin".to_owned(), 10.0, &|r| {
+            f64::from(r.play_time_min)
+        });
+        for cid in cohort_ids {
+            let ys_bgg: Vec<f64> = pool
+                .iter()
+                .map(|c| {
+                    aud_by_key[&c.key]
+                        .cohorts
+                        .iter()
+                        .find(|(id, _, _)| id == cid)
+                        .map_or(6.5, |x| x.1)
+                })
+                .collect();
+            aud_specs.push((format!("aud:coh:{cid}:bgg"), 0.7, ys_bgg));
+            let ys_ch: Vec<f64> = pool
+                .iter()
+                .map(|c| {
+                    aud_by_key[&c.key]
+                        .cohorts
+                        .iter()
+                        .find(|(id, _, _)| id == cid)
+                        .map_or(10.0, |x| x.2 * 100.0)
+                })
+                .collect();
+            aud_specs.push((format!("aud:coh:{cid}:churn"), 8.0, ys_ch));
+        }
+
+        let aud_surrogates: Vec<SqliteSurrogateRow> = aud_specs
+            .par_iter()
+            .map(|(name, sd, ys)| {
+                let fit = fit_weighted_ridge_sparse(&aud_csr, ys, &aud_ses, *sd, fp.main_end);
+                let gm = if ys.is_empty() {
+                    0.0
+                } else {
+                    ys.iter().sum::<f64>() / (ys.len() as f64)
+                };
+                SqliteSurrogateRow {
+                    players: 0,
+                    metric: name.clone(),
+                    dim: fit.dim as i32,
+                    n_obs: fit.n_obs as i32,
+                    tau2: fit.tau2,
+                    grand_mean: gm,
+                    beta_f32: pack_beta_f32(&fit.beta),
+                    cov_upper_f32: None,
+                }
+            })
+            .collect();
+        surrogate_rows.extend(aud_surrogates);
+
+        // 5. Correlated Joint5 draws + per-board P(Pareto) and P(Top-4)
+        let joint_draws: Vec<JointDrawTuple> = (0..pool.len())
+            .into_par_iter()
+            .map(|ci| {
+                let cells = &post_and_slices[ci].0;
+                let base_bgg = aud_by_key[&pool[ci].key].coalition;
+                let mut ai5d = vec![0.0f32; s_draws];
+                let mut bggd = vec![0.0f32; s_draws];
+                let mut j5d = vec![0.0f32; s_draws];
+                let mut okd = vec![0u8; s_draws];
+                for s in 0..s_draws {
+                    let mut sum_ai = 0.0f64;
+                    let mut sum_bd = 0.0f64;
+                    let mut all_ok = 1u8;
+                    for pc in cells {
+                        sum_ai += f64::from(pc.pm_draws[s]);
+                        sum_bd += f64::from(pc.bgg_delta_draws[s]);
+                        if pc.ok_draws[s] == 0 {
+                            all_ok = 0;
+                        }
+                    }
+                    let ai5 = sum_ai / 5.0;
+                    let bgg = (base_bgg + sum_bd).clamp(3.0, 9.5);
+                    let bgg_norm = ((bgg - 3.0) * 20.0).clamp(0.0, 100.0);
+                    ai5d[s] = ai5 as f32;
+                    bggd[s] = bgg as f32;
+                    j5d[s] = (0.55 * ai5 + 0.45 * bgg_norm) as f32;
+                    okd[s] = all_ok;
+                }
+                (ai5d, bggd, j5d, okd)
+            })
+            .collect();
+
+        let mut pareto_hits = vec![0u32; pool.len()];
+        let mut top_k_hits = vec![0u32; pool.len()];
+        let mut draw_ranks: Vec<(usize, f32, f32, f32)> = Vec::new();
+        for &bd in active_boards {
+            let bd_idxs: Vec<usize> = pool
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| (c.board == bd).then_some(i))
+                .collect();
+            for s in 0..s_draws {
+                draw_ranks.clear();
+                for &ci in &bd_idxs {
+                    if joint_draws[ci].3[s] == 1 && pool[ci].coherent {
+                        draw_ranks.push((
+                            ci,
+                            joint_draws[ci].2[s],
+                            joint_draws[ci].0[s],
+                            joint_draws[ci].1[s],
+                        ));
+                    }
+                }
+                draw_ranks.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for item in draw_ranks.iter().take(TOP_K_KITS) {
+                    top_k_hits[item.0] += 1;
+                }
+                draw_ranks.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.3.total_cmp(&a.3)));
+                let mut max_bgg = f32::NEG_INFINITY;
+                for item in &draw_ranks {
+                    if item.3 > max_bgg {
+                        pareto_hits[item.0] += 1;
+                        max_bgg = item.3;
+                    }
+                }
+            }
+        }
+
+        let stats_per_cfg: Vec<CfgStat> = (0..pool.len())
+            .into_par_iter()
+            .map(|ci| {
+                let cells = &post_and_slices[ci].0;
+                let mut j_arr: Vec<f64> = joint_draws[ci].2.iter().map(|&x| f64::from(x)).collect();
+                let mut ai_arr: Vec<f64> =
+                    joint_draws[ci].0.iter().map(|&x| f64::from(x)).collect();
+                let mut bgg_arr: Vec<f64> =
+                    joint_draws[ci].1.iter().map(|&x| f64::from(x)).collect();
+                j_arr.sort_by(f64::total_cmp);
+                ai_arr.sort_by(f64::total_cmp);
+                bgg_arr.sort_by(f64::total_cmp);
+
+                let sf = s_draws as f64;
+                let sf_m1 = (s_draws.saturating_sub(1).max(1)) as f64;
+                let j_mean = j_arr.iter().sum::<f64>() / sf;
+                let j_var = j_arr.iter().map(|&x| (x - j_mean).powi(2)).sum::<f64>() / sf_m1;
+                let ai_mean = ai_arr.iter().sum::<f64>() / sf;
+                let ai_var = ai_arr.iter().map(|&x| (x - ai_mean).powi(2)).sum::<f64>() / sf_m1;
+                let prior_ai_mean = cells.iter().map(|c| c.prior_pm).sum::<f64>() / 5.0;
+                let p_gate_pass = joint_draws[ci].3.iter().map(|&x| f64::from(x)).sum::<f64>() / sf;
+
+                let mut min_n = usize::MAX;
+                let mut max_n = 0usize;
+                let mut sum_n = 0usize;
+                let mut next_p = 2usize;
+                let mut best_sc = -1.0f64;
+                for (pi, &p) in PLAYERS.iter().enumerate() {
+                    let pc = &cells[pi];
+                    min_n = min_n.min(pc.n);
+                    max_n = max_n.max(pc.n);
+                    sum_n += pc.n;
+                    if pc.ec_n < cap_for_players(max_cell_n, p) {
+                        let sc =
+                            (pc.se_pm * pc.se_pm) / ((1.0 + (pc.n as f64) / 12.0) * COST_FACTOR[p]);
+                        if sc > best_sc {
+                            best_sc = sc;
+                            next_p = p;
+                        }
+                    }
+                }
+
+                CfgStat {
+                    ci,
+                    j_mean,
+                    j_sd: j_var.sqrt(),
+                    j_ci90: [quantile(&j_arr, 0.05), quantile(&j_arr, 0.95)],
+                    j_ci95: [quantile(&j_arr, 0.025), quantile(&j_arr, 0.975)],
+                    ai_mean,
+                    prior_ai_mean,
+                    ai_se: ai_var.sqrt(),
+                    ai_ci90: [quantile(&ai_arr, 0.05), quantile(&ai_arr, 0.95)],
+                    ai_ci95: [quantile(&ai_arr, 0.025), quantile(&ai_arr, 0.975)],
+                    bgg_ci90: [quantile(&bgg_arr, 0.05), quantile(&bgg_arr, 0.95)],
+                    p_gate_pass,
+                    p_pareto: f64::from(pareto_hits[ci]) / sf,
+                    p_top_k: f64::from(top_k_hits[ci]) / sf,
+                    min_cell_n: min_n,
+                    max_cell_n: max_n,
+                    total_cell_games: sum_n,
+                    next_target_p: next_p,
+                }
+            })
+            .collect();
+
+        // Per-board incumbent 95% LCB
+        let mut lcb_star: HashMap<BoardId, f64> = BoardId::ALL
+            .into_iter()
+            .map(|b| (b, f64::NEG_INFINITY))
+            .collect();
+        for s in &stats_per_cfg {
+            let bd = pool[s.ci].board;
+            if pool[s.ci].coherent && s.p_gate_pass >= 0.8 && s.min_cell_n > 0 {
+                let entry = lcb_star.entry(bd).or_insert(f64::NEG_INFINITY);
+                if s.j_ci95[0] > *entry {
+                    *entry = s.j_ci95[0];
+                }
+            }
+        }
+        for &bd in active_boards {
+            if !lcb_star[&bd].is_finite() {
+                let best_l = stats_per_cfg
+                    .iter()
+                    .filter(|s| pool[s.ci].board == bd)
+                    .map(|s| s.j_ci90[0])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                lcb_star.insert(bd, if best_l.is_finite() { best_l } else { 70.0 });
+            }
+        }
+
+        // 6. Per-cell frontier & tempered equalization weights (with 1.5x 5-count completion boost!)
+        let mut frontier_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>> =
+            BoardId::ALL.into_iter().map(|b| (b, Vec::new())).collect();
+        let mut measured_equal_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>> =
+            BoardId::ALL.into_iter().map(|b| (b, Vec::new())).collect();
+        let mut all_exact_by_board: HashMap<BoardId, Vec<WeightedCellCandidate>> =
+            BoardId::ALL.into_iter().map(|b| (b, Vec::new())).collect();
+        let mut raw_front_by_board: HashMap<BoardId, f64> =
+            BoardId::ALL.into_iter().map(|b| (b, 0.0)).collect();
+        let mut raw_equal_by_board: HashMap<BoardId, f64> =
+            BoardId::ALL.into_iter().map(|b| (b, 0.0)).collect();
+        let mut unmeas_eq_sum: HashMap<BoardId, f64> =
+            BoardId::ALL.into_iter().map(|b| (b, 0.0)).collect();
+        let mut unmeas_eq_cnt: HashMap<BoardId, usize> =
+            BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
+        let mut uncapped_meas_cfgs: HashMap<BoardId, usize> =
+            BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
+
+        let mut cfg_acq_score = vec![0.0f64; pool.len()];
+        let mut cfg_front_score = vec![0.0f64; pool.len()];
+        let mut cfg_equal_score = vec![0.0f64; pool.len()];
+
+        for s in &stats_per_cfg {
+            let c = &pool[s.ci];
+            let bd = c.board;
+            let cells = &post_and_slices[s.ci].0;
+            let is_meas_cfg = s.max_cell_n > 0;
+            let cfg_front = s.p_gate_pass
+                * ((s.j_ci95[1] - lcb_star[&bd] + 0.9).max(0.0)
+                    + 2.0 * s.p_pareto * s.j_sd
+                    + 1.5 * s.p_top_k * s.j_sd);
+            let mut has_uncapped_cell = false;
+            for (pi, &p) in PLAYERS.iter().enumerate() {
+                let pc = &cells[pi];
+                let cap_p = cap_for_players(max_cell_n, p);
+                if pc.ec_n >= cap_p {
+                    continue;
+                }
+                let pruned_scout = pc.sym_n > 0
+                    && pc.ec_n == 0
+                    && pc.p_ok < SYM_SCOUT_GATE_THRESHOLD
+                    && cfg_front <= 0.0;
+                if pruned_scout {
+                    continue;
+                }
+                has_uncapped_cell = true;
+                let se_cost = pc.se_pm.max(0.15) / COST_FACTOR[p];
+                let w_front = cfg_front * se_cost;
+                let depth_decay = 1.0 / (1.0 + (pc.n as f64) / 12.0).powf(1.25);
+                let completion_boost = if is_meas_cfg && pc.n == 0 && s.p_gate_pass >= 0.35 {
+                    1.5
+                } else {
+                    1.0
+                };
+                let w_equal =
+                    depth_decay * se_cost * (0.25 + 0.75 * s.p_gate_pass) * completion_boost;
+
+                *raw_front_by_board.entry(bd).or_insert(0.0) += w_front;
+                *raw_equal_by_board.entry(bd).or_insert(0.0) += w_equal;
+                if !is_meas_cfg {
+                    *unmeas_eq_sum.entry(bd).or_insert(0.0) += w_equal;
+                    *unmeas_eq_cnt.entry(bd).or_insert(0) += 1;
+                }
+                let cand = WeightedCellCandidate {
+                    cfg: c.clone(),
+                    p,
+                    p_ok: pc.p_ok,
+                    w_front,
+                    w_equal,
+                };
+                if let Some(v) = all_exact_by_board.get_mut(&bd) {
+                    v.push(cand.clone());
+                }
+                if w_front > 0.0
+                    && let Some(v) = frontier_by_board.get_mut(&bd)
+                {
+                    v.push(cand.clone());
+                }
+                if is_meas_cfg
+                    && w_equal > 0.0
+                    && let Some(v) = measured_equal_by_board.get_mut(&bd)
+                {
+                    v.push(cand);
+                }
+            }
+            if is_meas_cfg && has_uncapped_cell {
+                *uncapped_meas_cfgs.entry(bd).or_insert(0) += 1;
+            }
+        }
+
+        let alpha = sweep_cfg.sampler.frontier_alpha.clamp(0.0, 1.0);
+        for &bd in active_boards {
+            let rf = raw_front_by_board[&bd];
+            let re = raw_equal_by_board[&bd];
+            let bw = board_weights.get(&bd).copied().unwrap_or(0.25);
+            for cand in &all_exact_by_board[&bd] {
+                let f_norm = if rf > 0.0 { cand.w_front / rf } else { 0.0 };
+                let e_norm = if re > 0.0 { cand.w_equal / re } else { 0.0 };
+                let blended = bw * (alpha * f_norm + (1.0 - alpha) * e_norm);
+                cfg_acq_score[cand.cfg.idx] += blended * 1000.0;
+                cfg_front_score[cand.cfg.idx] += alpha * f_norm;
+                cfg_equal_score[cand.cfg.idx] += (1.0 - alpha) * e_norm;
+            }
+        }
+
+        let mut unmeas_board_count = HashMap::new();
+        let mut u_eff_by_board = HashMap::new();
+        let mut avg_unmeas_equal_w = HashMap::new();
+        let mut has_any_eligible = false;
+        for &bd in active_boards {
+            let m_cnt = measured_keys_by_board[&bd].len();
+            let u_cnt = space.per_board_total.saturating_sub(m_cnt);
+            let u_eff =
+                u_cnt.min(((0.6 * (uncapped_meas_cfgs[&bd] as f64)).round() as usize).max(400));
+            let avg_w = if unmeas_eq_cnt[&bd] > 0 {
+                unmeas_eq_sum[&bd] / (unmeas_eq_cnt[&bd] as f64)
+            } else {
+                1.5
+            };
+            unmeas_board_count.insert(bd, u_cnt);
+            u_eff_by_board.insert(bd, u_eff);
+            avg_unmeas_equal_w.insert(bd, avg_w);
+            if u_cnt > 0 || !all_exact_by_board[&bd].is_empty() {
+                has_any_eligible = true;
+            }
+        }
+
+        // 7. O(M log M) 2D Pareto Sweep on headline board
+        let headline_board = if active_boards.contains(&BoardId::Open) {
+            BoardId::Open
+        } else {
+            active_boards[0]
+        };
+        let mut headline_passing: Vec<&CfgStat> = stats_per_cfg
+            .iter()
+            .filter(|s| {
+                pool[s.ci].board == headline_board && pool[s.ci].coherent && s.p_gate_pass >= 0.5
+            })
+            .collect();
+        headline_passing.sort_by(|a, b| {
+            b.ai_mean.total_cmp(&a.ai_mean).then_with(|| {
+                aud_by_key[&pool[b.ci].key]
+                    .coalition
+                    .total_cmp(&aud_by_key[&pool[a.ci].key].coalition)
+            })
+        });
+        let mut pareto_set: HashSet<usize> = HashSet::new();
+        let mut hv_points: Vec<(f64, f64)> = Vec::new();
+        let mut max_bgg = f64::NEG_INFINITY;
+        for pt in &headline_passing {
+            let bgg = aud_by_key[&pool[pt.ci].key].coalition;
+            if bgg > max_bgg {
+                pareto_set.insert(pt.ci);
+                max_bgg = bgg;
+                hv_points.push((pt.ai_mean, ((bgg - 3.0) * 20.0).clamp(0.0, 100.0)));
+            }
+        }
+        let pareto_hv = compute_hypervolume(&hv_points, 70.0, 70.0);
+
+        // 8. Select rows to persist (ALL measured + Top 2,500 surrogates) & update carry-over elites
+        let measured_stats: Vec<&CfgStat> =
+            stats_per_cfg.iter().filter(|s| s.max_cell_n > 0).collect();
+        let mut unmeasured_stats: Vec<&CfgStat> =
+            stats_per_cfg.iter().filter(|s| s.max_cell_n == 0).collect();
+
+        for &bd in active_boards {
+            let mut bd_u: Vec<&CfgStat> = unmeasured_stats
+                .iter()
+                .copied()
+                .filter(|s| pool[s.ci].board == bd)
+                .collect();
+            bd_u.sort_by(|a, b| {
+                usize::from(pareto_set.contains(&b.ci))
+                    .cmp(&usize::from(pareto_set.contains(&a.ci)))
+                    .then_with(|| {
+                        (b.j_mean + 0.25 * cfg_acq_score[b.ci])
+                            .total_cmp(&(a.j_mean + 0.25 * cfg_acq_score[a.ci]))
+                    })
+            });
+            carry_over_by_board.insert(
+                bd,
+                bd_u.into_iter()
+                    .take(CARRY_OVER_PER_BOARD)
+                    .map(|s| pool[s.ci].key.clone())
+                    .collect(),
+            );
+        }
+
+        if unmeasured_stats.len() > MAX_PERSISTED_SURROGATES {
+            unmeasured_stats.sort_by(|a, b| {
+                usize::from(pareto_set.contains(&b.ci))
+                    .cmp(&usize::from(pareto_set.contains(&a.ci)))
+                    .then_with(|| {
+                        (b.j_mean + 0.2 * cfg_acq_score[b.ci])
+                            .total_cmp(&(a.j_mean + 0.2 * cfg_acq_score[a.ci]))
+                    })
+            });
+            unmeasured_stats.truncate(MAX_PERSISTED_SURROGATES);
+        }
+
+        let mut to_persist: Vec<&CfgStat> =
+            Vec::with_capacity(measured_stats.len() + unmeasured_stats.len());
+        to_persist.extend_from_slice(&measured_stats);
+        to_persist.extend_from_slice(&unmeasured_stats);
+
+        let mut measured_by_board: HashMap<BoardId, usize> =
+            BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
+        let mut total_measured_configs = 0usize;
+        let mut total_measured_cells = 0usize;
+        let mut settled_count = 0usize;
+
+        let mut sqlite_config_rows: Vec<SqliteConfigRow> = Vec::with_capacity(to_persist.len());
+        for s in &to_persist {
+            let c = &pool[s.ci];
+            let cells = &post_and_slices[s.ci].0;
+            let aud = &aud_by_key[&c.key];
+            let is_meas = s.max_cell_n > 0;
+            if is_meas {
+                *measured_by_board.entry(c.board).or_insert(0) += 1;
+                total_measured_configs += 1;
+            }
+            let all_settled = PLAYERS.iter().enumerate().all(|(pi, &p)| {
+                let pc = &cells[pi];
+                pc.ec_n >= cap_for_players(max_cell_n, p)
+                    || (pc.sym_n > 0 && pc.ec_n == 0 && pc.p_ok < SYM_SCOUT_GATE_THRESHOLD)
+            });
+            let bucket = if all_settled {
+                settled_count += 1;
+                "settled"
+            } else if cfg_front_score[s.ci] >= cfg_equal_score[s.ci] && s.p_gate_pass >= 0.4 {
+                "lucb"
+            } else {
+                "coverage"
+            };
+
+            let mut cells_json_vec = Vec::with_capacity(5);
+            let mut raw_sum = 0.0;
+            let mut raw246_sum = 0.0;
+            let mut sk_sum = 0.0;
+            let mut pc_sum = 0.0;
+            let mut ar_sum = 0.0;
+            let mut fr_sum = 0.0;
+            let mut tr_sum = 0.0;
+            let mut p95_max = 0.0f64;
+            let mut sd_sum = 0.0;
+            let mut ls_sum = 0.0;
+            let mut ded_sum = 0.0;
+            let mut vl_sum = 0.0;
+            let mut ok_all = true;
+            let mut n_sum = 0usize;
+
+            for (pi, &p) in PLAYERS.iter().enumerate() {
+                let pc = &cells[pi];
+                let hit = lookup_measured(c, p);
+                if hit.is_some_and(|h| h.row.games_per_match > 0) {
+                    total_measured_cells += 1;
+                }
+                let has_skill = hit.is_some_and(cell_has_skill_data);
+                let pm_v = if has_skill {
+                    hit.map_or(pc.pm_mean, |h| f64::from(h.row.pareto_mean))
+                } else {
+                    pc.pm_mean
+                };
+                let sk_v = if has_skill {
+                    hit.map_or(pc.point_ai.sk, |h| f64::from(h.row.pillar_skill))
+                } else {
+                    pc.point_ai.sk
+                };
+                let pc_v = hit.map_or(pc.point_ai.pc, |h| f64::from(h.row.pillar_pacing));
+                let ar_v = hit.map_or(pc.point_ai.ar, |h| f64::from(h.row.pillar_arc));
+                let fr_v = hit.map_or(pc.point_ai.fr, |h| f64::from(h.row.pillar_fairness));
+                let tr_v = hit.map_or(pc.post_mean[4], |h| f64::from(h.row.avg_turns));
+                let p95_v = hit.map_or(pc.post_mean[5], |h| f64::from(h.row.p95_turns));
+                let sd_v = hit.map_or(pc.post_mean[7], |h| {
+                    f64::from(h.row.sd_rate) + f64::from(h.row.draw_rate)
+                });
+                let ls_v = hit.map_or(pc.post_mean[12], |h| {
+                    f64::from(h.row.unclamped_punished_turn_rate)
+                });
+                let vl_v = hit.map_or(pc.post_mean[18], |h| {
+                    f64::from(h.row.void_rate_when_goal_live)
+                });
+                let de_v = hit.map_or(pc.post_mean[19], |h| f64::from(h.row.dead_end_dodge_rate));
+                let ok_v = if has_skill {
+                    hit.map_or(pc.p_ok >= 0.5, |h| h.row.hard_gate_passed)
+                } else {
+                    pc.p_ok >= 0.5
+                };
+
+                raw_sum += pm_v;
+                if matches!(p, 2 | 4 | 6) {
+                    raw246_sum += pm_v;
+                }
+                sk_sum += sk_v;
+                pc_sum += pc_v;
+                ar_sum += ar_v;
+                fr_sum += fr_v;
+                tr_sum += tr_v;
+                p95_max = p95_max.max(p95_v);
+                sd_sum += sd_v;
+                ls_sum += ls_v;
+                ded_sum += de_v;
+                vl_sum += vl_v;
+                if !ok_v {
+                    ok_all = false;
+                }
+                n_sum += pc.n;
+
+                cells_json_vec.push(serde_json::json!({
+                    "p": p,
+                    "t": c.targets_by_p[p],
+                    "n": pc.n,
+                    "pm": round_n(pm_v, 100.0),
+                    "sk": round_n(sk_v, 10.0),
+                    "pc": round_n(pc_v, 10.0),
+                    "ar": round_n(ar_v, 10.0),
+                    "fr": round_n(fr_v, 10.0),
+                    "tr": round_n(tr_v, 10.0),
+                    "p95": p95_v.round() as i64,
+                    "sd": round_n(sd_v * 100.0, 10.0),
+                    "ls": round_n(ls_v * 100.0, 10.0),
+                    "vl": round_n(vl_v, 100.0),
+                    "de": round_n(de_v, 100.0),
+                    "ok": ok_v,
+                    "se": round_n(pc.se_pm, 100.0),
+                    "ci90": [round_n(pc.ci90_pm[0], 100.0), round_n(pc.ci90_pm[1], 100.0)],
+                    "pOk": round_n(pc.p_ok, 1000.0),
+                }));
+            }
+
+            let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
+            let bgg_norm = ((aud.coalition - 3.0) * 20.0).clamp(0.0, 100.0);
+            let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
+            let avg_n = ((n_sum as f64) / 5.0).round() as i32;
+            let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
+            let ded = round_n(ded_sum / 5.0, 100.0);
+            let teach_min = round_n(aud.teach_min, 100.0);
+
+            let ai_json = serde_json::json!({
+                "raw": round_n(raw_sum / 5.0, 100.0),
+                "raw246": round_n(raw246_sum / 3.0, 100.0),
+                "eb246": round_n(ai246, 100.0),
+                "eb5": round_n(s.ai_mean, 100.0),
+                "se": round_n(s.ai_se, 100.0),
+                "stratumMu0": round_n(s.prior_ai_mean, 100.0),
+                "ci90Lo": round_n(s.ai_ci90[0], 100.0),
+                "ci90Hi": round_n(s.ai_ci90[1], 100.0),
+                "ci95Lo": round_n(s.ai_ci95[0], 100.0),
+                "ci95Hi": round_n(s.ai_ci95[1], 100.0),
+                "pGatePass": round_n(s.p_gate_pass, 1000.0),
+                "avgN": avg_n,
+                "skill": round_n(sk_sum / 5.0, 10.0),
+                "pacing": round_n(pc_sum / 5.0, 10.0),
+                "arc": round_n(ar_sum / 5.0, 10.0),
+                "fairness": round_n(fr_sum / 5.0, 10.0),
+                "turns": round_n(tr_sum / 5.0, 10.0),
+                "p95": p95_max.round() as i64,
+                "sdPct": round_n((sd_sum / 5.0) * 100.0, 10.0),
+                "lossPct": loss_pct,
+                "ded": ded,
+                "vl": round_n(vl_sum / 5.0, 100.0),
+            });
+
+            let audience_summary_json = serde_json::json!({
+                "coalition": round_n(aud.coalition, 10000.0),
+                "bggNorm100": round_n(bgg_norm, 100.0),
+                "coreBgg": round_n(aud.core_bgg, 1000.0),
+                "addrBgg": round_n(aud.addr_bgg, 1000.0),
+                "buyerBgg": round_n(aud.buyer_bgg, 1000.0),
+                "churnPct": round_n(aud.churn_pct, 100.0),
+                "strategy24p": round_n(aud.strategy_24p, 1000.0),
+                "social46p": round_n(aud.social_46p, 1000.0),
+                "lossAversion": round_n(aud.loss_aversion, 1000.0),
+                "teachMin": teach_min,
+                "weight": round_n(aud.weight, 100.0),
+                "playTimeMin": aud.play_time_min,
+                "sweetMaxP": aud.sweet_max_p,
+                "bestAt": aud.best_at,
+                "paretoAudience": aud.pareto_audience,
+            });
+
+            let cohorts_json: Vec<serde_json::Value> = aud
+                .cohorts
+                .iter()
+                .map(|(cid, bgg, ch)| {
+                    serde_json::json!({
+                        "id": cid,
+                        "bgg": round_n(*bgg, 100.0),
+                        "churn": round_n(*ch * 100.0, 10.0),
+                    })
+                })
+                .collect();
+
+            let detail_json = serde_json::json!({
+                "cells": cells_json_vec,
+                "frictions": aud.frictions,
+                "cohorts": cohorts_json,
+                "poll": aud.poll,
+            });
+
+            let bayes_json = serde_json::json!({
+                "source": if is_meas { "measured" } else { "surrogate" },
+                "joint5Mean": round_n(s.j_mean, 100.0),
+                "joint5Sd": round_n(s.j_sd, 100.0),
+                "joint5Ci90": [round_n(s.j_ci90[0], 100.0), round_n(s.j_ci90[1], 100.0)],
+                "joint5Ci95": [round_n(s.j_ci95[0], 100.0), round_n(s.j_ci95[1], 100.0)],
+                "bggCi90": [round_n(s.bgg_ci90[0], 1000.0), round_n(s.bgg_ci90[1], 1000.0)],
+                "pGatePass": round_n(s.p_gate_pass, 1000.0),
+                "pPareto": round_n(s.p_pareto, 1000.0),
+                "pTopK": round_n(s.p_top_k, 1000.0),
+                "acquisitionScore": round_n(cfg_acq_score[s.ci], 1000.0),
+                "acquisitionBucket": bucket,
+                "nextTargetP": s.next_target_p,
+                "minCellN": s.min_cell_n,
+                "maxCellN": s.max_cell_n,
+                "totalGames": s.total_cell_games,
+            });
+
+            let tags: Vec<&str> = if is_meas {
+                if c.board == BoardId::Open {
+                    vec!["v9"]
+                } else {
+                    vec!["v9", c.board.as_str()]
+                }
+            } else {
+                vec!["v9-surrogate"]
+            };
+
+            sqlite_config_rows.push(SqliteConfigRow {
+                key: c.key.clone(),
+                id: c.id.clone(),
+                label: c.label.clone(),
+                board: c.board.as_str().to_owned(),
+                turn_order: c.axes.turn_order.clone(),
+                hazards: c.axes.hazards.clone(),
+                void_rule: c.axes.void_rule.clone(),
+                hazard_move: c.axes.hazard_move.clone(),
+                luck: c.axes.luck.clone(),
+                sanctuary_slot: c.axes.sanctuary_slot.clone(),
+                sanctuary_mode: c.axes.sanctuary_mode.clone(),
+                know_how_override: c.axes.know_how_override.clone(),
+                command: c.axes.command.clone(),
+                deck_exhaustion: effective_deck_exhaustion(&c.axes.deck_exhaustion).to_owned(),
+                target_seg: c.target_seg.clone(),
+                source: if is_meas { "measured" } else { "surrogate" },
+                coherent: i32::from(c.coherent),
+                ok_all: i32::from(ok_all),
+                joint_pareto_std: i32::from(pareto_set.contains(&s.ci)),
+                avg_n,
+                eb246: round_n(ai246, 100.0),
+                eb5: round_n(s.ai_mean, 100.0),
+                raw_ai: round_n(raw_sum / 5.0, 100.0),
+                coalition: round_n(aud.coalition, 10000.0),
+                joint_score: round_n(joint246, 100.0),
+                joint_score_5p: round_n(s.j_mean, 100.0),
+                loss_pct,
+                ded,
+                teach_min,
+                acq_score: round_n(cfg_acq_score[s.ci], 1000.0),
+                tags_json: serde_json::to_string(&tags)?,
+                axes_json: serde_json::to_string(&c.axes)?,
+                ai_json: ai_json.to_string(),
+                audience_summary_json: audience_summary_json.to_string(),
+                bayes_json: bayes_json.to_string(),
+                detail_json: detail_json.to_string(),
+            });
+        }
+
+        let mut ranked_headline: Vec<&CfgStat> = stats_per_cfg
+            .iter()
+            .filter(|s| pool[s.ci].board == headline_board)
+            .collect();
+        ranked_headline.sort_by(|a, b| {
+            usize::from(pool[b.ci].coherent && b.p_gate_pass >= 0.5)
+                .cmp(&usize::from(pool[a.ci].coherent && a.p_gate_pass >= 0.5))
+                .then_with(|| b.j_mean.total_cmp(&a.j_mean))
+        });
+        let best = ranked_headline
+            .first()
+            .copied()
+            .ok_or_else(|| anyhow!("no configs on headline board"))?;
+        let top8 = &ranked_headline[..ranked_headline.len().min(8)];
+        let frontier_width_mean = top8.iter().map(|e| e.j_ci90[1] - e.j_ci90[0]).sum::<f64>()
+            / (top8.len().max(1) as f64);
+        let now_iso = jiff::Timestamp::now().to_string();
+
+        let bayesian_run = serde_json::json!({
+            "status": status,
+            "iteration": iteration,
+            "activeGridSize": total_cartesian,
+            "measuredConfigs": total_measured_configs,
+            "totalGames": total_games,
+            "totalLeaves": total_leaves,
+            "throughputEvalsPerSec": last_evals_per_sec.round() as u64,
+            "paretoHypervolume": round_n(pareto_hv, 100.0),
+            "paretoFrontierCount": pareto_set.len(),
+            "topJoint5": round_n(best.j_mean, 100.0),
+            "topJoint5Ci90": [round_n(best.j_ci90[0], 100.0), round_n(best.j_ci90[1], 100.0)],
+            "topConfigKey": pool[best.ci].key,
+            "acquisitionMix": { "lucbFrac": round_n(alpha, 100.0), "coverageFrac": round_n(1.0 - alpha, 100.0) },
+            "updatedAt": now_iso,
+        });
+
+        let sweep_status = serde_json::json!({
+            "status": if status == "seeding" { "running" } else { status },
+            "configUpdatedAt": sweep_cfg.updated_at,
+            "activeGridSize": total_cartesian,
+            "measuredConfigs": total_measured_configs,
+            "measuredCells": total_measured_cells,
+            "totalCells": total_cartesian * PLAYERS.len(),
+            "walCellCount": measured.len(),
+            "totalGames": total_games,
+            "iteration": iteration,
+            "evalsPerSec": last_evals_per_sec.round() as u64,
+            "gamesPerSec": round_n(last_games_per_sec, 100.0),
+            "lastBatchSummary": last_batch_summary,
+            "warning": last_config_warning,
+            "updatedAt": now_iso,
+        });
+
+        let conv_pt = ConvergencePoint {
+            iteration,
+            cumulative_games: total_games,
+            measured_configs: total_measured_configs,
+            pareto_hypervolume: round_n(pareto_hv, 100.0),
+            top_eb5: round_n(best.ai_mean, 100.0),
+            top_joint5: round_n(best.j_mean, 100.0),
+            top_joint5_ci90: [
+                round_n(best.j_ci90[0], 100.0),
+                round_n(best.j_ci90[1], 100.0),
+            ],
+            frontier_width_mean: round_n(frontier_width_mean, 100.0),
+            timestamp: now_iso.clone(),
+        };
+        if let Some(pos) = convergence_history
+            .iter()
+            .position(|pt| pt.iteration == iteration)
+        {
+            convergence_history[pos] = conv_pt;
+        } else {
+            convergence_history.push(conv_pt);
+        }
+        if convergence_history.len() > 360 {
+            let drain_n = convergence_history.len() - 360;
+            convergence_history.drain(0..drain_n);
+        }
+
+        let best_by_board: Vec<String> = active_boards
+            .iter()
+            .map(|&bd| {
+                let top = stats_per_cfg
+                    .iter()
+                    .filter(|s| {
+                        pool[s.ci].board == bd && pool[s.ci].coherent && s.p_gate_pass >= 0.5
+                    })
+                    .max_by(|a, b| a.j_mean.total_cmp(&b.j_mean));
+                if let Some(t) = top {
+                    format!(
+                        "{} #1: {} — Joint5 {:.2} [{:.2}, {:.2}] (measured {}/{})",
+                        bd.label(),
+                        pool[t.ci].label,
+                        t.j_mean,
+                        t.j_ci90[0],
+                        t.j_ci90[1],
+                        measured_by_board[&bd],
+                        space.per_board_total
+                    )
+                } else {
+                    format!(
+                        "{}: {}/{} measured",
+                        bd.label(),
+                        measured_by_board[&bd],
+                        space.per_board_total
+                    )
+                }
+            })
+            .collect();
+
+        let board_names = active_boards
+            .iter()
+            .map(|b| b.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let loop5_entry = serde_json::json!({
+            "loop": 5,
+            "name": format!("Loop 5 — v9 AlphaZero + Rust Uncapped SQLite Bayesian Explorer ({board_names})"),
+            "completedAt": now_iso,
+            "totalConfigs": total_cartesian,
+            "cumulativeGames": total_games,
+            "datasetFile": "v9-sweep.sqlite",
+            "audienceModelCommit": "rust-audience-parity-v1",
+            "epoch": "v9-bayesian",
+            "mode": "bayesian-streaming",
+            "paretoHypervolume": round_n(pareto_hv, 100.0),
+            "topEb5": round_n(best.ai_mean, 100.0),
+            "topJoint5": round_n(best.j_mean, 100.0),
+            "topJoint5Ci90": [round_n(best.j_ci90[0], 100.0), round_n(best.j_ci90[1], 100.0)],
+            "bestConfigKey": pool[best.ci].key,
+            "configsEvaluated": total_measured_configs,
+            "activeGridSize": total_cartesian,
+            "promotedCount": pareto_set.len(),
+            "prunedCount": settled_count,
+            "acquisitionStrategy": format!("{}-rust-sqlite-cap{}-a{}", if is_lazy_mode { "lazy" } else { "exact" }, max_cell_n, (alpha * 100.0).round() as i64),
+            "convergenceHistory": convergence_history,
+            "summary": format!("Pure-Rust streaming Bayesian exploration across {total_cartesian} Sweep Designer configs (cap N<={max_cell_n}). Iter {iteration}: {total_measured_configs}/{total_cartesian} measured ({total_games} games), {} Top Joint5 {:.2} [{:.2}, {:.2}].", headline_board.label(), best.j_mean, best.j_ci90[0], best.j_ci90[1]),
+            "keyDiscoveries": best_by_board,
+            "nextOpportunities": [
+                if status == "complete" {
+                    format!("All {total_cartesian} selected permutations converged to cap N={max_cell_n}.")
+                } else {
+                    format!("Weighted-random sampling ({:.0}% frontier / {:.0}% tempered equalization) streaming into v9-sweep.sqlite.", alpha * 100.0, (1.0 - alpha) * 100.0)
+                }
+            ],
+        });
+
+        let mut all_loops = raw_other_loops.to_vec();
+        all_loops.push(loop5_entry);
+        let loops_payload = serde_json::json!({
+            "schemaVersion": 2,
+            "updatedAt": now_iso,
+            "loops": all_loops,
+        });
+
+        *batches_since_ckpt += 1;
+        let meta_entries: Vec<(&str, String)> = vec![
+            ("schemaVersion", "3".to_owned()),
+            ("epoch", "v9-bayesian".to_owned()),
+            ("model", cfg.model_label.clone()),
+            ("generatedAt", now_iso.clone()),
+            ("configUpdatedAt", sweep_cfg.updated_at.clone()),
+            ("headlineBoard", headline_board.as_str().to_owned()),
+            ("totalCartesianConfigs", total_cartesian.to_string()),
+            (
+                "standardPlayCoherentPassing",
+                headline_passing.len().to_string(),
+            ),
+            ("bayesianRunJson", bayesian_run.to_string()),
+            ("sweepStatusJson", sweep_status.to_string()),
+            ("activeSweepConfigJson", serde_json::to_string(sweep_cfg)?),
+            ("featurePlanJson", serde_json::to_string(fp)?),
+            ("bggGradByPJson", serde_json::to_string(bgg_grad_by_p)?),
+            ("cohortIdsJson", serde_json::to_string(cohort_ids)?),
+        ];
+
+        let seq = sqlite_writer
+            .publish_snapshot(
+                &meta_entries,
+                &sqlite_config_rows,
+                &surrogate_rows,
+                (*batches_since_ckpt).is_multiple_of(5),
+            )
+            .await?;
+
+        if !cfg.dry_run {
+            atomic_write_json_value(&cfg.loops_path, &loops_payload)?;
+            atomic_write_json_value(&cfg.sweep_status_path, &sweep_status)?;
+        }
+
+        let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={}, rows={}, models={}) in {ms:.0}ms | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={}",
+            if is_lazy_mode { "LAZY" } else { "EXACT" },
+            pool.len(),
+            sqlite_config_rows.len(),
+            surrogate_rows.len(),
+            measured_by_board[&BoardId::Open],
+            measured_by_board[&BoardId::Pm18],
+            measured_by_board[&BoardId::Pm9],
+            measured_by_board[&BoardId::Pm0],
+            headline_board.label(),
+            best.j_mean,
+            best.j_ci90[0],
+            best.j_ci90[1],
+            pool[best.ci].id,
+        );
+
+        Ok(SnapshotPlan {
+            is_lazy_mode,
+            frontier_by_board,
+            measured_equal_by_board,
+            all_exact_by_board,
+            unmeas_board_count,
+            u_eff_by_board,
+            avg_unmeas_equal_w,
+            measured_keys_by_board,
+            d_opt_cov,
+            d_opt_dim,
+            has_any_eligible,
+        })
+    }
+
+    if cfg.dry_run {
+        let _ = compute_and_publish(
+            "running",
+            cfg,
+            &sweep_cfg,
+            &space,
+            &board_weights,
+            &measured,
+            &mut carry_over_by_board,
+            &cohort_deck,
+            &cohort_ids,
+            &bgg_grad_by_p,
+            &mut sqlite_writer,
+            &raw_other_loops,
+            &mut convergence_history,
+            iteration,
+            total_games,
+            total_leaves,
+            last_evals_per_sec,
+            last_games_per_sec,
+            &last_batch_summary,
+            last_config_warning.as_deref(),
+            &mut batches_since_ckpt,
+        )
+        .await?;
+        sqlite_writer.close(true).await;
+        let sz_mb = (std::fs::metadata(&cfg.sqlite_path)?.len() as f64) / (1024.0 * 1024.0);
+        eprintln!(
+            "[rust-bayes-explore] Dry-run SQLite published cleanly to {} ({sz_mb:.2} MB, {} Cartesian configs, dim={}).",
+            cfg.sqlite_path.display(),
+            space.total_configs,
+            space.feature_plan.dim
+        );
+        return Ok(());
+    }
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    {
+        let sf = Arc::clone(&stop_flag);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            sf.store(true, Ordering::SeqCst);
+            eprintln!(
+                "[rust-bayes-explore] Received SIGINT; will pause cleanly after current batch."
+            );
+        });
+    }
+
+    let unlimited_games = cfg.max_games == 0;
+    let mut plan = compute_and_publish(
+        "running",
+        cfg,
+        &sweep_cfg,
+        &space,
+        &board_weights,
+        &measured,
+        &mut carry_over_by_board,
+        &cohort_deck,
+        &cohort_ids,
+        &bgg_grad_by_p,
+        &mut sqlite_writer,
+        &raw_other_loops,
+        &mut convergence_history,
+        iteration,
+        total_games,
+        total_leaves,
+        last_evals_per_sec,
+        last_games_per_sec,
+        &last_batch_summary,
+        last_config_warning.as_deref(),
+        &mut batches_since_ckpt,
+    )
+    .await?;
+
+    let mut next_submit_id = iteration;
+    let mut in_flight: Option<InFlightBatch> = None;
+    let empty_keys: HashSet<String> = HashSet::new();
+
+    while (!stop_flag.load(Ordering::SeqCst)
+        && iteration < cfg.max_iterations
+        && (unlimited_games || total_games < cfg.max_games))
+        || in_flight.is_some()
+    {
+        if maybe_reload(
+            &mut sweep_cfg,
+            &mut sweep_mtime,
+            &mut space,
+            &mut board_weights,
+            &mut last_config_warning,
+        ) {
+            last_batch_summary = format!(
+                "Applied updated Sweep Designer config ({} configs)",
+                space.total_configs
+            );
+            plan = compute_and_publish(
+                "running",
+                cfg,
+                &sweep_cfg,
+                &space,
+                &board_weights,
+                &measured,
+                &mut carry_over_by_board,
+                &cohort_deck,
+                &cohort_ids,
+                &bgg_grad_by_p,
+                &mut sqlite_writer,
+                &raw_other_loops,
+                &mut convergence_history,
+                iteration,
+                total_games,
+                total_leaves,
+                last_evals_per_sec,
+                last_games_per_sec,
+                &last_batch_summary,
+                last_config_warning.as_deref(),
+                &mut batches_since_ckpt,
+            )
+            .await?;
+        }
+
+        if !plan.has_any_eligible && in_flight.is_none() {
+            let _ = compute_and_publish(
+                "complete",
+                cfg,
+                &sweep_cfg,
+                &space,
+                &board_weights,
+                &measured,
+                &mut carry_over_by_board,
+                &cohort_deck,
+                &cohort_ids,
+                &bgg_grad_by_p,
+                &mut sqlite_writer,
+                &raw_other_loops,
+                &mut convergence_history,
+                iteration,
+                total_games,
+                total_leaves,
+                last_evals_per_sec,
+                last_games_per_sec,
+                &last_batch_summary,
+                last_config_warning.as_deref(),
+                &mut batches_since_ckpt,
+            )
+            .await?;
+            if !cfg.continuous {
+                break;
+            }
+            while !stop_flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if maybe_reload(
+                    &mut sweep_cfg,
+                    &mut sweep_mtime,
+                    &mut space,
+                    &mut board_weights,
+                    &mut last_config_warning,
+                ) {
+                    plan = compute_and_publish(
+                        "running",
+                        cfg,
+                        &sweep_cfg,
+                        &space,
+                        &board_weights,
+                        &measured,
+                        &mut carry_over_by_board,
+                        &cohort_deck,
+                        &cohort_ids,
+                        &bgg_grad_by_p,
+                        &mut sqlite_writer,
+                        &raw_other_loops,
+                        &mut convergence_history,
+                        iteration,
+                        total_games,
+                        total_leaves,
+                        last_evals_per_sec,
+                        last_games_per_sec,
+                        &last_batch_summary,
+                        last_config_warning.as_deref(),
+                        &mut batches_since_ckpt,
+                    )
+                    .await?;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        let Some(eng) = engine.as_mut() else {
+            return Err(anyhow!("engine missing in non-dry-run mode"));
+        };
+
+        // 1. Ensure we have an active batch running in the persistent GPU fiber pool
+        let curr_batch = if let Some(b) = in_flight.take() {
+            b
+        } else {
+            next_submit_id += 1;
+            let built = build_batch_from_plan(
+                next_submit_id,
+                &plan,
+                &sweep_cfg,
+                &space,
+                &board_weights,
+                &measured,
+                &empty_keys,
+            );
+            if built.tasks.is_empty() {
+                plan.has_any_eligible = false;
+                continue;
+            }
+            eprintln!("[rust-bayes-explore] {}", built.summary);
+            let pending = match eng.submit_batch(next_submit_id, &built.tasks) {
+                Ok(p) => p,
+                Err(resp) => {
+                    return Err(anyhow!(
+                        "batch #{next_submit_id} submit failed: {}",
+                        resp.error.unwrap_or_default()
+                    ));
+                }
+            };
+            InFlightBatch {
+                batch_id: next_submit_id,
+                summary: built.summary,
+                sem_keys: built.sem_keys,
+                pending,
+            }
+        };
+
+        // 2. Double-buffer pipelining: enqueue the NEXT batch BEFORE waiting on `curr_batch`,
+        //    so `curr_batch`'s tail stragglers ride inside full GPU batches alongside `next_batch`
+        //    and the GPU stays 100% saturated during our ~0.6s ridge + SQLite publish!
+        let can_pipeline_next = !stop_flag.load(Ordering::SeqCst)
+            && next_submit_id < cfg.max_iterations
+            && (unlimited_games || total_games < cfg.max_games)
+            && plan.has_any_eligible;
+        if can_pipeline_next {
+            let candidate_id = next_submit_id + 1;
+            let built_next = build_batch_from_plan(
+                candidate_id,
+                &plan,
+                &sweep_cfg,
+                &space,
+                &board_weights,
+                &measured,
+                &curr_batch.sem_keys,
+            );
+            if !built_next.tasks.is_empty() {
+                next_submit_id = candidate_id;
+                eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
+                match eng.submit_batch(next_submit_id, &built_next.tasks) {
+                    Ok(pending_next) => {
+                        in_flight = Some(InFlightBatch {
+                            batch_id: next_submit_id,
+                            summary: built_next.summary,
+                            sem_keys: built_next.sem_keys,
+                            pending: pending_next,
+                        });
+                    }
+                    Err(resp) => {
+                        eprintln!(
+                            "[rust-bayes-explore] Warning: pipelined batch #{next_submit_id} skipped: {}",
+                            resp.error.unwrap_or_default()
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Finish `curr_batch` (non-blocking for `in_flight`!) and publish updated posterior
+        let resp = eng.finish_batch(curr_batch.pending);
+        if !resp.ok {
+            return Err(anyhow!(
+                "batch #{} failed: {}",
+                curr_batch.batch_id,
+                resp.error.unwrap_or_default()
+            ));
+        }
+        iteration = curr_batch.batch_id;
+        last_batch_summary = curr_batch.summary;
+        total_games = resp.total_games_run;
+        total_leaves = resp.total_leaves_run;
+        last_evals_per_sec = resp.evals_per_sec;
+        if resp.wall_sec > 0.0 {
+            last_games_per_sec = (resp.games_run as f64) / resp.wall_sec;
+        }
+        for c in resp.cells {
+            record_cell(&mut measured, c);
+        }
+
+        let _ = maybe_reload(
+            &mut sweep_cfg,
+            &mut sweep_mtime,
+            &mut space,
+            &mut board_weights,
+            &mut last_config_warning,
+        );
+        let next_status = if stop_flag.load(Ordering::SeqCst) && in_flight.is_none() {
+            "paused"
+        } else {
+            "running"
+        };
+        plan = compute_and_publish(
+            next_status,
+            cfg,
+            &sweep_cfg,
+            &space,
+            &board_weights,
+            &measured,
+            &mut carry_over_by_board,
+            &cohort_deck,
+            &cohort_ids,
+            &bgg_grad_by_p,
+            &mut sqlite_writer,
+            &raw_other_loops,
+            &mut convergence_history,
+            iteration,
+            total_games,
+            total_leaves,
+            last_evals_per_sec,
+            last_games_per_sec,
+            &last_batch_summary,
+            last_config_warning.as_deref(),
+            &mut batches_since_ckpt,
+        )
+        .await?;
+    }
+
+    if let Some(eng) = engine.as_ref() {
+        eng.flush_and_compact();
+    }
+    sqlite_writer.close(true).await;
+    Ok(())
+}
+
+struct BuiltBatch {
+    tasks: Vec<BayesTaskInput>,
+    sem_keys: HashSet<String>,
+    summary: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_batch_from_plan(
+    batch_num: u64,
+    plan: &SnapshotPlan,
+    sweep_cfg: &SweepConfig,
+    space: &CartesianSpace,
+    board_weights: &HashMap<BoardId, f64>,
+    measured: &HashMap<String, CellOutput>,
+    in_flight_sem_keys: &HashSet<String>,
+) -> BuiltBatch {
+    let mut rng = Mulberry32::new(
+        0x51a7_beefu32 ^ ((batch_num as u32).wrapping_mul(1_597_334_677)),
+    );
+    let max_cell_n = sweep_cfg.sampler.max_cell_n;
+    let target_batch_games = sweep_cfg.sampler.batch_games;
+    let alpha = sweep_cfg.sampler.frontier_alpha.clamp(0.0, 1.0);
+    let mut tasks: Vec<BayesTaskInput> = Vec::new();
+    let mut seen_sem: HashSet<String> = HashSet::new();
+    let mut planned_eff_games = 0usize;
+    let mut picked_by_board: HashMap<BoardId, usize> =
+        BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
+    let mut cov_eff = plan.d_opt_cov.clone();
+    let d_opt_dim = plan.d_opt_dim;
+
+    let mut try_add = |c: &GridConfig,
+                       p: usize,
+                       p_ok: f64,
+                       is_frontier: bool,
+                       cov_mut: &mut [f64]|
+     -> usize {
+        let target = c.targets_by_p[p];
+        let sk = semantic_cell_key(&c.axes, p, target);
+        if in_flight_sem_keys.contains(&sk) || !seen_sem.insert(sk.clone()) {
+            return 0;
+        }
+        let bsz = block_size_for_players(p);
+        let cap_p = cap_for_players(max_cell_n, p);
+        let existing = measured.get(&sk);
+        let (cur_sym, cur_ec, cur_cp) = existing.map_or((0, 0, 0), cell_match_counts);
+        let cur_pol0 = existing.map_or(0, |e| e.uncertainty.pol0_games);
+
+        let (next_sym, next_ec, next_cp, next_pol0) = if cur_sym == 0 {
+            // Phase 1: Sym-first micro-scout (1 block = 4..6 Sym games + 24 cheap pol0 MFMC games)
+            (bsz.min(cap_p), 0, 0, POL0_PROXY_TARGET_N)
+        } else if cur_ec == 0 {
+            // Phase 2 gate: skip expensive Ec/Cp/Mix if Sym micro-scout already showed clear gate failure
+            if !is_frontier && p_ok < SYM_SCOUT_GATE_THRESHOLD {
+                return 0;
+            }
+            let init_n = INIT_SKILL_STEP_N[p].min(cap_p);
+            (
+                cur_sym.max(init_n),
+                init_n,
+                init_n,
+                cur_pol0.max(POL0_PROXY_TARGET_N),
+            )
+        } else {
+            // Phase 3: Grow Ec/Mix toward cap_p while Neyman-tapering Sym & 2P Cp above 48
+            let step = if cur_ec < 24 {
+                12
+            } else if cur_ec < 60 {
+                24
+            } else {
+                30
+            };
+            let next_ec = cap_p.min((cur_ec + step).div_ceil(bsz) * bsz);
+            if next_ec <= cur_ec {
+                return 0;
+            }
+            let taper = if next_ec <= 48 {
+                next_ec
+            } else {
+                (48 + (next_ec - 48) / 3).div_ceil(bsz) * bsz
+            };
+            let next_sym = cur_sym.max(taper.min(cap_p));
+            let next_cp = if p == 2 {
+                cur_cp.max(taper.min(cap_p))
+            } else {
+                next_ec
+            };
+            (next_sym, next_ec, next_cp, cur_pol0.max(POL0_PROXY_TARGET_N))
+        };
+
+        let add_sym = next_sym.saturating_sub(cur_sym);
+        let add_ec = next_ec.saturating_sub(cur_ec);
+        let add_cp = if p == 2 {
+            next_cp.saturating_sub(cur_cp)
+        } else {
+            0
+        };
+        let add_pol0 = next_pol0.saturating_sub(cur_pol0);
+        if add_sym == 0 && add_ec == 0 && add_cp == 0 && add_pol0 == 0 {
+            return 0;
+        }
+
+        // Leaf-weighted effective game cost (`pol0` is ~280x cheaper -> count ~1/24th of a game!)
+        let eff_g = add_sym + add_ec + add_cp + add_pol0.div_ceil(24);
+        tasks.push(BayesTaskInput {
+            id: existing.map_or_else(|| c.id.clone(), |e| e.row.id.clone()),
+            label: existing.map_or_else(|| c.label.clone(), |e| e.row.label.clone()),
+            axes: c.axes.clone(),
+            players: p,
+            target,
+            add_games: 0,
+            target_n: None,
+            target_n_sym: Some(next_sym),
+            target_n_ec: Some(next_ec),
+            target_n_cp: Some(next_cp),
+            target_n_pol0: Some(next_pol0),
+        });
+        if d_opt_dim > 0 && cov_mut.len() == d_opt_dim * d_opt_dim {
+            sherman_morrison_update(cov_mut, &c.sparse, d_opt_dim, 0.35);
+        }
+        *picked_by_board.entry(c.board).or_insert(0) += eff_g;
+        eff_g
+    };
+
+    #[allow(clippy::if_not_else)]
+    if !plan.is_lazy_mode {
+        let mut all_keyed: Vec<(&WeightedCellCandidate, f64)> = Vec::new();
+        for &bd in &space.boards {
+            let list = &plan.all_exact_by_board[&bd];
+            let sum_f: f64 = list.iter().map(|x| x.w_front).sum();
+            let sum_e: f64 = list.iter().map(|x| x.w_equal).sum();
+            let bw = board_weights.get(&bd).copied().unwrap_or(0.25);
+            for cand in list {
+                let w = bw
+                    * (alpha
+                        * if sum_f > 0.0 {
+                            cand.w_front / sum_f
+                        } else {
+                            0.0
+                        }
+                        + (1.0 - alpha)
+                            * if sum_e > 0.0 {
+                                cand.w_equal / sum_e
+                            } else {
+                                0.0
+                            });
+                if w <= 0.0 {
+                    continue;
+                }
+                let u = rng.next_f64().max(1e-12);
+                all_keyed.push((cand, u.ln() / w.max(1e-12)));
+            }
+        }
+        all_keyed.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (cand, _) in all_keyed {
+            if planned_eff_games >= target_batch_games {
+                break;
+            }
+            let is_front = cand.w_front > 0.0;
+            planned_eff_games += try_add(&cand.cfg, cand.p, cand.p_ok, is_front, &mut cov_eff);
+        }
+    } else {
+        let p_weights: [f64; 5] = PLAYERS.map(|p| 1.0 / COST_FACTOR[p]);
+        let p_w_sum: f64 = p_weights.iter().sum();
+        let sample_p = |r: &mut Mulberry32| -> usize {
+            let mut x = r.next_f64() * p_w_sum;
+            for (i, &w) in p_weights.iter().enumerate() {
+                x -= w;
+                if x <= 0.0 {
+                    return PLAYERS[i];
+                }
+            }
+            4
+        };
+
+        for &bd in &space.boards {
+            let bw = board_weights.get(&bd).copied().unwrap_or(0.25);
+            let board_budget = ((target_batch_games as f64 * bw).round() as usize).max(48);
+            let front_budget = ((board_budget as f64) * alpha).round() as usize;
+            let mut front_added = 0usize;
+
+            let mut f_keyed: Vec<(&WeightedCellCandidate, f64)> = plan.frontier_by_board[&bd]
+                .iter()
+                .map(|c| (c, rng.next_f64().max(1e-12).ln() / c.w_front.max(1e-12)))
+                .collect();
+            f_keyed.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (c, _) in f_keyed {
+                if front_added >= front_budget {
+                    break;
+                }
+                let g = try_add(&c.cfg, c.p, c.p_ok, true, &mut cov_eff);
+                front_added += g;
+                planned_eff_games += g;
+            }
+
+            let eq_budget = board_budget.saturating_sub(front_added);
+            let mut eq_added = 0usize;
+            let mut m_keyed: Vec<(&WeightedCellCandidate, f64)> = plan.measured_equal_by_board[&bd]
+                .iter()
+                .map(|c| (c, rng.next_f64().max(1e-12).ln() / c.w_equal.max(1e-12)))
+                .collect();
+            m_keyed.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let mut m_idx = 0usize;
+            let w_m: f64 = plan.measured_equal_by_board[&bd]
+                .iter()
+                .map(|c| c.w_equal)
+                .sum();
+            let w_u = 5.0 * (plan.u_eff_by_board[&bd] as f64) * plan.avg_unmeas_equal_w[&bd];
+            let p_unmeas = if w_u + w_m > 0.0 {
+                w_u / (w_u + w_m)
+            } else {
+                1.0
+            };
+            let mut excl = plan.measured_keys_by_board[&bd].clone();
+            let mut guard = 0usize;
+            while eq_added < eq_budget && guard < 400 {
+                guard += 1;
+                let pick_u = plan.unmeas_board_count[&bd] > 0
+                    && (m_idx >= m_keyed.len() || rng.next_f64() < p_unmeas);
+                if pick_u {
+                    // Intra-batch Sherman-Morrison D-Optimal 64-candidate leverage tournament!
+                    let mut best_cand: Option<(GridConfig, usize, f64)> = None;
+                    let mut tourney_seen: HashSet<String> = HashSet::with_capacity(64);
+                    for _ in 0..64 {
+                        let Some(cand_cfg) = space.sample_unmeasured(bd, &excl, &mut rng) else {
+                            break;
+                        };
+                        if !tourney_seen.insert(cand_cfg.key.clone()) {
+                            continue;
+                        }
+                        let cand_p = sample_p(&mut rng);
+                        let lev = if d_opt_dim > 0 && cov_eff.len() == d_opt_dim * d_opt_dim {
+                            quad_form_sparse(&cov_eff, &cand_cfg.sparse, d_opt_dim)
+                        } else {
+                            1.0
+                        };
+                        // Gentle jitter keeps exploration stochastic while biasing strongly toward max leverage / cost
+                        let score = (lev / COST_FACTOR[cand_p]) * (0.85 + 0.30 * rng.next_f64());
+                        if best_cand.as_ref().is_none_or(|b| score > b.2) {
+                            best_cand = Some((cand_cfg, cand_p, score));
+                        }
+                    }
+                    if let Some((c, p, _)) = best_cand {
+                        excl.insert(c.key.clone());
+                        let g = try_add(&c, p, 0.5, false, &mut cov_eff);
+                        eq_added += g;
+                        planned_eff_games += g;
+                        continue;
+                    }
+                    if m_idx >= m_keyed.len() {
+                        break;
+                    }
+                }
+                if m_idx < m_keyed.len() {
+                    let c = m_keyed[m_idx].0;
+                    m_idx += 1;
+                    let g = try_add(&c.cfg, c.p, c.p_ok, false, &mut cov_eff);
+                    eq_added += g;
+                    planned_eff_games += g;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    let summary = format!(
+        "Batch #{batch_num}: {} cells ({planned_eff_games} eff-games: O:{} PM18:{} PM9:{} PM0:{})",
+        tasks.len(),
+        picked_by_board[&BoardId::Open],
+        picked_by_board[&BoardId::Pm18],
+        picked_by_board[&BoardId::Pm9],
+        picked_by_board[&BoardId::Pm0]
+    );
+    BuiltBatch {
+        tasks,
+        sem_keys: seen_sem,
+        summary,
+    }
+}
+
+struct InFlightBatch {
+    batch_id: u64,
+    summary: String,
+    sem_keys: HashSet<String>,
+    pending: PendingBayesBatch,
+}

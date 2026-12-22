@@ -679,6 +679,7 @@ async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator
             gumbel_noise: true,
             prune_policy_target: is_full_search && !cfg.use_gumbel,
             record_features: is_current_actor,
+            fast_argmax_clinch: false,
         };
         let sr = if let Some(opp_net) = league_opp.filter(|_| !is_current_actor) {
             run_mcts_with_session(

@@ -140,6 +140,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
             Self::Casual => MctsConfig {
                 simulations: 12,
@@ -154,6 +155,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
             Self::Club => MctsConfig {
                 simulations: 48,
@@ -168,6 +170,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
             Self::Expert => MctsConfig {
                 simulations: 96,
@@ -182,6 +185,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
             Self::Master => MctsConfig {
                 simulations: 240,
@@ -196,6 +200,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
             Self::Oracle => MctsConfig {
                 simulations: 384,
@@ -210,6 +215,7 @@ impl AlphaZeroTier {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
         }
     }
@@ -238,6 +244,10 @@ pub struct MctsConfig {
     /// training replay). When `false` (eval/inference), `MctsSession` reuses expanded cached root
     /// logits/priors/values directly without spending a redundant root encode + GPU eval!
     pub record_features: bool,
+    /// When `true` (deterministic skill evaluation matches where `temperature <= 0.05`,
+    /// `!gumbel_noise`, and `kl_policy_prior`/`q_spread` telemetry are not scored), enables
+    /// Gumbel early clinching on 2-candidate finals and skips redundant solo-finalist refinement.
+    pub fast_argmax_clinch: bool,
 }
 
 impl Default for MctsConfig {
@@ -255,6 +265,7 @@ impl Default for MctsConfig {
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: true,
+            fast_argmax_clinch: false,
         }
     }
 }
@@ -336,6 +347,11 @@ pub struct MctsSession {
 struct CachedTree {
     nodes: Vec<MctsNode>,
     root_idx: usize,
+    /// Number of forced 1-action steps that MCTS already fast-forwarded inside `nodes[root_idx]`
+    /// via `advance_forced_child`. Kept parked across real forced 1-action steps until the live
+    /// game catches up (`pending_auto_steps == 0`), where `public_and_actor_state_eq` verifies
+    /// exact state identity before reusing the subtree.
+    pending_auto_steps: u8,
 }
 
 /// Lightweight stack snapshot of pre-action metadata needed by `MctsSession::advance_after_action_meta`
@@ -456,14 +472,34 @@ impl MctsSession {
             }
             let mut next_trees = Vec::with_capacity(self.trees.len());
             for mut t in self.trees.drain(..) {
+                if t.pending_auto_steps > 0 {
+                    t.pending_auto_steps -= 1;
+                    if t.pending_auto_steps > 0
+                        || t.nodes[t.root_idx].state.phase == next_state.phase
+                    {
+                        next_trees.push(t);
+                    }
+                    continue;
+                }
                 let r = &t.nodes[t.root_idx];
                 if let Some(slot) = r.actions.iter().position(|&a| a == chosen_action)
                     && let Some(child_idx) = r.children[slot]
-                        && t.nodes[child_idx].auto_steps == 0
-                        && t.nodes[child_idx].state.phase == next_state.phase {
+                {
+                    let child = &t.nodes[child_idx];
+                    if child.auto_steps == 0 {
+                        if child.state.phase == next_state.phase {
                             t.root_idx = child_idx;
+                            t.pending_auto_steps = 0;
                             next_trees.push(t);
                         }
+                    } else {
+                        // MCTS fast-forwarded `child.auto_steps` forced 1-action steps ahead of
+                        // `next_state`; park the subtree until those forced steps execute live.
+                        t.root_idx = child_idx;
+                        t.pending_auto_steps = child.auto_steps;
+                        next_trees.push(t);
+                    }
+                }
             }
             self.trees = next_trees;
             self.last_actor = Some(pid);
@@ -483,6 +519,65 @@ impl MctsSession {
             && self.last_draw_len == state.draw_pile.len()
             && self.last_discard_len == state.discard_pile.len()
             && self.last_goals == capture_all_goals(state)
+    }
+
+    /// Non-destructive peek for cached root evaluation metadata (`actions, ego_v, logits, priors`)
+    /// so forced 1-action roots can never accidentally destroy parked subtrees.
+    #[allow(clippy::type_complexity)]
+    fn peek_cached_root_eval(
+        &self,
+        root_state: &GameState,
+        root_actor: PlayerId,
+    ) -> Option<(Vec<GameAction>, [f32; MAX_PLAYERS], Vec<f32>, Vec<f32>)> {
+        if !self.matches_state(root_state, root_actor) {
+            return None;
+        }
+        self.trees.iter().find_map(|ct| {
+            if ct.pending_auto_steps != 0 {
+                return None;
+            }
+            let r = &ct.nodes[ct.root_idx];
+            if r.expanded
+                && !r.noised_priors
+                && !r.actions.is_empty()
+                && r.logits.len() == r.actions.len()
+                && r.priors.len() == r.actions.len()
+                && public_and_actor_state_eq(&r.state, root_state, root_actor)
+            {
+                Some((
+                    r.actions.clone(),
+                    r.eval_ego_v,
+                    r.logits.clone(),
+                    r.priors.clone(),
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Consumes matching ready (`pending_auto_steps == 0`) subtrees for a real multi-action search.
+    fn take_matching_trees(
+        &mut self,
+        root_state: &GameState,
+        root_actor: PlayerId,
+    ) -> Vec<CachedTree> {
+        if self.matches_state(root_state, root_actor) {
+            std::mem::take(&mut self.trees)
+                .into_iter()
+                .filter(|ct| {
+                    ct.pending_auto_steps == 0
+                        && public_and_actor_state_eq(
+                            &ct.nodes[ct.root_idx].state,
+                            root_state,
+                            root_actor,
+                        )
+                })
+                .collect()
+        } else {
+            self.clear();
+            Vec::new()
+        }
     }
 }
 
@@ -1056,6 +1151,11 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             }
         }
 
+        // Apply visit-only virtual loss along path so sub-batched repeated slots spread cleanly
+        // across distinct grandchildren in a single GPU round-trip.
+        for &node_idx in &path {
+            nodes[node_idx].in_flight += 1;
+        }
         if nodes[curr].terminal_values.is_none()
             && !nodes[curr].expanded
             && !unique_leaves.contains(&curr)
@@ -1113,6 +1213,7 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
             avg
         };
         for node_idx in path {
+            nodes[node_idx].in_flight -= 1;
             nodes[node_idx].visits += 1;
             for p in 0..n {
                 nodes[node_idx].value_sum[p] += leaf_vals[p];
@@ -1159,10 +1260,11 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         );
     }
 
+    let mut reused_valid_sims = 0usize;
     let (mut nodes, root_idx) = if let Some(mut ct) = existing_tree {
         // Ensure cached root is expanded and aligned with `root_actions`
         let r = &mut ct.nodes[ct.root_idx];
-        if !r.expanded || r.actions.len() != k {
+        if !r.expanded || r.actions.len() != k || r.actions.as_slice() != root_actions {
             r.actions = root_actions.to_vec();
             r.children = vec![None; k];
             r.logits = root_logits.to_vec();
@@ -1175,6 +1277,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                 r.value_sum = ego_to_abs(&ego_v, root_actor, n);
             }
         } else {
+            reused_valid_sims = (r.visits as usize).saturating_sub(1);
             r.logits = root_logits.to_vec();
             r.priors = root_priors;
             r.eval_ego_v = ego_v;
@@ -1198,9 +1301,18 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
     };
 
     let actor_u = root_actor as usize;
+    let m_init = cfg.gumbel_top_k.min(k).max(2);
+    // Gate fast argmax clinching strictly to single-determinization deterministic eval searches
+    // so multi-world (`dets > 1` / `is_blind_root`) visit-weighted aggregation is never distorted.
+    let can_fast_clinch = cfg.fast_argmax_clinch
+        && cfg.determinizations <= 1
+        && !cfg.gumbel_noise
+        && cfg.temperature <= 0.05;
 
     if cfg.use_gumbel && k > 1 && cfg.simulations >= 4 {
-        // Gumbel Top-k Sequential Halving (Danihelka et al., ICLR 2022)
+        // Gumbel Top-k Sequential Halving (Danihelka et al., ICLR 2022) with per-candidate
+        // water-filling: every active candidate in every phase is guaranteed >= cold-search visit
+        // depth, while cached subtree visits skip 100% of redundant leaves on deep children!
         let mut gumbel = vec![0.0f32; k];
         if cfg.gumbel_noise {
             for g in &mut gumbel {
@@ -1211,41 +1323,202 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         candidates.sort_by(|&a, &b| {
             (gumbel[b] + root_logits[b]).total_cmp(&(gumbel[a] + root_logits[a]))
         });
-        let m_init = cfg.gumbel_top_k.min(k).max(2);
         candidates.truncate(m_init);
 
         let phases = ((m_init as f32).log2().ceil() as usize).max(1);
-        let mut sims_used = 0usize;
+        let mut budget_used = 0usize;
+        let mut cum_target_visits = 0u32;
         let mut active = candidates;
+        let mut need_slots: Vec<usize> = Vec::with_capacity(GUMBEL_LEAF_CHUNK);
+        let mut sub_batch_slots: Vec<usize> = Vec::with_capacity(GUMBEL_LEAF_CHUNK);
+        let mut clinched_early = false;
 
         for phase in 0..phases {
-            if active.len() <= 1 || sims_used >= cfg.simulations {
+            if active.len() <= 1 || budget_used >= cfg.simulations || clinched_early {
                 break;
             }
             let rem_phases = phases - phase;
-            let rem_sims = cfg.simulations - sims_used;
-            let phase_budget = (rem_sims / rem_phases).max(active.len());
+            let rem_budget = cfg.simulations - budget_used;
+            let phase_budget = (rem_budget / rem_phases).max(active.len());
             let visits_per_cand = (phase_budget / active.len()).max(1);
+            let phase_start_target = cum_target_visits;
 
-            for _ in 0..visits_per_cand {
-                for chunk in active.chunks(GUMBEL_LEAF_CHUNK) {
-                    let rem = cfg.simulations.saturating_sub(sims_used);
-                    if rem == 0 {
-                        break;
+            let mut round = 0usize;
+            while round < visits_per_cand && budget_used < cfg.simulations {
+                let desired_v = phase_start_target + (round as u32) + 1;
+                // Early clinching on 2-candidate finals in deterministic skill eval matches:
+                // check both exact adversarial [0, 1] Q-bounds (0% flip) and conservative 4*SE clinch
+                // evaluated at BOTH `max_v_now` AND `max_v_final`.
+                if can_fast_clinch && active.len() == 2 && round >= 2 {
+                    let s0 = active[0];
+                    let s1 = active[1];
+                    let (v0, sum0) = nodes[root_idx].children[s0].map_or((0u32, 0.0f32), |c| {
+                        (nodes[c].visits, nodes[c].value_sum[actor_u])
+                    });
+                    let (v1, sum1) = nodes[root_idx].children[s1].map_or((0u32, 0.0f32), |c| {
+                        (nodes[c].visits, nodes[c].value_sum[actor_u])
+                    });
+                    if v0 >= 8 && v1 >= 8 {
+                        let q0 = sum0 / (v0 as f32);
+                        let q1 = sum1 / (v1 as f32);
+                        let max_v_now = v0.max(v1) as f32;
+                        let score0 = root_logits[s0] + sigma_q(q0, max_v_now, n);
+                        let score1 = root_logits[s1] + sigma_q(q1, max_v_now, n);
+                        let (lead_s, lead_v, lead_sum, lead_q, trail_s, trail_v, trail_sum, trail_q) =
+                            if score0 >= score1 {
+                                (s0, v0, sum0, q0, s1, v1, sum1, q1)
+                            } else {
+                                (s1, v1, sum1, q1, s0, v0, sum0, q0)
+                            };
+                        let rem_rounds_left = (visits_per_cand - round) as f32;
+                        let max_v_final = (lead_v.max(trail_v) as f32) + rem_rounds_left;
+                        let lead_q_min = lead_sum / ((lead_v as f32) + rem_rounds_left);
+                        let trail_q_max =
+                            (trail_sum + rem_rounds_left) / ((trail_v as f32) + rem_rounds_left);
+                        let exact_clinched = root_logits[lead_s]
+                            + sigma_q(lead_q_min, max_v_final, n)
+                            > root_logits[trail_s] + sigma_q(trail_q_max, max_v_final, n);
+
+                        let se_clinched = if !exact_clinched && lead_v >= 12 && trail_v >= 12 {
+                            let var_l = (lead_q * (1.0 - lead_q)).max(0.02) / (lead_v as f32);
+                            let var_t = (trail_q * (1.0 - trail_q)).max(0.02) / (trail_v as f32);
+                            let q_se = (var_l + var_t).sqrt();
+                            let slope_final = sigma_q(1.0, max_v_final, n);
+                            let margin_now = (root_logits[lead_s] + sigma_q(lead_q, max_v_now, n))
+                                - (root_logits[trail_s] + sigma_q(trail_q, max_v_now, n));
+                            let margin_final = (root_logits[lead_s]
+                                + sigma_q(lead_q, max_v_final, n))
+                                - (root_logits[trail_s] + sigma_q(trail_q, max_v_final, n));
+                            margin_now.min(margin_final) > 4.0 * slope_final * q_se
+                        } else {
+                            false
+                        };
+
+                        if exact_clinched || se_clinched {
+                            // Verify no previously visited candidate beats `lead_s` at either `max_v_now` or `max_v_final`.
+                            let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, n);
+                            let lead_fin = root_logits[lead_s] + sigma_q(lead_q, max_v_final, n);
+                            let mut beats_all = true;
+                            for i in 0..k {
+                                if i == lead_s {
+                                    continue;
+                                }
+                                if let Some(ci) = nodes[root_idx].children[i] {
+                                    let cn = &nodes[ci];
+                                    if cn.visits > 0 {
+                                        let qi = cn.value_sum[actor_u] / (cn.visits as f32);
+                                        if root_logits[i] + sigma_q(qi, max_v_now, n) >= lead_now
+                                            || root_logits[i] + sigma_q(qi, max_v_final, n)
+                                                >= lead_fin
+                                        {
+                                            beats_all = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if beats_all {
+                                active.clear();
+                                active.push(lead_s);
+                                clinched_early = true;
+                                break;
+                            }
+                        }
                     }
-                    let take = chunk.len().min(rem);
+                }
+
+                // Per-candidate water-filling: only simulate active candidates whose visits are
+                // still below `desired_v` (skipping redundant GPU leaves on already-deep cached children).
+                need_slots.clear();
+                for &s in &active {
+                    let cv = nodes[root_idx].children[s].map_or(0, |c| nodes[c].visits);
+                    if cv < desired_v {
+                        need_slots.push(s);
+                    }
+                }
+                if need_slots.is_empty() {
+                    budget_used = (budget_used + active.len()).min(cfg.simulations);
+                    round += 1;
+                    continue;
+                }
+
+                // Gumbel sub-batching (`VL = 2..4` on `need_slots.len() <= 4`): once every needy
+                // candidate is expanded and all active candidates share the same deficit, send
+                // `sub_reps` virtual-loss visits per candidate in one GPU round-trip!
+                let all_expanded = need_slots
+                    .iter()
+                    .all(|&s| nodes[root_idx].children[s].is_some_and(|c| nodes[c].expanded));
+                let phase_end_target = phase_start_target + (visits_per_cand as u32);
+                let min_deficit = need_slots
+                    .iter()
+                    .map(|&s| {
+                        let cv = nodes[root_idx].children[s].map_or(0, |c| nodes[c].visits);
+                        phase_end_target.saturating_sub(cv) as usize
+                    })
+                    .min()
+                    .unwrap_or(1);
+                let sub_reps = if need_slots.len() <= 4
+                    && need_slots.len() == active.len()
+                    && all_expanded
+                {
+                    let target_vl = (8 / need_slots.len()).clamp(1, 4);
+                    let rem_rounds = visits_per_cand - round;
+                    let max_by_sims = (cfg.simulations - budget_used) / active.len();
+                    target_vl
+                        .min(rem_rounds)
+                        .min(min_deficit)
+                        .min(max_by_sims)
+                        .max(1)
+                } else {
+                    1
+                };
+
+                if sub_reps > 1 {
+                    sub_batch_slots.clear();
+                    for _ in 0..sub_reps {
+                        sub_batch_slots.extend_from_slice(&need_slots);
+                    }
                     simulate_batch_from_children_async(
                         &mut nodes,
                         root_idx,
-                        &chunk[..take],
+                        &sub_batch_slots,
                         n,
                         eval,
                         cfg,
                         rng_state,
                     )
                     .await;
-                    sims_used += take;
+                    budget_used = (budget_used + active.len() * sub_reps).min(cfg.simulations);
+                    round += sub_reps;
+                } else {
+                    for chunk in need_slots.chunks(GUMBEL_LEAF_CHUNK) {
+                        let rem = cfg.simulations.saturating_sub(budget_used);
+                        if rem == 0 {
+                            break;
+                        }
+                        let take = chunk.len().min(rem);
+                        simulate_batch_from_children_async(
+                            &mut nodes,
+                            root_idx,
+                            &chunk[..take],
+                            n,
+                            eval,
+                            cfg,
+                            rng_state,
+                        )
+                        .await;
+                        budget_used = (budget_used + take).min(cfg.simulations);
+                    }
+                    // Credit cached-satisfied active slots toward phase budget
+                    let cached_satisfied = active.len().saturating_sub(need_slots.len());
+                    budget_used = (budget_used + cached_satisfied).min(cfg.simulations);
+                    round += 1;
                 }
+            }
+
+            cum_target_visits = phase_start_target + (round as u32);
+            if clinched_early {
+                break;
             }
 
             // Halve active candidates by g + logit + sigma(Q)
@@ -1279,9 +1552,43 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
             active.truncate(next_len);
         }
 
-        // Spend any remaining sims on the winning finalist(s), batched up to B=4 to avoid serial tail
-        while sims_used < cfg.simulations && !active.is_empty() {
-            let rem = cfg.simulations - sims_used;
+        // Spend any remaining sims on the winning finalist(s), batched up to B=4 to avoid serial tail.
+        // Under `can_fast_clinch`, allow stopping the solo-finalist loop ONLY once the finalist
+        // already has `>= cfg.simulations / 2` visits AND mathematically clinches over all visited
+        // alternatives (preserving strong subtree lookahead for `MctsSession` reuse and 0% flip).
+        while budget_used < cfg.simulations && !active.is_empty() {
+            if can_fast_clinch && active.len() == 1 {
+                let lead_s = active[0];
+                let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
+                    (nodes[c].visits, nodes[c].value_sum[actor_u])
+                });
+                if (lv as usize) >= (cfg.simulations / 2).max(8) {
+                    let rem_f = (cfg.simulations - budget_used) as f32;
+                    let max_v_fin = (lv as f32) + rem_f;
+                    let lq_min = lsum / ((lv as f32) + rem_f);
+                    let lead_floor = root_logits[lead_s] + sigma_q(lq_min, max_v_fin, n);
+                    let mut exact_safe = true;
+                    for i in 0..k {
+                        if i == lead_s {
+                            continue;
+                        }
+                        if let Some(ci) = nodes[root_idx].children[i] {
+                            let cn = &nodes[ci];
+                            if cn.visits > 0 {
+                                let qi = cn.value_sum[actor_u] / (cn.visits as f32);
+                                if root_logits[i] + sigma_q(qi, max_v_fin, n) >= lead_floor {
+                                    exact_safe = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if exact_safe {
+                        break;
+                    }
+                }
+            }
+            let rem = cfg.simulations - budget_used;
             if active.len() == 1 && rem > 1 {
                 let b = rem.min(4);
                 simulate_puct_batch_async(
@@ -1296,7 +1603,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     rng_state,
                 )
                 .await;
-                sims_used += b;
+                budget_used += b;
             } else if active.len() > 1 && rem >= active.len() {
                 let take = active.len().min(GUMBEL_LEAF_CHUNK);
                 simulate_batch_from_children_async(
@@ -1309,17 +1616,22 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     rng_state,
                 )
                 .await;
-                sims_used += take;
+                budget_used += take;
             } else {
-                let slot = active[sims_used % active.len()];
+                let slot = active[budget_used % active.len()];
                 simulate_from_child_async(&mut nodes, root_idx, slot, n, eval, cfg, rng_state)
                     .await;
-                sims_used += 1;
+                budget_used += 1;
             }
         }
     } else {
         // Gentle Visit-Only Virtual-Loss Batched PUCT (B=4 for >=48 sims, B=2 for >=16 sims):
         // preserves full tree depth and sharp policy targets while accelerating leaves!
+        let min_fresh_puct = (cfg.simulations / 4).max(4).min(cfg.simulations);
+        let target_puct_sims = cfg
+            .simulations
+            .saturating_sub(reused_valid_sims)
+            .max(min_fresh_puct);
         let leaf_batch = if cfg.simulations >= 48 {
             4usize
         } else if cfg.simulations >= 16 {
@@ -1327,7 +1639,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         } else {
             1usize
         };
-        let mut remaining = cfg.simulations;
+        let mut remaining = target_puct_sims;
         while remaining > 0 {
             let b = remaining.min(leaf_batch);
             if b > 1 {
@@ -1366,7 +1678,16 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
         }
     }
 
-    (visits, q_sums, q_counts, CachedTree { nodes, root_idx })
+    (
+        visits,
+        q_sums,
+        q_counts,
+        CachedTree {
+            nodes,
+            root_idx,
+            pending_auto_steps: 0,
+        },
+    )
 }
 
 /// Runs fair Information-Set Determinized Multiplayer MCTS asynchronously over any `AsyncLeafEvaluator`.
@@ -1390,48 +1711,13 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 || ps.contains(&labyrinth_rules::types::Power::Greed)
         });
 
-    let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
-        if !is_blind_root && cfg.simulations > 0 && sess.matches_state(root_state, root_actor) {
-            std::mem::take(&mut sess.trees)
-                .into_iter()
-                .filter(|ct| {
-                    let r = &ct.nodes[ct.root_idx];
-                    r.auto_steps == 0
-                        && public_and_actor_state_eq(&r.state, root_state, root_actor)
-                })
-                .collect()
-        } else {
-            sess.clear();
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
-
-    // Tier 2 MctsSession root-eval skip: when features aren't needed for training replay and the
-    // cached subtree's root was already expanded via a pure `auto_steps == 0` step on an identical
-    // public+actor state (with un-noised priors), reuse its exact `(actions, ego_v, logits, priors)`
-    // without re-encoding or spending a redundant GPU root eval!
+    // Non-destructive peek for cached root evaluation metadata (`actions, ego_v, logits, priors`):
+    // NEVER consumes `sess.trees` before checking `root_actions.len() == 1`, so forced 1-action
+    // steps preserve parked subtrees (`pending_auto_steps > 0`) for the next multi-action choice!
     let cached_root_eval = if !cfg.record_features && !is_blind_root && cfg.simulations > 0 {
-        reusable.iter().find_map(|ct| {
-            let r = &ct.nodes[ct.root_idx];
-            if r.expanded
-                && !r.noised_priors
-                && r.auto_steps == 0
-                && !r.actions.is_empty()
-                && r.logits.len() == r.actions.len()
-                && r.priors.len() == r.actions.len()
-            {
-                Some((
-                    r.actions.clone(),
-                    r.eval_ego_v,
-                    r.logits.clone(),
-                    r.priors.clone(),
-                ))
-            } else {
-                None
-            }
-        })
+        session
+            .as_deref()
+            .and_then(|sess| sess.peek_cached_root_eval(root_state, root_actor))
     } else {
         None
     };
@@ -1523,6 +1809,17 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
         };
     }
 
+    let mut reusable: Vec<CachedTree> = if let Some(ref mut sess) = session {
+        if is_blind_root {
+            sess.clear();
+            Vec::new()
+        } else {
+            sess.take_matching_trees(root_state, root_actor)
+        }
+    } else {
+        Vec::new()
+    };
+
     let k = root_actions.len();
     let mut eff_cfg = *cfg;
     let dets = if is_blind_root && cfg.simulations >= 16 && cfg.determinizations < 8 {
@@ -1533,6 +1830,9 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     } else {
         cfg.determinizations.max(1)
     };
+    if dets > 1 {
+        eff_cfg.fast_argmax_clinch = false;
+    }
     let mut agg_visits = vec![0.0f32; k];
     let mut agg_q_sum = vec![0.0f32; k];
     let mut agg_q_cnt = vec![0.0f32; k];

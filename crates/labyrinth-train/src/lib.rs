@@ -1,3 +1,7 @@
+pub mod audience;
+pub mod bayes_explorer;
+pub mod bayes_sqlite;
+pub mod bayes_surrogate;
 pub mod bayes_worker;
 pub mod eval;
 pub mod gpu_eval;

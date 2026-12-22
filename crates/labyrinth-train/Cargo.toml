@@ -18,6 +18,12 @@ burn = { workspace = true }
 rayon = { workspace = true }
 clap = { workspace = true }
 rand = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+jiff = { workspace = true }
+regex = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true
