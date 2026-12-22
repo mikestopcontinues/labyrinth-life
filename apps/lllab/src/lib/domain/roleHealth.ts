@@ -381,3 +381,58 @@ export function computeLiveDimensionDistributions(
 
   return { shares, counts };
 }
+
+export interface RankedRoleOptionLike {
+  readonly opt: {
+    readonly optionNumber: number;
+    readonly isOriginal: boolean;
+  };
+  readonly displayRank: number;
+}
+
+/**
+ * Keeps up to `maxCount` (default 12) highest-ranked suggestions while
+ * guaranteeing the card's original role (and any currently selected option)
+ * is always visible in its ranked position.
+ */
+export function selectVisibleRoleOptions<T extends RankedRoleOptionLike>(
+  sortedOptions: readonly T[],
+  maxCount = 12,
+  selectedOptionNumber?: number,
+): T[] {
+  if (sortedOptions.length <= maxCount) {
+    return [...sortedOptions];
+  }
+
+  const chosen = new Set<number>();
+  for (let i = 0; i < maxCount; i++) {
+    chosen.add(i);
+  }
+
+  const ensureIncluded = (predicate: (item: T) => boolean) => {
+    const idx = sortedOptions.findIndex(predicate);
+    if (idx === -1 || chosen.has(idx)) return;
+    // Evict the lowest-ranked non-pinned item currently in the visible set
+    const evictIdx = [...chosen]
+      .toSorted((a, b) => b - a)
+      .find((i) => {
+        const item = sortedOptions[i]!;
+        if (item.opt.isOriginal) return false;
+        if (selectedOptionNumber !== undefined && item.opt.optionNumber === selectedOptionNumber) {
+          return false;
+        }
+        return true;
+      });
+    if (evictIdx !== undefined) {
+      chosen.delete(evictIdx);
+      chosen.add(idx);
+    }
+  };
+
+  ensureIncluded((item) => item.opt.isOriginal);
+  if (selectedOptionNumber !== undefined) {
+    ensureIncluded((item) => item.opt.optionNumber === selectedOptionNumber);
+  }
+
+  return [...chosen].toSorted((a, b) => a - b).map((i) => sortedOptions[i]!);
+}

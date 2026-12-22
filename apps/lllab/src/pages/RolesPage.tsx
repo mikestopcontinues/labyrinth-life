@@ -1,11 +1,9 @@
-import * as Collapsible from '@kobalte/core/collapsible';
 import * as Dialog from '@kobalte/core/dialog';
 import { revalidate, useSearchParams } from '@solidjs/router';
 import {
   ArrowUpDown,
   BookOpen,
   Check,
-  ChevronRight,
   Copy,
   Download,
   LoaderCircle,
@@ -44,6 +42,7 @@ import {
   humanCategory,
   humanDimension,
   RoleDimensionKeySchema,
+  selectVisibleRoleOptions,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import { POWER_HUES } from '~/lib/domain/ruleset';
@@ -327,7 +326,6 @@ export default function RolesPage() {
   const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
   const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
-  const [priorFoldOpen, setPriorFoldOpen] = createSignal<Record<string, boolean>>({});
   const [evaluatingByCard, setEvaluatingByCard] = createSignal<Record<string, boolean>>({});
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
@@ -1464,24 +1462,19 @@ export default function RolesPage() {
                           );
                           return merged.map((opt, idx) => ({ opt, displayRank: idx + 1 }));
                         });
-                        const topSix = () => allSortedOpts().slice(0, 6);
-                        const additional = () => allSortedOpts().slice(6);
-                        const isAdditionalOpen = () => Boolean(priorFoldOpen()[roleId]);
                         const currentOpt = () => activeOption(r());
                         const selectedOpt = () =>
                           currentOpt()?.optionNumber ?? chosenOption()[roleId] ?? 1;
-                        const selectedAdditionalItem = () =>
-                          additional().find((item) => item.opt.optionNumber === selectedOpt()) ??
-                          null;
+                        const visibleOpts = createMemo(() =>
+                          selectVisibleRoleOptions(allSortedOpts(), 12, selectedOpt()),
+                        );
                         const OptionRow = (props: {
                           item: { opt: WritersRoomOption; displayRank: number };
-                          isAdditional?: boolean;
                         }) => (
                           <button
                             type="button"
                             class={cx(
                               styles.optBtn,
-                              props.isAdditional && styles.optBtnPrior,
                               selectedOpt() === props.item.opt.optionNumber && styles.isSel,
                             )}
                             onClick={() => selectOption(r(), props.item.opt)}
@@ -1693,59 +1686,6 @@ export default function RolesPage() {
                                   </div>
                                 </div>
 
-                                <Show when={allSortedOpts().length > 0}>
-                                  <div class={styles.optPicker}>
-                                    <span class="eyebrow">
-                                      {additional().length > 0
-                                        ? 'Role Suggestions · Top 6 by Rating'
-                                        : 'Role Suggestions'}
-                                    </span>
-                                    <div class={styles.optList}>
-                                      <For each={topSix()}>
-                                        {(item) => <OptionRow item={item} />}
-                                      </For>
-                                    </div>
-
-                                    <Show when={additional().length > 0}>
-                                      <Collapsible.Root
-                                        class={styles.priorFold}
-                                        open={isAdditionalOpen()}
-                                        onOpenChange={(open) =>
-                                          setPriorFoldOpen((prev) => ({ ...prev, [roleId]: open }))
-                                        }
-                                      >
-                                        <Collapsible.Trigger class={styles.priorTrigger}>
-                                          <ChevronRight
-                                            size={12}
-                                            strokeWidth={1.9}
-                                            class={styles.priorChevron}
-                                          />
-                                          <span>
-                                            Additional Suggestions ({additional().length})
-                                          </span>
-                                        </Collapsible.Trigger>
-                                        <Collapsible.Content class={styles.priorContent}>
-                                          <div class={styles.optList}>
-                                            <For each={additional()}>
-                                              {(item) => <OptionRow item={item} isAdditional />}
-                                            </For>
-                                          </div>
-                                        </Collapsible.Content>
-                                      </Collapsible.Root>
-
-                                      <Show
-                                        when={!isAdditionalOpen() ? selectedAdditionalItem() : null}
-                                      >
-                                        {(pinned) => (
-                                          <div class={styles.pinnedAdditional}>
-                                            <OptionRow item={pinned()} />
-                                          </div>
-                                        )}
-                                      </Show>
-                                    </Show>
-                                  </div>
-                                </Show>
-
                                 <div class={styles.editorBox}>
                                   <div class={styles.editorHead}>
                                     <label for={`copy-${roleId}`} class="eyebrow">
@@ -1834,6 +1774,21 @@ export default function RolesPage() {
                                   </Show>
                                 </div>
                               </div>
+
+                              <Show when={visibleOpts().length > 0}>
+                                <div class={styles.optPicker}>
+                                  <span class="eyebrow">
+                                    {allSortedOpts().length > visibleOpts().length
+                                      ? `Role Suggestions · Top ${visibleOpts().length} of ${allSortedOpts().length} (incl. Original)`
+                                      : `Role Suggestions (${visibleOpts().length})`}
+                                  </span>
+                                  <div class={styles.optList}>
+                                    <For each={visibleOpts()}>
+                                      {(item) => <OptionRow item={item} />}
+                                    </For>
+                                  </div>
+                                </div>
+                              </Show>
                             </div>
                           </article>
                         );

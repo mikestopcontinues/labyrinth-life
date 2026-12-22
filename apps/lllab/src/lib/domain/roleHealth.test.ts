@@ -3,6 +3,7 @@ import {
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
   extractRoleContentStems,
+  selectVisibleRoleOptions,
 } from './roleHealth';
 
 describe('roleHealth', () => {
@@ -71,5 +72,22 @@ describe('roleHealth', () => {
     expect(res.shares.register.wry_institutional_civic_satire).toBe(1);
     expect(res.counts.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(1);
     expect(res.shares.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(0.5);
+  });
+
+  it('caps visible role suggestions at 12 while always preserving the original and selected option', () => {
+    const opts = Array.from({ length: 16 }, (_, idx) => ({
+      opt: { optionNumber: idx + 1, isOriginal: idx === 14 },
+      displayRank: idx + 1,
+    }));
+
+    const visible = selectVisibleRoleOptions(opts, 12);
+    expect(visible).toHaveLength(12);
+    expect(visible.some((o) => o.opt.isOriginal)).toBe(true);
+    expect(visible.map((o) => o.displayRank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15]);
+
+    // Also preserves an out-of-top-11 currently selected option alongside Original
+    const withSel = selectVisibleRoleOptions(opts, 12, 16);
+    expect(withSel).toHaveLength(12);
+    expect(withSel.map((o) => o.displayRank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16]);
   });
 });
