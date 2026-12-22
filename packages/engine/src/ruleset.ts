@@ -91,6 +91,8 @@ export const rulesetSchema = v.object({
   sabotageCooldownTurns: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
   avatarSinglePowerGoal: v.optional(v.boolean()),
   avatarAbilityCharges: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
+  freshHexMode: v.optional(v.picklist(['off', 'once-per-turn', 'exclude-turn-start'])),
+  goalSwapMode: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
 });
 
 export const CANONICAL_RULESET: RulesetConfig = {

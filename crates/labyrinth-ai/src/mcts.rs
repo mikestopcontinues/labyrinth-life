@@ -9,7 +9,9 @@ use labyrinth_deck::{next_rng, shuffle_in_place};
 use labyrinth_rules::engine::{
     apply_action, apply_action_mut, get_acting_player_index, get_legal_actions,
 };
-use labyrinth_rules::types::{GameAction, GamePhase, GameState, PlayerId};
+use labyrinth_rules::types::{
+    GameAction, GamePhase, GameState, GoalSwapMode, GoalSwapSource, PlayerId,
+};
 
 /// Output of one evaluated state: `(ego_value_probs, raw_action_logits, policy_priors)`.
 pub type EvalOutput = ([f32; MAX_PLAYERS], Vec<f32>, Vec<f32>);
@@ -394,6 +396,8 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
         || a.telemetry.dead_ends != b.telemetry.dead_ends
         || a.telemetry.voids != b.telemetry.voids
         || a.players.len() != b.players.len()
+        || a.crossroads_cards != b.crossroads_cards
+        || a.turn_scored_coords != b.turn_scored_coords
         || a.board != b.board
     {
         return false;
@@ -757,12 +761,27 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameSt
     let mut auto_steps = 0u8;
     while !matches!(next_state.phase, GamePhase::GameOver { .. }) && auto_steps < 12 {
         // Interior ChooseVoidGoal must NOT peek at determinized draw_pile[0] via hindsight branching!
-        // Resolve interior ChooseVoidGoal via blind public board-match expectation instead.
+        // Resolve interior ChooseVoidGoal via public board-match expectation (+ public Crossroads if Crossroads3).
         if let GamePhase::ChooseVoidGoal { player_id, .. } = next_state.phase {
             let p = &next_state.players[player_id as usize];
             let cur_m = crate::heuristic::count_board_goal_matches(&next_state, p) as f32;
-            let exp_rand = 0.2353 * (next_state.board.len() as f32);
-            let want_swap = cur_m + 0.5 < exp_rand;
+            let want_swap = if next_state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+                && !next_state.crossroads_cards.is_empty()
+            {
+                let best_cr = next_state
+                    .crossroads_cards
+                    .iter()
+                    .map(|&cid| crate::heuristic::count_board_matches_for_card(&next_state, cid))
+                    .max()
+                    .unwrap_or(0) as f32;
+                best_cr > cur_m
+            } else if next_state.ruleset.goal_swap_mode == GoalSwapMode::Draw2Pick1 {
+                let exp_best2 = 0.312 * (next_state.board.len() as f32);
+                cur_m + 0.35 < exp_best2
+            } else {
+                let exp_rand = 0.2353 * (next_state.board.len() as f32);
+                cur_m + 0.5 < exp_rand
+            };
             let forced = get_legal_actions(&next_state, 4);
             let chosen = if want_swap
                 && forced.contains(&GameAction::ChooseVoidGoal { swap_goal: true })
@@ -776,6 +795,59 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameSt
             }
             auto_steps += 1;
             continue;
+        }
+        if let GamePhase::SelectSwappedGoal {
+            player_id,
+            ref source,
+            ..
+        } = next_state.phase
+        {
+            let cands: Vec<labyrinth_deck::CardId> = match source {
+                GoalSwapSource::Crossroads => next_state.crossroads_cards.clone(),
+                GoalSwapSource::Drawn(c) => c.clone(),
+            };
+            if let Some(&best_cid) = cands.iter().max_by(|&&a, &&b| {
+                let ma = crate::heuristic::count_board_matches_for_card(&next_state, a);
+                let mb = crate::heuristic::count_board_matches_for_card(&next_state, b);
+                ma.cmp(&mb).then_with(|| {
+                    let steps = next_state.ruleset.steps_per_move;
+                    let ex_opt = next_state.players[player_id as usize].explorer;
+                    let oa = ex_opt
+                        .and_then(|ex| {
+                            apply_action(&next_state, GameAction::SelectSwappedGoal { card_id: a })
+                                .ok()
+                                .map(|s| {
+                                    crate::heuristic::evaluate_move_outlook(
+                                        &s, player_id, ex, steps, true, 1,
+                                    )
+                                })
+                        })
+                        .unwrap_or(0.0);
+                    let ob = ex_opt
+                        .and_then(|ex| {
+                            apply_action(&next_state, GameAction::SelectSwappedGoal { card_id: b })
+                                .ok()
+                                .map(|s| {
+                                    crate::heuristic::evaluate_move_outlook(
+                                        &s, player_id, ex, steps, true, 1,
+                                    )
+                                })
+                        })
+                        .unwrap_or(0.0);
+                    oa.total_cmp(&ob)
+                })
+            }) {
+                if apply_action_mut(
+                    &mut next_state,
+                    GameAction::SelectSwappedGoal { card_id: best_cid },
+                )
+                .is_err()
+                {
+                    break;
+                }
+                auto_steps += 1;
+                continue;
+            }
         }
         let forced = get_legal_actions(&next_state, 2);
         if forced.len() == 1 {
@@ -1704,7 +1776,10 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
     // automatically split the simulation budget across >= 8 independent determinizations so
     // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
-    let is_blind_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
+    let is_blind_void_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
+        && (root_state.ruleset.goal_swap_mode != GoalSwapMode::Crossroads3
+            || root_state.crossroads_cards.is_empty());
+    let is_blind_root = is_blind_void_root
         || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
             let ps = root_state.card(played_card_id).powers;
             ps.contains(&labyrinth_rules::types::Power::Luck)

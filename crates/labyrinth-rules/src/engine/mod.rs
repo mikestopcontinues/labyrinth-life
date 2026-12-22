@@ -10,10 +10,10 @@ use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
     default_canonical_deck, AfterMove, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
     CommandMode, DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice,
-    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase, GameState,
-    GameTelemetry, HexCoord, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId,
-    PlayerState, Power, PowerSourceKey, RulesetConfig, TurnOrderChoice, TurnOrderMode,
-    VoidBehavior,
+    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase,
+    GameState, GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, PendingPowerContext,
+    PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power, PowerSourceKey,
+    RulesetConfig, TurnOrderChoice, TurnOrderMode, VoidBehavior,
 };
 use actions::{can_use_avatar_ability, validate_single_placement};
 use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
@@ -79,6 +79,13 @@ pub fn create_game(
         });
     }
 
+    let crossroads_cards: Vec<CardId> = if ruleset.goal_swap_mode == GoalSwapMode::Crossroads3 {
+        let take_n = 3usize.min(draw_pile.len());
+        draw_pile.drain(0..take_n).collect()
+    } else {
+        Vec::new()
+    };
+
     Ok(GameState {
         rng_state,
         ruleset: Arc::new(ruleset),
@@ -100,6 +107,8 @@ pub fn create_game(
         turn_raw_score_delta: 0,
         move_start_had_safe_path: false,
         move_start_had_safe_neg_path: false,
+        turn_scored_coords: Vec::new(),
+        crossroads_cards,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
     })
@@ -112,7 +121,8 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         | GamePhase::SetupPlace { player_index }
         | GamePhase::SetupExplorer { player_index } => Some(*player_index),
         GamePhase::Move(mv) => Some(mv.controller_player_id),
-        GamePhase::ChooseVoidGoal { player_id, .. } => Some(*player_id),
+        GamePhase::ChooseVoidGoal { player_id, .. }
+        | GamePhase::SelectSwappedGoal { player_id, .. } => Some(*player_id),
         GamePhase::ChooseTurnOrder
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
@@ -411,18 +421,77 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
-    let m_idx = mv.target_player_id as usize;
-    reshuffle_discard_if_needed(state);
-
-    if !state.draw_pile.is_empty() {
-        let new_goal = state.draw_pile.remove(0);
-        if let Some(old) = state.players[m_idx].goal_card_id {
-            state.discard_pile.push(old);
-        }
-        state.players[m_idx].goal_card_id = Some(new_goal);
-        finish_hazard_step(state, mv, true);
+pub(super) fn refill_crossroads_if_available(state: &mut GameState) {
+    if state.ruleset.goal_swap_mode != GoalSwapMode::Crossroads3 {
         return;
+    }
+    while state.crossroads_cards.len() < 3 {
+        reshuffle_discard_if_needed(state);
+        if state.draw_pile.is_empty() {
+            break;
+        }
+        state.crossroads_cards.push(state.draw_pile.remove(0));
+    }
+}
+
+pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
+    let m_idx = mv.target_player_id as usize;
+
+    match state.ruleset.goal_swap_mode {
+        GoalSwapMode::Crossroads3 => {
+            refill_crossroads_if_available(state);
+            if state.crossroads_cards.len() >= 2 {
+                state.phase = GamePhase::SelectSwappedGoal {
+                    player_id: mv.target_player_id,
+                    source: GoalSwapSource::Crossroads,
+                    mv,
+                };
+                return;
+            } else if state.crossroads_cards.len() == 1 {
+                let new_goal = state.crossroads_cards.remove(0);
+                if let Some(old) = state.players[m_idx].goal_card_id {
+                    state.discard_pile.push(old);
+                }
+                state.players[m_idx].goal_card_id = Some(new_goal);
+                refill_crossroads_if_available(state);
+                finish_hazard_step(state, mv, true);
+                return;
+            }
+        }
+        GoalSwapMode::Draw2Pick1 => {
+            reshuffle_discard_if_needed(state);
+            if !state.draw_pile.is_empty() {
+                let first = state.draw_pile.remove(0);
+                reshuffle_discard_if_needed(state);
+                if state.draw_pile.is_empty() {
+                    if let Some(old) = state.players[m_idx].goal_card_id {
+                        state.discard_pile.push(old);
+                    }
+                    state.players[m_idx].goal_card_id = Some(first);
+                    finish_hazard_step(state, mv, true);
+                } else {
+                    let second = state.draw_pile.remove(0);
+                    state.phase = GamePhase::SelectSwappedGoal {
+                        player_id: mv.target_player_id,
+                        source: GoalSwapSource::Drawn(vec![first, second]),
+                        mv,
+                    };
+                }
+                return;
+            }
+        }
+        GoalSwapMode::BlindTop => {
+            reshuffle_discard_if_needed(state);
+            if !state.draw_pile.is_empty() {
+                let new_goal = state.draw_pile.remove(0);
+                if let Some(old) = state.players[m_idx].goal_card_id {
+                    state.discard_pile.push(old);
+                }
+                state.players[m_idx].goal_card_id = Some(new_goal);
+                finish_hazard_step(state, mv, true);
+                return;
+            }
+        }
     }
 
     let void_resume = ExhaustionResume::VoidGoal {
@@ -697,7 +766,10 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         }
                         VoidBehavior::OptionalSwap => {
                             reshuffle_discard_if_needed(state);
-                            if !state.draw_pile.is_empty() || !state.sudden_death {
+                            let has_swap_pool = !state.draw_pile.is_empty()
+                                || (state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+                                    && !state.crossroads_cards.is_empty());
+                            if has_swap_pool || !state.sudden_death {
                                 state.phase = GamePhase::ChooseVoidGoal {
                                     player_id: mv.target_player_id,
                                     mv,
@@ -741,6 +813,44 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             } else {
                 state.telemetry.void_goal_keeps += 1;
                 finish_hazard_step(state, mv, true);
+            }
+            Ok(())
+        }
+        GamePhase::SelectSwappedGoal {
+            player_id,
+            source,
+            mv,
+        } => {
+            let GameAction::SelectSwappedGoal { card_id } = action else {
+                return Err(EngineError::InvalidPhase("expected SelectSwappedGoal"));
+            };
+            let m_idx = player_id as usize;
+            match source {
+                GoalSwapSource::Crossroads => {
+                    let Some(cpos) = state.crossroads_cards.iter().position(|&c| c == card_id)
+                    else {
+                        return Err(EngineError::IllegalTarget("card not in crossroads"));
+                    };
+                    state.crossroads_cards.remove(cpos);
+                    if let Some(old) = state.players[m_idx].goal_card_id {
+                        state.discard_pile.push(old);
+                    }
+                    state.players[m_idx].goal_card_id = Some(card_id);
+                    refill_crossroads_if_available(state);
+                    finish_hazard_step(state, mv, true);
+                }
+                GoalSwapSource::Drawn(mut cands) => {
+                    let Some(cpos) = cands.iter().position(|&c| c == card_id) else {
+                        return Err(EngineError::IllegalTarget("card not in drawn goal choices"));
+                    };
+                    cands.remove(cpos);
+                    if let Some(old) = state.players[m_idx].goal_card_id {
+                        state.discard_pile.push(old);
+                    }
+                    state.discard_pile.extend(cands);
+                    state.players[m_idx].goal_card_id = Some(card_id);
+                    finish_hazard_step(state, mv, true);
+                }
             }
             Ok(())
         }
@@ -910,6 +1020,18 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
     for &id in &state.discard_pile {
         mark(id, "discard_pile", &mut violations);
     }
+    for &id in &state.crossroads_cards {
+        mark(id, "crossroads_cards", &mut violations);
+    }
+    if let GamePhase::SelectSwappedGoal {
+        source: GoalSwapSource::Drawn(ref cands),
+        ..
+    } = state.phase
+    {
+        for &id in cands {
+            mark(id, "drawn_goal_candidates", &mut violations);
+        }
+    }
     for placed in state.board.values() {
         mark(placed.card_id, "board", &mut violations);
         for &u in placed.under_stack_slice() {
@@ -934,6 +1056,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         | GamePhase::ChooseTurnOrder
         | GamePhase::Move(_)
         | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::PlayCard {
             is_greed_bonus: false,
             ..

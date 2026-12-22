@@ -7,8 +7,8 @@ use labyrinth_rules::graph::{
 };
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_rules::types::{
-    CommandMode, ExplorerState, GameAction, GamePhase, GameState, HazardMoveMode, HexCoord,
-    PlayerId, PlayerState, PlaymatSpec, Power, VoidBehavior,
+    CommandMode, ExplorerState, FreshHexMode, GameAction, GamePhase, GameState, GoalSwapMode,
+    HazardMoveMode, HexCoord, PlayerId, PlayerState, PlaymatSpec, Power, VoidBehavior,
 };
 use std::collections::HashMap;
 
@@ -138,6 +138,8 @@ struct OutlookCtx {
     post_move_runway_steps: u8,
     ricochet_wall: bool,
     ricochet_void: bool,
+    fresh_hex: bool,
+    initial_scored: HexFootprint,
     match_pts: f32,
     mismatch_pts: f32,
     dead_end_pts: f32,
@@ -153,6 +155,7 @@ impl OutlookCtx {
     fn new(
         state: &GameState,
         player_id: PlayerId,
+        explorer: ExplorerState,
         maximize: bool,
         post_move_runway_steps: u8,
         overlay: BoardOverlay2,
@@ -171,6 +174,28 @@ impl OutlookCtx {
             HazardMoveMode::Ricochet | HazardMoveMode::RicochetWallsStopVoid
         );
         let ricochet_void = state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet;
+        let fresh_hex = state.ruleset.fresh_hex_mode != FreshHexMode::Off;
+        let mut initial_scored = HexFootprint::new();
+        if fresh_hex {
+            let mid_turn_for_player = matches!(
+                &state.phase,
+                GamePhase::Move(mv) if mv.target_player_id == player_id
+            ) || (player_id == state.active_player_index
+                && (!state.turn_moved
+                    || matches!(
+                        &state.phase,
+                        GamePhase::ResolvePower { pending, .. } if pending.power == Power::Gusto
+                    )));
+            if mid_turn_for_player {
+                for &(pid, c) in &state.turn_scored_coords {
+                    if pid == player_id {
+                        initial_scored.record(c);
+                    }
+                }
+            } else if state.ruleset.fresh_hex_mode == FreshHexMode::ExcludeTurnStart {
+                initial_scored.record(explorer.pos.coord);
+            }
+        }
         let match_pts = state.effective_match_points() as f32;
         let mismatch_pts = if shielded && state.ruleset.mismatch_points < 0 {
             0.0
@@ -194,6 +219,8 @@ impl OutlookCtx {
             post_move_runway_steps,
             ricochet_wall,
             ricochet_void,
+            fresh_hex,
+            initial_scored,
             match_pts,
             mismatch_pts,
             dead_end_pts,
@@ -272,12 +299,21 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
     let ctx = OutlookCtx::new(
         state,
         player_id,
+        explorer,
         maximize,
         post_move_runway_steps,
         overlay,
         board_goal_matches,
     );
-    evaluate_outlook_and_runway_inner(state, &ctx, explorer, steps, false, footprint)
+    evaluate_outlook_and_runway_inner(
+        state,
+        &ctx,
+        explorer,
+        steps,
+        false,
+        ctx.initial_scored,
+        footprint,
+    )
 }
 
 fn evaluate_outlook_and_runway_inner(
@@ -286,6 +322,7 @@ fn evaluate_outlook_and_runway_inner(
     explorer: ExplorerState,
     steps: u8,
     goal_invalidated: bool,
+    scored: HexFootprint,
     mut footprint: Option<&mut HexFootprint>,
 ) -> (f32, u8) {
     if steps == 0 {
@@ -313,11 +350,28 @@ fn evaluate_outlook_and_runway_inner(
     }
 
     let player = &state.players[ctx.player_id as usize];
-    let step_tile_ev = |cid: labyrinth_deck::CardId| -> f32 {
+    let eval_entered = |c_opt: Option<HexCoord>, cur_scored: &mut HexFootprint| -> f32 {
+        let Some(c) = c_opt else {
+            return 0.0;
+        };
+        let Some((cid, _)) = ctx.overlay.resolve(&state.board, c) else {
+            return 0.0;
+        };
         if goal_invalidated {
-            0.2353 * ctx.match_pts + 0.7647 * ctx.mismatch_pts
+            if ctx.fresh_hex && cur_scored.contains(c) {
+                0.7647 * ctx.mismatch_pts
+            } else {
+                0.2353 * ctx.match_pts + 0.7647 * ctx.mismatch_pts
+            }
         } else if shares_power_with_goal(state, player, cid) {
-            ctx.match_pts
+            if ctx.fresh_hex && cur_scored.contains(c) {
+                0.0
+            } else {
+                if ctx.fresh_hex {
+                    cur_scored.record(c);
+                }
+                ctx.match_pts
+            }
         } else {
             ctx.mismatch_pts
         }
@@ -346,6 +400,7 @@ fn evaluate_outlook_and_runway_inner(
                 flipped,
                 rem,
                 goal_invalidated,
+                scored,
                 footprint,
             );
             let tempo_pen = if ctx.ricochet_wall {
@@ -388,6 +443,7 @@ fn evaluate_outlook_and_runway_inner(
                 flipped,
                 rem,
                 next_invalid,
+                scored,
                 footprint,
             );
             let tempo_pen = if ctx.ricochet_void {
@@ -401,15 +457,15 @@ fn evaluate_outlook_and_runway_inner(
             next,
             entered_coord,
         } => {
-            let gain = entered_coord
-                .and_then(|c| ctx.overlay.resolve(&state.board, c).map(|(cid, _)| cid))
-                .map_or(0.0, step_tile_ev);
+            let mut next_scored = scored;
+            let gain = eval_entered(entered_coord, &mut next_scored);
             let (sub_out, sub_rw) = evaluate_outlook_and_runway_inner(
                 state,
                 ctx,
                 next,
                 steps - 1,
                 goal_invalidated,
+                next_scored,
                 footprint,
             );
             (gain + sub_out, 1 + sub_rw)
@@ -422,16 +478,15 @@ fn evaluate_outlook_and_runway_inner(
             };
             let mut best_rw = 0u8;
             for opt in options {
-                let gain = opt
-                    .entered_coord
-                    .and_then(|c| ctx.overlay.resolve(&state.board, c).map(|(cid, _)| cid))
-                    .map_or(0.0, step_tile_ev);
+                let mut next_scored = scored;
+                let gain = eval_entered(opt.entered_coord, &mut next_scored);
                 let (sub_out, sub_rw) = evaluate_outlook_and_runway_inner(
                     state,
                     ctx,
                     opt.next,
                     steps - 1,
                     goal_invalidated,
+                    next_scored,
                     footprint.as_deref_mut(),
                 );
                 let total = gain + sub_out;
@@ -445,6 +500,23 @@ fn evaluate_outlook_and_runway_inner(
             (best_out, 1 + best_rw)
         }
     }
+}
+
+pub fn count_board_matches_for_card(state: &GameState, goal_card_id: labyrinth_deck::CardId) -> u32 {
+    let card = state.card(goal_card_id);
+    let mask = if state.ruleset.avatar_single_power_goal {
+        card.powers[0].bit()
+    } else {
+        card.power_mask()
+    };
+    if mask == 0 {
+        return 0;
+    }
+    state
+        .board
+        .values()
+        .filter(|p| (state.card(p.card_id).power_mask() & mask) != 0)
+        .count() as u32
 }
 
 pub fn count_board_goal_matches(state: &GameState, player: &PlayerState) -> u32 {
@@ -667,6 +739,7 @@ pub fn prune_candidate_indices(
                 | GameAction::UseAvatarAbility
                 | GameAction::StepMove { .. }
                 | GameAction::ChooseVoidGoal { .. }
+                | GameAction::SelectSwappedGoal { .. }
                 | GameAction::ChoosePower { .. }
                 | GameAction::PowerFizzle
                 | GameAction::PowerCuriosity { .. }
@@ -785,6 +858,7 @@ fn evaluate_state_after_resolution(
         | GamePhase::SetupExplorer { .. }
         | GamePhase::ChooseTurnOrder
         | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::TrimHand { .. }
@@ -895,11 +969,26 @@ pub fn choose_ai_action(
             )
         }
         GamePhase::ChooseVoidGoal { player_id, .. } => {
-            // Blind decision using ONLY public board matches (never peek at hidden draw_pile!).
+            // Use ONLY public board matches (+ public Crossroads cards under Crossroads3); never peek at hidden draw_pile!
             let p = &state.players[*player_id as usize];
             let current_matches = count_board_goal_matches(state, p) as f32;
-            let expected_random = 0.2353 * (state.board.len() as f32);
-            let want_swap = current_matches + 0.5 < expected_random;
+            let want_swap = if state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+                && !state.crossroads_cards.is_empty()
+            {
+                let best_cr = state
+                    .crossroads_cards
+                    .iter()
+                    .map(|&cid| count_board_matches_for_card(state, cid))
+                    .max()
+                    .unwrap_or(0) as f32;
+                best_cr > current_matches
+            } else if state.ruleset.goal_swap_mode == GoalSwapMode::Draw2Pick1 {
+                let expected_best2 = 0.312 * (state.board.len() as f32);
+                current_matches + 0.35 < expected_best2
+            } else {
+                let expected_random = 0.2353 * (state.board.len() as f32);
+                current_matches + 0.5 < expected_random
+            };
             if want_swap
                 && actions.contains(&GameAction::ChooseVoidGoal { swap_goal: true })
             {
@@ -1009,6 +1098,7 @@ pub fn choose_ai_action(
         }
         GamePhase::SetupPlace { .. }
         | GamePhase::ChooseTurnOrder
+        | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ResolvePower { .. }
         | GamePhase::TrimHand { .. }

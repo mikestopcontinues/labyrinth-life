@@ -458,6 +458,7 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
         | GamePhase::SetupPlace { .. }
         | GamePhase::SetupExplorer { .. }
         | GamePhase::ChooseVoidGoal { .. }
+        | GamePhase::SelectSwappedGoal { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
         | GamePhase::TrimHand { .. }
@@ -1018,6 +1019,20 @@ pub(super) fn get_legal_power_actions(
                     break;
                 }
             }
+            if state.ruleset.goal_swap_mode == crate::types::GoalSwapMode::Crossroads3
+                && actions.len() < limit
+            {
+                for &cid in &state.crossroads_cards {
+                    if !active.hand.contains(&cid) {
+                        actions.push(GameAction::PowerPhilosophy {
+                            new_goal_card_id: cid,
+                        });
+                        if actions.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         Power::Faith => {
             if let Some(goal_id) = active.goal_card_id {
@@ -1241,6 +1256,17 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             ];
             actions.truncate(limit);
             actions
+        }
+        GamePhase::SelectSwappedGoal { source, .. } => {
+            let cands = match source {
+                crate::types::GoalSwapSource::Crossroads => &state.crossroads_cards,
+                crate::types::GoalSwapSource::Drawn(c) => c,
+            };
+            cands
+                .iter()
+                .take(limit)
+                .map(|&card_id| GameAction::SelectSwappedGoal { card_id })
+                .collect()
         }
         GamePhase::PlayCard { .. } => {
             let active = &state.players[state.active_player_index as usize];

@@ -545,6 +545,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         | GameAction::DiscardHandCard { .. }
                         | GameAction::PowerFizzle
                         | GameAction::ChooseVoidGoal { .. }
+                        | GameAction::SelectSwappedGoal { .. }
                         | GameAction::ChooseExhaustion { .. } => {}
                     }
                 }
@@ -738,6 +739,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                         | GameAction::UseAvatarAbility
                         | GameAction::StepMove { .. }
                         | GameAction::ChooseVoidGoal { .. }
+                        | GameAction::SelectSwappedGoal { .. }
                         | GameAction::PlayCard { .. }
                         | GameAction::ChoosePower { .. }
                         | GameAction::PowerFizzle
@@ -1480,4 +1482,56 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
         checked_actions >= 2000,
         "too few actions checked: {checked_actions}"
     );
+}
+
+#[test]
+fn fresh_hex_and_goal_swap_modes_preserve_120_card_invariants_and_semantics() {
+    use labyrinth_ai::simulate::run_heuristic_simulation;
+    use labyrinth_rules::types::{FreshHexMode, GoalSwapMode, VoidBehavior};
+
+    for fresh_mode in [
+        FreshHexMode::Off,
+        FreshHexMode::OncePerTurn,
+        FreshHexMode::ExcludeTurnStart,
+    ] {
+        for swap_mode in [
+            GoalSwapMode::BlindTop,
+            GoalSwapMode::Draw2Pick1,
+            GoalSwapMode::Crossroads3,
+        ] {
+            let mut rs = RulesetConfig::canonical();
+            rs.fresh_hex_mode = fresh_mode;
+            rs.goal_swap_mode = swap_mode;
+            rs.void_behavior = VoidBehavior::OptionalSwap;
+
+            let g0 = create_game("inv-check-0", 3, 16, rs.clone(), None).expect("create_game");
+            assert!(
+                labyrinth_rules::engine::validate_invariants(&g0).is_empty(),
+                "initial invariant violation for {fresh_mode:?}/{swap_mode:?}"
+            );
+            if swap_mode == GoalSwapMode::Crossroads3 {
+                assert_eq!(g0.crossroads_cards.len(), 3);
+            } else {
+                assert_eq!(g0.crossroads_cards.len(), 0);
+            }
+
+            let rep = run_heuristic_simulation(
+                "fresh-swap-check",
+                "inv-seed",
+                6,
+                &[AiDifficulty::Hard, AiDifficulty::Medium],
+                16,
+                &rs,
+                None,
+                1600,
+                true,
+            )
+            .expect("run_heuristic_simulation");
+            assert_eq!(
+                rep.invariant_violation_count, 0,
+                "invariant violations in {fresh_mode:?}/{swap_mode:?}"
+            );
+            assert_eq!(rep.completed_games, 6);
+        }
+    }
 }

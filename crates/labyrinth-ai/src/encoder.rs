@@ -1,5 +1,5 @@
 use crate::heuristic::{
-    count_board_goal_matches, evaluate_move_outlook,
+    count_board_goal_matches, count_board_matches_for_card, evaluate_move_outlook,
     evaluate_move_outlook_and_runway_with_overlay2, measure_safe_runway, opponent_threat_weight,
     prune_candidate_indices,
 };
@@ -18,10 +18,10 @@ use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, nei
 use labyrinth_rules::types::{
     AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
     DeadlockMode, DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing,
-    GameAction, GamePhase, GameState, HazardMoveMode, HexCoord, KnowHowMode, LuckMode,
-    OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power, PowerChainMode,
-    RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode, VoidBehavior,
-    VoidOnEmptyDeck,
+    GameAction, GamePhase, GameState, GoalSwapMode, GoalSwapSource, HazardMoveMode, HexCoord,
+    KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power,
+    PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
+    VoidBehavior, VoidOnEmptyDeck,
 };
 
 pub const RULE_DIM: usize = 64;
@@ -207,6 +207,24 @@ impl EncodedContext {
             let c = state.card(cid);
             seen_counts[c.powers[0].index()] += 1;
             seen_counts[c.powers[1].index()] += 1;
+        }
+        for &cid in &state.crossroads_cards {
+            let c = state.card(cid);
+            seen_counts[c.powers[0].index()] += 1;
+            seen_counts[c.powers[1].index()] += 1;
+        }
+        if let GamePhase::SelectSwappedGoal {
+            player_id,
+            source: GoalSwapSource::Drawn(ref cands),
+            ..
+        } = state.phase
+            && player_id == actor_id
+        {
+            for &cid in cands {
+                let c = state.card(cid);
+                seen_counts[c.powers[0].index()] += 1;
+                seen_counts[c.powers[1].index()] += 1;
+            }
         }
         for p in &state.players {
             if let Some(gid) = p.goal_card_id {
@@ -517,6 +535,12 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             0.0,
             0.0,
         ),
+        GamePhase::SelectSwappedGoal { mv, .. } => (
+            7,
+            (mv.steps_remaining as f32) / (rs.steps_per_move.max(1) as f32),
+            0.0,
+            0.0,
+        ),
         GamePhase::TrimHand { .. } => (10, 0.0, 0.0, 0.0),
     };
     // Preserve exact v4 phase indices 0..9 at 68..77, plus ChooseVoidGoal/TrimHand at 81
@@ -620,6 +644,8 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
     if let GamePhase::ResolvePower { pending, .. } = &state.phase {
         f[idx + pending.power.index()] = 1.0;
+    } else if matches!(state.phase, GamePhase::SelectSwappedGoal { .. }) {
+        f[idx + Power::Philosophy.index()] = 1.0;
     } else if let GamePhase::ChoosePower { played_card_id, .. } = &state.phase {
         let c = state.card(*played_card_id);
         f[idx + c.powers[0].index()] += 0.5;
@@ -722,6 +748,9 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             } else {
                 0.0
             };
+        }
+        GamePhase::SelectSwappedGoal { .. } => {
+            f[idx] = 1.0;
         }
         GamePhase::SetupGoal { .. }
         | GamePhase::SetupPlace { .. }
@@ -1011,7 +1040,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::PowerCreativity { .. } => 15,
         GameAction::PowerKnowHow { .. } => 16,
         GameAction::PowerLuck => 17,
-        GameAction::PowerPhilosophy { .. } => 18,
+        GameAction::PowerPhilosophy { .. } | GameAction::SelectSwappedGoal { .. } => 18,
         GameAction::PowerFaith { .. } => 19,
         GameAction::PowerWit { .. } => 20,
         GameAction::PowerGreed | GameAction::PowerLust { .. } => 21,
@@ -1059,7 +1088,12 @@ fn preview_playcard_powers(
                 Power::Gusto | Power::Curiosity | Power::Stealth | Power::Wit => {
                     me.explorer.is_some()
                 }
-                Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
+                Power::Philosophy => {
+                    hand_len_after > 0
+                        || (rs.goal_swap_mode == GoalSwapMode::Crossroads3
+                            && !state.crossroads_cards.is_empty())
+                }
+                Power::Creativity | Power::Lust => hand_len_after > 0,
                 Power::Faith => me.goal_card_id.is_some(),
                 Power::Logic | Power::Brawn | Power::KnowHow => {
                     board_len_after > state.players.len()
@@ -1319,9 +1353,10 @@ fn encode_actions_with_ctx(
                 if facing == Facing::Out { 1.0 } else { 0.0 },
                 None,
             ),
-            GameAction::PowerPhilosophy { new_goal_card_id } => {
-                (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None)
-            }
+            GameAction::PowerPhilosophy { new_goal_card_id }
+            | GameAction::SelectSwappedGoal {
+                card_id: new_goal_card_id,
+            } => (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None),
             GameAction::PowerCuriosity { facing } => (
                 None,
                 Some(Power::Curiosity),
@@ -2408,6 +2443,7 @@ fn encode_actions_with_ctx(
             | GameAction::UseAvatarAbility
             | GameAction::StepMove { .. }
             | GameAction::ChooseVoidGoal { .. }
+            | GameAction::SelectSwappedGoal { .. }
             | GameAction::PlayCard { .. }
             | GameAction::ChoosePower { .. }
             | GameAction::PowerFizzle
@@ -2447,7 +2483,9 @@ fn encode_actions_with_ctx(
                 let me_after = &next.players[ai];
                 let known_goal_action = matches!(
                     action,
-                    GameAction::SetupGoal { .. } | GameAction::PowerPhilosophy { .. }
+                    GameAction::SetupGoal { .. }
+                        | GameAction::PowerPhilosophy { .. }
+                        | GameAction::SelectSwappedGoal { .. }
                 );
                 let my_goal_blind = !known_goal_action
                     && me_after.goal_card_id != state.players[ai].goal_card_id;
@@ -2601,8 +2639,23 @@ fn encode_actions_with_ctx(
             }
         } else if let GameAction::ChooseVoidGoal { swap_goal } = action {
             a[94] = if swap_goal { 1.0 } else { 0.0 };
-            a[95] = if swap_goal {
+            let swap_target_frac = if rs.goal_swap_mode == GoalSwapMode::Crossroads3
+                && !state.crossroads_cards.is_empty()
+            {
+                let best_cr = state
+                    .crossroads_cards
+                    .iter()
+                    .map(|&cid| count_board_matches_for_card(state, cid))
+                    .max()
+                    .unwrap_or(0) as f32;
+                (best_cr / board_denom).clamp(0.0, 1.0)
+            } else if rs.goal_swap_mode == GoalSwapMode::Draw2Pick1 {
+                (1.0 - my_goal_match_frac * 0.85).clamp(0.0, 1.0)
+            } else {
                 1.0 - my_goal_match_frac
+            };
+            a[95] = if swap_goal {
+                swap_target_frac
             } else {
                 my_goal_match_frac
             };

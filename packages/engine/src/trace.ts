@@ -31,6 +31,7 @@ const mapPhaseToSpec = (state: GameState): string => {
     case 'choose-turn-order':
     case 'move':
     case 'choose-void-goal':
+    case 'select-swapped-goal':
       return 'move';
     case 'play-card':
       return 'play';
@@ -52,7 +53,13 @@ const mapPhaseToSpec = (state: GameState): string => {
 export const toSpecObservation = (state: GameState, actionName?: string): SpecObservation => {
   const handCounts: Record<string, number> = {};
   const goalPresent: Record<string, boolean> = {};
-  let totalCards = state.drawPile.length + state.discardPile.length;
+  let totalCards =
+    state.drawPile.length +
+    state.discardPile.length +
+    (state.crossroadsCards?.length ?? 0) +
+    (state.phase.kind === 'select-swapped-goal' && state.phase.sourceKind === 'drawn'
+      ? state.phase.candidateCardIds.length
+      : 0);
 
   for (const placed of Object.values(state.board)) {
     totalCards += 1 + placed.underStack.length;

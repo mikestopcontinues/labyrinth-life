@@ -329,7 +329,22 @@ fn apply_power_action_inner(
                 };
                 let cid = placed.card_id;
                 let matches = shares_power_with_goal(state, &state.players[a_idx], cid);
-                let raw_delta = if matches { match_pts } else { mismatch_pts };
+                let raw_delta = if matches {
+                    if state.ruleset.fresh_hex_mode == crate::types::FreshHexMode::Off {
+                        match_pts
+                    } else {
+                        let key = (state.active_player_index, coord);
+                        if state.turn_scored_coords.contains(&key) {
+                            state.telemetry.same_turn_rescore_blocked += 1;
+                            0
+                        } else {
+                            state.turn_scored_coords.push(key);
+                            match_pts
+                        }
+                    }
+                } else {
+                    mismatch_pts
+                };
                 let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
                 state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
                 if delta > 0 {
@@ -622,23 +637,38 @@ fn apply_power_action_inner(
             let GameAction::PowerPhilosophy { new_goal_card_id } = action else {
                 return Err(EngineError::InvalidAction("expected PowerPhilosophy"));
             };
-            let Some(hpos) = state.players[a_idx]
+            if let Some(hpos) = state.players[a_idx]
                 .hand
                 .iter()
                 .position(|&c| c == new_goal_card_id)
-            else {
-                return Err(EngineError::IllegalTarget("invalid philosophy goal"));
-            };
-            if let Some(old_goal) = state.players[a_idx].goal_card_id {
-                state.discard_pile.push(old_goal);
+            {
+                if let Some(old_goal) = state.players[a_idx].goal_card_id {
+                    state.discard_pile.push(old_goal);
+                }
+                state.players[a_idx].hand.remove(hpos);
+                state.players[a_idx].goal_card_id = Some(new_goal_card_id);
+                draw_card_for_active_or_exhaust(
+                    state,
+                    ExhaustionResume::PhilosophyDraw { is_greed_bonus },
+                );
+                Ok(())
+            } else if state.ruleset.goal_swap_mode == crate::types::GoalSwapMode::Crossroads3
+                && let Some(cpos) = state
+                    .crossroads_cards
+                    .iter()
+                    .position(|&c| c == new_goal_card_id)
+            {
+                if let Some(old_goal) = state.players[a_idx].goal_card_id {
+                    state.discard_pile.push(old_goal);
+                }
+                state.crossroads_cards.remove(cpos);
+                state.players[a_idx].goal_card_id = Some(new_goal_card_id);
+                super::refill_crossroads_if_available(state);
+                finish_after_power(state, is_greed_bonus);
+                Ok(())
+            } else {
+                Err(EngineError::IllegalTarget("invalid philosophy goal"))
             }
-            state.players[a_idx].hand.remove(hpos);
-            state.players[a_idx].goal_card_id = Some(new_goal_card_id);
-            draw_card_for_active_or_exhaust(
-                state,
-                ExhaustionResume::PhilosophyDraw { is_greed_bonus },
-            );
-            Ok(())
         }
         Power::Faith => {
             let GameAction::PowerFaith { power } = action else {

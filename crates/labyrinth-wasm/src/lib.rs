@@ -238,6 +238,7 @@ fn synthesize_events(
         GameAction::ChoosePower { .. }
         | GameAction::ChooseExhaustion { .. }
         | GameAction::ChooseVoidGoal { .. }
+        | GameAction::SelectSwappedGoal { .. }
         | GameAction::DiscardHandCard { .. } => {}
         GameAction::PowerFizzle => {
             if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {

@@ -4,11 +4,12 @@ use labyrinth_deck::{
 use labyrinth_rules::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandController,
     CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
-    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason,
-    GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord, KnowHowMode, LuckMode,
-    OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState,
-    PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode,
-    StealthScoring, TilePos, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FreshHexMode, GameAction,
+    GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapMode, GoalSwapSource,
+    HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext,
+    PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, PlaymatRimMode, Power,
+    PowerChainMode, PowerSourceKey, RulesetConfig, SanctuaryMode, StealthScoring, TilePos,
+    TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -341,6 +342,10 @@ pub struct WireRulesetConfig {
     pub avatar_single_power_goal: bool,
     #[serde(default)]
     pub avatar_ability_charges: u8,
+    #[serde(default)]
+    pub fresh_hex_mode: FreshHexMode,
+    #[serde(default)]
+    pub goal_swap_mode: GoalSwapMode,
 }
 
 impl WireRulesetConfig {
@@ -391,6 +396,8 @@ impl WireRulesetConfig {
             sabotage_cooldown_turns: self.sabotage_cooldown_turns,
             avatar_single_power_goal: self.avatar_single_power_goal,
             avatar_ability_charges: self.avatar_ability_charges,
+            fresh_hex_mode: self.fresh_hex_mode,
+            goal_swap_mode: self.goal_swap_mode,
         }
     }
 }
@@ -615,6 +622,14 @@ pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     ChooseVoidGoal { player_id: PlayerId, #[serde(rename = "move")] mv: WireActiveMoveContext },
     #[serde(rename_all = "camelCase")]
+    SelectSwappedGoal {
+        player_id: PlayerId,
+        candidates: Vec<CardId>,
+        from_crossroads: bool,
+        #[serde(rename = "move")]
+        mv: WireActiveMoveContext,
+    },
+    #[serde(rename_all = "camelCase")]
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     #[serde(rename_all = "camelCase")]
     ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
@@ -669,6 +684,10 @@ pub struct WireGameState {
     pub pending_hand_trim: bool,
     #[serde(default)]
     pub bonus_move_steps: u8,
+    #[serde(default)]
+    pub crossroads_cards: Vec<CardId>,
+    #[serde(default)]
+    pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     pub phase: WireGamePhase,
     pub events: Vec<WireGameEvent>,
 }
@@ -696,6 +715,8 @@ pub enum WireGameAction {
     StepMove { #[serde(skip_serializing_if = "Option::is_none")] branch: Option<Portal> },
     #[serde(rename_all = "camelCase")]
     ChooseVoidGoal { swap_goal: bool },
+    #[serde(rename_all = "camelCase")]
+    SelectSwappedGoal { card_id: CardId },
     #[serde(rename_all = "camelCase")]
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
@@ -753,6 +774,7 @@ impl WireGameAction {
             GameAction::UseAvatarAbility => Self::UseAvatarAbility,
             GameAction::StepMove { branch } => Self::StepMove { branch },
             GameAction::ChooseVoidGoal { swap_goal } => Self::ChooseVoidGoal { swap_goal },
+            GameAction::SelectSwappedGoal { card_id } => Self::SelectSwappedGoal { card_id },
             GameAction::PlayCard { card_id, coord, rotation } => {
                 Self::PlayCard { card_id, coord, rotation }
             }
@@ -837,6 +859,9 @@ impl WireGameAction {
             Self::StepMove { branch } => GameAction::StepMove { branch: *branch },
             Self::ChooseVoidGoal { swap_goal } => GameAction::ChooseVoidGoal {
                 swap_goal: *swap_goal,
+            },
+            Self::SelectSwappedGoal { card_id } => GameAction::SelectSwappedGoal {
+                card_id: *card_id,
             },
             Self::PlayCard { card_id, coord, rotation } => GameAction::PlayCard {
                 card_id: *card_id,
@@ -987,6 +1012,20 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             player_id: *player_id,
             mv: mv.to_core(),
         },
+        WireGamePhase::SelectSwappedGoal {
+            player_id,
+            candidates,
+            from_crossroads,
+            mv,
+        } => GamePhase::SelectSwappedGoal {
+            player_id: *player_id,
+            source: if *from_crossroads {
+                GoalSwapSource::Crossroads
+            } else {
+                GoalSwapSource::Drawn(candidates.clone())
+            },
+            mv: mv.to_core(),
+        },
         WireGamePhase::PlayCard { is_greed_bonus, greed_depth } => GamePhase::PlayCard {
             is_greed_bonus: *is_greed_bonus,
             greed_depth: *greed_depth,
@@ -1045,6 +1084,8 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         turn_raw_score_delta: 0,
         move_start_had_safe_path: false,
         move_start_had_safe_neg_path: false,
+        turn_scored_coords: ws.turn_scored_coords.clone(),
+        crossroads_cards: ws.crossroads_cards.clone(),
         phase,
         telemetry: GameTelemetry::default(),
     })
@@ -1108,6 +1149,22 @@ pub fn core_state_to_wire(
             player_id: *player_id,
             mv: WireActiveMoveContext::from_core(*mv),
         },
+        GamePhase::SelectSwappedGoal {
+            player_id,
+            source,
+            mv,
+        } => {
+            let (candidates, from_crossroads) = match source {
+                GoalSwapSource::Crossroads => (core.crossroads_cards.clone(), true),
+                GoalSwapSource::Drawn(c) => (c.clone(), false),
+            };
+            WireGamePhase::SelectSwappedGoal {
+                player_id: *player_id,
+                candidates,
+                from_crossroads,
+                mv: WireActiveMoveContext::from_core(*mv),
+            }
+        }
         GamePhase::PlayCard { is_greed_bonus, greed_depth } => WireGamePhase::PlayCard {
             is_greed_bonus: *is_greed_bonus,
             greed_depth: *greed_depth,
@@ -1185,6 +1242,8 @@ pub fn core_state_to_wire(
         turn_used_avatar: core.turn_used_avatar,
         pending_hand_trim: core.pending_hand_trim,
         bonus_move_steps: core.bonus_move_steps,
+        crossroads_cards: core.crossroads_cards.clone(),
+        turn_scored_coords: core.turn_scored_coords.clone(),
         phase,
         events,
     }

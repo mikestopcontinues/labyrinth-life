@@ -732,6 +732,24 @@ pub enum HazardMoveMode {
     RicochetWallsStopVoid,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FreshHexMode {
+    #[default]
+    Off,
+    OncePerTurn,
+    ExcludeTurnStart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum GoalSwapMode {
+    #[default]
+    BlindTop,
+    Draw2Pick1,
+    Crossroads3,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaymatSpec {
     pub radius: i16,
@@ -781,6 +799,10 @@ pub struct RulesetConfig {
     pub sabotage_cooldown_turns: u8,
     pub avatar_single_power_goal: bool,
     pub avatar_ability_charges: u8,
+    #[serde(default)]
+    pub fresh_hex_mode: FreshHexMode,
+    #[serde(default)]
+    pub goal_swap_mode: GoalSwapMode,
 }
 
 impl RulesetConfig {
@@ -827,6 +849,8 @@ impl RulesetConfig {
             sabotage_cooldown_turns: 0,
             avatar_single_power_goal: false,
             avatar_ability_charges: 0,
+            fresh_hex_mode: FreshHexMode::Off,
+            goal_swap_mode: GoalSwapMode::BlindTop,
         }
     }
 
@@ -925,6 +949,12 @@ pub enum ExhaustionChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoalSwapSource {
+    Crossroads,
+    Drawn(Vec<CardId>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GamePhase {
     SetupGoal { player_index: PlayerId },
     SetupPlace { player_index: PlayerId },
@@ -932,6 +962,7 @@ pub enum GamePhase {
     ChooseTurnOrder,
     Move(ActiveMoveContext),
     ChooseVoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
+    SelectSwappedGoal { player_id: PlayerId, source: GoalSwapSource, mv: ActiveMoveContext },
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
     ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
@@ -957,6 +988,7 @@ pub enum GameAction {
     UseAvatarAbility,
     StepMove { branch: Option<Portal> },
     ChooseVoidGoal { swap_goal: bool },
+    SelectSwappedGoal { card_id: CardId },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     ChoosePower { power: Power },
     PowerFizzle,
@@ -1012,6 +1044,7 @@ pub struct GameTelemetry {
     pub unclamped_punished_turns: u32,
     pub command_damage_pts: u32,
     pub self_move_gain_pts: u32,
+    pub same_turn_rescore_blocked: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1037,6 +1070,8 @@ pub struct GameState {
     pub turn_raw_score_delta: i16,
     pub move_start_had_safe_path: bool,
     pub move_start_had_safe_neg_path: bool,
+    pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
+    pub crossroads_cards: Vec<CardId>,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }

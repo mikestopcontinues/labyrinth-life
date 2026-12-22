@@ -374,6 +374,33 @@ export function ActionBar(props: ActionBarProps) {
                   </div>
                 </Show>
 
+                {/* SELECT SWAPPED GOAL */}
+                <Show when={props.state.phase.kind === 'select-swapped-goal'}>
+                  <div class={styles.btnGroup}>
+                    <span>Choose your new Goal card:</span>
+                    <For
+                      each={props.legalActions.filter(
+                        (a): a is Extract<GameAction, { type: 'select-swapped-goal' }> =>
+                          a.type === 'select-swapped-goal',
+                      )}
+                    >
+                      {(act) => {
+                        const card = props.state.cardsById[act.cardId];
+                        return (
+                          <button
+                            type="button"
+                            class={ui.btnPrimary}
+                            onClick={() => props.onDispatch(act)}
+                          >
+                            {card?.roleName ?? `#${act.cardId}`} (
+                            {card ? `${card.powers[0]}/${card.powers[1]}` : ''})
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+
                 {/* TRIM HAND */}
                 <Show when={props.state.phase.kind === 'trim-hand'}>
                   <div class={styles.btnGroup}>

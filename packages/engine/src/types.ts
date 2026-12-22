@@ -200,6 +200,13 @@ export type GamePhase =
       readonly move: ActiveMoveContext;
     }
   | {
+      readonly kind: 'select-swapped-goal';
+      readonly playerId: number;
+      readonly candidateCardIds: readonly number[];
+      readonly sourceKind: 'crossroads' | 'drawn';
+      readonly move: ActiveMoveContext;
+    }
+  | {
       readonly kind: 'play-card';
       /** True when playing an extra card granted by GREED (turn ends without another draw). */
       readonly isGreedBonus: boolean;
@@ -263,6 +270,7 @@ export type GameAction =
   | { readonly type: 'use-avatar-ability' }
   | { readonly type: 'step-move'; readonly branch?: Portal }
   | { readonly type: 'choose-void-goal'; readonly swapGoal: boolean }
+  | { readonly type: 'select-swapped-goal'; readonly cardId: number }
   | {
       readonly type: 'play-card';
       readonly cardId: number;
@@ -426,6 +434,8 @@ export type RulesetConfig = {
   readonly sabotageCooldownTurns?: number;
   readonly avatarSinglePowerGoal?: boolean;
   readonly avatarAbilityCharges?: number;
+  readonly freshHexMode?: 'off' | 'once-per-turn' | 'exclude-turn-start';
+  readonly goalSwapMode?: 'blind-top' | 'draw2-pick1' | 'crossroads3';
 };
 
 export type GameState = {
@@ -436,6 +446,7 @@ export type GameState = {
   readonly cardsById: Readonly<Record<number, CardDef>>;
   readonly drawPile: readonly number[];
   readonly discardPile: readonly number[];
+  readonly crossroadsCards?: readonly number[];
   readonly board: Readonly<Record<CoordKey, PlacedCard>>;
   readonly players: readonly PlayerState[];
   readonly activePlayerIndex: number;

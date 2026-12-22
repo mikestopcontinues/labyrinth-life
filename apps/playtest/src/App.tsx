@@ -126,6 +126,8 @@ const formatPhaseBadge = (s: GameState): string => {
     }
     case 'choose-void-goal':
       return `Turn ${s.turn} · Void Hit — Keep or Swap Goal?`;
+    case 'select-swapped-goal':
+      return `Turn ${s.turn} · Choose New Goal`;
     case 'play-card':
       return `Turn ${s.turn} · ${s.phase.isGreedBonus ? 'GREED Bonus Play' : 'Play a Card'}`;
     case 'choose-power':

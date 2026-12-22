@@ -4,11 +4,11 @@ use super::{
     get_exhaustion_decider_id, get_leader_ids, get_uninhabited_coords, is_command_penalty_shielded,
     is_player_warded, shares_power_with_goal,
 };
-use crate::graph::{step_explorer, StepOutcome};
+use crate::graph::{step_explorer, HexFootprint, StepOutcome};
 use crate::types::{
     ActiveMoveContext, AfterMove, DeckExhaustionMode, ExhaustionResume, ExplorerState,
-    GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode, PlayerId,
-    PlayerState, TurnOrderMode, VoidOnEmptyDeck,
+    FreshHexMode, GameOverReason, GamePhase, GameState, HazardMoveMode, HexCoord, LuckMode,
+    PlayerId, PlayerState, TurnOrderMode, VoidOnEmptyDeck,
 };
 use labyrinth_deck::shuffle_with_rng;
 
@@ -97,44 +97,65 @@ fn best_safe_full_path_delta(
     player_id: PlayerId,
     explorer: ExplorerState,
     steps: u8,
+    scored: HexFootprint,
 ) -> Option<i16> {
     if steps == 0 {
         return Some(0);
     }
     let player = &state.players[player_id as usize];
     let playmat = state.ruleset.effective_playmat_spec();
+    let fresh_hex = state.ruleset.fresh_hex_mode != FreshHexMode::Off;
     match step_explorer(&state.board, &state.cards, explorer, playmat) {
         StepOutcome::DeadEnd | StepOutcome::Void => None,
         StepOutcome::Move {
             next,
             entered_coord,
         } => {
+            let mut next_scored = scored;
             let gain = entered_coord.map_or(0, |c| {
                 let Some(placed) = state.board.get(&c) else {
                     return 0;
                 };
                 if shares_power_with_goal(state, player, placed.card_id) {
-                    state.effective_match_points()
+                    if fresh_hex && next_scored.contains(c) {
+                        0
+                    } else {
+                        if fresh_hex {
+                            next_scored.record(c);
+                        }
+                        state.effective_match_points()
+                    }
                 } else {
                     state.ruleset.mismatch_points
                 }
             });
-            best_safe_full_path_delta(state, player_id, next, steps - 1).map(|rem| gain + rem)
+            best_safe_full_path_delta(state, player_id, next, steps - 1, next_scored)
+                .map(|rem| gain + rem)
         }
         StepOutcome::Choice { options } => {
             let mut best: Option<i16> = None;
             for opt in options {
+                let mut next_scored = scored;
                 let gain = opt.entered_coord.map_or(0, |c| {
                     let Some(placed) = state.board.get(&c) else {
                         return 0;
                     };
                     if shares_power_with_goal(state, player, placed.card_id) {
-                        state.effective_match_points()
+                        if fresh_hex && next_scored.contains(c) {
+                            0
+                        } else {
+                            if fresh_hex {
+                                next_scored.record(c);
+                            }
+                            state.effective_match_points()
+                        }
                     } else {
                         state.ruleset.mismatch_points
                     }
                 });
-                if let Some(rem) = best_safe_full_path_delta(state, player_id, opt.next, steps - 1) {
+                if let Some(rem) =
+                    best_safe_full_path_delta(state, player_id, opt.next, steps - 1, next_scored)
+                {
                     let tot = gain + rem;
                     best = Some(best.map_or(tot, |b| b.max(tot)));
                 }
@@ -152,9 +173,17 @@ pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove
         .saturating_add(state.bonus_move_steps);
     state.bonus_move_steps = 0;
     state.telemetry.total_move_turns += 1;
+    let mut init_scored = HexFootprint::new();
+    if state.ruleset.fresh_hex_mode != FreshHexMode::Off {
+        for &(pid, c) in &state.turn_scored_coords {
+            if pid == active {
+                init_scored.record(c);
+            }
+        }
+    }
     let best_safe = state.players[active as usize]
         .explorer
-        .and_then(|ex| best_safe_full_path_delta(state, active, ex, steps));
+        .and_then(|ex| best_safe_full_path_delta(state, active, ex, steps, init_scored));
     state.move_start_had_safe_path = best_safe.is_some();
     state.move_start_had_safe_neg_path = state.ruleset.dead_end_penalty == 0
         && state.ruleset.mismatch_points < 0
@@ -176,6 +205,14 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     state.bonus_move_steps = 0;
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
+    state.turn_scored_coords.clear();
+    if state.ruleset.fresh_hex_mode == FreshHexMode::ExcludeTurnStart {
+        for p in &state.players {
+            if let Some(ex) = p.explorer {
+                state.turn_scored_coords.push((p.id, ex.pos.coord));
+            }
+        }
+    }
 
     let active_idx = state.active_player_index as usize;
     state.turn_start_score = state.players[active_idx].score;
@@ -321,13 +358,7 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
             if state.draw_pile.is_empty() {
                 resolve_void_on_empty_deck(state, player_id, mv);
             } else {
-                let new_goal = state.draw_pile.remove(0);
-                let p_idx = player_id as usize;
-                if let Some(old) = state.players[p_idx].goal_card_id {
-                    state.discard_pile.push(old);
-                }
-                state.players[p_idx].goal_card_id = Some(new_goal);
-                finish_hazard_step(state, mv, true);
+                super::perform_void_goal_swap(state, mv);
             }
         }
         ExhaustionResume::EndTurn
@@ -454,6 +485,14 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
+    state.turn_scored_coords.clear();
+    if state.ruleset.fresh_hex_mode == FreshHexMode::ExcludeTurnStart {
+        for p in &state.players {
+            if let Some(ex) = p.explorer {
+                state.turn_scored_coords.push((p.id, ex.pos.coord));
+            }
+        }
+    }
     match mv.after_move {
         AfterMove::PlayCard => {
             state.turn_moved = true;
@@ -526,7 +565,18 @@ pub(super) fn finish_valid_step(
         let entered_card_id = placed.card_id;
         let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
         let raw_delta = if matches {
-            state.effective_match_points()
+            if state.ruleset.fresh_hex_mode == FreshHexMode::Off {
+                state.effective_match_points()
+            } else if state
+                .turn_scored_coords
+                .contains(&(mv.target_player_id, coord))
+            {
+                state.telemetry.same_turn_rescore_blocked += 1;
+                0
+            } else {
+                state.turn_scored_coords.push((mv.target_player_id, coord));
+                state.effective_match_points()
+            }
         } else {
             state.ruleset.mismatch_points
         };
