@@ -725,8 +725,8 @@ function projectRecordToCqrInputs(
     clamp(
       0.42 +
         0.38 * empiricalSkillSignal +
-        (isChoiceTurn ? 0.07 : 0) +
-        (hasSanctuary ? 0.08 : 0) +
+        (isChoiceTurn ? 0.02 : 0) +
+        (hasSanctuary ? 0.02 : 0) +
         optionalPowerBonus +
         freshHexAgencyBonus +
         goalSwapAgencyBonus +
@@ -805,7 +805,7 @@ function projectRecordToCqrInputs(
         0.32 * meanSuddenDeath +
         0.22 * scaledLossPenalty +
         0.32 * scaledExploitPenalty +
-        (hasSanctuary ? 0 : 0.09) +
+        (hasSanctuary ? 0 : 0.02) +
         (isCmd5Active ? 0.07 : 0) +
         hijackChaosTax +
         topDeckChaosTax +
