@@ -13,7 +13,7 @@ export interface NeighborhoodTableProps {
   onHover?: (key: string | null) => void;
 }
 
-type SortId = 'change' | 'dEb' | 'dBgg' | 'dLoss' | 'dTeach' | 'avgN' | 'status';
+type SortId = 'change' | 'dEb' | 'dBgg' | 'dCqr' | 'p750' | 'dLoss' | 'dTeach' | 'avgN' | 'status';
 
 interface SortSpec {
   id: SortId;
@@ -24,6 +24,8 @@ const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
   { id: 'change', label: 'Single Rule Swap', numeric: false },
   { id: 'dEb', label: 'Δ AI', numeric: true },
   { id: 'dBgg', label: 'Δ BGG', numeric: true },
+  { id: 'dCqr', label: 'Δ CQR', numeric: true },
+  { id: 'p750', label: 'CQR 80% · P(≥7.5)', numeric: true },
   { id: 'dLoss', label: 'Δ Setbacks', numeric: true },
   { id: 'dTeach', label: 'Δ Teach', numeric: true },
   { id: 'avgN', label: 'Games', numeric: true },
@@ -33,7 +35,7 @@ const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
 const STORAGE_KEY = 'lllab-neighbors-sort-v1';
 
 const NeighborSortSpecSchema = v.object({
-  id: v.picklist(['change', 'dEb', 'dBgg', 'dLoss', 'dTeach', 'avgN', 'status']),
+  id: v.picklist(['change', 'dEb', 'dBgg', 'dCqr', 'p750', 'dLoss', 'dTeach', 'avgN', 'status']),
   desc: v.boolean(),
 });
 
@@ -82,6 +84,10 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           return dir * (a.dEb - b.dEb);
         case 'dBgg':
           return dir * (a.dBgg - b.dBgg);
+        case 'dCqr':
+          return dir * (a.dCqrBgg - b.dCqrBgg);
+        case 'p750':
+          return dir * ((a.target.audience.probBgg750 ?? 0) - (b.target.audience.probBgg750 ?? 0));
         case 'dLoss':
           return dir * (a.dLoss - b.dLoss);
         case 'dTeach':
@@ -140,6 +146,19 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                   </td>
                   <td class={`num ${dClass(e.dEb)}`}>{formatSigned(e.dEb, 2)}</td>
                   <td class={`num ${dClass(e.dBgg)}`}>{formatSigned(e.dBgg, 3)}</td>
+                  <td class={`num ${dClass(e.dCqrBgg)}`}>{formatSigned(e.dCqrBgg, 3)}</td>
+                  <td
+                    class="num mono"
+                    title={
+                      e.target.audience.cqr90
+                        ? `Target CQR ${e.target.audience.cqrBgg?.toFixed(3)} · 90% [${e.target.audience.cqr90[0].toFixed(2)}, ${e.target.audience.cqr90[1].toFixed(2)}]`
+                        : undefined
+                    }
+                  >
+                    {e.target.audience.cqr80 && e.target.audience.probBgg750 !== undefined
+                      ? `[${e.target.audience.cqr80[0].toFixed(2)}, ${e.target.audience.cqr80[1].toFixed(2)}] · ${(e.target.audience.probBgg750 * 100).toFixed(0)}%`
+                      : '—'}
+                  </td>
                   <td class={`num ${dClass(e.dLoss, true)}`}>{formatSigned(e.dLoss, 1)}</td>
                   <td class={`num ${dClass(e.dTeach, true)}`}>{formatSigned(e.dTeach, 2)}m</td>
                   <td class="num">
@@ -185,7 +204,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           </For>
           <Show when={props.edges.length === 0}>
             <tr>
-              <td colspan={7} class={styles.emptyRow}>
+              <td colspan={9} class={styles.emptyRow}>
                 No tested single-rule alternatives for this ruleset.
               </td>
             </tr>

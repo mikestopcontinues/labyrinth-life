@@ -10,6 +10,7 @@ import {
 } from '~/lib/domain/schemas';
 import type { SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, readCachedJson, safeResolve } from './dataRoot';
+import { enrichRecordWithCqr, getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
 import {
   fetchV9SqliteConfigDetails,
   fetchV9SqliteTunerNeighborhood,
@@ -69,8 +70,10 @@ const derivedCache = new WeakMap<
 function getDerived(dataset: JointDataset) {
   const hit = derivedCache.get(dataset);
   if (hit) return hit;
-  const summaryRecords = dataset.records.map(stripRecordDetail);
-  const byKey = new Map(dataset.records.map((r) => [r.key, r]));
+  const cqrModel = getLoadedCqrRuntimeModel();
+  const enriched = dataset.records.map((r) => enrichRecordWithCqr(r, cqrModel));
+  const summaryRecords = enriched.map(stripRecordDetail);
+  const byKey = new Map(enriched.map((r) => [r.key, r]));
   const computed = { summaryRecords, byKey };
   derivedCache.set(dataset, computed);
   return computed;

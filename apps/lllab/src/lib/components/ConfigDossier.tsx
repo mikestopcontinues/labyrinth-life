@@ -53,6 +53,14 @@ function dClass(val: number | null, lowerGood = false): string {
   return good ? 'delta-pos' : 'delta-neg';
 }
 
+function cqrScalePct(val: number): string {
+  return `${Math.max(0, Math.min(100, ((val - 5.5) / 3.0) * 100)).toFixed(2)}%`;
+}
+
+function cqrWidthPct(lo: number, hi: number): string {
+  return `${Math.max(1, ((hi - lo) / 3.0) * 100).toFixed(2)}%`;
+}
+
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
   const has5p = createMemo(() => hasFull5PlayerCounts(props.record));
@@ -273,9 +281,11 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 </Show>
               </Show>
               <div class={styles.mtRow}>
-                <span title="Predicted BoardGameGeek rating across target player groups">
+                <span title="Legacy 50-game coalition BGG predictor across target player groups">
                   Expected BGG{' '}
-                  <em class={styles.mtSub}>core {props.record.audience.coreBgg.toFixed(2)}</em>
+                  <em class={styles.mtSub}>
+                    legacy · core {props.record.audience.coreBgg.toFixed(2)}
+                  </em>
                 </span>
                 <span class="num mono">
                   <strong>{props.record.audience.coalition.toFixed(3)}</strong>
@@ -294,6 +304,62 @@ export function ConfigDossier(props: ConfigDossierProps) {
                   </Show>
                 </span>
               </div>
+              <Show when={props.record.audience.cqrBgg !== undefined}>
+                <div class={styles.mtRow}>
+                  <span title="De-confounded standalone 2026 BGG forecast calibrated on 1,078 catalog games + 120,858 game-demeaned reviews">
+                    Recalibrated BGG{' '}
+                    <em class={styles.mtSub}>
+                      {props.record.audience.cqr80
+                        ? `80% [${props.record.audience.cqr80[0].toFixed(2)}, ${props.record.audience.cqr80[1].toFixed(2)}]`
+                        : '1,078g CQR'}
+                    </em>
+                  </span>
+                  <span class="num mono">
+                    <strong>{props.record.audience.cqrBgg!.toFixed(3)}</strong>
+                    <Show
+                      when={
+                        props.baseline &&
+                        !isBaseline() &&
+                        props.baseline.audience.cqrBgg !== undefined
+                      }
+                    >
+                      {' '}
+                      <span
+                        class={dClass(
+                          props.record.audience.cqrBgg! - props.baseline!.audience.cqrBgg!,
+                        )}
+                      >
+                        {formatSigned(
+                          props.record.audience.cqrBgg! - props.baseline!.audience.cqrBgg!,
+                          3,
+                        )}
+                      </span>
+                    </Show>
+                  </span>
+                </div>
+                <Show
+                  when={
+                    props.record.audience.cqr90 !== undefined &&
+                    props.record.audience.probBgg750 !== undefined
+                  }
+                >
+                  <div class={styles.mtRow}>
+                    <span title="Conformalized Quantile Regression 90% interval (combined with bridge + sample uncertainty) and breakout probability P(BGG ≥ 7.50)">
+                      CQR 90% · P(≥7.50){' '}
+                      <em class={styles.mtSub}>
+                        {props.record.audience.probBgg785 !== undefined
+                          ? `P(≥7.85) ${(props.record.audience.probBgg785 * 100).toFixed(0)}%`
+                          : 'tail odds'}
+                      </em>
+                    </span>
+                    <span class="num mono">
+                      [{props.record.audience.cqr90![0].toFixed(2)},{' '}
+                      {props.record.audience.cqr90![1].toFixed(2)}] ·{' '}
+                      <strong>{(props.record.audience.probBgg750! * 100).toFixed(0)}%</strong>
+                    </span>
+                  </div>
+                </Show>
+              </Show>
               <div class={styles.mtRow}>
                 <span title="Share of turns with a setback and modeled emotional sting">
                   Turn Setbacks{' '}
@@ -407,12 +473,63 @@ export function ConfigDossier(props: ConfigDossierProps) {
                   </div>
                   <div class={styles.mtRow}>
                     <span>
-                      Expected BGG Range <em class={styles.mtSub}>90% confidence</em>
+                      Surrogate BGG Range <em class={styles.mtSub}>simulation noise only</em>
                     </span>
                     <span class="num mono">
                       [{b().bggCi90[0].toFixed(3)}, {b().bggCi90[1].toFixed(3)}]
                     </span>
                   </div>
+                  <Show
+                    when={
+                      props.record.audience.cqrBgg !== undefined &&
+                      props.record.audience.cqr80 !== undefined &&
+                      props.record.audience.cqr90 !== undefined
+                    }
+                  >
+                    <div
+                      class={styles.cqrBandCard}
+                      title={`Out-of-Fold CQR + Bridge Uncertainty: 80% [${props.record.audience.cqr80![0].toFixed(2)}, ${props.record.audience.cqr80![1].toFixed(2)}] · 90% [${props.record.audience.cqr90![0].toFixed(2)}, ${props.record.audience.cqr90![1].toFixed(2)}]`}
+                    >
+                      <div class={styles.cqrBandLabels}>
+                        <span class="eyebrow">CQR Epistemic Band (5.5–8.5)</span>
+                        <span class="mono">
+                          80% [{props.record.audience.cqr80![0].toFixed(2)},{' '}
+                          {props.record.audience.cqr80![1].toFixed(2)}]
+                        </span>
+                      </div>
+                      <div class={styles.cqrTrack}>
+                        <i
+                          class={styles.cqrRef750}
+                          style={{ left: cqrScalePct(7.5) }}
+                          title="7.50 breakout threshold"
+                        />
+                        <i
+                          class={styles.cqrSpan90}
+                          style={{
+                            left: cqrScalePct(props.record.audience.cqr90![0]),
+                            width: cqrWidthPct(
+                              props.record.audience.cqr90![0],
+                              props.record.audience.cqr90![1],
+                            ),
+                          }}
+                        />
+                        <i
+                          class={styles.cqrSpan80}
+                          style={{
+                            left: cqrScalePct(props.record.audience.cqr80![0]),
+                            width: cqrWidthPct(
+                              props.record.audience.cqr80![0],
+                              props.record.audience.cqr80![1],
+                            ),
+                          }}
+                        />
+                        <i
+                          class={styles.cqrMeanTick}
+                          style={{ left: cqrScalePct(props.record.audience.cqrBgg!) }}
+                        />
+                      </div>
+                    </div>
+                  </Show>
                   <div class={styles.mtRow}>
                     <span>Top Trade-Off · Top-4 · Pass</span>
                     <span class="num mono">

@@ -40,7 +40,11 @@ export function RulesetSentence(props: RulesetSentenceProps) {
     () => props.metric !== 'lossPct' && props.metric !== 'teachMin',
   );
   const decimals = createMemo(() =>
-    props.metric === 'coalition' ? 3 : props.metric === 'teachMin' ? 2 : 1,
+    props.metric === 'coalition' || props.metric === 'cqrBgg'
+      ? 3
+      : props.metric === 'teachMin'
+        ? 2
+        : 1,
   );
   const rowByAxis = createMemo(() => new Map(props.ladder.map((r) => [r.axis, r])));
 

@@ -30,6 +30,7 @@ export type DeltaMetricKey =
   | 'eb5'
   | 'raw'
   | 'coalition'
+  | 'cqrBgg'
   | 'lossPct'
   | 'teachMin'
   | 'jointScore';
@@ -60,6 +61,8 @@ export function jointScoreForMode(rec: JointRecord, mode: AiMetricMode): number 
 
 export type AudienceLensKey =
   | 'coalition'
+  | 'cqrBgg'
+  | 'probBgg750'
   | 'coreBgg'
   | 'strategy24p'
   | 'social46p'
@@ -75,10 +78,24 @@ export const AUDIENCE_LENSES: readonly {
 }[] = [
   {
     key: 'coalition',
-    label: 'Expected BGG Rating',
+    label: 'Expected BGG Rating (Legacy)',
     shortLabel: 'BGG Rating',
     axisLabel: 'Expected BGG Rating',
     decimals: 3,
+  },
+  {
+    key: 'cqrBgg',
+    label: 'Recalibrated BGG (1,078g CQR)',
+    shortLabel: 'Recal. BGG (CQR)',
+    axisLabel: 'Recalibrated Standalone BGG (CQR)',
+    decimals: 3,
+  },
+  {
+    key: 'probBgg750',
+    label: 'Breakout Odds P(BGG ≥ 7.50)',
+    shortLabel: 'P(≥7.50) %',
+    axisLabel: 'Breakout Probability P(BGG ≥ 7.50) %',
+    decimals: 1,
   },
   {
     key: 'coreBgg',
@@ -121,6 +138,10 @@ export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): numb
   switch (lens) {
     case 'coalition':
       return rec.audience.coalition;
+    case 'cqrBgg':
+      return rec.audience.cqrBgg ?? rec.audience.coalition;
+    case 'probBgg750':
+      return (rec.audience.probBgg750 ?? 0) * 100;
     case 'coreBgg':
       return rec.audience.coreBgg;
     case 'strategy24p':
@@ -203,6 +224,8 @@ export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
       return rec.ai.raw;
     case 'coalition':
       return rec.audience.coalition;
+    case 'cqrBgg':
+      return rec.audience.cqrBgg ?? rec.audience.coalition;
     case 'lossPct':
       return rec.ai.lossPct;
     case 'teachMin':
@@ -235,6 +258,7 @@ export interface NeighborEdge {
   readonly dEb5: number;
   readonly dRaw: number;
   readonly dBgg: number;
+  readonly dCqrBgg: number;
   readonly dLoss: number;
   readonly dTeach: number;
   readonly dJoint: number;
@@ -340,6 +364,9 @@ export function getOneEditNeighbors(
         dEb5: (target.ai.eb5 ?? target.ai.eb246) - (origin.ai.eb5 ?? origin.ai.eb246),
         dRaw: target.ai.raw - origin.ai.raw,
         dBgg: target.audience.coalition - origin.audience.coalition,
+        dCqrBgg:
+          (target.audience.cqrBgg ?? target.audience.coalition) -
+          (origin.audience.cqrBgg ?? origin.audience.coalition),
         dLoss: target.ai.lossPct - origin.ai.lossPct,
         dTeach: target.audience.teachMin - origin.audience.teachMin,
         dJoint: target.jointScore - origin.jointScore,

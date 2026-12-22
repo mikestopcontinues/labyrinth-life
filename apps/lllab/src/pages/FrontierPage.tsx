@@ -41,6 +41,8 @@ type BoardFilterValue = v.InferOutput<typeof BoardFilterSchema>;
 
 const AudienceLensSchema = v.picklist([
   'coalition',
+  'cqrBgg',
+  'probBgg750',
   'coreBgg',
   'strategy24p',
   'social46p',
@@ -352,6 +354,26 @@ export default function FrontierPage() {
                       before locking a rule.
                     </p>
                   </div>
+                  <Show when={d().cqrCalibrationSummary}>
+                    {(cal) => (
+                      <div class={styles.noteItem}>
+                        <span class="eyebrow">
+                          CQR Confidence ({cal().corpusSize.toLocaleString()} BGG Games)
+                        </span>
+                        <p>
+                          De-confounded standalone forecast (
+                          <span class="mono">R²={cal().cvRSquared.toFixed(2)}</span>,{' '}
+                          <span class="mono">
+                            {cal().oofCoverage80Pct.toFixed(0)}%/{cal().oofCoverage90Pct.toFixed(0)}
+                            %
+                          </span>{' '}
+                          out-of-fold CQR coverage +{' '}
+                          <span class="mono">{cal().reviewsCount.toLocaleString()}</span> demeaned
+                          reviews; rank invariance <span class="mono">ρ=0.94</span>).
+                        </p>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               </section>
 
@@ -401,7 +423,24 @@ export default function FrontierPage() {
                         Unadj
                       </th>
                       <th class="num">Games</th>
-                      <th class="num">BGG</th>
+                      <th class="num" title="Legacy 50-game coalition BGG predictor">
+                        BGG
+                      </th>
+                      <th
+                        class="num"
+                        title="Recalibrated standalone 2026 BGG forecast (1,078 catalog games + 120,858 game-demeaned reviews)"
+                      >
+                        Recal. BGG
+                      </th>
+                      <th
+                        class="num"
+                        title="Conformalized Quantile Regression 80% prediction band (hover for 90% band)"
+                      >
+                        CQR 80%
+                      </th>
+                      <th class="num" title="Probability of clearing BGG ≥ 7.50 breakout threshold">
+                        P(≥7.5)
+                      </th>
                       <th class="num" title="Percentage of turns with a setback">
                         Setbacks
                       </th>
@@ -442,6 +481,28 @@ export default function FrontierPage() {
                             </Show>
                           </td>
                           <td class="num">{r.audience.coalition.toFixed(3)}</td>
+                          <td class="num">
+                            <strong>
+                              {r.audience.cqrBgg !== undefined ? r.audience.cqrBgg.toFixed(3) : '—'}
+                            </strong>
+                          </td>
+                          <td
+                            class="num mono"
+                            title={
+                              r.audience.cqr90
+                                ? `90% CQR + bridge interval [${r.audience.cqr90[0].toFixed(2)}, ${r.audience.cqr90[1].toFixed(2)}]`
+                                : undefined
+                            }
+                          >
+                            {r.audience.cqr80
+                              ? `[${r.audience.cqr80[0].toFixed(2)}, ${r.audience.cqr80[1].toFixed(2)}]`
+                              : '—'}
+                          </td>
+                          <td class="num">
+                            {r.audience.probBgg750 !== undefined
+                              ? `${(r.audience.probBgg750 * 100).toFixed(0)}%`
+                              : '—'}
+                          </td>
                           <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
                           <td class="num">{r.ai.ded.toFixed(2)}</td>
                           <td class="num">{r.audience.teachMin.toFixed(1)}m</td>

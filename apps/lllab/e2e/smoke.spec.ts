@@ -34,6 +34,11 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
+  const dossier = page.locator('aside[aria-label="Selected ruleset details"]');
+  await expect(dossier.getByText('Recalibrated BGG')).toBeVisible();
+  await expect(dossier.getByText('CQR 90% · P(≥7.50)')).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Recal. BGG' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'CQR 80%' })).toBeVisible();
 
   const frontierCanvas = page.locator('canvas').first();
   await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
@@ -51,14 +56,22 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
     'All boards',
   ]);
 
-  // Switching AI mode to 2–6P (eb5) syncs to URL search params
+  // Switching AI mode to 2–6P (eb5) and audience lens to cqrBgg syncs to URL search params
   await page.getByRole('button', { name: '2–6P', exact: true }).click();
   await expect(page).toHaveURL(/ai=eb5/);
+  await page.locator('#frontier-audience-lens').selectOption('cqrBgg');
+  await expect(page).toHaveURL(/lens=cqrBgg/);
 
   // 3. Tuner (/tuner?ai=eb5) — URL param hydration + DialLadder + interactive controls + epoch switch
   await page.goto('/tuner?ai=eb5');
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
+  const tunerDossier = page.locator('aside[aria-label="Selected ruleset details"]');
+  await expect(tunerDossier.getByText('Recalibrated BGG')).toBeVisible();
+  await expect(tunerDossier.getByText('CQR 90% · P(≥7.50)')).toBeVisible();
+  await page.getByRole('button', { name: 'Δ CQR BGG', exact: true }).click();
+  await expect(page).toHaveURL(/delta=cqrBgg/);
+  await expect(page.getByRole('button', { name: 'Δ CQR', exact: true })).toBeVisible();
 
   const tunerCanvas = page.locator('canvas').first();
   await expect(tunerCanvas).toBeVisible();

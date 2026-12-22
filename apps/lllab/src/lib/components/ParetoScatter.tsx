@@ -165,9 +165,17 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const xHi = Math.min(94, Math.ceil((maxX + padX) / 2) * 2);
     const padY = Math.max(0.06, (maxY - minY) * 0.08);
     const yLo =
-      lens === 'negChurn' ? Math.floor((minY - padY) * 2) / 2 : Math.floor((minY - padY) * 5) / 5;
+      lens === 'probBgg750'
+        ? Math.max(0, Math.floor((minY - padY) / 5) * 5)
+        : lens === 'negChurn'
+          ? Math.floor((minY - padY) * 2) / 2
+          : Math.floor((minY - padY) * 5) / 5;
     const yHi =
-      lens === 'negChurn' ? Math.ceil((maxY + padY) * 2) / 2 : Math.ceil((maxY + padY) * 5) / 5;
+      lens === 'probBgg750'
+        ? Math.min(100, Math.ceil((maxY + padY) / 5) * 5)
+        : lens === 'negChurn'
+          ? Math.ceil((maxY + padY) * 2) / 2
+          : Math.ceil((maxY + padY) * 5) / 5;
 
     return {
       animation: false,
@@ -213,6 +221,11 @@ export function ParetoScatter(props: ParetoScatterProps) {
               ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
               : '',
             `Expected BGG <b>${rec.audience.coalition.toFixed(3)}</b> · Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
+            rec.audience.cqrBgg !== undefined &&
+            rec.audience.cqr80 !== undefined &&
+            rec.audience.probBgg750 !== undefined
+              ? `Recal. CQR <b>${rec.audience.cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}] · <b>${(rec.audience.probBgg750 * 100).toFixed(0)}%</b> ≥7.50`
+              : '',
             flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
           ]
             .filter(Boolean)
@@ -253,7 +266,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
         nameGap: 10,
         min: yLo,
         max: yHi,
-        interval: lens === 'negChurn' ? 0.5 : 0.2,
+        interval: lens === 'probBgg750' ? 10 : lens === 'negChurn' ? 0.5 : 0.2,
         nameTextStyle: {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
@@ -266,7 +279,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
           color: '#5a605e',
-          formatter: (v: number) => v.toFixed(1),
+          formatter: (val: number) =>
+            lens === 'probBgg750' ? `${val.toFixed(0)}%` : val.toFixed(1),
         },
       },
       series: [

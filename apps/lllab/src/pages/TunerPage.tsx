@@ -47,6 +47,8 @@ const STORAGE_KEY = 'lllab-tuner-state-v1';
 
 const AudienceLensSchema = v.picklist([
   'coalition',
+  'cqrBgg',
+  'probBgg750',
   'coreBgg',
   'strategy24p',
   'social46p',
@@ -62,7 +64,7 @@ const TunerStorageSchema = v.object({
   baselineKey: v.optional(v.nullable(v.string())),
   history: v.optional(v.array(v.string())),
   deltaMetric: v.optional(
-    v.picklist(['eb246', 'eb5', 'raw', 'coalition', 'lossPct', 'teachMin', 'jointScore']),
+    v.picklist(['eb246', 'eb5', 'raw', 'coalition', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore']),
   ),
   audienceLens: v.optional(AudienceLensSchema),
   aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
@@ -82,6 +84,7 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
   { key: 'eb246', label: 'Δ AI (2·4·6P)' },
   { key: 'eb5', label: 'Δ AI (2–6P)' },
   { key: 'coalition', label: 'Δ BGG' },
+  { key: 'cqrBgg', label: 'Δ CQR BGG' },
   { key: 'lossPct', label: 'Δ Setbacks' },
   { key: 'teachMin', label: 'Δ Teach' },
   { key: 'raw', label: 'Δ Raw' },

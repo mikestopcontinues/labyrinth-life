@@ -17,6 +17,7 @@ import {
 } from '~/lib/domain/schemas';
 import { SweepConfigSchema, type SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, safeResolve } from './dataRoot';
+import { enrichRecordWithCqr, getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
 import {
   enumerateActiveOneEditKeys,
   modelMapKey,
@@ -332,7 +333,10 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   }
 
   const meta = new Map(metaRows.map((r) => [r.key, r.value]));
-  const summaryRecords = summaryRows.map(parseSummaryRow);
+  const cqrModel = getLoadedCqrRuntimeModel();
+  const summaryRecords = summaryRows.map((row) =>
+    enrichRecordWithCqr(parseSummaryRow(row), cqrModel),
+  );
   const byKey = new Map(summaryRecords.map((r) => [r.key, r]));
 
   const bayesianRunRaw = meta.get('bayesianRunJson');
@@ -511,13 +515,14 @@ export function fetchV9SqliteTunerNeighborhood(
   const focusSet = new Set(cleanFocus);
 
   const rows = queryRowsByKeys(opened.db, wantedKeys, true);
+  const cqrModel = getLoadedCqrRuntimeModel();
   const records: JointRecord[] = [];
   const details: Record<string, JointConfigDetail> = {};
   const foundKeys = new Set<string>();
 
   for (const row of rows) {
     foundKeys.add(row.key);
-    records.push(parseSummaryRow(row));
+    records.push(enrichRecordWithCqr(parseSummaryRow(row), cqrModel));
     if (focusSet.has(row.key) && row.detail_json) {
       const det = parseDetailJson(row.key, row.detail_json);
       if (det) details[row.key] = det;
@@ -529,7 +534,7 @@ export function fetchV9SqliteTunerNeighborhood(
       if (foundKeys.has(k)) continue;
       const scored = scoreConfigOnDemand(k, snap.surrogateCtx);
       if (!scored) continue;
-      records.push(scored.record);
+      records.push(enrichRecordWithCqr(scored.record, cqrModel));
       if (focusSet.has(k)) {
         details[k] = scored.detail;
       }

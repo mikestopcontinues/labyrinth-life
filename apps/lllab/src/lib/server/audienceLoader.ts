@@ -109,6 +109,7 @@ export interface SimsBundle {
   readonly roleDeckAudit: Record<string, unknown> | null;
   readonly editionPortfolio: Record<string, unknown> | null;
   readonly legibilityAudit: Record<string, unknown> | null;
+  readonly confidenceStudy: Record<string, unknown> | null;
   readonly sources: readonly {
     file: string;
     source: 'drop' | 'sims-worktree' | 'missing';
@@ -127,6 +128,7 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
     ['roleDeckAudit', 'all-120-roles-deck-audit.json'],
     ['editionPortfolio', 'edition-portfolio-study.json'],
     ['legibilityAudit', 'visual-legibility-audit.json'],
+    ['confidenceStudy', 'bgg-confidence-calibration-study.json'],
   ] as const;
 
   const entries = await Promise.all(
@@ -163,6 +165,7 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
     roleDeckAudit: map.get('roleDeckAudit') ?? null,
     editionPortfolio: map.get('editionPortfolio') ?? null,
     legibilityAudit: map.get('legibilityAudit') ?? null,
+    confidenceStudy: map.get('confidenceStudy') ?? null,
     sources,
   };
 }

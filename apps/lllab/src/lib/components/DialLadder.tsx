@@ -17,11 +17,20 @@ export function DialLadder(props: DialLadderProps) {
     () => props.metric !== 'lossPct' && props.metric !== 'teachMin',
   );
   const decimals = createMemo(() =>
-    props.metric === 'coalition' ? 3 : props.metric === 'teachMin' ? 2 : 1,
+    props.metric === 'coalition' || props.metric === 'cqrBgg'
+      ? 3
+      : props.metric === 'teachMin'
+        ? 2
+        : 1,
   );
 
   const extent = createMemo(() => {
-    let maxAbs = props.metric === 'coalition' ? 0.06 : props.metric === 'teachMin' ? 0.6 : 1.8;
+    let maxAbs =
+      props.metric === 'coalition' || props.metric === 'cqrBgg'
+        ? 0.06
+        : props.metric === 'teachMin'
+          ? 0.6
+          : 1.8;
     for (const row of props.rows) {
       for (const v of row.values) {
         if (v.delta === null) continue;
@@ -90,6 +99,8 @@ export function DialLadder(props: DialLadderProps) {
                 return be.dRaw;
               case 'coalition':
                 return be.dBgg;
+              case 'cqrBgg':
+                return be.dCqrBgg;
               case 'lossPct':
                 return be.dLoss;
               case 'teachMin':

@@ -257,6 +257,70 @@
   font-size: 11px;
 }
 
+.cqrBandCard {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  display: grid;
+  gap: 5px;
+}
+
+.cqrBandLabels {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.cqrTrack {
+  position: relative;
+  height: 10px;
+  background: var(--board-bg);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.cqrRef750 {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+  z-index: 1;
+}
+
+.cqrSpan90 {
+  position: absolute;
+  top: 3px;
+  height: 4px;
+  background: #b7c3c7;
+  border-radius: 1px;
+  z-index: 2;
+}
+
+.cqrSpan80 {
+  position: absolute;
+  top: 2px;
+  height: 6px;
+  background: var(--accent-select);
+  opacity: 0.72;
+  border-radius: 1px;
+  z-index: 3;
+}
+
+.cqrMeanTick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink-primary);
+  z-index: 4;
+}
+
 .frictionBox {
   background: var(--accent-caution-soft);
 }

@@ -13,6 +13,7 @@ import {
   loadRoleStudioData,
   loadSimsBundle,
 } from '~/lib/server/audienceLoader';
+import { getLoadedCqrRuntimeModel } from '~/lib/server/cqrRuntimeScorer';
 import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/dataRoot';
 import {
   extractConfigDetail,
@@ -113,6 +114,18 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
         }
       : undefined;
 
+  const cqrRuntime = getLoadedCqrRuntimeModel();
+  const cqrCalibrationSummary = cqrRuntime
+    ? {
+        corpusSize: cqrRuntime.corpusSize,
+        reviewsCount: cqrRuntime.withinGameReviewModel.totalSubstantiveComments,
+        cvPearsonR: cqrRuntime.cvPearsonR,
+        cvRSquared: cqrRuntime.cvRSquared,
+        oofCoverage80Pct: cqrRuntime.oofCoverage80Pct,
+        oofCoverage90Pct: cqrRuntime.oofCoverage90Pct,
+      }
+    : null;
+
   return {
     ready: true as const,
     epoch: joint.epoch,
@@ -120,6 +133,7 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
     bayesianRun: joint.dataset.bayesianRun ?? null,
     model: joint.dataset.model ?? null,
     sourceFile: joint.sourceFile,
+    cqrCalibrationSummary,
     meta: {
       generatedAt: joint.dataset.generatedAt,
       totalConfigs: joint.dataset.totalConfigs,

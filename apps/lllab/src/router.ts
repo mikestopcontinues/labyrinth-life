@@ -15,6 +15,8 @@ import {
 
 const AUDIENCE_LENS_VALUES = [
   'coalition',
+  'cqrBgg',
+  'probBgg750',
   'coreBgg',
   'strategy24p',
   'social46p',
@@ -29,6 +31,7 @@ const DELTA_METRIC_VALUES = [
   'eb5',
   'raw',
   'coalition',
+  'cqrBgg',
   'lossPct',
   'teachMin',
   'jointScore',
