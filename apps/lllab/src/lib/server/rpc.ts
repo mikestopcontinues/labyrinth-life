@@ -16,6 +16,7 @@ import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/da
 import { extractConfigDetail, loadJointDataset } from '~/lib/server/jointLoader';
 import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
+import { loadSweepData, writeSweepConfig } from '~/lib/server/sweepLoader';
 
 export async function fetchManifest() {
   return loadManifest();
@@ -229,6 +230,14 @@ export async function fetchIconStudioData() {
 export async function fetchDynamicPage(slug: string) {
   const spec = await loadDynamicPage(slug);
   return { spec };
+}
+
+export async function fetchSweepData() {
+  return loadSweepData();
+}
+
+export async function saveSweepConfig(config: unknown) {
+  return writeSweepConfig(config);
 }
 
 const execFileAsync = promisify(execFile);

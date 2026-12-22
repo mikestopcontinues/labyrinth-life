@@ -29,11 +29,13 @@ export interface ResolvedManifest {
 
 export async function loadManifest(): Promise<ResolvedManifest> {
   const dir = getDataDir();
-  const rootFiles = await listJsonFiles(dir);
+  const rootFiles = (await listJsonFiles(dir)).filter((f) => !f.name.endsWith('.metadata.json'));
   const audienceFiles = (await listJsonFiles(path.join(dir, 'audience'))).filter(
-    (f) => !IGNORED_AUDIENCE_FILES.has(f.name),
+    (f) => !IGNORED_AUDIENCE_FILES.has(f.name) && !f.name.endsWith('.metadata.json'),
   );
-  const pageFiles = await listJsonFiles(path.join(dir, 'pages'));
+  const pageFiles = (await listJsonFiles(path.join(dir, 'pages'))).filter(
+    (f) => !f.name.endsWith('.metadata.json'),
+  );
 
   const manifestPath = safeResolve(dir, 'manifest.json');
   const manifestRes = manifestPath

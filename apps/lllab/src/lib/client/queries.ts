@@ -8,6 +8,7 @@ import {
   fetchManifest,
   fetchRoleStudioData,
   fetchSimsData,
+  fetchSweepData,
   fetchTunerData,
 } from '~/lib/server/rpc';
 
@@ -24,4 +25,5 @@ export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
 export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');
 export const getIconStudioQuery = query(() => fetchIconStudioData(), 'lllab:icons');
+export const getSweepQuery = query(() => fetchSweepData(), 'lllab:sweep');
 export const getDynamicPageQuery = query((slug: string) => fetchDynamicPage(slug), 'lllab:page');

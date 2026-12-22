@@ -189,6 +189,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'self-only': 'self only',
     'self-and-perim': 'self + perimeter',
     'perim-inhab': 'perimeter + inhabitants',
+    'self-or-perim': 'self or perimeter',
   },
   command: {
     canon5: 'canonical (5)',

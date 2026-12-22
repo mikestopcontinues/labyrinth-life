@@ -5,6 +5,7 @@ import {
   FileText,
   FolderOpen,
   GitBranch,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
@@ -145,6 +146,22 @@ export function Sidebar(props: SidebarProps) {
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Progress</span>
+              </Show>
+            </a>
+            <a
+              href={paths.sweep()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/sweep') && styles.isActive,
+              )}
+              aria-current={isActive('/sweep') ? 'page' : undefined}
+              title="Sweep Designer — choose ruleset options for live GPU search"
+              onClick={handleNavClick}
+            >
+              <Layers size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Sweep</span>
               </Show>
             </a>
           </div>

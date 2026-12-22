@@ -116,7 +116,7 @@ class LiveSyncController {
         } else {
           const keys: string[] = ['lllab:manifest'];
           if (nextRules !== prevRules) {
-            keys.push('lllab:frontier', 'lllab:tuner', 'lllab:loops');
+            keys.push('lllab:frontier', 'lllab:tuner', 'lllab:loops', 'lllab:sweep');
           }
           if (nextAudience !== prevAudience) {
             keys.push('lllab:sims', 'lllab:roles', 'lllab:icons');

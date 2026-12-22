@@ -9,6 +9,7 @@ import {
   getManifestQuery,
   getRoleStudioQuery,
   getSimsQuery,
+  getSweepQuery,
   getTunerQuery,
 } from '~/lib/client/queries';
 
@@ -117,6 +118,13 @@ export const Router = createRouter({
         void getLoopsQuery();
       },
       component: lazy(() => import('./pages/LoopsPage')),
+    },
+    {
+      path: '/sweep',
+      preload: () => {
+        void getSweepQuery();
+      },
+      component: lazy(() => import('./pages/SweepPage')),
     },
     {
       path: '/sims',
