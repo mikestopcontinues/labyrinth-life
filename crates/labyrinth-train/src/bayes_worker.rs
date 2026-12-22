@@ -5,12 +5,12 @@ use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
 use crate::model::FastNet;
 use crate::v7_lab::{
     RawCellAccumulator, V7Axes, V7LabRow, asha_cell_key, atomic_write_json, az_mcts_cfg,
-    az_mcts_cfg_skill_clinch, build_ruleset_from_axes, build_v7_lab_row, count_rules_weight,
+    az_mcts_cfg_skill_clinch, build_v7_lab_row, count_rules_weight, try_build_ruleset_from_axes,
 };
 use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::{CardDef, RulesetConfig, default_canonical_deck};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -526,6 +526,7 @@ pub struct WorkerResponse {
     pub wall_sec: f64,
     pub games_run: usize,
     pub leaves_run: u64,
+    pub games_per_sec: f64,
     pub evals_per_sec: f64,
     pub avg_batch_size: f64,
     pub total_games_run: u64,
@@ -533,6 +534,102 @@ pub struct WorkerResponse {
     pub cells: Vec<CellOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Contiguous non-overlapping active GPU busy interval sample for rolling steady-state telemetry.
+struct BatchRateSample {
+    dt_sec: f64,
+    games: u64,
+    leaves: u64,
+    dispatches: u64,
+}
+
+/// Active-GPU-interval rolling throughput tracker:
+/// - Tracks only real active GPU busy intervals (`active_gpu_batches > 0`), never idle sleeps
+/// - Automatically resets stale history after an idle pause >= 30s (e.g. Sweep Designer edit)
+/// - Ignores 0-game empty batches so no-op batches never zero out or dilute live rates
+/// - Averages across `>= 2` batches and `>= 30s` to eliminate pipelined straggler sawtooth spikes.
+#[derive(Default)]
+struct RollingRateTracker {
+    active_gpu_batches: usize,
+    busy_window_start: Option<Instant>,
+    last_idle_at: Option<Instant>,
+    rate_window: VecDeque<BatchRateSample>,
+}
+
+impl RollingRateTracker {
+    fn on_submit(&mut self, now: Instant, has_gpu_work: bool) {
+        if !has_gpu_work {
+            return;
+        }
+        if self.active_gpu_batches == 0 {
+            if self
+                .last_idle_at
+                .is_some_and(|t| now.duration_since(t).as_secs_f64() >= 30.0)
+            {
+                self.rate_window.clear();
+            }
+            self.busy_window_start = Some(now);
+        }
+        self.active_gpu_batches += 1;
+    }
+
+    fn on_finish(
+        &mut self,
+        now: Instant,
+        started_at: Instant,
+        had_gpu_work: bool,
+        games: u64,
+        leaves: u64,
+        dispatches: u64,
+    ) -> (f64, f64, f64, f64, f64) {
+        if !had_gpu_work {
+            let wall_sec = now.duration_since(started_at).as_secs_f64();
+            let (win_dt, gps, eps, avg_b) = self.current_rates();
+            return (wall_sec, win_dt, gps, eps, avg_b);
+        }
+        let window_start = self.busy_window_start.unwrap_or(started_at);
+        let wall_sec = now.duration_since(window_start).as_secs_f64();
+        self.active_gpu_batches = self.active_gpu_batches.saturating_sub(1);
+        if self.active_gpu_batches > 0 {
+            self.busy_window_start = Some(now);
+        } else {
+            self.busy_window_start = None;
+            self.last_idle_at = Some(now);
+        }
+
+        self.rate_window.push_back(BatchRateSample {
+            dt_sec: wall_sec,
+            games,
+            leaves,
+            dispatches,
+        });
+        while self.rate_window.len() > 2 {
+            let total_dt: f64 = self.rate_window.iter().map(|s| s.dt_sec).sum();
+            let front_dt = self.rate_window.front().map_or(0.0, |s| s.dt_sec);
+            if total_dt - front_dt >= 30.0 {
+                let _ = self.rate_window.pop_front();
+            } else {
+                break;
+            }
+        }
+        let (win_dt, gps, eps, avg_b) = self.current_rates();
+        (wall_sec, win_dt, gps, eps, avg_b)
+    }
+
+    fn current_rates(&self) -> (f64, f64, f64, f64) {
+        if self.rate_window.is_empty() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let win_dt: f64 = self.rate_window.iter().map(|s| s.dt_sec).sum();
+        let win_games: u64 = self.rate_window.iter().map(|s| s.games).sum();
+        let win_leaves: u64 = self.rate_window.iter().map(|s| s.leaves).sum();
+        let win_dispatches: u64 = self.rate_window.iter().map(|s| s.dispatches).sum();
+        let gps = (win_games as f64) / win_dt.max(1e-6);
+        let eps = (win_leaves as f64) / win_dt.max(1e-6);
+        let avg_b = (win_leaves as f64) / (win_dispatches.max(1) as f64);
+        (win_dt, gps, eps, avg_b)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,7 +696,11 @@ fn truncate_wal(wal_path: &Path) {
     }
 }
 
-fn load_worker_state(sidecar_path: &Path, wal_path: &Path) -> BayesWorkerState {
+fn load_worker_state(
+    sidecar_path: &Path,
+    wal_path: &Path,
+    compact_replayed_wal: bool,
+) -> BayesWorkerState {
     let mut state: BayesWorkerState =
         if sidecar_path.exists() && std::fs::metadata(sidecar_path).is_ok_and(|m| m.len() > 0) {
             let raw = std::fs::read_to_string(sidecar_path).expect("read bayes sidecar");
@@ -629,7 +730,7 @@ fn load_worker_state(sidecar_path: &Path, wal_path: &Path) -> BayesWorkerState {
                 replayed += 1;
             }
         }
-        if replayed > 0 {
+        if replayed > 0 && compact_replayed_wal {
             eprintln!(
                 "[bayes-worker] replayed {replayed} WAL batches (now at batch_id={}, {} cells)",
                 state.last_batch_id,
@@ -706,7 +807,7 @@ pub fn load_persisted_cells_readonly(
 ) -> (u64, u64, u64, Vec<CellOutput>) {
     let sidecar_path = state_dir.join("bayes-cells.json");
     let wal_path = state_dir.join("bayes-wal.jsonl");
-    let state = load_worker_state(&sidecar_path, &wal_path);
+    let state = load_worker_state(&sidecar_path, &wal_path, false);
     let cells: Vec<CellOutput> = state
         .cells
         .iter()
@@ -741,7 +842,7 @@ pub struct BayesWorkerEngine {
     in_flight_cells: std::collections::HashSet<String>,
     last_leaves_snapshot: u64,
     last_dispatches_snapshot: u64,
-    last_finish_at: Option<Instant>,
+    rate_tracker: RollingRateTracker,
 }
 
 impl BayesWorkerEngine {
@@ -755,7 +856,7 @@ impl BayesWorkerEngine {
         std::fs::create_dir_all(state_dir).expect("create bayes state dir");
         let sidecar_path = state_dir.join("bayes-cells.json");
         let wal_path = state_dir.join("bayes-wal.jsonl");
-        let state = load_worker_state(&sidecar_path, &wal_path);
+        let state = load_worker_state(&sidecar_path, &wal_path, true);
         let max_submitted_batch_id = state.last_batch_id;
         eprintln!(
             "[bayes-worker] loaded {} persisted cells (batch_id={}, total_games={}) from {}",
@@ -819,7 +920,7 @@ impl BayesWorkerEngine {
             in_flight_cells: std::collections::HashSet::new(),
             last_leaves_snapshot: 0,
             last_dispatches_snapshot: 0,
-            last_finish_at: None,
+            rate_tracker: RollingRateTracker::default(),
         }
     }
 
@@ -837,6 +938,7 @@ impl BayesWorkerEngine {
             wall_sec: self.warm_sec,
             games_run: 0,
             leaves_run: 0,
+            games_per_sec: 0.0,
             evals_per_sec: 0.0,
             avg_batch_size: 0.0,
             total_games_run: self.state.total_games_run,
@@ -854,14 +956,16 @@ impl BayesWorkerEngine {
             .iter()
             .filter_map(|(k, c)| build_cell_output(self.wave, k, c))
             .collect();
+        let (_, games_per_sec, evals_per_sec, avg_batch_size) = self.rate_tracker.current_rates();
         WorkerResponse {
             ok: true,
             batch_id: self.state.last_batch_id,
             wall_sec: 0.0,
             games_run: 0,
             leaves_run: 0,
-            evals_per_sec: 0.0,
-            avg_batch_size: 0.0,
+            games_per_sec,
+            evals_per_sec,
+            avg_batch_size,
             total_games_run: self.state.total_games_run,
             total_leaves_run: self.state.total_leaves_run,
             cells,
@@ -877,7 +981,7 @@ impl BayesWorkerEngine {
     pub fn run_batch(&mut self, batch_id: u64, tasks: &[BayesTaskInput]) -> WorkerResponse {
         match self.submit_batch(batch_id, tasks) {
             Ok(pending) => self.finish_batch(pending),
-            Err(err_resp) => err_resp,
+            Err(err_resp) => *err_resp,
         }
     }
 
@@ -887,14 +991,15 @@ impl BayesWorkerEngine {
         &mut self,
         batch_id: u64,
         tasks: &[BayesTaskInput],
-    ) -> Result<PendingBayesBatch, WorkerResponse> {
+    ) -> Result<PendingBayesBatch, Box<WorkerResponse>> {
         if batch_id <= self.max_submitted_batch_id {
-            return Err(WorkerResponse {
+            return Err(Box::new(WorkerResponse {
                 ok: false,
                 batch_id,
                 wall_sec: 0.0,
                 games_run: 0,
                 leaves_run: 0,
+                games_per_sec: 0.0,
                 evals_per_sec: 0.0,
                 avg_batch_size: 0.0,
                 total_games_run: self.state.total_games_run,
@@ -904,7 +1009,7 @@ impl BayesWorkerEngine {
                     "batch_id {batch_id} must be strictly greater than max_submitted_batch_id {}",
                     self.max_submitted_batch_id
                 )),
-            });
+            }));
         }
         // Phase 1: Pure validation BEFORE mutating `self.state.cells` — enforces in-flight cell
         // locking and block alignment so concurrent overlapping batches can NEVER corrupt a cell!
@@ -978,24 +1083,31 @@ impl BayesWorkerEngine {
 
             let mut norm_axes = task.axes.clone();
             norm_axes.rules_weight = count_rules_weight(&norm_axes);
-            let rs = build_ruleset_from_axes(&norm_axes);
+            let rs = match try_build_ruleset_from_axes(&norm_axes) {
+                Ok(rs) => rs,
+                Err(err) => {
+                    validation_err = Some(format!("cell {cell_key}: {err}"));
+                    break;
+                }
+            };
             validated.push((cell_key, norm_axes, rs, want_sym, want_ec, want_cp, want_pol0));
         }
 
         if let Some(err) = validation_err {
-            return Err(WorkerResponse {
+            return Err(Box::new(WorkerResponse {
                 ok: false,
                 batch_id,
                 wall_sec: 0.0,
                 games_run: 0,
                 leaves_run: 0,
+                games_per_sec: 0.0,
                 evals_per_sec: 0.0,
                 avg_batch_size: 0.0,
                 total_games_run: self.state.total_games_run,
                 total_leaves_run: self.state.total_leaves_run,
                 cells: Vec::new(),
                 error: Some(err),
-            });
+            }));
         }
 
         // Phase 2: Validation passed — insert missing cells, lock `in_flight_cells`, and build jobs.
@@ -1174,16 +1286,19 @@ impl BayesWorkerEngine {
             .collect();
 
         self.max_submitted_batch_id = batch_id;
+        let now_submit = Instant::now();
+        let has_gpu_work = !owned_jobs.is_empty();
+        self.rate_tracker.on_submit(now_submit, has_gpu_work);
         let gs_before = self.server.stats();
-        let handle = if owned_jobs.is_empty() {
-            None
-        } else {
+        let handle = if has_gpu_work {
             Some(self.pool.submit_batch(owned_jobs))
+        } else {
+            None
         };
 
         Ok(PendingBayesBatch {
             batch_id,
-            started_at: Instant::now(),
+            started_at: now_submit,
             leaves_before: gs_before.total_leaves,
             dispatches_before: gs_before.total_dispatches,
             touched_keys,
@@ -1203,6 +1318,7 @@ impl BayesWorkerEngine {
             handle,
         } = pending;
 
+        let had_gpu_work = handle.is_some();
         let results: Vec<SingleGameStats> = match handle {
             Some(h) => h.join(),
             None => Vec::new(),
@@ -1253,13 +1369,6 @@ impl BayesWorkerEngine {
         }
 
         let now = Instant::now();
-        // Use the non-overlapping window `[max(started_at, last_finish_at), now]` matching
-        // `leaves_delta` so overlapping pipelined batches report true steady-state throughput!
-        let window_start = self
-            .last_finish_at
-            .map_or(started_at, |prev| prev.max(started_at));
-        let wall_sec = now.duration_since(window_start).as_secs_f64();
-        self.last_finish_at = Some(now);
         let gs_now = self.server.stats();
         let leaves_delta = gs_now.total_leaves.saturating_sub(self.last_leaves_snapshot);
         let dispatches_delta = gs_now
@@ -1270,8 +1379,15 @@ impl BayesWorkerEngine {
 
         let _ = (leaves_before, dispatches_before);
         let leaves_run = leaves_delta;
-        let evals_per_sec = (leaves_run as f64) / wall_sec.max(1e-6);
-        let avg_batch_size = (leaves_run as f64) / (dispatches_delta.max(1) as f64);
+        let (wall_sec, win_dt, games_per_sec, evals_per_sec, avg_batch_size) =
+            self.rate_tracker.on_finish(
+                now,
+                started_at,
+                had_gpu_work,
+                games_run as u64,
+                leaves_delta,
+                dispatches_delta,
+            );
 
         self.state.last_batch_id = batch_id.max(self.state.last_batch_id);
         self.state.total_games_run += games_run as u64;
@@ -1297,8 +1413,7 @@ impl BayesWorkerEngine {
         }
 
         eprintln!(
-            "[bayes-worker] batch #{batch_id}: {games_run} games in {wall_sec:.1}s ({:.1} g/s | {leaves_run} leaves @ {evals_per_sec:.0} evals/s | avg B={avg_batch_size:.1})",
-            (games_run as f64) / wall_sec.max(1e-6),
+            "[bayes-worker] batch #{batch_id}: +{games_run} games in {wall_sec:.1}s | rolling({win_dt:.1}s): {games_per_sec:.1} g/s | {evals_per_sec:.0} evals/s | avg B={avg_batch_size:.1}",
         );
 
         let out_cells: Vec<CellOutput> = touched_keys
@@ -1317,6 +1432,7 @@ impl BayesWorkerEngine {
             wall_sec,
             games_run,
             leaves_run,
+            games_per_sec,
             evals_per_sec,
             avg_batch_size,
             total_games_run: self.state.total_games_run,
@@ -1368,6 +1484,7 @@ pub fn run_bayes_worker(
                     wall_sec: 0.0,
                     games_run: 0,
                     leaves_run: 0,
+                    games_per_sec: 0.0,
                     evals_per_sec: 0.0,
                     avg_batch_size: 0.0,
                     total_games_run: st.total_games_run,
@@ -1396,6 +1513,7 @@ pub fn run_bayes_worker(
                     wall_sec: 0.0,
                     games_run: 0,
                     leaves_run: 0,
+                    games_per_sec: 0.0,
                     evals_per_sec: 0.0,
                     avg_batch_size: 0.0,
                     total_games_run: st.total_games_run,
@@ -1497,5 +1615,207 @@ mod tests {
                 "block_size({p})={bsz} must divide evenly by dup_deal_len({p})={dup}"
             );
         }
+    }
+
+    #[test]
+    fn rolling_rate_tracker_handles_overlap_idle_pause_and_empty_batches() {
+        use std::time::Duration;
+
+        let t0 = Instant::now();
+        let mut rt = RollingRateTracker::default();
+
+        // Pipelined Batch 1 & Batch 2 overlap: Batch 1 finishes at +20s, Batch 2 finishes at +20.5s.
+        rt.on_submit(t0, true);
+        rt.on_submit(t0 + Duration::from_secs(1), true);
+        let (w1, _, gps1, eps1, ab1) =
+            rt.on_finish(t0 + Duration::from_secs(20), t0, true, 3000, 10_000_000, 10_000);
+        assert!((w1 - 20.0).abs() < 1e-6);
+        assert!((gps1 - 150.0).abs() < 1e-3);
+        assert!((eps1 - 500_000.0).abs() < 1.0);
+        assert!((ab1 - 1000.0).abs() < 1e-3);
+
+        let (w2, win2, gps2, eps2, ab2) = rt.on_finish(
+            t0 + Duration::from_millis(20_500),
+            t0 + Duration::from_secs(1),
+            true,
+            3000,
+            250_000,
+            250,
+        );
+        assert!((w2 - 0.5).abs() < 1e-6);
+        assert!((win2 - 20.5).abs() < 1e-6);
+        // Combined window: 6000 games / 20.5s ~= 292.68 g/s (NO 6000 g/s sawtooth!)
+        assert!((gps2 - 6000.0 / 20.5).abs() < 1e-2);
+        assert!((eps2 - 10_250_000.0 / 20.5).abs() < 10.0);
+        assert!((ab2 - 1000.0).abs() < 1e-3);
+
+        // Empty 0-game batch must NOT perturb rolling rates or active batch tracking!
+        let t_empty = t0 + Duration::from_secs(22);
+        rt.on_submit(t_empty, false);
+        let (_, win_e, gps_e, eps_e, ab_e) = rt.on_finish(t_empty, t_empty, false, 0, 0, 0);
+        assert!((win_e - win2).abs() < 1e-9);
+        assert!((gps_e - gps2).abs() < 1e-9);
+        assert!((eps_e - eps2).abs() < 1e-9);
+        assert!((ab_e - ab2).abs() < 1e-9);
+
+        // Long idle pause (>= 30s) resets stale history and NEVER includes idle sleep in wall_sec!
+        let t_resume = t0 + Duration::from_secs(600);
+        rt.on_submit(t_resume, true);
+        let (w3, win3, gps3, eps3, _) = rt.on_finish(
+            t_resume + Duration::from_secs(10),
+            t_resume,
+            true,
+            2000,
+            4_000_000,
+            4_000,
+        );
+        assert!((w3 - 10.0).abs() < 1e-6, "idle sleep must not leak into wall_sec");
+        assert!((win3 - 10.0).abs() < 1e-6, "stale pre-pause window must reset");
+        assert!((gps3 - 200.0).abs() < 1e-3);
+        assert!((eps3 - 400_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn load_persisted_cells_readonly_never_mutates_sidecar_or_wal() {
+        let dir = std::env::temp_dir().join(format!(
+            "labyrinth_readonly_wal_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let sidecar = dir.join("bayes-cells.json");
+        let wal = dir.join("bayes-wal.jsonl");
+
+        let init_state = BayesWorkerState {
+            last_batch_id: 1,
+            total_games_run: 10,
+            total_leaves_run: 1000,
+            cells: BTreeMap::new(),
+        };
+        atomic_write_json(&sidecar, &init_state);
+        append_wal_entry(
+            &wal,
+            &WalEntry {
+                batch_id: 2,
+                games_run: 25,
+                leaves_run: 2500,
+                updated_cells: Vec::new(),
+            },
+        );
+
+        let sidecar_before = std::fs::read_to_string(&sidecar).expect("read sidecar");
+        let wal_before = std::fs::read_to_string(&wal).expect("read wal");
+
+        let (batch_id, total_games, total_leaves, _) = load_persisted_cells_readonly(&dir, 9);
+        assert_eq!(batch_id, 2);
+        assert_eq!(total_games, 35);
+        assert_eq!(total_leaves, 3500);
+
+        // CRITICAL: sidecar & WAL must remain byte-for-byte untouched!
+        assert_eq!(std::fs::read_to_string(&sidecar).expect("read sidecar"), sidecar_before);
+        assert_eq!(std::fs::read_to_string(&wal).expect("read wal"), wal_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_config_validation_and_neyman_sym_games_denominator() {
+        use crate::bayes_surrogate::{
+            CartesianSpace, SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig,
+            TargetLadderOption, cell_to_metrics,
+        };
+
+        let base_cfg = SweepConfig {
+            schema_version: 1,
+            updated_at: "2026-12-22T00:00:00Z".to_owned(),
+            updated_by: None,
+            axes: SweepAxesConfig {
+                board: vec!["open".to_owned()],
+                turn_order: vec!["choice".to_owned()],
+                hazards: vec!["physical-only".to_owned()],
+                void_rule: vec!["optional-swap".to_owned()],
+                hazard_move: vec!["ricochet".to_owned()],
+                luck: vec!["draw2-keep3".to_owned()],
+                sanctuary_slot: vec!["deviance".to_owned()],
+                sanctuary_mode: vec!["perim-inhab".to_owned()],
+                know_how_override: vec!["remove-only".to_owned()],
+                command: vec!["canon5".to_owned()],
+                deck_exhaustion: vec!["reshuffle-sd".to_owned()],
+                target_ladders: vec!["auto0".to_owned()],
+            },
+            target_ladders: vec![TargetLadderOption {
+                id: "auto0".to_owned(),
+                label: "Auto 0".to_owned(),
+                mode: "auto".to_owned(),
+                targets: None,
+                auto_offset: Some(0),
+            }],
+            constraints: SweepConstraints {
+                require_coherent: true,
+            },
+            sampler: SweepSamplerConfig {
+                max_cell_n: 60,
+                frontier_alpha: 0.45,
+                open_weight: 0.5,
+                batch_games: 1000,
+            },
+        };
+        assert!(CartesianSpace::from_sweep_config(base_cfg.clone()).is_ok());
+
+        let mut bad_cfg = base_cfg.clone();
+        bad_cfg.axes.sanctuary_slot = vec!["typo-slot".to_owned()];
+        assert!(
+            CartesianSpace::from_sweep_config(bad_cfg).is_err(),
+            "unknown sanctuary_slot must fail closed"
+        );
+
+        let mut bad_mode = base_cfg.clone();
+        bad_mode.axes.sanctuary_mode = vec!["none".to_owned()];
+        assert!(
+            CartesianSpace::from_sweep_config(bad_mode).is_err(),
+            "sanctuary_mode=none with active sanctuary_slot must fail closed"
+        );
+
+        let mut bad_cmd = base_cfg;
+        bad_cmd.axes.command = vec!["canon99".to_owned()];
+        assert!(
+            CartesianSpace::from_sweep_config(bad_cmd).is_err(),
+            "unknown command must fail closed"
+        );
+
+        // Verify cell_to_metrics uses `sym_games` (72) rather than `games_per_match` (120)
+        // when subtracting null binomial seat SE under Phase 3 Neyman tapering!
+        let mut axes = V7Axes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "deviance".to_owned(),
+            sanctuary_mode: "perim-inhab".to_owned(),
+            command: "canon5".to_owned(),
+            know_how_override: "remove-only".to_owned(),
+            deck_exhaustion: "reshuffle-sd".to_owned(),
+            target_offset: 0,
+            rules_weight: 0,
+        };
+        axes.rules_weight = count_rules_weight(&axes);
+        assert!(try_build_ruleset_from_axes(&axes).is_ok());
+
+        let mut acc = RawCellAccumulator::new("test-ney".to_owned(), 4, 18);
+        acc.sym.games = 72;
+        acc.sym.total_phys_wins = vec![25.0, 15.0, 16.0, 16.0];
+        let mut r_sym = acc.sym.finalize();
+        r_sym.games = 72;
+        let row = build_v7_lab_row(9, "test-ney", "test-ney", &axes, 4, 18, 120, r_sym, None, None, None);
+        let m_72 = cell_to_metrics(&row, 72);
+        let m_120 = cell_to_metrics(&row, 120);
+        // Larger null SE at sym_n=72 subtracts more noise than at 120 -> smaller shrunk seat skew!
+        assert!(
+            m_72[14] < m_120[14],
+            "expected sym_n=72 shrunk seat skew ({}) < n=120 ({})",
+            m_72[14],
+            m_120[14]
+        );
     }
 }
