@@ -156,7 +156,8 @@ export type PowerSourceKey =
   | `played:${number}`
   | `faith:${number}`
   | `wit:${CoordKey}`
-  | `lust:${number}`;
+  | `lust:${number}`
+  | `luck:${number}`;
 
 export type ActiveMoveContext = {
   /** Player whose explorer is moving. */
@@ -278,6 +279,7 @@ export type GameAction =
       readonly rotation: EdgeIdx;
     }
   | { readonly type: 'choose-power'; readonly power: PowerName }
+  | { readonly type: 'decline-power' }
   | { readonly type: 'power-fizzle' }
   | { readonly type: 'power-curiosity'; readonly facing: Facing }
   | { readonly type: 'power-charm'; readonly targetPlayerId: number; readonly facing: Facing }
@@ -418,8 +420,8 @@ export type RulesetConfig = {
   readonly devianceMode?: 'swap-cards' | 'sanctuary';
   readonly knowHowMode?: 'remove-only' | 'remove-and-draw' | 'sanctuary';
   readonly sanctuaryMode?: SanctuaryMode;
-  readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3';
-  readonly commandMode?: 'canonical' | 'positional-only';
+  readonly luckMode?: 'discard-and-draw' | 'draw2-keep3' | 'draw3-keep3' | 'top-deck-power';
+  readonly commandMode?: 'canonical' | 'positional-only' | 'hijack-score';
   readonly voidBehavior?: 'replace-goal' | 'keep-goal' | 'optional-swap';
   readonly hazardMoveMode?: 'stop-on-hazard' | 'ricochet' | 'ricochet-walls-stop-void';
   /** Optional board radius cap (e.g. 2 or 3) to test bounded / skyscraper play. */
@@ -434,6 +436,7 @@ export type RulesetConfig = {
   readonly sabotageCooldownTurns?: number;
   readonly avatarSinglePowerGoal?: boolean;
   readonly avatarAbilityCharges?: number;
+  readonly optionalPower?: boolean;
   readonly freshHexMode?: 'off' | 'once-per-turn' | 'exclude-turn-start';
   readonly goalSwapMode?: 'blind-top' | 'draw2-pick1' | 'crossroads3';
 };

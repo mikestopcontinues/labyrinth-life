@@ -729,3 +729,140 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
         "disabled power must be rejected even if called directly"
     );
 }
+
+#[test]
+fn v10_new_rules_invariants_and_semantics() {
+    use labyrinth_rules::types::{
+        CommandMode, FreshHexMode, GameAction, GamePhase, GoalSwapMode, LuckMode,
+        PendingPowerContext, Power, PowerSourceKey, RulesetConfig, TurnOrderMode, VoidBehavior,
+    };
+
+    // 1. Fuzz all 5 new v10 rules together + FreshHex/GoalSwap across 2P..6P for 120-card & state invariants!
+    let mut rs = RulesetConfig::canonical();
+    rs.match_points = 3;
+    rs.mismatch_points = 0;
+    rs.dead_end_penalty = -1;
+    rs.void_points = -1;
+    rs.turn_order_mode = TurnOrderMode::PlayThenMove;
+    rs.steps_per_move = 6;
+    rs.gusto_steps = 6;
+    rs.command_mode = CommandMode::HijackScore;
+    rs.command_steps = 3;
+    rs.luck_mode = LuckMode::TopDeckPower;
+    rs.optional_power = true;
+    rs.void_behavior = VoidBehavior::OptionalSwap;
+    rs.fresh_hex_mode = FreshHexMode::OncePerTurn;
+    rs.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+
+    let mut saw_decline = false;
+    let mut saw_scoring_turns = false;
+    let mut saw_luck_flip = false;
+    for (ci, players) in [2usize, 3, 4, 5, 6].into_iter().enumerate() {
+        let mut state = create_game(&format!("v10-fuzz-{ci}"), players, 20, rs.clone(), None)
+            .expect("valid v10 config");
+        let mut rng = labyrinth_rules::hash_seed(&format!("v10-rng-{ci}"));
+        for _ in 0..450 {
+            if matches!(state.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            if matches!(
+                state.phase,
+                GamePhase::ChoosePower {
+                    luck_chain: Some(_),
+                    ..
+                }
+            ) {
+                saw_luck_flip = true;
+            }
+            let legal = get_legal_actions(&state, 64);
+            assert!(!legal.is_empty(), "legal actions must be non-empty");
+            let (next_r, u) = labyrinth_rules::next_rng(rng);
+            rng = next_r;
+            let act = legal[((u * (legal.len() as f64)).floor() as usize).min(legal.len() - 1)];
+            if matches!(act, GameAction::DeclinePower) {
+                saw_decline = true;
+            }
+            apply_action_mut(&mut state, act)
+                .unwrap_or_else(|e| panic!("v10 fuzz action {act:?} failed: {e:?}"));
+            let violations = validate_invariants(&state);
+            assert!(
+                violations.is_empty(),
+                "v10 fuzz invariant violation after {act:?}: {violations:?}"
+            );
+        }
+        if state.telemetry.scoring_turns > 0 {
+            saw_scoring_turns = true;
+        }
+    }
+    assert!(saw_decline, "optional_power must offer DeclinePower");
+    assert!(saw_scoring_turns, "scoring_turns telemetry must increment");
+    assert!(saw_luck_flip, "TopDeckPower must transition into ChoosePower with luck_chain");
+
+    // 2. Verify TopDeckPower cannot infinitely loop when flipping another Luck card!
+    let mut st = create_game("v10-luck-loop", 2, 18, rs.clone(), None).expect("valid config");
+    for _ in 0..8 {
+        let legal = get_legal_actions(&st, 8);
+        apply_action_mut(&mut st, legal[0]).expect("setup");
+    }
+    let luck_card_pos = st
+        .draw_pile
+        .iter()
+        .position(|&cid| st.card(cid).has_power(Power::Luck))
+        .expect("a Luck card exists in draw_pile");
+    let top_luck = st.draw_pile.remove(luck_card_pos);
+    st.draw_pile.insert(0, top_luck);
+    let src = PowerSourceKey::Played(1);
+    st.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Luck,
+            source_key: src,
+            chain_sources: vec![src],
+            chain_powers_mask: Power::Luck.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    apply_action_mut(&mut st, GameAction::PowerLuck).expect("top-deck luck fires");
+    assert!(
+        st.discard_pile.contains(&top_luck),
+        "flipped top card must be in discard_pile immediately"
+    );
+    if let GamePhase::ChoosePower { .. } = st.phase {
+        let legal = get_legal_actions(&st, 8);
+        assert!(
+            !legal
+                .iter()
+                .any(|a| matches!(a, GameAction::ChoosePower { power: Power::Luck })),
+            "flipped card must NOT offer Power::Luck again under NoRepeatPower"
+        );
+    }
+    assert_eq!(validate_invariants(&st), Vec::<String>::new());
+
+    // 3. Verify Philosophy stays strictly hand-to-Goal even when Crossroads3 is enabled!
+    let mut rs_cr = rs.clone();
+    rs_cr.goal_swap_mode = GoalSwapMode::Crossroads3;
+    let mut st_cr = create_game("v10-phil-hand-only", 2, 18, rs_cr, None).expect("valid config");
+    for _ in 0..8 {
+        let legal = get_legal_actions(&st_cr, 8);
+        apply_action_mut(&mut st_cr, legal[0]).expect("setup");
+    }
+    let cr_card = st_cr.crossroads_cards[0];
+    let p_src = PowerSourceKey::Played(1);
+    st_cr.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Philosophy,
+            source_key: p_src,
+            chain_sources: vec![p_src],
+            chain_powers_mask: Power::Philosophy.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    let legal_phil = get_legal_actions(&st_cr, 16);
+    assert!(
+        !legal_phil
+            .iter()
+            .any(|a| matches!(a, GameAction::PowerPhilosophy { new_goal_card_id } if *new_goal_card_id == cr_card)),
+        "Philosophy must stay strictly hand-to-Goal"
+    );
+}

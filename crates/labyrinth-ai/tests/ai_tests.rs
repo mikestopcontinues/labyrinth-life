@@ -526,6 +526,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         | GameAction::ChooseTurnOrder { .. }
                         | GameAction::UseAvatarAbility
                         | GameAction::ChoosePower { .. }
+                        | GameAction::DeclinePower
                         | GameAction::PowerCuriosity { .. }
                         | GameAction::PowerCharm { .. }
                         | GameAction::PowerGusto
@@ -742,6 +743,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                         | GameAction::SelectSwappedGoal { .. }
                         | GameAction::PlayCard { .. }
                         | GameAction::ChoosePower { .. }
+                        | GameAction::DeclinePower
                         | GameAction::PowerFizzle
                         | GameAction::PowerCuriosity { .. }
                         | GameAction::PowerCharm { .. }
@@ -1323,6 +1325,7 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                             | GameAction::PowerLust { .. }
                             | GameAction::PowerGreed
                             | GameAction::PowerSanctuary { .. }
+                            | GameAction::DeclinePower
                             | GameAction::PowerFizzle
                             | GameAction::DiscardHandCard { .. }
                             | GameAction::PowerCuriosity { .. }

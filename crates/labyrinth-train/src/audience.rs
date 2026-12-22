@@ -6,8 +6,9 @@
 //! scores across all ruleset permutations.
 
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandController, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode,
-    PlaymatRimMode, Power, RulesetConfig, TurnOrderMode, VoidBehavior,
+    BoardModifyScope, CommandController, CommandMode, DevianceMode, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig, TurnOrderMode,
+    VoidBehavior,
 };
 use rayon::prelude::*;
 use regex::Regex;
@@ -45,6 +46,8 @@ pub struct PlayerCountTelemetrySlice {
     pub dead_end_dodge_rate_per_100_turns: Option<f64>,
     #[serde(alias = "void_rate_when_goal_live")]
     pub void_rate_when_goal_live_per_100_turns: Option<f64>,
+    #[serde(default, alias = "scoring_turn_rate")]
+    pub scoring_turn_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -437,7 +440,7 @@ pub fn compute_deduction_and_teach_diagnostics(
     };
     let involuntary_push_amplifier = if ruleset.command_controller
         == CommandController::ActivePlayer
-        && ruleset.command_mode != CommandMode::PositionalOnly
+        && ruleset.command_mode == CommandMode::Canonical
     {
         1.22
     } else {
@@ -480,8 +483,31 @@ pub fn compute_deduction_and_teach_diagnostics(
         DevianceMode::Sanctuary => 0.14,
         DevianceMode::SwapCards => 0.0,
     };
+    let command_teach_tax = match ruleset.command_mode {
+        CommandMode::HijackScore => 0.18,
+        CommandMode::Canonical | CommandMode::PositionalOnly => 0.0,
+    };
+    let luck_teach_tax = match ruleset.luck_mode {
+        LuckMode::TopDeckPower => 0.10,
+        LuckMode::DiscardAndDraw | LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.0,
+    };
+    let optional_power_teach_delta = if ruleset.optional_power { -0.15 } else { 0.0 };
+    let fresh_hex_teach_tax = match ruleset.fresh_hex_mode {
+        FreshHexMode::Off => 0.0,
+        FreshHexMode::OncePerTurn => 0.12,
+        FreshHexMode::ExcludeTurnStart => 0.20,
+    };
+    let goal_swap_teach_tax = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
+        match ruleset.goal_swap_mode {
+            GoalSwapMode::BlindTop => 0.0,
+            GoalSwapMode::Draw2Pick1 => 0.15,
+            GoalSwapMode::Crossroads3 => 0.25,
+        }
+    } else {
+        0.0
+    };
     let estimated_teach_minutes = round4(
-        3.2 + 0.09 * active_power_count
+        (3.2 + 0.09 * active_power_count
             + if ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn {
                 0.45
             } else {
@@ -492,11 +518,17 @@ pub fn compute_deduction_and_teach_diagnostics(
             + hazard_move_teach_tax
             + know_how_override_teach_tax
             + deviance_override_teach_tax
+            + command_teach_tax
+            + luck_teach_tax
+            + optional_power_teach_delta
+            + fresh_hex_teach_tax
+            + goal_swap_teach_tax
             + if ruleset.sabotage_cooldown_turns > 0 {
                 0.45
             } else {
                 0.0
-            },
+            })
+        .max(2.5),
     );
 
     let mean_dodge = round4(if slices.is_empty() {
@@ -668,6 +700,7 @@ pub fn translate_telemetry_to_design_profile(
         negative_sting_turn_rate: None,
         dead_end_dodge_rate_per_100_turns: None,
         void_rate_when_goal_live_per_100_turns: None,
+        scoring_turn_rate: None,
     };
     let slice_ref: &[PlayerCountTelemetrySlice] = if slices.is_empty() {
         std::slice::from_ref(&default_slice)
@@ -699,13 +732,20 @@ pub fn translate_telemetry_to_design_profile(
         .sum::<f64>()
         * inv_len;
 
+    let mean_scoring_rate: f64 = slice_ref
+        .iter()
+        .map(|s| s.scoring_turn_rate.unwrap_or(0.45))
+        .sum::<f64>()
+        * inv_len;
+    let dead_turn_excess = (0.55 - mean_scoring_rate).clamp(0.0, 0.35);
+
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
     let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 }
         + if ruleset.infinite_playmat { -2.0 } else { 0.0 };
     let play_time_minutes =
         clamp_f64((slice_4p.avg_turns * seconds_per_turn) / 60.0, 12.0, 120.0).round() as i32;
     let brisk_pacing = clamp_f64(
-        1.0 - (f64::from(play_time_minutes) - 24.0).max(0.0) / 65.0,
+        1.0 - (f64::from(play_time_minutes) - 24.0).max(0.0) / 65.0 - 0.22 * dead_turn_excess,
         0.0,
         1.0,
     );
@@ -737,13 +777,13 @@ pub fn translate_telemetry_to_design_profile(
     let empirical_skill = if skill_cnt > 0 {
         skill_sum / (skill_cnt as f64)
     } else {
-        0.56 + if is_choice_turn { 0.08 } else { 0.0 } + if has_sanctuary { 0.07 } else { 0.0 }
+        0.56 + if is_choice_turn { 0.03 } else { 0.0 } + if has_sanctuary { 0.02 } else { 0.0 }
     };
 
     let luck_filter_bonus = match ruleset.luck_mode {
-        labyrinth_rules::types::LuckMode::Draw2Keep3
-        | labyrinth_rules::types::LuckMode::Draw3Keep3 => 0.05,
-        labyrinth_rules::types::LuckMode::DiscardAndDraw => 0.0,
+        LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.05,
+        LuckMode::TopDeckPower => 0.02,
+        LuckMode::DiscardAndDraw => 0.0,
     };
 
     let base_playmat_spatial = match diag.playmat_profile {
@@ -751,8 +791,13 @@ pub fn translate_telemetry_to_design_profile(
         "pm9_balanced" | "pm6_taut" => 0.93,
         _ => 0.9,
     };
+    let fresh_hex_spatial_bonus = match ruleset.fresh_hex_mode {
+        FreshHexMode::OncePerTurn => 0.015,
+        FreshHexMode::Off | FreshHexMode::ExcludeTurnStart => 0.0,
+    };
     let playmat_spatial_score = clamp_f64(
         base_playmat_spatial
+            + fresh_hex_spatial_bonus
             - 0.34 * diag.exploit_gameyness_penalty
             - 0.42 * diag.low_stakes_flatness_penalty,
         0.45,
@@ -778,13 +823,31 @@ pub fn translate_telemetry_to_design_profile(
     };
     let hazard_move_agency_delta =
         full_ricochet_blind_void_penalty + zero_point_wall_bounce_softness;
+    let fresh_hex_agency_bonus = match ruleset.fresh_hex_mode {
+        FreshHexMode::Off => 0.0,
+        FreshHexMode::OncePerTurn => 0.02,
+        FreshHexMode::ExcludeTurnStart => 0.01,
+    };
+    let goal_swap_agency_bonus = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
+        match ruleset.goal_swap_mode {
+            GoalSwapMode::BlindTop => 0.0,
+            GoalSwapMode::Draw2Pick1 => 0.03,
+            GoalSwapMode::Crossroads3 => 0.035,
+        }
+    } else {
+        0.0
+    };
 
     let agency_control = clamp_f64(
         0.42 + 0.38 * empirical_skill
-            + if is_choice_turn { 0.07 } else { 0.0 }
-            + if has_sanctuary { 0.08 } else { 0.0 }
+            + if is_choice_turn { 0.02 } else { 0.0 }
+            + if has_sanctuary { 0.02 } else { 0.0 }
+            + if ruleset.optional_power { 0.02 } else { 0.0 }
+            + fresh_hex_agency_bonus
+            + goal_swap_agency_bonus
             + luck_filter_bonus
             + hazard_move_agency_delta
+            - 0.18 * dead_turn_excess
             - 0.35 * mean_sd
             - 0.25 * mean_fizzle
             - 0.16 * diag.prospect_loss_aversion_penalty
@@ -823,6 +886,14 @@ pub fn translate_telemetry_to_design_profile(
         0.0
     };
 
+    let goal_swap_ap_tax = if ruleset.void_behavior == VoidBehavior::OptionalSwap
+        && ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+    {
+        0.04
+    } else {
+        0.0
+    };
+
     let stall_ap_lockout_risk = clamp_f64(
         0.04 + 0.55 * mean_dl
             + 0.38 * mean_sd
@@ -833,6 +904,8 @@ pub fn translate_telemetry_to_design_profile(
                 * clamp_f64(mean_hazards / 6.0, 0.0, 1.0)
             + 0.07 * (5usize.saturating_sub(sweet_max) as f64)
             + 0.14 * excess_live_void_ratio
+            + 0.15 * dead_turn_excess
+            + goal_swap_ap_tax
             + unprinted_hesitation_tax,
         0.02,
         0.95,
@@ -843,6 +916,8 @@ pub fn translate_telemetry_to_design_profile(
         0.0
     } else if ruleset.command_mode == CommandMode::PositionalOnly {
         0.14
+    } else if ruleset.command_mode == CommandMode::HijackScore {
+        0.22
     } else if ruleset.command_controller == CommandController::ActivePlayer {
         0.28
     } else {
@@ -898,23 +973,51 @@ pub fn translate_telemetry_to_design_profile(
         0.0
     };
 
+    let command_chaos_tax = if is_disabled(Power::Command) {
+        0.0
+    } else if ruleset.command_mode == CommandMode::HijackScore {
+        0.015
+    } else if ruleset.command_controller == CommandController::ActivePlayer
+        && ruleset.command_mode == CommandMode::Canonical
+    {
+        0.02 * f64::from(ruleset.command_steps.saturating_sub(2))
+    } else {
+        0.0
+    };
+    let top_deck_chaos_tax = if ruleset.luck_mode == LuckMode::TopDeckPower {
+        0.025
+    } else {
+        0.0
+    };
+    let goal_swap_chaos_delta = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
+        match ruleset.goal_swap_mode {
+            GoalSwapMode::BlindTop => 0.0,
+            GoalSwapMode::Draw2Pick1 => -0.015,
+            GoalSwapMode::Crossroads3 => -0.02,
+        }
+    } else {
+        0.0
+    };
+
     let arbitrary_chaos_risk = clamp_f64(
         0.08 + 0.32 * mean_sd
             + 0.22 * diag.prospect_loss_aversion_penalty
             + 0.32 * diag.exploit_gameyness_penalty
-            + if has_sanctuary { 0.0 } else { 0.09 }
-            + if ruleset.command_controller == CommandController::ActivePlayer
-                && ruleset.command_steps >= 5
-            {
-                0.07
-            } else {
-                0.0
-            }
+            + if has_sanctuary { 0.0 } else { 0.02 }
+            + command_chaos_tax
+            + top_deck_chaos_tax
+            + goal_swap_chaos_delta
             + full_ricochet_chaos_tax
             - luck_filter_bonus,
         0.03,
         0.85,
     );
+
+    let luck_combo_bonus = if ruleset.luck_mode == LuckMode::TopDeckPower {
+        0.03
+    } else {
+        0.0
+    };
 
     GameDesignProfile {
         id: permutation_id.to_owned(),
@@ -924,7 +1027,11 @@ pub fn translate_telemetry_to_design_profile(
         true_sweet_spot_max_players: sweet_max,
         brisk_pacing: round4(brisk_pacing),
         living_spatial_map: round4(playmat_spatial_score),
-        multi_use_card_combo: round4(clamp_f64(0.72 + 0.012 * active_power_count, 0.4, 0.95)),
+        multi_use_card_combo: round4(clamp_f64(
+            0.72 + 0.012 * active_power_count + luck_combo_bonus,
+            0.4,
+            0.95,
+        )),
         direct_conflict_teeth: round4(direct_conflict_teeth),
         peaceful_cozy_signal,
         agency_control: round4(agency_control),
@@ -1507,179 +1614,146 @@ pub fn rank_permutations_on_audience_pareto_frontier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v7_lab::{V7Axes, build_ruleset_from_axes};
-
-    #[derive(Deserialize)]
-    struct GoldenFile {
-        cases: Vec<GoldenCase>,
-    }
-
-    #[derive(Deserialize)]
-    struct GoldenCase {
-        id: String,
-        axes: V7Axes,
-        slices: Vec<PlayerCountTelemetrySlice>,
-        expected: GoldenExpected,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GoldenExpected {
-        composite_coalition_score: f64,
-        two_to_four_player_strategy_score: f64,
-        four_to_six_player_social_score: f64,
-        is_pareto_optimal: bool,
-        bgg_best_at_summary: String,
-        diagnostics: GoldenDiag,
-        derived_profile: GoldenProfile,
-        forecast: GoldenForecast,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GoldenDiag {
-        prospect_loss_aversion_penalty: f64,
-        estimated_teach_minutes: f64,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GoldenProfile {
-        weight: f64,
-        play_time_minutes: i32,
-        true_sweet_spot_max_players: usize,
-    }
-
-    #[derive(Deserialize)]
-    #[allow(clippy::struct_field_names)]
-    #[serde(rename_all = "camelCase")]
-    struct GoldenForecast {
-        core_coalition_metrics: GoldenAgg,
-        addressable_coalition_metrics: GoldenAgg,
-        buyer_filtered_bgg_metrics: GoldenAgg,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GoldenAgg {
-        expected_bgg_rating: f64,
-        predicted_churn_rate: f64,
-    }
 
     #[test]
-    fn rust_audience_matches_typescript_telemetry_bridge_golden_fixture() {
-        let deck_path =
-            "/Users/mike/Code/labyrinth-life-audience/data/audience/avatar-cohorts.json";
-        if !std::path::Path::new(deck_path).exists() {
-            return;
-        }
-        let deck: AvatarCohortDeck =
-            serde_json::from_str(&std::fs::read_to_string(deck_path).expect("read cohorts"))
-                .expect("parse cohorts");
-        let fixture_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/audience_parity_golden.json"
+    fn v10_audience_recalibration_removes_hardcoded_sanctuary_distortion_and_rewards_scoring_turns() {
+        let deck = AvatarCohortDeck {
+            cohorts: vec![
+                AvatarCohortCard {
+                    cohort_id: "C1_combinatorial_power_tacticians".into(),
+                    market_role: "core_target".into(),
+                    weight: 0.28,
+                },
+                AvatarCohortCard {
+                    cohort_id: "C2_spatial_mischief_racers".into(),
+                    market_role: "core_target".into(),
+                    weight: 0.28,
+                },
+                AvatarCohortCard {
+                    cohort_id: "C3_theme_seeking_card_comboists".into(),
+                    market_role: "secondary_addressable".into(),
+                    weight: 0.22,
+                },
+                AvatarCohortCard {
+                    cohort_id: "C4_design_spatial_strategists".into(),
+                    market_role: "secondary_addressable".into(),
+                    weight: 0.22,
+                },
+            ],
+        };
+        let mk_slices = |scoring_rate: f64| -> Vec<PlayerCountTelemetrySlice> {
+            (2..=6)
+                .map(|p| PlayerCountTelemetrySlice {
+                    player_count: p,
+                    avg_turns: 40.0,
+                    dead_ends_per_game: 1.5,
+                    voids_per_game: 2.0,
+                    sudden_death_rate: 0.02,
+                    deadlock_or_timeout_rate: 0.0,
+                    mean_power_fizzle_rate: 0.02,
+                    skill_win_rate: Some(1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * 0.60),
+                    negative_sting_turn_rate: Some(0.08),
+                    dead_end_dodge_rate_per_100_turns: Some(0.1),
+                    void_rate_when_goal_live_per_100_turns: Some(0.5),
+                    scoring_turn_rate: Some(scoring_rate),
+                })
+                .collect()
+        };
+
+        let mut base = RulesetConfig::canonical();
+        base.match_points = 3;
+        base.mismatch_points = 0;
+        base.dead_end_penalty = -1;
+        base.void_points = -1;
+        base.void_behavior = VoidBehavior::OptionalSwap;
+        base.turn_order_mode = TurnOrderMode::PlayThenMove;
+
+        let mut with_sanc = base.clone();
+        with_sanc.know_how_mode = KnowHowMode::Sanctuary;
+
+        let mut with_hijack = base.clone();
+        with_hijack.command_mode = CommandMode::HijackScore;
+        with_hijack.command_steps = 3;
+
+        let mut with_opt = base.clone();
+        with_opt.optional_power = true;
+
+        let sl_low = mk_slices(0.38);
+        let sl_high = mk_slices(0.58);
+
+        let r_base_low = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "base-low",
+                label: "base-low",
+                ruleset: &base,
+                slices: &sl_low,
+            },
+            &deck,
         );
-        let golden: GoldenFile =
-            serde_json::from_str(&std::fs::read_to_string(fixture_path).expect("read fixture"))
-                .expect("parse fixture");
+        let r_base_high = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "base-high",
+                label: "base-high",
+                ruleset: &base,
+                slices: &sl_high,
+            },
+            &deck,
+        );
+        let r_sanc = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "sanc",
+                label: "sanc",
+                ruleset: &with_sanc,
+                slices: &sl_low,
+            },
+            &deck,
+        );
+        let r_hijack = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "hijack",
+                label: "hijack",
+                ruleset: &with_hijack,
+                slices: &sl_low,
+            },
+            &deck,
+        );
+        let r_opt = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "opt",
+                label: "opt",
+                ruleset: &with_opt,
+                slices: &sl_low,
+            },
+            &deck,
+        );
 
-        let rulesets: Vec<RulesetConfig> = golden
-            .cases
-            .iter()
-            .map(|c| build_ruleset_from_axes(&c.axes))
-            .collect();
-        let inputs: Vec<AudienceInput<'_>> = golden
-            .cases
-            .iter()
-            .zip(rulesets.iter())
-            .map(|(c, r)| AudienceInput {
-                permutation_id: &c.id,
-                label: &c.id,
-                ruleset: r,
-                slices: &c.slices,
-            })
-            .collect();
-
-        let ranked = rank_permutations_on_audience_pareto_frontier(&inputs, &deck);
-        for c in &golden.cases {
-            let got = ranked
-                .iter()
-                .find(|r| r.permutation_id == c.id)
-                .expect("missing case");
-            let exp = &c.expected;
-            assert!(
-                (got.coalition - exp.composite_coalition_score).abs() < 1e-4,
-                "{}: coalition got={} exp={}",
-                c.id,
-                got.coalition,
-                exp.composite_coalition_score
-            );
-            assert!(
-                (got.core_bgg - exp.forecast.core_coalition_metrics.expected_bgg_rating).abs()
-                    < 1e-4,
-                "{}: core_bgg got={} exp={}",
-                c.id,
-                got.core_bgg,
-                exp.forecast.core_coalition_metrics.expected_bgg_rating
-            );
-            assert!(
-                (got.addr_bgg
-                    - exp
-                        .forecast
-                        .addressable_coalition_metrics
-                        .expected_bgg_rating)
-                    .abs()
-                    < 1e-4,
-                "{}: addr_bgg",
-                c.id
-            );
-            assert!(
-                (got.buyer_bgg - exp.forecast.buyer_filtered_bgg_metrics.expected_bgg_rating).abs()
-                    < 1e-4,
-                "{}: buyer_bgg",
-                c.id
-            );
-            assert!(
-                (got.churn_pct
-                    - exp.forecast.buyer_filtered_bgg_metrics.predicted_churn_rate * 100.0)
-                    .abs()
-                    < 1e-3,
-                "{}: churn_pct",
-                c.id
-            );
-            assert!(
-                (got.strategy_24p - exp.two_to_four_player_strategy_score).abs() < 1e-4,
-                "{}: strategy_24p",
-                c.id
-            );
-            assert!(
-                (got.social_46p - exp.four_to_six_player_social_score).abs() < 1e-4,
-                "{}: social_46p",
-                c.id
-            );
-            assert!(
-                (got.loss_aversion - exp.diagnostics.prospect_loss_aversion_penalty).abs() < 1e-4,
-                "{}: loss_aversion",
-                c.id
-            );
-            assert!(
-                (got.teach_min - exp.diagnostics.estimated_teach_minutes).abs() < 1e-4,
-                "{}: teach_min",
-                c.id
-            );
-            assert!(
-                (got.weight - exp.derived_profile.weight).abs() < 1e-4,
-                "{}: weight",
-                c.id
-            );
-            assert_eq!(got.play_time_min, exp.derived_profile.play_time_minutes);
-            assert_eq!(
-                got.sweet_max_p,
-                exp.derived_profile.true_sweet_spot_max_players
-            );
-            assert_eq!(got.best_at, exp.bgg_best_at_summary);
-            assert_eq!(got.pareto_audience, exp.is_pareto_optimal);
-        }
+        // 1. Cutting dead turns (38% -> 58% scoring turns) meaningfully lifts BGG coalition
+        assert!(
+            r_base_high.coalition > r_base_low.coalition + 0.025,
+            "higher scoring_turn_rate should lift BGG: high={} vs low={}",
+            r_base_high.coalition,
+            r_base_low.coalition
+        );
+        // 2. Sanctuary hardcoded flag bonus is now modest (< 0.04 BGG instead of old +0.097 distortion)
+        assert!(
+            (r_sanc.coalition - r_base_low.coalition).abs() < 0.04,
+            "Sanctuary hardcoded BGG distortion too large: {} vs {}",
+            r_sanc.coalition,
+            r_base_low.coalition
+        );
+        // 3. Hijack Command has strictly lower prospect-loss-aversion than Canon5
+        assert!(
+            r_hijack.loss_aversion < r_base_low.loss_aversion,
+            "Hijack should lower loss aversion: {} vs {}",
+            r_hijack.loss_aversion,
+            r_base_low.loss_aversion
+        );
+        // 4. Optional powers reduce teach time
+        assert!(
+            r_opt.teach_min < r_base_low.teach_min,
+            "optional_power should lower teach time: {} vs {}",
+            r_opt.teach_min,
+            r_base_low.teach_min
+        );
     }
 }

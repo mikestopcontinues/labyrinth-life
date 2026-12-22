@@ -89,8 +89,22 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActiveP
         description: 'Draw 3 cards from the deck, then discard back down to 3 cards.',
       };
     }
+    if (rs.luckMode === 'top-deck-power') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: 'Flip top card & use either power',
+        description: 'Flip the top card of the deck and resolve either of its two powers.',
+      };
+    }
   }
   if (power === 'command') {
+    if (rs.commandMode === 'hijack-score') {
+      return {
+        label: base.name.toUpperCase(),
+        blurb: `Move foe ${rs.commandSteps} steps — YOU score the walk`,
+        description: `Move another explorer ${rs.commandSteps} steps; you score matches and penalties against your goal, and voids do not swap goals.`,
+      };
+    }
     if (rs.commandMode === 'positional-only') {
       return {
         label: base.name.toUpperCase(),
@@ -143,11 +157,15 @@ export const getCardFacePowerOverrides = (rs: RulesetConfig): CardFacePowerOverr
     blurbOverrides.luck = 'draw 2, keep 3';
   } else if (rs.luckMode === 'draw3-keep3') {
     blurbOverrides.luck = 'draw 3, keep 3';
+  } else if (rs.luckMode === 'top-deck-power') {
+    blurbOverrides.luck = 'flip top card power';
   } else if (rs.luckDrawCount !== undefined && rs.luckDrawCount !== 3) {
     blurbOverrides.luck = `draw ${rs.luckDrawCount} new`;
   }
 
-  if (rs.commandMode === 'positional-only') {
+  if (rs.commandMode === 'hijack-score') {
+    blurbOverrides.command = `hijack ${rs.commandSteps} (you score)`;
+  } else if (rs.commandMode === 'positional-only') {
     blurbOverrides.command = 'move other (safe)';
   } else if (rs.commandController === 'target-player') {
     blurbOverrides.command = 'other picks forks';

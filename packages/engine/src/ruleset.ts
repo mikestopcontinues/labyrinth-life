@@ -69,8 +69,10 @@ export const rulesetSchema = v.object({
       'perimeter-only',
     ]),
   ),
-  luckMode: v.optional(v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3'])),
-  commandMode: v.optional(v.picklist(['canonical', 'positional-only'])),
+  luckMode: v.optional(
+    v.picklist(['discard-and-draw', 'draw2-keep3', 'draw3-keep3', 'top-deck-power']),
+  ),
+  commandMode: v.optional(v.picklist(['canonical', 'positional-only', 'hijack-score'])),
   voidBehavior: v.optional(v.picklist(['replace-goal', 'keep-goal', 'optional-swap'])),
   hazardMoveMode: v.optional(
     v.picklist(['stop-on-hazard', 'ricochet', 'ricochet-walls-stop-void']),
@@ -91,6 +93,7 @@ export const rulesetSchema = v.object({
   sabotageCooldownTurns: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
   avatarSinglePowerGoal: v.optional(v.boolean()),
   avatarAbilityCharges: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(5))),
+  optionalPower: v.optional(v.boolean()),
   freshHexMode: v.optional(v.picklist(['off', 'once-per-turn', 'exclude-turn-start'])),
   goalSwapMode: v.optional(v.picklist(['blind-top', 'draw2-pick1', 'crossroads3'])),
 });

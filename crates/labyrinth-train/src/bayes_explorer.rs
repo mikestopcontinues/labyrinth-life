@@ -21,7 +21,8 @@ use crate::bayes_surrogate::{
     PLAYERS, PROBE_TOTAL_BUDGET, PooledObs, SparseRow, SweepConfig, TOP_K_KITS,
     adjust_cell_with_crn_cv, bivariate_margin_cokriging, cell_to_metrics, cholesky_5x5,
     cokriging_update_5p, compute_hypervolume, condition_target_curve_1d, effective_deck_exhaustion,
-    effective_know_how, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
+    effective_fresh_hex, effective_goal_swap, effective_know_how, effective_move_steps,
+    effective_power_use, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
     eval_feature_sparse_from_base, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
     fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
     pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, quad_form_sparse, quantile,
@@ -146,6 +147,7 @@ struct BggGradVec {
     dead_ends: f64,
     voids: f64,
     skill_lift: f64,
+    scoring_rate: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -293,7 +295,7 @@ fn fnv1a_32(s: &str) -> u32 {
 
 fn rule_only_key(ax: &crate::v7_lab::V7Axes) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         ax.board,
         ax.turn_order,
         ax.hazards,
@@ -305,6 +307,10 @@ fn rule_only_key(ax: &crate::v7_lab::V7Axes) -> String {
         ax.command,
         effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
         effective_deck_exhaustion(&ax.deck_exhaustion),
+        effective_move_steps(&ax.move_steps),
+        effective_power_use(&ax.power_use),
+        effective_fresh_hex(&ax.fresh_hex),
+        effective_goal_swap(&ax.void_rule, &ax.goal_swap),
     )
 }
 
@@ -371,6 +377,7 @@ fn to_telemetry_slice(p: usize, m: &[f64; NUM_METRICS]) -> PlayerCountTelemetryS
         negative_sting_turn_rate: Some(m[12]),
         dead_end_dodge_rate_per_100_turns: Some(m[19]),
         void_rate_when_goal_live_per_100_turns: Some(m[18]),
+        scoring_turn_rate: Some(m[13]),
     }
 }
 
@@ -421,6 +428,7 @@ fn compute_bgg_gradients(
             negative_sting_turn_rate: Some(0.09),
             dead_end_dodge_rate_per_100_turns: Some(0.15),
             void_rate_when_goal_live_per_100_turns: Some(0.75),
+            scoring_turn_rate: Some(0.45),
         })
         .collect();
 
@@ -480,6 +488,9 @@ fn compute_bgg_gradients(
                     let cur = s.skill_win_rate.unwrap_or(0.5);
                     let lift_scale = 1.0 - 1.0 / (s.player_count as f64);
                     s.skill_win_rate = Some((cur + lift_scale * d).clamp(0.0, 1.0));
+                }),
+                scoring_rate: eval_delta(0.08, |s, d| {
+                    s.scoring_turn_rate = Some((s.scoring_turn_rate.unwrap_or(0.45) + d).clamp(0.0, 1.0));
                 }),
             },
         );
@@ -1289,7 +1300,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             + g_p.max_fizzle * (post_m[16] - ref_m[16])
                             + g_p.dead_ends * (post_m[20] - ref_m[20])
                             + g_p.voids * (post_m[21] - ref_m[21])
-                            + g_p.skill_lift * d_lift;
+                            + g_p.skill_lift * d_lift
+                            + g_p.scoring_rate * (post_m[13] - ref_m[13]);
                         let bgg_local = (base_bgg + bgg_delta).clamp(3.0, 9.5);
                         let bgg_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
                         let joint_p = 0.55 * pm_mean + 0.45 * bgg_norm;
@@ -1653,7 +1665,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             + g_p.max_fizzle * (tmp_by_p[pi][16] - post_means[pi][16])
                             + g_p.dead_ends * (tmp_by_p[pi][20] - post_means[pi][20])
                             + g_p.voids * (tmp_by_p[pi][21] - post_means[pi][21])
-                            + g_p.skill_lift * d_lift;
+                            + g_p.skill_lift * d_lift
+                            + g_p.scoring_rate * (tmp_by_p[pi][13] - post_means[pi][13]);
                         bgg_delta_5[pi][s] = bd as f32;
                     }
                 }

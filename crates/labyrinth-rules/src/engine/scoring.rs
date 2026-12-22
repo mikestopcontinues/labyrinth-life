@@ -46,6 +46,7 @@ pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
 pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
     let needed = match state.ruleset.luck_mode {
         LuckMode::DiscardAndDraw => return,
+        LuckMode::TopDeckPower => 1,
         LuckMode::Draw2Keep3 => 2,
         LuckMode::Draw3Keep3 => 3,
     };
@@ -217,6 +218,7 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     let active_idx = state.active_player_index as usize;
     state.turn_start_score = state.players[active_idx].score;
     state.turn_raw_score_delta = 0;
+    state.turn_scored_positive = false;
     for &cid in &state.players[active_idx].hand {
         let p = state.card(cid).powers;
         state.telemetry.hand_turns_held[p[0].index()] += 1;
@@ -261,6 +263,9 @@ pub(super) fn advance_turn(state: &mut GameState) {
     }
     if state.turn_raw_score_delta < 0 {
         state.telemetry.unclamped_punished_turns += 1;
+    }
+    if state.turn_scored_positive {
+        state.telemetry.scoring_turns += 1;
     }
     if state.ruleset.deck_exhaustion_mode == DeckExhaustionMode::ReshuffleDiscard
         && state.draw_pile.is_empty()
@@ -525,6 +530,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
                 played_card_id,
                 is_greed_bonus,
                 greed_depth,
+                luck_chain: None,
             };
         }
         AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
@@ -563,24 +569,23 @@ pub(super) fn finish_valid_step(
         && let Some(placed) = state.board.get(&coord)
     {
         let entered_card_id = placed.card_id;
-        let matches = shares_power_with_goal(state, &state.players[m_idx], entered_card_id);
+        let scorer_id = super::move_scorer_id(state, mv);
+        let s_idx = scorer_id as usize;
+        let matches = shares_power_with_goal(state, &state.players[s_idx], entered_card_id);
         let raw_delta = if matches {
             if state.ruleset.fresh_hex_mode == FreshHexMode::Off {
                 state.effective_match_points()
-            } else if state
-                .turn_scored_coords
-                .contains(&(mv.target_player_id, coord))
-            {
+            } else if state.turn_scored_coords.contains(&(scorer_id, coord)) {
                 state.telemetry.same_turn_rescore_blocked += 1;
                 0
             } else {
-                state.turn_scored_coords.push((mv.target_player_id, coord));
+                state.turn_scored_coords.push((scorer_id, coord));
                 state.effective_match_points()
             }
         } else {
             state.ruleset.mismatch_points
         };
-        let delta = if (is_player_warded(state, mv.target_player_id)
+        let delta = if (is_player_warded(state, scorer_id)
             || is_command_penalty_shielded(state, mv.target_player_id))
             && raw_delta < 0
         {
@@ -590,18 +595,20 @@ pub(super) fn finish_valid_step(
         };
         let allow_neg = state.ruleset.allow_negative_scores;
         let turn = state.turn;
-        if mv.target_player_id == state.active_player_index {
+        if scorer_id == state.active_player_index {
             state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
             if delta > 0 {
+                state.turn_scored_positive = true;
                 state.telemetry.self_move_gain_pts += delta as u32;
             }
         } else if delta < 0 {
             state.telemetry.command_damage_pts += (-delta) as u32;
         }
-        adjust_score(&mut state.players[m_idx], delta, turn, allow_neg);
+        adjust_score(&mut state.players[s_idx], delta, turn, allow_neg);
     }
 
-    if check_victory_after_score(state, mv.target_player_id) {
+    let scorer_id = super::move_scorer_id(state, mv);
+    if check_victory_after_score(state, scorer_id) {
         return;
     }
 

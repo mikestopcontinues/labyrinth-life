@@ -997,7 +997,7 @@ pub(super) fn get_legal_power_actions(
                     actions.push(GameAction::PowerLuck);
                 }
             }
-            LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+            LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::TopDeckPower => {
                 let allows_reshuffle = matches!(
                     state.ruleset.deck_exhaustion_mode,
                     DeckExhaustionMode::ReshuffleDiscard
@@ -1011,26 +1011,13 @@ pub(super) fn get_legal_power_actions(
             }
         },
         Power::Philosophy => {
+            // Philosophy stays strictly hand-to-Goal (never draws from Crossroads3).
             for &cid in &active.hand {
                 actions.push(GameAction::PowerPhilosophy {
                     new_goal_card_id: cid,
                 });
                 if actions.len() >= limit {
                     break;
-                }
-            }
-            if state.ruleset.goal_swap_mode == crate::types::GoalSwapMode::Crossroads3
-                && actions.len() < limit
-            {
-                for &cid in &state.crossroads_cards {
-                    if !active.hand.contains(&cid) {
-                        actions.push(GameAction::PowerPhilosophy {
-                            new_goal_card_id: cid,
-                        });
-                        if actions.len() >= limit {
-                            break;
-                        }
-                    }
                 }
             }
         }
@@ -1303,17 +1290,51 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             actions
         }
         GamePhase::ChoosePower {
-            played_card_id, ..
+            played_card_id,
+            greed_depth,
+            luck_chain,
+            ..
         } => {
             let card = state.card(*played_card_id);
-            vec![
-                GameAction::ChoosePower {
+            let mut actions = Vec::with_capacity(3);
+            if let Some(lc) = luck_chain {
+                let src = PowerSourceKey::Luck(*played_card_id);
+                let pseudo_parent = PendingPowerContext {
+                    power: Power::Luck,
+                    source_key: src,
+                    chain_sources: lc.chain_sources.clone(),
+                    chain_powers_mask: lc.chain_powers_mask,
+                    greed_depth: *greed_depth,
+                };
+                for p in card.powers {
+                    if can_chain_into_power(&state.ruleset, &pseudo_parent, src, p) {
+                        let mut chain_sources = lc.chain_sources.clone();
+                        chain_sources.push(src);
+                        let child = PendingPowerContext {
+                            power: p,
+                            source_key: src,
+                            chain_sources,
+                            chain_powers_mask: lc.chain_powers_mask | p.bit(),
+                            greed_depth: *greed_depth,
+                        };
+                        if power_is_live(state, &child) {
+                            actions.push(GameAction::ChoosePower { power: p });
+                        }
+                    }
+                }
+            } else {
+                actions.push(GameAction::ChoosePower {
                     power: card.powers[0],
-                },
-                GameAction::ChoosePower {
+                });
+                actions.push(GameAction::ChoosePower {
                     power: card.powers[1],
-                },
-            ]
+                });
+            }
+            if state.ruleset.optional_power {
+                actions.push(GameAction::DeclinePower);
+            }
+            actions.truncate(limit);
+            actions
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
         GamePhase::TrimHand { .. } => {

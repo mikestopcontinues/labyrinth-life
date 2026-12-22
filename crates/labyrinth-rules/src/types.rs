@@ -707,6 +707,7 @@ pub enum LuckMode {
     DiscardAndDraw,
     Draw2Keep3,
     Draw3Keep3,
+    TopDeckPower,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -714,6 +715,7 @@ pub enum LuckMode {
 pub enum CommandMode {
     Canonical,
     PositionalOnly,
+    HijackScore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -800,6 +802,8 @@ pub struct RulesetConfig {
     pub avatar_single_power_goal: bool,
     pub avatar_ability_charges: u8,
     #[serde(default)]
+    pub optional_power: bool,
+    #[serde(default)]
     pub fresh_hex_mode: FreshHexMode,
     #[serde(default)]
     pub goal_swap_mode: GoalSwapMode,
@@ -849,6 +853,7 @@ impl RulesetConfig {
             sabotage_cooldown_turns: 0,
             avatar_single_power_goal: false,
             avatar_ability_charges: 0,
+            optional_power: false,
             fresh_hex_mode: FreshHexMode::Off,
             goal_swap_mode: GoalSwapMode::BlindTop,
         }
@@ -901,6 +906,13 @@ pub enum PowerSourceKey {
     Faith(CardId),
     Wit(HexCoord),
     Lust(CardId),
+    Luck(CardId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LuckChainState {
+    pub chain_sources: Vec<PowerSourceKey>,
+    pub chain_powers_mask: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -964,7 +976,13 @@ pub enum GamePhase {
     ChooseVoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
     SelectSwappedGoal { player_id: PlayerId, source: GoalSwapSource, mv: ActiveMoveContext },
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
-    ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
+    ChoosePower {
+        played_card_id: CardId,
+        is_greed_bonus: bool,
+        greed_depth: u8,
+        #[serde(default)]
+        luck_chain: Option<Box<LuckChainState>>,
+    },
     ResolvePower { pending: PendingPowerContext, is_greed_bonus: bool },
     TrimHand { max_hand: u8, resume: ExhaustionResume },
     DrawExhausted { decider_player_id: PlayerId, resume: ExhaustionResume },
@@ -991,6 +1009,7 @@ pub enum GameAction {
     SelectSwappedGoal { card_id: CardId },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     ChoosePower { power: Power },
+    DeclinePower,
     PowerFizzle,
     PowerCuriosity { facing: Facing },
     PowerCharm { target_player_id: PlayerId, facing: Facing },
@@ -1044,6 +1063,8 @@ pub struct GameTelemetry {
     pub unclamped_punished_turns: u32,
     pub command_damage_pts: u32,
     pub self_move_gain_pts: u32,
+    pub scoring_turns: u32,
+    pub powers_declined: u32,
     pub same_turn_rescore_blocked: u32,
 }
 
@@ -1068,6 +1089,7 @@ pub struct GameState {
     pub bonus_move_steps: u8,
     pub turn_start_score: i16,
     pub turn_raw_score_delta: i16,
+    pub turn_scored_positive: bool,
     pub move_start_had_safe_path: bool,
     pub move_start_had_safe_neg_path: bool,
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,

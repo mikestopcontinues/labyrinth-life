@@ -367,6 +367,8 @@ pub struct CellUncertaintySummary {
     pub ded_tot: u64,
     pub mv_tot: u64,
     pub unclamp_tot: u64,
+    #[serde(default)]
+    pub scoring_turn_tot: u64,
     pub pturn_tot: u64,
     pub max_fizzle_num: u64,
     pub max_fizzle_den: u64,
@@ -446,6 +448,7 @@ impl CellUncertaintySummary {
             ded_tot: acc.sym.ded_tot,
             mv_tot: acc.sym.mv_tot,
             unclamp_tot: acc.sym.unclamp_tot,
+            scoring_turn_tot: acc.sym.scoring_turn_tot,
             pturn_tot: acc.sym.pturn_tot,
             max_fizzle_num: max_fz_num,
             max_fizzle_den: max_fz_den,
@@ -1741,6 +1744,10 @@ mod tests {
                 command: vec!["canon5".to_owned()],
                 deck_exhaustion: vec!["reshuffle-sd".to_owned()],
                 target_ladders: Vec::new(),
+                move_steps: Vec::new(),
+                power_use: Vec::new(),
+                fresh_hex: Vec::new(),
+                goal_swap: Vec::new(),
             },
             target_ladders: Vec::new(),
             target_range: crate::bayes_surrogate::TargetRangeConfig::default(),
@@ -1793,6 +1800,7 @@ mod tests {
             deck_exhaustion: "reshuffle-sd".to_owned(),
             target_offset: 0,
             rules_weight: 0,
+            ..Default::default()
         };
         axes.rules_weight = count_rules_weight(&axes);
         assert!(try_build_ruleset_from_axes(&axes).is_ok());

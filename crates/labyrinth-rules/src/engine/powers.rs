@@ -348,6 +348,7 @@ fn apply_power_action_inner(
                 let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
                 state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
                 if delta > 0 {
+                    state.turn_scored_positive = true;
                     state.telemetry.self_move_gain_pts += delta as u32;
                 }
                 adjust_score(&mut state.players[a_idx], delta, turn, allow_neg);
@@ -632,43 +633,85 @@ fn apply_power_action_inner(
                 finish_after_power_no_draw(state);
                 Ok(())
             }
+            LuckMode::TopDeckPower => {
+                if !matches!(action, GameAction::PowerLuck) {
+                    return Err(EngineError::InvalidAction("expected PowerLuck"));
+                }
+                reshuffle_discard_if_needed(state);
+                if state.draw_pile.is_empty() {
+                    return Err(EngineError::IllegalTarget(
+                        "no cards in draw pile for top-deck luck",
+                    ));
+                }
+                let top_id = state.draw_pile.remove(0);
+                // Immediately place flipped card in discard pile to maintain strict 120-card conservation!
+                state.discard_pile.push(top_id);
+                let src = PowerSourceKey::Luck(top_id);
+                let next_mask = pending.chain_powers_mask | Power::Luck.bit();
+                let mut next_sources = pending.chain_sources.clone();
+                next_sources.push(src);
+                let pseudo_parent = PendingPowerContext {
+                    power: Power::Luck,
+                    source_key: src,
+                    chain_sources: next_sources.clone(),
+                    chain_powers_mask: next_mask,
+                    greed_depth: pending.greed_depth,
+                };
+                let flipped_powers = state.card(top_id).powers;
+                let has_live_power = flipped_powers.iter().any(|&p| {
+                    if !can_chain_into_power(&state.ruleset, &pseudo_parent, src, p) {
+                        return false;
+                    }
+                    let mut child_sources = next_sources.clone();
+                    child_sources.push(src);
+                    let child = PendingPowerContext {
+                        power: p,
+                        source_key: src,
+                        chain_sources: child_sources,
+                        chain_powers_mask: next_mask | p.bit(),
+                        greed_depth: pending.greed_depth,
+                    };
+                    super::actions::power_is_live(state, &child)
+                });
+                if !has_live_power {
+                    state.telemetry.power_fizzles[Power::Luck.index()] += 1;
+                    finish_after_power(state, is_greed_bonus);
+                    return Ok(());
+                }
+                state.phase = GamePhase::ChoosePower {
+                    played_card_id: top_id,
+                    is_greed_bonus,
+                    greed_depth: pending.greed_depth,
+                    luck_chain: Some(Box::new(crate::types::LuckChainState {
+                        chain_sources: next_sources,
+                        chain_powers_mask: next_mask,
+                    })),
+                };
+                Ok(())
+            }
         },
         Power::Philosophy => {
+            // Philosophy stays strictly hand-to-Goal.
             let GameAction::PowerPhilosophy { new_goal_card_id } = action else {
                 return Err(EngineError::InvalidAction("expected PowerPhilosophy"));
             };
-            if let Some(hpos) = state.players[a_idx]
+            let Some(hpos) = state.players[a_idx]
                 .hand
                 .iter()
                 .position(|&c| c == new_goal_card_id)
-            {
-                if let Some(old_goal) = state.players[a_idx].goal_card_id {
-                    state.discard_pile.push(old_goal);
-                }
-                state.players[a_idx].hand.remove(hpos);
-                state.players[a_idx].goal_card_id = Some(new_goal_card_id);
-                draw_card_for_active_or_exhaust(
-                    state,
-                    ExhaustionResume::PhilosophyDraw { is_greed_bonus },
-                );
-                Ok(())
-            } else if state.ruleset.goal_swap_mode == crate::types::GoalSwapMode::Crossroads3
-                && let Some(cpos) = state
-                    .crossroads_cards
-                    .iter()
-                    .position(|&c| c == new_goal_card_id)
-            {
-                if let Some(old_goal) = state.players[a_idx].goal_card_id {
-                    state.discard_pile.push(old_goal);
-                }
-                state.crossroads_cards.remove(cpos);
-                state.players[a_idx].goal_card_id = Some(new_goal_card_id);
-                super::refill_crossroads_if_available(state);
-                finish_after_power(state, is_greed_bonus);
-                Ok(())
-            } else {
-                Err(EngineError::IllegalTarget("invalid philosophy goal"))
+            else {
+                return Err(EngineError::IllegalTarget("invalid philosophy goal"));
+            };
+            if let Some(old_goal) = state.players[a_idx].goal_card_id {
+                state.discard_pile.push(old_goal);
             }
+            state.players[a_idx].hand.remove(hpos);
+            state.players[a_idx].goal_card_id = Some(new_goal_card_id);
+            draw_card_for_active_or_exhaust(
+                state,
+                ExhaustionResume::PhilosophyDraw { is_greed_bonus },
+            );
+            Ok(())
         }
         Power::Faith => {
             let GameAction::PowerFaith { power } = action else {

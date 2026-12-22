@@ -118,6 +118,14 @@ pub struct SweepAxesConfig {
     pub deck_exhaustion: Vec<String>,
     #[serde(default)]
     pub target_ladders: Vec<String>,
+    #[serde(default)]
+    pub move_steps: Vec<String>,
+    #[serde(default)]
+    pub power_use: Vec<String>,
+    #[serde(default)]
+    pub fresh_hex: Vec<String>,
+    #[serde(default)]
+    pub goal_swap: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +191,14 @@ pub struct FeaturePlanSpec {
     pub cmds: Vec<String>,
     pub decks: Vec<String>,
     pub ladders: Vec<String>,
+    #[serde(default)]
+    pub move_steps: Vec<String>,
+    #[serde(default)]
+    pub power_uses: Vec<String>,
+    #[serde(default)]
+    pub fresh_hexes: Vec<String>,
+    #[serde(default)]
+    pub goal_swaps: Vec<String>,
     pub use_cont_target: bool,
     pub cont_target_center: f64,
     pub cont_target_scale: f64,
@@ -231,6 +247,7 @@ pub struct SkCombo {
 pub struct HazardVoidPair {
     pub hazards: String,
     pub void_rule: String,
+    pub goal_swap: String,
     pub coherent: bool,
 }
 
@@ -277,6 +294,45 @@ pub fn effective_deck_exhaustion(deck: &str) -> &'static str {
 }
 
 #[must_use]
+pub fn effective_move_steps(ms: &str) -> &'static str {
+    match ms {
+        "6" => "6",
+        "7" => "7",
+        _ => "5",
+    }
+}
+
+#[must_use]
+pub fn effective_power_use(pu: &str) -> &'static str {
+    if pu == "optional" {
+        "optional"
+    } else {
+        "mandatory"
+    }
+}
+
+#[must_use]
+pub fn effective_fresh_hex(fh: &str) -> &'static str {
+    match fh {
+        "once-per-turn" => "once-per-turn",
+        "exclude-turn-start" => "exclude-turn-start",
+        _ => "off",
+    }
+}
+
+#[must_use]
+pub fn effective_goal_swap(void_rule: &str, gs: &str) -> &'static str {
+    if void_rule != "optional-swap" {
+        return "blind-top";
+    }
+    match gs {
+        "draw2-pick1" => "draw2-pick1",
+        "crossroads3" => "crossroads3",
+        _ => "blind-top",
+    }
+}
+
+#[must_use]
 pub fn is_zero_void_hazard(hazards: &str) -> bool {
     matches!(
         hazards,
@@ -287,7 +343,7 @@ pub fn is_zero_void_hazard(hazards: &str) -> bool {
 #[must_use]
 pub fn semantic_cell_key(axes: &V7Axes, players: usize, target: i16) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         axes.board,
         axes.turn_order,
         axes.hazards,
@@ -299,6 +355,10 @@ pub fn semantic_cell_key(axes: &V7Axes, players: usize, target: i16) -> String {
         axes.command,
         effective_know_how(&axes.sanctuary_slot, &axes.know_how_override),
         effective_deck_exhaustion(&axes.deck_exhaustion),
+        effective_move_steps(&axes.move_steps),
+        effective_power_use(&axes.power_use),
+        effective_fresh_hex(&axes.fresh_hex),
+        effective_goal_swap(&axes.void_rule, &axes.goal_swap),
         players,
         target
     )
@@ -309,6 +369,7 @@ pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i1
     let to_enum = match turn_order {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
+        "play-then-move" => TurnOrderMode::PlayThenMove,
         _ => TurnOrderMode::ChoicePerTurn,
     };
     let (mp, de, vp) = match hazards {
@@ -366,7 +427,7 @@ pub fn target_segment_for(ladder: &TargetLadderOption) -> String {
 #[must_use]
 pub fn full_key(ax: &V7Axes, target_seg: &str) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         ax.board,
         ax.turn_order,
         ax.hazards,
@@ -378,6 +439,10 @@ pub fn full_key(ax: &V7Axes, target_seg: &str) -> String {
         ax.command,
         ax.know_how_override,
         ax.deck_exhaustion,
+        effective_move_steps(&ax.move_steps),
+        effective_power_use(&ax.power_use),
+        effective_fresh_hex(&ax.fresh_hex),
+        effective_goal_swap(&ax.void_rule, &ax.goal_swap),
         target_seg
     )
 }
@@ -393,6 +458,10 @@ fn read_axis_for_interaction<'a>(ax: &'a V7Axes, axis: &str) -> &'a str {
         "sanctuary_slot" => &ax.sanctuary_slot,
         "command" => &ax.command,
         "deck_exhaustion" => effective_deck_exhaustion(&ax.deck_exhaustion),
+        "move_steps" => effective_move_steps(&ax.move_steps),
+        "power_use" => effective_power_use(&ax.power_use),
+        "fresh_hex" => effective_fresh_hex(&ax.fresh_hex),
+        "goal_swap" => effective_goal_swap(&ax.void_rule, &ax.goal_swap),
         _ => "",
     }
 }
@@ -400,6 +469,10 @@ fn read_axis_for_interaction<'a>(ax: &'a V7Axes, axis: &str) -> &'a str {
 #[must_use]
 pub fn format_decoupled_label(ax: &V7Axes, board: BoardId, targets_by_p: &[i16; 7]) -> String {
     let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
+    let eff_ms = effective_move_steps(&ax.move_steps);
+    let eff_pu = effective_power_use(&ax.power_use);
+    let eff_fh = effective_fresh_hex(&ax.fresh_hex);
+    let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
     let kh_part = if ax.know_how_override.is_empty() {
         String::new()
     } else {
@@ -410,8 +483,24 @@ pub fn format_decoupled_label(ax: &V7Axes, board: BoardId, targets_by_p: &[i16; 
     } else {
         ""
     };
+    let steps_part = if eff_ms == "5" {
+        String::new()
+    } else {
+        format!(" · {eff_ms}step")
+    };
+    let pu_part = if eff_pu == "optional" { " · opt-pwr" } else { "" };
+    let fh_part = if eff_fh == "off" {
+        String::new()
+    } else {
+        format!(" · fh:{eff_fh}")
+    };
+    let gs_part = if eff_gs == "blind-top" {
+        String::new()
+    } else {
+        format!(" · gs:{eff_gs}")
+    };
     format!(
-        "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{deck_part} · T*:{}/{}/{}/{}/{}",
+        "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{deck_part}{steps_part}{pu_part}{fh_part}{gs_part} · T*:{}/{}/{}/{}/{}",
         board.label(),
         ax.turn_order,
         ax.hazards,
@@ -466,6 +555,10 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &V7Axes) -> RuleBaseFeat
         effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
     );
     let deck_key = effective_deck_exhaustion(&ax.deck_exhaustion);
+    let ms_key = effective_move_steps(&ax.move_steps);
+    let pu_key = effective_power_use(&ax.power_use);
+    let fh_key = effective_fresh_hex(&ax.fresh_hex);
+    let gs_key = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
 
     push_one_hot(&spec.boards, &ax.board);
     push_one_hot(&spec.turns, &ax.turn_order);
@@ -476,7 +569,11 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &V7Axes) -> RuleBaseFeat
     push_one_hot(&spec.sks, &sk_key);
     push_one_hot(&spec.cmds, &ax.command);
     push_one_hot(&spec.decks, deck_key);
-    col += spec.ladders.len();
+    push_one_hot(&spec.ladders, "");
+    push_one_hot(&spec.move_steps, ms_key);
+    push_one_hot(&spec.power_uses, pu_key);
+    push_one_hot(&spec.fresh_hexes, fh_key);
+    push_one_hot(&spec.goal_swaps, gs_key);
 
     let z_col = col as u16;
     if spec.use_cont_target {
@@ -1084,6 +1181,9 @@ pub struct CartesianSpace {
     pub sk_combos: Vec<SkCombo>,
     pub cmds: Vec<String>,
     pub decks: Vec<String>,
+    pub move_steps: Vec<String>,
+    pub power_uses: Vec<String>,
+    pub fresh_hexes: Vec<String>,
     pub target_range: TargetRangeConfig,
     pub feature_plan: FeaturePlanSpec,
     pub per_board_total: usize,
@@ -1091,12 +1191,15 @@ pub struct CartesianSpace {
 
     board_set: HashSet<BoardId>,
     turn_set: HashSet<String>,
-    hv_map: HashMap<(String, String), usize>,
+    hv_map: HashMap<(String, String, String), usize>,
     hm_set: HashSet<String>,
     luck_set: HashSet<String>,
     sk_by_key: HashMap<String, usize>,
     cmd_set: HashSet<String>,
     deck_set: HashSet<String>,
+    ms_set: HashSet<String>,
+    pu_set: HashSet<String>,
+    fh_set: HashSet<String>,
     coprime_stride: usize,
 }
 
@@ -1138,7 +1241,10 @@ impl CartesianSpace {
         // Fail closed at the config boundary: validate every axis string upfront so an invalid
         // Sweep Designer edit is cleanly rejected by `maybe_reload` instead of panicking downstream!
         for t in &turns {
-            if !matches!(t.as_str(), "move-first" | "play-move-power" | "choice") {
+            if !matches!(
+                t.as_str(),
+                "move-first" | "play-move-power" | "play-then-move" | "choice"
+            ) {
                 return Err(format!("unknown turn_order: {t}"));
             }
         }
@@ -1148,7 +1254,10 @@ impl CartesianSpace {
             }
         }
         for l in &lucks {
-            if !matches!(l.as_str(), "draw2-keep3" | "draw3-keep3" | "replace-hand") {
+            if !matches!(
+                l.as_str(),
+                "draw2-keep3" | "draw3-keep3" | "replace-hand" | "top-deck-power"
+            ) {
                 return Err(format!("unknown luck: {l}"));
             }
         }
@@ -1163,6 +1272,8 @@ impl CartesianSpace {
                     | "target3"
                     | "target-pos3"
                     | "target-pos5"
+                    | "hijack3"
+                    | "hijack4"
             ) {
                 return Err(format!("unknown command: {c}"));
             }
@@ -1172,6 +1283,74 @@ impl CartesianSpace {
                 return Err(format!("unknown deck_exhaustion: {d}"));
             }
         }
+        let move_steps: Vec<String> = if sweep_cfg.axes.move_steps.is_empty() {
+            vec!["5".to_owned()]
+        } else {
+            for s in &sweep_cfg.axes.move_steps {
+                if !matches!(s.as_str(), "" | "5" | "6" | "7") {
+                    return Err(format!("unknown move_steps: {s}"));
+                }
+            }
+            dedup_strings(
+                &sweep_cfg
+                    .axes
+                    .move_steps
+                    .iter()
+                    .map(|s| effective_move_steps(s).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let power_uses: Vec<String> = if sweep_cfg.axes.power_use.is_empty() {
+            vec!["mandatory".to_owned()]
+        } else {
+            for s in &sweep_cfg.axes.power_use {
+                if !matches!(s.as_str(), "" | "mandatory" | "optional") {
+                    return Err(format!("unknown power_use: {s}"));
+                }
+            }
+            dedup_strings(
+                &sweep_cfg
+                    .axes
+                    .power_use
+                    .iter()
+                    .map(|s| effective_power_use(s).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let fresh_hexes: Vec<String> = if sweep_cfg.axes.fresh_hex.is_empty() {
+            vec!["off".to_owned()]
+        } else {
+            for s in &sweep_cfg.axes.fresh_hex {
+                if !matches!(s.as_str(), "" | "off" | "once-per-turn" | "exclude-turn-start") {
+                    return Err(format!("unknown fresh_hex: {s}"));
+                }
+            }
+            dedup_strings(
+                &sweep_cfg
+                    .axes
+                    .fresh_hex
+                    .iter()
+                    .map(|s| effective_fresh_hex(s).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let goal_swap_list: Vec<String> = if sweep_cfg.axes.goal_swap.is_empty() {
+            vec!["blind-top".to_owned()]
+        } else {
+            for s in &sweep_cfg.axes.goal_swap {
+                if !matches!(s.as_str(), "" | "blind-top" | "draw2-pick1" | "crossroads3") {
+                    return Err(format!("unknown goal_swap: {s}"));
+                }
+            }
+            dedup_strings(
+                &sweep_cfg
+                    .axes
+                    .goal_swap
+                    .iter()
+                    .map(|s| effective_goal_swap("optional-swap", s).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
 
         let target_range = sweep_cfg.target_range;
         if target_range.min < 3
@@ -1209,15 +1388,23 @@ impl CartesianSpace {
                 if sweep_cfg.constraints.require_coherent && !coherent {
                     continue;
                 }
-                hv_map.insert(
-                    (hazards.clone(), void_rule.clone()),
-                    hazard_void_pairs.len(),
-                );
-                hazard_void_pairs.push(HazardVoidPair {
-                    hazards: hazards.clone(),
-                    void_rule,
-                    coherent,
-                });
+                let gs_choices: Vec<String> = if void_rule == "optional-swap" {
+                    goal_swap_list.clone()
+                } else {
+                    vec!["blind-top".to_owned()]
+                };
+                for gs in gs_choices {
+                    hv_map.insert(
+                        (hazards.clone(), void_rule.clone(), gs.clone()),
+                        hazard_void_pairs.len(),
+                    );
+                    hazard_void_pairs.push(HazardVoidPair {
+                        hazards: hazards.clone(),
+                        void_rule: void_rule.clone(),
+                        goal_swap: gs,
+                        coherent,
+                    });
+                }
             }
         }
         if hazard_void_pairs.is_empty() {
@@ -1318,6 +1505,12 @@ impl CartesianSpace {
                 .map(|p| p.void_rule.clone())
                 .collect::<Vec<_>>(),
         );
+        let active_goal_swaps = dedup_strings(
+            &hazard_void_pairs
+                .iter()
+                .map(|p| p.goal_swap.clone())
+                .collect::<Vec<_>>(),
+        );
         let active_slots =
             dedup_strings(&sk_combos.iter().map(|s| s.slot.clone()).collect::<Vec<_>>());
 
@@ -1334,6 +1527,10 @@ impl CartesianSpace {
         let sks_s: Vec<String> = sk_combos.iter().skip(1).map(|s| s.sk_key.clone()).collect();
         let cmds_s: Vec<String> = cmds.iter().skip(1).cloned().collect();
         let decks_s: Vec<String> = decks.iter().skip(1).cloned().collect();
+        let ms_s: Vec<String> = move_steps.iter().skip(1).cloned().collect();
+        let pu_s: Vec<String> = power_uses.iter().skip(1).cloned().collect();
+        let fh_s: Vec<String> = fresh_hexes.iter().skip(1).cloned().collect();
+        let gs_s: Vec<String> = active_goal_swaps.iter().skip(1).cloned().collect();
 
         let feature_plan = build_feature_plan_spec(
             &boards_s,
@@ -1345,6 +1542,10 @@ impl CartesianSpace {
             &sks_s,
             &cmds_s,
             &decks_s,
+            &ms_s,
+            &pu_s,
+            &fh_s,
+            &gs_s,
             &active_slots.iter().skip(1).cloned().collect::<Vec<_>>(),
             target_range,
         );
@@ -1355,7 +1556,10 @@ impl CartesianSpace {
             * lucks.len()
             * sk_combos.len()
             * cmds.len()
-            * decks.len();
+            * decks.len()
+            * move_steps.len()
+            * power_uses.len()
+            * fresh_hexes.len();
         let total_configs = per_board_total * boards.len();
         let coprime_stride = pick_coprime_stride(per_board_total);
 
@@ -1364,6 +1568,9 @@ impl CartesianSpace {
         let luck_set = lucks.iter().cloned().collect();
         let cmd_set = cmds.iter().cloned().collect();
         let deck_set = decks.iter().cloned().collect();
+        let ms_set = move_steps.iter().cloned().collect();
+        let pu_set = power_uses.iter().cloned().collect();
+        let fh_set = fresh_hexes.iter().cloned().collect();
 
         Ok(Self {
             sweep_cfg,
@@ -1375,6 +1582,9 @@ impl CartesianSpace {
             sk_combos,
             cmds,
             decks,
+            move_steps,
+            power_uses,
+            fresh_hexes,
             target_range,
             feature_plan,
             per_board_total,
@@ -1387,6 +1597,9 @@ impl CartesianSpace {
             sk_by_key,
             cmd_set,
             deck_set,
+            ms_set,
+            pu_set,
+            fh_set,
             coprime_stride,
         })
     }
@@ -1408,6 +1621,10 @@ impl CartesianSpace {
         let mut extra_sks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut extra_cmds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut extra_decks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_ms: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_pu: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_fh: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_gs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut extra_slots: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
         let ref_board = self.boards.first().map_or("open", |b| b.as_str());
@@ -1420,6 +1637,10 @@ impl CartesianSpace {
             .hazard_void_pairs
             .first()
             .map_or("optional-swap", |p| p.void_rule.as_str());
+        let ref_gs = self
+            .hazard_void_pairs
+            .first()
+            .map_or("blind-top", |p| p.goal_swap.as_str());
         let ref_hmove = self.hmoves.first().map_or("ricochet", String::as_str);
         let ref_luck = self.lucks.first().map_or("draw2-keep3", String::as_str);
         let ref_sk = self
@@ -1432,6 +1653,9 @@ impl CartesianSpace {
             .map_or("know-how", |s| s.slot.as_str());
         let ref_cmd = self.cmds.first().map_or("canon5", String::as_str);
         let ref_deck = self.decks.first().map_or("reshuffle", String::as_str);
+        let ref_ms = self.move_steps.first().map_or("5", String::as_str);
+        let ref_pu = self.power_uses.first().map_or("mandatory", String::as_str);
+        let ref_fh = self.fresh_hexes.first().map_or("off", String::as_str);
 
         let base = &self.feature_plan;
         for ax in wal_axes {
@@ -1472,6 +1696,22 @@ impl CartesianSpace {
             if deck_key != ref_deck && !base.decks.iter().any(|s| s == deck_key) {
                 extra_decks.insert(deck_key.to_owned());
             }
+            let ms_key = effective_move_steps(&ax.move_steps);
+            if ms_key != ref_ms && !base.move_steps.iter().any(|s| s == ms_key) {
+                extra_ms.insert(ms_key.to_owned());
+            }
+            let pu_key = effective_power_use(&ax.power_use);
+            if pu_key != ref_pu && !base.power_uses.iter().any(|s| s == pu_key) {
+                extra_pu.insert(pu_key.to_owned());
+            }
+            let fh_key = effective_fresh_hex(&ax.fresh_hex);
+            if fh_key != ref_fh && !base.fresh_hexes.iter().any(|s| s == fh_key) {
+                extra_fh.insert(fh_key.to_owned());
+            }
+            let gs_key = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
+            if gs_key != ref_gs && !base.goal_swaps.iter().any(|s| s == gs_key) {
+                extra_gs.insert(gs_key.to_owned());
+            }
         }
 
         if extra_boards.is_empty()
@@ -1483,6 +1723,10 @@ impl CartesianSpace {
             && extra_sks.is_empty()
             && extra_cmds.is_empty()
             && extra_decks.is_empty()
+            && extra_ms.is_empty()
+            && extra_pu.is_empty()
+            && extra_fh.is_empty()
+            && extra_gs.is_empty()
         {
             return base.clone();
         }
@@ -1516,6 +1760,10 @@ impl CartesianSpace {
             &extend(&base.sks, extra_sks),
             &extend(&base.cmds, extra_cmds),
             &extend(&base.decks, extra_decks),
+            &extend(&base.move_steps, extra_ms),
+            &extend(&base.power_uses, extra_pu),
+            &extend(&base.fresh_hexes, extra_fh),
+            &extend(&base.goal_swaps, extra_gs),
             &slots_s,
             self.target_range,
         )
@@ -1574,12 +1822,19 @@ impl CartesianSpace {
         sk: &SkCombo,
         command: &str,
         deck_exhaustion: &str,
+        move_steps: &str,
+        power_use: &str,
+        fresh_hex: &str,
     ) -> GridConfig {
         let mut targets_by_p = [0i16; 7];
         for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
             targets_by_p[p] = def.clamp(self.target_range.min, self.target_range.max);
         }
         let eff_deck = effective_deck_exhaustion(deck_exhaustion);
+        let eff_ms = effective_move_steps(move_steps);
+        let eff_pu = effective_power_use(power_use);
+        let eff_fh = effective_fresh_hex(fresh_hex);
+        let eff_gs = effective_goal_swap(&hv.void_rule, &hv.goal_swap);
         let mut axes = V7Axes {
             board: board.as_str().to_owned(),
             turn_order: turn_order.to_owned(),
@@ -1598,6 +1853,10 @@ impl CartesianSpace {
             } else {
                 String::new()
             },
+            move_steps: eff_ms.to_owned(),
+            power_use: eff_pu.to_owned(),
+            fresh_hex: eff_fh.to_owned(),
+            goal_swap: eff_gs.to_owned(),
         };
         axes.rules_weight = count_rules_weight(&axes);
 
@@ -1614,6 +1873,7 @@ impl CartesianSpace {
         let lk_slug = match luck {
             "draw3-keep3" => "d3",
             "draw2-keep3" => "d2",
+            "top-deck-power" => "td",
             _ => "rh",
         };
         let nosd = if eff_deck == "no-reshuffle-sd" {
@@ -1621,8 +1881,25 @@ impl CartesianSpace {
         } else {
             ""
         };
+        let ms_slug = if eff_ms == "5" { "" } else { eff_ms };
+        let ms_part = if ms_slug.is_empty() {
+            String::new()
+        } else {
+            format!("-s{ms_slug}")
+        };
+        let pu_part = if eff_pu == "optional" { "-optp" } else { "" };
+        let fh_part = match eff_fh {
+            "once-per-turn" => "-fh1",
+            "exclude-turn-start" => "-fhx",
+            _ => "",
+        };
+        let gs_part = match eff_gs {
+            "draw2-pick1" => "-gd2",
+            "crossroads3" => "-gc3",
+            _ => "",
+        };
         let id = format!(
-            "v9-{}-{turn_order}-{}-{v_slug}-{hm_slug}-{lk_slug}-{}-{command}{nosd}-opt",
+            "v10-{}-{turn_order}-{}-{v_slug}-{hm_slug}-{lk_slug}-{}-{command}{nosd}{ms_part}{pu_part}{fh_part}{gs_part}-opt",
             board.as_str(),
             hv.hazards,
             sk.slug,
@@ -1650,6 +1927,12 @@ impl CartesianSpace {
 
     #[must_use]
     pub fn decode_index(&self, board: BoardId, mut rem: usize) -> GridConfig {
+        let i_fh = rem % self.fresh_hexes.len();
+        rem /= self.fresh_hexes.len();
+        let i_pu = rem % self.power_uses.len();
+        rem /= self.power_uses.len();
+        let i_ms = rem % self.move_steps.len();
+        rem /= self.move_steps.len();
         let i_deck = rem % self.decks.len();
         rem /= self.decks.len();
         let i_cmd = rem % self.cmds.len();
@@ -1673,6 +1956,9 @@ impl CartesianSpace {
             &self.sk_combos[i_sk],
             &self.cmds[i_cmd],
             &self.decks[i_deck],
+            &self.move_steps[i_ms],
+            &self.power_uses[i_pu],
+            &self.fresh_hexes[i_fh],
         )
     }
 
@@ -1690,14 +1976,25 @@ impl CartesianSpace {
     #[must_use]
     pub fn parse_active_key(&self, key: &str) -> Option<GridConfig> {
         let segs: Vec<&str> = key.split('|').collect();
-        if segs.len() != 12 {
+        if segs.len() != 12 && segs.len() != 16 {
             return None;
         }
         let board = BoardId::from_str_opt(segs[0])?;
         if !self.board_set.contains(&board) || !self.turn_set.contains(segs[1]) {
             return None;
         }
-        let hv_idx = *self.hv_map.get(&(segs[2].to_owned(), segs[3].to_owned()))?;
+        let (ms_raw, pu_raw, fh_raw, gs_raw) = if segs.len() == 16 {
+            (segs[11], segs[12], segs[13], segs[14])
+        } else {
+            ("5", "mandatory", "off", "blind-top")
+        };
+        let eff_ms = effective_move_steps(ms_raw);
+        let eff_pu = effective_power_use(pu_raw);
+        let eff_fh = effective_fresh_hex(fh_raw);
+        let eff_gs = effective_goal_swap(segs[3], gs_raw);
+        let hv_idx = *self
+            .hv_map
+            .get(&(segs[2].to_owned(), segs[3].to_owned(), eff_gs.to_owned()))?;
         if !self.hm_set.contains(segs[4]) || !self.luck_set.contains(segs[5]) {
             return None;
         }
@@ -1712,7 +2009,11 @@ impl CartesianSpace {
             return None;
         }
         let eff_deck = effective_deck_exhaustion(segs[10]);
-        if !self.deck_set.contains(eff_deck) {
+        if !self.deck_set.contains(eff_deck)
+            || !self.ms_set.contains(eff_ms)
+            || !self.pu_set.contains(eff_pu)
+            || !self.fh_set.contains(eff_fh)
+        {
             return None;
         }
         Some(self.make_config(
@@ -1724,6 +2025,9 @@ impl CartesianSpace {
             &self.sk_combos[sk_idx],
             segs[8],
             eff_deck,
+            eff_ms,
+            eff_pu,
+            eff_fh,
         ))
     }
 
@@ -1744,7 +2048,12 @@ impl CartesianSpace {
             if !self.board_set.contains(&board) || !self.turn_set.contains(&ax.turn_order) {
                 continue;
             }
-            let Some(&hv_idx) = self.hv_map.get(&(ax.hazards.clone(), ax.void_rule.clone())) else {
+            let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
+            let Some(&hv_idx) = self.hv_map.get(&(
+                ax.hazards.clone(),
+                ax.void_rule.clone(),
+                eff_gs.to_owned(),
+            )) else {
                 continue;
             };
             if !self.hm_set.contains(&ax.hazard_move) || !self.luck_set.contains(&ax.luck) {
@@ -1763,7 +2072,14 @@ impl CartesianSpace {
                 continue;
             }
             let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
-            if !self.deck_set.contains(eff_deck) {
+            let eff_ms = effective_move_steps(&ax.move_steps);
+            let eff_pu = effective_power_use(&ax.power_use);
+            let eff_fh = effective_fresh_hex(&ax.fresh_hex);
+            if !self.deck_set.contains(eff_deck)
+                || !self.ms_set.contains(eff_ms)
+                || !self.pu_set.contains(eff_pu)
+                || !self.fh_set.contains(eff_fh)
+            {
                 continue;
             }
             let cfg = self.make_config(
@@ -1775,6 +2091,9 @@ impl CartesianSpace {
                 &self.sk_combos[sk_idx],
                 &ax.command,
                 eff_deck,
+                eff_ms,
+                eff_pu,
+                eff_fh,
             );
             out.entry(cfg.key.clone()).or_insert(cfg);
         }
@@ -1784,7 +2103,11 @@ impl CartesianSpace {
     #[must_use]
     pub fn one_edit_neighbors(&self, cfg: &GridConfig) -> Vec<GridConfig> {
         let ax = &cfg.axes;
-        let Some(&hv_idx) = self.hv_map.get(&(ax.hazards.clone(), ax.void_rule.clone())) else {
+        let eff_gs = effective_goal_swap(&ax.void_rule, &ax.goal_swap);
+        let Some(&hv_idx) =
+            self.hv_map
+                .get(&(ax.hazards.clone(), ax.void_rule.clone(), eff_gs.to_owned()))
+        else {
             return Vec::new();
         };
         let sk_key = format!(
@@ -1799,6 +2122,9 @@ impl CartesianSpace {
         let hv_cur = &self.hazard_void_pairs[hv_idx];
         let sk_cur = &self.sk_combos[sk_idx];
         let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
+        let eff_ms = effective_move_steps(&ax.move_steps);
+        let eff_pu = effective_power_use(&ax.power_use);
+        let eff_fh = effective_fresh_hex(&ax.fresh_hex);
 
         let mut seen = HashSet::new();
         seen.insert(cfg.key.clone());
@@ -1820,6 +2146,9 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1834,13 +2163,17 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
         for hv in &self.hazard_void_pairs {
-            if (hv.hazards == ax.hazards || hv.void_rule == ax.void_rule)
-                && (hv.hazards != ax.hazards || hv.void_rule != ax.void_rule)
-            {
+            let diffs = u8::from(hv.hazards != ax.hazards)
+                + u8::from(hv.void_rule != ax.void_rule)
+                + u8::from(hv.goal_swap != eff_gs);
+            if diffs == 1 || (hv.hazards == ax.hazards && hv.void_rule != ax.void_rule) {
                 push(self.make_config(
                     cfg.board,
                     &ax.turn_order,
@@ -1850,6 +2183,9 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1864,6 +2200,9 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1878,6 +2217,9 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1892,6 +2234,9 @@ impl CartesianSpace {
                     sk,
                     &ax.command,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1906,6 +2251,9 @@ impl CartesianSpace {
                     sk_cur,
                     cmd,
                     eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
                 ));
             }
         }
@@ -1920,6 +2268,60 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     dk,
+                    eff_ms,
+                    eff_pu,
+                    eff_fh,
+                ));
+            }
+        }
+        for ms in &self.move_steps {
+            if ms != eff_ms {
+                push(self.make_config(
+                    cfg.board,
+                    &ax.turn_order,
+                    hv_cur,
+                    &ax.hazard_move,
+                    &ax.luck,
+                    sk_cur,
+                    &ax.command,
+                    eff_deck,
+                    ms,
+                    eff_pu,
+                    eff_fh,
+                ));
+            }
+        }
+        for pu in &self.power_uses {
+            if pu != eff_pu {
+                push(self.make_config(
+                    cfg.board,
+                    &ax.turn_order,
+                    hv_cur,
+                    &ax.hazard_move,
+                    &ax.luck,
+                    sk_cur,
+                    &ax.command,
+                    eff_deck,
+                    eff_ms,
+                    pu,
+                    eff_fh,
+                ));
+            }
+        }
+        for fh in &self.fresh_hexes {
+            if fh != eff_fh {
+                push(self.make_config(
+                    cfg.board,
+                    &ax.turn_order,
+                    hv_cur,
+                    &ax.hazard_move,
+                    &ax.luck,
+                    sk_cur,
+                    &ax.command,
+                    eff_deck,
+                    eff_ms,
+                    eff_pu,
+                    fh,
                 ));
             }
         }
@@ -1972,7 +2374,7 @@ pub const METRIC_NAMES: [&str; NUM_METRICS] = [
     "mid_lift",
     "ru_margin",
     "unclamp_loss",
-    "dual_const",
+    "scoring_rate",
     "seat_skew_excess",
     "min_hp",
     "max_fizzle",
@@ -1997,7 +2399,7 @@ pub const METRIC_BOUNDS: [(f64, f64); NUM_METRICS] = [
     (0.5, 4.0),
     (0.0, 1.0),
     (0.0, 1.0),
-    (0.0, 1.2),
+    (0.0, 1.0),
     (0.0, 0.5),
     (0.0, 1.0),
     (0.0, 1.0),
@@ -2009,12 +2411,12 @@ pub const METRIC_BOUNDS: [(f64, f64); NUM_METRICS] = [
 ];
 
 pub const METRIC_BASE_PRIOR_SD: [f64; NUM_METRICS] = [
-    0.14, 0.14, 0.06, 0.025, 4.5, 9.0, 0.05, 0.04, 0.7, 0.08, 0.25, 0.05, 0.04, 0.05, 0.04, 0.08,
+    0.14, 0.14, 0.06, 0.025, 4.5, 9.0, 0.05, 0.04, 0.7, 0.08, 0.25, 0.05, 0.04, 0.06, 0.04, 0.08,
     0.025, 0.45, 0.35, 0.2, 0.7, 0.8,
 ];
 
 pub const METRIC_DEFAULTS: [f64; NUM_METRICS] = [
-    0.45, 0.55, 0.25, 0.08, 38.0, 62.0, 0.05, 0.05, 2.5, 0.5, 1.7, 0.05, 0.05, 0.05, 0.05, 0.35,
+    0.45, 0.55, 0.25, 0.08, 38.0, 62.0, 0.05, 0.05, 2.5, 0.5, 1.7, 0.05, 0.05, 0.48, 0.05, 0.35,
     0.05, 1.6, 0.05, 0.05, 0.05, 0.05,
 ];
 
@@ -2044,7 +2446,7 @@ pub fn cell_to_metrics(r: &V7LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
         f64::from(r.midpoint_leader_conversion_lift),
         f64::from(r.avg_runner_up_margin),
         f64::from(r.unclamped_punished_turn_rate),
-        2.0 * f64::from(r.dual_purpose_turn_rate) + f64::from(r.constructive_turn_rate),
+        f64::from(r.scoring_turn_rate),
         (f64::from(r.max_seat_skew) - null_seat_se).max(0.0),
         f64::from(r.min_power_hand_play_ratio),
         f64::from(r.max_power_fizzle_rate),
@@ -2160,7 +2562,7 @@ pub fn sampling_se_for_metric(
         10 => 0.65 / sqrt_n,
         11 => u.ru_margin_se.map_or(0.14 / sqrt_n, |s| s.max(0.008)),
         12 => beta_se(u.unclamp_tot, u.pturn_tot.max(1)),
-        13 => 0.12 / sqrt_n,
+        13 => beta_se(u.scoring_turn_tot, u.pturn_tot.max(1)),
         14 => {
             let fair = 1.0 / (players as f64);
             ((fair * (1.0 - fair)) / n).sqrt() * 0.85
@@ -2202,8 +2604,15 @@ pub struct AiCellScore {
 
 #[must_use]
 pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
-    let s_ec = ((m[0] - 0.08) / 0.42).clamp(0.0, 1.0);
-    let s_cp = ((m[1] - 0.12) / 0.48).clamp(0.0, 1.0);
+    let (ec_span, cp_span) = match players {
+        2 => (0.42f64, 0.48f64),
+        3 => (0.38, 0.44),
+        4 => (0.32, 0.38),
+        5 => (0.28, 0.34),
+        _ => (0.24, 0.30),
+    };
+    let s_ec = ((m[0] - 0.08) / ec_span).clamp(0.0, 1.0);
+    let s_cp = ((m[1] - 0.12) / cp_span).clamp(0.0, 1.0);
     let s_kl = band(m[2], 0.08, 0.55, 0.15);
     let s_qs = band(m[3] * (players as f64) * 0.5, 0.025, 0.25, 0.025);
     let sk = (s_ec * 35.0 + s_cp * 25.0 + s_kl * 20.0 + s_qs * 20.0).clamp(0.0, 100.0);
@@ -2230,13 +2639,13 @@ pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
     let s_mid = band(m[10], 1.3, 2.3, 0.7);
     let s_ru = (1.0 - (m[11] - 0.22).max(0.0) / 0.3).clamp(0.0, 1.0);
     let s_loss = (1.0 - (m[12] - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
-    let s_dual = (m[13] - 0.2).clamp(0.0, 0.55) / 0.55;
+    let s_score_rate = ((m[13] - 0.35) / 0.30).clamp(0.0, 1.0);
     let ar = (s_late * 22.0
         + s_close * 20.0
         + s_mid * 18.0
         + s_ru * 15.0
         + s_loss * 15.0
-        + s_dual * 10.0)
+        + s_score_rate * 10.0)
         .clamp(0.0, 100.0);
 
     let s_seat = (1.0 - (m[14] - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
@@ -3212,6 +3621,10 @@ fn build_feature_plan_spec(
     sks_s: &[String],
     cmds_s: &[String],
     decks_s: &[String],
+    ms_s: &[String],
+    pu_s: &[String],
+    fh_s: &[String],
+    gs_s: &[String],
     slots_s: &[String],
     target_range: TargetRangeConfig,
 ) -> FeaturePlanSpec {
@@ -3236,6 +3649,10 @@ fn build_feature_plan_spec(
         + sks_s.len()
         + cmds_s.len()
         + decks_s.len()
+        + ms_s.len()
+        + pu_s.len()
+        + fh_s.len()
+        + gs_s.len()
         + usize::from(use_cont_target)
         + target_rbf_knots.len();
 
@@ -3250,6 +3667,12 @@ fn build_feature_plan_spec(
         for v in turns_s {
             target_slope_interactions.push(TargetSlopeInteractionSpec {
                 axis: "turn_order".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in ms_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "move_steps".to_owned(),
                 val: v.clone(),
             });
         }
@@ -3289,6 +3712,9 @@ fn build_feature_plan_spec(
     for v in turns_s {
         group_a.push(("turn_order", v.as_str()));
     }
+    for v in ms_s {
+        group_a.push(("move_steps", v.as_str()));
+    }
     for v in hazards_s.iter().take(4) {
         group_a.push(("hazards", v.as_str()));
     }
@@ -3299,6 +3725,15 @@ fn build_feature_plan_spec(
     let mut group_b: Vec<(&str, &str)> = Vec::new();
     for v in lucks_s {
         group_b.push(("luck", v.as_str()));
+    }
+    for v in pu_s {
+        group_b.push(("power_use", v.as_str()));
+    }
+    for v in fh_s {
+        group_b.push(("fresh_hex", v.as_str()));
+    }
+    for v in gs_s {
+        group_b.push(("goal_swap", v.as_str()));
     }
     for v in slots_s {
         group_b.push(("sanctuary_slot", v.as_str()));
@@ -3344,6 +3779,10 @@ fn build_feature_plan_spec(
         cmds: cmds_s.to_vec(),
         decks: decks_s.to_vec(),
         ladders: Vec::new(),
+        move_steps: ms_s.to_vec(),
+        power_uses: pu_s.to_vec(),
+        fresh_hexes: fh_s.to_vec(),
+        goal_swaps: gs_s.to_vec(),
         use_cont_target,
         cont_target_center: 18.6,
         cont_target_scale: 5.0,
@@ -3492,6 +3931,10 @@ mod tests {
             cmds: vec![],
             decks: vec![],
             ladders: vec![],
+            move_steps: vec![],
+            power_uses: vec![],
+            fresh_hexes: vec![],
+            goal_swaps: vec![],
             use_cont_target: true,
             cont_target_center: 18.6,
             cont_target_scale: 5.0,
@@ -3517,6 +3960,7 @@ mod tests {
             know_how_override: String::new(),
             target_offset: 0,
             deck_exhaustion: String::new(),
+            ..Default::default()
         };
         let mut rows = Vec::new();
         let mut obs_meta = Vec::new();

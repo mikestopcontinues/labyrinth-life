@@ -240,6 +240,16 @@ fn synthesize_events(
         | GameAction::ChooseVoidGoal { .. }
         | GameAction::SelectSwappedGoal { .. }
         | GameAction::DiscardHandCard { .. } => {}
+        GameAction::DeclinePower => {
+            push(
+                actor_id,
+                "power",
+                format!("{actor_name} declined to use a power."),
+                None,
+                None,
+                None,
+            );
+        }
         GameAction::PowerFizzle => {
             if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
                 push(

@@ -450,6 +450,15 @@ export function ActionBar(props: ActionBarProps) {
                         );
                       }}
                     </For>
+                    <Show when={props.legalActions.some((a) => a.type === 'decline-power')}>
+                      <button
+                        type="button"
+                        class={ui.btnSecondary}
+                        onClick={() => props.onDispatch({ type: 'decline-power' })}
+                      >
+                        Skip Power
+                      </button>
+                    </Show>
                   </div>
                 </Show>
 
@@ -532,11 +541,13 @@ export function ActionBar(props: ActionBarProps) {
                               class={ui.btnPrimary}
                               onClick={() => props.onDispatch({ type: 'power-luck' })}
                             >
-                              {props.state.ruleset.luckMode === 'draw2-keep3'
-                                ? 'Draw 2 Cards (Keep 3)'
-                                : props.state.ruleset.luckMode === 'draw3-keep3'
-                                  ? 'Draw 3 Cards (Keep 3)'
-                                  : `Discard Hand & Draw ${props.state.ruleset.luckDrawCount ?? 3}`}
+                              {props.state.ruleset.luckMode === 'top-deck-power'
+                                ? 'Flip Top Card (Use Either Power)'
+                                : props.state.ruleset.luckMode === 'draw2-keep3'
+                                  ? 'Draw 2 Cards (Keep 3)'
+                                  : props.state.ruleset.luckMode === 'draw3-keep3'
+                                    ? 'Draw 3 Cards (Keep 3)'
+                                    : `Discard Hand & Draw ${props.state.ruleset.luckDrawCount ?? 3}`}
                             </button>
                           </Show>
                         </Show>

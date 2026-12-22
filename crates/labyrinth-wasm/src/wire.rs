@@ -343,6 +343,8 @@ pub struct WireRulesetConfig {
     #[serde(default)]
     pub avatar_ability_charges: u8,
     #[serde(default)]
+    pub optional_power: bool,
+    #[serde(default)]
     pub fresh_hex_mode: FreshHexMode,
     #[serde(default)]
     pub goal_swap_mode: GoalSwapMode,
@@ -396,6 +398,7 @@ impl WireRulesetConfig {
             sabotage_cooldown_turns: self.sabotage_cooldown_turns,
             avatar_single_power_goal: self.avatar_single_power_goal,
             avatar_ability_charges: self.avatar_ability_charges,
+            optional_power: self.optional_power,
             fresh_hex_mode: self.fresh_hex_mode,
             goal_swap_mode: self.goal_swap_mode,
         }
@@ -488,6 +491,7 @@ fn format_source_key(src: PowerSourceKey) -> String {
         PowerSourceKey::Faith(id) => format!("faith:{id}"),
         PowerSourceKey::Wit(c) => format!("wit:{}", coord_key(c)),
         PowerSourceKey::Lust(id) => format!("lust:{id}"),
+        PowerSourceKey::Luck(id) => format!("luck:{id}"),
     }
 }
 
@@ -500,6 +504,8 @@ fn parse_source_key(s: &str) -> Result<PowerSourceKey, String> {
         Ok(PowerSourceKey::Wit(parse_coord_key(rest)?))
     } else if let Some(rest) = s.strip_prefix("lust:") {
         Ok(PowerSourceKey::Lust(rest.parse().map_err(|_| format!("bad source {s}"))?))
+    } else if let Some(rest) = s.strip_prefix("luck:") {
+        Ok(PowerSourceKey::Luck(rest.parse().map_err(|_| format!("bad source {s}"))?))
     } else {
         Err(format!("unknown power source key: {s}"))
     }
@@ -632,7 +638,15 @@ pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     PlayCard { is_greed_bonus: bool, greed_depth: u8 },
     #[serde(rename_all = "camelCase")]
-    ChoosePower { played_card_id: CardId, is_greed_bonus: bool, greed_depth: u8 },
+    ChoosePower {
+        played_card_id: CardId,
+        is_greed_bonus: bool,
+        greed_depth: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        luck_chain_sources: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        luck_chain_powers: Option<Vec<Power>>,
+    },
     #[serde(rename_all = "camelCase")]
     ResolvePower { pending: WirePendingPowerContext, is_greed_bonus: bool },
     #[serde(rename_all = "camelCase")]
@@ -721,6 +735,7 @@ pub enum WireGameAction {
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
     #[serde(rename_all = "camelCase")]
     ChoosePower { power: Power },
+    DeclinePower,
     PowerFizzle,
     #[serde(rename_all = "camelCase")]
     PowerCuriosity { facing: Facing },
@@ -779,6 +794,7 @@ impl WireGameAction {
                 Self::PlayCard { card_id, coord, rotation }
             }
             GameAction::ChoosePower { power } => Self::ChoosePower { power },
+            GameAction::DeclinePower => Self::DeclinePower,
             GameAction::PowerFizzle => Self::PowerFizzle,
             GameAction::PowerCuriosity { facing } => Self::PowerCuriosity { facing },
             GameAction::PowerCharm { target_player_id, facing } => {
@@ -869,6 +885,7 @@ impl WireGameAction {
                 rotation: *rotation,
             },
             Self::ChoosePower { power } => GameAction::ChoosePower { power: *power },
+            Self::DeclinePower => GameAction::DeclinePower,
             Self::PowerFizzle => GameAction::PowerFizzle,
             Self::PowerCuriosity { facing } => GameAction::PowerCuriosity { facing: *facing },
             Self::PowerCharm { target_player_id, facing } => GameAction::PowerCharm {
@@ -1034,11 +1051,34 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
             played_card_id,
             is_greed_bonus,
             greed_depth,
-        } => GamePhase::ChoosePower {
-            played_card_id: *played_card_id,
-            is_greed_bonus: *is_greed_bonus,
-            greed_depth: *greed_depth,
-        },
+            luck_chain_sources,
+            luck_chain_powers,
+        } => {
+            let luck_chain = if let Some(srcs) = luck_chain_sources {
+                let mut chain_sources = Vec::with_capacity(srcs.len());
+                for s in srcs {
+                    chain_sources.push(parse_source_key(s)?);
+                }
+                let mut mask = 0u16;
+                if let Some(ps) = luck_chain_powers {
+                    for &p in ps {
+                        mask |= p.bit();
+                    }
+                }
+                Some(Box::new(labyrinth_rules::types::LuckChainState {
+                    chain_sources,
+                    chain_powers_mask: mask,
+                }))
+            } else {
+                None
+            };
+            GamePhase::ChoosePower {
+                played_card_id: *played_card_id,
+                is_greed_bonus: *is_greed_bonus,
+                greed_depth: *greed_depth,
+                luck_chain,
+            }
+        }
         WireGamePhase::ResolvePower {
             pending,
             is_greed_bonus,
@@ -1082,6 +1122,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         bonus_move_steps: ws.bonus_move_steps,
         turn_start_score: 0,
         turn_raw_score_delta: 0,
+        turn_scored_positive: false,
         move_start_had_safe_path: false,
         move_start_had_safe_neg_path: false,
         turn_scored_coords: ws.turn_scored_coords.clone(),
@@ -1173,11 +1214,31 @@ pub fn core_state_to_wire(
             played_card_id,
             is_greed_bonus,
             greed_depth,
-        } => WireGamePhase::ChoosePower {
-            played_card_id: *played_card_id,
-            is_greed_bonus: *is_greed_bonus,
-            greed_depth: *greed_depth,
-        },
+            luck_chain,
+        } => {
+            let (luck_chain_sources, luck_chain_powers) = if let Some(lc) = luck_chain {
+                let srcs = lc
+                    .chain_sources
+                    .iter()
+                    .map(|&k| format_source_key(k))
+                    .collect();
+                let ps = Power::ALL
+                    .iter()
+                    .copied()
+                    .filter(|p| (lc.chain_powers_mask & p.bit()) != 0)
+                    .collect();
+                (Some(srcs), Some(ps))
+            } else {
+                (None, None)
+            };
+            WireGamePhase::ChoosePower {
+                played_card_id: *played_card_id,
+                is_greed_bonus: *is_greed_bonus,
+                greed_depth: *greed_depth,
+                luck_chain_sources,
+                luck_chain_powers,
+            }
+        }
         GamePhase::ResolvePower {
             pending,
             is_greed_bonus,

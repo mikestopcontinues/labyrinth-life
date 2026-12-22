@@ -1,7 +1,7 @@
 use crate::heuristic::{
-    count_board_goal_matches, count_board_matches_for_card, evaluate_move_outlook,
-    evaluate_move_outlook_and_runway_with_overlay2, measure_safe_runway, opponent_threat_weight,
-    prune_candidate_indices,
+    count_board_goal_matches, count_board_matches_for_card, evaluate_hijack_command_outlook,
+    evaluate_move_outlook, evaluate_move_outlook_and_runway_with_overlay2, measure_safe_runway,
+    opponent_threat_weight, prune_candidate_indices,
 };
 use labyrinth_deck::TileType;
 use labyrinth_rules::engine::{
@@ -18,10 +18,9 @@ use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, nei
 use labyrinth_rules::types::{
     AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
     DeadlockMode, DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing,
-    GameAction, GamePhase, GameState, GoalSwapMode, GoalSwapSource, HazardMoveMode, HexCoord,
-    KnowHowMode, LuckMode, OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power,
-    PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
-    VoidBehavior, VoidOnEmptyDeck,
+    FreshHexMode, GameAction, GamePhase, GameState, GoalSwapMode, GoalSwapSource, HazardMoveMode,
+    HexCoord, KnowHowMode, LuckMode, OverdriveMode, PlayerId, PlaymatRimMode, Power,
+    PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 
 pub const RULE_DIM: usize = 64;
@@ -90,9 +89,16 @@ pub fn power_semantic_tags_for_ruleset(p: Power, rs: &RulesetConfig) -> [f32; 12
         Power::Command => match rs.command_mode {
             CommandMode::PositionalOnly => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5],
             CommandMode::Canonical => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+            CommandMode::HijackScore => [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5],
         },
         Power::Charm => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
-        Power::Philosophy | Power::Luck => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        Power::Philosophy => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        Power::Luck => match rs.luck_mode {
+            LuckMode::TopDeckPower => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0],
+            LuckMode::DiscardAndDraw | LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            }
+        },
         Power::Brawn | Power::Logic => [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         Power::Creativity => [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
         Power::Wit | Power::Faith | Power::Lust => {
@@ -369,7 +375,8 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     }
     idx += 5;
 
-    f[idx] = (target / 15.0).clamp(0.0, 2.0);
+    // Extend target cap smoothly from 30 -> 45 (bit-identical to v9 for target <= 30!)
+    f[idx] = (target / 15.0).clamp(0.0, 3.0);
     f[idx + 1] = (1.0 / target).clamp(0.0, 1.0);
     f[idx + 2] = (rs.steps_per_move as f32) / 5.0;
     f[idx + 3] = (rs.gusto_steps as f32) / 5.0;
@@ -378,7 +385,12 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     f[idx + 6] = (rs.mismatch_points as f32) / 2.0;
     f[idx + 7] = (rs.dead_end_penalty as f32) / 2.0;
     f[idx + 8] = (rs.void_points as f32) / 2.0;
-    f[idx + 9] = if rs.allow_negative_scores { 1.0 } else { 0.0 };
+    // Reclaimed dead v9 slot f[14] (allow_negative_scores was always 0): FreshHexMode!
+    f[idx + 9] = match rs.fresh_hex_mode {
+        FreshHexMode::Off => 0.0,
+        FreshHexMode::OncePerTurn => 0.5,
+        FreshHexMode::ExcludeTurnStart => 1.0,
+    };
     idx += 10;
 
     let exhaust_idx = match rs.deck_exhaustion_mode {
@@ -409,15 +421,31 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     f[idx + 6] = active_power_count / 16.0;
     f[idx + 7] = (rs.initial_hand_size as f32) / 5.0;
     f[idx + 8] = (rs.luck_draw_count as f32) / 5.0;
-    f[idx + 9] = (rs.sabotage_cooldown_turns as f32 / 3.0).clamp(0.0, 1.0);
+    // Reclaimed dead/rejected v9 FiLM slots (all strictly 0.0 on v9 rulesets for zero-shift warm-start!):
+    // f[33]: optional_power | f[34]: CommandMode::HijackScore | f[36]: GoalSwapMode | f[37]: LuckMode::TopDeckPower
+    f[idx + 9] = if rs.optional_power { 1.0 } else { 0.0 };
     idx += 10;
 
-    f[idx] = if rs.placement_overflow_mode == PlacementOverflowMode::Stack { 1.0 } else { 0.0 };
-    match rs.power_chain_mode {
-        PowerChainMode::NoRepeatPower => f[idx + 1] = 1.0,
-        PowerChainMode::NoRepeatSource => f[idx + 2] = 1.0,
-        PowerChainMode::MaxDepth => f[idx + 3] = 1.0,
-    }
+    f[idx] = if rs.command_mode == CommandMode::HijackScore {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 1] = if rs.power_chain_mode == PowerChainMode::NoRepeatPower {
+        1.0
+    } else {
+        0.0
+    };
+    f[idx + 2] = match rs.goal_swap_mode {
+        GoalSwapMode::BlindTop => 0.0,
+        GoalSwapMode::Draw2Pick1 => 0.5,
+        GoalSwapMode::Crossroads3 => 1.0,
+    };
+    f[idx + 3] = if rs.luck_mode == LuckMode::TopDeckPower {
+        1.0
+    } else {
+        0.0
+    };
     f[idx + 4] = if rs.stealth_scoring == StealthScoring::DestinationOnly { 1.0 } else { 0.0 };
     f[idx + 5] = if rs.stealth_allow_revisit_card { 1.0 } else { 0.0 };
     f[idx + 6] = if rs.command_controller == CommandController::TargetPlayer { 1.0 } else { 0.0 };
@@ -1028,7 +1056,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::StepMove { .. } => 3,
         GameAction::PlayCard { .. } => 4,
         GameAction::ChoosePower { .. } => 5,
-        GameAction::PowerFizzle | GameAction::ChooseExhaustion { .. } => 6,
+        GameAction::PowerFizzle | GameAction::DeclinePower | GameAction::ChooseExhaustion { .. } => 6,
         GameAction::PowerCuriosity { .. } => 7,
         GameAction::PowerCharm { .. } => 8,
         GameAction::PowerGusto => 9,
@@ -1088,12 +1116,7 @@ fn preview_playcard_powers(
                 Power::Gusto | Power::Curiosity | Power::Stealth | Power::Wit => {
                     me.explorer.is_some()
                 }
-                Power::Philosophy => {
-                    hand_len_after > 0
-                        || (rs.goal_swap_mode == GoalSwapMode::Crossroads3
-                            && !state.crossroads_cards.is_empty())
-                }
-                Power::Creativity | Power::Lust => hand_len_after > 0,
+                Power::Philosophy | Power::Creativity | Power::Lust => hand_len_after > 0,
                 Power::Faith => me.goal_card_id.is_some(),
                 Power::Logic | Power::Brawn | Power::KnowHow => {
                     board_len_after > state.players.len()
@@ -1109,7 +1132,7 @@ fn preview_playcard_powers(
                             || !state.draw_pile.is_empty()
                             || (!state.sudden_death && !state.discard_pile.is_empty())
                     }
-                    LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+                    LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::TopDeckPower => {
                         !state.draw_pile.is_empty()
                             || (!state.sudden_death && !state.discard_pile.is_empty())
                     }
@@ -1386,6 +1409,7 @@ fn encode_actions_with_ctx(
             | GameAction::UseAvatarAbility
             | GameAction::StepMove { .. }
             | GameAction::PowerFizzle
+            | GameAction::DeclinePower
             | GameAction::ChooseExhaustion { .. } => (None, None, None, 0.0, None),
         };
 
@@ -2163,6 +2187,13 @@ fn encode_actions_with_ctx(
             {
                 true
             }
+            GameAction::DeclinePower
+                if matches!(state.phase, GamePhase::ChoosePower { .. }) && rs.optional_power =>
+            {
+                a[45] = -1.0;
+                a[67] = -0.5;
+                true
+            }
             GameAction::PowerGusto
                 if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
                     if pending.power == Power::Gusto && !rs.is_power_disabled(Power::Gusto))
@@ -2170,8 +2201,7 @@ fn encode_actions_with_ctx(
             {
                 true
             }
-            // Carbon Audit #2: under `CommandMode::PositionalOnly`, entering `Move(Command)` flips
-            // `in_command_move` -> `true` in `OutlookCtx::new`, clamping negative penalties to 0!
+            // Carbon Audit #2 + HijackScore: evaluate caster's immediate hijack scoring outlook!
             GameAction::PowerCommand { target_player_id }
                 if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
                     if pending.power == Power::Command && !rs.is_power_disabled(Power::Command))
@@ -2180,11 +2210,19 @@ fn encode_actions_with_ctx(
                     && state.players[target_player_id as usize].explorer.is_some()
                     && !is_player_sabotage_protected(state, target_player_id)
                     && (rs.command_mode == CommandMode::Canonical
+                        || rs.command_mode == CommandMode::HijackScore
                         || is_player_warded(state, target_player_id)
                         || (rs.mismatch_points >= 0
                             && rs.dead_end_penalty >= 0
                             && rs.void_points >= 0)) =>
             {
+                if rs.command_mode == CommandMode::HijackScore
+                    && let Some(vex) = state.players[target_player_id as usize].explorer
+                {
+                    let hijack_out =
+                        evaluate_hijack_command_outlook(state, actor_id, vex, rs.command_steps);
+                    a[50] = (hijack_out / 5.0).clamp(-1.5, 2.0);
+                }
                 true
             }
             GameAction::PowerFaith { power }
@@ -2446,6 +2484,7 @@ fn encode_actions_with_ctx(
             | GameAction::SelectSwappedGoal { .. }
             | GameAction::PlayCard { .. }
             | GameAction::ChoosePower { .. }
+            | GameAction::DeclinePower
             | GameAction::PowerFizzle
             | GameAction::PowerCuriosity { .. }
             | GameAction::PowerCharm { .. }

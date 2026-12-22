@@ -166,9 +166,15 @@ impl OutlookCtx {
             GamePhase::Move(mv)
                 if mv.target_player_id == player_id && player_id != state.active_player_index
         );
+        let is_hijack_command = in_command_move && state.ruleset.command_mode == CommandMode::HijackScore;
+        let scorer_id = if is_hijack_command {
+            state.active_player_index
+        } else {
+            player_id
+        };
         let shielded =
             (in_command_move && state.ruleset.command_mode == CommandMode::PositionalOnly)
-                || labyrinth_rules::engine::is_player_warded(state, player_id);
+                || labyrinth_rules::engine::is_player_warded(state, scorer_id);
         let ricochet_wall = matches!(
             state.ruleset.hazard_move_mode,
             HazardMoveMode::Ricochet | HazardMoveMode::RicochetWallsStopVoid
@@ -180,7 +186,7 @@ impl OutlookCtx {
             let mid_turn_for_player = matches!(
                 &state.phase,
                 GamePhase::Move(mv) if mv.target_player_id == player_id
-            ) || (player_id == state.active_player_index
+            ) || (scorer_id == state.active_player_index
                 && (!state.turn_moved
                     || matches!(
                         &state.phase,
@@ -188,7 +194,7 @@ impl OutlookCtx {
                     )));
             if mid_turn_for_player {
                 for &(pid, c) in &state.turn_scored_coords {
-                    if pid == player_id {
+                    if pid == scorer_id {
                         initial_scored.record(c);
                     }
                 }
@@ -213,10 +219,10 @@ impl OutlookCtx {
             state.ruleset.void_points as f32
         };
         Self {
-            player_id,
+            player_id: scorer_id,
             playmat_radius: state.ruleset.effective_playmat_spec(),
             maximize,
-            post_move_runway_steps,
+            post_move_runway_steps: if is_hijack_command { 0 } else { post_move_runway_steps },
             ricochet_wall,
             ricochet_void,
             fresh_hex,
@@ -225,11 +231,77 @@ impl OutlookCtx {
             mismatch_pts,
             dead_end_pts,
             void_pts,
-            void_behavior: state.ruleset.void_behavior,
+            void_behavior: if is_hijack_command {
+                VoidBehavior::KeepGoal
+            } else {
+                state.ruleset.void_behavior
+            },
             overlay,
             board_goal_matches,
         }
     }
+}
+
+/// Evaluates caster's immediate scoring outlook when hijacking `victim_explorer` for `steps`
+/// under `CommandMode::HijackScore` (scored against `caster_id`'s goal, no void goal-swap).
+pub fn evaluate_hijack_command_outlook(
+    state: &GameState,
+    caster_id: PlayerId,
+    victim_explorer: ExplorerState,
+    steps: u8,
+) -> f32 {
+    let shielded = labyrinth_rules::engine::is_player_warded(state, caster_id);
+    let fresh_hex = state.ruleset.fresh_hex_mode != FreshHexMode::Off;
+    let mut initial_scored = HexFootprint::new();
+    if fresh_hex {
+        for &(pid, c) in &state.turn_scored_coords {
+            if pid == caster_id {
+                initial_scored.record(c);
+            }
+        }
+    }
+    let ctx = OutlookCtx {
+        player_id: caster_id,
+        playmat_radius: state.ruleset.effective_playmat_spec(),
+        maximize: true,
+        post_move_runway_steps: 0,
+        ricochet_wall: matches!(
+            state.ruleset.hazard_move_mode,
+            HazardMoveMode::Ricochet | HazardMoveMode::RicochetWallsStopVoid
+        ),
+        ricochet_void: state.ruleset.hazard_move_mode == HazardMoveMode::Ricochet,
+        fresh_hex,
+        initial_scored,
+        match_pts: state.effective_match_points() as f32,
+        mismatch_pts: if shielded && state.ruleset.mismatch_points < 0 {
+            0.0
+        } else {
+            state.ruleset.mismatch_points as f32
+        },
+        dead_end_pts: if shielded && state.ruleset.dead_end_penalty < 0 {
+            0.0
+        } else {
+            state.ruleset.dead_end_penalty as f32
+        },
+        void_pts: if shielded && state.ruleset.void_points < 0 {
+            0.0
+        } else {
+            state.ruleset.void_points as f32
+        },
+        void_behavior: VoidBehavior::KeepGoal,
+        overlay: BoardOverlay2::None,
+        board_goal_matches: None,
+    };
+    evaluate_outlook_and_runway_inner(
+        state,
+        &ctx,
+        victim_explorer,
+        steps,
+        false,
+        ctx.initial_scored,
+        None,
+    )
+    .0
 }
 
 /// Evaluates immediate movement value (0..=steps) PLUS post-move safe runway bonus.
@@ -741,6 +813,7 @@ pub fn prune_candidate_indices(
                 | GameAction::ChooseVoidGoal { .. }
                 | GameAction::SelectSwappedGoal { .. }
                 | GameAction::ChoosePower { .. }
+                | GameAction::DeclinePower
                 | GameAction::PowerFizzle
                 | GameAction::PowerCuriosity { .. }
                 | GameAction::PowerCharm { .. }

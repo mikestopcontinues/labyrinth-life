@@ -105,6 +105,7 @@ pub fn create_game(
         bonus_move_steps: 0,
         turn_start_score: 0,
         turn_raw_score_delta: 0,
+        turn_scored_positive: false,
         move_start_had_safe_path: false,
         move_start_had_safe_neg_path: false,
         turn_scored_coords: Vec::new(),
@@ -297,6 +298,17 @@ pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> b
 pub(super) fn is_command_penalty_shielded(state: &GameState, target_player_id: PlayerId) -> bool {
     target_player_id != state.active_player_index
         && state.ruleset.command_mode == CommandMode::PositionalOnly
+}
+
+#[inline]
+pub fn move_scorer_id(state: &GameState, mv: crate::types::ActiveMoveContext) -> PlayerId {
+    if mv.target_player_id != state.active_player_index
+        && state.ruleset.command_mode == CommandMode::HijackScore
+    {
+        state.active_player_index
+    } else {
+        mv.target_player_id
+    }
 }
 
 pub fn get_leader_ids(state: &GameState) -> Vec<PlayerId> {
@@ -690,8 +702,10 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         state.telemetry.dead_end_dodges += 1;
                         state.move_start_had_safe_neg_path = false;
                     }
+                    let scorer_id = move_scorer_id(state, mv);
+                    let s_idx = scorer_id as usize;
                     let raw_pen = state.ruleset.dead_end_penalty;
-                    let pen = if (is_player_warded(state, mv.target_player_id)
+                    let pen = if (is_player_warded(state, scorer_id)
                         || is_command_penalty_shielded(state, mv.target_player_id))
                         && raw_pen < 0
                     {
@@ -699,14 +713,14 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     } else {
                         raw_pen
                     };
-                    if mv.target_player_id == state.active_player_index {
+                    if scorer_id == state.active_player_index {
                         state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(pen);
                     } else if pen < 0 {
                         state.telemetry.command_damage_pts += (-pen) as u32;
                     }
                     let allow_neg = state.ruleset.allow_negative_scores;
                     let turn = state.turn;
-                    adjust_score(&mut state.players[m_idx], pen, turn, allow_neg);
+                    adjust_score(&mut state.players[s_idx], pen, turn, allow_neg);
                     state.players[m_idx].explorer = Some(ExplorerState {
                         pos: ex.pos,
                         facing: ex.facing.flip(),
@@ -716,6 +730,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 }
                 StepOutcome::Void => {
                     state.telemetry.voids += 1;
+                    let scorer_id = move_scorer_id(state, mv);
+                    let s_idx = scorer_id as usize;
+                    let is_hijack_command = scorer_id != mv.target_player_id;
                     if state.move_start_had_safe_path
                         && mv.target_player_id == state.active_player_index
                         && mv.controller_player_id == mv.target_player_id
@@ -734,7 +751,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     }
                     let raw_vp = state.ruleset.void_points;
                     if raw_vp != 0 {
-                        let vp = if (is_player_warded(state, mv.target_player_id)
+                        let vp = if (is_player_warded(state, scorer_id)
                             || is_command_penalty_shielded(state, mv.target_player_id))
                             && raw_vp < 0
                         {
@@ -742,7 +759,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         } else {
                             raw_vp
                         };
-                        if mv.target_player_id == state.active_player_index {
+                        if scorer_id == state.active_player_index {
                             state.turn_raw_score_delta =
                                 state.turn_raw_score_delta.saturating_add(vp);
                         } else if vp < 0 {
@@ -750,8 +767,8 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         }
                         let allow_neg = state.ruleset.allow_negative_scores;
                         let turn = state.turn;
-                        adjust_score(&mut state.players[m_idx], vp, turn, allow_neg);
-                        if check_victory_after_score(state, mv.target_player_id) {
+                        adjust_score(&mut state.players[s_idx], vp, turn, allow_neg);
+                        if check_victory_after_score(state, scorer_id) {
                             return Ok(());
                         }
                     }
@@ -759,6 +776,10 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         pos: ex.pos,
                         facing: ex.facing.flip(),
                     });
+                    if is_hijack_command {
+                        finish_hazard_step(state, mv, true);
+                        return Ok(());
+                    }
                     match state.ruleset.void_behavior {
                         VoidBehavior::KeepGoal => {
                             finish_hazard_step(state, mv, true);
@@ -911,6 +932,7 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     played_card_id: card_id,
                     is_greed_bonus,
                     greed_depth,
+                    luck_chain: None,
                 };
             }
             Ok(())
@@ -919,13 +941,52 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             played_card_id,
             is_greed_bonus,
             greed_depth,
+            luck_chain,
         } => {
+            if matches!(action, GameAction::DeclinePower) {
+                if !state.ruleset.optional_power {
+                    return Err(EngineError::InvalidAction("power use is mandatory"));
+                }
+                state.telemetry.powers_declined += 1;
+                powers::finish_after_power(state, is_greed_bonus);
+                return Ok(());
+            }
             let GameAction::ChoosePower { power } = action else {
                 return Err(EngineError::InvalidPhase("expected ChoosePower"));
             };
             let card_powers = state.card(played_card_id).powers;
             if !state.card(played_card_id).has_power(power) {
                 return Err(EngineError::InvalidAction("power not on played card"));
+            }
+            if let Some(lc) = luck_chain {
+                let src = PowerSourceKey::Luck(played_card_id);
+                let pseudo_parent = PendingPowerContext {
+                    power: Power::Luck,
+                    source_key: src,
+                    chain_sources: lc.chain_sources.clone(),
+                    chain_powers_mask: lc.chain_powers_mask,
+                    greed_depth,
+                };
+                if !actions::can_chain_into_power(&state.ruleset, &pseudo_parent, src, power) {
+                    return Err(EngineError::IllegalTarget("illegal top-deck luck chain"));
+                }
+                let mut chain_sources = lc.chain_sources;
+                chain_sources.push(src);
+                let child = PendingPowerContext {
+                    power,
+                    source_key: src,
+                    chain_sources,
+                    chain_powers_mask: lc.chain_powers_mask | power.bit(),
+                    greed_depth,
+                };
+                if !actions::power_is_live(state, &child) {
+                    return Err(EngineError::IllegalTarget("top-deck luck power is dead"));
+                }
+                state.phase = GamePhase::ResolvePower {
+                    pending: child,
+                    is_greed_bonus,
+                };
+                return Ok(());
             }
             state.telemetry.power_offered[card_powers[0].index()] += 1;
             state.telemetry.power_offered[card_powers[1].index()] += 1;

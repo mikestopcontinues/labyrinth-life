@@ -9,14 +9,14 @@ use labyrinth_ai::mcts::MctsConfig;
 use labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use labyrinth_rules::types::{
     BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode,
-    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
-    TurnOrderMode, VoidBehavior,
+    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode,
+    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct V7Axes {
     pub board: String,
     pub turn_order: String,
@@ -34,6 +34,14 @@ pub struct V7Axes {
     pub deck_exhaustion: String,
     #[serde(default, skip_serializing_if = "is_zero_i16")]
     pub target_offset: i16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub move_steps: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub power_use: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fresh_hex: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal_swap: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -79,6 +87,8 @@ pub struct V7LabRow {
     pub constructive_turn_rate: f32,
     pub dual_purpose_turn_rate: f32,
     pub pure_grief_turn_rate: f32,
+    #[serde(default)]
+    pub scoring_turn_rate: f32,
     pub command_damage_ratio: f32,
     // Pillar 4: Physical Seat Fairness & 16-Power Health
     pub max_seat_skew: f32,
@@ -324,9 +334,16 @@ pub(crate) fn build_v7_lab_row(
     let sd_plus_draw = r_sym.sd_rate + r_sym.draw_rate;
 
     // 4-Pillar Pareto Scores (each 0..100, transparent and un-conflated!)
-    // Pillar 1: Skill & Tactical Discovery (monotone saturating ramps — never penalize strong skill!)
-    let s_ec = ((exp_minus_clb - 0.08) / 0.42).clamp(0.0, 1.0);
-    let s_cp = ((clb_minus_pol - 0.12) / 0.48).clamp(0.0, 1.0);
+    // Pillar 1: Skill & Tactical Discovery (player-count tapered saturating ramps so 4P–6P never drift toward chess!)
+    let (ec_span, cp_span) = match players {
+        2 => (0.42f32, 0.48f32),
+        3 => (0.38, 0.44),
+        4 => (0.32, 0.38),
+        5 => (0.28, 0.34),
+        _ => (0.24, 0.30),
+    };
+    let s_ec = ((exp_minus_clb - 0.08) / ec_span).clamp(0.0, 1.0);
+    let s_cp = ((clb_minus_pol - 0.12) / cp_span).clamp(0.0, 1.0);
     let s_kl = band(r_sym.avg_kl_policy_prior, 0.08, 0.55, 0.15);
     let norm_qs = r_sym.avg_q_spread * (players as f32) * 0.5;
     let s_qs = band(norm_qs, 0.025, 0.25, 0.025);
@@ -356,15 +373,13 @@ pub(crate) fn build_v7_lab_row(
     let s_mid = band(r_sym.midpoint_leader_conversion_lift, 1.30, 2.30, 0.70);
     let s_ru = (1.0 - (r_sym.avg_runner_up_margin - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0);
     let s_loss = (1.0 - (r_sym.unclamped_punished_turn_rate - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
-    let s_dual = ((2.0 * r_sym.dual_purpose_turn_rate + r_sym.constructive_turn_rate) - 0.20)
-        .clamp(0.0, 0.55)
-        / 0.55;
+    let s_score_rate = ((r_sym.scoring_turn_rate - 0.35) / 0.30).clamp(0.0, 1.0);
     let pillar_arc = (s_late_lc * 22.0
         + s_close * 20.0
         + s_mid * 18.0
         + s_ru * 15.0
         + s_loss * 15.0
-        + s_dual * 10.0)
+        + s_score_rate * 10.0)
         .clamp(0.0, 100.0);
 
     // Pillar 4: Seat & 16-Power Fairness (calibrated to Greed-as-Lust-battery hand-play floor & true involuntary fizzles!)
@@ -445,6 +460,7 @@ pub(crate) fn build_v7_lab_row(
         constructive_turn_rate: r_sym.constructive_turn_rate,
         dual_purpose_turn_rate: r_sym.dual_purpose_turn_rate,
         pure_grief_turn_rate: r_sym.pure_grief_turn_rate,
+        scoring_turn_rate: r_sym.scoring_turn_rate,
         command_damage_ratio: r_sym.command_damage_ratio,
         max_seat_skew,
         physical_seat_wrs: r_sym.physical_seat_win_rates,
@@ -684,6 +700,7 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     let turn_order = match to {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
+        "play-then-move" => TurnOrderMode::PlayThenMove,
         _ => TurnOrderMode::ChoicePerTurn,
     };
     let (mp, de, vp) = match hz {
@@ -725,6 +742,7 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
     r.turn_order_mode = match axes.turn_order.as_str() {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
+        "play-then-move" => TurnOrderMode::PlayThenMove,
         "choice" => TurnOrderMode::ChoicePerTurn,
         other => return Err(format!("unknown turn_order: {other}")),
     };
@@ -754,6 +772,7 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         "draw2-keep3" => LuckMode::Draw2Keep3,
         "draw3-keep3" => LuckMode::Draw3Keep3,
         "replace-hand" => LuckMode::DiscardAndDraw,
+        "top-deck-power" => LuckMode::TopDeckPower,
         other => return Err(format!("unknown luck: {other}")),
     };
     let parse_sanctuary_mode = |m: &str| -> Result<SanctuaryMode, String> {
@@ -840,6 +859,14 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
             r.command_mode = CommandMode::PositionalOnly;
             r.command_steps = 5;
         }
+        "hijack3" => {
+            r.command_mode = CommandMode::HijackScore;
+            r.command_steps = 3;
+        }
+        "hijack4" => {
+            r.command_mode = CommandMode::HijackScore;
+            r.command_steps = 4;
+        }
         other => return Err(format!("unknown command: {other}")),
     }
     match axes.deck_exhaustion.as_str() {
@@ -849,6 +876,42 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         }
         other => return Err(format!("unknown deck_exhaustion: {other}")),
     }
+    match axes.move_steps.as_str() {
+        "" | "5" => {
+            r.steps_per_move = 5;
+            r.gusto_steps = 5;
+        }
+        "6" => {
+            r.steps_per_move = 6;
+            r.gusto_steps = 6;
+        }
+        "7" => {
+            r.steps_per_move = 7;
+            r.gusto_steps = 7;
+        }
+        other => return Err(format!("unknown move_steps: {other}")),
+    }
+    match axes.power_use.as_str() {
+        "" | "mandatory" => {
+            r.optional_power = false;
+        }
+        "optional" => {
+            r.optional_power = true;
+        }
+        other => return Err(format!("unknown power_use: {other}")),
+    }
+    r.fresh_hex_mode = match axes.fresh_hex.as_str() {
+        "" | "off" => FreshHexMode::Off,
+        "once-per-turn" => FreshHexMode::OncePerTurn,
+        "exclude-turn-start" => FreshHexMode::ExcludeTurnStart,
+        other => return Err(format!("unknown fresh_hex: {other}")),
+    };
+    r.goal_swap_mode = match axes.goal_swap.as_str() {
+        "" | "blind-top" => GoalSwapMode::BlindTop,
+        "draw2-pick1" => GoalSwapMode::Draw2Pick1,
+        "crossroads3" => GoalSwapMode::Crossroads3,
+        other => return Err(format!("unknown goal_swap: {other}")),
+    };
     match axes.board.as_str() {
         "open" => {}
         "pm9" => {
@@ -891,6 +954,10 @@ pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
     }
     if a.command != "canon5" { w += 1; }
     if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
+    if !a.fresh_hex.is_empty() && a.fresh_hex != "off" { w += 1; }
+    if a.void_rule == "optional-swap" && !a.goal_swap.is_empty() && a.goal_swap != "blind-top" {
+        w += 1;
+    }
     w
 }
 
@@ -1005,6 +1072,7 @@ pub fn run_v7_lab(
                                 know_how_override: String::new(),
                                 deck_exhaustion: String::new(),
                                 target_offset: 0,
+                                ..Default::default()
                             };
                             ax.rules_weight = count_rules_weight(&ax);
                             specs.push(make_spec(ax));
@@ -1050,6 +1118,7 @@ pub fn run_v7_lab(
                                     know_how_override: String::new(),
                                     deck_exhaustion: String::new(),
                                     target_offset: 0,
+                                    ..Default::default()
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 specs.push(make_spec(ax));
@@ -1128,6 +1197,7 @@ pub fn run_v7_lab(
                     know_how_override: kho.into(),
                     deck_exhaustion: de.into(),
                     target_offset: toff,
+                    ..Default::default()
                 };
                 ax.rules_weight = count_rules_weight(&ax);
                 ax
@@ -1220,6 +1290,7 @@ pub fn run_v7_lab(
                                     know_how_override: String::new(),
                                     deck_exhaustion: String::new(),
                                     target_offset: 0,
+                                    ..Default::default()
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 specs.push(make_spec(ax));
@@ -1292,6 +1363,7 @@ pub fn run_v7_lab(
                                     know_how_override: String::new(),
                                     deck_exhaustion: String::new(),
                                     target_offset: 0,
+                                    ..Default::default()
                                 };
                                 ax.rules_weight = count_rules_weight(&ax);
                                 let sp = make_spec(ax);
@@ -1346,6 +1418,7 @@ pub fn run_v7_lab(
                                             know_how_override: String::new(),
                                             deck_exhaustion: String::new(),
                                             target_offset: 0,
+                                            ..Default::default()
                                         };
                                         ax.rules_weight = count_rules_weight(&ax);
                                         let sp = make_spec(ax);
@@ -2513,6 +2586,7 @@ mod tests {
             know_how_override: String::new(),
             deck_exhaustion: String::new(),
             target_offset: 0,
+            ..Default::default()
         };
         assert!(!is_coherent_void(&make_ax("canonical", "optional-swap")));
         assert!(!is_coherent_void(&make_ax("mismatch-only", "optional-swap")));
@@ -2538,6 +2612,7 @@ mod tests {
             know_how_override: String::new(),
             deck_exhaustion: String::new(),
             target_offset: 0,
+            ..Default::default()
         };
         let open_t = make_spec(base.clone()).targets_by_p;
         for bd in ["pm9", "pm18", "pm0"] {
@@ -2563,6 +2638,7 @@ mod tests {
             know_how_override: "remove-only".into(),
             deck_exhaustion: "no-reshuffle-sd".into(),
             target_offset: 2,
+            ..Default::default()
         };
         let sp = make_spec(ax);
         assert_eq!(sp.ruleset.hazard_move_mode, HazardMoveMode::RicochetWallsStopVoid);
@@ -2593,6 +2669,7 @@ mod tests {
             know_how_override: String::new(),
             deck_exhaustion: String::new(),
             target_offset: 0,
+            ..Default::default()
         };
         assert_eq!(effective_cell_games(&ax, 24, None), 24);
         assert_eq!(effective_cell_games(&ax, 24, Some(8)), 8);
@@ -2700,6 +2777,7 @@ mod tests {
             know_how_override: kh_ov.to_string(),
             deck_exhaustion: String::new(),
             target_offset: 0,
+            ..Default::default()
         };
 
         let r_none_ro = build_ruleset_from_axes(&mk("none", "none", "remove-only"));
@@ -2749,6 +2827,7 @@ mod tests {
             know_how_override: "remove-only".to_string(),
             deck_exhaustion: String::new(),
             target_offset: 0,
+            ..Default::default()
         };
         let _ = build_ruleset_from_axes(&ax);
     }
