@@ -43,7 +43,6 @@ import {
   humanCategory,
   isNonHumanOntologySlug,
   normalizeOntologySlug,
-  rankHueColor,
   ROLE_DIMENSIONS,
   selectVisibleRoleOptions,
   type RoleDimensionKey,
@@ -1590,7 +1589,9 @@ export default function RolesPage() {
                           >
                             <span
                               class={`mono ${styles.optNum}`}
-                              style={{ color: rankHueColor(props.idx, props.total) }}
+                              style={{
+                                '--rank-pct': `${(props.total <= 1 ? 0 : (props.idx / (props.total - 1)) * 100).toFixed(1)}%`,
+                              }}
                             >
                               #{props.item.displayRank}
                             </span>

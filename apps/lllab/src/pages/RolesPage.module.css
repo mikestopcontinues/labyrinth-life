@@ -364,7 +364,11 @@
   font-size: 11.5px;
   min-width: 24px;
   flex: none;
-  color: var(--ink-muted);
+  color: color-mix(
+    in oklch shorter hue,
+    oklch(0.6 0.155 145),
+    oklch(0.6 0.155 27) var(--rank-pct, 0%)
+  );
 }
 
 .optCopy {
