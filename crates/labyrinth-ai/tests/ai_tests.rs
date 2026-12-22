@@ -1189,8 +1189,12 @@ fn probe_mcts_transposition_and_clinch() {
     struct CountingEval<'a> {
         net: &'a FastNet,
         total: RefCell<usize>,
-        hits: RefCell<usize>,
-        seen: RefCell<HashSet<u64>>,
+        hits_decision: RefCell<usize>,
+        hits_game: RefCell<usize>,
+        state_only_collisions: RefCell<usize>,
+        seen_decision: RefCell<HashSet<u64>>,
+        seen_game: RefCell<HashSet<u64>>,
+        state_to_full: RefCell<std::collections::HashMap<u64, u64>>,
     }
 
     fn hash_f32_slice(xs: &[f32]) -> u64 {
@@ -1209,18 +1213,32 @@ fn probe_mcts_transposition_and_clinch() {
             player_count: usize,
         ) -> impl core::future::Future<Output = Vec<EvalOutput>> + 'a {
             let mut out = Vec::with_capacity(states.len());
-            let mut seen = self.seen.borrow_mut();
+            let mut seen_dec = self.seen_decision.borrow_mut();
+            let mut seen_game = self.seen_game.borrow_mut();
+            let mut s2f = self.state_to_full.borrow_mut();
             let mut tot = self.total.borrow_mut();
-            let mut hits = self.hits.borrow_mut();
+            let mut h_dec = self.hits_decision.borrow_mut();
+            let mut h_game = self.hits_game.borrow_mut();
+            let mut coll = self.state_only_collisions.borrow_mut();
             for (s, a) in states.iter().zip(actions.iter()) {
                 *tot += 1;
-                let mut h = hash_f32_slice(s);
-                h ^= (a.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let hs = hash_f32_slice(s) ^ ((a.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                let mut hf = hs;
                 for act in *a {
-                    h = (h ^ hash_f32_slice(act)).wrapping_mul(0x0000_0100_0000_01b3);
+                    hf = (hf ^ hash_f32_slice(act)).wrapping_mul(0x0000_0100_0000_01b3);
                 }
-                if !seen.insert(h) {
-                    *hits += 1;
+                if let Some(&prev_hf) = s2f.get(&hs) {
+                    if prev_hf != hf {
+                        *coll += 1;
+                    }
+                } else {
+                    s2f.insert(hs, hf);
+                }
+                if !seen_dec.insert(hf) {
+                    *h_dec += 1;
+                }
+                if !seen_game.insert(hf) {
+                    *h_game += 1;
                 }
                 out.push(self.net.evaluate_with_logits(s, a, player_count));
             }
@@ -1284,8 +1302,12 @@ fn probe_mcts_transposition_and_clinch() {
         let eval = CountingEval {
             net: &net,
             total: RefCell::new(0),
-            hits: RefCell::new(0),
-            seen: RefCell::new(HashSet::new()),
+            hits_decision: RefCell::new(0),
+            hits_game: RefCell::new(0),
+            state_only_collisions: RefCell::new(0),
+            seen_decision: RefCell::new(HashSet::new()),
+            seen_game: RefCell::new(HashSet::new()),
+            state_to_full: RefCell::new(std::collections::HashMap::new()),
         };
         let mut state = create_game("probe-v10-2p", 2, 24, rs.clone(), None).expect("valid");
         let mut sessions = [MctsSession::new(), MctsSession::new()];
@@ -1295,6 +1317,7 @@ fn probe_mcts_transposition_and_clinch() {
             if matches!(state.phase, GamePhase::GameOver { .. }) {
                 break;
             }
+            eval.seen_decision.borrow_mut().clear();
             let actor = get_acting_player_index(&state).expect("actor") as usize;
             let sr = block_on_ready(run_mcts_with_session_async(
                 &state,
@@ -1310,11 +1333,14 @@ fn probe_mcts_transposition_and_clinch() {
             sessions[1 - actor].clear();
         }
         let tot = *eval.total.borrow();
-        let hits = *eval.hits.borrow();
+        let h_dec = *eval.hits_decision.borrow();
+        let h_game = *eval.hits_game.borrow();
+        let coll = *eval.state_only_collisions.borrow();
         eprintln!(
-            "[probe {label}] decisions={decisions} total_leaves={tot} ({:.1}/dec) | trans_hits={hits} ({:.1}%)",
+            "[probe {label}] decisions={decisions} total_leaves={tot} ({:.1}/dec) | per_decision_hits={h_dec} ({:.1}%) | per_game_hits={h_game} ({:.1}%) | state_only_collisions={coll}",
             tot as f64 / decisions.max(1) as f64,
-            100.0 * hits as f64 / tot.max(1) as f64
+            100.0 * h_dec as f64 / tot.max(1) as f64,
+            100.0 * h_game as f64 / tot.max(1) as f64
         );
     }
 }
@@ -1791,4 +1817,70 @@ fn fresh_hex_and_goal_swap_modes_preserve_120_card_invariants_and_semantics() {
             assert_eq!(rep.completed_games, 6);
         }
     }
+}
+
+#[test]
+fn encoded_leaf_hash_zero_collisions_and_determinization_invariant() {
+    use labyrinth_ai::encoder::{encode_state_and_actions_legal, get_candidate_actions};
+    use labyrinth_ai::mcts::{determinize_hidden_info, hash_encoded_leaf_128};
+    use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
+    use labyrinth_rules::types::{
+        CommandMode, FreshHexMode, GamePhase, GoalSwapMode, HazardMoveMode, LuckMode,
+        RulesetConfig, TurnOrderMode, VoidBehavior,
+    };
+    use std::collections::HashMap;
+    type EncodedPair = (
+        [f32; labyrinth_ai::encoder::STATE_DIM],
+        Vec<[f32; labyrinth_ai::encoder::ACTION_DIM]>,
+    );
+
+    let mut rs = RulesetConfig::canonical();
+    rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    rs.optional_power = true;
+    rs.void_behavior = VoidBehavior::OptionalSwap;
+    rs.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    rs.hazard_move_mode = HazardMoveMode::Ricochet;
+    rs.luck_mode = LuckMode::TopDeckPower;
+    rs.command_mode = CommandMode::HijackScore;
+    rs.fresh_hex_mode = FreshHexMode::OncePerTurn;
+
+    let mut state = create_game("obs-hash-test", 4, 18, rs, None).expect("create_game");
+    let mut rng = 0xDEAD_BEEFu32;
+    let mut seen: HashMap<(u64, u64), EncodedPair> = HashMap::new();
+    let mut det_matches = 0usize;
+
+    for _ in 0..220 {
+        if matches!(state.phase, GamePhase::GameOver { .. }) {
+            break;
+        }
+        let actor = get_acting_player_index(&state).unwrap_or(state.active_player_index);
+        let mut r_c = rng;
+        let cand = get_candidate_actions(&state, &mut r_c);
+        let (sf, af) = encode_state_and_actions_legal(&state, &cand);
+        let key = hash_encoded_leaf_128(&sf, &af);
+
+        if let Some((prev_sf, prev_af)) = seen.get(&key) {
+            assert_eq!(prev_sf, &sf, "encoded hash state feature collision!");
+            assert_eq!(prev_af, &af, "encoded hash action feature collision!");
+        } else {
+            seen.insert(key, (sf, af.clone()));
+        }
+
+        // Hidden-info determinization must yield the EXACT same encoded tensors and hash!
+        let mut r_det = rng ^ 0x5555_AAAA;
+        let det = determinize_hidden_info(&state, actor, &mut r_det);
+        let mut r_cd = rng;
+        let det_cand = get_candidate_actions(&det, &mut r_cd);
+        assert_eq!(cand, det_cand);
+        let (dsf, daf) = encode_state_and_actions_legal(&det, &det_cand);
+        assert_eq!(sf, dsf);
+        assert_eq!(af, daf);
+        assert_eq!(key, hash_encoded_leaf_128(&dsf, &daf));
+        det_matches += 1;
+
+        let pick = (rng as usize) % cand.len();
+        apply_action_mut(&mut state, cand[pick]).expect("apply");
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    }
+    assert!(det_matches >= 60, "expected >=60 verified steps, got {det_matches}");
 }

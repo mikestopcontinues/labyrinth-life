@@ -2316,289 +2316,303 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         to_persist.extend_from_slice(&measured_stats);
         to_persist.extend_from_slice(&unmeasured_stats);
 
+        let prep_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
+        let t_json = Instant::now();
         let mut measured_by_board: HashMap<BoardId, usize> =
             BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
         let mut total_measured_configs = 0usize;
         let mut total_measured_cells = 0usize;
         let mut settled_count = 0usize;
 
-        let mut sqlite_config_rows: Vec<SqliteConfigRow> = Vec::with_capacity(to_persist.len());
-        for s in &to_persist {
-            let c = &pool[s.ci];
-            let cells = &post_and_slices[s.ci].0;
-            let aud = &aud_by_key[&c.key];
-            let is_meas = s.rule_has_wal_games;
-            if is_meas {
-                *measured_by_board.entry(c.board).or_insert(0) += 1;
+        let built_rows = to_persist
+            .par_iter()
+            .map(|s| -> Result<_> {
+                let c = &pool[s.ci];
+                let cells = &post_and_slices[s.ci].0;
+                let aud = &aud_by_key[&c.key];
+                let is_meas = s.rule_has_wal_games;
+                let all_settled = PLAYERS.iter().enumerate().all(|(pi, &p)| {
+                    let pc = &cells[pi];
+                    pc.ec_n >= cap_for_players(max_cell_n, p)
+                        || (pc.sym_n > 0 && pc.ec_n == 0 && pc.p_ok < SYM_SCOUT_GATE_THRESHOLD)
+                });
+                let bucket = if all_settled {
+                    "settled"
+                } else if cfg_front_score[s.ci] >= cfg_equal_score[s.ci] && s.p_gate_pass >= 0.4 {
+                    "lucb"
+                } else {
+                    "coverage"
+                };
+
+                let mut cells_json_vec = Vec::with_capacity(5);
+                let mut raw_sum = 0.0;
+                let mut raw246_sum = 0.0;
+                let mut sk_sum = 0.0;
+                let mut pc_sum = 0.0;
+                let mut ar_sum = 0.0;
+                let mut fr_sum = 0.0;
+                let mut tr_sum = 0.0;
+                let mut p95_max = 0.0f64;
+                let mut sd_sum = 0.0;
+                let mut ls_sum = 0.0;
+                let mut ded_sum = 0.0;
+                let mut vl_sum = 0.0;
+                let mut ok_all = true;
+                let mut n_sum = 0usize;
+                let mut local_meas_cells = 0usize;
+
+                for (pi, &p) in PLAYERS.iter().enumerate() {
+                    let pc = &cells[pi];
+                    let hit = lookup_measured(c, p);
+                    if hit.is_some_and(|h| h.row.games_per_match > 0) {
+                        local_meas_cells += 1;
+                    }
+                    let has_skill = hit.is_some_and(cell_has_skill_data);
+                    let pm_v = if has_skill {
+                        hit.map_or(pc.pm_mean, |h| f64::from(h.row.pareto_mean))
+                    } else {
+                        pc.pm_mean
+                    };
+                    let sk_v = if has_skill {
+                        hit.map_or(pc.point_ai.sk, |h| f64::from(h.row.pillar_skill))
+                    } else {
+                        pc.point_ai.sk
+                    };
+                    let pc_v = hit.map_or(pc.point_ai.pc, |h| f64::from(h.row.pillar_pacing));
+                    let ar_v = hit.map_or(pc.point_ai.ar, |h| f64::from(h.row.pillar_arc));
+                    let fr_v = hit.map_or(pc.point_ai.fr, |h| f64::from(h.row.pillar_fairness));
+                    let tr_v = hit.map_or(pc.post_mean[4], |h| f64::from(h.row.avg_turns));
+                    let p95_v = hit.map_or(pc.post_mean[5], |h| f64::from(h.row.p95_turns));
+                    let sd_v = hit.map_or(pc.post_mean[7], |h| {
+                        f64::from(h.row.sd_rate) + f64::from(h.row.draw_rate)
+                    });
+                    let ls_v = hit.map_or(pc.post_mean[12], |h| {
+                        f64::from(h.row.unclamped_punished_turn_rate)
+                    });
+                    let vl_v = hit.map_or(pc.post_mean[18], |h| {
+                        f64::from(h.row.void_rate_when_goal_live)
+                    });
+                    let de_v = hit.map_or(pc.post_mean[19], |h| f64::from(h.row.dead_end_dodge_rate));
+                    let ok_v = if has_skill {
+                        hit.map_or(pc.p_ok >= 0.5, |h| h.row.hard_gate_passed)
+                    } else {
+                        pc.p_ok >= 0.5
+                    };
+
+                    raw_sum += pm_v;
+                    if matches!(p, 2 | 4 | 6) {
+                        raw246_sum += pm_v;
+                    }
+                    sk_sum += sk_v;
+                    pc_sum += pc_v;
+                    ar_sum += ar_v;
+                    fr_sum += fr_v;
+                    tr_sum += tr_v;
+                    p95_max = p95_max.max(p95_v);
+                    sd_sum += sd_v;
+                    ls_sum += ls_v;
+                    ded_sum += de_v;
+                    vl_sum += vl_v;
+                    if !ok_v {
+                        ok_all = false;
+                    }
+                    n_sum += pc.n;
+
+                    cells_json_vec.push(serde_json::json!({
+                        "p": p,
+                        "t": c.targets_by_p[p],
+                        "n": pc.n,
+                        "pm": round_n(pm_v, 100.0),
+                        "sk": round_n(sk_v, 10.0),
+                        "pc": round_n(pc_v, 10.0),
+                        "ar": round_n(ar_v, 10.0),
+                        "fr": round_n(fr_v, 10.0),
+                        "tr": round_n(tr_v, 10.0),
+                        "p95": p95_v.round() as i64,
+                        "sd": round_n(sd_v * 100.0, 10.0),
+                        "ls": round_n(ls_v * 100.0, 10.0),
+                        "vl": round_n(vl_v, 100.0),
+                        "de": round_n(de_v, 100.0),
+                        "ok": ok_v,
+                        "se": round_n(pc.se_pm, 100.0),
+                        "ci90": [round_n(pc.ci90_pm[0], 100.0), round_n(pc.ci90_pm[1], 100.0)],
+                        "pOk": round_n(pc.p_ok, 1000.0),
+                    }));
+                }
+
+                let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
+                let bgg_norm = ((aud.coalition - 3.0) * 20.0).clamp(0.0, 100.0);
+                let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
+                let avg_n = ((n_sum as f64) / 5.0).round() as i32;
+                let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
+                let ded = round_n(ded_sum / 5.0, 100.0);
+                let teach_min = round_n(aud.teach_min, 100.0);
+
+                let ai_json = serde_json::json!({
+                    "raw": round_n(raw_sum / 5.0, 100.0),
+                    "raw246": round_n(raw246_sum / 3.0, 100.0),
+                    "eb246": round_n(ai246, 100.0),
+                    "eb5": round_n(s.ai_mean, 100.0),
+                    "se": round_n(s.ai_se, 100.0),
+                    "stratumMu0": round_n(s.prior_ai_mean, 100.0),
+                    "ci90Lo": round_n(s.ai_ci90[0], 100.0),
+                    "ci90Hi": round_n(s.ai_ci90[1], 100.0),
+                    "ci95Lo": round_n(s.ai_ci95[0], 100.0),
+                    "ci95Hi": round_n(s.ai_ci95[1], 100.0),
+                    "pGatePass": round_n(s.p_gate_pass, 1000.0),
+                    "avgN": avg_n,
+                    "skill": round_n(sk_sum / 5.0, 10.0),
+                    "pacing": round_n(pc_sum / 5.0, 10.0),
+                    "arc": round_n(ar_sum / 5.0, 10.0),
+                    "fairness": round_n(fr_sum / 5.0, 10.0),
+                    "turns": round_n(tr_sum / 5.0, 10.0),
+                    "p95": p95_max.round() as i64,
+                    "sdPct": round_n((sd_sum / 5.0) * 100.0, 10.0),
+                    "lossPct": loss_pct,
+                    "ded": ded,
+                    "vl": round_n(vl_sum / 5.0, 100.0),
+                });
+
+                let audience_summary_json = serde_json::json!({
+                    "coalition": round_n(aud.coalition, 10000.0),
+                    "bggNorm100": round_n(bgg_norm, 100.0),
+                    "coreBgg": round_n(aud.core_bgg, 1000.0),
+                    "addrBgg": round_n(aud.addr_bgg, 1000.0),
+                    "buyerBgg": round_n(aud.buyer_bgg, 1000.0),
+                    "churnPct": round_n(aud.churn_pct, 100.0),
+                    "strategy24p": round_n(aud.strategy_24p, 1000.0),
+                    "social46p": round_n(aud.social_46p, 1000.0),
+                    "lossAversion": round_n(aud.loss_aversion, 1000.0),
+                    "teachMin": teach_min,
+                    "weight": round_n(aud.weight, 100.0),
+                    "playTimeMin": aud.play_time_min,
+                    "sweetMaxP": aud.sweet_max_p,
+                    "bestAt": aud.best_at,
+                    "paretoAudience": aud.pareto_audience,
+                });
+
+                let cohorts_json: Vec<serde_json::Value> = aud
+                    .cohorts
+                    .iter()
+                    .map(|(cid, bgg, ch)| {
+                        serde_json::json!({
+                            "id": cid,
+                            "bgg": round_n(*bgg, 100.0),
+                            "churn": round_n(*ch * 100.0, 10.0),
+                        })
+                    })
+                    .collect();
+
+                let topt = &target_opts[s.ci];
+                let target_opt_json = serde_json::json!({
+                    "optimal": [
+                        topt.optimal[2],
+                        topt.optimal[3],
+                        topt.optimal[4],
+                        topt.optimal[5],
+                        topt.optimal[6],
+                    ],
+                    "monotonic": [
+                        topt.monotonic[2],
+                        topt.monotonic[3],
+                        topt.monotonic[4],
+                        topt.monotonic[5],
+                        topt.monotonic[6],
+                    ],
+                    "atBounds": topt.at_bounds,
+                    "range": [t_min, t_max],
+                });
+                let detail_json = serde_json::json!({
+                    "cells": cells_json_vec,
+                    "frictions": aud.frictions,
+                    "cohorts": cohorts_json,
+                    "poll": aud.poll,
+                    "targetOpt": target_opt_json,
+                });
+
+                let bayes_json = serde_json::json!({
+                    "source": if is_meas { "measured" } else { "surrogate" },
+                    "joint5Mean": round_n(s.j_mean, 100.0),
+                    "joint5Sd": round_n(s.j_sd, 100.0),
+                    "joint5Ci90": [round_n(s.j_ci90[0], 100.0), round_n(s.j_ci90[1], 100.0)],
+                    "joint5Ci95": [round_n(s.j_ci95[0], 100.0), round_n(s.j_ci95[1], 100.0)],
+                    "bggCi90": [round_n(s.bgg_ci90[0], 1000.0), round_n(s.bgg_ci90[1], 1000.0)],
+                    "pGatePass": round_n(s.p_gate_pass, 1000.0),
+                    "pPareto": round_n(s.p_pareto, 1000.0),
+                    "pTopK": round_n(s.p_top_k, 1000.0),
+                    "acquisitionScore": round_n(cfg_acq_score[s.ci], 1000.0),
+                    "acquisitionBucket": bucket,
+                    "nextTargetP": s.next_target_p,
+                    "minCellN": s.min_cell_n,
+                    "maxCellN": s.max_cell_n,
+                    "totalGames": s.rule_total_games.max(s.total_cell_games),
+                    "targetOpt": target_opt_json,
+                });
+
+                let tags: Vec<&str> = if is_meas {
+                    if c.board == BoardId::Open {
+                        vec!["v9"]
+                    } else {
+                        vec!["v9", c.board.as_str()]
+                    }
+                } else {
+                    vec!["v9-surrogate"]
+                };
+
+                let row = SqliteConfigRow {
+                    key: c.key.clone(),
+                    id: c.id.clone(),
+                    label: c.label.clone(),
+                    board: c.board.as_str().to_owned(),
+                    turn_order: c.axes.turn_order.clone(),
+                    hazards: c.axes.hazards.clone(),
+                    void_rule: c.axes.void_rule.clone(),
+                    hazard_move: c.axes.hazard_move.clone(),
+                    luck: c.axes.luck.clone(),
+                    sanctuary_slot: c.axes.sanctuary_slot.clone(),
+                    sanctuary_mode: c.axes.sanctuary_mode.clone(),
+                    know_how_override: c.axes.know_how_override.clone(),
+                    command: c.axes.command.clone(),
+                    deck_exhaustion: effective_deck_exhaustion(&c.axes.deck_exhaustion).to_owned(),
+                    target_seg: c.target_seg.clone(),
+                    source: if is_meas { "measured" } else { "surrogate" },
+                    coherent: i32::from(c.coherent),
+                    ok_all: i32::from(ok_all),
+                    joint_pareto_std: i32::from(pareto_set.contains(&s.ci)),
+                    avg_n,
+                    eb246: round_n(ai246, 100.0),
+                    eb5: round_n(s.ai_mean, 100.0),
+                    raw_ai: round_n(raw_sum / 5.0, 100.0),
+                    coalition: round_n(aud.coalition, 10000.0),
+                    joint_score: round_n(joint246, 100.0),
+                    joint_score_5p: round_n(s.j_mean, 100.0),
+                    loss_pct,
+                    ded,
+                    teach_min,
+                    acq_score: round_n(cfg_acq_score[s.ci], 1000.0),
+                    tags_json: serde_json::to_string(&tags)?,
+                    axes_json: serde_json::to_string(&c.axes)?,
+                    ai_json: ai_json.to_string(),
+                    audience_summary_json: audience_summary_json.to_string(),
+                    bayes_json: bayes_json.to_string(),
+                    detail_json: detail_json.to_string(),
+                };
+                Ok((row, is_meas.then_some(c.board), local_meas_cells, all_settled))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut sqlite_config_rows: Vec<SqliteConfigRow> = Vec::with_capacity(built_rows.len());
+        for (row, meas_bd, mc, is_set) in built_rows {
+            if let Some(bd) = meas_bd {
+                *measured_by_board.entry(bd).or_insert(0) += 1;
                 total_measured_configs += 1;
             }
-            let all_settled = PLAYERS.iter().enumerate().all(|(pi, &p)| {
-                let pc = &cells[pi];
-                pc.ec_n >= cap_for_players(max_cell_n, p)
-                    || (pc.sym_n > 0 && pc.ec_n == 0 && pc.p_ok < SYM_SCOUT_GATE_THRESHOLD)
-            });
-            let bucket = if all_settled {
+            total_measured_cells += mc;
+            if is_set {
                 settled_count += 1;
-                "settled"
-            } else if cfg_front_score[s.ci] >= cfg_equal_score[s.ci] && s.p_gate_pass >= 0.4 {
-                "lucb"
-            } else {
-                "coverage"
-            };
-
-            let mut cells_json_vec = Vec::with_capacity(5);
-            let mut raw_sum = 0.0;
-            let mut raw246_sum = 0.0;
-            let mut sk_sum = 0.0;
-            let mut pc_sum = 0.0;
-            let mut ar_sum = 0.0;
-            let mut fr_sum = 0.0;
-            let mut tr_sum = 0.0;
-            let mut p95_max = 0.0f64;
-            let mut sd_sum = 0.0;
-            let mut ls_sum = 0.0;
-            let mut ded_sum = 0.0;
-            let mut vl_sum = 0.0;
-            let mut ok_all = true;
-            let mut n_sum = 0usize;
-
-            for (pi, &p) in PLAYERS.iter().enumerate() {
-                let pc = &cells[pi];
-                let hit = lookup_measured(c, p);
-                if hit.is_some_and(|h| h.row.games_per_match > 0) {
-                    total_measured_cells += 1;
-                }
-                let has_skill = hit.is_some_and(cell_has_skill_data);
-                let pm_v = if has_skill {
-                    hit.map_or(pc.pm_mean, |h| f64::from(h.row.pareto_mean))
-                } else {
-                    pc.pm_mean
-                };
-                let sk_v = if has_skill {
-                    hit.map_or(pc.point_ai.sk, |h| f64::from(h.row.pillar_skill))
-                } else {
-                    pc.point_ai.sk
-                };
-                let pc_v = hit.map_or(pc.point_ai.pc, |h| f64::from(h.row.pillar_pacing));
-                let ar_v = hit.map_or(pc.point_ai.ar, |h| f64::from(h.row.pillar_arc));
-                let fr_v = hit.map_or(pc.point_ai.fr, |h| f64::from(h.row.pillar_fairness));
-                let tr_v = hit.map_or(pc.post_mean[4], |h| f64::from(h.row.avg_turns));
-                let p95_v = hit.map_or(pc.post_mean[5], |h| f64::from(h.row.p95_turns));
-                let sd_v = hit.map_or(pc.post_mean[7], |h| {
-                    f64::from(h.row.sd_rate) + f64::from(h.row.draw_rate)
-                });
-                let ls_v = hit.map_or(pc.post_mean[12], |h| {
-                    f64::from(h.row.unclamped_punished_turn_rate)
-                });
-                let vl_v = hit.map_or(pc.post_mean[18], |h| {
-                    f64::from(h.row.void_rate_when_goal_live)
-                });
-                let de_v = hit.map_or(pc.post_mean[19], |h| f64::from(h.row.dead_end_dodge_rate));
-                let ok_v = if has_skill {
-                    hit.map_or(pc.p_ok >= 0.5, |h| h.row.hard_gate_passed)
-                } else {
-                    pc.p_ok >= 0.5
-                };
-
-                raw_sum += pm_v;
-                if matches!(p, 2 | 4 | 6) {
-                    raw246_sum += pm_v;
-                }
-                sk_sum += sk_v;
-                pc_sum += pc_v;
-                ar_sum += ar_v;
-                fr_sum += fr_v;
-                tr_sum += tr_v;
-                p95_max = p95_max.max(p95_v);
-                sd_sum += sd_v;
-                ls_sum += ls_v;
-                ded_sum += de_v;
-                vl_sum += vl_v;
-                if !ok_v {
-                    ok_all = false;
-                }
-                n_sum += pc.n;
-
-                cells_json_vec.push(serde_json::json!({
-                    "p": p,
-                    "t": c.targets_by_p[p],
-                    "n": pc.n,
-                    "pm": round_n(pm_v, 100.0),
-                    "sk": round_n(sk_v, 10.0),
-                    "pc": round_n(pc_v, 10.0),
-                    "ar": round_n(ar_v, 10.0),
-                    "fr": round_n(fr_v, 10.0),
-                    "tr": round_n(tr_v, 10.0),
-                    "p95": p95_v.round() as i64,
-                    "sd": round_n(sd_v * 100.0, 10.0),
-                    "ls": round_n(ls_v * 100.0, 10.0),
-                    "vl": round_n(vl_v, 100.0),
-                    "de": round_n(de_v, 100.0),
-                    "ok": ok_v,
-                    "se": round_n(pc.se_pm, 100.0),
-                    "ci90": [round_n(pc.ci90_pm[0], 100.0), round_n(pc.ci90_pm[1], 100.0)],
-                    "pOk": round_n(pc.p_ok, 1000.0),
-                }));
             }
-
-            let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
-            let bgg_norm = ((aud.coalition - 3.0) * 20.0).clamp(0.0, 100.0);
-            let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
-            let avg_n = ((n_sum as f64) / 5.0).round() as i32;
-            let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
-            let ded = round_n(ded_sum / 5.0, 100.0);
-            let teach_min = round_n(aud.teach_min, 100.0);
-
-            let ai_json = serde_json::json!({
-                "raw": round_n(raw_sum / 5.0, 100.0),
-                "raw246": round_n(raw246_sum / 3.0, 100.0),
-                "eb246": round_n(ai246, 100.0),
-                "eb5": round_n(s.ai_mean, 100.0),
-                "se": round_n(s.ai_se, 100.0),
-                "stratumMu0": round_n(s.prior_ai_mean, 100.0),
-                "ci90Lo": round_n(s.ai_ci90[0], 100.0),
-                "ci90Hi": round_n(s.ai_ci90[1], 100.0),
-                "ci95Lo": round_n(s.ai_ci95[0], 100.0),
-                "ci95Hi": round_n(s.ai_ci95[1], 100.0),
-                "pGatePass": round_n(s.p_gate_pass, 1000.0),
-                "avgN": avg_n,
-                "skill": round_n(sk_sum / 5.0, 10.0),
-                "pacing": round_n(pc_sum / 5.0, 10.0),
-                "arc": round_n(ar_sum / 5.0, 10.0),
-                "fairness": round_n(fr_sum / 5.0, 10.0),
-                "turns": round_n(tr_sum / 5.0, 10.0),
-                "p95": p95_max.round() as i64,
-                "sdPct": round_n((sd_sum / 5.0) * 100.0, 10.0),
-                "lossPct": loss_pct,
-                "ded": ded,
-                "vl": round_n(vl_sum / 5.0, 100.0),
-            });
-
-            let audience_summary_json = serde_json::json!({
-                "coalition": round_n(aud.coalition, 10000.0),
-                "bggNorm100": round_n(bgg_norm, 100.0),
-                "coreBgg": round_n(aud.core_bgg, 1000.0),
-                "addrBgg": round_n(aud.addr_bgg, 1000.0),
-                "buyerBgg": round_n(aud.buyer_bgg, 1000.0),
-                "churnPct": round_n(aud.churn_pct, 100.0),
-                "strategy24p": round_n(aud.strategy_24p, 1000.0),
-                "social46p": round_n(aud.social_46p, 1000.0),
-                "lossAversion": round_n(aud.loss_aversion, 1000.0),
-                "teachMin": teach_min,
-                "weight": round_n(aud.weight, 100.0),
-                "playTimeMin": aud.play_time_min,
-                "sweetMaxP": aud.sweet_max_p,
-                "bestAt": aud.best_at,
-                "paretoAudience": aud.pareto_audience,
-            });
-
-            let cohorts_json: Vec<serde_json::Value> = aud
-                .cohorts
-                .iter()
-                .map(|(cid, bgg, ch)| {
-                    serde_json::json!({
-                        "id": cid,
-                        "bgg": round_n(*bgg, 100.0),
-                        "churn": round_n(*ch * 100.0, 10.0),
-                    })
-                })
-                .collect();
-
-            let topt = &target_opts[s.ci];
-            let target_opt_json = serde_json::json!({
-                "optimal": [
-                    topt.optimal[2],
-                    topt.optimal[3],
-                    topt.optimal[4],
-                    topt.optimal[5],
-                    topt.optimal[6],
-                ],
-                "monotonic": [
-                    topt.monotonic[2],
-                    topt.monotonic[3],
-                    topt.monotonic[4],
-                    topt.monotonic[5],
-                    topt.monotonic[6],
-                ],
-                "atBounds": topt.at_bounds,
-                "range": [t_min, t_max],
-            });
-            let detail_json = serde_json::json!({
-                "cells": cells_json_vec,
-                "frictions": aud.frictions,
-                "cohorts": cohorts_json,
-                "poll": aud.poll,
-                "targetOpt": target_opt_json,
-            });
-
-            let bayes_json = serde_json::json!({
-                "source": if is_meas { "measured" } else { "surrogate" },
-                "joint5Mean": round_n(s.j_mean, 100.0),
-                "joint5Sd": round_n(s.j_sd, 100.0),
-                "joint5Ci90": [round_n(s.j_ci90[0], 100.0), round_n(s.j_ci90[1], 100.0)],
-                "joint5Ci95": [round_n(s.j_ci95[0], 100.0), round_n(s.j_ci95[1], 100.0)],
-                "bggCi90": [round_n(s.bgg_ci90[0], 1000.0), round_n(s.bgg_ci90[1], 1000.0)],
-                "pGatePass": round_n(s.p_gate_pass, 1000.0),
-                "pPareto": round_n(s.p_pareto, 1000.0),
-                "pTopK": round_n(s.p_top_k, 1000.0),
-                "acquisitionScore": round_n(cfg_acq_score[s.ci], 1000.0),
-                "acquisitionBucket": bucket,
-                "nextTargetP": s.next_target_p,
-                "minCellN": s.min_cell_n,
-                "maxCellN": s.max_cell_n,
-                "totalGames": s.rule_total_games.max(s.total_cell_games),
-                "targetOpt": target_opt_json,
-            });
-
-            let tags: Vec<&str> = if is_meas {
-                if c.board == BoardId::Open {
-                    vec!["v9"]
-                } else {
-                    vec!["v9", c.board.as_str()]
-                }
-            } else {
-                vec!["v9-surrogate"]
-            };
-
-            sqlite_config_rows.push(SqliteConfigRow {
-                key: c.key.clone(),
-                id: c.id.clone(),
-                label: c.label.clone(),
-                board: c.board.as_str().to_owned(),
-                turn_order: c.axes.turn_order.clone(),
-                hazards: c.axes.hazards.clone(),
-                void_rule: c.axes.void_rule.clone(),
-                hazard_move: c.axes.hazard_move.clone(),
-                luck: c.axes.luck.clone(),
-                sanctuary_slot: c.axes.sanctuary_slot.clone(),
-                sanctuary_mode: c.axes.sanctuary_mode.clone(),
-                know_how_override: c.axes.know_how_override.clone(),
-                command: c.axes.command.clone(),
-                deck_exhaustion: effective_deck_exhaustion(&c.axes.deck_exhaustion).to_owned(),
-                target_seg: c.target_seg.clone(),
-                source: if is_meas { "measured" } else { "surrogate" },
-                coherent: i32::from(c.coherent),
-                ok_all: i32::from(ok_all),
-                joint_pareto_std: i32::from(pareto_set.contains(&s.ci)),
-                avg_n,
-                eb246: round_n(ai246, 100.0),
-                eb5: round_n(s.ai_mean, 100.0),
-                raw_ai: round_n(raw_sum / 5.0, 100.0),
-                coalition: round_n(aud.coalition, 10000.0),
-                joint_score: round_n(joint246, 100.0),
-                joint_score_5p: round_n(s.j_mean, 100.0),
-                loss_pct,
-                ded,
-                teach_min,
-                acq_score: round_n(cfg_acq_score[s.ci], 1000.0),
-                tags_json: serde_json::to_string(&tags)?,
-                axes_json: serde_json::to_string(&c.axes)?,
-                ai_json: ai_json.to_string(),
-                audience_summary_json: audience_summary_json.to_string(),
-                bayes_json: bayes_json.to_string(),
-                detail_json: detail_json.to_string(),
-            });
+            sqlite_config_rows.push(row);
         }
+        let json_ms = t_json.elapsed().as_secs_f64() * 1000.0;
 
         let mut ranked_headline: Vec<&CfgStat> = stats_per_cfg
             .iter()
@@ -2841,6 +2855,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
 
+        let t_sql = Instant::now();
         let seq = sqlite_writer
             .publish_snapshot(
                 &meta_entries,
@@ -2856,9 +2871,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             atomic_write_json_value(&cfg.sweep_status_path, &sweep_status)?;
         }
 
+        let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
         let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={}, rows={}, models={}) in {ms:.0}ms | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={}",
+            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={}",
             if is_lazy_mode { "LAZY" } else { "EXACT" },
             pool.len(),
             sqlite_config_rows.len(),

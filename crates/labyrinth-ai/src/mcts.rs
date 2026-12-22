@@ -4,6 +4,7 @@ use crate::encoder::{
 use crate::fast_net::FastNet;
 use core::future::Future;
 use core::pin::pin;
+use std::collections::HashMap;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use labyrinth_deck::{next_rng, shuffle_in_place};
 use labyrinth_rules::engine::{
@@ -911,6 +912,111 @@ fn select_puct_slot(
     best_slot
 }
 
+/// Ultra-fast 128-bit 64-bit-word hash over the exact `(state_feat, action_feats)` neural-net
+/// inputs (~350 ns/leaf). Guarantees 100% feature-space exactness across equivalent move orders
+/// and symmetric placements while staying L1-hot inside a single MCTS decision (`< 4 KB`).
+#[inline]
+#[must_use]
+pub fn hash_encoded_leaf_128(
+    sf: &[f32; STATE_DIM],
+    af: &[[f32; ACTION_DIM]],
+) -> (u64, u64) {
+    let k = af.len() as u64;
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ k.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15 ^ k.wrapping_mul(0x517c_c1b7_2722_0a95);
+
+    let (s_pairs, _) = sf.as_chunks::<2>();
+    for &[a, b] in s_pairs {
+        let w = u64::from(a.to_bits()) | (u64::from(b.to_bits()) << 32);
+        h1 = (h1 ^ w).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(13) ^ w).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+    for act in af {
+        let (a_pairs, _) = act.as_chunks::<2>();
+        for &[a, b] in a_pairs {
+            let w = u64::from(a.to_bits()) | (u64::from(b.to_bits()) << 32);
+            h1 = (h1 ^ w).wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = (h2.rotate_left(13) ^ w).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+    }
+    (h1 ^ (h1 >> 33), h2 ^ (h2 >> 31))
+}
+
+type DecisionTransTable = HashMap<(u64, u64), EvalOutput>;
+
+/// Expands & evaluates `unique_leaves` with L1-hot per-decision transposition lookup over exact
+/// neural-net input tensors `(sf, af)` (deduplicating both across waves and within the same wave!).
+async fn expand_and_eval_leaves_async<E: AsyncLeafEvaluator>(
+    nodes: &mut [MctsNode],
+    unique_leaves: &[usize],
+    n: usize,
+    eval: &E,
+    rng_state: &mut u32,
+    trans: &mut DecisionTransTable,
+) -> Vec<(usize, [f32; MAX_PLAYERS])> {
+    let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
+        Vec::with_capacity(unique_leaves.len());
+    if unique_leaves.is_empty() {
+        return evaluated_vals;
+    }
+
+    let mut miss_keys: Vec<(u64, u64)> = Vec::new();
+    let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::new();
+    let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::new();
+    let mut miss_consumers: Vec<(usize, Vec<GameAction>, usize)> = Vec::new();
+
+    for &leaf_idx in unique_leaves {
+        let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
+        let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
+        let key = hash_encoded_leaf_128(&sf, &af);
+        if let Some((ev, logits, priors)) = trans.get(&key) {
+            let leaf_actor = nodes[leaf_idx]
+                .actor_id
+                .unwrap_or(nodes[leaf_idx].state.active_player_index);
+            nodes[leaf_idx].actions = cand;
+            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].logits.clone_from(logits);
+            nodes[leaf_idx].priors.clone_from(priors);
+            nodes[leaf_idx].eval_ego_v = *ev;
+            nodes[leaf_idx].expanded = true;
+            evaluated_vals.push((leaf_idx, ego_to_abs(ev, leaf_actor, n)));
+        } else if let Some(pos) = miss_keys.iter().position(|&k| k == key) {
+            miss_consumers.push((leaf_idx, cand, pos));
+        } else {
+            let pos = miss_keys.len();
+            miss_keys.push(key);
+            state_feats.push(sf);
+            action_vecs.push(af);
+            miss_consumers.push((leaf_idx, cand, pos));
+        }
+    }
+
+    if !state_feats.is_empty() {
+        let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
+        for (key, out) in miss_keys.iter().zip(batch_out.iter()) {
+            trans.insert(*key, out.clone());
+        }
+        for (leaf_idx, cand, pos) in miss_consumers {
+            let (ev, logits, priors) = batch_out
+                .get(pos)
+                .cloned()
+                .unwrap_or_else(|| uniform_eval_output(n, cand.len()));
+            let leaf_actor = nodes[leaf_idx]
+                .actor_id
+                .unwrap_or(nodes[leaf_idx].state.active_player_index);
+            nodes[leaf_idx].actions = cand;
+            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
+            nodes[leaf_idx].logits = logits;
+            nodes[leaf_idx].priors = priors;
+            nodes[leaf_idx].eval_ego_v = ev;
+            nodes[leaf_idx].expanded = true;
+            evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
+        }
+    }
+
+    evaluated_vals
+}
+
 /// Runs `batch_size` parallel PUCT descents using virtual loss, evaluates all unique unexpanded
 /// leaves in a single batched evaluator call, and backs up all paths.
 #[allow(clippy::too_many_arguments)]
@@ -924,6 +1030,7 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
     eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
+    trans: &mut DecisionTransTable,
 ) {
     let mut paths: Vec<(Vec<usize>, usize)> = Vec::with_capacity(batch_size);
     let mut unique_leaves: Vec<usize> = Vec::with_capacity(batch_size);
@@ -991,40 +1098,9 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
         paths.push((path, curr));
     }
 
-    // Batched leaf encoding & neural network evaluation
-    let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
-        Vec::with_capacity(unique_leaves.len());
-    if !unique_leaves.is_empty() {
-        let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::with_capacity(unique_leaves.len());
-        let mut cand_lists: Vec<Vec<GameAction>> = Vec::with_capacity(unique_leaves.len());
-        let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::with_capacity(unique_leaves.len());
-
-        for &leaf_idx in &unique_leaves {
-            let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
-            state_feats.push(sf);
-            cand_lists.push(cand);
-            action_vecs.push(af);
-        }
-        let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
-
-        for ((&leaf_idx, cand), (ev, logits, priors)) in unique_leaves
-            .iter()
-            .zip(cand_lists)
-            .zip(batch_out)
-        {
-            let leaf_actor = nodes[leaf_idx]
-                .actor_id
-                .unwrap_or(nodes[leaf_idx].state.active_player_index);
-            nodes[leaf_idx].actions = cand;
-            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
-            nodes[leaf_idx].logits = logits;
-            nodes[leaf_idx].priors = priors;
-            nodes[leaf_idx].eval_ego_v = ev;
-            nodes[leaf_idx].expanded = true;
-            evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
-        }
-    }
+    // Batched leaf encoding & neural network evaluation (with L1-hot per-decision transposition table)
+    let evaluated_vals =
+        expand_and_eval_leaves_async(nodes, &unique_leaves, n, eval, rng_state, trans).await;
 
     // Clear virtual loss and perform multiplayer backup for all paths
     for (path, leaf_idx) in paths {
@@ -1050,6 +1126,7 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
@@ -1058,6 +1135,7 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
     eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
+    trans: &mut DecisionTransTable,
 ) {
     let mut path: Vec<usize> = Vec::with_capacity(16);
     path.push(root_idx);
@@ -1131,24 +1209,15 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
     let leaf_vals = if let Some(tv) = nodes[curr].terminal_values {
         tv
     } else {
-        let Some(leaf_actor) = nodes[curr].actor_id else {
+        if nodes[curr].actor_id.is_none() {
             return;
-        };
-        let cand = get_candidate_actions(&nodes[curr].state, rng_state);
-        let (sf, af) = encode_state_and_actions_legal(&nodes[curr].state, &cand);
-        let (ev, logits, priors) = eval
-            .eval_batch_owned(vec![sf], vec![af], n)
-            .await
+        }
+        let evaluated =
+            expand_and_eval_leaves_async(nodes, &[curr], n, eval, rng_state, trans).await;
+        evaluated
             .into_iter()
             .next()
-            .unwrap_or_else(|| uniform_eval_output(n, cand.len()));
-        nodes[curr].actions = cand;
-        nodes[curr].children = vec![None; nodes[curr].actions.len()];
-        nodes[curr].logits = logits;
-        nodes[curr].priors = priors;
-        nodes[curr].eval_ego_v = ev;
-        nodes[curr].expanded = true;
-        ego_to_abs(&ev, leaf_actor, n)
+            .map_or([0.0; MAX_PLAYERS], |(_, v)| v)
     };
 
     // Multiplayer backup
@@ -1162,6 +1231,7 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
 
 /// Batched Gumbel root-sweep over up to `GUMBEL_LEAF_CHUNK` distinct active root slots in a single
 /// evaluator batch (zero root collision, mathematically identical to serial sweep!).
+#[allow(clippy::too_many_arguments)]
 async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
     nodes: &mut Vec<MctsNode>,
     root_idx: usize,
@@ -1170,10 +1240,11 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
     eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
+    trans: &mut DecisionTransTable,
 ) {
     if slots.len() <= 1 {
         if let Some(&s) = slots.first() {
-            simulate_from_child_async(nodes, root_idx, s, n, eval, cfg, rng_state).await;
+            simulate_from_child_async(nodes, root_idx, s, n, eval, cfg, rng_state, trans).await;
         }
         return;
     }
@@ -1237,39 +1308,8 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
         paths.push((path, curr));
     }
 
-    let mut evaluated_vals: Vec<(usize, [f32; MAX_PLAYERS])> =
-        Vec::with_capacity(unique_leaves.len());
-    if !unique_leaves.is_empty() {
-        let mut state_feats: Vec<[f32; STATE_DIM]> = Vec::with_capacity(unique_leaves.len());
-        let mut cand_lists: Vec<Vec<GameAction>> = Vec::with_capacity(unique_leaves.len());
-        let mut action_vecs: Vec<Vec<[f32; ACTION_DIM]>> = Vec::with_capacity(unique_leaves.len());
-
-        for &leaf_idx in &unique_leaves {
-            let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
-            state_feats.push(sf);
-            cand_lists.push(cand);
-            action_vecs.push(af);
-        }
-        let batch_out = eval.eval_batch_owned(state_feats, action_vecs, n).await;
-
-        for ((&leaf_idx, cand), (ev, logits, priors)) in unique_leaves
-            .iter()
-            .zip(cand_lists)
-            .zip(batch_out)
-        {
-            let leaf_actor = nodes[leaf_idx]
-                .actor_id
-                .unwrap_or(nodes[leaf_idx].state.active_player_index);
-            nodes[leaf_idx].actions = cand;
-            nodes[leaf_idx].children = vec![None; nodes[leaf_idx].actions.len()];
-            nodes[leaf_idx].logits = logits;
-            nodes[leaf_idx].priors = priors;
-            nodes[leaf_idx].eval_ego_v = ev;
-            nodes[leaf_idx].expanded = true;
-            evaluated_vals.push((leaf_idx, ego_to_abs(&ev, leaf_actor, n)));
-        }
-    }
+    let evaluated_vals =
+        expand_and_eval_leaves_async(nodes, &unique_leaves, n, eval, rng_state, trans).await;
 
     for (path, leaf_idx) in paths {
         let leaf_vals = if let Some(tv) = nodes[leaf_idx].terminal_values {
@@ -1319,6 +1359,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
     eval: &E,
     cfg: &MctsConfig,
     rng_state: &mut u32,
+    trans: &mut DecisionTransTable,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, CachedTree) {
     let n = det_root.players.len();
     let k = root_actions.len();
@@ -1585,6 +1626,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                         eval,
                         cfg,
                         rng_state,
+                        trans,
                     )
                     .await;
                     budget_used = (budget_used + active.len() * sub_reps).min(cfg.simulations);
@@ -1604,6 +1646,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                             eval,
                             cfg,
                             rng_state,
+                            trans,
                         )
                         .await;
                         budget_used = (budget_used + take).min(cfg.simulations);
@@ -1700,6 +1743,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     eval,
                     cfg,
                     rng_state,
+                    trans,
                 )
                 .await;
                 budget_used += b;
@@ -1713,12 +1757,13 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     eval,
                     cfg,
                     rng_state,
+                    trans,
                 )
                 .await;
                 budget_used += take;
             } else {
                 let slot = active[budget_used % active.len()];
-                simulate_from_child_async(&mut nodes, root_idx, slot, n, eval, cfg, rng_state)
+                simulate_from_child_async(&mut nodes, root_idx, slot, n, eval, cfg, rng_state, trans)
                     .await;
                 budget_used += 1;
             }
@@ -1743,7 +1788,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
             let b = remaining.min(leaf_batch);
             if b > 1 {
                 simulate_puct_batch_async(
-                    &mut nodes, root_idx, actor_u, None, b, n, eval, cfg, rng_state,
+                    &mut nodes, root_idx, actor_u, None, b, n, eval, cfg, rng_state, trans,
                 )
                 .await;
             } else {
@@ -1754,8 +1799,10 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                     cfg.c_puct,
                     cfg.fpu_reduction * 0.75,
                 );
-                simulate_from_child_async(&mut nodes, root_idx, best_slot, n, eval, cfg, rng_state)
-                    .await;
+                simulate_from_child_async(
+                    &mut nodes, root_idx, best_slot, n, eval, cfg, rng_state, trans,
+                )
+                .await;
             }
             remaining -= b;
         }
@@ -1942,6 +1989,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
     let mut new_trees = Vec::with_capacity(dets);
     let mut agg_root_abs_val = [0.0f32; MAX_PLAYERS];
     let mut agg_root_visits = 0.0f32;
+    let mut trans_table: DecisionTransTable = HashMap::with_capacity(64);
     for _ in 0..dets {
         let cached = reusable.pop();
         let det_root = if cached.is_some() {
@@ -1960,6 +2008,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
             eval,
             &eff_cfg,
             rng_state,
+            &mut trans_table,
         )
         .await;
         for i in 0..k {

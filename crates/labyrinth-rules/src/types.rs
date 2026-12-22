@@ -909,13 +909,13 @@ pub enum PowerSourceKey {
     Luck(CardId),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LuckChainState {
     pub chain_sources: Vec<PowerSourceKey>,
     pub chain_powers_mask: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AfterMove {
     PlayCard,
     ChoosePower {
@@ -927,7 +927,7 @@ pub enum AfterMove {
     EndTurn,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ActiveMoveContext {
     pub target_player_id: PlayerId,
     pub controller_player_id: PlayerId,
@@ -935,7 +935,7 @@ pub struct ActiveMoveContext {
     pub after_move: AfterMove,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PendingPowerContext {
     pub power: Power,
     pub source_key: PowerSourceKey,
@@ -944,7 +944,7 @@ pub struct PendingPowerContext {
     pub greed_depth: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExhaustionResume {
     EndTurn,
     AfterPlayMove,
@@ -960,13 +960,13 @@ pub enum ExhaustionChoice {
     Armageddon,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GoalSwapSource {
     Crossroads,
     Drawn(Vec<CardId>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GamePhase {
     SetupGoal { player_index: PlayerId },
     SetupPlace { player_index: PlayerId },
@@ -989,7 +989,7 @@ pub enum GamePhase {
     GameOver { winner_ids: Vec<PlayerId>, reason: GameOverReason },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GameOverReason {
     TargetReached,
     SuddenDeathEnded,
