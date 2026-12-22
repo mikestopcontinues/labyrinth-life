@@ -42,25 +42,16 @@ export async function fetchManifest() {
   return loadManifest();
 }
 
-export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
-  const resolvedEpoch = epoch ?? undefined;
-  const [joint, loops, backtestSummary] = await Promise.all([
-    loadJointDataset(resolvedEpoch),
-    loadLoops(),
-    loadBacktestSummary(),
-  ]);
+let cachedFrontierPayload: {
+  cacheKey: string;
+  payload: Awaited<ReturnType<typeof buildFrontierPayload>>;
+} | null = null;
 
-  if (!joint) {
-    return {
-      ready: false as const,
-      epoch: resolvedEpoch ?? 'v7',
-      availableEpochs: [] as DatasetEpoch[],
-      bayesianRun: null,
-      loops: loops?.loops ?? null,
-      backtestSummary: null,
-    };
-  }
-
+async function buildFrontierPayload(
+  joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>,
+  loops: Awaited<ReturnType<typeof loadLoops>>,
+  backtestSummary: Awaited<ReturnType<typeof loadBacktestSummary>>,
+) {
   const records = joint.summaryRecords;
   const index = buildLandscapeIndex(records);
   const stdEligible = records.filter(
@@ -159,6 +150,44 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
     initialDetails,
     keyDiscoveries: latestLoop?.keyDiscoveries ?? [],
   };
+}
+
+export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
+  const resolvedEpoch = epoch ?? undefined;
+  const [joint, loops, backtestSummary] = await Promise.all([
+    loadJointDataset(resolvedEpoch),
+    loadLoops(),
+    loadBacktestSummary(),
+  ]);
+
+  if (!joint) {
+    return {
+      ready: false as const,
+      epoch: resolvedEpoch ?? 'v7',
+      availableEpochs: [] as DatasetEpoch[],
+      bayesianRun: null,
+      loops: loops?.loops ?? null,
+      backtestSummary: null,
+    };
+  }
+
+  const cqrRuntime = getLoadedCqrRuntimeModel();
+  const cacheKey = [
+    joint.epoch,
+    joint.mtimeIso,
+    joint.dataset.generatedAt,
+    joint.summaryRecords.length,
+    loops?.mtimeIso ?? 'none',
+    cqrRuntime?.corpusSize ?? 0,
+  ].join('|');
+
+  if (cachedFrontierPayload && cachedFrontierPayload.cacheKey === cacheKey) {
+    return cachedFrontierPayload.payload;
+  }
+
+  const payload = await buildFrontierPayload(joint, loops, backtestSummary);
+  cachedFrontierPayload = { cacheKey, payload };
+  return payload;
 }
 
 export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
