@@ -28,6 +28,15 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
       Array.isArray(manifest.datasets) &&
       manifest.datasets.length,
   ).toBeGreaterThan(0);
+  expect(
+    typeof manifest === 'object' &&
+      manifest !== null &&
+      'screens' in manifest &&
+      typeof manifest.screens === 'object' &&
+      manifest.screens !== null &&
+      'roles' in manifest.screens &&
+      'frontier' in manifest.screens,
+  ).toBe(true);
 
   // 2. Frontier Command Deck (/) — tree-shaken ECharts scatter + preloaded ConfigDossier
   await page.goto('/');
@@ -38,7 +47,11 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   await expect(dossier.getByText('Recalibrated BGG')).toBeVisible();
   await expect(dossier.getByText('CQR 90% · P(≥7.50)')).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Recal. BGG' })).toBeVisible();
-  await expect(page.getByRole('columnheader', { name: 'CQR 80%' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'P(≥7.5)' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Unadj' })).toHaveCount(0);
+  await expect(page.getByRole('columnheader', { name: 'CQR 80%' })).toHaveCount(0);
+  await expect(page.getByRole('columnheader', { name: 'Dodges' })).toHaveCount(0);
+  await expect(page.getByRole('columnheader', { name: 'Stakes' })).toHaveCount(0);
 
   const frontierCanvas = page.locator('canvas').first();
   await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
