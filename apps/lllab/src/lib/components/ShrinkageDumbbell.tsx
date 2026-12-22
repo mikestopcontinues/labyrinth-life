@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import type { PeakEntry } from '~/lib/domain/landscape';
+import { classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
 import styles from './ShrinkageDumbbell.module.css';
 
 export interface ShrinkageDumbbellProps {
@@ -54,9 +54,6 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                   <Show when={entry.isGlobal} fallback={<span class="mark-tag">Peak</span>}>
                     <span class="mark-tag mark-tag-select">Global</span>
                   </Show>
-                  <Show when={entry.unconfirmed}>
-                    <span class="mark-tag mark-tag-caution">Low sample</span>
-                  </Show>
                   <Show when={r.tags.length > 0}>
                     <span class={`${styles.tagTxt} mono`}>{r.tags.join(' ')}</span>
                   </Show>
@@ -80,7 +77,20 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                 />
               </div>
 
-              <span class={cx('num', styles.dbN, entry.unconfirmed && styles.isLow)}>
+              <span class={`num ${styles.dbN}`}>
+                <Show when={entry.unconfirmed || classifyConfidence(r) !== 'confident'}>
+                  <span
+                    class="low-conf-mark"
+                    title={
+                      classifyConfidence(r) === 'estimated'
+                        ? 'Low confidence (predicted, 0 games tested)'
+                        : `Low confidence (${r.ai.avgN} games tested)`
+                    }
+                    aria-label="Low confidence"
+                  >
+                    ⊙
+                  </span>{' '}
+                </Show>
                 {r.ai.avgN}
               </span>
               <span class={`num ${styles.dbVals}`}>

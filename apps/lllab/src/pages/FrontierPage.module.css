@@ -60,39 +60,13 @@
   border-right: 0;
 }
 
-.lowerGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
 .tblScroll {
   overflow-x: auto;
-}
-
-.lowN {
-  color: var(--accent-caution);
-  font-weight: 600;
 }
 
 .okTxt {
   font-size: 10.5px;
   color: var(--ink-muted);
-}
-
-.discList {
-  margin: 0;
-  padding: 14px 18px 10px 32px;
-  display: grid;
-  gap: 10px;
-  font-size: 12.5px;
-  line-height: 1.48;
-}
-
-.discFoot {
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 .emptyPlate {
@@ -140,10 +114,6 @@
 }
 
 @media (max-width: 1080px) {
-  .lowerGrid {
-    grid-template-columns: 1fr;
-  }
-
   .editorialLead {
     flex-direction: column;
     align-items: flex-start;

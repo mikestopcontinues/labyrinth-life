@@ -461,36 +461,18 @@ export default function FrontierPage() {
               </div>
             </section>
 
-            <div class={styles.lowerGrid}>
-              <section class="plate">
-                <PlateHeader
-                  number="#03"
-                  title="Sample-size adjustment separates sturdy 180-game winners from lucky spikes"
-                  caption="Top local peaks (beating every tested single-rule swap on adjusted AI score)"
-                />
-                <ShrinkageDumbbell
-                  peaks={d().peaks}
-                  selectedKey={selectedRecord()?.key ?? ''}
-                  onSelect={setSelectedKey}
-                />
-              </section>
-
-              <section class="plate">
-                <PlateHeader
-                  number={`Loop ${d().meta.latestLoopNumber}`}
-                  title={`Key takeaways feeding Loop ${d().meta.latestLoopNumber + 1}`}
-                  caption={d().meta.latestLoopName ?? undefined}
-                />
-                <ul class={styles.discList}>
-                  <For each={d().keyDiscoveries}>{(item) => <li>{item}</li>}</For>
-                </ul>
-                <div class={styles.discFoot}>
-                  <a href={paths.loops()} class="btn">
-                    View full progress log
-                  </a>
-                </div>
-              </section>
-            </div>
+            <section class="plate">
+              <PlateHeader
+                number="#03"
+                title="Sample-size adjustment separates sturdy 180-game winners from lucky spikes"
+                caption="Top local peaks (beating every tested single-rule swap on adjusted AI score)"
+              />
+              <ShrinkageDumbbell
+                peaks={d().peaks}
+                selectedKey={selectedRecord()?.key ?? ''}
+                onSelect={setSelectedKey}
+              />
+            </section>
           </div>
         );
       }}

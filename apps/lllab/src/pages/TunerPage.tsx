@@ -591,6 +591,7 @@ export default function TunerPage() {
               detail={detailFor(rec().key)}
               baselineDetail={detailFor(baselineRecord()?.key)}
               onPin={togglePin}
+              wide
             />
           </div>
 
