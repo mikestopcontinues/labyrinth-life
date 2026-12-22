@@ -56,6 +56,7 @@ impl<'a> SeatAgent<'a> {
 }
 
 pub struct ArenaMatchResult {
+    pub games: usize,
     pub win_rates: Vec<f32>,
     /// Physical seat win rates (`seat 0 .. N-1`, NOT un-rotated by agent index!).
     pub physical_seat_win_rates: Vec<f32>,
@@ -496,6 +497,7 @@ impl ArenaMatchAccumulator {
         };
 
         ArenaMatchResult {
+            games: self.games,
             win_rates: self.total_wins.iter().map(|&w| w / denom).collect(),
             physical_seat_win_rates: self.total_phys_wins.iter().map(|&w| w / denom).collect(),
             avg_rank_scores: self.total_ranks.iter().map(|&r| r / denom).collect(),

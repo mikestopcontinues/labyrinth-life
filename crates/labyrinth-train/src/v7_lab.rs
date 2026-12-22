@@ -288,7 +288,8 @@ pub(crate) fn build_v7_lab_row(
         .iter()
         .map(|&w| (w - fair).abs())
         .fold(0.0f32, f32::max);
-    let null_seat_se = (fair * (1.0 - fair) / (games.max(1) as f32)).sqrt();
+    let sym_n = if r_sym.games > 0 { r_sym.games } else { games };
+    let null_seat_se = (fair * (1.0 - fair) / (sym_n.max(1) as f32)).sqrt();
     let shrunk_seat_skew = (max_seat_skew - null_seat_se).max(0.0);
 
     // 16-Power health metrics
@@ -717,7 +718,7 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     out
 }
 
-pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
+pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig, String> {
     let mut r = RulesetConfig::canonical();
     r.match_points = 3;
     r.board_modify_scope = BoardModifyScope::AnyBoard;
@@ -725,7 +726,7 @@ pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         "move-first" => TurnOrderMode::MoveThenPlay,
         "play-move-power" => TurnOrderMode::PlayMovePower,
         "choice" => TurnOrderMode::ChoicePerTurn,
-        other => panic!("unknown turn_order: {other}"),
+        other => return Err(format!("unknown turn_order: {other}")),
     };
     match axes.hazards.as_str() {
         "canonical" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = 0; }
@@ -736,75 +737,75 @@ pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
         "mismatch-void" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = -1; }
         "void-only" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = -1; }
         "zero-stakes" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = 0; }
-        other => panic!("unknown hazards: {other}"),
+        other => return Err(format!("unknown hazards: {other}")),
     }
     r.void_behavior = match axes.void_rule.as_str() {
         "optional-swap" => VoidBehavior::OptionalSwap,
         "auto-replace" => VoidBehavior::ReplaceGoal,
-        other => panic!("unknown void_rule: {other}"),
+        other => return Err(format!("unknown void_rule: {other}")),
     };
     r.hazard_move_mode = match axes.hazard_move.as_str() {
         "ricochet" => HazardMoveMode::Ricochet,
         "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
         "stop" => HazardMoveMode::StopOnHazard,
-        other => panic!("unknown hazard_move: {other}"),
+        other => return Err(format!("unknown hazard_move: {other}")),
     };
     r.luck_mode = match axes.luck.as_str() {
         "draw2-keep3" => LuckMode::Draw2Keep3,
         "draw3-keep3" => LuckMode::Draw3Keep3,
         "replace-hand" => LuckMode::DiscardAndDraw,
-        other => panic!("unknown luck: {other}"),
+        other => return Err(format!("unknown luck: {other}")),
     };
-    let parse_sanctuary_mode = |m: &str| -> SanctuaryMode {
+    let parse_sanctuary_mode = |m: &str| -> Result<SanctuaryMode, String> {
         match m {
-            "perim-only" => SanctuaryMode::PerimeterOnly,
-            "perim-inhab" => SanctuaryMode::PerimeterAndInhabitants,
-            "self-and-perim" => SanctuaryMode::SelfAndPerimeter,
-            "self-only" => SanctuaryMode::SelfOnly,
-            "self-or-perim" => SanctuaryMode::SelfOrPerimeter,
-            other => panic!("unknown sanctuary_mode: {other}"),
+            "perim-only" => Ok(SanctuaryMode::PerimeterOnly),
+            "perim-inhab" => Ok(SanctuaryMode::PerimeterAndInhabitants),
+            "self-and-perim" => Ok(SanctuaryMode::SelfAndPerimeter),
+            "self-only" => Ok(SanctuaryMode::SelfOnly),
+            "self-or-perim" => Ok(SanctuaryMode::SelfOrPerimeter),
+            other => Err(format!("unknown sanctuary_mode: {other}")),
         }
     };
     match axes.sanctuary_slot.as_str() {
         "know-how" => {
-            assert!(
-                axes.sanctuary_mode != "none",
-                "sanctuary_slot=know-how requires a non-none sanctuary_mode"
-            );
-            assert!(
-                axes.know_how_override.is_empty(),
-                "sanctuary_slot=know-how cannot set know_how_override={}",
-                axes.know_how_override
-            );
+            if axes.sanctuary_mode == "none" {
+                return Err("sanctuary_slot=know-how requires a non-none sanctuary_mode".to_owned());
+            }
+            if !axes.know_how_override.is_empty() {
+                return Err(format!(
+                    "sanctuary_slot=know-how cannot set know_how_override={}",
+                    axes.know_how_override
+                ));
+            }
             r.know_how_mode = KnowHowMode::Sanctuary;
-            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode);
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
         }
         "deviance" => {
-            assert!(
-                axes.sanctuary_mode != "none",
-                "sanctuary_slot=deviance requires a non-none sanctuary_mode"
-            );
+            if axes.sanctuary_mode == "none" {
+                return Err("sanctuary_slot=deviance requires a non-none sanctuary_mode".to_owned());
+            }
             r.deviance_mode = DevianceMode::Sanctuary;
             r.know_how_mode = match axes.know_how_override.as_str() {
                 "remove-only" => KnowHowMode::RemoveOnly,
                 "" | "remove-and-draw" => KnowHowMode::RemoveAndDraw,
-                other => panic!("unknown know_how_override for deviance slot: {other}"),
+                other => return Err(format!("unknown know_how_override for deviance slot: {other}")),
             };
-            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode);
+            r.sanctuary_mode = parse_sanctuary_mode(&axes.sanctuary_mode)?;
         }
         "none" => {
-            assert!(
-                axes.sanctuary_mode == "none",
-                "sanctuary_slot=none requires sanctuary_mode=none, got {}",
-                axes.sanctuary_mode
-            );
+            if axes.sanctuary_mode != "none" {
+                return Err(format!(
+                    "sanctuary_slot=none requires sanctuary_mode=none, got {}",
+                    axes.sanctuary_mode
+                ));
+            }
             r.know_how_mode = match axes.know_how_override.as_str() {
                 "" | "remove-only" => KnowHowMode::RemoveOnly,
                 "remove-and-draw" => KnowHowMode::RemoveAndDraw,
-                other => panic!("unknown know_how_override for none slot: {other}"),
+                other => return Err(format!("unknown know_how_override for none slot: {other}")),
             };
         }
-        other => panic!("unknown sanctuary_slot: {other}"),
+        other => return Err(format!("unknown sanctuary_slot: {other}")),
     }
     match axes.command.as_str() {
         "canon5" => {
@@ -839,14 +840,14 @@ pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
             r.command_mode = CommandMode::PositionalOnly;
             r.command_steps = 5;
         }
-        other => panic!("unknown command: {other}"),
+        other => return Err(format!("unknown command: {other}")),
     }
     match axes.deck_exhaustion.as_str() {
         "" | "reshuffle" | "reshuffle-sd" => {}
         "no-reshuffle-sd" => {
             r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
         }
-        other => panic!("unknown deck_exhaustion: {other}"),
+        other => return Err(format!("unknown deck_exhaustion: {other}")),
     }
     match axes.board.as_str() {
         "open" => {}
@@ -865,9 +866,13 @@ pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
             r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
             r.playmat_rim_mode = PlaymatRimMode::NoLoops;
         }
-        other => panic!("unknown board: {other}"),
+        other => return Err(format!("unknown board: {other}")),
     }
-    r
+    Ok(r)
+}
+
+pub(crate) fn build_ruleset_from_axes(axes: &V7Axes) -> RulesetConfig {
+    try_build_ruleset_from_axes(axes).unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {

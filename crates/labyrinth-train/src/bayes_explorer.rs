@@ -20,7 +20,7 @@ use crate::bayes_surrogate::{
     cokriging_update_5p, compute_hypervolume, effective_deck_exhaustion, eval_feature_sparse,
     eval_feature_sparse_for_cell, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
     fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
-    predict_ridge_sparse, quad_form_sparse, quantile, resolve_targets, row_to_metrics,
+    cell_to_metrics, predict_ridge_sparse, quad_form_sparse, quantile, resolve_targets,
     sampling_se_for_metric, score_cell_ai, semantic_cell_key, sherman_morrison_update,
 };
 use crate::bayes_worker::{
@@ -31,7 +31,7 @@ use crate::trainer::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,8 +393,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     // Semantic WAL lookup: reuses cells across overlapping target ladders & config edits.
     // Compares total measured games across (sym, ec, cp) + pol0 tie-breaker so a Sym-only scout
     // can NEVER overwrite a richer full-skill cell!
-    let mut measured: HashMap<String, CellOutput> = HashMap::new();
-    let record_cell = |map: &mut HashMap<String, CellOutput>, c: CellOutput| {
+    let mut measured: BTreeMap<String, CellOutput> = BTreeMap::new();
+    let record_cell = |map: &mut BTreeMap<String, CellOutput>, c: CellOutput| {
         let sk = semantic_cell_key(&c.row.axes, c.row.players, c.row.target);
         let replace = map.get(&sk).is_none_or(|prev| {
             (cell_total_measured_games(&c), c.uncertainty.pol0_games)
@@ -555,7 +555,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         sweep_cfg: &SweepConfig,
         space: &CartesianSpace,
         board_weights: &HashMap<BoardId, f64>,
-        measured: &HashMap<String, CellOutput>,
+        measured: &BTreeMap<String, CellOutput>,
         carry_over_by_board: &mut HashMap<BoardId, Vec<String>>,
         cohort_deck: &AvatarCohortDeck,
         cohort_ids: &[String],
@@ -765,7 +765,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 } else {
                     eval_feature_sparse_for_cell(fp, ax, p, h.row.target, None)
                 };
-                let mut m = row_to_metrics(&h.row);
+                let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
                 // Apply unbiased paired-CRN `pol0` MFMC + CRN deal-effect centering WITHOUT intermediate clamping
                 // so WLS ridge inputs remain strictly unbiased (clamping happens only on posterior predictions).
                 let (t_adj, t_sc) = adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
@@ -956,7 +956,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let obs_m_by_p: [Option<([f64; NUM_METRICS], [f64; 4])>; 5] =
                     std::array::from_fn(|pi| {
                         hits[pi].map(|h| {
-                            let mut m = row_to_metrics(&h.row);
+                            let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
                             let (t_adj, t_sc) =
                                 adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
                             let (sd_adj, sd_sc) =
@@ -2457,9 +2457,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         total_games = resp.total_games_run;
         total_leaves = resp.total_leaves_run;
         last_evals_per_sec = resp.evals_per_sec;
-        if resp.wall_sec > 0.0 {
-            last_games_per_sec = (resp.games_run as f64) / resp.wall_sec;
-        }
+        last_games_per_sec = resp.games_per_sec;
         for c in resp.cells {
             record_cell(&mut measured, c);
         }
@@ -2522,7 +2520,7 @@ fn build_batch_from_plan(
     sweep_cfg: &SweepConfig,
     space: &CartesianSpace,
     board_weights: &HashMap<BoardId, f64>,
-    measured: &HashMap<String, CellOutput>,
+    measured: &BTreeMap<String, CellOutput>,
     in_flight_sem_keys: &HashSet<String>,
 ) -> BuiltBatch {
     let mut rng = Mulberry32::new(

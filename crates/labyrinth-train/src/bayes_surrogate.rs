@@ -804,6 +804,44 @@ impl CartesianSpace {
             return Err("SweepConfig has an empty required axis".to_owned());
         }
 
+        // Fail closed at the config boundary: validate every axis string upfront so an invalid
+        // Sweep Designer edit is cleanly rejected by `maybe_reload` instead of panicking downstream!
+        for t in &turns {
+            if !matches!(t.as_str(), "move-first" | "play-move-power" | "choice") {
+                return Err(format!("unknown turn_order: {t}"));
+            }
+        }
+        for h in &hmoves {
+            if !matches!(h.as_str(), "ricochet" | "ricochet-walls-stop-void" | "stop") {
+                return Err(format!("unknown hazard_move: {h}"));
+            }
+        }
+        for l in &lucks {
+            if !matches!(l.as_str(), "draw2-keep3" | "draw3-keep3" | "replace-hand") {
+                return Err(format!("unknown luck: {l}"));
+            }
+        }
+        for c in &cmds {
+            if !matches!(
+                c.as_str(),
+                "canon5"
+                    | "canon3"
+                    | "pos3"
+                    | "pos5"
+                    | "target5"
+                    | "target3"
+                    | "target-pos3"
+                    | "target-pos5"
+            ) {
+                return Err(format!("unknown command: {c}"));
+            }
+        }
+        for d in &sweep_cfg.axes.deck_exhaustion {
+            if !matches!(d.as_str(), "" | "reshuffle" | "reshuffle-sd" | "no-reshuffle-sd") {
+                return Err(format!("unknown deck_exhaustion: {d}"));
+            }
+        }
+
         let mut ladder_catalog: HashMap<&str, &TargetLadderOption> = HashMap::new();
         for l in &sweep_cfg.target_ladders {
             ladder_catalog.insert(l.id.as_str(), l);
@@ -823,7 +861,23 @@ impl CartesianSpace {
         let mut hazard_void_pairs = Vec::new();
         let mut hv_map = HashMap::new();
         for hazards in dedup_strings(&sweep_cfg.axes.hazards) {
+            if !matches!(
+                hazards.as_str(),
+                "canonical"
+                    | "all-three"
+                    | "mismatch-only"
+                    | "physical-only"
+                    | "dead-end-only"
+                    | "mismatch-void"
+                    | "void-only"
+                    | "zero-stakes"
+            ) {
+                return Err(format!("unknown hazards: {hazards}"));
+            }
             for void_rule in dedup_strings(&sweep_cfg.axes.void_rule) {
+                if !matches!(void_rule.as_str(), "optional-swap" | "auto-replace") {
+                    return Err(format!("unknown void_rule: {void_rule}"));
+                }
                 let coherent = !(void_rule == "optional-swap" && is_zero_void_hazard(&hazards));
                 if sweep_cfg.constraints.require_coherent && !coherent {
                     continue;
@@ -853,6 +907,19 @@ impl CartesianSpace {
         } else {
             dedup_strings(&sweep_cfg.axes.know_how_override)
         };
+        for sm in &sm_list {
+            if !matches!(
+                sm.as_str(),
+                "perim-only" | "perim-inhab" | "self-and-perim" | "self-only" | "self-or-perim"
+            ) {
+                return Err(format!("unknown sanctuary_mode: {sm}"));
+            }
+        }
+        for kh in &kh_list {
+            if !matches!(kh.as_str(), "" | "remove-only" | "remove-and-draw") {
+                return Err(format!("unknown know_how_override: {kh}"));
+            }
+        }
         let sm_slug = |m: &str| match m {
             "perim-only" => "po",
             "perim-inhab" => "pi",
@@ -904,6 +971,8 @@ impl CartesianSpace {
                         });
                     }
                 }
+            } else {
+                return Err(format!("unknown sanctuary_slot: {slot}"));
             }
         }
         if sk_combos.is_empty() {
@@ -1654,10 +1723,18 @@ pub const METRIC_DEFAULTS: [f64; NUM_METRICS] = [
     0.05, 1.6, 0.05, 0.05, 0.05, 0.05,
 ];
 
+/// Converts a measured cell row into the 22-metric surrogate vector, shrinking binomial
+/// `max_seat_skew` using the exact `sym_games` denominator (critical under Phase 3 Neyman
+/// tapering where `ec_games > sym_games`).
 #[must_use]
-pub fn row_to_metrics(r: &V7LabRow) -> [f64; NUM_METRICS] {
+pub fn cell_to_metrics(r: &V7LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
     let fair = 1.0 / (r.players as f64);
-    let null_seat_se = ((fair * (1.0 - fair)) / (r.games_per_match.max(1) as f64)).sqrt();
+    let sym_n = if sym_games > 0 {
+        sym_games
+    } else {
+        r.games_per_match
+    };
+    let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt();
     [
         f64::from(r.exp_minus_clb_rank),
         f64::from(r.clb_minus_pol_rank),
@@ -1682,6 +1759,11 @@ pub fn row_to_metrics(r: &V7LabRow) -> [f64; NUM_METRICS] {
         f64::from(r.avg_dead_ends),
         f64::from(r.avg_voids),
     ]
+}
+
+#[must_use]
+pub fn row_to_metrics(r: &V7LabRow) -> [f64; NUM_METRICS] {
+    cell_to_metrics(r, r.games_per_match)
 }
 
 /// Smooth conjugate Empirical-Bayes block SE (`nu0 = 3.0`) eliminating the discontinuous

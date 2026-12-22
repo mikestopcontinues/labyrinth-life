@@ -980,15 +980,15 @@ fn sticky_server_loop(
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_DISPATCH_MAX_B: usize = 1024;
+const METAL_DISPATCH_MAX_B: usize = 2048;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_DISPATCH_MAX_T: usize = 24_576;
+const METAL_DISPATCH_MAX_T: usize = 32_768;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_IMMEDIATE_B: usize = 512;
+const METAL_IMMEDIATE_B: usize = 1024;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_OVERLAP_MIN_B: usize = 96;
+const METAL_OVERLAP_MIN_B: usize = 512;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_COALESCE_US: u64 = 350;
+const METAL_COALESCE_US: u64 = 600;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct PendingMetalBatch {
@@ -1196,7 +1196,7 @@ fn native_metal_server_loop(
             // Double-buffered overlap: if enough work is already queued, commit the opposite
             // Metal slot BEFORE waiting on `prev` so GPU never goes idle between batches!
             let live = metrics.active_fibers.load(Ordering::Relaxed);
-            let overlap_thresh = METAL_OVERLAP_MIN_B.min((live / 2).max(1));
+            let overlap_thresh = METAL_OVERLAP_MIN_B.min((live / 3).max(1));
             if queue.len() >= overlap_thresh || shutting_down {
                 let next_slot = 1 - prev.slot_idx;
                 let batch = pop_metal_batch(&mut queue);
@@ -1458,7 +1458,7 @@ fn noop_waker() -> Waker {
 
 type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;
 
-const WORKER_FLUSH_CHUNK: usize = 64;
+const WORKER_FLUSH_CHUNK: usize = 128;
 
 fn flush_worker_pending(
     collector: &Rc<RefCell<BankCollector>>,
