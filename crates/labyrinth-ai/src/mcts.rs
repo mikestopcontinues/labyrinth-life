@@ -1,5 +1,5 @@
 use crate::encoder::{
-    encode_state_and_actions, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
+    encode_state_and_actions_legal, get_candidate_actions, ACTION_DIM, MAX_PLAYERS, STATE_DIM,
 };
 use crate::fast_net::FastNet;
 use core::future::Future;
@@ -929,7 +929,7 @@ async fn simulate_puct_batch_async<E: AsyncLeafEvaluator>(
 
         for &leaf_idx in &unique_leaves {
             let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let (sf, af) = encode_state_and_actions(&nodes[leaf_idx].state, &cand);
+            let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
             state_feats.push(sf);
             cand_lists.push(cand);
             action_vecs.push(af);
@@ -1063,7 +1063,7 @@ async fn simulate_from_child_async<E: AsyncLeafEvaluator>(
             return;
         };
         let cand = get_candidate_actions(&nodes[curr].state, rng_state);
-        let (sf, af) = encode_state_and_actions(&nodes[curr].state, &cand);
+        let (sf, af) = encode_state_and_actions_legal(&nodes[curr].state, &cand);
         let (ev, logits, priors) = eval
             .eval_batch_owned(vec![sf], vec![af], n)
             .await
@@ -1174,7 +1174,7 @@ async fn simulate_batch_from_children_async<E: AsyncLeafEvaluator>(
 
         for &leaf_idx in &unique_leaves {
             let cand = get_candidate_actions(&nodes[leaf_idx].state, rng_state);
-            let (sf, af) = encode_state_and_actions(&nodes[leaf_idx].state, &cand);
+            let (sf, af) = encode_state_and_actions_legal(&nodes[leaf_idx].state, &cand);
             state_feats.push(sf);
             cand_lists.push(cand);
             action_vecs.push(af);
@@ -1770,7 +1770,7 @@ pub async fn run_mcts_with_session_async<E: AsyncLeafEvaluator>(
                 };
             }
 
-            let (sf, af) = encode_state_and_actions(root_state, &root_actions);
+            let (sf, af) = encode_state_and_actions_legal(root_state, &root_actions);
             let (ev, logits, priors, saved_sf, saved_af) = if cfg.record_features {
                 let root_s_arr = [sf];
                 let root_a_arr = [af.as_slice()];

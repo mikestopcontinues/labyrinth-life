@@ -1064,7 +1064,7 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
 #[test]
 #[ignore = "manual CPU per-leaf micro-profiler"]
 fn profile_cpu_mcts_leaf_breakdown() {
-    use labyrinth_ai::encoder::{encode_state_and_actions, get_candidate_actions};
+    use labyrinth_ai::encoder::{encode_state_and_actions_legal, get_candidate_actions};
     use labyrinth_rules::engine::{apply_action_mut, create_game};
     use labyrinth_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
     use std::time::Instant;
@@ -1103,7 +1103,7 @@ fn profile_cpu_mcts_leaf_breakdown() {
             }
 
             let t1 = Instant::now();
-            let (_sf, af) = encode_state_and_actions(&st, &cands);
+            let (_sf, af) = encode_state_and_actions_legal(&st, &cands);
             let dt_e = t1.elapsed().as_nanos();
             ns_encode += dt_e;
             if is_pc {
@@ -1141,7 +1141,7 @@ fn profile_cpu_mcts_leaf_breakdown() {
 
 #[test]
 fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
-    use labyrinth_ai::encoder::{encode_actions, get_candidate_actions};
+    use labyrinth_ai::encoder::{encode_actions, encode_actions_legal, get_candidate_actions};
     use labyrinth_ai::heuristic::{
         count_board_goal_matches, evaluate_move_outlook, measure_safe_runway,
         opponent_threat_weight,
@@ -1184,6 +1184,29 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
         r.overdrive_mode = OverdriveMode::BonusMatchPoint;
         configs.push((3usize, r));
     }
+    {
+        let mut r = RulesetConfig::canonical();
+        r.match_points = 3;
+        r.deadlock_mode = DeadlockMode::DrawTie;
+        r.turn_order_mode = TurnOrderMode::PlayMovePower;
+        r.know_how_mode = KnowHowMode::RemoveAndDraw;
+        r.infinite_playmat = true;
+        r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+        r.playmat_rim_mode = labyrinth_rules::types::PlaymatRimMode::Half9Loops;
+        configs.push((4usize, r));
+    }
+    {
+        let mut r = RulesetConfig::canonical();
+        r.match_points = 3;
+        r.mismatch_points = 0;
+        r.void_points = -1;
+        r.deadlock_mode = DeadlockMode::DrawTie;
+        r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+        r.deviance_mode = labyrinth_rules::types::DevianceMode::Sanctuary;
+        r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
+        r.know_how_mode = KnowHowMode::RemoveAndDraw;
+        configs.push((2usize, r));
+    }
 
     let mut checked_actions = 0usize;
     let mut rng = 0x9182_7364u32;
@@ -1199,8 +1222,14 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                 }
                 let actor_id = get_acting_player_index(&state).expect("actor");
                 let ai = actor_id as usize;
-                let mut actions = get_candidate_actions(&state, &mut rng);
-                // Also inject intentionally ILLEGAL actions to test public-API parity!
+                let legal_actions = get_candidate_actions(&state, &mut rng);
+                let enc_legal = encode_actions_legal(&state, &legal_actions);
+                // Also inject intentionally ILLEGAL actions (including out-of-range rotation=7,
+                // inhabited coords, self-swaps, and unreachable Stealth) to test public-API parity!
+                let mut actions = legal_actions.clone();
+                let my_coord = state.players[ai]
+                    .explorer
+                    .map_or(labyrinth_rules::types::HexCoord::ORIGIN, |e| e.pos.coord);
                 actions.push(GameAction::DiscardHandCard { card_id: 1 });
                 actions.push(GameAction::PowerCuriosity {
                     facing: Facing::In,
@@ -1215,10 +1244,39 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                 actions.push(GameAction::PowerCommand {
                     target_player_id: ((ai + 1) % np) as u8,
                 });
+                actions.push(GameAction::PowerLogic {
+                    coord: my_coord,
+                    rotation: 7,
+                });
+                actions.push(GameAction::PowerDeviance {
+                    coord_a: my_coord,
+                    coord_b: my_coord,
+                    rotation_a: 7,
+                    rotation_b: 0,
+                });
+                actions.push(GameAction::PowerKnowHow { coord: my_coord });
+                actions.push(GameAction::PlayCard {
+                    card_id: 1,
+                    coord: my_coord,
+                    rotation: 7,
+                });
 
-                let enc = encode_actions(&state, &actions);
+                let enc_pub = encode_actions(&state, &actions);
+                // Verify legal fast-path encoder matches public safe encoder bit-for-bit on ALL legal actions!
+                for (li, (a_leg, a_pub)) in enc_legal.iter().zip(enc_pub.iter()).enumerate() {
+                    for d in 0..labyrinth_ai::encoder::ACTION_DIM {
+                        assert!(
+                            (a_leg[d] - a_pub[d]).abs() <= 1e-6,
+                            "encode_actions_legal vs encode_actions drift at cfg={ci} g={gi} act={:?} dim={d}: {} vs {}",
+                            legal_actions[li],
+                            a_leg[d],
+                            a_pub[d]
+                        );
+                    }
+                }
+                let enc = enc_pub;
                 let steps = state.ruleset.steps_per_move;
-                let target = state.target_points.max(1) as f32;
+                let target = state.effective_target_points().max(1) as f32;
                 let mut scores_before = [0i16; 6];
                 let mut outlook_before = [0.0f32; 6];
                 let mut runway_before = [0.0f32; 6];
@@ -1267,6 +1325,12 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                             | GameAction::DiscardHandCard { .. }
                             | GameAction::PowerCuriosity { .. }
                             | GameAction::PowerCharm { .. }
+                            | GameAction::PowerLogic { .. }
+                            | GameAction::PowerBrawn { .. }
+                            | GameAction::PowerDeviance { .. }
+                            | GameAction::PowerKnowHow { .. }
+                            | GameAction::PowerCreativity { .. }
+                            | GameAction::PowerStealth { .. }
                     );
                     if !check_this {
                         continue;

@@ -609,16 +609,17 @@ pub fn is_board_connectivity_valid(
     }
 }
 
-pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
+/// Stack-friendly, unsorted variant of `get_candidate_placement_coords` for `PlacementFrontier`,
+/// avoiding both `HashSet<RandomState>` allocation and a redundant sort before proximity sorting.
+pub fn get_candidate_placement_coords_unsorted(
     board: &BoardMap,
-    inhabited: &HashSet<HexCoord, S>,
+    inhabited: &[HexCoord],
     board_radius_limit: Option<i16>,
 ) -> (Vec<HexCoord>, bool) {
     if board.is_empty() {
         return (vec![HexCoord::ORIGIN], false);
     }
 
-    // Fast stack bitset over the 24x24 BoardMap grid (9 * 64 = 576 bits) avoids BTreeSet node allocs!
     let mut seen_grid = [0u64; 9];
     let mut candidates = Vec::with_capacity(board.len().saturating_mul(2).max(8));
     let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
@@ -649,7 +650,6 @@ pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
     }
 
     if !candidates.is_empty() {
-        candidates.sort_unstable();
         return (candidates, false);
     }
 
@@ -671,6 +671,34 @@ pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
     }
 
     (Vec::new(), false)
+}
+
+pub fn get_candidate_placement_coords<S: std::hash::BuildHasher>(
+    board: &BoardMap,
+    inhabited: &HashSet<HexCoord, S>,
+    board_radius_limit: Option<i16>,
+) -> (Vec<HexCoord>, bool) {
+    let mut inh_buf = [HexCoord::ORIGIN; 6];
+    let mut inh_len = 0usize;
+    let mut overflow_inh = Vec::new();
+    for &c in inhabited {
+        if inh_len < 6 {
+            inh_buf[inh_len] = c;
+            inh_len += 1;
+        } else {
+            overflow_inh.push(c);
+        }
+    }
+    let (mut coords, is_sky) = if overflow_inh.is_empty() {
+        get_candidate_placement_coords_unsorted(board, &inh_buf[..inh_len], board_radius_limit)
+    } else {
+        overflow_inh.extend_from_slice(&inh_buf[..inh_len]);
+        get_candidate_placement_coords_unsorted(board, &overflow_inh, board_radius_limit)
+    };
+    if !is_sky && !coords.is_empty() {
+        coords.sort_unstable();
+    }
+    (coords, is_sky)
 }
 
 /// Computes all valid STEALTH shortcuts through unmarked white space adjacent to `start_pos`.

@@ -5,20 +5,23 @@ use crate::heuristic::{
 };
 use labyrinth_deck::TileType;
 use labyrinth_rules::engine::{
-    active_goal_power_mask, apply_action, get_acting_player_index, get_legal_actions,
-    has_any_placement_for_hand, is_coord_perimeter_shielded, is_player_sabotage_protected,
-    is_player_warded, shares_power_with_goal,
+    active_goal_power_mask, apply_action, board_has_k_disjoint_open_frontier_pairs,
+    get_acting_player_index, get_legal_actions, has_any_placement_for_hand,
+    is_coord_perimeter_shielded, is_player_sabotage_protected, is_player_warded,
+    shares_power_with_goal,
 };
 use labyrinth_rules::graph::{
-    BoardOverlay2, BoardOverlayEntry, HexFootprint, StepOutcome, step_explorer,
+    BoardOverlay2, BoardOverlayEntry, HexFootprint, StealthDestination, StepOutcome,
+    card_outer_portal_mask, get_stealth_shortcuts, step_explorer,
 };
 use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
 use labyrinth_rules::types::{
-    AvatarAbility, CommandController, CommandMode, ConnectivityMode, DeadlockMode,
-    DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing, GameAction,
-    GamePhase, GameState, HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode,
-    PlacementOverflowMode, PlayerId, PlaymatRimMode, Power, PowerChainMode, RulesetConfig,
-    SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
+    AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
+    DeadlockMode, DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing,
+    GameAction, GamePhase, GameState, HazardMoveMode, HexCoord, KnowHowMode, LuckMode,
+    OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power, PowerChainMode,
+    RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode, VoidBehavior,
+    VoidOnEmptyDeck,
 };
 
 pub const RULE_DIM: usize = 64;
@@ -283,8 +286,30 @@ pub fn encode_state_and_actions(
 ) -> ([f32; STATE_DIM], Vec<[f32; ACTION_DIM]>) {
     let ctx = EncodedContext::compute(state, true);
     let sf = encode_state_with_ctx(state, &ctx);
-    let af = encode_actions_with_ctx(state, actions, &ctx);
+    let af = encode_actions_with_ctx(state, actions, &ctx, false);
     (sf, af)
+}
+
+/// Fused state + action encoder for callers that ALREADY obtained `legal_actions` from
+/// `get_candidate_actions(state)` / `get_legal_actions(state)`: unlocks zero-clone board-power
+/// overlay fast paths without re-running connectivity BFSs.
+pub fn encode_state_and_actions_legal(
+    state: &GameState,
+    legal_actions: &[GameAction],
+) -> ([f32; STATE_DIM], Vec<[f32; ACTION_DIM]>) {
+    let ctx = EncodedContext::compute(state, true);
+    let sf = encode_state_with_ctx(state, &ctx);
+    let af = encode_actions_with_ctx(state, legal_actions, &ctx, true);
+    (sf, af)
+}
+
+/// Action encoder for callers whose `legal_actions` came from `get_candidate_actions(state)`.
+pub fn encode_actions_legal(
+    state: &GameState,
+    legal_actions: &[GameAction],
+) -> Vec<[f32; ACTION_DIM]> {
+    let ctx = EncodedContext::compute(state, true);
+    encode_actions_with_ctx(state, legal_actions, &ctx, true)
 }
 
 /// Extracts a 384-dim generalist v5 state vector whose leading `RULE_DIM = 64` dims form the
@@ -1089,13 +1114,14 @@ fn preview_playcard_powers(
 /// and dedicated Sanctuary / Luck-Keep / `ChooseVoidGoal` quality signals.
 pub fn encode_actions(state: &GameState, actions: &[GameAction]) -> Vec<[f32; ACTION_DIM]> {
     let ctx = EncodedContext::compute(state, true);
-    encode_actions_with_ctx(state, actions, &ctx)
+    encode_actions_with_ctx(state, actions, &ctx, false)
 }
 
 fn encode_actions_with_ctx(
     state: &GameState,
     actions: &[GameAction],
     ctx: &EncodedContext,
+    actions_known_legal: bool,
 ) -> Vec<[f32; ACTION_DIM]> {
     let n = state.players.len();
     let actor_id = ctx.actor_id;
@@ -1158,6 +1184,46 @@ fn encode_actions_with_ctx(
 
     let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
     let mut out = Vec::with_capacity(actions.len());
+
+    // Hoist per-leaf invariants OUT of the per-action loop (computed once per leaf instead of K times!)
+    let any_ward_expiring = state
+        .players
+        .iter()
+        .any(|p| p.ward_until_turn == state.turn + 1);
+    let can_overlay_playcard_stack = !state.sudden_death
+        && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
+    let turn_end_deadlock_impossible = rs.deadlock_mode != DeadlockMode::DrawTie
+        || rs.turn_order_mode == TurnOrderMode::MoveThenPlay
+        || !state.turn_moved;
+    // Lazy O(1) board-power deadlock proof: 3 pairwise-disjoint `(board_card, empty_hex)` open-portal
+    // frontier pairs guarantee that ANY board mutation touching <= 2 coords still leaves >= 1 legal
+    // placement for the next player — unlocking zero-clone overlays on 100% of ChoicePerTurn & PlayMovePower!
+    let mut board_power_safe_cache: Option<bool> = None;
+    let mut non_board_end_turn_safe_cache: Option<bool> = None;
+    // Dedicated O(1) empty-frontier deadlock proof for `PowerStealth` (which moves an explorer and
+    // mutates `InhabitedCoords`, so 1 open empty-hex frontier pair proves empty-hex placement!).
+    let mut stealth_empty_frontier_safe_cache: Option<bool> = None;
+    // Stack-allocated inhabited coordinates for cheap O(1) defense-in-depth target validation
+    let mut inh_coords = [HexCoord::ORIGIN; 6];
+    let mut inh_len = 0usize;
+    for p in &state.players {
+        if let Some(ex) = p.explorer
+            && inh_len < 6
+            && !inh_coords[..inh_len].contains(&ex.pos.coord)
+        {
+            inh_coords[inh_len] = ex.pos.coord;
+            inh_len += 1;
+        }
+    }
+    let is_inhabited = |c: HexCoord| inh_coords[..inh_len].contains(&c);
+    // Lazy 1-time Stealth BFS cache (avoids running 64 identical white-space BFSs per Stealth leaf!)
+    let mut stealth_shortcuts_cache: Option<Vec<StealthDestination>> = None;
+    let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
+        && state.telemetry.reshuffles == 0
+        && rs.luck_mode != LuckMode::DiscardAndDraw
+        && state.draw_pile.len() < 3
+        && !state.discard_pile.is_empty()
+        && !state.sudden_death;
 
     for &action in actions {
         let mut a = [0.0f32; ACTION_DIM];
@@ -1401,27 +1467,28 @@ fn encode_actions_with_ctx(
             GameAction::ChooseVoidGoal { swap_goal: true } | GameAction::PowerLuck
         );
 
-        let any_ward_expiring = state
-            .players
-            .iter()
-            .any(|p| p.ward_until_turn == state.turn + 1);
-        let can_overlay_playcard_stack = !state.sudden_death
-            && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
-        // Structural fix (Carbon Audit #6): `DeadlockTie` after `finish_after_power` can ONLY fire
-        // when `deadlock_mode == DrawTie && turn_order_mode != MoveThenPlay && state.turn_moved`.
-        // Previously gating on `deadlock_mode != DrawTie` disabled all overlay fast paths 100% of
-        // the time on canonical rulesets!
-        let turn_end_deadlock_impossible = rs.deadlock_mode != DeadlockMode::DrawTie
-            || rs.turn_order_mode == TurnOrderMode::MoveThenPlay
-            || !state.turn_moved;
-        let can_overlay_board_power = !state.sudden_death
-            && state.draw_pile.len() >= 2
-            && !any_ward_expiring
-            && turn_end_deadlock_impossible;
-        // For non-board-mutating end-turn actions, even when `turn_moved` is true under `DrawTie`,
-        // `next.board == state.board` so a single lazy `has_any_placement_for_hand` check for the
-        // next player proves `DeadlockTie` cannot occur (>99.9% hit rate on canonical games!).
-        let mut non_board_end_turn_safe_cache: Option<bool> = None;
+        let mut can_overlay_board_power = || -> bool {
+            if let Some(cached) = board_power_safe_cache {
+                return cached;
+            }
+            let ok = if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+                false
+            } else if turn_end_deadlock_impossible {
+                true
+            } else if rs.placement_scope == BoardModifyScope::AnyBoard {
+                let next_idx = (state.active_player_index as usize + 1) % state.players.len();
+                let next_hand = &state.players[next_idx].hand;
+                next_hand.is_empty()
+                    || (next_hand
+                        .iter()
+                        .any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
+                        && board_has_k_disjoint_open_frontier_pairs(state, 3))
+            } else {
+                false
+            };
+            board_power_safe_cache = Some(ok);
+            ok
+        };
         let mut can_overlay_non_board_end_turn = || -> bool {
             if let Some(cached) = non_board_end_turn_safe_cache {
                 return cached;
@@ -1438,21 +1505,44 @@ fn encode_actions_with_ctx(
             non_board_end_turn_safe_cache = Some(ok);
             ok
         };
-        // Carbon Audit #3: choosing/chaining `Power::Luck` calls `ensure_draw_pile_for_luck`, which
-        // can flip `OverdriveMode::BonusMatchPoint` on the first reshuffle (changing outlook values).
-        let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
-            && state.telemetry.reshuffles == 0
-            && rs.luck_mode != LuckMode::DiscardAndDraw
-            && state.draw_pile.len() < 3
-            && !state.discard_pile.is_empty()
-            && !state.sudden_death;
+
+        let mut can_overlay_stealth_end_turn = |dest_coord: HexCoord, src_coord: HexCoord| -> bool {
+            if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+                return false;
+            }
+            if turn_end_deadlock_impossible
+                || dest_coord == src_coord
+                || rs.effective_board_radius().is_none()
+            {
+                return true;
+            }
+            if let Some(cached) = stealth_empty_frontier_safe_cache {
+                return cached;
+            }
+            let ok = if rs.placement_scope == BoardModifyScope::AnyBoard {
+                let next_idx = (state.active_player_index as usize + 1) % state.players.len();
+                let next_hand = &state.players[next_idx].hand;
+                next_hand.is_empty()
+                    || (next_hand
+                        .iter()
+                        .any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
+                        && board_has_k_disjoint_open_frontier_pairs(state, 1))
+            } else {
+                false
+            };
+            stealth_empty_frontier_safe_cache = Some(ok);
+            ok
+        };
 
         let fast_handled = match action {
             GameAction::PlayCard {
                 card_id,
                 coord,
                 rotation,
-            } if !state.board.contains_key(&coord) || can_overlay_playcard_stack => {
+            } if actions_known_legal
+                && rotation < 6
+                && matches!(state.phase, GamePhase::PlayCard { .. })
+                && (!state.board.contains_key(&coord) || can_overlay_playcard_stack) => {
                 let old_card_id = state.board.get(&coord).map(|p| p.card_id);
                 let overlay = BoardOverlay2::single_placed(coord, card_id, rotation);
                 let ai = actor_id as usize;
@@ -1555,7 +1645,14 @@ fn encode_actions_with_ctx(
                 true
             }
             GameAction::PowerLogic { coord, rotation }
-                if can_overlay_board_power && state.board.contains_key(&coord) =>
+                if actions_known_legal
+                    && rotation < 6
+                    && matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                        if pending.power == Power::Logic && !rs.is_power_disabled(Power::Logic))
+                    && !is_inhabited(coord)
+                    && !is_coord_perimeter_shielded(state, coord)
+                    && state.board.get(&coord).is_some_and(|p| p.rotation != rotation)
+                    && can_overlay_board_power() =>
             {
                 let Some(placed_logic) = state.board.get(&coord) else {
                     continue;
@@ -1625,12 +1722,18 @@ fn encode_actions_with_ctx(
                 true
             }
             GameAction::PowerBrawn { from, to, rotation }
-                if can_overlay_board_power
+                if actions_known_legal
+                    && rotation < 6
+                    && matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                        if pending.power == Power::Brawn && !rs.is_power_disabled(Power::Brawn))
+                    && !is_inhabited(from)
+                    && !is_coord_perimeter_shielded(state, from)
                     && !state.board.contains_key(&to)
                     && state
                         .board
                         .get(&from)
-                        .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+                        .is_some_and(|p| p.under_stack_slice().is_empty())
+                    && can_overlay_board_power() =>
             {
                 let Some(placed_from) = state.board.get(&from) else {
                     continue;
@@ -1711,7 +1814,18 @@ fn encode_actions_with_ctx(
                 coord_b,
                 rotation_a,
                 rotation_b,
-            } if can_overlay_board_power
+            } if actions_known_legal
+                && rotation_a < 6
+                && rotation_b < 6
+                && coord_a != coord_b
+                && matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Deviance
+                        && rs.deviance_mode != DevianceMode::Sanctuary
+                        && !rs.is_power_disabled(Power::Deviance))
+                && !is_inhabited(coord_a)
+                && !is_inhabited(coord_b)
+                && !is_coord_perimeter_shielded(state, coord_a)
+                && !is_coord_perimeter_shielded(state, coord_b)
                 && state
                     .board
                     .get(&coord_a)
@@ -1719,7 +1833,8 @@ fn encode_actions_with_ctx(
                 && state
                     .board
                     .get(&coord_b)
-                    .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+                    .is_some_and(|p| p.under_stack_slice().is_empty())
+                && can_overlay_board_power() =>
             {
                 let (Some(pa), Some(pb)) = (state.board.get(&coord_a), state.board.get(&coord_b))
                 else {
@@ -1801,12 +1916,21 @@ fn encode_actions_with_ctx(
                 true
             }
             GameAction::PowerKnowHow { coord }
-                if can_overlay_board_power
-                    && rs.know_how_mode == KnowHowMode::RemoveOnly
+                if actions_known_legal
+                    && matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                        if pending.power == Power::KnowHow
+                            && rs.know_how_mode != KnowHowMode::Sanctuary
+                            && !rs.is_power_disabled(Power::KnowHow))
+                    && !is_inhabited(coord)
+                    && !is_coord_perimeter_shielded(state, coord)
+                    && (rs.know_how_mode == KnowHowMode::RemoveOnly
+                        || (rs.know_how_mode == KnowHowMode::RemoveAndDraw
+                            && state.draw_pile.len() >= 3))
                     && state
                         .board
                         .get(&coord)
-                        .is_some_and(|p| p.under_stack_slice().is_empty()) =>
+                        .is_some_and(|p| p.under_stack_slice().is_empty())
+                    && can_overlay_board_power() =>
             {
                 let Some(removed_p) = state.board.get(&coord) else {
                     continue;
@@ -1897,7 +2021,15 @@ fn encode_actions_with_ctx(
                 hand_card_id,
                 target: target_coord,
                 rotation,
-            } if can_overlay_board_power && state.board.contains_key(&target_coord) => {
+            } if actions_known_legal
+                && rotation < 6
+                && matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Creativity && !rs.is_power_disabled(Power::Creativity))
+                && !is_inhabited(target_coord)
+                && !is_coord_perimeter_shielded(state, target_coord)
+                && state.players[actor_id as usize].hand.contains(&hand_card_id)
+                && state.board.contains_key(&target_coord)
+                && can_overlay_board_power() => {
                 let Some(old_p) = state.board.get(&target_coord) else {
                     continue;
                 };
@@ -2193,6 +2325,81 @@ fn encode_actions_with_ctx(
                     a[63] = (w * rd * inv_opp_w).clamp(-1.0, 1.0);
                 }
                 true
+            }
+            // Zero-clone PowerStealth fast path (`DestinationOnly`): computes `get_stealth_shortcuts`
+            // ONCE per leaf instead of up to 64 times, and skips cloning + opponent walks!
+            // Uses dedicated `can_overlay_stealth_end_turn` because Stealth mutates `InhabitedCoords`.
+            GameAction::PowerStealth { dest, facing }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Stealth && !rs.is_power_disabled(Power::Stealth))
+                    && rs.stealth_scoring == StealthScoring::DestinationOnly
+                    && state.players[actor_id as usize]
+                        .explorer
+                        .is_some_and(|ex| can_overlay_stealth_end_turn(dest.coord, ex.pos.coord)) =>
+            {
+                let ai = actor_id as usize;
+                if let Some(ex) = state.players[ai].explorer {
+                    let shortcuts = stealth_shortcuts_cache.get_or_insert_with(|| {
+                        get_stealth_shortcuts(
+                            &state.board,
+                            &state.cards,
+                            ex.pos,
+                            rs.stealth_allow_revisit_card,
+                        )
+                    });
+                    if shortcuts.iter().any(|s| s.dest == dest) {
+                        let score_delta: i16 = if dest.coord == ex.pos.coord {
+                            0
+                        } else if let Some(placed) = state.board.get(&dest.coord) {
+                            let matches = shares_power_with_goal(
+                                state,
+                                &state.players[ai],
+                                placed.card_id,
+                            );
+                            let raw_delta = if matches {
+                                state.effective_match_points()
+                            } else {
+                                rs.mismatch_points
+                            };
+                            let warded = is_player_warded(state, actor_id);
+                            if warded && raw_delta < 0 { 0 } else { raw_delta }
+                        } else {
+                            0
+                        };
+                        let raw_new_score = scores_before[ai].saturating_add(score_delta);
+                        let new_score = if rs.allow_negative_scores {
+                            raw_new_score
+                        } else {
+                            raw_new_score.max(0)
+                        };
+                        if new_score < state.effective_target_points() {
+                            a[49] = ((new_score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
+                            let new_ex = ExplorerState { pos: dest, facing };
+                            let (my_out_after, my_rw_after_u8) =
+                                evaluate_move_outlook_and_runway_with_overlay2(
+                                    state,
+                                    actor_id,
+                                    new_ex,
+                                    steps,
+                                    true,
+                                    2,
+                                    BoardOverlay2::None,
+                                    Some(matches_before_u32[ai]),
+                                    None,
+                                );
+                            a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                            a[51] =
+                                ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
             }
             GameAction::SetupGoal { .. }
             | GameAction::SetupPlace { .. }

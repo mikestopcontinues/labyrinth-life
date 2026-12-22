@@ -2,7 +2,9 @@ mod actions;
 mod powers;
 mod scoring;
 
-pub use actions::{get_legal_actions, has_any_placement_for_hand};
+pub use actions::{
+    board_has_k_disjoint_open_frontier_pairs, get_legal_actions, has_any_placement_for_hand,
+};
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
@@ -120,6 +122,59 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
             decider_player_id, ..
         } => Some(*decider_player_id),
         GamePhase::GameOver { .. } => None,
+    }
+}
+
+/// Zero-allocation stack container for inhabited explorer coordinates (at most 6 players).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InhabitedCoords {
+    coords: [HexCoord; 6],
+    len: usize,
+}
+
+impl InhabitedCoords {
+    #[inline]
+    pub(crate) fn from_state(state: &GameState) -> Self {
+        let mut coords = [HexCoord::ORIGIN; 6];
+        let mut len = 0usize;
+        for p in &state.players {
+            if let Some(ex) = p.explorer
+                && len < 6
+                && !coords[..len].contains(&ex.pos.coord)
+            {
+                coords[len] = ex.pos.coord;
+                len += 1;
+            }
+        }
+        Self { coords, len }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[HexCoord] {
+        &self.coords[..self.len]
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, coord: HexCoord) -> bool {
+        self.coords[..self.len].contains(&coord)
+    }
+}
+
+#[inline]
+pub(crate) fn is_coord_in_scope_slice(
+    state: &GameState,
+    coord: HexCoord,
+    scope: BoardModifyScope,
+    inhabited: &[HexCoord],
+) -> bool {
+    match scope {
+        BoardModifyScope::AnyBoard => true,
+        BoardModifyScope::AdjacentToAnyPlayer => inhabited
+            .iter()
+            .any(|&inh| crate::hex::hex_distance(coord, inh) == 1),
+        BoardModifyScope::AdjacentToSelf => state.players[state.active_player_index as usize]
+            .explorer
+            .is_some_and(|ex| crate::hex::hex_distance(coord, ex.pos.coord) == 1),
     }
 }
 

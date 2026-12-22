@@ -994,7 +994,7 @@ const METAL_COALESCE_US: u64 = 600;
 struct PendingMetalBatch {
     slot_idx: usize,
     inflight: MetalInFlight,
-    batch: Vec<QueuedLeaf>,
+    routes: Vec<(usize, usize)>,
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1074,13 +1074,19 @@ fn submit_metal_batch(
         })
         .collect();
     let inflight = engine.submit_slot(slot_idx, &inputs);
+    let routes: Vec<(usize, usize)> = batch
+        .iter()
+        .map(|ql| (ql.sub_id, ql.local_idx))
+        .collect();
+    drop(inputs);
+    drop(batch);
     metrics
         .total_pack_us
         .fetch_add(t_pack.elapsed().as_micros() as u64, Ordering::Relaxed);
     PendingMetalBatch {
         slot_idx,
         inflight,
-        batch,
+        routes,
     }
 }
 
@@ -1096,20 +1102,20 @@ fn finish_metal_batch(
     let t_wait = Instant::now();
     let outputs = engine.finish_slot(pending.inflight);
     let gpu_us = t_wait.elapsed().as_micros() as u64;
-    let b_len = pending.batch.len() as u64;
+    let b_len = pending.routes.len() as u64;
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
     metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
     metrics.total_gpu_us.fetch_add(gpu_us, Ordering::Relaxed);
     metrics.k_bucket_leaves[0].fetch_add(b_len, Ordering::Relaxed);
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
 
-    for (ql, (ego_v, raw_logits)) in pending.batch.into_iter().zip(outputs) {
-        let slot = subs[ql.sub_id].as_mut().expect("active submission");
-        slot.results[ql.local_idx] = Some((ego_v, raw_logits));
+    for ((sub_id, local_idx), (ego_v, raw_logits)) in pending.routes.into_iter().zip(outputs) {
+        let slot = subs[sub_id].as_mut().expect("active submission");
+        slot.results[local_idx] = Some((ego_v, raw_logits));
         slot.remaining -= 1;
         if slot.remaining == 0 {
-            let done = subs[ql.sub_id].take().expect("active submission");
-            free_ids.push(ql.sub_id);
+            let done = subs[sub_id].take().expect("active submission");
+            free_ids.push(sub_id);
             let done_outputs: Vec<RawEvalOutput> = done
                 .results
                 .into_iter()

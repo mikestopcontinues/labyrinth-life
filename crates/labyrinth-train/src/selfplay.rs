@@ -1,7 +1,7 @@
 use crate::gpu_eval::GpuEvalServer;
 use crate::model::FastNet;
 use labyrinth_ai::encoder::{
-    encode_state_and_actions, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
+    encode_state_and_actions_legal, get_candidate_actions, ACTION_DIM, MAX_CANDIDATE_ACTIONS,
     MAX_PLAYERS, STATE_DIM,
 };
 #[cfg(test)]
@@ -917,7 +917,7 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
             let mut pol = vec![other_p; k];
             pol[idx] = 1.0 - smooth;
 
-            let (state_feat, action_feats) = encode_state_and_actions(&state, &cand);
+            let (state_feat, action_feats) = encode_state_and_actions_legal(&state, &cand);
             trajectory.push(PendingRec {
                 state_feat,
                 action_feats,
