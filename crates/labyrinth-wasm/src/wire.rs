@@ -630,8 +630,8 @@ pub enum WireGamePhase {
     #[serde(rename_all = "camelCase")]
     SelectSwappedGoal {
         player_id: PlayerId,
-        candidates: Vec<CardId>,
-        from_crossroads: bool,
+        candidate_card_ids: Vec<CardId>,
+        source_kind: String,
         #[serde(rename = "move")]
         mv: WireActiveMoveContext,
     },
@@ -1031,15 +1031,15 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         },
         WireGamePhase::SelectSwappedGoal {
             player_id,
-            candidates,
-            from_crossroads,
+            candidate_card_ids,
+            source_kind,
             mv,
         } => GamePhase::SelectSwappedGoal {
             player_id: *player_id,
-            source: if *from_crossroads {
+            source: if source_kind == "crossroads" {
                 GoalSwapSource::Crossroads
             } else {
-                GoalSwapSource::Drawn(candidates.clone())
+                GoalSwapSource::Drawn(candidate_card_ids.clone())
             },
             mv: mv.to_core(),
         },
@@ -1195,14 +1195,14 @@ pub fn core_state_to_wire(
             source,
             mv,
         } => {
-            let (candidates, from_crossroads) = match source {
-                GoalSwapSource::Crossroads => (core.crossroads_cards.clone(), true),
-                GoalSwapSource::Drawn(c) => (c.clone(), false),
+            let (candidate_card_ids, source_kind) = match source {
+                GoalSwapSource::Crossroads => (core.crossroads_cards.clone(), "crossroads".to_owned()),
+                GoalSwapSource::Drawn(c) => (c.clone(), "drawn".to_owned()),
             };
             WireGamePhase::SelectSwappedGoal {
                 player_id: *player_id,
-                candidates,
-                from_crossroads,
+                candidate_card_ids,
+                source_kind,
                 mv: WireActiveMoveContext::from_core(*mv),
             }
         }

@@ -897,7 +897,9 @@ fn evaluate_state_after_resolution(
     match &state.phase {
         GamePhase::Move(mv) => {
             let target = &state.players[mv.target_player_id as usize];
-            let maximize = mv.controller_player_id == mv.target_player_id;
+            let scorer_id = labyrinth_rules::engine::move_scorer_id(state, *mv);
+            let is_hijack = scorer_id != mv.target_player_id;
+            let maximize = mv.controller_player_id == scorer_id;
             let base = evaluate_state_for_player(state, actor_id, difficulty);
             let Some(ex) = target.explorer else {
                 return base;
@@ -907,19 +909,23 @@ fn evaluate_state_after_resolution(
             } else {
                 3
             };
-            let outlook = evaluate_move_outlook(
-                state,
-                mv.target_player_id,
-                ex,
-                mv.steps_remaining,
-                maximize,
-                runway,
-            );
-            if mv.target_player_id == actor_id {
+            let outlook = if is_hijack {
+                evaluate_hijack_command_outlook(state, scorer_id, ex, mv.steps_remaining)
+            } else {
+                evaluate_move_outlook(
+                    state,
+                    mv.target_player_id,
+                    ex,
+                    mv.steps_remaining,
+                    maximize,
+                    runway,
+                )
+            };
+            if scorer_id == actor_id {
                 base + outlook * 10.0
             } else {
                 let my_score = state.players[actor_id as usize].score;
-                let threat = opponent_threat_weight(state, target, my_score);
+                let threat = opponent_threat_weight(state, &state.players[scorer_id as usize], my_score);
                 base - outlook * (7.0 + threat * 2.5)
             }
         }
@@ -995,14 +1001,16 @@ pub fn choose_ai_action(
 
     match &state.phase {
         GamePhase::Move(mv) => {
-            let maximize = mv.controller_player_id == mv.target_player_id;
+            let scorer_id = labyrinth_rules::engine::move_scorer_id(state, *mv);
+            let is_hijack = scorer_id != mv.target_player_id;
+            let maximize = mv.controller_player_id == scorer_id;
             let runway = if difficulty == AiDifficulty::Hard {
                 state.ruleset.steps_per_move
             } else {
                 3
             };
             let target_id = mv.target_player_id;
-            let prev_score = state.players[target_id as usize].score;
+            let prev_score = state.players[scorer_id as usize].score;
             let temp = if difficulty == AiDifficulty::Medium {
                 0.4
             } else {
@@ -1021,18 +1029,22 @@ pub fn choose_ai_action(
                             -10_000.0
                         };
                     }
-                    let target = &next.players[target_id as usize];
-                    let score_gain = ((target.score - prev_score) as f32) * 13.0;
+                    let scorer = &next.players[scorer_id as usize];
+                    let score_gain = ((scorer.score - prev_score) as f32) * 13.0;
                     let rem = if let GamePhase::Move(m2) = &next.phase {
                         m2.steps_remaining
                     } else {
                         0
                     };
-                    let outlook = target
+                    let outlook = next.players[target_id as usize]
                         .explorer
                         .map_or(0.0, |ex| {
-                            evaluate_move_outlook(&next, target_id, ex, rem, maximize, runway)
-                                * 12.0
+                            if is_hijack {
+                                evaluate_hijack_command_outlook(&next, scorer_id, ex, rem) * 12.0
+                            } else {
+                                evaluate_move_outlook(&next, target_id, ex, rem, maximize, runway)
+                                    * 12.0
+                            }
                         });
                     let total = score_gain + outlook;
                     if maximize { total } else { -total }

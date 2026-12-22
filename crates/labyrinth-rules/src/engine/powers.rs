@@ -182,12 +182,15 @@ pub(super) fn apply_power_action(
         return Err(EngineError::IllegalTarget("power disabled"));
     }
 
+    let fizzles_before = state.telemetry.power_fizzles[pending.power.index()];
     apply_power_action_inner(state, pending, is_greed_bonus, action)?;
 
-    state.telemetry.total_powers += 1;
-    state.telemetry.power_usage[pending.power.index()] += 1;
-    if pending.power.is_sabotage() {
-        state.telemetry.sabotage_powers += 1;
+    if state.telemetry.power_fizzles[pending.power.index()] == fizzles_before {
+        state.telemetry.total_powers += 1;
+        state.telemetry.power_usage[pending.power.index()] += 1;
+        if pending.power.is_sabotage() {
+            state.telemetry.sabotage_powers += 1;
+        }
     }
     Ok(())
 }
@@ -648,12 +651,11 @@ fn apply_power_action_inner(
                 state.discard_pile.push(top_id);
                 let src = PowerSourceKey::Luck(top_id);
                 let next_mask = pending.chain_powers_mask | Power::Luck.bit();
-                let mut next_sources = pending.chain_sources.clone();
-                next_sources.push(src);
+                let parent_sources = pending.chain_sources.clone();
                 let pseudo_parent = PendingPowerContext {
                     power: Power::Luck,
-                    source_key: src,
-                    chain_sources: next_sources.clone(),
+                    source_key: pending.source_key,
+                    chain_sources: parent_sources.clone(),
                     chain_powers_mask: next_mask,
                     greed_depth: pending.greed_depth,
                 };
@@ -662,7 +664,7 @@ fn apply_power_action_inner(
                     if !can_chain_into_power(&state.ruleset, &pseudo_parent, src, p) {
                         return false;
                     }
-                    let mut child_sources = next_sources.clone();
+                    let mut child_sources = parent_sources.clone();
                     child_sources.push(src);
                     let child = PendingPowerContext {
                         power: p,
@@ -683,7 +685,7 @@ fn apply_power_action_inner(
                     is_greed_bonus,
                     greed_depth: pending.greed_depth,
                     luck_chain: Some(Box::new(crate::types::LuckChainState {
-                        chain_sources: next_sources,
+                        chain_sources: parent_sources,
                         chain_powers_mask: next_mask,
                     })),
                 };

@@ -79,7 +79,9 @@ pub fn create_game(
         });
     }
 
-    let crossroads_cards: Vec<CardId> = if ruleset.goal_swap_mode == GoalSwapMode::Crossroads3 {
+    let crossroads_cards: Vec<CardId> = if ruleset.void_behavior == VoidBehavior::OptionalSwap
+        && ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
+    {
         let take_n = 3usize.min(draw_pile.len());
         draw_pile.drain(0..take_n).collect()
     } else {
@@ -448,8 +450,13 @@ pub(super) fn refill_crossroads_if_available(state: &mut GameState) {
 
 pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
     let m_idx = mv.target_player_id as usize;
+    let effective_gs = if state.ruleset.void_behavior == VoidBehavior::OptionalSwap {
+        state.ruleset.goal_swap_mode
+    } else {
+        GoalSwapMode::BlindTop
+    };
 
-    match state.ruleset.goal_swap_mode {
+    match effective_gs {
         GoalSwapMode::Crossroads3 => {
             refill_crossroads_if_available(state);
             if state.crossroads_cards.len() >= 2 {
@@ -946,6 +953,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             if matches!(action, GameAction::DeclinePower) {
                 if !state.ruleset.optional_power {
                     return Err(EngineError::InvalidAction("power use is mandatory"));
+                }
+                if luck_chain.is_none() {
+                    let card_powers = state.card(played_card_id).powers;
+                    state.telemetry.power_offered[card_powers[0].index()] += 1;
+                    state.telemetry.power_offered[card_powers[1].index()] += 1;
                 }
                 state.telemetry.powers_declined += 1;
                 powers::finish_after_power(state, is_greed_bonus);

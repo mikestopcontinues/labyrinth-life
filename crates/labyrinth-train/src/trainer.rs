@@ -198,9 +198,18 @@ pub fn run_training(cfg: &TrainConfig) {
             latest_ckpt.display()
         );
         model = model.load_file(&latest_ckpt);
-        match load_replay_shards(&cfg.checkpoint_dir, &replay_path, cfg.replay_capacity) {
+        match load_replay_shards(
+            &cfg.checkpoint_dir,
+            &replay_path,
+            tr_state.completed_round,
+            cfg.replay_capacity,
+        ) {
             Ok(buf) if !buf.is_empty() => {
-                println!("Resumed replay buffer: {} samples", buf.len());
+                println!(
+                    "Resumed replay buffer: {} samples (rounds 1..={})",
+                    buf.len(),
+                    tr_state.completed_round
+                );
                 replay = buf;
             }
             Ok(_) => {}
@@ -215,15 +224,34 @@ pub fn run_training(cfg: &TrainConfig) {
         );
         tr_state.completed_round + 1
     } else {
+        let has_existing_run = state_path.exists()
+            || std::fs::read_dir(&cfg.checkpoint_dir).is_ok_and(|mut it| {
+                it.any(|e| {
+                    e.is_ok_and(|d| {
+                        let p = d.path();
+                        p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|n| n.starts_with("replay-r"))
+                            && p.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("lrb"))
+                    })
+                })
+            });
+        assert!(
+            !has_existing_run,
+            "Refusing to start a fresh training run in non-empty {} (found state.json or replay-r*.lrb). Pass --resume or choose a fresh --checkpoint-dir.",
+            cfg.checkpoint_dir.display()
+        );
         // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
             if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
                 println!(
-                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving 100% of v7 FiLM weights)...",
+                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (zeroing reclaimed v10 FiLM + hijack input columns)...",
                     init_path.display()
                 );
                 let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
-                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+                let mut init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
+                zero_v10_reclaimed_warmstart_columns(&mut init_fast);
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
@@ -714,9 +742,11 @@ fn run_gpu_train_epoch(
     }
 
     let seed_prefetch: u64 = rng.random();
-    let (tx, rx) = std::sync::mpsc::sync_channel::<PackedBatch>(2);
 
     let (v_sum, p_sum, a_sum) = std::thread::scope(|scope| {
+        // Channel created INSIDE `thread::scope` so if `train_step_packed` ever panics, `rx` drops
+        // before `scope` joins the prefetch worker, unblocking `tx.send()` immediately (no deadlock!).
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PackedBatch>(2);
         let small_ref = &small_indices;
         let large_ref = &large_indices;
         scope.spawn(move || {
@@ -846,6 +876,27 @@ fn train_step_packed(
     *model = optim.step(lr, model.clone(), grads);
 
     (v_loss, p_loss, aux_loss)
+}
+
+/// Zeroes legacy v5/v6 weights on reclaimed v10 `FiLM` input columns (`[14, 33, 34, 36, 37]`)
+/// and newly populated hijack/mover state slots (`224..=231`) so warm-starting from v9 preserves
+/// 100% identical v9 behavior while starting every new v10 feature at true zero perturbation!
+pub fn zero_v10_reclaimed_warmstart_columns(net: &mut FastNet) {
+    const RECLAIMED_RULE_COLS: [usize; 5] = [14, 33, 34, 36, 37];
+    const HIJACK_STATE_COLS: [usize; 8] = [224, 225, 226, 227, 228, 229, 230, 231];
+    let zero_cols = |lin: &mut labyrinth_ai::fast_net::FastLinear, cols: &[usize]| {
+        for o in 0..lin.out_dim {
+            let row = o * lin.in_dim;
+            for &c in cols {
+                if c < lin.in_dim {
+                    lin.w_t[row + c] = 0.0;
+                }
+            }
+        }
+    };
+    zero_cols(&mut net.rule_fc, &RECLAIMED_RULE_COLS);
+    zero_cols(&mut net.in_fc, &RECLAIMED_RULE_COLS);
+    zero_cols(&mut net.in_fc, &HIJACK_STATE_COLS);
 }
 
 #[allow(clippy::too_many_arguments)]

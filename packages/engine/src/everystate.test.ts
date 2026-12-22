@@ -75,6 +75,26 @@ describe('everystate formal TLA+ verification', () => {
         },
         targetPoints: 14,
       },
+      {
+        seed: 'conform-v10-draw2-pick1',
+        ruleset: {
+          turnOrderMode: 'play-then-move' as const,
+          luckMode: 'top-deck-power' as const,
+          commandMode: 'hijack-score' as const,
+          commandSteps: 3,
+          stepsPerMove: 6,
+          gustoSteps: 6,
+          optionalPower: true,
+          voidBehavior: 'optional-swap' as const,
+          goalSwapMode: 'draw2-pick1' as const,
+          freshHexMode: 'once-per-turn' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 24,
+      },
     ];
 
     for (const c of cases) {

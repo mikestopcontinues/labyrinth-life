@@ -865,4 +865,72 @@ fn v10_new_rules_invariants_and_semantics() {
             .any(|a| matches!(a, GameAction::PowerPhilosophy { new_goal_card_id } if *new_goal_card_id == cr_card)),
         "Philosophy must stay strictly hand-to-Goal"
     );
+
+    // 4. Verify ReplaceGoal + Draw2Pick1/Crossroads3 never enters SelectSwappedGoal or deals crossroads!
+    let mut rs_rep = rs.clone();
+    rs_rep.void_behavior = VoidBehavior::ReplaceGoal;
+    rs_rep.goal_swap_mode = GoalSwapMode::Crossroads3;
+    let st_rep = create_game("v10-replace-ignores-gs", 2, 18, rs_rep, None).expect("valid config");
+    assert!(
+        st_rep.crossroads_cards.is_empty(),
+        "ReplaceGoal must NOT deal crossroads cards even if goal_swap_mode=Crossroads3"
+    );
+
+    // 5. Verify TopDeckPower works cleanly under PowerChainMode::NoRepeatSource!
+    let mut rs_nrs = rs.clone();
+    rs_nrs.power_chain_mode = labyrinth_rules::types::PowerChainMode::NoRepeatSource;
+    let mut st_nrs = create_game("v10-luck-nrs", 2, 18, rs_nrs, None).expect("valid config");
+    for _ in 0..8 {
+        let legal = get_legal_actions(&st_nrs, 8);
+        apply_action_mut(&mut st_nrs, legal[0]).expect("setup");
+    }
+    let gusto_pos = st_nrs
+        .draw_pile
+        .iter()
+        .position(|&cid| st_nrs.card(cid).has_power(Power::Gusto))
+        .expect("a Gusto card exists in draw_pile");
+    let top_g = st_nrs.draw_pile.remove(gusto_pos);
+    st_nrs.draw_pile.insert(0, top_g);
+    let src_nrs = PowerSourceKey::Played(1);
+    st_nrs.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Luck,
+            source_key: src_nrs,
+            chain_sources: vec![src_nrs],
+            chain_powers_mask: Power::Luck.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+    apply_action_mut(&mut st_nrs, GameAction::PowerLuck).expect("top-deck luck fires under NoRepeatSource");
+    assert!(
+        matches!(st_nrs.phase, GamePhase::ChoosePower { played_card_id, .. } if played_card_id == top_g),
+        "TopDeckPower under NoRepeatSource must enter ChoosePower for live flipped card"
+    );
+
+    // 6. Verify FreshHexMode::OncePerTurn persists across multiple walks within the same turn (not cleared in finish_move_phase)!
+    let mut rs_fh = rs;
+    rs_fh.fresh_hex_mode = labyrinth_rules::types::FreshHexMode::OncePerTurn;
+    let mut st_fh = create_game("v10-fh-persist", 2, 18, rs_fh, None).expect("valid config");
+    for _ in 0..8 {
+        let legal = get_legal_actions(&st_fh, 8);
+        apply_action_mut(&mut st_fh, legal[0]).expect("setup");
+    }
+    let test_coord = labyrinth_rules::types::HexCoord { q: 0, r: 0 };
+    st_fh.turn_scored_coords.push((0, test_coord));
+    // Simulate completing a Gusto/Command move that returns to FinishPower (same turn!)
+    st_fh.phase = GamePhase::Move(labyrinth_rules::types::ActiveMoveContext {
+        target_player_id: 0,
+        controller_player_id: 0,
+        steps_remaining: 1,
+        after_move: labyrinth_rules::types::AfterMove::FinishPower { is_greed_bonus: false },
+    });
+    let mv_act = get_legal_actions(&st_fh, 8)[0];
+    apply_action_mut(&mut st_fh, mv_act).expect("finish sub-walk");
+    if st_fh.active_player_index == 0 && !matches!(st_fh.phase, GamePhase::GameOver { .. }) {
+        assert!(
+            st_fh.turn_scored_coords.contains(&(0, test_coord)),
+            "OncePerTurn must NOT clear turn_scored_coords mid-turn after a sub-walk!"
+        );
+    }
 }

@@ -301,6 +301,110 @@ fn encoder_v7_unblinds_power_identity_zeros_opp_goals_and_tags_sanctuary() {
 }
 
 #[test]
+fn hijack_command_heuristic_maximizes_caster_score_and_encoder_exposes_mover() {
+    use labyrinth_ai::encoder::encode_state;
+    use labyrinth_rules::engine::{apply_action, get_legal_actions};
+    use labyrinth_rules::{
+        ActiveMoveContext, AfterMove, CommandMode, GameAction, GamePhase, RulesetConfig,
+    };
+
+    let mut r = RulesetConfig::canonical();
+    r.match_points = 3;
+    r.mismatch_points = 0;
+    r.dead_end_penalty = -1;
+    r.void_points = -1;
+    r.command_mode = CommandMode::HijackScore;
+    r.command_steps = 3;
+
+    // Scan deterministic games until we find a hijack fork where one branch scores strictly more for caster (player 0)
+    let mut tested_forks = 0usize;
+    for seed_i in 0..40usize {
+        let mut st = create_game(&format!("hijack-fork-{seed_i}"), 2, 24, r.clone(), None)
+            .expect("valid config");
+        let mut rng = hash_seed(&format!("hf:{seed_i}"));
+        for _ in 0..60 {
+            if matches!(st.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            if st.turn >= 4 && st.active_player_index == 0 && st.players[1].explorer.is_some() {
+                let mut probe = st.clone();
+                probe.phase = GamePhase::Move(ActiveMoveContext {
+                    target_player_id: 1,
+                    controller_player_id: 0,
+                    steps_remaining: 3,
+                    after_move: AfterMove::FinishPower {
+                        is_greed_bonus: false,
+                    },
+                });
+                // Advance deterministic single-step segments until we hit an actual Hijack fork
+                for _ in 0..3 {
+                    if !matches!(probe.phase, GamePhase::Move(mv) if mv.target_player_id == 1 && mv.controller_player_id == 0) {
+                        break;
+                    }
+                    let la = get_legal_actions(&probe, 8);
+                    if la.len() == 1 && matches!(la[0], GameAction::StepMove { .. }) {
+                        apply_action_mut(&mut probe, la[0]).expect("auto step");
+                    } else {
+                        break;
+                    }
+                }
+                let legal = get_legal_actions(&probe, 8);
+                if matches!(probe.phase, GamePhase::Move(mv) if mv.target_player_id == 1 && mv.controller_player_id == 0)
+                    && legal.len() >= 2
+                    && legal
+                        .iter()
+                        .all(|a| matches!(a, GameAction::StepMove { .. }))
+                {
+                    let sf = encode_state(&probe);
+                    assert_eq!(sf[224], 1.0, "Hijack active flag f[224] must be 1.0");
+                    assert_eq!(sf[226], 1.0, "Ego-relative mover one-hot f[225+1] must be 1.0");
+                    assert_eq!(sf[231], 1.0, "Opponent-mover flag f[231] must be 1.0");
+
+                    let base_s0 = probe.players[0].score;
+                    // Measure total caster score gain over each fork branch's remaining 3-step walk
+                    let branch_best_gain = |first_act: GameAction| -> i16 {
+                        let mut cur = apply_action(&probe, first_act).expect("legal fork");
+                        for _ in 0..4 {
+                            if !matches!(cur.phase, GamePhase::Move(_)) {
+                                break;
+                            }
+                            let la = get_legal_actions(&cur, 8);
+                            if la.is_empty() {
+                                break;
+                            }
+                            cur = apply_action(&cur, la[0]).expect("step");
+                        }
+                        cur.players[0].score - base_s0
+                    };
+                    let gains: Vec<i16> = legal.iter().map(|&a| branch_best_gain(a)).collect();
+                    let max_g = *gains.iter().max().unwrap_or(&0);
+                    let min_g = *gains.iter().min().unwrap_or(&0);
+                    if max_g > min_g && max_g >= 3 {
+                        let chosen = choose_ai_action(&probe, AiDifficulty::Hard, &mut rng);
+                        let chosen_gain = branch_best_gain(chosen);
+                        assert!(
+                            chosen_gain == max_g,
+                            "Hard AI must pick positive-scoring Hijack fork branch: chosen_gain={chosen_gain}, max={max_g}, gains={gains:?}"
+                        );
+                        tested_forks += 1;
+                        break;
+                    }
+                }
+            }
+            let act = choose_ai_action(&st, AiDifficulty::Medium, &mut rng);
+            apply_action_mut(&mut st, act).expect("step");
+        }
+        if tested_forks >= 3 {
+            break;
+        }
+    }
+    assert!(
+        tested_forks >= 1,
+        "Expected at least 1 hijack scoring fork to verify Hard AI orientation"
+    );
+}
+
+#[test]
 fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
     use labyrinth_ai::encoder::{encode_actions, get_candidate_actions};
     use labyrinth_ai::heuristic::{

@@ -1,9 +1,7 @@
-//! Pure-Rust port of the calibrated BGG Audience Coalition & Telemetry Bridge
-//! (`labyrinth-life-audience/src/audience/{telemetryBridge,predictiveEngine}.ts`).
+//! Pure-Rust calibrated BGG Audience Coalition & Telemetry Bridge (v10 3A recalibration).
 //!
-//! Verified against TypeScript golden fixtures (`tests/fixtures/audience_parity_golden.json`)
-//! to ensure byte-identical audience ratings, bounce gates, player-count polls, and coalition
-//! scores across all ruleset permutations.
+//! Computes BGG ratings, bounce gates, player-count polls, and coalition scores from live
+//! telemetry slices (including `scoring_turn_rate`) without inflated hardcoded rule flags.
 
 use labyrinth_rules::types::{
     BoardModifyScope, CommandController, CommandMode, DevianceMode, FreshHexMode, GoalSwapMode,

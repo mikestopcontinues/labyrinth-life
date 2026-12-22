@@ -64,7 +64,7 @@ impl Default for SelfPlayConfig {
             fast_sims: 24,
             full_sims: 200,
             full_prob: 0.35,
-            max_steps_per_game: 1100,
+            max_steps_per_game: 2500,
             temp_drop_turn: 20,
             canonical_prob: 0.30,
             rule_variant_prob: 0.40,
@@ -572,6 +572,14 @@ pub fn run_self_play_batch(
         }
     }
 
+    let discarded = cfg.games_per_round.saturating_sub(completed);
+    if discarded > 0 {
+        println!(
+            "    [self-play R{:02}] WARNING: {discarded}/{} games hit max_steps={} and were discarded",
+            round, cfg.games_per_round, cfg.max_steps_per_game
+        );
+    }
+
     let denom = completed.max(1) as f32;
     SelfPlayStats {
         games: cfg.games_per_round,
@@ -1017,11 +1025,13 @@ pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Re
     std::fs::rename(&tmp, path)
 }
 
-/// Loads per-round replay shards (`replay-r*.lrb`) in ascending round order up to `capacity`,
-/// falling back to legacy monolithic `replay.bin` when no shards exist.
+/// Loads per-round replay shards (`replay-r*.lrb`) with `round <= max_round` in ascending round
+/// order up to `capacity`, skipping individual corrupt shards instead of dropping the whole buffer,
+/// and falling back to legacy monolithic `replay.bin` when no shards exist.
 pub fn load_replay_shards(
     dir: &Path,
     legacy_path: &Path,
+    max_round: usize,
     capacity: usize,
 ) -> std::io::Result<VecDeque<TrainingSample>> {
     let mut shards: Vec<(usize, std::path::PathBuf)> = Vec::new();
@@ -1032,6 +1042,7 @@ pub fn load_replay_shards(
                 && let Some(rest) = name.strip_prefix("replay-r")
                 && let Some(num_s) = rest.strip_suffix(".lrb")
                 && let Ok(r) = num_s.parse::<usize>()
+                && r <= max_round
             {
                 shards.push((r, p));
             }
@@ -1045,13 +1056,22 @@ pub fn load_replay_shards(
     }
     shards.sort_by_key(|(r, _)| *r);
     let mut out = VecDeque::with_capacity(capacity);
-    for (_, sp) in shards {
-        let chunk = load_replay_buffer(&sp, capacity)?;
-        for s in chunk {
-            if out.len() >= capacity {
-                out.pop_front();
+    for (r, sp) in shards {
+        match load_replay_buffer(&sp, capacity) {
+            Ok(chunk) => {
+                for s in chunk {
+                    if out.len() >= capacity {
+                        out.pop_front();
+                    }
+                    out.push_back(s);
+                }
             }
-            out.push_back(s);
+            Err(e) => {
+                eprintln!(
+                    "Warning: skipping corrupt replay shard r{r:02} ({}): {e}",
+                    sp.display()
+                );
+            }
         }
     }
     Ok(out)

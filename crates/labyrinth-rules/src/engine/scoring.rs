@@ -490,14 +490,6 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
-    state.turn_scored_coords.clear();
-    if state.ruleset.fresh_hex_mode == FreshHexMode::ExcludeTurnStart {
-        for p in &state.players {
-            if let Some(ex) = p.explorer {
-                state.turn_scored_coords.push((p.id, ex.pos.coord));
-            }
-        }
-    }
     match mv.after_move {
         AfterMove::PlayCard => {
             state.turn_moved = true;
@@ -547,6 +539,17 @@ pub(super) fn check_victory_after_score(state: &mut GameState, player_id: Player
     }
     if player_id != state.active_player_index && !state.ruleset.command_can_win_on_other_turn {
         return false;
+    }
+    let active_idx = state.active_player_index as usize;
+    state.telemetry.total_player_turns += 1;
+    if state.players[active_idx].score < state.turn_start_score {
+        state.telemetry.endowment_loss_turns += 1;
+    }
+    if state.turn_raw_score_delta < 0 {
+        state.telemetry.unclamped_punished_turns += 1;
+    }
+    if state.turn_scored_positive {
+        state.telemetry.scoring_turns += 1;
     }
     state.phase = GamePhase::GameOver {
         winner_ids: vec![player_id],

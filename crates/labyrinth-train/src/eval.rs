@@ -277,7 +277,6 @@ pub struct ArenaMatchAccumulator {
     pub mv_tot: u64,
     pub end_loss_tot: u64,
     pub unclamp_tot: u64,
-    #[serde(default)]
     pub scoring_turn_tot: u64,
     pub pturn_tot: u64,
     pub cmd_dmg_tot: u64,

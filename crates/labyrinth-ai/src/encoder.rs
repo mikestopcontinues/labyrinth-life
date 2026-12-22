@@ -667,7 +667,39 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             }
         }
     }
-    // 224..288 intentionally left 0.0 (opponent goal match counts & outlooks live at 88..208)
+    // 224..232: Active move/hijack visibility (0.0 on normal self moves & v9 warm-start):
+    //   224      = 1.0 when active move is CommandMode::HijackScore (caster scores victim's walk!)
+    //   225..231 = ego-relative one-hot of moving explorer when target_player_id != actor_id
+    //   231      = 1.0 whenever an opponent's explorer is being moved (Command / Hijack fork)
+    // 232..288 remain 0.0 (opponent goal match counts & outlooks live at 88..208).
+    let active_mv = match &state.phase {
+        GamePhase::Move(mv)
+        | GamePhase::ChooseVoidGoal { mv, .. }
+        | GamePhase::SelectSwappedGoal { mv, .. } => Some(*mv),
+        GamePhase::SetupGoal { .. }
+        | GamePhase::SetupPlace { .. }
+        | GamePhase::SetupExplorer { .. }
+        | GamePhase::ChooseTurnOrder
+        | GamePhase::PlayCard { .. }
+        | GamePhase::ChoosePower { .. }
+        | GamePhase::ResolvePower { .. }
+        | GamePhase::TrimHand { .. }
+        | GamePhase::DrawExhausted { .. }
+        | GamePhase::GameOver { .. } => None,
+    };
+    if let Some(mv) = active_mv {
+        let scorer_id = labyrinth_rules::engine::move_scorer_id(state, mv);
+        if scorer_id != mv.target_player_id {
+            f[idx + 16] = 1.0; // slot 224
+        }
+        if mv.target_player_id != actor_id && n > 0 {
+            let rel_mover = (mv.target_player_id as usize + n - actor_id as usize) % n;
+            if rel_mover < MAX_PLAYERS {
+                f[idx + 17 + rel_mover] = 1.0; // slots 225..231
+            }
+            f[idx + 23] = 1.0; // slot 231
+        }
+    }
     idx += 16 * 5;
     // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
     if let GamePhase::ResolvePower { pending, .. } = &state.phase {
@@ -2188,7 +2220,9 @@ fn encode_actions_with_ctx(
                 true
             }
             GameAction::DeclinePower
-                if matches!(state.phase, GamePhase::ChoosePower { .. }) && rs.optional_power =>
+                if matches!(state.phase, GamePhase::ChoosePower { .. })
+                    && rs.optional_power
+                    && !state.sudden_death =>
             {
                 a[45] = -1.0;
                 a[67] = -0.5;
