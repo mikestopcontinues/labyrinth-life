@@ -128,15 +128,15 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   await expect(roleCards).toHaveCount(15);
   await expect(page.getByText(/Deck Score/)).toBeVisible();
 
-  // Verify 3-tier ontology filter (?filter=mythic_nonhuman) renders non-human cards with Mythic Character badge
+  // Verify merged ontology filter (?filter=mythic_nonhuman) renders cards with Myth, Creature or Oddity badge
   await page.goto('/sims/roles?filter=mythic_nonhuman');
-  await expect(page.getByText('Mythic Character').first()).toBeVisible();
+  await expect(page.getByText('Myth, Creature or Oddity').first()).toBeVisible();
   expect(await roleCards.count()).toBeGreaterThanOrEqual(10);
 
   // Verify plain-English Deck Health view renders with zero horizontal overflow
   await page.goto('/sims/roles?view=gradient');
-  await expect(page.getByText('#01 · Weakest 15 Cards to Upgrade Next')).toBeVisible();
-  await expect(page.getByText('#02 · Deck Variety Mix Across 5 Dimensions')).toBeVisible();
+  await expect(page.getByText('#01 · Deck Variety Mix Across 5 Dimensions')).toBeVisible();
+  await expect(page.getByText('#02 · Weakest 15 Cards to Upgrade Next')).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
   );

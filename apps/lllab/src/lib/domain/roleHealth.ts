@@ -21,15 +21,15 @@ export interface DimensionMeta {
 export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> = {
   ontology: {
     title: 'Who You Play',
-    subtitle: 'Balance of everyday people vs. mythic characters, animals, and objects',
+    subtitle: 'Everyday jobs and personas alongside a flavor budget of myths, creatures & oddities',
     order: 1,
-    maxShown: 5,
+    maxShown: 3,
   },
   worldLayer: {
     title: 'World & Setting',
-    subtitle: 'Mix of everyday human life, Labyrinth lore, and life-journey metaphors',
+    subtitle: 'Mix of humanity, Labyrinth lore, and life metaphor',
     order: 2,
-    maxShown: 4,
+    maxShown: 3,
   },
   register: {
     title: 'Comedy Tone',
@@ -51,18 +51,34 @@ export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> =
   },
 };
 
+export const MYTHIC_CREATURE_OR_ODDITY = 'mythic_creature_or_oddity';
+
+const LEGACY_NONHUMAN_ONTOLOGIES = new Set([
+  MYTHIC_CREATURE_OR_ODDITY,
+  'sentient_mythic_or_anthropomorphic_agent',
+  'low_agency_creature',
+  'inanimate_object_or_abstract',
+  'nonhuman_creature_entity',
+]);
+
+export function normalizeOntologySlug(slug?: string): string | undefined {
+  if (!slug) return undefined;
+  return LEGACY_NONHUMAN_ONTOLOGIES.has(slug) ? MYTHIC_CREATURE_OR_ODDITY : slug;
+}
+
+export function isNonHumanOntologySlug(slug?: string): boolean {
+  return normalizeOntologySlug(slug) === MYTHIC_CREATURE_OR_ODDITY;
+}
+
 export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   // Who You Play
   human_vocational_aspirational: 'Jobs & ambitions',
   human_relational_persona: 'Relationships & social',
-  sentient_mythic_or_anthropomorphic_agent: 'Mythic / sentient',
-  low_agency_creature: 'Animals & creatures',
-  inanimate_object_or_abstract: 'Inanimate objects',
-  nonhuman_creature_entity: 'Non-human creatures',
+  mythic_creature_or_oddity: 'Myths, creatures & oddities',
   // World & Setting
-  universal_human_mosaic: 'Everyday human world',
+  universal_human_mosaic: 'Humanity',
   diegetic_labyrinth_lore: 'Labyrinth lore',
-  life_navigation_metaphor: 'Life-as-journey metaphor',
+  life_navigation_metaphor: 'Life metaphor',
   // Comedy Tone
   highbrow_intellectual_wit: 'Clever / bookish wit',
   wry_institutional_civic_satire: 'Institutional satire',
@@ -94,7 +110,8 @@ export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
 };
 
 export function humanCategory(slug: string): string {
-  return CATEGORY_LABELS[slug] ?? slug.replaceAll('_', ' ');
+  const normalized = normalizeOntologySlug(slug) ?? slug;
+  return CATEGORY_LABELS[normalized] ?? normalized.replaceAll('_', ' ');
 }
 
 export function humanDimension(dim: RoleDimensionKey): string {
@@ -365,7 +382,8 @@ export function computeLiveDimensionDistributions(
 
   for (const card of cards) {
     for (const dim of ROLE_DIMENSIONS) {
-      const val = card[dim];
+      const raw = card[dim];
+      const val = dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
       if (!val) continue;
       counts[dim][val] = (counts[dim][val] ?? 0) + 1;
     }

@@ -3,6 +3,7 @@ import { cx } from '~/lib/client/cx';
 import {
   DIMENSION_META,
   humanCategory,
+  normalizeOntologySlug,
   ROLE_DIMENSIONS,
   type LiveDimensionDistributions,
   type RepeatedStemEntry,
@@ -43,6 +44,7 @@ export interface DeckHealthBottomRow {
 
 export interface DeckHealthAudit {
   studyId?: string;
+  priors?: Record<string, Record<string, number>>;
   canonicalObjectiveBefore?: DeckHealthBreakdown;
   workingBaselineObjective?: DeckHealthBreakdown;
   objectiveLiftPts?: number;
@@ -63,16 +65,19 @@ export interface DeckHealthViewProps {
   onFilterDimension: (dim: RoleDimensionKey, category: string) => void;
 }
 
-const CHARACTER_TYPE_LABEL: Record<
-  string,
-  { label: string; tone: 'select' | 'caution' | 'plain' }
-> = {
-  sentient_mythic_or_anthropomorphic_agent: { label: 'Mythic Character', tone: 'select' },
-  low_agency_creature: { label: 'Animal', tone: 'caution' },
-  inanimate_object_or_abstract: { label: 'Object', tone: 'caution' },
-  human_vocational_aspirational: { label: 'Jobs & Ambitions', tone: 'plain' },
-  human_relational_persona: { label: 'Relationships', tone: 'plain' },
-};
+function normalizeDimensionMap(
+  dim: RoleDimensionKey,
+  source: Readonly<Record<string, number>> | undefined,
+): Record<string, number> {
+  if (!source) return {};
+  if (dim !== 'ontology') return { ...source };
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(source)) {
+    const norm = normalizeOntologySlug(k) ?? k;
+    out[norm] = (out[norm] ?? 0) + val;
+  }
+  return out;
+}
 
 function balanceStatus(beforeKl: number, afterKl: number): { label: string; good: boolean } {
   if (afterKl <= 0.04) return { label: 'Well balanced', good: true };
@@ -197,97 +202,14 @@ export function DeckHealthView(props: DeckHealthViewProps) {
         </section>
       </Show>
 
-      <Show when={bottom15().length > 0}>
-        <section class={`plate ${styles.sectionPlate}`}>
-          <div class={styles.secHead}>
-            <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>#01 · Weakest 15 Cards to Upgrade Next</h2>
-              <p class={styles.secSub}>
-                Ranked from lowest to highest in your current working deck · click any row to open
-                and swap the card
-              </p>
-            </div>
-          </div>
-
-          <div class={styles.tblScroll}>
-            <table class="ledger">
-              <thead>
-                <tr>
-                  <th class="num">#</th>
-                  <th>Current Role</th>
-                  <th>Powers</th>
-                  <th class="num">Score</th>
-                  <th>Top Replacement Idea</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={bottom15()}>
-                  {(row) => {
-                    const topIdea = row.topIdeas?.[0];
-                    const extraIdeas = Math.max(0, (row.topIdeas?.length ?? 0) - 1);
-                    return (
-                      <tr class={styles.rowLink} onClick={() => props.onInspectCard(row.cardId)}>
-                        <td class="num mono">{row.weakestRank}</td>
-                        <td>
-                          <div class={styles.roleCell}>
-                            <span class={styles.roleName}>{row.flatName}</span>
-                            <span class={`mono ${styles.cardId}`}>{row.cardId}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <span class={styles.powsInline}>
-                            <For each={row.powers}>
-                              {(p) => (
-                                <span class={styles.powCell}>
-                                  <i
-                                    class="power-swatch"
-                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                  />
-                                  <span class="mono">{p}</span>
-                                </span>
-                              )}
-                            </For>
-                          </span>
-                        </td>
-                        <td class="num mono">
-                          <strong>{row.setFit100.toFixed(1)}</strong>
-                        </td>
-                        <td>
-                          <Show
-                            when={topIdea}
-                            fallback={<span class={styles.ideaMore}>Open card to brainstorm</span>}
-                          >
-                            {(idea) => (
-                              <div class={styles.ideaCell}>
-                                <span class={styles.ideaName}>{idea().flatName}</span>
-                                <span class={`mono ${styles.ideaScore}`}>
-                                  {idea().score.toFixed(1)}
-                                </span>
-                                <Show when={extraIdeas > 0}>
-                                  <span class={styles.ideaMore}>+{extraIdeas} more</span>
-                                </Show>
-                              </div>
-                            )}
-                          </Show>
-                        </td>
-                      </tr>
-                    );
-                  }}
-                </For>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </Show>
-
       <Show when={dimensions().length > 0}>
         <section class={`plate ${styles.sectionPlate}`}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>#02 · Deck Variety Mix Across 5 Dimensions</h2>
+              <h2 class={styles.secTitle}>#01 · Deck Variety Mix Across 5 Dimensions</h2>
               <p class={styles.secSub}>
-                How your 120 roles are distributed compared with the target deck balance · click any
-                category to view those roles
+                How your 120 roles are distributed compared with the target deck balance · sorted by
+                target share · click any category to view those roles
               </p>
             </div>
             <div class={styles.mixLegend}>
@@ -305,19 +227,29 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               {(dim) => {
                 const meta = DIMENSION_META[dim];
                 const dist = () =>
-                  props.liveDistributions?.shares[dim] ??
-                  after()?.empiricalDistributions?.[dim] ??
-                  {};
-                const liveCounts = () => props.liveDistributions?.counts[dim];
-                const prior = () => props.priors?.[dim] ?? {};
+                  normalizeDimensionMap(
+                    dim,
+                    props.liveDistributions?.shares[dim] ?? after()?.empiricalDistributions?.[dim],
+                  );
+                const liveCounts = () =>
+                  props.liveDistributions
+                    ? normalizeDimensionMap(dim, props.liveDistributions.counts[dim])
+                    : undefined;
+                const prior = () => normalizeDimensionMap(dim, props.priors?.[dim]);
                 const status = () =>
                   balanceStatus(before()?.klByAxis[dim] ?? 0, after()?.klByAxis[dim] ?? 0);
                 const rows = () => {
                   const current = dist();
-                  const keys = new Set([...Object.keys(current), ...Object.keys(prior())]);
+                  const targets = prior();
+                  const keys = new Set([...Object.keys(current), ...Object.keys(targets)]);
                   return [...keys]
                     .map((cat) => [cat, current[cat] ?? 0] as const)
-                    .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    .toSorted(
+                      (a, b) =>
+                        (targets[b[0]] ?? 0) - (targets[a[0]] ?? 0) ||
+                        b[1] - a[1] ||
+                        humanCategory(a[0]).localeCompare(humanCategory(b[0])),
+                    )
                     .slice(0, meta.maxShown);
                 };
                 const maxShare = () => {
@@ -397,16 +329,99 @@ export function DeckHealthView(props: DeckHealthViewProps) {
         </section>
       </Show>
 
+      <Show when={bottom15().length > 0}>
+        <section class={`plate ${styles.sectionPlate}`}>
+          <div class={styles.secHead}>
+            <div class={styles.secHeadText}>
+              <h2 class={styles.secTitle}>#02 · Weakest 15 Cards to Upgrade Next</h2>
+              <p class={styles.secSub}>
+                Ranked from lowest to highest in your current working deck · click any row to open
+                and swap the card
+              </p>
+            </div>
+          </div>
+
+          <div class={styles.tblScroll}>
+            <table class="ledger">
+              <thead>
+                <tr>
+                  <th class="num">#</th>
+                  <th>Current Role</th>
+                  <th>Powers</th>
+                  <th class="num">Score</th>
+                  <th>Top Replacement Idea</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={bottom15()}>
+                  {(row) => {
+                    const topIdea = row.topIdeas?.[0];
+                    const extraIdeas = Math.max(0, (row.topIdeas?.length ?? 0) - 1);
+                    return (
+                      <tr class={styles.rowLink} onClick={() => props.onInspectCard(row.cardId)}>
+                        <td class="num mono">{row.weakestRank}</td>
+                        <td>
+                          <div class={styles.roleCell}>
+                            <span class={styles.roleName}>{row.flatName}</span>
+                            <span class={`mono ${styles.cardId}`}>{row.cardId}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <span class={styles.powsInline}>
+                            <For each={row.powers}>
+                              {(p) => (
+                                <span class={styles.powCell}>
+                                  <i
+                                    class="power-swatch"
+                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                  />
+                                  <span class="mono">{p}</span>
+                                </span>
+                              )}
+                            </For>
+                          </span>
+                        </td>
+                        <td class="num mono">
+                          <strong>{row.setFit100.toFixed(1)}</strong>
+                        </td>
+                        <td>
+                          <Show
+                            when={topIdea}
+                            fallback={<span class={styles.ideaMore}>Open card to brainstorm</span>}
+                          >
+                            {(idea) => (
+                              <div class={styles.ideaCell}>
+                                <span class={styles.ideaName}>{idea().flatName}</span>
+                                <span class={`mono ${styles.ideaScore}`}>
+                                  {idea().score.toFixed(1)}
+                                </span>
+                                <Show when={extraIdeas > 0}>
+                                  <span class={styles.ideaMore}>+{extraIdeas} more</span>
+                                </Show>
+                              </div>
+                            )}
+                          </Show>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </Show>
+
       <Show when={nonHumans().length > 0}>
         <section class={`plate ${styles.sectionPlate}`}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
               <h2 class={styles.secTitle}>
-                #03 · Non-Human &amp; Mythic Characters ({nonHumans().length} of 120)
+                #03 · Myths, Creatures &amp; Oddities ({nonHumans().length} of 120)
               </h2>
               <p class={styles.secSub}>
-                High-agency mythic characters (like Minotaur Jackson) score near the top; low-agency
-                objects drag the deck down · click any row to edit
+                Flavor budget of non-human characters, creatures, and oddities · click any row to
+                edit
               </p>
             </div>
           </div>
@@ -416,7 +431,6 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               <thead>
                 <tr>
                   <th>Role</th>
-                  <th>Type</th>
                   <th>Powers</th>
                   <th
                     class="num"
@@ -430,50 +444,36 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               </thead>
               <tbody>
                 <For each={nonHumans()}>
-                  {(nh) => {
-                    const badge = CHARACTER_TYPE_LABEL[nh.ontology];
-                    return (
-                      <tr class={styles.rowLink} onClick={() => props.onInspectCard(nh.cardId)}>
-                        <td>
-                          <div class={styles.roleCell}>
-                            <span class={styles.roleName}>{nh.flatName}</span>
-                            <span class={`mono ${styles.cardId}`}>{nh.cardId}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <span
-                            class={cx(
-                              'mark-tag',
-                              badge?.tone === 'select' && 'mark-tag-select',
-                              badge?.tone === 'caution' && 'mark-tag-caution',
+                  {(nh) => (
+                    <tr class={styles.rowLink} onClick={() => props.onInspectCard(nh.cardId)}>
+                      <td>
+                        <div class={styles.roleCell}>
+                          <span class={styles.roleName}>{nh.flatName}</span>
+                          <span class={`mono ${styles.cardId}`}>{nh.cardId}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span class={styles.powsInline}>
+                          <For each={nh.powers}>
+                            {(p) => (
+                              <span class={styles.powCell}>
+                                <i
+                                  class="power-swatch"
+                                  style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                />
+                                <span class="mono">{p}</span>
+                              </span>
                             )}
-                          >
-                            {badge?.label ?? humanCategory(nh.ontology)}
-                          </span>
-                        </td>
-                        <td>
-                          <span class={styles.powsInline}>
-                            <For each={nh.powers}>
-                              {(p) => (
-                                <span class={styles.powCell}>
-                                  <i
-                                    class="power-swatch"
-                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                  />
-                                  <span class="mono">{p}</span>
-                                </span>
-                              )}
-                            </For>
-                          </span>
-                        </td>
-                        <td class="num mono">{nh.agency10.toFixed(1)}/10</td>
-                        <td class="num mono">
-                          <strong>{nh.workingSetFit100.toFixed(1)}</strong>
-                        </td>
-                        <td class="num mono">#{121 - nh.workingWeakestRank}</td>
-                      </tr>
-                    );
-                  }}
+                          </For>
+                        </span>
+                      </td>
+                      <td class="num mono">{nh.agency10.toFixed(1)}/10</td>
+                      <td class="num mono">
+                        <strong>{nh.workingSetFit100.toFixed(1)}</strong>
+                      </td>
+                      <td class="num mono">#{121 - nh.workingWeakestRank}</td>
+                    </tr>
+                  )}
                 </For>
               </tbody>
             </table>

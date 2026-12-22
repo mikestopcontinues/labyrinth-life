@@ -70,8 +70,8 @@ describe('roleHealth', () => {
 
     expect(res.counts.register.wry_institutional_civic_satire).toBe(2);
     expect(res.shares.register.wry_institutional_civic_satire).toBe(1);
-    expect(res.counts.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(1);
-    expect(res.shares.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(0.5);
+    expect(res.counts.ontology.mythic_creature_or_oddity).toBe(1);
+    expect(res.shares.ontology.mythic_creature_or_oddity).toBe(0.5);
   });
 
   it('caps visible role suggestions at 12 while always preserving the original and selected option', () => {

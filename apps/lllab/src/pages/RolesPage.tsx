@@ -41,6 +41,8 @@ import {
   computeLiveRepeatedStems,
   humanCategory,
   humanDimension,
+  isNonHumanOntologySlug,
+  normalizeOntologySlug,
   RoleDimensionKeySchema,
   selectVisibleRoleOptions,
   type RoleDimensionKey,
@@ -183,17 +185,12 @@ const TIER_LABEL: Record<string, string> = {
 };
 
 const ONTOLOGY_BADGE: Record<string, { label: string; tone: 'select' | 'caution' | 'neutral' }> = {
-  sentient_mythic_or_anthropomorphic_agent: { label: 'Mythic Character', tone: 'select' },
-  low_agency_creature: { label: 'Animal', tone: 'caution' },
-  inanimate_object_or_abstract: { label: 'Object', tone: 'caution' },
-  human_vocational_aspirational: { label: 'Human · Career', tone: 'neutral' },
-  human_relational_persona: { label: 'Human · Personal', tone: 'neutral' },
+  mythic_creature_or_oddity: { label: 'Myth, Creature or Oddity', tone: 'select' },
+  human_vocational_aspirational: { label: 'Jobs & ambitions', tone: 'neutral' },
+  human_relational_persona: { label: 'Relationships & social', tone: 'neutral' },
 };
 
-const isNonHumanOntology = (ontology?: string): boolean =>
-  ontology === 'sentient_mythic_or_anthropomorphic_agent' ||
-  ontology === 'low_agency_creature' ||
-  ontology === 'inanimate_object_or_abstract';
+const isNonHumanOntology = isNonHumanOntologySlug;
 
 const STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
@@ -239,7 +236,7 @@ const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
   { key: 'writers_room', label: "Writers' Room" },
   { key: 'queued', label: 'Queued' },
   { key: 'bottom15', label: 'Bottom 15' },
-  { key: 'mythic_nonhuman', label: 'Mythic & Non-Human' },
+  { key: 'mythic_nonhuman', label: 'Myths, Creatures & Oddities' },
   { key: 'pop_mythic', label: 'Labyrinth Lore' },
   { key: 'votes4', label: '4/4 Flagged' },
   { key: 'votes3', label: '3/4 Flagged' },
@@ -783,7 +780,8 @@ export default function RolesPage() {
 
   function activeDimensionValue(r: RoleItem, dim: RoleDimensionKey): string | undefined {
     const opt = activeOption(r);
-    return opt?.[dim] ?? r[dim];
+    const val = opt?.[dim] ?? r[dim];
+    return dim === 'ontology' ? normalizeOntologySlug(val) : val;
   }
 
   const liveDistributions = createMemo(() =>
@@ -908,7 +906,11 @@ export default function RolesPage() {
       if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
       if (f === 'vindicated' && !vi.has(r.id)) return false;
       if (f === 'top_classic' && r.tier !== 'top_classic') return false;
-      if (df && activeDimensionValue(r, df.dim) !== df.bucket) return false;
+      if (df) {
+        const targetBucket =
+          df.dim === 'ontology' ? (normalizeOntologySlug(df.bucket) ?? df.bucket) : df.bucket;
+        if (activeDimensionValue(r, df.dim) !== targetBucket) return false;
+      }
       if (stemIds && !stemIds.has(r.id)) return false;
       if (q) {
         const currentCopy = untrack(() => activeText(r)).replace(/\s+/g, ' ');
@@ -1312,7 +1314,7 @@ export default function RolesPage() {
             {(bundle) => (
               <DeckHealthView
                 audit={bundle().audit}
-                priors={bundle().sg?.priors}
+                priors={bundle().audit?.priors ?? bundle().sg?.priors}
                 fallbackBefore={bundle().sg?.initialBreakdown}
                 fallbackAfter={bundle().sg?.optimizedBreakdown}
                 liveRepeatedStems={liveRepeatedStems().duplicateStems}
@@ -1574,18 +1576,20 @@ export default function RolesPage() {
                                 </span>
                                 <span class={`mono ${styles.rcId}`}>{roleId}</span>
                                 <span class="mark-tag">{TIER_LABEL[r().tier] ?? r().tier}</span>
-                                <Show when={isNonHumanOntology(r().ontology)}>
+                                <Show
+                                  when={isNonHumanOntology(activeDimensionValue(r(), 'ontology'))}
+                                >
                                   <span
                                     class={cx(
                                       'mark-tag',
-                                      ONTOLOGY_BADGE[r().ontology ?? '']?.tone === 'select' &&
-                                        'mark-tag-select',
-                                      ONTOLOGY_BADGE[r().ontology ?? '']?.tone === 'caution' &&
-                                        'mark-tag-caution',
+                                      ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
+                                        ?.tone === 'select' && 'mark-tag-select',
+                                      ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
+                                        ?.tone === 'caution' && 'mark-tag-caution',
                                     )}
                                   >
-                                    {ONTOLOGY_BADGE[r().ontology ?? '']?.label ??
-                                      formatSlug(r().ontology)}
+                                    {ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
+                                      ?.label ?? formatSlug(activeDimensionValue(r(), 'ontology'))}
                                   </span>
                                 </Show>
                                 <Show when={r().worldLayer === 'diegetic_labyrinth_lore'}>
