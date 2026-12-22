@@ -239,13 +239,44 @@ export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
   }
 }
 
-export function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisKey): string {
-  const parts: string[] = [];
-  for (const axis of EDITABLE_AXES) {
-    if (axis.key === excluded) continue;
-    parts.push(`${axis.key}=${readRecordAxisValue(rec, axis.key)}`);
+const AXIS_COUNT = EDITABLE_AXES.length;
+
+function readAllAxisValues(rec: JointRecord): string[] {
+  const vals: string[] = [];
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    vals.push(readRecordAxisValue(rec, EDITABLE_AXES[i]!.key));
   }
-  return parts.join('|');
+  return vals;
+}
+
+function buildExcludedSignatures(vals: readonly string[]): string[] {
+  const prefixes: string[] = [''];
+  for (let i = 1; i < AXIS_COUNT; i++) {
+    prefixes.push(i === 1 ? vals[0]! : `${prefixes[i - 1]!}|${vals[i - 1]!}`);
+  }
+  const suffixes: string[] = Array.from({ length: AXIS_COUNT }, () => '');
+  for (let i = AXIS_COUNT - 2; i >= 0; i--) {
+    suffixes[i] =
+      i === AXIS_COUNT - 2 ? vals[AXIS_COUNT - 1]! : `${vals[i + 1]!}|${suffixes[i + 1]!}`;
+  }
+  const sigs: string[] = [];
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    const pre = prefixes[i]!;
+    const suf = suffixes[i]!;
+    sigs.push(pre && suf ? `${pre}|${suf}` : pre || suf);
+  }
+  return sigs;
+}
+
+export function axisSignatureExcluding(rec: JointRecord, excluded: EditableAxisKey): string {
+  let out = '';
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    const axisKey = EDITABLE_AXES[i]!.key;
+    if (axisKey === excluded) continue;
+    const val = readRecordAxisValue(rec, axisKey);
+    out = out ? `${out}|${val}` : val;
+  }
+  return out;
 }
 
 export interface NeighborEdge {
@@ -286,6 +317,7 @@ export interface LandscapeIndex {
   readonly byKey: ReadonlyMap<string, JointRecord>;
   readonly axisDomain: ReadonlyMap<EditableAxisKey, readonly string[]>;
   readonly byAxisRest: ReadonlyMap<EditableAxisKey, ReadonlyMap<string, readonly JointRecord[]>>;
+  readonly excludedSigsByKey: ReadonlyMap<string, readonly string[]>;
 }
 
 export function buildLandscapeIndex(
@@ -295,24 +327,34 @@ export function buildLandscapeIndex(
   const byKey = new Map<string, JointRecord>();
   const domainSets = new Map<EditableAxisKey, Set<string>>();
   const byAxisRest = new Map<EditableAxisKey, Map<string, JointRecord[]>>();
+  const excludedSigsByKey = new Map<string, readonly string[]>();
 
-  for (const axis of EDITABLE_AXES) {
+  const restMaps: Map<string, JointRecord[]>[] = [];
+  const domainArr: Set<string>[] = [];
+
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    const axis = EDITABLE_AXES[i]!;
     const initial = new Set<string>(CANONICAL_AXIS_VALUES[axis.key]);
     const extra = extraDomains?.[axis.key];
     if (extra) {
       for (const val of extra) initial.add(val);
     }
     domainSets.set(axis.key, initial);
-    byAxisRest.set(axis.key, new Map());
+    domainArr.push(initial);
+    const m = new Map<string, JointRecord[]>();
+    byAxisRest.set(axis.key, m);
+    restMaps.push(m);
   }
 
   for (const rec of records) {
     byKey.set(rec.key, rec);
-    for (const axis of EDITABLE_AXES) {
-      const val = readRecordAxisValue(rec, axis.key);
-      domainSets.get(axis.key)!.add(val);
-      const restSig = axisSignatureExcluding(rec, axis.key);
-      const restMap = byAxisRest.get(axis.key)!;
+    const vals = readAllAxisValues(rec);
+    const sigs = buildExcludedSignatures(vals);
+    excludedSigsByKey.set(rec.key, sigs);
+    for (let i = 0; i < AXIS_COUNT; i++) {
+      domainArr[i]!.add(vals[i]!);
+      const restSig = sigs[i]!;
+      const restMap = restMaps[i]!;
       const bucket = restMap.get(restSig);
       if (bucket) {
         bucket.push(rec);
@@ -338,7 +380,7 @@ export function buildLandscapeIndex(
     }
   }
 
-  return { byKey, axisDomain, byAxisRest };
+  return { byKey, axisDomain, byAxisRest, excludedSigsByKey };
 }
 
 export function getOneEditNeighbors(
@@ -346,9 +388,11 @@ export function getOneEditNeighbors(
   origin: JointRecord,
 ): readonly NeighborEdge[] {
   const edges: NeighborEdge[] = [];
-  for (const axis of EDITABLE_AXES) {
+  const cachedSigs = index.excludedSigsByKey.get(origin.key);
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    const axis = EDITABLE_AXES[i]!;
     const fromVal = readRecordAxisValue(origin, axis.key);
-    const restSig = axisSignatureExcluding(origin, axis.key);
+    const restSig = cachedSigs ? cachedSigs[i]! : axisSignatureExcluding(origin, axis.key);
     const candidates = index.byAxisRest.get(axis.key)?.get(restSig) ?? [];
     for (const target of candidates) {
       if (target.key === origin.key) continue;
@@ -498,26 +542,53 @@ export function findEbPeaks(
   index: LandscapeIndex,
   limit = 14,
 ): readonly PeakEntry[] {
-  const eligible = records.filter((r) => r.coherent && r.okAll);
+  const eligible: JointRecord[] = [];
+  let globalMax = -Infinity;
+  for (const r of records) {
+    if (!r.coherent || !r.okAll) continue;
+    eligible.push(r);
+    if (r.ai.eb246 > globalMax) globalMax = r.ai.eb246;
+  }
   if (eligible.length === 0) return [];
 
-  let globalMax = -Infinity;
-  for (const r of eligible) {
-    if (r.ai.eb246 > globalMax) globalMax = r.ai.eb246;
+  const restMaps: (ReadonlyMap<string, readonly JointRecord[]> | undefined)[] = [];
+  for (let i = 0; i < AXIS_COUNT; i++) {
+    restMaps.push(index.byAxisRest.get(EDITABLE_AXES[i]!.key));
   }
 
   const peaks: PeakEntry[] = [];
   for (const r of eligible) {
-    const edges = getOneEditNeighbors(index, r).filter((e) => e.target.coherent && e.target.okAll);
-    const beatsAll = edges.every((e) => r.ai.eb246 >= e.target.ai.eb246);
-    if (beatsAll && edges.length >= 2) {
+    const cachedSigs = index.excludedSigsByKey.get(r.key);
+    let beatsAll = true;
+    let neighborCount = 0;
+    const eb = r.ai.eb246;
+
+    for (let i = 0; i < AXIS_COUNT && beatsAll; i++) {
+      const restMap = restMaps[i];
+      if (!restMap) continue;
+      const restSig = cachedSigs
+        ? cachedSigs[i]!
+        : axisSignatureExcluding(r, EDITABLE_AXES[i]!.key);
+      const bucket = restMap.get(restSig);
+      if (!bucket) continue;
+      for (const target of bucket) {
+        if (target.key === r.key || !target.coherent || !target.okAll) continue;
+        neighborCount++;
+        if (target.ai.eb246 > eb) {
+          beatsAll = false;
+          break;
+        }
+      }
+    }
+
+    if (beatsAll && neighborCount >= 2) {
       peaks.push({
         record: r,
-        isGlobal: r.ai.eb246 === globalMax,
+        isGlobal: eb === globalMax,
         isLocalPeak: true,
         unconfirmed: r.ai.avgN <= 36,
-        neighborCount: edges.length,
-        shrinkage: r.ai.eb246 - r.ai.raw,
+        neighborCount,
+        shrinkage: eb - r.ai.raw,
       });
     }
   }

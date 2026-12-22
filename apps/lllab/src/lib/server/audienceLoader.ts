@@ -223,9 +223,9 @@ function projectWritersRoomCard(raw: unknown): Record<string, unknown> | null {
     'bestNewComposite100',
     'bestDeltaVsOriginal100',
   ]);
-  out.options = trimCardOptions(raw.options, raw.recommendedOptionNumber, 14);
+  out.options = trimCardOptions(raw.options, raw.recommendedOptionNumber, 12);
   if (Array.isArray(raw.priorOptions) && raw.priorOptions.length > 0) {
-    out.priorOptions = trimCardOptions(raw.priorOptions, raw.recommendedOptionNumber, 6);
+    out.priorOptions = trimCardOptions(raw.priorOptions, raw.recommendedOptionNumber, 4);
   }
   return out;
 }
@@ -312,13 +312,80 @@ let cachedRoleStudio: {
   };
 } | null = null;
 
-let cachedIconStudio: {
-  key: string;
-  value: {
-    permutations: Record<string, unknown> | null;
-    permutationsMtime: string | null;
+interface CachedIconIndex {
+  readonly mtimeIso: string;
+  readonly meta: {
+    readonly generatedAt: unknown;
+    readonly totalCandidates: unknown;
+    readonly candidatesPerPower: unknown;
+    readonly mikeWorkingSelection: unknown;
+    readonly rankedSets: unknown;
   };
-} | null = null;
+  readonly byPower: ReadonlyMap<string, readonly Record<string, unknown>[]>;
+  readonly setReferenced: readonly Record<string, unknown>[];
+}
+
+let cachedIconIndex: CachedIconIndex | null = null;
+
+async function getCachedIconIndex(): Promise<CachedIconIndex | null> {
+  const permutations = await loadAudienceFile('icon-permutation-study.json');
+  if (!permutations) return null;
+  if (cachedIconIndex && cachedIconIndex.mtimeIso === permutations.mtimeIso) {
+    return cachedIconIndex;
+  }
+
+  const projected = projectIconPermutations(permutations.data);
+  const allCandidates = Array.isArray(projected.candidates)
+    ? projected.candidates.filter(isRecord)
+    : [];
+
+  const byPower = new Map<string, Record<string, unknown>[]>();
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const c of allCandidates) {
+    if (typeof c.id === 'string') byId.set(c.id, c);
+    if (typeof c.power === 'string') {
+      const bucket = byPower.get(c.power);
+      if (bucket) bucket.push(c);
+      else byPower.set(c.power, [c]);
+    }
+  }
+
+  const refIds = new Set<string>();
+  if (isRecord(projected.mikeWorkingSelection)) {
+    for (const id of Object.values(projected.mikeWorkingSelection)) {
+      if (typeof id === 'string') refIds.add(id);
+    }
+  }
+  if (Array.isArray(projected.rankedSets)) {
+    for (const s of projected.rankedSets) {
+      if (isRecord(s) && isRecord(s.iconsByPower)) {
+        for (const id of Object.values(s.iconsByPower)) {
+          if (typeof id === 'string') refIds.add(id);
+        }
+      }
+    }
+  }
+
+  const setReferenced: Record<string, unknown>[] = [];
+  for (const id of refIds) {
+    const hit = byId.get(id);
+    if (hit) setReferenced.push(hit);
+  }
+
+  cachedIconIndex = {
+    mtimeIso: permutations.mtimeIso,
+    meta: {
+      generatedAt: projected.generatedAt,
+      totalCandidates: projected.totalCandidates,
+      candidatesPerPower: projected.candidatesPerPower,
+      mikeWorkingSelection: projected.mikeWorkingSelection,
+      rankedSets: projected.rankedSets,
+    },
+    byPower,
+    setReferenced,
+  };
+  return cachedIconIndex;
+}
 
 export async function loadSimsBundle(): Promise<SimsBundle> {
   const files = [
@@ -408,16 +475,51 @@ export async function loadRoleStudioData() {
   return value;
 }
 
-export async function loadIconStudioData() {
-  const permutations = await loadAudienceFile('icon-permutation-study.json');
-  const cacheKey = permutations?.mtimeIso ?? 'none';
-  if (cachedIconStudio && cachedIconStudio.key === cacheKey) {
-    return cachedIconStudio.value;
+export async function loadIconStudioData(initialPower?: string) {
+  const idx = await getCachedIconIndex();
+  if (!idx) {
+    return {
+      permutations: null,
+      permutationsMtime: null,
+    };
   }
-  const value = {
-    permutations: permutations ? projectIconPermutations(permutations.data) : null,
-    permutationsMtime: permutations?.mtimeIso ?? null,
+  const activePower =
+    initialPower && idx.byPower.has(initialPower)
+      ? initialPower
+      : idx.byPower.has('lust')
+        ? 'lust'
+        : ([...idx.byPower.keys()][0] ?? 'lust');
+
+  const seen = new Set<string>();
+  const candidates: Record<string, unknown>[] = [];
+  const pushUnique = (list: readonly Record<string, unknown>[]) => {
+    for (const c of list) {
+      const id = typeof c.id === 'string' ? c.id : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      candidates.push(c);
+    }
   };
-  cachedIconStudio = { key: cacheKey, value };
-  return value;
+  pushUnique(idx.setReferenced);
+  pushUnique(idx.byPower.get(activePower) ?? []);
+
+  return {
+    permutations: {
+      ...idx.meta,
+      loadedPowers: [activePower],
+      candidates,
+    },
+    permutationsMtime: idx.mtimeIso,
+  };
+}
+
+export async function loadIconCandidatesForPower(power: string): Promise<{
+  readonly power: string;
+  readonly candidates: readonly Record<string, unknown>[];
+}> {
+  const idx = await getCachedIconIndex();
+  return {
+    power,
+    candidates: idx?.byPower.get(power) ?? [],
+  };
 }

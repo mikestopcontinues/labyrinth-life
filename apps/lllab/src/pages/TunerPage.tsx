@@ -29,7 +29,6 @@ import {
   classifyEligibility,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
-  findEbPeaks,
   getOneEditNeighbors,
   jointScoreForMode,
   type AiMetricMode,
@@ -164,7 +163,6 @@ export default function TunerPage() {
   });
 
   const index = createMemo(() => buildLandscapeIndex(mergedRecords(), sweepExtraDomains()));
-  const peaks = createMemo(() => findEbPeaks(data().records, index(), 14));
 
   const defaultKey = createMemo(() => {
     const ik = initialKey();
@@ -181,7 +179,7 @@ export default function TunerPage() {
         r.axes.board === 'open' &&
         r.axes.hazards === 'physical-only',
     );
-    return w3?.key ?? peaks()[0]?.record.key ?? records[0]?.key ?? '';
+    return w3?.key ?? data().topPeakKey ?? records[0]?.key ?? '';
   });
 
   onSettled(() => {
@@ -414,8 +412,8 @@ export default function TunerPage() {
   }
 
   function jumpTopPeak() {
-    const top = peaks()[0]?.record;
-    if (top) selectKey(top.key);
+    const topKey = data().topPeakKey;
+    if (topKey) selectKey(topKey);
   }
 
   function jumpBestPareto() {

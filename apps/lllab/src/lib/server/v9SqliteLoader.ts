@@ -30,7 +30,7 @@ import {
 } from './onDemandSurrogate';
 
 export const V9_SQLITE_FILENAME = 'v9-sweep.sqlite';
-export const MAX_UI_SUMMARY_RECORDS = 8_000;
+export const MAX_UI_SUMMARY_RECORDS = 5_000;
 export const MAX_CLIENT_SUMMARY_RECORDS = 800;
 
 const EMPTY_CELLS: JointRecord['cells'] = [];
@@ -153,7 +153,6 @@ export interface LoadedV9SqliteSnapshot {
 
 let cachedDb: { path: string; ino: number; db: DatabaseSync } | null = null;
 let cachedSnapshot: LoadedV9SqliteSnapshot | null = null;
-let cachedRowVersion = '';
 const parsedRowCache = new Map<string, { sig: string; rec: JointRecord }>();
 
 function openReaderDb(dbPath: string): { db: DatabaseSync; ino: number } | null {
@@ -294,11 +293,12 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   try {
     metaRows = v.parse(v.array(MetaRowSchema), db.prepare(`SELECT key, value FROM meta`).all());
 
-    // Select capped UI summary records (WITHOUT detail_json!):
-    // 1) All joint_pareto_std = 1
-    // 2) Measured rows ordered by joint_score_5p DESC
-    // 3) Top surrogate rows ordered by joint_score_5p DESC up to MAX_UI_SUMMARY_RECORDS
-    summaryRows = v.parse(
+    // Use covering index idx_configs_source_joint5 (source, joint_score_5p DESC) instead of a
+    // full-table sort across 16k+ rows with detail_json:
+    // 1) All joint_pareto_std = 1 rows
+    // 2) Top measured rows ordered by joint_score_5p DESC (uses idx_configs_source_joint5)
+    // 3) Top surrogate rows only if measured count is below MAX_UI_SUMMARY_RECORDS
+    const paretoRows = v.parse(
       v.array(RawSummaryRowSchema),
       db
         .prepare(
@@ -308,15 +308,70 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
             joint_score, joint_score_5p,
             tags_json, axes_json, ai_json, audience_summary_json, bayes_json
           FROM configs
-          ORDER BY
-            joint_pareto_std DESC,
-            CASE WHEN source = 'measured' THEN 1 ELSE 0 END DESC,
-            joint_score_5p DESC
+          WHERE joint_pareto_std = 1
+          `,
+        )
+        .all(),
+    );
+    const measuredRows = v.parse(
+      v.array(RawSummaryRowSchema),
+      db
+        .prepare(
+          `
+          SELECT
+            key, id, label, coherent, ok_all, joint_pareto_std,
+            joint_score, joint_score_5p,
+            tags_json, axes_json, ai_json, audience_summary_json, bayes_json
+          FROM configs
+          WHERE source = 'measured'
+          ORDER BY joint_score_5p DESC
           LIMIT ?
           `,
         )
         .all(MAX_UI_SUMMARY_RECORDS),
     );
+    const seenRowKeys = new Set<string>();
+    const combined: RawSummaryRow[] = [];
+    for (const r of paretoRows) {
+      if (!seenRowKeys.has(r.key)) {
+        seenRowKeys.add(r.key);
+        combined.push(r);
+      }
+    }
+    for (const r of measuredRows) {
+      if (combined.length >= MAX_UI_SUMMARY_RECORDS) break;
+      if (!seenRowKeys.has(r.key)) {
+        seenRowKeys.add(r.key);
+        combined.push(r);
+      }
+    }
+    if (combined.length < MAX_UI_SUMMARY_RECORDS) {
+      const remaining = MAX_UI_SUMMARY_RECORDS - combined.length;
+      const surrRows = v.parse(
+        v.array(RawSummaryRowSchema),
+        db
+          .prepare(
+            `
+            SELECT
+              key, id, label, coherent, ok_all, joint_pareto_std,
+              joint_score, joint_score_5p,
+              tags_json, axes_json, ai_json, audience_summary_json, bayes_json
+            FROM configs
+            WHERE source != 'measured'
+            ORDER BY joint_score_5p DESC
+            LIMIT ?
+            `,
+          )
+          .all(remaining),
+      );
+      for (const r of surrRows) {
+        if (!seenRowKeys.has(r.key)) {
+          seenRowKeys.add(r.key);
+          combined.push(r);
+        }
+      }
+    }
+    summaryRows = combined;
 
     surrogateRows = v.parse(
       v.array(RawSurrogateRowSchema),
@@ -341,13 +396,9 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   }
 
   const meta = new Map(metaRows.map((r) => [r.key, r.value]));
-  const cqrModel = getLoadedCqrRuntimeModel();
-  const cqrVersion = cqrModel ? `${cqrModel.corpusSize}:${cqrModel.cvPearsonR}` : 'none';
-  if (cachedRowVersion !== cqrVersion) {
-    parsedRowCache.clear();
-    cachedRowVersion = cqrVersion;
-  }
 
+  // Parse rows incrementally without running 5-head GBDT CQR inference on all 5,000 rows:
+  // CQR enrichment is applied lazily only to the bounded UI subset (~800 records) and on-demand neighbors.
   const summaryRecords: JointRecord[] = [];
   const liveKeys = new Set<string>();
   for (const row of summaryRows) {
@@ -358,7 +409,7 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
       summaryRecords.push(hit.rec);
       continue;
     }
-    const parsed = enrichRecordWithCqr(parseSummaryRow(row), cqrModel);
+    const parsed = parseSummaryRow(row);
     parsedRowCache.set(row.key, { sig, rec: parsed });
     summaryRecords.push(parsed);
   }

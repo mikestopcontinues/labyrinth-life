@@ -138,6 +138,37 @@ export function extractConfigDetail(rec: JointRecord): JointConfigDetail {
   };
 }
 
+const cqrEnrichedCache = new WeakMap<object, WeakMap<JointRecord, JointRecord>>();
+
+/**
+ * Lazily enriches only the bounded UI subset with the 5-head CQR runtime model,
+ * caching enriched record instances per `(cqrModel, record)` pair so repeat
+ * snapshots skip unchanged GBDT inferences and preserve JS object identity for `seroval`.
+ */
+export function enrichUiRecordsWithCqr(records: readonly JointRecord[]): JointRecord[] {
+  const cqrModel = getLoadedCqrRuntimeModel();
+  if (!cqrModel) return [...records];
+  let byRec = cqrEnrichedCache.get(cqrModel);
+  if (!byRec) {
+    byRec = new WeakMap();
+    cqrEnrichedCache.set(cqrModel, byRec);
+  }
+  const out: JointRecord[] = [];
+  for (const rec of records) {
+    if (rec.audience.cqrBgg !== undefined) {
+      out.push(rec);
+      continue;
+    }
+    let enriched = byRec.get(rec);
+    if (!enriched) {
+      enriched = enrichRecordWithCqr(rec, cqrModel);
+      byRec.set(rec, enriched);
+    }
+    out.push(enriched);
+  }
+  return out;
+}
+
 const derivedCache = new WeakMap<
   JointDataset,
   {
@@ -149,10 +180,8 @@ const derivedCache = new WeakMap<
 function getDerived(dataset: JointDataset) {
   const hit = derivedCache.get(dataset);
   if (hit) return hit;
-  const cqrModel = getLoadedCqrRuntimeModel();
-  const enriched = dataset.records.map((r) => enrichRecordWithCqr(r, cqrModel));
-  const summaryRecords = enriched.map(stripRecordDetail);
-  const byKey = new Map(enriched.map((r) => [r.key, r]));
+  const summaryRecords = dataset.records.map(stripRecordDetail);
+  const byKey = new Map(dataset.records.map((r) => [r.key, r]));
   const computed = { summaryRecords, byKey };
   derivedCache.set(dataset, computed);
   return computed;

@@ -25,6 +25,7 @@ import { getIconStudioQuery } from '~/lib/client/queries';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
+import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './IconsPage.module.css';
 
@@ -78,16 +79,62 @@ const IconStorageSchema = v.object({
 });
 
 export default function IconsPage() {
-  const data = createDeferred(() => getIconStudioQuery());
   const [searchParams, setSearchParams] = useSearchParams(paths.sims.icons);
-
-  const candidates = createMemo(() =>
-    parseRecordArray<IconCandidate>(data().permutations?.candidates),
+  const initialPowerParam = untrack(() =>
+    searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power) ? searchParams.power : null,
   );
+  const data = createDeferred(() => getIconStudioQuery(initialPowerParam));
+
+  const [extraByPower, setExtraByPower] = createSignal<Record<string, readonly IconCandidate[]>>(
+    {},
+  );
+  const inFlightPowers = new Set<string>();
+
+  const loadedPowers = createMemo(() => {
+    const raw = data().permutations?.loadedPowers;
+    const set = new Set<string>();
+    if (Array.isArray(raw)) {
+      for (const p of raw) {
+        if (typeof p === 'string') set.add(p);
+      }
+    }
+    for (const p of Object.keys(extraByPower())) {
+      set.add(p);
+    }
+    return set;
+  });
+
+  const candidates = createMemo(() => {
+    const base = parseRecordArray<IconCandidate>(data().permutations?.candidates);
+    const extras = extraByPower();
+    const extraLists = Object.values(extras);
+    if (extraLists.length === 0) return base;
+    const byId = new Map<string, IconCandidate>();
+    for (const c of base) byId.set(c.id, c);
+    for (const list of extraLists) {
+      for (const c of list) byId.set(c.id, c);
+    }
+    return [...byId.values()];
+  });
   const rankedSets = createMemo(() => parseRecordArray<RankedSet>(data().permutations?.rankedSets));
   const mikeWorking = createMemo(() =>
     parseStringRecord(data().permutations?.mikeWorkingSelection),
   );
+
+  function ensurePowerLoaded(power: string) {
+    if (!HUE_PAIRED_ORDER.includes(power)) return;
+    if (untrack(() => loadedPowers().has(power)) || inFlightPowers.has(power)) return;
+    inFlightPowers.add(power);
+    void fetchIconCandidatesForPower(power)
+      .then((res) => {
+        const list = parseRecordArray<IconCandidate>(res.candidates);
+        setExtraByPower((prev) => ({ ...prev, [power]: list }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlightPowers.delete(power);
+      });
+  }
 
   const candidateById = createMemo(() => new Map(candidates().map((c) => [c.id, c])));
   const candidatesByPower = createMemo(() => {
@@ -137,6 +184,25 @@ export default function IconsPage() {
     if (searchParams.set) setActiveSetId(searchParams.set);
     setInitialized(true);
   });
+
+  // Lazily fetch candidates for the active power (and any custom-selected powers from localStorage)
+  createEffect(
+    () => ({
+      p: activePower(),
+      sel: selectedByPower(),
+      byId: candidateById(),
+      init: initialized(),
+    }),
+    ({ p, sel, byId, init }) => {
+      if (!init) return;
+      ensurePowerLoaded(p);
+      for (const [pow, cid] of Object.entries(sel)) {
+        if (cid && !byId.has(cid)) {
+          ensurePowerLoaded(pow);
+        }
+      }
+    },
+  );
 
   createEffect(
     () => ({

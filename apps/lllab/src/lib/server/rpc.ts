@@ -14,6 +14,7 @@ import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
   loadBacktestSummary,
+  loadIconCandidatesForPower,
   loadIconStudioData,
   loadRoleStudioData,
   loadSimsBundle,
@@ -27,6 +28,7 @@ import {
   listRoleJobsSnapshot,
 } from '~/lib/server/jobWorkerClient';
 import {
+  enrichUiRecordsWithCqr,
   extractConfigDetail,
   loadConfigDetailsForEpoch,
   loadJointDataset,
@@ -105,7 +107,15 @@ async function buildFrontierPayload(
   const pinnedKeys = new Set<string>(seedKeys);
   for (const p of peaks) pinnedKeys.add(p.record.key);
   if (topJoint) pinnedKeys.add(topJoint.key);
-  const uiRecords = selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS);
+  const uiRecords = enrichUiRecordsWithCqr(
+    selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS),
+  );
+  const enrichedByKey = new Map(uiRecords.map((r) => [r.key, r]));
+  const enrichedFrontier = frontier.map((r) => enrichedByKey.get(r.key) ?? r);
+  const enrichedPeaks = peaks.map((p) => ({
+    ...p,
+    record: enrichedByKey.get(p.record.key) ?? p.record,
+  }));
 
   const cqrRuntime = getLoadedCqrRuntimeModel();
   const cqrCalibrationSummary = cqrRuntime
@@ -145,8 +155,8 @@ async function buildFrontierPayload(
     },
     backtestSummary,
     records: uiRecords,
-    frontier,
-    peaks,
+    frontier: enrichedFrontier,
+    peaks: enrichedPeaks,
     initialDetails,
     keyDiscoveries: latestLoop?.keyDiscoveries ?? [],
   };
@@ -190,24 +200,17 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
   return payload;
 }
 
-export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
-  const resolvedEpoch = epoch ?? undefined;
-  const joint = await loadJointDataset(resolvedEpoch);
-  if (!joint) {
-    return {
-      ready: false as const,
-      epoch: resolvedEpoch ?? 'v7',
-      availableEpochs: [] as DatasetEpoch[],
-      bayesianRun: null,
-      model: null,
-      sourceFile: null,
-      records: [],
-      initialDetails: {} as Record<string, JointConfigDetail>,
-      activeSweepConfig: null,
-      generatedAt: null,
-    };
-  }
+let cachedTunerPayload: {
+  cacheKey: string;
+  payload: Awaited<ReturnType<typeof buildTunerPayload>>;
+} | null = null;
+
+async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
   const records = joint.summaryRecords;
+  const index = buildLandscapeIndex(records);
+  const peaks = findEbPeaks(records, index, 5);
+  const topPeakKey = peaks[0]?.record.key ?? null;
+
   const initialDetails: Record<string, JointConfigDetail> = {};
   const w3 = records.find(
     (r) =>
@@ -221,6 +224,7 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
   if (joint.dataset.bayesianRun?.topConfigKey) {
     seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
   }
+  if (topPeakKey) seedKeys.add(topPeakKey);
   if (w3) seedKeys.add(w3.key);
   if (records[0]) seedKeys.add(records[0].key);
   for (const r of records) {
@@ -234,7 +238,9 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
   }
-  const uiRecords = selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS);
+  const uiRecords = enrichUiRecordsWithCqr(
+    selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS),
+  );
   return {
     ready: true as const,
     epoch: joint.epoch,
@@ -243,10 +249,47 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
     model: joint.dataset.model ?? null,
     sourceFile: joint.sourceFile,
     records: uiRecords,
+    topPeakKey,
     initialDetails,
     activeSweepConfig: joint.activeSweepConfig ?? null,
     generatedAt: joint.dataset.generatedAt,
   };
+}
+
+export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
+  const resolvedEpoch = epoch ?? undefined;
+  const joint = await loadJointDataset(resolvedEpoch);
+  if (!joint) {
+    return {
+      ready: false as const,
+      epoch: resolvedEpoch ?? 'v7',
+      availableEpochs: [] as DatasetEpoch[],
+      bayesianRun: null,
+      model: null,
+      sourceFile: null,
+      records: [],
+      topPeakKey: null as string | null,
+      initialDetails: {} as Record<string, JointConfigDetail>,
+      activeSweepConfig: null,
+      generatedAt: null,
+    };
+  }
+  const cqrRuntime = getLoadedCqrRuntimeModel();
+  const cacheKey = [
+    joint.epoch,
+    joint.mtimeIso,
+    joint.dataset.generatedAt,
+    joint.summaryRecords.length,
+    cqrRuntime?.corpusSize ?? 0,
+  ].join('|');
+
+  if (cachedTunerPayload && cachedTunerPayload.cacheKey === cacheKey) {
+    return cachedTunerPayload.payload;
+  }
+
+  const payload = await buildTunerPayload(joint);
+  cachedTunerPayload = { cacheKey, payload };
+  return payload;
 }
 
 export async function fetchConfigDetails(
@@ -285,8 +328,12 @@ export async function fetchRoleStudioData() {
   return loadRoleStudioData();
 }
 
-export async function fetchIconStudioData() {
-  return loadIconStudioData();
+export async function fetchIconStudioData(initialPower?: string) {
+  return loadIconStudioData(initialPower);
+}
+
+export async function fetchIconCandidatesForPower(power: string) {
+  return loadIconCandidatesForPower(power);
 }
 
 export async function fetchDynamicPage(slug: string) {

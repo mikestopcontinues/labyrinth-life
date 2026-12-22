@@ -270,6 +270,14 @@
   gap: 14px;
 }
 
+.loadMoreRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 0 4px;
+}
+
 .roleCard {
   display: grid;
   overflow: hidden;

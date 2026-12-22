@@ -53,6 +53,7 @@ import {
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
   selectVisibleRoleOptions,
+  type LiveRepeatedStemsResult,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import { POWER_HUES } from '~/lib/domain/ruleset';
@@ -203,6 +204,11 @@ const isNonHumanOntology = isNonHumanOntologySlug;
 const STORAGE_KEY = 'lllab-role-explorer-state-v1';
 const APPLIED_JOBS_KEY = 'lllab-applied-role-jobs-v1';
 const AppliedJobsSchema = v.array(v.string());
+const ROLE_CARD_PAGE_SIZE = 24;
+const EMPTY_REPEATED_STEMS: LiveRepeatedStemsResult = {
+  duplicateStems: [],
+  cardIdsByStem: new Map(),
+};
 
 const FilterKeySchema = v.picklist([
   'all',
@@ -345,6 +351,8 @@ export default function RolesPage() {
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
   const [appliedJobIds, setAppliedJobIds] = createSignal<readonly string[]>([]);
+  const [visibleCardCount, setVisibleCardCount] = createSignal(ROLE_CARD_PAGE_SIZE);
+  const [loadMoreSentinel, setLoadMoreSentinel] = createSignal<HTMLDivElement | undefined>();
   const [baselineSortSnapshot, setBaselineSortSnapshot] = createSignal<Record<
     string,
     BaselineScorePoint
@@ -944,14 +952,19 @@ export default function RolesPage() {
     ),
   );
 
-  const liveRepeatedStems = createMemo(() =>
-    computeLiveRepeatedStems(
+  // Only compute whole-word content stems when Deck Health or a repeated-stem filter is active,
+  // avoiding 1,800+ regex passes per keystroke while typing custom role copy in Cards/Table view.
+  const liveRepeatedStems = createMemo(() => {
+    if (viewMode() !== 'gradient' && stemFilter() === null) {
+      return EMPTY_REPEATED_STEMS;
+    }
+    return computeLiveRepeatedStems(
       roles().map((r) => ({
         id: r.id,
         activeText: activeText(r),
       })),
-    ),
-  );
+    );
+  });
 
   const isGenerating = createMemo(() => activeGenJob() !== null);
 
@@ -1170,6 +1183,40 @@ export default function RolesPage() {
 
   // Stable primitive string IDs so <For> preserves card DOM nodes, textarea focus, open folds, and scroll across data refreshes.
   const filteredIds = createMemo(() => filtered().map((r) => r.id));
+
+  // Reset progressive card window when filter/search/sort changes.
+  createEffect(
+    () => ({
+      f: filter(),
+      df: dimFilters(),
+      sf: stemFilter(),
+      s: sort(),
+      q: query(),
+    }),
+    () => {
+      setVisibleCardCount(ROLE_CARD_PAGE_SIZE);
+    },
+  );
+
+  const visibleCardIds = createMemo(() => filteredIds().slice(0, visibleCardCount()));
+
+  // Automatically append +24 cards as the user scrolls near the bottom of Cards view.
+  createEffect(
+    () => ({ el: loadMoreSentinel(), total: filteredIds().length, shown: visibleCardCount() }),
+    ({ el, total, shown }) => {
+      if (!el || shown >= total || typeof IntersectionObserver === 'undefined') return undefined;
+      const io = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setVisibleCardCount((c) => Math.min(total, c + ROLE_CARD_PAGE_SIZE));
+          }
+        },
+        { rootMargin: '600px' },
+      );
+      io.observe(el);
+      return () => io.disconnect();
+    },
+  );
 
   const exportPayload = createMemo(() => {
     const list = roles();
@@ -1700,7 +1747,7 @@ export default function RolesPage() {
 
           <Match when={viewMode() === 'grid'}>
             <div class={styles.roleGrid}>
-              <For each={filteredIds()}>
+              <For each={visibleCardIds()}>
                 {(roleId) => {
                   const role = createMemo(() => roleById().get(roleId));
                   return (
@@ -2092,6 +2139,28 @@ export default function RolesPage() {
                 }}
               </For>
             </div>
+            <Show when={visibleCardCount() < filteredIds().length}>
+              <div ref={setLoadMoreSentinel} class={styles.loadMoreRow}>
+                <button
+                  type="button"
+                  class="btn"
+                  onClick={() =>
+                    setVisibleCardCount((c) =>
+                      Math.min(filteredIds().length, c + ROLE_CARD_PAGE_SIZE),
+                    )
+                  }
+                >
+                  Load more ({filteredIds().length - visibleCardCount()} remaining)
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-quiet"
+                  onClick={() => setVisibleCardCount(filteredIds().length)}
+                >
+                  Show all {filteredIds().length}
+                </button>
+              </div>
+            </Show>
           </Match>
         </Switch>
       </div>

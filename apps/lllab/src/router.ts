@@ -151,8 +151,9 @@ export const Router = createRouter({
     {
       path: '/sims/icons',
       search: IconSearchSchema,
-      preload: () => {
-        void getIconStudioQuery();
+      preload: ({ location }) => {
+        const power = new URLSearchParams(location.search).get('power');
+        void getIconStudioQuery(power);
       },
       component: lazy(() => import('./pages/IconsPage')),
     },
