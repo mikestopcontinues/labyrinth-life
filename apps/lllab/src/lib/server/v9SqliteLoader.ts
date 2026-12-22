@@ -35,7 +35,7 @@ import {
 
 export const V9_SQLITE_FILENAME = 'v9-sweep.sqlite';
 export const MAX_UI_SUMMARY_RECORDS = 5_000;
-export const MAX_CLIENT_SUMMARY_RECORDS = 800;
+export const MAX_CLIENT_SUMMARY_RECORDS = 500;
 
 const EMPTY_CELLS: JointRecord['cells'] = [];
 const EMPTY_STRINGS: string[] = [];

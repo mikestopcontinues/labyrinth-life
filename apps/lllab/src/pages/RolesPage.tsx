@@ -452,7 +452,7 @@ export default function RolesPage() {
       }
     }
 
-    if (newlySucceededEvals.length > 0 || newlySucceededGen) {
+    if (!isInitialLoad && (newlySucceededEvals.length > 0 || newlySucceededGen)) {
       revalidate(getRoleStudioQuery.key);
       await getRoleStudioQuery();
     }

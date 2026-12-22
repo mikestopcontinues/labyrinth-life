@@ -25,7 +25,7 @@ export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
 export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');
 export const getIconStudioQuery = query(
-  (initialPower: string | null = null) => fetchIconStudioData(initialPower ?? undefined),
+  (initialPower: string | null = null) => fetchIconStudioData(initialPower),
   'lllab:icons',
 );
 export const getSweepQuery = query(() => fetchSweepData(), 'lllab:sweep');

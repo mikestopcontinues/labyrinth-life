@@ -239,3 +239,60 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('Client-side sidebar navigation traverses every route cleanly (including plain /sims/icons) without duplicate fetches or reactivity halts', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+  const rpcCalls: string[] = [];
+
+  page.on('request', (req) => {
+    const url = req.url();
+    if (url.includes('/_server/data/')) {
+      const m = /\/_server\/data\/([^/?-]+)/.exec(url);
+      if (m?.[1]) rpcCalls.push(m[1]);
+    }
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
+
+  const visitHop = async (href: string, expectHeading?: RegExp) => {
+    const beforeCalls = rpcCalls.length;
+    const link = page.locator(`aside a[href="${href}"]`).first();
+    await expect(link).toBeVisible();
+    await link.click();
+    await expect(page).toHaveURL(
+      new RegExp(`^http://localhost:\\d+${href.replaceAll('/', '\\/')}(?:\\?|$)`),
+      { timeout: 8_000 },
+    );
+    if (expectHeading) {
+      await expect(page.getByRole('heading', { level: 1, name: expectHeading })).toBeVisible({
+        timeout: 8_000,
+      });
+    } else {
+      await expect(page.locator('main h1').first()).toBeVisible({ timeout: 8_000 });
+    }
+    const hopCalls = rpcCalls.slice(beforeCalls);
+    // Regression guard: preload and route render must share identical query keys (no double-fetch)
+    for (const fnName of ['fetchTunerData', 'fetchFrontierData', 'fetchRoleStudioData']) {
+      const count = hopCalls.filter((c) => c === fnName).length;
+      expect(count, `expected at most 1 ${fnName} call navigating to ${href}`).toBeLessThanOrEqual(
+        1,
+      );
+    }
+  };
+
+  await visitHop('/tuner');
+  await visitHop('/loops', /Research Progress/i);
+  await visitHop('/sweep', /Sweep Designer/i);
+  await visitHop('/sims');
+  await visitHop('/sims/roles', /Role Explorer/i);
+  await visitHop('/sims/icons');
+  await visitHop('/explore');
+  await visitHop('/');
+  await visitHop('/tuner');
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

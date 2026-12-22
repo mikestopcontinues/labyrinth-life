@@ -1,15 +1,7 @@
 import * as Collapsible from '@kobalte/core/collapsible';
 import { revalidate } from '@solidjs/router';
 import { AlertTriangle, Check, ChevronRight, Cpu, RotateCcw, Save } from '@lucide/solid';
-import {
-  createDeferred,
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Show,
-  untrack,
-} from 'solid-js';
+import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { getSweepQuery } from '~/lib/client/queries';
 import { PlateHeader } from '~/lib/components/PlateHeader';
@@ -17,7 +9,6 @@ import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
   computeSweepStats,
-  DEFAULT_SWEEP_CONFIG,
   estimateCoverageTimeline,
   resolveTargetRange,
   SWEEP_AXIS_META,
@@ -69,8 +60,7 @@ const TARGET_RANGE_PRESETS = [
 export default function SweepPage() {
   const data = createDeferred(() => getSweepQuery());
 
-  const [draft, setDraft] = createSignal<SweepConfig>(DEFAULT_SWEEP_CONFIG);
-  const [initialized, setInitialized] = createSignal(false);
+  const [localDraft, setLocalDraft] = createSignal<SweepConfig | null>(null);
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
@@ -78,23 +68,21 @@ export default function SweepPage() {
 
   const serverConfig = createMemo(() => data().config);
   const status = createMemo(() => data().status);
+  const draft = createMemo(() => localDraft() ?? serverConfig());
   const targetRange = createMemo(() => resolveTargetRange(draft()));
 
-  const isDirty = createMemo(() => {
-    if (!initialized()) return false;
-    return !sweepConfigDraftEqual(draft(), serverConfig());
-  });
+  function setDraft(next: SweepConfig | ((prev: SweepConfig) => SweepConfig)) {
+    setLocalDraft((prev) => {
+      const base = prev ?? structuredClone(untrack(() => serverConfig()));
+      return typeof next === 'function' ? next(base) : next;
+    });
+  }
 
-  // Seed draft from disk once, and keep synced with disk whenever user has no unsaved edits.
-  createEffect(
-    () => serverConfig(),
-    (cfg) => {
-      if (untrack(() => !initialized() || !isDirty())) {
-        setDraft(structuredClone(cfg));
-        setInitialized(true);
-      }
-    },
-  );
+  const isDirty = createMemo(() => {
+    const local = localDraft();
+    if (!local) return false;
+    return !sweepConfigDraftEqual(local, serverConfig());
+  });
 
   const stats = createMemo(() => computeSweepStats(draft()));
   const timeline = createMemo(() =>
@@ -229,7 +217,7 @@ export default function SweepPage() {
   function resetDraft() {
     setSavedBanner(null);
     setSaveError(null);
-    setDraft(structuredClone(serverConfig()));
+    setLocalDraft(null);
   }
 
   async function handleSave() {
@@ -239,7 +227,7 @@ export default function SweepPage() {
     setSavedBanner(null);
     try {
       const res = await saveSweepConfig(draft());
-      setDraft(structuredClone(res.config));
+      setLocalDraft(null);
       revalidate(getSweepQuery.key);
       setSavedBanner(
         `Saved ${res.totalConfigs.toLocaleString()} rulesets — GPU daemon will hot-reload on the next batch.`,

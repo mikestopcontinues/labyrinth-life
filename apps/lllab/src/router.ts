@@ -1,6 +1,8 @@
 import { createRouter, intentPreload } from '@solidjs/router';
+import { HUE_PAIRED_ORDER } from '@labyrinth-life/ui';
 import { lazy } from 'solid-js';
 import * as v from 'valibot';
+import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   getDynamicPageQuery,
   getFrontierQuery,
@@ -87,6 +89,16 @@ const IconSearchSchema = v.object({
   set: v.optional(v.string()),
 });
 
+function parseEpochSearch(search: string): DatasetEpoch | null {
+  const raw = new URLSearchParams(search).get('epoch');
+  return raw === 'v9' || raw === 'v7' ? raw : null;
+}
+
+function parseIconPowerSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get('power');
+  return raw && HUE_PAIRED_ORDER.includes(raw) ? raw : null;
+}
+
 export const Router = createRouter({
   preload: () => {
     void getManifestQuery();
@@ -96,16 +108,16 @@ export const Router = createRouter({
     {
       path: '/',
       search: FrontierSearchSchema,
-      preload: () => {
-        void getFrontierQuery();
+      preload: ({ location }) => {
+        void getFrontierQuery(parseEpochSearch(location.search));
       },
       component: lazy(() => import('./pages/FrontierPage')),
     },
     {
       path: '/tuner',
       search: TunerSearchSchema,
-      preload: () => {
-        void getTunerQuery();
+      preload: ({ location }) => {
+        void getTunerQuery(parseEpochSearch(location.search));
       },
       component: lazy(() => import('./pages/TunerPage')),
     },
@@ -143,8 +155,7 @@ export const Router = createRouter({
       path: '/sims/icons',
       search: IconSearchSchema,
       preload: ({ location }) => {
-        const power = new URLSearchParams(location.search).get('power');
-        void getIconStudioQuery(power);
+        void getIconStudioQuery(parseIconPowerSearch(location.search));
       },
       component: lazy(() => import('./pages/IconsPage')),
     },

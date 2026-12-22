@@ -68,19 +68,27 @@ async function buildFrontierPayload(
   const peaks = findEbPeaks(records, index, 10);
 
   const initialDetails: Record<string, JointConfigDetail> = {};
-  const seedKeys = new Set<string>();
+  const w3 = records.find((r) => r.tags.includes('W3') && r.axes.board === 'open');
+  const defaultSelectedKey = frontier.at(-2)?.key ?? frontier[0]?.key ?? records[0]?.key;
+  const preloadDetailKeys = new Set<string>();
+  if (defaultSelectedKey) preloadDetailKeys.add(defaultSelectedKey);
+  if (w3) preloadDetailKeys.add(w3.key);
+
+  const seedKeys = new Set<string>(preloadDetailKeys);
   for (const r of frontier) seedKeys.add(r.key);
   for (const p of peaks.slice(0, 5)) seedKeys.add(p.record.key);
-  const w3 = records.find((r) => r.tags.includes('W3') && r.axes.board === 'open');
-  if (w3) seedKeys.add(w3.key);
   if (joint.dataset.bayesianRun?.topConfigKey) {
     seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
   }
   if (records[0]) seedKeys.add(records[0].key);
+
   if (joint.isSqlite) {
-    Object.assign(initialDetails, await loadConfigDetailsForEpoch([...seedKeys], joint.epoch));
+    Object.assign(
+      initialDetails,
+      await loadConfigDetailsForEpoch([...preloadDetailKeys], joint.epoch),
+    );
   } else {
-    for (const k of seedKeys) {
+    for (const k of preloadDetailKeys) {
       const full = joint.byKey.get(k);
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
@@ -225,7 +233,11 @@ async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof lo
       r.axes.board === 'open' &&
       r.axes.hazards === 'physical-only',
   );
-  const seedKeys = new Set<string>();
+  const defaultKey = w3?.key ?? topPeakKey ?? records[0]?.key;
+  const preloadDetailKeys = new Set<string>();
+  if (defaultKey) preloadDetailKeys.add(defaultKey);
+
+  const seedKeys = new Set<string>(preloadDetailKeys);
   if (joint.dataset.bayesianRun?.topConfigKey) {
     seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
   }
@@ -236,9 +248,12 @@ async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof lo
     if (r.jointParetoStd) seedKeys.add(r.key);
   }
   if (joint.isSqlite) {
-    Object.assign(initialDetails, await loadConfigDetailsForEpoch([...seedKeys], joint.epoch));
+    Object.assign(
+      initialDetails,
+      await loadConfigDetailsForEpoch([...preloadDetailKeys], joint.epoch),
+    );
   } else {
-    for (const k of seedKeys) {
+    for (const k of preloadDetailKeys) {
       const full = joint.byKey.get(k);
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
@@ -341,8 +356,8 @@ export async function fetchRoleStudioData() {
   return loadRoleStudioData();
 }
 
-export async function fetchIconStudioData(initialPower?: string) {
-  return loadIconStudioData(initialPower);
+export async function fetchIconStudioData(initialPower: string | null = null) {
+  return loadIconStudioData(initialPower ?? undefined);
 }
 
 export async function fetchIconCandidatesForPower(power: string) {

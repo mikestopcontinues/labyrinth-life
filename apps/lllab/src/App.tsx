@@ -1,6 +1,14 @@
 import { useLocation, useNavigate } from '@solidjs/router';
 import { Menu } from '@lucide/solid';
-import { createDeferred, createEffect, createSignal, Loading, onSettled, untrack } from 'solid-js';
+import {
+  createDeferred,
+  createEffect,
+  createSignal,
+  Errored,
+  Loading,
+  onSettled,
+  untrack,
+} from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import * as v from 'valibot';
 import { liveSync } from '~/lib/client/liveSync';
@@ -14,6 +22,38 @@ import { Router } from './router';
 
 const SIDEBAR_KEY = 'lllab-sidebar-collapsed-v1';
 const LAST_ROUTE_KEY = 'lllab-last-route-v1';
+
+function RouteErrorFallback(props: { error: () => unknown; reset: () => void }) {
+  const location = useLocation();
+  const initialPath = untrack(() => location.pathname + location.search);
+
+  createEffect(
+    () => location.pathname + location.search,
+    (nextPath) => {
+      if (nextPath !== initialPath) {
+        props.reset();
+      }
+    },
+  );
+
+  const message = () => {
+    const err = props.error();
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  return (
+    <section class={`plate ${styles.errorPlate}`} role="alert">
+      <span class="eyebrow">View error</span>
+      <h2 class={styles.errorTitle}>This page ran into an unexpected error</h2>
+      <p class={`mono ${styles.errorMsg}`}>{message()}</p>
+      <div class={styles.errorActions}>
+        <button type="button" class="btn btn-active" onClick={props.reset}>
+          Retry
+        </button>
+      </div>
+    </section>
+  );
+}
 
 function AppShell(props: { children?: JSX.Element }) {
   const manifest = createDeferred(() => getManifestQuery());
@@ -101,9 +141,11 @@ function AppShell(props: { children?: JSX.Element }) {
           </div>
 
           <main class={styles.mainWrap}>
-            <Loading fallback={<div class={`plate ${styles.loadingPlate}`}>Loading…</div>}>
-              {props.children}
-            </Loading>
+            <Errored fallback={(err, reset) => <RouteErrorFallback error={err} reset={reset} />}>
+              <Loading fallback={<div class={`plate ${styles.loadingPlate}`}>Loading…</div>}>
+                {props.children}
+              </Loading>
+            </Errored>
           </main>
         </div>
       </div>
