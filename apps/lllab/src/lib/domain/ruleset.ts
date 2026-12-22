@@ -237,6 +237,7 @@ export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> =
 export function extractTargetLadderFromKey(recordKey?: string): string | null {
   if (!recordKey) return null;
   const lastSeg = recordKey.split('|').at(-1) ?? '';
+  if (lastSeg === 'opt') return 'opt';
   const match = /-to-(.+)$/.exec(lastSeg);
   return match?.[1] ? match[1] : null;
 }
@@ -287,6 +288,9 @@ export function readRecordAxisValue(
 const NUMERIC_OFFSET_RE = /^-?\d+$/;
 
 export function compareTargetAxisValues(a: string, b: string): number {
+  if (a === 'opt' && b === 'opt') return 0;
+  if (a === 'opt') return -1;
+  if (b === 'opt') return 1;
   const aNum = NUMERIC_OFFSET_RE.test(a);
   const bNum = NUMERIC_OFFSET_RE.test(b);
   if (aNum && bNum) return Number(a) - Number(b);
@@ -297,6 +301,7 @@ export function compareTargetAxisValues(a: string, b: string): number {
 
 export function formatAxisValue(key: EditableAxisKey, raw: string): string {
   if (key === 'target_offset') {
+    if (raw === 'opt') return 'Auto-optimized (2P–6P)';
     if (NUMERIC_OFFSET_RE.test(raw)) {
       const n = Number(raw);
       return n === 0 ? 'T+0 (base)' : n > 0 ? `T+${n}` : `T${n}`;
@@ -312,6 +317,7 @@ export function formatAxisValue(key: EditableAxisKey, raw: string): string {
 
 export function formatCompactAxisValue(key: EditableAxisKey, raw: string): string {
   if (key === 'target_offset') {
+    if (raw === 'opt') return 'Auto T*';
     if (NUMERIC_OFFSET_RE.test(raw)) {
       const n = Number(raw);
       return n === 0 ? 'T+0' : n > 0 ? `T+${n}` : `T${n}`;

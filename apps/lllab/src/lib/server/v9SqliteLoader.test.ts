@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import * as v from 'valibot';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SWEEP_CONFIG } from '~/lib/domain/sweep';
 import { selectUiSummaryRecords } from './jointLoader';
@@ -341,6 +342,230 @@ describe('v9SqliteLoader (WAL reader + on-demand neighborhood)', () => {
       for (const b of boards) {
         expect(selected.filter((r) => r.axes.board === b).length).toBeGreaterThanOrEqual(80);
       }
+    } finally {
+      writer.close();
+    }
+  });
+
+  it('reads v2 decoupled target_curves, targetOpt detail_json, and synthesizes fallback curves for unmaterialized v2 neighbors', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lllab-v9-sqlite-v2-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'v9-sweep.sqlite');
+    const { db: writer } = createFixtureDb(dbPath);
+
+    try {
+      writer.exec(`
+        CREATE TABLE target_curves (
+          config_key TEXT NOT NULL,
+          players INTEGER NOT NULL,
+          target INTEGER NOT NULL,
+          n INTEGER NOT NULL,
+          is_opt INTEGER NOT NULL,
+          pm REAL NOT NULL,
+          se REAL NOT NULL,
+          ci90_lo REAL NOT NULL,
+          ci90_hi REAL NOT NULL,
+          turns REAL NOT NULL,
+          sd_pct REAL NOT NULL,
+          skill REAL NOT NULL,
+          pacing REAL NOT NULL,
+          arc REAL NOT NULL,
+          fairness REAL NOT NULL,
+          loss_pct REAL NOT NULL,
+          p_ok REAL NOT NULL,
+          joint_p REAL NOT NULL,
+          PRIMARY KEY (config_key, players, target)
+        ) STRICT;
+      `);
+
+      const v2Plan = {
+        version: 2,
+        dim: 8,
+        mainEnd: 8,
+        boards: ['pm9'],
+        turns: [],
+        hazards: [],
+        voids: [],
+        hmoves: [],
+        lucks: [],
+        sks: [],
+        cmds: [],
+        decks: [],
+        ladders: [],
+        useContTarget: true,
+        contTargetCenter: 18.6,
+        contTargetScale: 5.0,
+        targetMin: 12,
+        targetMax: 20,
+        targetRbfKnots: [12, 14, 16, 18, 20],
+        targetRbfLengthScale: 4.0,
+        interactions: [],
+        targetSlopeInteractions: [],
+      };
+      writer
+        .prepare(`UPDATE meta SET value = ? WHERE key = 'featurePlanJson'`)
+        .run(JSON.stringify(v2Plan));
+      writer.prepare(`UPDATE meta SET value = '10' WHERE key = 'publishSeq'`).run();
+
+      const optKey =
+        'open|choice|physical-only|auto-replace|ricochet|draw2-keep3|deviance|perim-inhab|canon5|remove-only||opt';
+      const BaseColsSchema = v.object({
+        tags_json: v.string(),
+        axes_json: v.string(),
+        ai_json: v.string(),
+        audience_summary_json: v.string(),
+        bayes_json: v.string(),
+        detail_json: v.string(),
+      });
+      const baseRow = v.parse(
+        BaseColsSchema,
+        writer
+          .prepare(
+            `SELECT tags_json, axes_json, ai_json, audience_summary_json, bayes_json, detail_json FROM configs LIMIT 1`,
+          )
+          .get(),
+      );
+      const baseDetailObj: unknown = JSON.parse(baseRow.detail_json);
+      const nextDetail =
+        typeof baseDetailObj === 'object' && baseDetailObj !== null
+          ? {
+              ...baseDetailObj,
+              targetOpt: {
+                optimal: [20, 18, 16, 15, 14],
+                monotonic: [20, 18, 16, 15, 14],
+                atBounds: [true, false, false, false, false],
+                range: [12, 20],
+              },
+            }
+          : {};
+
+      writer
+        .prepare(
+          `INSERT INTO configs VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?
+          )`,
+        )
+        .run(
+          optKey,
+          'v9-v2-opt-1',
+          'Open · choice · opt',
+          'open',
+          'choice',
+          'physical-only',
+          'auto-replace',
+          'ricochet',
+          'draw2-keep3',
+          'deviance',
+          'perim-inhab',
+          'remove-only',
+          'canon5',
+          'reshuffle',
+          'opt',
+          'measured',
+          1,
+          1,
+          1,
+          40,
+          84,
+          85,
+          85,
+          7.85,
+          89.5,
+          90.1,
+          10,
+          0,
+          6.1,
+          2.1,
+          2,
+          baseRow.tags_json,
+          baseRow.axes_json,
+          baseRow.ai_json,
+          baseRow.audience_summary_json,
+          baseRow.bayes_json,
+          JSON.stringify(nextDetail),
+        );
+
+      const insCurve = writer.prepare(
+        `INSERT INTO target_curves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insCurve.run(
+        optKey,
+        2,
+        18,
+        24,
+        0,
+        82.0,
+        1.1,
+        80.2,
+        83.8,
+        38.0,
+        0.5,
+        76,
+        90,
+        81,
+        84,
+        9.5,
+        0.96,
+        86.2,
+      );
+      insCurve.run(
+        optKey,
+        2,
+        20,
+        36,
+        1,
+        84.5,
+        0.9,
+        83.0,
+        86.0,
+        42.0,
+        0.4,
+        79,
+        92,
+        83,
+        85,
+        9.1,
+        0.99,
+        88.4,
+      );
+
+      // Update surrogate_models to match v2 dim=8
+      writer.prepare(`DELETE FROM surrogate_models`).run();
+      const insSurr = writer.prepare(
+        'INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      insSurr.run(
+        0,
+        'aud:coalition',
+        8,
+        20,
+        0.05,
+        7.7,
+        packF32([7.7, 0.05, 0, 0, 0, 0, 0, 0]),
+        null,
+      );
+      for (const p of [2, 3, 4, 5, 6]) {
+        insSurr.run(p, 'turns', 8, 20, 4.0, 40.0, packF32([40.0, 0.5, 5.0, 0, 0, 0, 0, 0]), null);
+      }
+
+      const snap = loadV9SqliteSnapshot(dbPath);
+      expect(snap).not.toBeNull();
+      expect(snap!.hasTargetCurvesTable).toBe(true);
+      expect(snap!.surrogateCtx?.featurePlan.version).toBe(2);
+
+      const unmatOptKey =
+        'pm9|choice|physical-only|auto-replace|ricochet|draw2-keep3|deviance|perim-inhab|canon5|remove-only||opt';
+      const details = fetchV9SqliteConfigDetails([optKey, unmatOptKey], dbPath);
+      expect(details[optKey]?.targetOpt?.optimal).toEqual([20, 18, 16, 15, 14]);
+      expect(details[optKey]?.targetOpt?.atBounds[0]).toBe(true);
+      expect(details[optKey]?.targetCurves).toHaveLength(2);
+      expect(details[optKey]?.targetCurves?.[1]?.isOpt).toBe(true);
+
+      // Unmaterialized v2 key synthesizes full 5x9 curves on demand
+      expect(details[unmatOptKey]?.targetOpt?.range).toEqual([12, 20]);
+      expect(details[unmatOptKey]?.targetCurves).toHaveLength(5 * 9);
     } finally {
       writer.close();
     }

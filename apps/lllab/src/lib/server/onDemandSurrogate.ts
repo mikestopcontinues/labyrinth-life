@@ -5,8 +5,18 @@ import type {
   JointRecord,
   PlayerCell,
   PollEntry,
+  TargetCurvePoint,
+  TargetOpt,
 } from '~/lib/domain/schemas';
-import { ZERO_PT_VOID_HAZARDS, type SweepConfig, type TargetLadder } from '~/lib/domain/sweep';
+import {
+  DEFAULT_TARGET_RANGE,
+  resolveTargetRange,
+  TARGET_RANGE_MAX_BOUND,
+  TARGET_RANGE_MIN_BOUND,
+  ZERO_PT_VOID_HAZARDS,
+  type SweepConfig,
+  type TargetLadder,
+} from '~/lib/domain/sweep';
 
 export interface FeatureInteractionSpec {
   readonly aAxis: string;
@@ -15,8 +25,13 @@ export interface FeatureInteractionSpec {
   readonly bVal: string;
 }
 
+export interface TargetSlopeInteractionSpec {
+  readonly axis: string;
+  readonly val: string;
+}
+
 export interface FeaturePlanSpec {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly dim: number;
   readonly mainEnd: number;
   readonly boards: readonly string[];
@@ -32,8 +47,15 @@ export interface FeaturePlanSpec {
   readonly useContTarget: boolean;
   readonly contTargetCenter: number;
   readonly contTargetScale: number;
+  readonly targetMin?: number;
+  readonly targetMax?: number;
+  readonly targetRbfKnots?: readonly number[];
+  readonly targetRbfLengthScale?: number;
   readonly interactions: readonly FeatureInteractionSpec[];
+  readonly targetSlopeInteractions?: readonly TargetSlopeInteractionSpec[];
 }
+
+export const CANON_TARGET_BY_P: readonly number[] = [0, 0, 24, 20, 18, 16, 15];
 
 export interface SparseRow {
   readonly idx: Uint8Array;
@@ -219,6 +241,10 @@ function readAxisForInteraction(ax: ConfigAxes, axis: string): string {
       return ax.luck;
     case 'sanctuary_slot':
       return ax.sanctuary_slot;
+    case 'sanctuary_mode':
+      return ax.sanctuary_mode;
+    case 'know_how_override':
+      return effectiveKnowHow(ax.sanctuary_slot, ax.know_how_override);
     case 'command':
       return ax.command;
     case 'deck_exhaustion':
@@ -226,6 +252,105 @@ function readAxisForInteraction(ax: ConfigAxes, axis: string): string {
     default:
       return '';
   }
+}
+
+/**
+ * Evaluates the exact v2 per-(players, target) sparse feature vector matching
+ * `bayes_explorer.ts` v2 `FeaturePlan`:
+ *   [0] intercept = 1.0
+ *   rule mains (`boards`..`decks`)
+ *   linear `z_p = clamp((target_p - CANON_TARGET_BY_P[players]) / contTargetScale, -3, 3)`
+ *   RBF basis over `targetRbfKnots` with `targetRbfLengthScale`
+ *   rule × rule `interactions`
+ *   rule × target `targetSlopeInteractions` weighted by `z_p`
+ */
+export function evalFeatureSparseForCell(
+  spec: FeaturePlanSpec,
+  ax: ConfigAxes,
+  players: number,
+  targetP: number,
+): SparseRow {
+  const idxArr: number[] = [0];
+  const valArr: number[] = [1];
+  let col = 1;
+
+  const pushOneHot = (list: readonly string[], actual: string) => {
+    const pos = list.indexOf(actual);
+    if (pos >= 0) {
+      idxArr.push(col + pos);
+      valArr.push(1);
+    }
+    col += list.length;
+  };
+
+  const skKey = `${ax.sanctuary_slot}|${ax.sanctuary_mode}|${effectiveKnowHow(ax.sanctuary_slot, ax.know_how_override)}`;
+  const deckKey = effectiveDeckExhaustion(ax.deck_exhaustion);
+
+  pushOneHot(spec.boards, ax.board);
+  pushOneHot(spec.turns, ax.turn_order);
+  pushOneHot(spec.hazards, ax.hazards);
+  pushOneHot(spec.voids, ax.void_rule);
+  pushOneHot(spec.hmoves, ax.hazard_move);
+  pushOneHot(spec.lucks, ax.luck);
+  pushOneHot(spec.sks, skKey);
+  pushOneHot(spec.cmds, ax.command);
+  pushOneHot(spec.decks, deckKey);
+  // v2 has ladders: [], keep col advancement consistent if ever non-empty
+  col += spec.ladders.length;
+
+  const center =
+    players >= 2 && players <= 6
+      ? (CANON_TARGET_BY_P[players] ?? spec.contTargetCenter)
+      : spec.contTargetCenter;
+  const scale = spec.contTargetScale > 0 ? spec.contTargetScale : 5.0;
+  const zp = clamp((targetP - center) / scale, -3.0, 3.0);
+
+  if (spec.useContTarget) {
+    if (zp !== 0) {
+      idxArr.push(col);
+      valArr.push(zp);
+    }
+    col += 1;
+  }
+
+  const knots = spec.targetRbfKnots ?? [];
+  const lengthScale =
+    spec.targetRbfLengthScale && spec.targetRbfLengthScale > 0 ? spec.targetRbfLengthScale : 4.0;
+  for (let i = 0; i < knots.length; i++) {
+    const d = (targetP - knots[i]!) / lengthScale;
+    const rbf = Math.exp(-0.5 * d * d);
+    if (rbf > 1e-9) {
+      idxArr.push(col + i);
+      valArr.push(rbf);
+    }
+  }
+  col += knots.length;
+
+  for (let i = 0; i < spec.interactions.length; i++) {
+    const it = spec.interactions[i]!;
+    if (
+      readAxisForInteraction(ax, it.aAxis) === it.aVal &&
+      readAxisForInteraction(ax, it.bAxis) === it.bVal
+    ) {
+      idxArr.push(col + i);
+      valArr.push(1);
+    }
+  }
+  col += spec.interactions.length;
+
+  const slopeIts = spec.targetSlopeInteractions ?? [];
+  for (let i = 0; i < slopeIts.length; i++) {
+    const si = slopeIts[i]!;
+    if (zp !== 0 && readAxisForInteraction(ax, si.axis) === si.val) {
+      idxArr.push(col + i);
+      valArr.push(zp);
+    }
+  }
+
+  return {
+    idx: Uint8Array.from(idxArr),
+    val: Float64Array.from(valArr),
+  };
 }
 
 export function evalFeatureSparse(
@@ -458,9 +583,14 @@ export function parseConfigKey(
   let targetsByP: Record<number, number>;
 
   const fixedMatch = /^-?\d+-to-(.+)$/.exec(targetSeg ?? '');
-  if (fixedMatch?.[1]) {
+  const ladders = sweepConfig?.targetLadders ?? [];
+  if (targetSeg === 'opt') {
+    ladderId = 'opt';
+    targetOffset = 0;
+    targetsByP = { 2: 24, 3: 20, 4: 18, 5: 16, 6: 15 };
+  } else if (fixedMatch?.[1]) {
     ladderId = fixedMatch[1];
-    const fromCfg = sweepConfig?.targetLadders.find((l) => l.id === ladderId && l.targets);
+    const fromCfg = ladders.find((l) => l.id === ladderId && l.targets);
     const parsedFixed = fromCfg?.targets
       ? {
           2: fromCfg.targets['2'],
@@ -474,7 +604,7 @@ export function parseConfigKey(
   } else {
     const parsedOff = Number(targetSeg ?? '0');
     targetOffset = Number.isFinite(parsedOff) ? Math.round(parsedOff) : 0;
-    const fromCfg = sweepConfig?.targetLadders.find(
+    const fromCfg = ladders.find(
       (l) => l.mode === 'auto' && Math.round(l.autoOffset ?? 0) === targetOffset,
     );
     ladderId =
@@ -605,11 +735,13 @@ export function enumerateActiveOneEditKeys(
     }
   }
 
-  const ladderMap = new Map(sweepConfig.targetLadders.map((l) => [l.id, l]));
-  for (const lid of sweepConfig.axes.target_ladders) {
-    const ladder = ladderMap.get(lid);
-    if (!ladder) continue;
-    add(axes, targetSegmentForLadder(ladder));
+  if (targetSeg !== 'opt' && sweepConfig.targetLadders && sweepConfig.axes.target_ladders) {
+    const ladderMap = new Map(sweepConfig.targetLadders.map((l) => [l.id, l]));
+    for (const lid of sweepConfig.axes.target_ladders) {
+      const ladder = ladderMap.get(lid);
+      if (!ladder) continue;
+      add(axes, targetSegmentForLadder(ladder));
+    }
   }
 
   return [...out];
@@ -845,6 +977,250 @@ function buildConfigLabel(parsed: ParsedConfigKey): string {
   return `${axes.board} · ${axes.turn_order} · ${axes.hazards} · ${axes.void_rule} · ${axes.hazard_move} · Luck:${axes.luck} · ${sanc}${kh} · Cmd:${axes.command}${deck} ${tStr}`;
 }
 
+function solveMonotonicSchedule(
+  curvesByIdx: readonly (readonly TargetCurvePoint[])[],
+  targets: readonly number[],
+): [number, number, number, number, number] {
+  const m = targets.length;
+  if (m === 0) return [24, 20, 18, 16, 15];
+  // DP over pIdx = 0..4 (2P..6P) requiring target[0] >= target[1] >= ... >= target[4]
+  const scoreAt = (pIdx: number, tIdx: number): number => {
+    const pt = curvesByIdx[pIdx]?.[tIdx];
+    if (!pt) return -1e9;
+    // Slight preference for passing gates when picking the rulebook schedule
+    return pt.jointP + (pt.pOk >= 0.5 ? 0 : -15);
+  };
+
+  let prevDp = Array.from({ length: m }, (_, ti) => scoreAt(0, ti));
+  const backPtr: number[][] = [Array.from({ length: m }, (_, ti) => ti)];
+
+  for (let pIdx = 1; pIdx < 5; pIdx++) {
+    const curDp = Array.from({ length: m }, () => -1e12);
+    const curBack = Array.from({ length: m }, () => 0);
+    // For non-increasing: previous index prevTi >= curTi
+    let bestPrevVal = -1e12;
+    let bestPrevIdx = m - 1;
+    for (let ti = m - 1; ti >= 0; ti--) {
+      if (prevDp[ti]! > bestPrevVal) {
+        bestPrevVal = prevDp[ti]!;
+        bestPrevIdx = ti;
+      }
+      curDp[ti] = bestPrevVal + scoreAt(pIdx, ti);
+      curBack[ti] = bestPrevIdx;
+    }
+    prevDp = curDp;
+    backPtr.push(curBack);
+  }
+
+  let bestEndIdx = 0;
+  let bestEndVal = -1e12;
+  for (let ti = 0; ti < m; ti++) {
+    if (prevDp[ti]! > bestEndVal) {
+      bestEndVal = prevDp[ti]!;
+      bestEndIdx = ti;
+    }
+  }
+
+  const chosenIdx = [0, 0, 0, 0, 0];
+  let cur = bestEndIdx;
+  for (let pIdx = 4; pIdx >= 0; pIdx--) {
+    chosenIdx[pIdx] = cur;
+    cur = backPtr[pIdx]?.[cur] ?? cur;
+  }
+  return [
+    targets[chosenIdx[0]!]!,
+    targets[chosenIdx[1]!]!,
+    targets[chosenIdx[2]!]!,
+    targets[chosenIdx[3]!]!,
+    targets[chosenIdx[4]!]!,
+  ];
+}
+
+export interface SynthesizedTargetsResult {
+  readonly targetOpt: TargetOpt;
+  readonly targetCurves: readonly TargetCurvePoint[];
+  readonly optimalTargetsByP: Record<number, number>;
+}
+
+/**
+ * Evaluates the full v2 per-player-count point target response curves (`2P..6P` over
+ * `targetMin..targetMax`) on demand from the persisted v2 surrogate models.
+ */
+export function synthesizeTargetCurvesAndOpt(
+  ax: ConfigAxes,
+  ctx: SurrogateContext,
+  seedKey: string,
+): SynthesizedTargetsResult {
+  const cfgRange = ctx.activeSweepConfig
+    ? resolveTargetRange(ctx.activeSweepConfig)
+    : DEFAULT_TARGET_RANGE;
+  const tMin = clamp(
+    Math.round(ctx.featurePlan.targetMin ?? cfgRange.min),
+    TARGET_RANGE_MIN_BOUND,
+    TARGET_RANGE_MAX_BOUND,
+  );
+  const tMax = clamp(
+    Math.round(ctx.featurePlan.targetMax ?? cfgRange.max),
+    tMin,
+    TARGET_RANGE_MAX_BOUND,
+  );
+
+  const targets: number[] = [];
+  for (let t = tMin; t <= tMax; t++) targets.push(t);
+
+  const baseAudRow = evalFeatureSparseForCell(
+    ctx.featurePlan,
+    ax,
+    0,
+    ctx.featurePlan.contTargetCenter,
+  );
+  const baseCoalition = clamp(
+    predictModelMean(ctx.models.get(modelMapKey(0, 'aud:coalition')), baseAudRow, 7.5),
+    3.0,
+    9.5,
+  );
+
+  const S = 16;
+  const randn = makeNormalSampler(hashSeed(`${seedKey}:target-curves`));
+  const curvesByIdx: TargetCurvePoint[][] = [];
+  const optimal: number[] = [];
+  const atBounds: boolean[] = [];
+
+  for (let pIdx = 0; pIdx < PLAYERS.length; pIdx++) {
+    const p = PLAYERS[pIdx]!;
+    const canonT = CANON_TARGET_BY_P[p] ?? 18;
+    const gP = ctx.bggGradByP[p];
+
+    // Predict canonical baseline metrics for delta-based BGG adjustment along target curve
+    const canonRow = evalFeatureSparseForCell(ctx.featurePlan, ax, p, canonT);
+    const canonMean = emptyMetricRecord();
+    for (const mk of METRIC_KEYS) {
+      const [lo, hi] = METRIC_BOUNDS[mk];
+      const pr = predictModelMeanVar(
+        ctx.models.get(modelMapKey(p, mk)),
+        canonRow,
+        METRIC_BASE_PRIOR_SD[mk],
+      );
+      canonMean[mk] = clamp(pr.mean, lo, hi);
+    }
+
+    const pts: TargetCurvePoint[] = [];
+    for (const t of targets) {
+      const row = evalFeatureSparseForCell(ctx.featurePlan, ax, p, t);
+      const postMean = emptyMetricRecord();
+      const postSd = emptyMetricRecord();
+      for (const mk of METRIC_KEYS) {
+        const [lo, hi] = METRIC_BOUNDS[mk];
+        const pr = predictModelMeanVar(
+          ctx.models.get(modelMapKey(p, mk)),
+          row,
+          METRIC_BASE_PRIOR_SD[mk],
+        );
+        postMean[mk] = clamp(pr.mean, lo, hi);
+        postSd[mk] = Math.sqrt(pr.variance);
+      }
+
+      const pointAi = scoreCellAi(postMean, p);
+      const pmDraws = Array.from<number>({ length: S }).fill(0);
+      let okCount = 0;
+      const tmp = { ...postMean };
+
+      for (let s = 0; s < S; s++) {
+        for (const mk of METRIC_KEYS) {
+          const [lo, hi] = METRIC_BOUNDS[mk];
+          tmp[mk] = clamp(postMean[mk] + postSd[mk] * randn(), lo, hi);
+        }
+        const sc = scoreCellAi(tmp, p);
+        pmDraws[s] = sc.pm;
+        if (sc.ok) okCount += 1;
+      }
+
+      pmDraws.sort((a, b) => a - b);
+      const pmMean = pmDraws.reduce((a, b) => a + b, 0) / S;
+      const pmVar = pmDraws.reduce((a, x) => a + (x - pmMean) ** 2, 0) / Math.max(1, S - 1);
+
+      let bggDelta = 0;
+      if (gP) {
+        const dLift =
+          0.5 * (postMean.exp_minus_clb - canonMean.exp_minus_clb) +
+          0.5 * (postMean.clb_minus_pol - canonMean.clb_minus_pol);
+        bggDelta =
+          (gP.turns ?? 0) * (postMean.turns - canonMean.turns) +
+          (gP.sd_plus_draw ?? 0) * (postMean.sd_plus_draw - canonMean.sd_plus_draw) +
+          (gP.unclamp_loss ?? 0) * (postMean.unclamp_loss - canonMean.unclamp_loss) +
+          (gP.void_live ?? 0) * (postMean.void_live - canonMean.void_live) +
+          (gP.ded ?? 0) * (postMean.ded - canonMean.ded) +
+          (gP.max_fizzle ?? 0) * (postMean.max_fizzle - canonMean.max_fizzle) +
+          (gP.dead_ends ?? 0) * (postMean.dead_ends - canonMean.dead_ends) +
+          (gP.voids ?? 0) * (postMean.voids - canonMean.voids) +
+          (gP.skill_lift ?? 0) * dLift;
+      }
+      const bggAtT = clamp(baseCoalition + bggDelta, 3.0, 9.5);
+      const bggNorm = clamp((bggAtT - 3.0) * 20, 0, 100);
+      const jointP = round2(0.55 * pmMean + 0.45 * bggNorm);
+
+      pts.push({
+        players: p,
+        target: t,
+        n: 0,
+        isOpt: false,
+        pm: round2(pointAi.pm),
+        se: round2(Math.sqrt(pmVar)),
+        ci90Lo: round2(quantile(pmDraws, 0.05)),
+        ci90Hi: round2(quantile(pmDraws, 0.95)),
+        turns: round2(postMean.turns),
+        sdPct: round2(postMean.sd_plus_draw * 100),
+        skill: round2(pointAi.sk),
+        pacing: round2(pointAi.pc),
+        arc: round2(pointAi.ar),
+        fairness: round2(pointAi.fr),
+        lossPct: round2(postMean.unclamp_loss * 100),
+        pOk: round3(okCount / S),
+        jointP,
+      });
+    }
+
+    const passing = pts.filter((pt) => pt.pOk >= 0.5);
+    const pool = passing.length > 0 ? passing : pts;
+    let bestPt = pool[0]!;
+    for (const pt of pool) {
+      if (
+        pt.jointP > bestPt.jointP + 1e-6 ||
+        (Math.abs(pt.jointP - bestPt.jointP) <= 1e-6 &&
+          Math.abs(pt.target - canonT) < Math.abs(bestPt.target - canonT))
+      ) {
+        bestPt = pt;
+      }
+    }
+
+    optimal.push(bestPt.target);
+    atBounds.push(bestPt.target === tMin || bestPt.target === tMax);
+    curvesByIdx.push(pts.map((pt) => (pt.target === bestPt.target ? { ...pt, isOpt: true } : pt)));
+  }
+
+  const monotonic = solveMonotonicSchedule(curvesByIdx, targets);
+  const targetOpt: TargetOpt = {
+    optimal: [optimal[0]!, optimal[1]!, optimal[2]!, optimal[3]!, optimal[4]!],
+    monotonic,
+    atBounds: [atBounds[0]!, atBounds[1]!, atBounds[2]!, atBounds[3]!, atBounds[4]!],
+    range: [tMin, tMax],
+  };
+
+  const optimalTargetsByP: Record<number, number> = {
+    2: optimal[0]!,
+    3: optimal[1]!,
+    4: optimal[2]!,
+    5: optimal[3]!,
+    6: optimal[4]!,
+  };
+
+  return {
+    targetOpt,
+    targetCurves: curvesByIdx.flat(),
+    optimalTargetsByP,
+  };
+}
+
 /**
  * Scores ANY arbitrary ruleset key on demand from the persisted SQLite ridge surrogate models
  * in `< 1 ms` with 32 seeded MC draws — returning a full `JointRecord` + `JointConfigDetail`.
@@ -856,7 +1232,28 @@ export function scoreConfigOnDemand(
   const parsed = parseConfigKey(key, ctx.activeSweepConfig);
   if (!parsed) return null;
 
-  const row = evalFeatureSparse(ctx.featurePlan, parsed.axes, parsed.targetsByP, parsed.ladderId);
+  const isV2 = ctx.featurePlan.version === 2;
+  let synthV2: SynthesizedTargetsResult | null = null;
+  let effectiveTargetsByP = parsed.targetsByP;
+
+  if (isV2) {
+    synthV2 = synthesizeTargetCurvesAndOpt(parsed.axes, ctx, key);
+    if (parsed.targetSeg === 'opt') {
+      effectiveTargetsByP = synthV2.optimalTargetsByP;
+    }
+  }
+
+  const meanEffectiveTarget =
+    ((effectiveTargetsByP[2] ?? 24) +
+      (effectiveTargetsByP[3] ?? 20) +
+      (effectiveTargetsByP[4] ?? 18) +
+      (effectiveTargetsByP[5] ?? 16) +
+      (effectiveTargetsByP[6] ?? 15)) /
+    5;
+
+  const audRow = isV2
+    ? evalFeatureSparseForCell(ctx.featurePlan, parsed.axes, 0, meanEffectiveTarget)
+    : evalFeatureSparse(ctx.featurePlan, parsed.axes, effectiveTargetsByP, parsed.ladderId);
 
   const S = 32;
   const randn = makeNormalSampler(hashSeed(key));
@@ -867,6 +1264,8 @@ export function scoreConfigOnDemand(
   const cells: PlayerCell[] = [];
 
   for (const p of PLAYERS) {
+    const targetP = effectiveTargetsByP[p] ?? CANON_TARGET_BY_P[p] ?? 18;
+    const row = isV2 ? evalFeatureSparseForCell(ctx.featurePlan, parsed.axes, p, targetP) : audRow;
     const postMean = emptyMetricRecord();
     const postSd = emptyMetricRecord();
     for (const mk of METRIC_KEYS) {
@@ -915,7 +1314,7 @@ export function scoreConfigOnDemand(
 
     cells.push({
       p,
-      t: parsed.targetsByP[p] ?? 18,
+      t: targetP,
       n: 0,
       pm: round2(pointAi.pm),
       sk: round2(pointAi.sk),
@@ -933,7 +1332,7 @@ export function scoreConfigOnDemand(
   }
 
   const aud = (metric: string, fallback: number, lo: number, hi: number): number =>
-    clamp(predictModelMean(ctx.models.get(modelMapKey(0, metric)), row, fallback), lo, hi);
+    clamp(predictModelMean(ctx.models.get(modelMapKey(0, metric)), audRow, fallback), lo, hi);
 
   const coalition = round3(aud('aud:coalition', 7.5, 3.0, 9.5));
   const coreBgg = round3(aud('aud:coreBgg', coalition, 3.0, 9.5));
@@ -1000,10 +1399,15 @@ export function scoreConfigOnDemand(
   const { poll, bestAt, sweetMaxP } = predictPoll(parsed.axes, meanByP);
   const pGatePass = round3(okAllCount / S);
 
+  const labelSource: ParsedConfigKey = {
+    ...parsed,
+    targetsByP: effectiveTargetsByP,
+  };
+
   const record: JointRecord = {
     key,
     id: `surr-${hashSeed(key).toString(36)}`,
-    label: buildConfigLabel(parsed),
+    label: buildConfigLabel(labelSource),
     tags: ['surrogate-on-demand'],
     axes: parsed.axes,
     coherent: parsed.coherent,
@@ -1077,6 +1481,7 @@ export function scoreConfigOnDemand(
     cohorts,
     poll,
     frictions: [],
+    ...(synthV2 ? { targetOpt: synthV2.targetOpt, targetCurves: synthV2.targetCurves } : {}),
   };
 
   return { record, detail };

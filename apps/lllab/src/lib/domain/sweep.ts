@@ -48,6 +48,32 @@ export const WARN_YELLOW_CONFIGS = 5_000;
 export const WARN_ORANGE_CONFIGS = 15_000;
 export const LAZY_SURROGATE_THRESHOLD = 30_000;
 export const DEFAULT_GAMES_PER_SEC = 5.5;
+export const TARGET_RANGE_MIN_BOUND = 3;
+export const TARGET_RANGE_MAX_BOUND = 50;
+
+export const TargetRangeSchema = v.object({
+  min: v.pipe(
+    v.number(),
+    v.integer(),
+    v.minValue(TARGET_RANGE_MIN_BOUND),
+    v.maxValue(TARGET_RANGE_MAX_BOUND),
+  ),
+  max: v.pipe(
+    v.number(),
+    v.integer(),
+    v.minValue(TARGET_RANGE_MIN_BOUND),
+    v.maxValue(TARGET_RANGE_MAX_BOUND),
+  ),
+  coarseStep: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10)), 3),
+});
+
+export type TargetRange = v.InferOutput<typeof TargetRangeSchema>;
+
+export const DEFAULT_TARGET_RANGE: TargetRange = {
+  min: 10,
+  max: 30,
+  coarseStep: 3,
+};
 
 const TargetPointSchema = v.pipe(v.number(), v.integer(), v.minValue(7), v.maxValue(36));
 
@@ -81,7 +107,7 @@ export const SweepAxesSchema = v.object({
   know_how_override: v.array(v.picklist(SWEEP_KNOW_HOW_VALUES)),
   command: v.pipe(v.array(v.picklist(SWEEP_COMMAND_VALUES)), v.minLength(1)),
   deck_exhaustion: v.pipe(v.array(v.picklist(SWEEP_DECK_EXHAUSTION_VALUES)), v.minLength(1)),
-  target_ladders: v.pipe(v.array(v.string()), v.minLength(1)),
+  target_ladders: v.optional(v.array(v.string())),
 });
 
 export type SweepAxes = v.InferOutput<typeof SweepAxesSchema>;
@@ -98,7 +124,8 @@ export const SweepConfigSchema = v.object({
   updatedAt: v.string(),
   updatedBy: v.optional(v.string()),
   axes: SweepAxesSchema,
-  targetLadders: v.pipe(v.array(TargetLadderSchema), v.minLength(1)),
+  targetRange: v.optional(TargetRangeSchema),
+  targetLadders: v.optional(v.array(TargetLadderSchema)),
   constraints: v.object({
     requireCoherent: v.boolean(),
   }),
@@ -106,6 +133,16 @@ export const SweepConfigSchema = v.object({
 });
 
 export type SweepConfig = v.InferOutput<typeof SweepConfigSchema>;
+
+export function resolveTargetRange(config: Pick<SweepConfig, 'targetRange'>): TargetRange {
+  const tr = config.targetRange;
+  if (!tr) return { ...DEFAULT_TARGET_RANGE };
+  return {
+    min: tr.min,
+    max: tr.max,
+    coarseStep: tr.coarseStep ?? DEFAULT_TARGET_RANGE.coarseStep,
+  };
+}
 
 export const SweepStatusSchema = v.object({
   status: v.picklist(['running', 'paused', 'complete', 'error']),
@@ -197,9 +234,8 @@ export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
     know_how_override: ['remove-only', 'remove-and-draw'],
     command: ['target5', 'pos5', 'canon5'],
     deck_exhaustion: ['reshuffle'],
-    target_ladders: ['2p24-3p20-4p18-5p16-6p15'],
   },
-  targetLadders: [...BUILTIN_TARGET_LADDERS],
+  targetRange: { ...DEFAULT_TARGET_RANGE },
   constraints: {
     requireCoherent: true,
   },
@@ -499,9 +535,28 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   if (axes.command.length === 0) errors.push('Select at least 1 Command rule.');
   if (axes.deck_exhaustion.length === 0) errors.push('Select at least 1 empty-deck rule.');
 
-  const validLadderIds = new Set(config.targetLadders.map((l) => l.id));
-  const activeLadders = axes.target_ladders.filter((id) => validLadderIds.has(id));
-  if (activeLadders.length === 0) errors.push('Select at least 1 point target ladder.');
+  const tr = resolveTargetRange(config);
+  if (
+    !Number.isInteger(tr.min) ||
+    tr.min < TARGET_RANGE_MIN_BOUND ||
+    tr.min > TARGET_RANGE_MAX_BOUND
+  ) {
+    errors.push(
+      `Minimum target must be an integer between ${TARGET_RANGE_MIN_BOUND} and ${TARGET_RANGE_MAX_BOUND}.`,
+    );
+  }
+  if (
+    !Number.isInteger(tr.max) ||
+    tr.max < TARGET_RANGE_MIN_BOUND ||
+    tr.max > TARGET_RANGE_MAX_BOUND
+  ) {
+    errors.push(
+      `Maximum target must be an integer between ${TARGET_RANGE_MIN_BOUND} and ${TARGET_RANGE_MAX_BOUND}.`,
+    );
+  }
+  if (tr.min > tr.max) {
+    errors.push('Minimum point target must be less than or equal to maximum point target.');
+  }
 
   let sanctuaryComboCount = 0;
   if (axes.sanctuary_slot.includes('none')) {
@@ -540,8 +595,7 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     axes.luck.length *
     sanctuaryComboCount *
     axes.command.length *
-    axes.deck_exhaustion.length *
-    activeLadders.length;
+    axes.deck_exhaustion.length;
 
   const totalCells = totalConfigs * 5;
 
@@ -665,10 +719,11 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
   {
     id: 'core-4board',
     label: '4-Board Core',
-    description: 'Baseline 4-board search across Open Table and Play Mat 18/9/0 loops.',
+    description: 'Baseline 4-board search across Open Table and Play Mat 18/9/0 loops (10–30 pts).',
     apply: (current) => ({
       ...current,
       axes: { ...DEFAULT_SWEEP_CONFIG.axes },
+      targetRange: { ...DEFAULT_TARGET_RANGE },
       constraints: { requireCoherent: true },
     }),
   },
@@ -676,7 +731,7 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
     id: 'broad-discovery',
     label: 'Broad Discovery',
     description:
-      'Adds Canonical & Dead-end hazards, Move-first, self-or-perim Sanctuary, and faster/longer point targets.',
+      'Adds Canonical & Dead-end hazards, Move-first, self-or-perim Sanctuary, and auto-optimized 10–30 pt targets.',
     apply: (current) => ({
       ...current,
       axes: {
@@ -691,20 +746,16 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
         know_how_override: ['remove-only', 'remove-and-draw'],
         command: ['canon5', 'target5'],
         deck_exhaustion: ['reshuffle'],
-        target_ladders: [
-          '2p24-3p20-4p18-5p16-6p15',
-          '2p21-3p18-4p16-5p15-6p14',
-          '2p27-3p22-4p20-5p18-6p17',
-        ],
       },
+      targetRange: { ...DEFAULT_TARGET_RANGE },
       constraints: { requireCoherent: true },
     }),
   },
   {
     id: 'all-hazards-targets',
-    label: 'All Hazards & Targets',
+    label: 'All Hazards & Wide Targets',
     description:
-      'Explores all 8 hazard profiles and 4 fixed point-target curves across all 4 boards.',
+      'Explores all 8 hazard profiles across all 4 boards with a wider 8–36 pt target range.',
     apply: (current) => ({
       ...current,
       axes: {
@@ -719,13 +770,8 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
         know_how_override: ['remove-only', 'remove-and-draw'],
         command: ['canon5', 'target5'],
         deck_exhaustion: ['reshuffle'],
-        target_ladders: [
-          '2p24-3p20-4p18-5p16-6p15',
-          '2p21-3p18-4p16-5p15-6p14',
-          '2p18-3p16-4p15-5p14-6p12',
-          '2p27-3p22-4p20-5p18-6p17',
-        ],
       },
+      targetRange: { min: 8, max: 36, coarseStep: 3 },
       constraints: { requireCoherent: true },
     }),
   },
@@ -746,9 +792,8 @@ export function sweepConfigDraftEqual(a: SweepConfig, b: SweepConfig): boolean {
         know_how_override: [...c.axes.know_how_override].toSorted(),
         command: [...c.axes.command].toSorted(),
         deck_exhaustion: [...c.axes.deck_exhaustion].toSorted(),
-        target_ladders: [...c.axes.target_ladders].toSorted(),
       },
-      targetLadders: c.targetLadders,
+      targetRange: resolveTargetRange(c),
       constraints: c.constraints,
       sampler: c.sampler,
     });

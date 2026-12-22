@@ -3,6 +3,7 @@ import { DEFAULT_SWEEP_CONFIG } from '~/lib/domain/sweep';
 import {
   enumerateActiveOneEditKeys,
   evalFeatureSparse,
+  evalFeatureSparseForCell,
   modelMapKey,
   parseConfigKey,
   quadFormUpperF32,
@@ -119,5 +120,96 @@ describe('onDemandSurrogate math & key parsing', () => {
     expect(res!.detail.cells).toHaveLength(5);
     expect(res!.detail.poll).toHaveLength(5);
     expect(res!.detail.cohorts).toHaveLength(1);
+  });
+
+  it('evaluates v2 decoupled per-P feature vectors (z_p + 5 RBFs + targetSlopeInteractions) and synthesizes targetCurves + targetOpt', () => {
+    const v2Plan: FeaturePlanSpec = {
+      version: 2,
+      dim: 11,
+      mainEnd: 9,
+      boards: ['pm9'],
+      turns: ['move-first'],
+      hazards: [],
+      voids: [],
+      hmoves: [],
+      lucks: [],
+      sks: [],
+      cmds: [],
+      decks: [],
+      ladders: [],
+      useContTarget: true,
+      contTargetCenter: 18.6,
+      contTargetScale: 5.0,
+      targetMin: 12,
+      targetMax: 24,
+      targetRbfKnots: [12, 15, 18, 21, 24],
+      targetRbfLengthScale: 4.0,
+      interactions: [{ aAxis: 'board', aVal: 'pm9', bAxis: 'turn_order', bVal: 'move-first' }],
+      targetSlopeInteractions: [{ axis: 'board', val: 'pm9' }],
+    };
+
+    const optKey =
+      'pm9|move-first|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only||opt';
+    const parsed = parseConfigKey(optKey, DEFAULT_SWEEP_CONFIG)!;
+    expect(parsed.targetSeg).toBe('opt');
+    expect(parsed.ladderId).toBe('opt');
+
+    // For 2P at target=29: z_p = clamp((29 - 24)/5, -3, 3) = 1.0
+    // Columns: [0]=1, [1]=board(pm9)=1, [2]=turn(move-first)=1, [3]=z_p=1.0,
+    // [4..8]=5 RBFs at knots [12,15,18,21,24], [9]=interaction(pm9 x move-first)=1, [10]=slope(pm9)=1.0
+    const row = evalFeatureSparseForCell(v2Plan, parsed.axes, 2, 29);
+    const colMap = new Map<number, number>();
+    for (let i = 0; i < row.idx.length; i++) colMap.set(row.idx[i]!, row.val[i]!);
+    expect(colMap.get(0)).toBe(1);
+    expect(colMap.get(1)).toBe(1);
+    expect(colMap.get(2)).toBe(1);
+    expect(colMap.get(3)).toBeCloseTo(1.0, 6);
+    expect(colMap.get(8)).toBeCloseTo(Math.exp(-0.5 * ((29 - 24) / 4.0) ** 2), 6);
+    expect(colMap.get(9)).toBe(1);
+    expect(colMap.get(10)).toBeCloseTo(1.0, 6);
+
+    const neighbors = enumerateActiveOneEditKeys(optKey, DEFAULT_SWEEP_CONFIG);
+    expect(neighbors.every((k) => k.endsWith('|opt'))).toBe(true);
+    expect(neighbors.some((k) => k.startsWith('open|'))).toBe(true);
+
+    const models = new Map<string, SurrogateModelEntry>();
+    const betaTurns = new Float32Array(11);
+    betaTurns[0] = 44;
+    betaTurns[3] = 8; // turns rise with target
+    for (const p of [2, 3, 4, 5, 6]) {
+      models.set(modelMapKey(p, 'turns'), {
+        players: p,
+        metric: 'turns',
+        dim: 11,
+        nObs: 50,
+        tau2: 2.0,
+        grandMean: 44,
+        beta: betaTurns,
+        covUpper: null,
+      });
+    }
+    const ctx: SurrogateContext = {
+      featurePlan: v2Plan,
+      models,
+      bggGradByP: {},
+      cohortIds: ['C1'],
+      activeSweepConfig: DEFAULT_SWEEP_CONFIG,
+    };
+
+    const scored = scoreConfigOnDemand(optKey, ctx);
+    expect(scored).not.toBeNull();
+    expect(scored!.detail.targetOpt).toBeDefined();
+    expect(scored!.detail.targetOpt!.range).toEqual([12, 24]);
+    expect(scored!.detail.targetCurves).toHaveLength(5 * (24 - 12 + 1));
+    // Monotonic schedule must satisfy T_2 >= T_3 >= T_4 >= T_5 >= T_6
+    const mono = scored!.detail.targetOpt!.monotonic;
+    for (let i = 0; i < 4; i++) {
+      expect(mono[i]!).toBeGreaterThanOrEqual(mono[i + 1]!);
+    }
+    // Exactly one isOpt=true per player count
+    for (const p of [2, 3, 4, 5, 6]) {
+      const pPts = scored!.detail.targetCurves!.filter((pt) => pt.players === p);
+      expect(pPts.filter((pt) => pt.isOpt)).toHaveLength(1);
+    }
   });
 });

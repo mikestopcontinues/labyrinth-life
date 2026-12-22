@@ -21,6 +21,7 @@ import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { RulesetSentence } from '~/lib/components/RulesetSentence';
+import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,
@@ -121,14 +122,18 @@ export default function TunerPage() {
   const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
     const cfg = data().activeSweepConfig;
     if (!cfg) return {};
-    const ladderMap = new Map(cfg.targetLadders.map((l) => [l.id, l]));
     const targetVals: string[] = [];
-    for (const lid of cfg.axes.target_ladders) {
-      const ladder = ladderMap.get(lid);
-      if (!ladder) continue;
-      targetVals.push(
-        ladder.mode === 'fixed' ? ladder.id : String(Math.round(ladder.autoOffset ?? 0)),
-      );
+    if (cfg.targetLadders && cfg.axes.target_ladders && cfg.axes.target_ladders.length > 0) {
+      const ladderMap = new Map(cfg.targetLadders.map((l) => [l.id, l]));
+      for (const lid of cfg.axes.target_ladders) {
+        const ladder = ladderMap.get(lid);
+        if (!ladder) continue;
+        targetVals.push(
+          ladder.mode === 'fixed' ? ladder.id : String(Math.round(ladder.autoOffset ?? 0)),
+        );
+      }
+    } else {
+      targetVals.push('opt');
     }
     return {
       board: cfg.axes.board,
@@ -593,9 +598,11 @@ export default function TunerPage() {
             wide
           />
 
+          <TargetCurvesPanel detail={detailFor(rec().key)} plateNumber="#02" />
+
           <section class="plate">
             <PlateHeader
-              number="#02"
+              number={detailFor(rec().key)?.targetCurves?.length ? '#03' : '#02'}
               title="AI playability vs. player appeal (filtered rulesets dimmed)"
               caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
               controls={
@@ -659,7 +666,7 @@ export default function TunerPage() {
 
           <section class="plate">
             <PlateHeader
-              number="#03"
+              number={detailFor(rec().key)?.targetCurves?.length ? '#04' : '#03'}
               title={`${neighbors().length} tested single-rule swaps`}
               caption="Click any row to step · press Backspace to go back"
             />

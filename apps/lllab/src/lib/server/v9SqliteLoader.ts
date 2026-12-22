@@ -11,9 +11,11 @@ import {
   CohortScoreSchema,
   PlayerCellSchema,
   PollEntrySchema,
+  TargetOptSchema,
   type JointConfigDetail,
   type JointDataset,
   type JointRecord,
+  type TargetCurvePoint,
 } from '~/lib/domain/schemas';
 import { SweepConfigSchema, type SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, safeResolve } from './dataRoot';
@@ -21,7 +23,9 @@ import { enrichRecordWithCqr, getLoadedCqrRuntimeModel } from './cqrRuntimeScore
 import {
   enumerateActiveOneEditKeys,
   modelMapKey,
+  parseConfigKey,
   scoreConfigOnDemand,
+  synthesizeTargetCurvesAndOpt,
   unpackFloat32Blob,
   type BggGradMetric,
   type FeaturePlanSpec,
@@ -95,6 +99,28 @@ const ConfigDetailPayloadSchema = v.object({
   cohorts: v.array(CohortScoreSchema),
   poll: v.array(PollEntrySchema),
   frictions: v.array(v.string()),
+  targetOpt: v.optional(TargetOptSchema),
+});
+
+const RawTargetCurveRowSchema = v.object({
+  config_key: v.string(),
+  players: v.number(),
+  target: v.number(),
+  n: v.number(),
+  is_opt: v.number(),
+  pm: v.number(),
+  se: v.number(),
+  ci90_lo: v.number(),
+  ci90_hi: v.number(),
+  turns: v.number(),
+  sd_pct: v.number(),
+  skill: v.number(),
+  pacing: v.number(),
+  arc: v.number(),
+  fairness: v.number(),
+  loss_pct: v.number(),
+  p_ok: v.number(),
+  joint_p: v.number(),
 });
 
 const FeatureInteractionSchema = v.object({
@@ -104,8 +130,13 @@ const FeatureInteractionSchema = v.object({
   bVal: v.string(),
 });
 
+const TargetSlopeInteractionSchema = v.object({
+  axis: v.string(),
+  val: v.string(),
+});
+
 const FeaturePlanSchema = v.object({
-  version: v.literal(1),
+  version: v.union([v.literal(1), v.literal(2)]),
   dim: v.number(),
   mainEnd: v.number(),
   boards: v.array(v.string()),
@@ -121,7 +152,12 @@ const FeaturePlanSchema = v.object({
   useContTarget: v.boolean(),
   contTargetCenter: v.number(),
   contTargetScale: v.number(),
+  targetMin: v.optional(v.number()),
+  targetMax: v.optional(v.number()),
+  targetRbfKnots: v.optional(v.array(v.number())),
+  targetRbfLengthScale: v.optional(v.number()),
   interactions: v.array(FeatureInteractionSchema),
+  targetSlopeInteractions: v.optional(v.array(TargetSlopeInteractionSchema)),
 });
 
 const BggGradEntrySchema = v.object({
@@ -147,6 +183,7 @@ export interface LoadedV9SqliteSnapshot {
   readonly byKey: ReadonlyMap<string, JointRecord>;
   readonly surrogateCtx: SurrogateContext | null;
   readonly activeSweepConfig: SweepConfig | null;
+  readonly hasTargetCurvesTable: boolean;
   readonly mtimeIso: string;
   readonly size: number;
 }
@@ -248,10 +285,83 @@ function parseDetailJson(key: string, detailJson: string): JointConfigDetail | n
       cohorts: parsed.output.cohorts,
       poll: parsed.output.poll,
       frictions: parsed.output.frictions,
+      ...(parsed.output.targetOpt ? { targetOpt: parsed.output.targetOpt } : {}),
     };
   } catch {
     return null;
   }
+}
+
+function queryTargetCurvesByKeys(
+  db: DatabaseSync,
+  keys: readonly string[],
+): Map<string, TargetCurvePoint[]> {
+  const byKey = new Map<string, TargetCurvePoint[]>();
+  if (keys.length === 0) return byKey;
+  const placeholders = keys.map(() => '?').join(',');
+  const rows = v.parse(
+    v.array(RawTargetCurveRowSchema),
+    db
+      .prepare(
+        `
+        SELECT
+          config_key, players, target, n, is_opt,
+          pm, se, ci90_lo, ci90_hi,
+          turns, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, joint_p
+        FROM target_curves
+        WHERE config_key IN (${placeholders})
+        ORDER BY config_key, players, target
+        `,
+      )
+      .all(...keys),
+  );
+  for (const r of rows) {
+    const pt: TargetCurvePoint = {
+      players: r.players,
+      target: r.target,
+      n: r.n,
+      isOpt: r.is_opt !== 0,
+      pm: r.pm,
+      se: r.se,
+      ci90Lo: r.ci90_lo,
+      ci90Hi: r.ci90_hi,
+      turns: r.turns,
+      sdPct: r.sd_pct,
+      skill: r.skill,
+      pacing: r.pacing,
+      arc: r.arc,
+      fairness: r.fairness,
+      lossPct: r.loss_pct,
+      pOk: r.p_ok,
+      jointP: r.joint_p,
+    };
+    const arr = byKey.get(r.config_key);
+    if (arr) arr.push(pt);
+    else byKey.set(r.config_key, [pt]);
+  }
+  return byKey;
+}
+
+function attachTargetCurvesToDetail(
+  detail: JointConfigDetail,
+  curvesFromDb: readonly TargetCurvePoint[] | undefined,
+  snap: LoadedV9SqliteSnapshot,
+): JointConfigDetail {
+  if (curvesFromDb && curvesFromDb.length > 0) {
+    return { ...detail, targetCurves: curvesFromDb };
+  }
+  if (!detail.targetCurves && snap.surrogateCtx && snap.surrogateCtx.featurePlan.version === 2) {
+    const parsed = parseConfigKey(detail.key, snap.activeSweepConfig);
+    if (parsed) {
+      const synth = synthesizeTargetCurvesAndOpt(parsed.axes, snap.surrogateCtx, detail.key);
+      return {
+        ...detail,
+        targetOpt: detail.targetOpt ?? synth.targetOpt,
+        targetCurves: synth.targetCurves,
+      };
+    }
+  }
+  return detail;
 }
 
 export function getV9SqlitePath(): string | null {
@@ -290,8 +400,16 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   let metaRows: v.InferOutput<typeof MetaRowSchema>[] = [];
   let summaryRows: RawSummaryRow[] = [];
   let surrogateRows: RawSurrogateRow[] = [];
+  let hasTargetCurvesTable = false;
   try {
     metaRows = v.parse(v.array(MetaRowSchema), db.prepare(`SELECT key, value FROM meta`).all());
+    hasTargetCurvesTable = Boolean(
+      db
+        .prepare(
+          `SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'target_curves'`,
+        )
+        .get(),
+    );
 
     // Use covering index idx_configs_source_joint5 (source, joint_score_5p DESC) instead of a
     // full-table sort across 16k+ rows with detail_json:
@@ -500,6 +618,7 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
     byKey,
     surrogateCtx,
     activeSweepConfig,
+    hasTargetCurvesTable,
     mtimeIso,
     size,
   };
@@ -550,16 +669,24 @@ export function fetchV9SqliteConfigDetails(
       .all(...uniqueKeys),
   );
 
+  const curvesByKey = snap.hasTargetCurvesTable
+    ? queryTargetCurvesByKeys(opened.db, uniqueKeys)
+    : new Map<string, TargetCurvePoint[]>();
+
   for (const r of rows) {
     const parsed = parseDetailJson(r.key, r.detail_json);
-    if (parsed) out[r.key] = parsed;
+    if (parsed) {
+      out[r.key] = attachTargetCurvesToDetail(parsed, curvesByKey.get(r.key), snap);
+    }
   }
 
   if (snap.surrogateCtx) {
     for (const k of uniqueKeys) {
       if (out[k]) continue;
       const scored = scoreConfigOnDemand(k, snap.surrogateCtx);
-      if (scored) out[k] = scored.detail;
+      if (scored) {
+        out[k] = attachTargetCurvesToDetail(scored.detail, curvesByKey.get(k), snap);
+      }
     }
   }
 
@@ -596,6 +723,9 @@ export function fetchV9SqliteTunerNeighborhood(
   const focusSet = new Set(cleanFocus);
 
   const rows = queryRowsByKeys(opened.db, wantedKeys, true);
+  const curvesByKey = snap.hasTargetCurvesTable
+    ? queryTargetCurvesByKeys(opened.db, cleanFocus)
+    : new Map<string, TargetCurvePoint[]>();
   const cqrModel = getLoadedCqrRuntimeModel();
   const records: JointRecord[] = [];
   const details: Record<string, JointConfigDetail> = {};
@@ -606,7 +736,7 @@ export function fetchV9SqliteTunerNeighborhood(
     records.push(enrichRecordWithCqr(parseSummaryRow(row), cqrModel));
     if (focusSet.has(row.key) && row.detail_json) {
       const det = parseDetailJson(row.key, row.detail_json);
-      if (det) details[row.key] = det;
+      if (det) details[row.key] = attachTargetCurvesToDetail(det, curvesByKey.get(row.key), snap);
     }
   }
 
@@ -617,7 +747,7 @@ export function fetchV9SqliteTunerNeighborhood(
       if (!scored) continue;
       records.push(enrichRecordWithCqr(scored.record, cqrModel));
       if (focusSet.has(k)) {
-        details[k] = scored.detail;
+        details[k] = attachTargetCurvesToDetail(scored.detail, curvesByKey.get(k), snap);
       }
     }
   }

@@ -4,9 +4,10 @@ import {
   computeBoardWeightSplit,
   computeSweepStats,
   DEFAULT_SWEEP_CONFIG,
+  DEFAULT_TARGET_RANGE,
   estimateCoverageTimeline,
   LAZY_SURROGATE_THRESHOLD,
-  makeCustomLadder,
+  resolveTargetRange,
   SWEEP_HAZARD_VALUES,
   SWEEP_PRESETS,
   SweepConfigSchema,
@@ -85,11 +86,22 @@ describe('sweep domain math & schemas', () => {
     expect(stats.validationErrors).toEqual([]);
   });
 
-  it('clamps custom target ladders to 7..36 and formats canonical IDs', () => {
-    const ladder = makeCustomLadder({ '2': 45, '3': 20, '4': 18, '5': 16, '6': 3 }, 'fast');
-    expect(ladder.id).toBe('2p36-3p20-4p18-5p16-6p7');
-    expect(ladder.label).toBe('36 / 20 / 18 / 16 / 7 (fast)');
-    expect(ladder.targets).toEqual({ '2': 36, '3': 20, '4': 18, '5': 16, '6': 7 });
+  it('validates targetRange bounds (3..=50, min <= max) and defaults to 10..=30', () => {
+    expect(resolveTargetRange({ targetRange: undefined })).toEqual(DEFAULT_TARGET_RANGE);
+
+    const invalid = computeSweepStats({
+      ...DEFAULT_SWEEP_CONFIG,
+      targetRange: { min: 28, max: 18, coarseStep: 3 },
+    });
+    expect(invalid.validationErrors.length).toBeGreaterThan(0);
+
+    const valid = computeSweepStats({
+      ...DEFAULT_SWEEP_CONFIG,
+      targetRange: { min: 8, max: 36, coarseStep: 3 },
+    });
+    expect(valid.validationErrors).toEqual([]);
+    // 1 row = 1 unique ruleset (no target ladder cartesian multiplier)
+    expect(valid.totalConfigs).toBe(4 * 1 * 2 * 3 * 3 * 14 * 3 * 1);
   });
 
   it('computes board weight splits and coverage timelines cleanly', () => {

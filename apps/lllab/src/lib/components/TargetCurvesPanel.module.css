@@ -1,0 +1,187 @@
+.body {
+  padding: 12px 16px 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.summaryBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 10px 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+
+.pillGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vecVal {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.rangeHint {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.overrideBanner {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--accent-baseline);
+}
+
+.chartWrap {
+  display: grid;
+  gap: 6px;
+}
+
+.legendRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-inline: 6px;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.legendLine {
+  width: 14px;
+  height: 2.5px;
+  border-radius: 1px;
+  display: inline-block;
+}
+
+.cardsGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pCard {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 10px 11px;
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+}
+
+.pCardOverridden {
+  border-color: var(--accent-baseline);
+  background: var(--accent-baseline-soft);
+}
+
+.pCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.pDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.pBadges {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 26px 1fr 26px;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.stepBtn {
+  height: 26px;
+  border: 0;
+  background: var(--surface-soft);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-primary);
+}
+
+.stepBtn:hover:not(:disabled) {
+  background: var(--accent-select-soft);
+  color: var(--accent-select);
+}
+
+.stepBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.stepVal {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.statList {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.statRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.statRow dt {
+  color: var(--ink-muted);
+}
+
+.statRow dd {
+  text-align: right;
+}
+
+@media (max-width: 1100px) {
+  .cardsGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .cardsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

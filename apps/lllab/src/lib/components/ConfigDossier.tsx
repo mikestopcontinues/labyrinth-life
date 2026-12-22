@@ -181,8 +181,25 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
             <span>{props.record.axes.void_rule}</span>
             <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
-            <Show when={targetVal() !== '0'}>
-              <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
+            <Show
+              when={props.detail?.targetOpt}
+              fallback={
+                <Show when={targetVal() !== '0'}>
+                  <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
+                </Show>
+              }
+            >
+              {(opt) => (
+                <span
+                  title={`Optimal per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
+                >
+                  T* {opt().optimal.join('/')}
+                  <Show when={opt().atBounds.some(Boolean)}>
+                    {' '}
+                    <span class="mark-tag mark-tag-caution">bound</span>
+                  </Show>
+                </span>
+              )}
             </Show>
             <Show when={props.record.axes.know_how_override}>{(kh) => <span>KH:{kh()}</span>}</Show>
           </div>

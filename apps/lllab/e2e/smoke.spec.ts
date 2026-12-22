@@ -119,9 +119,11 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   await page.goto('/loops');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 
-  // 5. Sweep Designer (/sweep) — live permutations counter, toggle, custom ladder, reset (no disk mutation)
+  // 5. Sweep Designer (/sweep) — live permutations counter, target range controls, toggle, reset (no disk mutation)
   await page.goto('/sweep');
   await expect(page.getByRole('heading', { name: 'Sweep Designer' })).toBeVisible();
+  await expect(page.locator('#sweep-target-min')).toBeVisible();
+  await expect(page.locator('#sweep-target-max')).toBeVisible();
   const saveBtn = page.getByRole('button', { name: 'Save & Apply to GPU' });
   await expect(saveBtn).toBeDisabled();
   const moveFirstTile = page.getByRole('checkbox', { name: /Move first/ });

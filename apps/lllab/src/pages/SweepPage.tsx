@@ -1,15 +1,6 @@
 import * as Collapsible from '@kobalte/core/collapsible';
 import { revalidate } from '@solidjs/router';
-import {
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Cpu,
-  Plus,
-  RotateCcw,
-  Save,
-  Trash2,
-} from '@lucide/solid';
+import { AlertTriangle, Check, ChevronRight, Cpu, RotateCcw, Save } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -24,15 +15,16 @@ import { getSweepQuery } from '~/lib/client/queries';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
-  BUILTIN_LADDER_IDS,
   computeBoardWeightSplit,
   computeSweepStats,
   DEFAULT_SWEEP_CONFIG,
   estimateCoverageTimeline,
-  makeCustomLadder,
+  resolveTargetRange,
   SWEEP_AXIS_META,
   SWEEP_PRESETS,
   sweepConfigDraftEqual,
+  TARGET_RANGE_MAX_BOUND,
+  TARGET_RANGE_MIN_BOUND,
   type NonTargetSweepAxisKey,
   type SweepAxisMeta,
   type SweepConfig,
@@ -68,6 +60,12 @@ const AXIS_GROUPS: readonly {
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
 
+const TARGET_RANGE_PRESETS = [
+  { label: 'Standard (10–30)', min: 10, max: 30, coarseStep: 3 },
+  { label: 'Tight (12–26)', min: 12, max: 26, coarseStep: 2 },
+  { label: 'Wide (8–36)', min: 8, max: 36, coarseStep: 3 },
+] as const;
+
 export default function SweepPage() {
   const data = createDeferred(() => getSweepQuery());
 
@@ -78,16 +76,9 @@ export default function SweepPage() {
   const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
   const [samplerOpen, setSamplerOpen] = createSignal(false);
 
-  // Custom target ladder inputs
-  const [t2, setT2] = createSignal(24);
-  const [t3, setT3] = createSignal(20);
-  const [t4, setT4] = createSignal(18);
-  const [t5, setT5] = createSignal(16);
-  const [t6, setT6] = createSignal(15);
-  const [customNote, setCustomNote] = createSignal('');
-
   const serverConfig = createMemo(() => data().config);
   const status = createMemo(() => data().status);
+  const targetRange = createMemo(() => resolveTargetRange(draft()));
 
   const isDirty = createMemo(() => {
     if (!initialized()) return false;
@@ -203,56 +194,28 @@ export default function SweepPage() {
     updateAxes(axis, () => [...values]);
   }
 
-  function toggleLadder(ladderId: string) {
+  function updateTargetRange(patch: Partial<{ min: number; max: number; coarseStep: number }>) {
     setSavedBanner(null);
     setSaveError(null);
     setDraft((prev) => {
-      const cur = prev.axes.target_ladders;
-      const next = cur.includes(ladderId)
-        ? cur.filter((id) => id !== ladderId)
-        : [...cur, ladderId];
+      const cur = resolveTargetRange(prev);
+      const nextMin =
+        patch.min !== undefined && Number.isFinite(patch.min) ? Math.round(patch.min) : cur.min;
+      const nextMax =
+        patch.max !== undefined && Number.isFinite(patch.max) ? Math.round(patch.max) : cur.max;
+      const nextStep =
+        patch.coarseStep !== undefined && Number.isFinite(patch.coarseStep)
+          ? Math.max(1, Math.min(10, Math.round(patch.coarseStep)))
+          : cur.coarseStep;
       return {
         ...prev,
-        axes: { ...prev.axes, target_ladders: next },
+        targetRange: {
+          min: nextMin,
+          max: nextMax,
+          coarseStep: nextStep,
+        },
       };
     });
-  }
-
-  function handleAddCustomLadder(ev: SubmitEvent) {
-    ev.preventDefault();
-    const ladder = makeCustomLadder(
-      { '2': t2(), '3': t3(), '4': t4(), '5': t5(), '6': t6() },
-      customNote(),
-    );
-    setSavedBanner(null);
-    setSaveError(null);
-    setDraft((prev) => {
-      const exists = prev.targetLadders.some((l) => l.id === ladder.id);
-      const nextLadders = exists ? prev.targetLadders : [...prev.targetLadders, ladder];
-      const nextSelected = prev.axes.target_ladders.includes(ladder.id)
-        ? prev.axes.target_ladders
-        : [...prev.axes.target_ladders, ladder.id];
-      return {
-        ...prev,
-        targetLadders: nextLadders,
-        axes: { ...prev.axes, target_ladders: nextSelected },
-      };
-    });
-    setCustomNote('');
-  }
-
-  function removeCustomLadder(ladderId: string) {
-    if (BUILTIN_LADDER_IDS.has(ladderId)) return;
-    setSavedBanner(null);
-    setSaveError(null);
-    setDraft((prev) => ({
-      ...prev,
-      targetLadders: prev.targetLadders.filter((l) => l.id !== ladderId),
-      axes: {
-        ...prev.axes,
-        target_ladders: prev.axes.target_ladders.filter((id) => id !== ladderId),
-      },
-    }));
   }
 
   function applyPreset(presetId: string) {
@@ -603,9 +566,10 @@ export default function SweepPage() {
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
           <span class={`mono ${styles.groupNum}`}>#04</span>
-          <h2>Pacing &amp; Point Targets</h2>
+          <h2>Pacing &amp; Auto-Optimized Point Targets</h2>
           <span class={styles.groupCap}>
-            Select empty-deck rules and fixed or auto-scaled 2P–6P winning point curves.
+            Each ruleset independently optimizes its winning point target per player count (2P–6P)
+            within the range below — 1 unique ruleset = 1 row.
           </span>
         </div>
 
@@ -615,162 +579,116 @@ export default function SweepPage() {
           <article class={`plate ${styles.axisCard}`}>
             <header class={styles.axisHead}>
               <div class={styles.axisTitleRow}>
-                <h3>Point Target Ladders (2P / 3P / 4P / 5P / 6P)</h3>
+                <h3>Point Target Search Range (2P–6P Independent)</h3>
                 <span class={`mono ${styles.axisCount}`}>
-                  {draft().axes.target_ladders.length} / {draft().targetLadders.length}
+                  {targetRange().min}–{targetRange().max} pts
                 </span>
               </div>
               <p class={styles.axisDesc}>
-                Winning score targets across player counts. Check any built-in curves or add custom
-                5-number ladders below.
+                Each ruleset finds its own optimal target vector{' '}
+                <code class="mono">T*(R) = [T2*, T3*, T4*, T5*, T6*]</code> independently across
+                player counts instead of locking to fixed ladders.
               </p>
               <div class={styles.axisQuick}>
-                <button
-                  type="button"
-                  class={styles.miniBtn}
-                  onClick={() => {
-                    setSavedBanner(null);
-                    setDraft((prev) => ({
-                      ...prev,
-                      axes: {
-                        ...prev.axes,
-                        target_ladders: prev.targetLadders.map((l) => l.id),
-                      },
-                    }));
-                  }}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  class={styles.miniBtn}
-                  onClick={() => {
-                    setSavedBanner(null);
-                    setDraft((prev) => ({
-                      ...prev,
-                      axes: {
-                        ...prev.axes,
-                        target_ladders: ['2p24-3p20-4p18-5p16-6p15'],
-                      },
-                    }));
-                  }}
-                >
-                  Core (v9 base)
-                </button>
+                <For each={TARGET_RANGE_PRESETS}>
+                  {(preset) => (
+                    <button
+                      type="button"
+                      class={cx(
+                        styles.miniBtn,
+                        targetRange().min === preset.min &&
+                          targetRange().max === preset.max &&
+                          styles.miniBtnActive,
+                      )}
+                      onClick={() =>
+                        updateTargetRange({
+                          min: preset.min,
+                          max: preset.max,
+                          coarseStep: preset.coarseStep,
+                        })
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  )}
+                </For>
               </div>
             </header>
 
-            <div class={styles.ladderList}>
-              <For each={draft().targetLadders}>
-                {(ladder) => {
-                  const checked = () => draft().axes.target_ladders.includes(ladder.id);
-                  const isCustom = !BUILTIN_LADDER_IDS.has(ladder.id);
-                  return (
-                    <div class={cx(styles.ladderRow, checked() && styles.isChecked)}>
-                      <button
-                        type="button"
-                        role="checkbox"
-                        aria-checked={checked() ? 'true' : 'false'}
-                        class={styles.ladderToggle}
-                        onClick={() => toggleLadder(ladder.id)}
-                      >
-                        <span class={styles.optCheck} aria-hidden="true">
-                          <Show when={checked()}>
-                            <Check size={11} strokeWidth={2.4} />
-                          </Show>
-                        </span>
-                        <span class={styles.ladderInfo}>
-                          <strong>{ladder.label}</strong>
-                          <span class={`mono ${styles.optHint}`}>
-                            {ladder.mode === 'fixed'
-                              ? ladder.id
-                              : `auto (${ladder.autoOffset ?? 0})`}
-                          </span>
-                        </span>
-                      </button>
-                      <Show when={isCustom}>
-                        <button
-                          type="button"
-                          class={styles.delLadderBtn}
-                          aria-label={`Remove custom ladder ${ladder.label}`}
-                          title="Remove custom ladder"
-                          onClick={() => removeCustomLadder(ladder.id)}
-                        >
-                          <Trash2 size={13} strokeWidth={1.8} />
-                        </button>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
+            <div class={styles.targetRangeBody}>
+              <div class={styles.targetRangeInputs}>
+                <label class={styles.rangeField}>
+                  <span class="mono">
+                    Min target ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
+                  </span>
+                  <input
+                    id="sweep-target-min"
+                    name="targetRangeMin"
+                    type="number"
+                    min={TARGET_RANGE_MIN_BOUND}
+                    max={TARGET_RANGE_MAX_BOUND}
+                    value={targetRange().min}
+                    onInput={(e) => updateTargetRange({ min: Number(e.currentTarget.value) })}
+                  />
+                </label>
 
-            <form class={styles.customForm} onSubmit={handleAddCustomLadder}>
-              <span class="eyebrow">Add custom 2P–6P ladder (7–36 pts)</span>
-              <div class={styles.customInputs}>
-                <label class={styles.numField}>
-                  <span class="mono">2P</span>
+                <label class={styles.rangeField}>
+                  <span class="mono">
+                    Max target ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
+                  </span>
                   <input
+                    id="sweep-target-max"
+                    name="targetRangeMax"
                     type="number"
-                    min={7}
-                    max={36}
-                    value={t2()}
-                    onInput={(e) => setT2(Number(e.currentTarget.value))}
+                    min={TARGET_RANGE_MIN_BOUND}
+                    max={TARGET_RANGE_MAX_BOUND}
+                    value={targetRange().max}
+                    onInput={(e) => updateTargetRange({ max: Number(e.currentTarget.value) })}
                   />
                 </label>
-                <label class={styles.numField}>
-                  <span class="mono">3P</span>
+
+                <label class={styles.rangeField}>
+                  <span class="mono">Coarse step (pts)</span>
                   <input
+                    id="sweep-target-step"
+                    name="targetRangeCoarseStep"
                     type="number"
-                    min={7}
-                    max={36}
-                    value={t3()}
-                    onInput={(e) => setT3(Number(e.currentTarget.value))}
+                    min={1}
+                    max={10}
+                    value={targetRange().coarseStep}
+                    onInput={(e) =>
+                      updateTargetRange({ coarseStep: Number(e.currentTarget.value) })
+                    }
                   />
                 </label>
-                <label class={styles.numField}>
-                  <span class="mono">4P</span>
-                  <input
-                    type="number"
-                    min={7}
-                    max={36}
-                    value={t4()}
-                    onInput={(e) => setT4(Number(e.currentTarget.value))}
-                  />
-                </label>
-                <label class={styles.numField}>
-                  <span class="mono">5P</span>
-                  <input
-                    type="number"
-                    min={7}
-                    max={36}
-                    value={t5()}
-                    onInput={(e) => setT5(Number(e.currentTarget.value))}
-                  />
-                </label>
-                <label class={styles.numField}>
-                  <span class="mono">6P</span>
-                  <input
-                    type="number"
-                    min={7}
-                    max={36}
-                    value={t6()}
-                    onInput={(e) => setT6(Number(e.currentTarget.value))}
-                  />
-                </label>
-                <input
-                  type="text"
-                  class={styles.noteInput}
-                  placeholder="Optional note (e.g. tight endgame)"
-                  value={customNote()}
-                  onInput={(e) => setCustomNote(e.currentTarget.value)}
-                />
-                <button type="submit" class="btn btn-active">
-                  <Plus size={13} strokeWidth={2} />
-                  <span>Add ladder</span>
-                </button>
               </div>
-            </form>
+
+              <div class={styles.rangeTrackWrap} aria-hidden="true">
+                <div class={styles.rangeTrack}>
+                  <span
+                    class={styles.rangeSpan}
+                    style={{
+                      left: `${Math.max(0, Math.min(100, ((targetRange().min - TARGET_RANGE_MIN_BOUND) / (TARGET_RANGE_MAX_BOUND - TARGET_RANGE_MIN_BOUND)) * 100))}%`,
+                      width: `${Math.max(0, Math.min(100, ((Math.max(targetRange().min, targetRange().max) - targetRange().min) / (TARGET_RANGE_MAX_BOUND - TARGET_RANGE_MIN_BOUND)) * 100))}%`,
+                    }}
+                  />
+                </div>
+                <div class={`${styles.rangeTicks} mono`}>
+                  <span>{TARGET_RANGE_MIN_BOUND}</span>
+                  <span>15</span>
+                  <span>25</span>
+                  <span>35</span>
+                  <span>{TARGET_RANGE_MAX_BOUND}</span>
+                </div>
+              </div>
+
+              <p class={styles.rangeNote}>
+                Surrogate models use 5 smooth RBF knots across {targetRange().min}–
+                {targetRange().max} pts with per-rule slope interactions; if any player count&apos;s
+                optimal target hits the boundary, LLLab flags it on the Tuner curve so you can widen
+                this range.
+              </p>
+            </div>
           </article>
         </div>
       </section>

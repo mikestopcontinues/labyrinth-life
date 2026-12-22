@@ -190,12 +190,45 @@ export const JointRecordSchema = v.object({
 
 export type JointRecord = v.InferOutput<typeof JointRecordSchema>;
 
+export const TargetOptSchema = v.object({
+  optimal: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
+  monotonic: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
+  atBounds: v.tuple([v.boolean(), v.boolean(), v.boolean(), v.boolean(), v.boolean()]),
+  range: v.tuple([v.number(), v.number()]),
+});
+
+export type TargetOpt = v.InferOutput<typeof TargetOptSchema>;
+
+export const TargetCurvePointSchema = v.object({
+  players: v.number(),
+  target: v.number(),
+  n: v.number(),
+  isOpt: v.boolean(),
+  pm: v.number(),
+  se: v.number(),
+  ci90Lo: v.number(),
+  ci90Hi: v.number(),
+  turns: v.number(),
+  sdPct: v.number(),
+  skill: v.number(),
+  pacing: v.number(),
+  arc: v.number(),
+  fairness: v.number(),
+  lossPct: v.number(),
+  pOk: v.number(),
+  jointP: v.number(),
+});
+
+export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
+
 export interface JointConfigDetail {
   readonly key: string;
   readonly cells: readonly PlayerCell[];
   readonly cohorts: readonly CohortScore[];
   readonly poll: readonly PollEntry[];
   readonly frictions: readonly string[];
+  readonly targetOpt?: TargetOpt;
+  readonly targetCurves?: readonly TargetCurvePoint[];
 }
 
 export const JointDatasetSchema = v.object({
