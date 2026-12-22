@@ -419,9 +419,6 @@ export default function FrontierPage() {
                             ? 'AI (Raw)'
                             : 'AI (2·4·6P)'}
                       </th>
-                      <th class="num" title="Unadjusted average AI score">
-                        Unadj
-                      </th>
                       <th class="num">Games</th>
                       <th class="num" title="Legacy 50-game coalition BGG predictor">
                         BGG
@@ -432,23 +429,13 @@ export default function FrontierPage() {
                       >
                         Recal. BGG
                       </th>
-                      <th
-                        class="num"
-                        title="Conformalized Quantile Regression 80% prediction band (hover for 90% band)"
-                      >
-                        CQR 80%
-                      </th>
                       <th class="num" title="Probability of clearing BGG ≥ 7.50 breakout threshold">
                         P(≥7.5)
                       </th>
                       <th class="num" title="Percentage of turns with a setback">
                         Setbacks
                       </th>
-                      <th class="num" title="Dead-end wall dodges per game">
-                        Dodges
-                      </th>
                       <th class="num">Teach</th>
-                      <th>Stakes</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -463,7 +450,6 @@ export default function FrontierPage() {
                           <td class="num">
                             <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
                           </td>
-                          <td class="num">{r.ai.raw.toFixed(1)}</td>
                           <td class="num">
                             <Show when={classifyConfidence(r) !== 'confident'} fallback={r.ai.avgN}>
                               <span
@@ -475,7 +461,7 @@ export default function FrontierPage() {
                                 }
                                 aria-label="Low confidence"
                               >
-                                ⊙
+                                ◌
                               </span>{' '}
                               {r.ai.avgN}
                             </Show>
@@ -486,34 +472,13 @@ export default function FrontierPage() {
                               {r.audience.cqrBgg !== undefined ? r.audience.cqrBgg.toFixed(3) : '—'}
                             </strong>
                           </td>
-                          <td
-                            class="num mono"
-                            title={
-                              r.audience.cqr90
-                                ? `90% CQR + bridge interval [${r.audience.cqr90[0].toFixed(2)}, ${r.audience.cqr90[1].toFixed(2)}]`
-                                : undefined
-                            }
-                          >
-                            {r.audience.cqr80
-                              ? `[${r.audience.cqr80[0].toFixed(2)}, ${r.audience.cqr80[1].toFixed(2)}]`
-                              : '—'}
-                          </td>
                           <td class="num">
                             {r.audience.probBgg750 !== undefined
                               ? `${(r.audience.probBgg750 * 100).toFixed(0)}%`
                               : '—'}
                           </td>
                           <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
-                          <td class="num">{r.ai.ded.toFixed(2)}</td>
                           <td class="num">{r.audience.teachMin.toFixed(1)}m</td>
-                          <td>
-                            <Show
-                              when={isZeroTensionHazard(r.axes.hazards)}
-                              fallback={<span class={`mono ${styles.okTxt}`}>active</span>}
-                            >
-                              <span class="mark-tag mark-tag-caution">no stakes</span>
-                            </Show>
-                          </td>
                         </tr>
                       )}
                     </For>

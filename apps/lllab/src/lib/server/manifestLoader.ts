@@ -9,6 +9,7 @@ import {
   type ManifestDataset,
   type ManifestPage,
 } from '~/lib/domain/schemas';
+import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
 import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
@@ -18,12 +19,40 @@ const IGNORED_AUDIENCE_FILES = new Set([
   'queued-role-gen-status.json',
 ]);
 
+const ROLE_STUDIO_FILES = new Set([
+  'all-120-roles-deck-audit.json',
+  'role-writers-room-32.json',
+  'deck-set-gradient-study.json',
+  'working-baseline-v1-audit.json',
+]);
+
+const ICON_STUDIO_FILES = new Set(['icon-permutation-study.json']);
+
+const SIMS_BUNDLE_FILES = new Set([
+  'bgg-backtest-report.json',
+  'avatar-cohorts.json',
+  'bgg-cohorts.json',
+  'bgg-top50.json',
+  'icon-system-audit.json',
+  'card-micro-rounding-study.json',
+  'all-120-roles-deck-audit.json',
+  'edition-portfolio-study.json',
+  'visual-legibility-audit.json',
+  'bgg-confidence-calibration-study.json',
+]);
+
+const FRONTIER_AUDIENCE_FILES = new Set([
+  'bgg-cqr-runtime-model.json',
+  'bgg-backtest-report.json',
+  'bgg-confidence-calibration-study.json',
+]);
+
+const TUNER_AUDIENCE_FILES = new Set(['bgg-cqr-runtime-model.json']);
+
 export interface ResolvedManifest {
   readonly dataDir: string;
   readonly fingerprint: string;
-  readonly rulesFingerprint: string;
-  readonly audienceFingerprint: string;
-  readonly pagesFingerprint: string;
+  readonly screens: ScreenFingerprints;
   readonly updatedAt: string | null;
   readonly datasets: readonly (ManifestDataset & {
     size: number | null;
@@ -31,6 +60,10 @@ export interface ResolvedManifest {
   })[];
   readonly pages: readonly ManifestPage[];
   readonly hasManifestFile: boolean;
+}
+
+function statPart(prefix: string, f: { name: string; size: number; mtimeMs: number }): string {
+  return `${prefix}${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`;
 }
 
 export async function loadManifest(): Promise<ResolvedManifest> {
@@ -151,18 +184,56 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
-  const rulesParts = [
-    ...rootFiles.map((f) => `${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`),
-    ...(sqliteFileStat
-      ? [`${V9_SQLITE_FILENAME}:${sqliteFileStat.size}:${Math.floor(sqliteFileStat.mtimeMs)}`]
-      : []),
+  const sqlitePart = sqliteFileStat
+    ? `${V9_SQLITE_FILENAME}:${sqliteFileStat.size}:${Math.floor(sqliteFileStat.mtimeMs)}`
+    : null;
+
+  const pickRoot = (names: ReadonlySet<string>) =>
+    rootFiles.filter((f) => names.has(f.name)).map((f) => statPart('', f));
+  const pickAudience = (names: ReadonlySet<string>) =>
+    audienceFiles.filter((f) => names.has(f.name)).map((f) => statPart('a/', f));
+
+  const frontierParts = [
+    ...(sqlitePart ? [sqlitePart] : []),
+    ...pickRoot(new Set(['v7-joint-rules-audience.json', 'sweep-status.json', 'loops.json'])),
+    ...pickAudience(FRONTIER_AUDIENCE_FILES),
   ];
-  const audienceParts = audienceFiles.map((f) => `a/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
-  const pageParts = pageFiles.map((f) => `p/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
-  const rulesFingerprint = rulesParts.join('|') || 'empty';
-  const audienceFingerprint = audienceParts.join('|') || 'empty';
-  const pagesFingerprint = pageParts.join('|') || 'empty';
-  const fingerprint = [...rulesParts, ...audienceParts, ...pageParts].join('|') || 'empty';
+  const tunerParts = [
+    ...(sqlitePart ? [sqlitePart] : []),
+    ...pickRoot(new Set(['v7-joint-rules-audience.json', 'sweep-status.json'])),
+    ...pickAudience(TUNER_AUDIENCE_FILES),
+  ];
+  const loopsParts = pickRoot(new Set(['loops.json']));
+  const sweepParts = [
+    ...(sqlitePart ? [sqlitePart] : []),
+    ...pickRoot(new Set(['sweep-status.json', 'sweep-config.json'])),
+  ];
+  const simsParts = pickAudience(SIMS_BUNDLE_FILES);
+  const rolesParts = pickAudience(ROLE_STUDIO_FILES);
+  const iconsParts = pickAudience(ICON_STUDIO_FILES);
+  const manifestParts = [
+    ...pickRoot(new Set(['manifest.json'])),
+    ...pageFiles.map((f) => statPart('p/', f)),
+  ];
+
+  const screens: ScreenFingerprints = {
+    frontier: frontierParts.join('|') || 'empty',
+    tuner: tunerParts.join('|') || 'empty',
+    loops: loopsParts.join('|') || 'empty',
+    sweep: sweepParts.join('|') || 'empty',
+    sims: simsParts.join('|') || 'empty',
+    roles: rolesParts.join('|') || 'empty',
+    icons: iconsParts.join('|') || 'empty',
+    manifest: manifestParts.join('|') || 'empty',
+  };
+
+  const fingerprint =
+    [
+      ...rootFiles.map((f) => statPart('', f)),
+      ...(sqlitePart ? [sqlitePart] : []),
+      ...audienceFiles.map((f) => statPart('a/', f)),
+      ...pageFiles.map((f) => statPart('p/', f)),
+    ].join('|') || 'empty';
 
   const latestMtime =
     [
@@ -177,9 +248,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   return {
     dataDir: dir,
     fingerprint,
-    rulesFingerprint,
-    audienceFingerprint,
-    pagesFingerprint,
+    screens,
     updatedAt: manifestRes?.data.updatedAt ?? latestMtime,
     datasets: [...datasetsMap.values()],
     pages: [...pagesMap.values()],

@@ -175,7 +175,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                         }
                         aria-label="Low confidence"
                       >
-                        ⊙
+                        ◌
                       </span>{' '}
                       {e.target.ai.avgN}
                     </Show>

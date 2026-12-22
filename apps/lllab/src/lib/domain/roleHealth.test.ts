@@ -5,6 +5,7 @@ import {
   computeLiveRepeatedStems,
   extractRoleContentStems,
   humanCategory,
+  matchesRoleSearch,
   normalizeCredibleBandMap,
   selectVisibleRoleOptions,
 } from './roleHealth';
@@ -137,5 +138,22 @@ describe('roleHealth', () => {
     ]);
     expect(Object.keys(dist.counts.register)).toHaveLength(7);
     expect(dist.counts.register.sly_and_mischievous).toBe(1);
+  });
+
+  it('matches both original role names and active selected copy in search', () => {
+    const role = {
+      id: 'base-042',
+      flatName: 'the over-caffeinated cartographer',
+      printName: 'the over-\ncaffeinated cartographer',
+      powers: ['swap', 'peek'],
+    };
+    const activeCopy = 'the midnight maze\narchivist';
+
+    expect(matchesRoleSearch(role, activeCopy, 'cartographer')).toBe(true);
+    expect(matchesRoleSearch(role, activeCopy, 'over-caffeinated')).toBe(true);
+    expect(matchesRoleSearch(role, activeCopy, 'archivist')).toBe(true);
+    expect(matchesRoleSearch(role, activeCopy, 'base-042')).toBe(true);
+    expect(matchesRoleSearch(role, activeCopy, 'peek')).toBe(true);
+    expect(matchesRoleSearch(role, activeCopy, 'minotaur')).toBe(false);
   });
 });

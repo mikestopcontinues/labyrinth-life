@@ -29,6 +29,10 @@ function AppShell(props: { children?: JSX.Element }) {
     setSidebarCollapsed(readStorage(SIDEBAR_KEY, v.boolean(), false));
     setRestored(true);
 
+    const m = untrack(() => manifest());
+    liveSync.seed(m.fingerprint, m.updatedAt, m.screens);
+    liveSync.start(8000);
+
     const current = window.location.pathname + window.location.search;
     const navEntries = performance.getEntriesByType('navigation');
     const navEntry = navEntries[0];
@@ -46,33 +50,22 @@ function AppShell(props: { children?: JSX.Element }) {
     ) {
       navigate(saved, { replace: true });
     }
+
+    return () => liveSync.stop();
   });
+
+  createEffect(
+    () => location.pathname,
+    (pathname) => {
+      liveSync.onNavigate(pathname);
+    },
+  );
 
   createEffect(
     () => ({ ok: restored(), path: location.pathname, search: location.search }),
     ({ ok, path, search }) => {
       if (!ok || typeof window === 'undefined') return;
       writeStorage(LAST_ROUTE_KEY, path + search);
-    },
-  );
-
-  createEffect(
-    () => {
-      const m = manifest();
-      return {
-        fp: m.fingerprint,
-        ua: m.updatedAt,
-        rules: m.rulesFingerprint,
-        audience: m.audienceFingerprint,
-        pages: m.pagesFingerprint,
-      };
-    },
-    ({ fp, ua, rules, audience, pages }) => {
-      untrack(() => {
-        liveSync.seed(fp, ua, { rules, audience, pages });
-        liveSync.start(8000);
-      });
-      return () => liveSync.stop();
     },
   );
 

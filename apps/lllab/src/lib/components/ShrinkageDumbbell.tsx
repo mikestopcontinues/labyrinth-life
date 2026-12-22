@@ -88,7 +88,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                     }
                     aria-label="Low confidence"
                   >
-                    ⊙
+                    ◌
                   </span>{' '}
                 </Show>
                 {r.ai.avgN}

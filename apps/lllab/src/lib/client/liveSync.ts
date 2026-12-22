@@ -1,20 +1,18 @@
 import { revalidate } from '@solidjs/router';
 import { createSignal } from 'solid-js';
 import * as v from 'valibot';
+import {
+  diffScreenFingerprints,
+  getRouteSyncTarget,
+  ScreenFingerprintsSchema,
+  type ScreenFingerprints,
+} from '~/lib/domain/syncRouting';
 
 const ManifestPingSchema = v.object({
   fingerprint: v.string(),
-  rulesFingerprint: v.optional(v.string()),
-  audienceFingerprint: v.optional(v.string()),
-  pagesFingerprint: v.optional(v.string()),
+  screens: ScreenFingerprintsSchema,
   updatedAt: v.nullable(v.string()),
 });
-
-export interface DomainFingerprints {
-  readonly rules?: string;
-  readonly audience?: string;
-  readonly pages?: string;
-}
 
 export type SyncStatus = 'synced' | 'checking' | 'updated' | 'offline';
 
@@ -24,9 +22,8 @@ class LiveSyncController {
   private readonly statusSig = createSignal<SyncStatus>('synced');
   private readonly lastCheckedSig = createSignal<string | null>(null);
 
-  private rulesFp = '';
-  private audienceFp = '';
-  private pagesFp = '';
+  private screenFps: Partial<ScreenFingerprints> = {};
+  private readonly staleKeys = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private active = false;
 
@@ -46,13 +43,13 @@ class LiveSyncController {
     return this.lastCheckedSig[0]();
   }
 
-  seed(fingerprint: string, updatedAt: string | null, domains?: DomainFingerprints): void {
+  seed(fingerprint: string, updatedAt: string | null, screens?: ScreenFingerprints): void {
     if (!this.fingerprintSig[0]()) {
       this.fingerprintSig[1](fingerprint);
       this.updatedAtSig[1](updatedAt);
-      if (domains?.rules) this.rulesFp = domains.rules;
-      if (domains?.audience) this.audienceFp = domains.audience;
-      if (domains?.pages) this.pagesFp = domains.pages;
+      if (screens) {
+        this.screenFps = { ...screens };
+      }
     }
   }
 
@@ -73,8 +70,28 @@ class LiveSyncController {
     }
   }
 
+  /**
+   * Called on client route changes. If data for the newly visited route changed
+   * while the user was on another screen, refresh only those keys right now.
+   */
+  onNavigate(pathname: string): void {
+    if (this.staleKeys.size === 0) return;
+    const target = getRouteSyncTarget(pathname);
+    const due: string[] = [];
+    for (const qk of target.queryKeys) {
+      if (this.staleKeys.delete(qk)) {
+        due.push(qk);
+      }
+    }
+    if (due.length > 0) {
+      revalidate(due);
+    }
+  }
+
   async check(forceReload: boolean): Promise<void> {
-    this.statusSig[1]('checking');
+    if (forceReload) {
+      this.statusSig[1]('checking');
+    }
     try {
       const res = await fetch('/api/manifest', { cache: 'no-store' });
       if (!res.ok) {
@@ -95,48 +112,47 @@ class LiveSyncController {
           second: '2-digit',
         }),
       );
-      const prev = this.fingerprintSig[0]();
-      const prevRules = this.rulesFp;
-      const prevAudience = this.audienceFp;
-      const prevPages = this.pagesFp;
-      const nextRules = data.rulesFingerprint ?? '';
-      const nextAudience = data.audienceFingerprint ?? '';
-      const nextPages = data.pagesFingerprint ?? '';
 
-      this.rulesFp = nextRules;
-      this.audienceFp = nextAudience;
-      this.pagesFp = nextPages;
-
-      if (forceReload || (prev && data.fingerprint !== prev)) {
-        this.fingerprintSig[1](data.fingerprint);
-        this.updatedAtSig[1](data.updatedAt);
-        this.statusSig[1]('updated');
-        if (forceReload || (!prevRules && !prevAudience && !prevPages)) {
-          revalidate();
-        } else {
-          const keys: string[] = ['lllab:manifest'];
-          if (nextRules !== prevRules) {
-            keys.push('lllab:frontier', 'lllab:tuner', 'lllab:loops', 'lllab:sweep');
-          }
-          if (nextAudience !== prevAudience) {
-            keys.push('lllab:sims', 'lllab:roles', 'lllab:icons');
-          }
-          if (nextPages !== prevPages) {
-            keys.push('lllab:page');
-          }
-          revalidate(keys);
-        }
-        setTimeout(() => {
-          if (this.statusSig[0]() === 'updated') this.statusSig[1]('synced');
-        }, 2500);
-        return;
-      }
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+      const prevScreens = this.screenFps;
+      this.screenFps = { ...data.screens };
       this.fingerprintSig[1](data.fingerprint);
       this.updatedAtSig[1](data.updatedAt);
-      this.statusSig[1]('synced');
+
+      if (forceReload) {
+        const target = getRouteSyncTarget(pathname);
+        const keys = [...new Set([...target.queryKeys, 'lllab:manifest'])];
+        for (const k of keys) this.staleKeys.delete(k);
+        revalidate(keys);
+        this.flashUpdated();
+        return;
+      }
+
+      const diff = diffScreenFingerprints(prevScreens, data.screens, pathname);
+      for (const k of diff.markStaleForLater) {
+        this.staleKeys.add(k);
+      }
+
+      if (diff.revalidateNow.length > 0) {
+        for (const k of diff.revalidateNow) this.staleKeys.delete(k);
+        revalidate([...diff.revalidateNow]);
+        this.flashUpdated();
+        return;
+      }
+
+      if (this.statusSig[0]() !== 'synced') {
+        this.statusSig[1]('synced');
+      }
     } catch {
       this.statusSig[1]('offline');
     }
+  }
+
+  private flashUpdated(): void {
+    this.statusSig[1]('updated');
+    setTimeout(() => {
+      if (this.statusSig[0]() === 'updated') this.statusSig[1]('synced');
+    }, 2500);
   }
 }
 

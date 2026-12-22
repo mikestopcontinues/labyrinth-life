@@ -121,7 +121,12 @@ export function ParetoScatter(props: ParetoScatterProps) {
               borderWidth: 2,
             }
           : isLowConf
-            ? { color: '#ffffff', borderColor: '#e02424', borderWidth: 1.8 }
+            ? {
+                color: '#ffffff',
+                borderColor: '#e02424',
+                borderWidth: 1.8,
+                borderType: 'dashed',
+              }
             : { color: '#ffffff', borderColor: '#1a1e1d', borderWidth: 1.6 },
         label: isSel
           ? {
@@ -216,7 +221,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           const has5p = hasFull5PlayerCounts(rec);
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${rec.label}</div>`,
-            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${lowConf ? '<span style="color:#e02424;font-weight:700;">⊙</span> ' : ''}${rec.ai.avgN} games`,
+            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
             has5p
               ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
               : '',
@@ -396,7 +401,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           </span>
         </Show>
         <span>
-          <span class="low-conf-mark">⊙</span> Low confidence
+          <span class="low-conf-mark">◌</span> Low confidence
         </span>
       </div>
     </div>

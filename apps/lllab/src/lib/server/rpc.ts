@@ -1,10 +1,14 @@
 'use server';
 
-import { execFile, spawn } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import * as v from 'valibot';
+import type {
+  EvaluateCustomRoleJob,
+  EvaluateCustomRolePayload,
+  GenerateRoleIdeasJob,
+  RoleJob,
+  RoleJobsSnapshot,
+} from '~/lib/domain/jobs';
 import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
@@ -14,7 +18,13 @@ import {
   loadSimsBundle,
 } from '~/lib/server/audienceLoader';
 import { getLoadedCqrRuntimeModel } from '~/lib/server/cqrRuntimeScorer';
-import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/dataRoot';
+import { formatBytes, getDataDir } from '~/lib/server/dataRoot';
+import {
+  cancelQueuedOrRunningRoleJob,
+  enqueueCustomRoleEvaluationJob,
+  enqueueQueuedRoleIdeasJob,
+  listRoleJobsSnapshot,
+} from '~/lib/server/jobWorkerClient';
 import {
   extractConfigDetail,
   loadConfigDetailsForEpoch,
@@ -275,166 +285,6 @@ export async function saveSweepConfig(config: unknown) {
   return writeSweepConfig(config);
 }
 
-const execFileAsync = promisify(execFile);
-
-const CustomRoleEvalResponseSchema = v.object({
-  ok: v.optional(v.boolean()),
-  error: v.optional(v.string()),
-  elapsedMs: v.optional(v.number()),
-  optionCountOnCard: v.optional(v.number()),
-  formatted: v.optional(
-    v.object({
-      flatName: v.string(),
-      printName: v.string(),
-      minClearanceMm: v.number(),
-      lineCount: v.number(),
-      preservedExplicitLineBreaks: v.boolean(),
-    }),
-  ),
-  savedOption: v.optional(
-    v.object({
-      optionNumber: v.number(),
-      isOriginal: v.boolean(),
-      isCoordinateAscentOptimal: v.optional(v.boolean()),
-      isPriorSuggestion: v.optional(v.boolean()),
-      isUserCustom: v.optional(v.boolean()),
-      mechanism: v.optional(v.string()),
-      authorModel: v.optional(v.string()),
-      flatName: v.string(),
-      printName: v.string(),
-      minClearanceMm: v.number(),
-      composite100: v.number(),
-      deltaVsOriginal100: v.number(),
-      meanPunch10: v.number(),
-      meanAppeal10: v.number(),
-      raw10: v.object({
-        grok: v.number(),
-        fable: v.number(),
-        astra: v.number(),
-        carbon: v.number(),
-        decision2: v.number(),
-      }),
-      notes: v.object({
-        grok: v.optional(v.string()),
-        fable: v.optional(v.string()),
-        astra: v.optional(v.string()),
-        carbon: v.optional(v.string()),
-      }),
-      punchNote: v.optional(v.string()),
-    }),
-  ),
-});
-
-export interface CustomRoleEvaluationResult {
-  ok: true;
-  dryRun: boolean;
-  cardId: string;
-  elapsedMs: number;
-  formatted: {
-    flatName: string;
-    printName: string;
-    minClearanceMm: number;
-    lineCount: number;
-    preservedExplicitLineBreaks: boolean;
-  };
-  savedOption: {
-    optionNumber: number;
-    isOriginal: boolean;
-    isCoordinateAscentOptimal?: boolean;
-    isPriorSuggestion?: boolean;
-    isUserCustom?: boolean;
-    mechanism?: string;
-    authorModel?: string;
-    flatName: string;
-    printName: string;
-    minClearanceMm: number;
-    composite100: number;
-    deltaVsOriginal100: number;
-    meanPunch10: number;
-    meanAppeal10: number;
-    raw10: {
-      grok: number;
-      fable: number;
-      astra: number;
-      carbon: number;
-      decision2: number;
-    };
-    notes: {
-      grok?: string;
-      fable?: string;
-      astra?: string;
-      carbon?: string;
-    };
-    punchNote?: string;
-  };
-  optionCountOnCard: number;
-}
-
-export async function evaluateAndAddCustomRole(
-  cardId: string,
-  customText: string,
-): Promise<
-  Pick<CustomRoleEvaluationResult, 'savedOption' | 'formatted' | 'elapsedMs' | 'optionCountOnCard'>
-> {
-  if (!/^base-\d{3}$/.test(cardId)) {
-    throw new Error(`Invalid card ID "${cardId}". Expected format base-NNN.`);
-  }
-  const trimmed = customText.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Enter custom role text before evaluating.');
-  }
-  if (trimmed.length > 140) {
-    throw new Error(`Custom role text is too long (${trimmed.length}/140 characters).`);
-  }
-
-  const audienceWorktree = getAudienceWorktreeDir();
-  const tsxBin = path.join(audienceWorktree, 'node_modules', '.bin', 'tsx');
-  const evalScript = path.join(audienceWorktree, 'src', 'commands', 'evaluateCustomRole.sh.ts');
-
-  let stdout = '';
-  let stderr = '';
-  try {
-    const res = await execFileAsync(tsxBin, [evalScript, '--card', cardId, '--text', trimmed], {
-      cwd: audienceWorktree,
-      timeout: 150_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    stdout = res.stdout ?? '';
-    stderr = res.stderr ?? '';
-  } catch (err) {
-    const errObj = err !== null && typeof err === 'object' ? err : {};
-    const stderrTxt = 'stderr' in errObj && typeof errObj.stderr === 'string' ? errObj.stderr : '';
-    const stdoutTxt = 'stdout' in errObj && typeof errObj.stdout === 'string' ? errObj.stdout : '';
-    const messageTxt = err instanceof Error ? err.message : '';
-    const detail = (stderrTxt || stdoutTxt || messageTxt || 'Unknown error').trim().slice(-400);
-    throw new Error(`Evaluation failed: ${detail}`, { cause: err });
-  }
-
-  const lines = stdout
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith('{'));
-  const jsonLine = lines.at(-1);
-  if (!jsonLine) {
-    throw new Error(
-      `Evaluator returned no JSON output.${stderr ? ` ${stderr.trim().slice(-240)}` : ''}`,
-    );
-  }
-
-  const parsedRaw: unknown = JSON.parse(jsonLine);
-  const parsed = v.parse(CustomRoleEvalResponseSchema, parsedRaw);
-  if (!parsed.ok || !parsed.savedOption || !parsed.formatted) {
-    throw new Error(parsed.error ?? 'Evaluator returned an invalid payload.');
-  }
-
-  return {
-    savedOption: parsed.savedOption,
-    formatted: parsed.formatted,
-    elapsedMs: parsed.elapsedMs ?? 0,
-    optionCountOnCard: parsed.optionCountOnCard ?? 0,
-  };
-}
-
 export interface RoleExplorerBrowserStateBackup {
   savedAt?: string;
   filter?: string;
@@ -505,186 +355,28 @@ export async function saveRoleExplorerBrowserState(
   return { ok: true, path: targetPath };
 }
 
-const QueuedGenStatusSchema = v.object({
-  jobId: v.string(),
-  state: v.picklist(['idle', 'running', 'succeeded', 'failed', 'cancelled']),
-  pid: v.optional(v.number()),
-  startedAt: v.string(),
-  updatedAt: v.string(),
-  finishedAt: v.optional(v.string()),
-  cardIds: v.array(v.string()),
-  ideasPerCardTarget: v.number(),
-  phase: v.picklist(['starting', 'pitching', 'formatting', 'scoring', 'saving', 'done', 'error']),
-  phaseLabel: v.string(),
-  completedUnits: v.number(),
-  totalUnits: v.number(),
-  cardsUpdated: v.optional(v.number()),
-  ideasAddedTotal: v.optional(v.number()),
-  addedByCard: v.optional(v.record(v.string(), v.number())),
-  elapsedMs: v.optional(v.number()),
-  error: v.optional(v.string()),
-});
-
-export type QueuedGenStatus = v.InferOutput<typeof QueuedGenStatusSchema>;
-
-const StartQueuedGenInputSchema = v.object({
-  cardIds: v.pipe(
-    v.array(v.pipe(v.string(), v.regex(/^base-\d{3}$/))),
-    v.minLength(1),
-    v.maxLength(120),
-  ),
-  ideasPerCard: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(12))),
-  activeFlatNamesByCard: v.optional(v.record(v.string(), v.string())),
-});
-
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (
-      err !== null &&
-      typeof err === 'object' &&
-      'code' in err &&
-      (err as { code?: unknown }).code === 'EPERM'
-    );
-  }
+export async function listRoleJobs(limit = 40): Promise<RoleJobsSnapshot> {
+  return listRoleJobsSnapshot(limit);
 }
 
-async function writeJsonAtomic(targetPath: string, value: unknown): Promise<void> {
-  await mkdir(path.dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  await rename(tmpPath, targetPath);
+export async function enqueueEvaluateCustomRole(input: EvaluateCustomRolePayload): Promise<{
+  job: EvaluateCustomRoleJob;
+  deduplicated: boolean;
+}> {
+  return enqueueCustomRoleEvaluationJob(input);
 }
 
-function getQueuedGenPaths(): { audienceDir: string; requestPath: string; statusPath: string } {
-  const audienceDir = path.join(getDataDir(), 'audience');
-  return {
-    audienceDir,
-    requestPath: path.join(audienceDir, 'queued-role-gen-request.json'),
-    statusPath: path.join(audienceDir, 'queued-role-gen-status.json'),
-  };
-}
-
-export async function getQueuedRoleGenerationStatus(): Promise<QueuedGenStatus | null> {
-  const { statusPath } = getQueuedGenPaths();
-  let rawText: string;
-  try {
-    rawText = await readFile(statusPath, 'utf8');
-  } catch {
-    return null;
-  }
-
-  let parsed: QueuedGenStatus;
-  try {
-    const raw: unknown = JSON.parse(rawText);
-    const res = v.safeParse(QueuedGenStatusSchema, raw);
-    if (!res.success) return null;
-    parsed = res.output;
-  } catch {
-    return null;
-  }
-
-  if (parsed.state === 'running' && typeof parsed.pid === 'number' && !isPidAlive(parsed.pid)) {
-    const now = new Date().toISOString();
-    const failed: QueuedGenStatus = {
-      ...parsed,
-      state: 'failed',
-      phase: 'error',
-      phaseLabel: 'Generator process exited unexpectedly.',
-      error: 'Background generator process exited unexpectedly.',
-      updatedAt: now,
-      finishedAt: now,
-    };
-    await writeJsonAtomic(statusPath, failed);
-    return failed;
-  }
-
-  return parsed;
-}
-
-export async function startGenerateQueuedRoleIdeas(input: {
+export async function enqueueGenerateRoleIdeas(input: {
   cardIds: readonly string[];
   ideasPerCard?: number;
   activeFlatNamesByCard?: Record<string, string>;
-}): Promise<QueuedGenStatus> {
-  const uniqueIds = [...new Set(input.cardIds)];
-  const parsedInput = v.parse(StartQueuedGenInputSchema, {
-    cardIds: uniqueIds,
-    ideasPerCard: input.ideasPerCard,
-    activeFlatNamesByCard: input.activeFlatNamesByCard,
-  });
-
-  const existing = await getQueuedRoleGenerationStatus();
-  if (existing?.state === 'running') {
-    return existing;
-  }
-
-  const ideasPerCard = parsedInput.ideasPerCard ?? 6;
-  const { audienceDir, requestPath, statusPath } = getQueuedGenPaths();
-  await mkdir(audienceDir, { recursive: true });
-
-  const now = new Date().toISOString();
-  const jobId = `qgen-${Date.now()}`;
-
-  await writeJsonAtomic(requestPath, {
-    jobId,
-    cardIds: parsedInput.cardIds,
-    ideasPerCard,
-    activeFlatNamesByCard: parsedInput.activeFlatNamesByCard ?? {},
-  });
-
-  const audienceWorktree = getAudienceWorktreeDir();
-  const tsxBin = path.join(audienceWorktree, 'node_modules', '.bin', 'tsx');
-  const genScript = path.join(audienceWorktree, 'src', 'commands', 'generateQueuedRoleIdeas.sh.ts');
-
-  const child = spawn(tsxBin, [genScript, '--request', requestPath, '--status', statusPath], {
-    cwd: audienceWorktree,
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-
-  const initialStatus: QueuedGenStatus = {
-    jobId,
-    state: 'running',
-    pid: child.pid,
-    startedAt: now,
-    updatedAt: now,
-    cardIds: parsedInput.cardIds,
-    ideasPerCardTarget: ideasPerCard,
-    phase: 'starting',
-    phaseLabel: `Starting 4-writer brainstorm for ${parsedInput.cardIds.length} queued card${parsedInput.cardIds.length === 1 ? '' : 's'}…`,
-    completedUnits: 0,
-    totalUnits: 10,
-  };
-  await writeJsonAtomic(statusPath, initialStatus);
-  return initialStatus;
+}): Promise<{
+  job: GenerateRoleIdeasJob;
+  deduplicated: boolean;
+}> {
+  return enqueueQueuedRoleIdeasJob(input);
 }
 
-export async function cancelQueuedRoleIdeaGeneration(): Promise<QueuedGenStatus | null> {
-  const { statusPath } = getQueuedGenPaths();
-  const current = await getQueuedRoleGenerationStatus();
-  if (!current) return null;
-
-  if (current.state === 'running' && typeof current.pid === 'number' && isPidAlive(current.pid)) {
-    try {
-      process.kill(current.pid, 'SIGTERM');
-    } catch {
-      // process may have exited between check and signal
-    }
-  }
-
-  const now = new Date().toISOString();
-  const cancelled: QueuedGenStatus = {
-    ...current,
-    state: 'cancelled',
-    phase: 'done',
-    phaseLabel: 'Generation cancelled.',
-    updatedAt: now,
-    finishedAt: now,
-  };
-  await writeJsonAtomic(statusPath, cancelled);
-  return cancelled;
+export async function cancelRoleJob(jobId: string): Promise<RoleJob | null> {
+  return cancelQueuedOrRunningRoleJob(jobId);
 }

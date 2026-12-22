@@ -149,7 +149,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
               >
                 <Show when={isLowConf()}>
                   <span class="low-conf-mark" aria-label="Low confidence">
-                    ⊙
+                    ◌
                   </span>{' '}
                 </Show>
                 {props.record.ai.avgN} games

@@ -125,14 +125,6 @@
   font-size: 11px;
 }
 
-.popItem.isLowConf {
-  color: var(--ink-muted);
-}
-
-.popItem.isLowConf:hover {
-  color: var(--ink-primary);
-}
-
 .popName {
   display: inline-flex;
   align-items: center;

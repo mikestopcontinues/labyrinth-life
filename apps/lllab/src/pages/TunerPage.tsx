@@ -568,7 +568,7 @@ export default function TunerPage() {
             <PlateHeader
               number="#01"
               title="Every dot is a tested single-rule swap — click to step there"
-              caption="Center line = current ruleset · solid dot = confident · red ⊙ = low confidence · ringed = best swap"
+              caption="Center line = current ruleset · solid dot = confident · red ◌ = low confidence · ringed = best swap"
               controls={
                 <For each={DELTA_OPTIONS}>
                   {(opt) => (

@@ -125,11 +125,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                       return (
                         <button
                           type="button"
-                          class={cx(
-                            styles.popItem,
-                            item.isCurrent && styles.isCur,
-                            !item.isCurrent && isLowConf() && styles.isLowConf,
-                          )}
+                          class={cx(styles.popItem, item.isCurrent && styles.isCur)}
                           title={tooltip()}
                           onClick={() => {
                             props.onSelect(rec().key);
@@ -137,15 +133,6 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                           }}
                         >
                           <span class={styles.popName}>
-                            <Show when={!item.isCurrent && isLowConf()}>
-                              <span
-                                class="low-conf-mark"
-                                title={tooltip()}
-                                aria-label="Low confidence"
-                              >
-                                ⊙
-                              </span>
-                            </Show>
                             {formatAxisValue(clauseProps.axis, item.value)}
                             <Show when={!rec().coherent || !rec().okAll}>
                               <span class={styles.popFlag}>filtered</span>
@@ -154,13 +141,16 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                           <span class={`${styles.popMeta} mono`}>
                             <Show when={!item.isCurrent} fallback="current">
                               <Show when={item.delta !== null}>
-                                <span
-                                  class={cx(
-                                    !isLowConf() && good() && 'delta-pos',
-                                    !isLowConf() && bad() && 'delta-neg',
-                                  )}
-                                >
-                                  {isEstimated() ? '~' : ''}
+                                <Show when={isLowConf()}>
+                                  <span
+                                    class="low-conf-mark"
+                                    title={tooltip()}
+                                    aria-label="Low confidence"
+                                  >
+                                    ◌
+                                  </span>{' '}
+                                </Show>
+                                <span class={cx(good() && 'delta-pos', bad() && 'delta-neg')}>
                                   {formatSigned(item.delta!, decimals())}
                                 </span>
                                 {isEstimated() ? ' · 0g' : ` · ${rec().ai.avgN}g`}

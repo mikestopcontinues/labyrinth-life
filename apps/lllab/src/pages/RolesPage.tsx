@@ -36,6 +36,12 @@ import {
 } from '~/lib/components/DeckHealthView';
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
+import {
+  isActiveJobStatus,
+  type EvaluateCustomRoleJob,
+  type RoleJob,
+  type RoleJobsSnapshot,
+} from '~/lib/domain/jobs';
 import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
 import {
   computeLiveDimensionDistributions,
@@ -43,6 +49,7 @@ import {
   DIMENSION_META,
   humanCategory,
   isNonHumanOntologySlug,
+  matchesRoleSearch,
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
   selectVisibleRoleOptions,
@@ -50,12 +57,11 @@ import {
 } from '~/lib/domain/roleHealth';
 import { POWER_HUES } from '~/lib/domain/ruleset';
 import {
-  cancelQueuedRoleIdeaGeneration,
-  evaluateAndAddCustomRole,
-  getQueuedRoleGenerationStatus,
+  cancelRoleJob,
+  enqueueEvaluateCustomRole,
+  enqueueGenerateRoleIdeas,
+  listRoleJobs,
   saveRoleExplorerBrowserState,
-  startGenerateQueuedRoleIdeas,
-  type QueuedGenStatus,
 } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './RolesPage.module.css';
@@ -195,6 +201,8 @@ const ONTOLOGY_BADGE: Record<string, { label: string; tone: 'select' | 'caution'
 const isNonHumanOntology = isNonHumanOntologySlug;
 
 const STORAGE_KEY = 'lllab-role-explorer-state-v1';
+const APPLIED_JOBS_KEY = 'lllab-applied-role-jobs-v1';
+const AppliedJobsSchema = v.array(v.string());
 
 const FilterKeySchema = v.picklist([
   'all',
@@ -324,7 +332,7 @@ export default function RolesPage() {
   const [guideOpen, setGuideOpen] = createSignal(false);
   const [exportOpen, setExportOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
-  const [genStatus, setGenStatus] = createSignal<QueuedGenStatus | null>(null);
+  const [jobsSnapshot, setJobsSnapshot] = createSignal<RoleJobsSnapshot | null>(null);
   const [genActionBusy, setGenActionBusy] = createSignal(false);
   const [genError, setGenError] = createSignal<string | null>(null);
   const [genNotice, setGenNotice] = createSignal<string | null>(null);
@@ -333,9 +341,10 @@ export default function RolesPage() {
   const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
   const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
   const [queuedMap, setQueuedMap] = createSignal<Record<string, boolean>>({});
-  const [evaluatingByCard, setEvaluatingByCard] = createSignal<Record<string, boolean>>({});
+  const [submittingEvalByCard, setSubmittingEvalByCard] = createSignal<Record<string, boolean>>({});
   const [evalErrorByCard, setEvalErrorByCard] = createSignal<Record<string, string>>({});
   const [hydratedStorage, setHydratedStorage] = createSignal(false);
+  const [appliedJobIds, setAppliedJobIds] = createSignal<readonly string[]>([]);
   const [baselineSortSnapshot, setBaselineSortSnapshot] = createSignal<Record<
     string,
     BaselineScorePoint
@@ -405,13 +414,135 @@ export default function RolesPage() {
     if (hasFocusParam) {
       setQuery(searchParams.focus!);
     }
+    const savedApplied = readStorage(APPLIED_JOBS_KEY, AppliedJobsSchema, []);
+    if (savedApplied.length > 0) setAppliedJobIds(savedApplied);
+
     setHydratedStorage(true);
 
-    void getQueuedRoleGenerationStatus()
-      .then((st) => {
-        if (st) setGenStatus(st);
-      })
-      .catch(() => {});
+    void refreshJobs(true);
+  });
+
+  function markJobApplied(jobId: string) {
+    setAppliedJobIds((prev) => {
+      if (prev.includes(jobId)) return prev;
+      const next = [...prev, jobId].slice(-120);
+      writeStorage(APPLIED_JOBS_KEY, next);
+      return next;
+    });
+  }
+
+  async function processJobsSnapshot(snap: RoleJobsSnapshot, isInitialLoad: boolean) {
+    setJobsSnapshot(snap);
+    const appliedSet = new Set(untrack(appliedJobIds));
+    const newlySucceededEvals: EvaluateCustomRoleJob[] = [];
+    let newlySucceededGen: RoleJob | null = null;
+    let newlyFailedGen: RoleJob | null = null;
+    const newlyFailedEvals: EvaluateCustomRoleJob[] = [];
+
+    for (const job of snap.jobs) {
+      if (appliedSet.has(job.id)) continue;
+      if (job.status === 'succeeded') {
+        if (job.kind === 'evaluate_custom_role' && job.result) {
+          newlySucceededEvals.push(job);
+        } else if (job.kind === 'generate_role_ideas') {
+          newlySucceededGen = job;
+        }
+      } else if (job.status === 'failed') {
+        if (job.kind === 'evaluate_custom_role') {
+          newlyFailedEvals.push(job);
+        } else if (job.kind === 'generate_role_ideas') {
+          newlyFailedGen = job;
+        }
+      }
+    }
+
+    if (newlySucceededEvals.length > 0 || newlySucceededGen) {
+      revalidate(getRoleStudioQuery.key);
+      await getRoleStudioQuery();
+    }
+
+    for (const job of newlySucceededEvals) {
+      markJobApplied(job.id);
+      if (!job.result) continue;
+      const cardId = job.payload.cardId;
+      const savedOpt = job.result.savedOption;
+      // Auto-select the newly evaluated option if user hasn't typed a different draft in the meantime.
+      const currentDraft = untrack(() => customPrint()[cardId]);
+      const draftMatchesJob =
+        currentDraft === undefined ||
+        currentDraft.trim().toLowerCase() === job.payload.customText.trim().toLowerCase();
+      if (draftMatchesJob) {
+        setChosenOption((prev) => ({ ...prev, [cardId]: savedOpt.optionNumber }));
+        setChosenFlatName((prev) => ({
+          ...prev,
+          [cardId]: normalizeFlatName(savedOpt.flatName),
+        }));
+        setCustomPrint((prev) => {
+          if (!Object.hasOwn(prev, cardId)) return prev;
+          const next = { ...prev };
+          delete next[cardId];
+          return next;
+        });
+      }
+      setEvalErrorByCard((prev) => {
+        if (!Object.hasOwn(prev, cardId)) return prev;
+        const next = { ...prev };
+        delete next[cardId];
+        return next;
+      });
+    }
+
+    if (newlySucceededGen && newlySucceededGen.kind === 'generate_role_ideas') {
+      markJobApplied(newlySucceededGen.id);
+      if (!isInitialLoad) {
+        const added = newlySucceededGen.result?.ideasAddedTotal ?? 0;
+        const updated =
+          newlySucceededGen.result?.cardsUpdated ?? newlySucceededGen.payload.cardIds.length;
+        setGenNotice(
+          `Added ${added} new idea${added === 1 ? '' : 's'} across ${updated} queued card${updated === 1 ? '' : 's'}.`,
+        );
+        setGenError(null);
+      }
+    }
+
+    for (const job of newlyFailedEvals) {
+      markJobApplied(job.id);
+      if (!isInitialLoad && job.error) {
+        setEvalErrorByCard((prev) => ({ ...prev, [job.payload.cardId]: job.error! }));
+      }
+    }
+
+    if (newlyFailedGen) {
+      markJobApplied(newlyFailedGen.id);
+      if (!isInitialLoad && newlyFailedGen.error) {
+        setGenError(newlyFailedGen.error);
+      }
+    }
+  }
+
+  async function refreshJobs(isInitialLoad = false) {
+    try {
+      const snap = await listRoleJobs(40);
+      await processJobsSnapshot(snap, isInitialLoad);
+    } catch {
+      // ignore transient poll hiccups
+    }
+  }
+
+  const activeJobs = createMemo(() =>
+    (jobsSnapshot()?.jobs ?? []).filter((j) => isActiveJobStatus(j.status)),
+  );
+  const activeGenJob = createMemo(
+    () => activeJobs().find((j) => j.kind === 'generate_role_ideas') ?? null,
+  );
+  const activeEvalJobByCard = createMemo(() => {
+    const map = new Map<string, EvaluateCustomRoleJob>();
+    for (const job of activeJobs()) {
+      if (job.kind === 'evaluate_custom_role' && !map.has(job.payload.cardId)) {
+        map.set(job.payload.cardId, job);
+      }
+    }
+    return map;
   });
 
   // Track last non-health list view so jumps from Deck Health return to Cards or Table naturally.
@@ -422,39 +553,24 @@ export default function RolesPage() {
     },
   );
 
-  // Poll background idea-generation status every 2s while a job is running.
+  // Poll durable SQLite job queue every 2s while any job is queued or running, and refresh on tab focus.
   createEffect(
-    () => genStatus()?.state === 'running',
-    (running) => {
-      if (!running) return;
-      let active = true;
-      const poll = async () => {
-        try {
-          const next = await getQueuedRoleGenerationStatus();
-          if (!active || !next) return;
-          setGenStatus(next);
-          if (next.state === 'succeeded') {
-            revalidate(getRoleStudioQuery.key);
-            await getRoleStudioQuery();
-            const added = next.ideasAddedTotal ?? 0;
-            const updated = next.cardsUpdated ?? next.cardIds.length;
-            setGenNotice(
-              `Added ${added} new idea${added === 1 ? '' : 's'} across ${updated} queued card${updated === 1 ? '' : 's'}.`,
-            );
-            setGenError(null);
-          } else if (next.state === 'failed') {
-            setGenError(next.error ?? next.phaseLabel);
-          }
-        } catch {
-          // ignore transient poll hiccups
-        }
-      };
+    () => activeJobs().length > 0,
+    (hasActive) => {
+      if (!hasActive) return;
+      let alive = true;
       const timer = setInterval(() => {
-        void poll();
+        if (!alive || document.hidden) return;
+        void refreshJobs(false);
       }, 2000);
+      const onVis = () => {
+        if (alive && !document.hidden) void refreshJobs(false);
+      };
+      document.addEventListener('visibilitychange', onVis);
       onCleanup(() => {
-        active = false;
+        alive = false;
         clearInterval(timer);
+        document.removeEventListener('visibilitychange', onVis);
       });
     },
   );
@@ -781,9 +897,9 @@ export default function RolesPage() {
 
   async function handleEvaluateCustom(role: RoleItem) {
     const text = activeText(role).trim();
-    if (!text || evaluatingByCard()[role.id]) return;
+    if (!text || submittingEvalByCard()[role.id] || activeEvalJobByCard().has(role.id)) return;
 
-    setEvaluatingByCard((prev) => ({ ...prev, [role.id]: true }));
+    setSubmittingEvalByCard((prev) => ({ ...prev, [role.id]: true }));
     setEvalErrorByCard((prev) => {
       if (!Object.hasOwn(prev, role.id)) return prev;
       const next = { ...prev };
@@ -792,25 +908,13 @@ export default function RolesPage() {
     });
 
     try {
-      const res = await evaluateAndAddCustomRole(role.id, text);
-      revalidate(getRoleStudioQuery.key);
-      await getRoleStudioQuery();
-      setChosenOption((prev) => ({ ...prev, [role.id]: res.savedOption.optionNumber }));
-      setChosenFlatName((prev) => ({
-        ...prev,
-        [role.id]: normalizeFlatName(res.savedOption.flatName),
-      }));
-      setCustomPrint((prev) => {
-        if (!Object.hasOwn(prev, role.id)) return prev;
-        const next = { ...prev };
-        delete next[role.id];
-        return next;
-      });
+      await enqueueEvaluateCustomRole({ cardId: role.id, customText: text });
+      await refreshJobs(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setEvalErrorByCard((prev) => ({ ...prev, [role.id]: msg }));
     } finally {
-      setEvaluatingByCard((prev) => {
+      setSubmittingEvalByCard((prev) => {
         const next = { ...prev };
         delete next[role.id];
         return next;
@@ -849,7 +953,7 @@ export default function RolesPage() {
     ),
   );
 
-  const isGenerating = createMemo(() => genStatus()?.state === 'running');
+  const isGenerating = createMemo(() => activeGenJob() !== null);
 
   async function handleStartGenerateIdeas() {
     if (isGenerating() || genActionBusy()) return;
@@ -871,12 +975,12 @@ export default function RolesPage() {
     setGenError(null);
     setGenNotice(null);
     try {
-      const next = await startGenerateQueuedRoleIdeas({
+      await enqueueGenerateRoleIdeas({
         cardIds: queuedRoles.map((r) => r.id),
         ideasPerCard: 6,
         activeFlatNamesByCard,
       });
-      setGenStatus(next);
+      await refreshJobs(false);
     } catch (err) {
       setGenError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -884,13 +988,12 @@ export default function RolesPage() {
     }
   }
 
-  async function handleCancelGenerateIdeas() {
+  async function handleCancelJob(jobId: string) {
     if (genActionBusy()) return;
     setGenActionBusy(true);
     try {
-      const next = await cancelQueuedRoleIdeaGeneration();
-      if (next) setGenStatus(next);
-      setGenNotice('Idea generation cancelled.');
+      await cancelRoleJob(jobId);
+      await refreshJobs(false);
     } catch (err) {
       setGenError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -996,10 +1099,15 @@ export default function RolesPage() {
         if (activeDimensionValue(r, dim) !== wanted) return false;
       }
       if (stemIds && !stemIds.has(r.id)) return false;
-      if (q) {
-        const currentCopy = untrack(() => activeText(r)).replace(/\s+/g, ' ');
-        const hay = `${r.id} ${currentCopy} ${r.powers.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (
+        q &&
+        !matchesRoleSearch(
+          r,
+          untrack(() => activeText(r)),
+          q,
+        )
+      ) {
+        return false;
       }
       return true;
     });
@@ -1179,7 +1287,7 @@ export default function RolesPage() {
                     setViewMode(lastListView());
                   }
                 }}
-                placeholder="Search id, role copy, or power…"
+                placeholder="Search id, current or original role, or power…"
               />
             </label>
 
@@ -1354,25 +1462,6 @@ export default function RolesPage() {
                 </span>
               </button>
 
-              <Show when={isGenerating() && genStatus()}>
-                {(st) => (
-                  <div class={styles.genStatusBanner}>
-                    <span class="mono">
-                      {st().completedUnits}/{st().totalUnits}
-                    </span>
-                    <span>{st().phaseLabel}</span>
-                    <button
-                      type="button"
-                      class="btn btn-quiet"
-                      disabled={genActionBusy()}
-                      onClick={() => void handleCancelGenerateIdeas()}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </Show>
-
               <Show when={!isGenerating() && genNotice()}>
                 {(msg) => (
                   <div class={cx(styles.genStatusBanner, styles.genStatusSuccess)}>
@@ -1404,6 +1493,55 @@ export default function RolesPage() {
                     </button>
                   </div>
                 )}
+              </Show>
+
+              <Show when={activeJobs().length > 0}>
+                <div class={styles.jobQueueList} aria-label="Background worker jobs">
+                  <For each={activeJobs()}>
+                    {(job) => (
+                      <div class={styles.jobQueueItem}>
+                        <div class={styles.jobQueueMain}>
+                          <span
+                            class={cx(
+                              styles.jobStatePill,
+                              job.status === 'running' && styles.jobStateRunning,
+                            )}
+                          >
+                            {job.status}
+                          </span>
+                          <Show when={job.status === 'running'}>
+                            <LoaderCircle size={12} strokeWidth={2} class={styles.spinIcon} />
+                          </Show>
+                          <Show
+                            when={
+                              job.kind === 'generate_role_ideas' &&
+                              job.progress &&
+                              job.progress.totalUnits > 1
+                            }
+                          >
+                            <span class="mono">
+                              {job.progress!.completedUnits}/{job.progress!.totalUnits}
+                            </span>
+                          </Show>
+                          <span>
+                            {job.progress?.phaseLabel ??
+                              (job.kind === 'evaluate_custom_role'
+                                ? `Evaluate "${job.payload.customText}" on ${job.payload.cardId}`
+                                : `Generate ideas for ${job.payload.cardIds.length} cards`)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          class="btn btn-quiet"
+                          disabled={genActionBusy()}
+                          onClick={() => void handleCancelJob(job.id)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
               </Show>
             </div>
           </Show>
@@ -1463,78 +1601,95 @@ export default function RolesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={filtered()}>
-                    {(r) => {
-                      const currentOpt = () => activeOption(r);
+                  <For each={filteredIds()}>
+                    {(roleId) => {
+                      const role = createMemo(() => roleById().get(roleId));
                       return (
-                        <tr
-                          onClick={() => inspectCardFromFrontier(r.id)}
-                          title={`Click to open ${r.flatName} in Cards view`}
-                        >
-                          <td class={styles.tblQueueCell} onClick={(e) => e.stopPropagation()}>
-                            <label class={styles.tblQueueLabel}>
-                              <input
-                                type="checkbox"
-                                id={`tbl-queue-${r.id}`}
-                                name={`tbl-queue-${r.id}`}
-                                checked={isQueued(r)}
-                                onChange={() => toggleQueue(r)}
-                                aria-label={`Queue ${r.id}`}
-                              />
-                            </label>
-                          </td>
-                          <td class="num mono">{baselineRankMap().get(r.id) ?? r.deckRank}</td>
-                          <td class="mono">{r.id}</td>
-                          <td>
-                            <strong>{activeText(r).replaceAll('\n', ' ')}</strong>
-                          </td>
-                          <td>
-                            <span class={styles.powsInline}>
-                              <For each={r.powers}>
-                                {(p) => (
-                                  <span class={styles.powCell}>
-                                    <i
-                                      class="power-swatch"
-                                      style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                        <Show when={role()}>
+                          {(r) => {
+                            const currentOpt = () => activeOption(r());
+                            return (
+                              <tr
+                                onClick={() => inspectCardFromFrontier(roleId)}
+                                title={`Click to open ${r().flatName} in Cards view`}
+                              >
+                                <td
+                                  class={styles.tblQueueCell}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <label class={styles.tblQueueLabel}>
+                                    <input
+                                      type="checkbox"
+                                      id={`tbl-queue-${roleId}`}
+                                      name={`tbl-queue-${roleId}`}
+                                      checked={isQueued(r())}
+                                      onChange={() => toggleQueue(r())}
+                                      aria-label={`Queue ${roleId}`}
                                     />
-                                    <span class="mono">{p}</span>
+                                  </label>
+                                </td>
+                                <td class="num mono">
+                                  {baselineRankMap().get(roleId) ?? r().deckRank}
+                                </td>
+                                <td class="mono">{roleId}</td>
+                                <td>
+                                  <strong>{activeText(r()).replaceAll('\n', ' ')}</strong>
+                                </td>
+                                <td>
+                                  <span class={styles.powsInline}>
+                                    <For each={r().powers}>
+                                      {(p) => (
+                                        <span class={styles.powCell}>
+                                          <i
+                                            class="power-swatch"
+                                            style={{ background: POWER_HUES[p] ?? '#ccc' }}
+                                          />
+                                          <span class="mono">{p}</span>
+                                        </span>
+                                      )}
+                                    </For>
                                   </span>
-                                )}
-                              </For>
-                            </span>
-                          </td>
-                          <td class="mono">{TIER_LABEL[r.tier] ?? r.tier}</td>
-                          <td class="num">
-                            <strong>
-                              {(currentOpt()?.composite100 ?? r.deckComposite100).toFixed(1)}
-                            </strong>
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.raw10?.grok ?? r.raw10.grok).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.raw10?.fable ?? r.raw10.fable).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.raw10?.astra ?? r.raw10.astra).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.raw10?.carbon ?? r.raw10.carbon).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.raw10?.decision2 ?? r.raw10.decision2).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.meanPunch10 ?? r.meanPunch10).toFixed(1)}
-                          </td>
-                          <td class="num">
-                            {(currentOpt()?.meanAppeal10 ?? r.meanAppeal10).toFixed(1)}
-                          </td>
-                          <td class="num">{r.iterateVotesOutOf4}/4</td>
-                          <td class="num">
-                            {(currentOpt()?.minClearanceMm ?? r.minClearanceMm).toFixed(2)}mm
-                          </td>
-                        </tr>
+                                </td>
+                                <td class="mono">{TIER_LABEL[r().tier] ?? r().tier}</td>
+                                <td class="num">
+                                  <strong>
+                                    {(currentOpt()?.composite100 ?? r().deckComposite100).toFixed(
+                                      1,
+                                    )}
+                                  </strong>
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.raw10?.grok ?? r().raw10.grok).toFixed(1)}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.raw10?.fable ?? r().raw10.fable).toFixed(1)}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.raw10?.astra ?? r().raw10.astra).toFixed(1)}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.raw10?.carbon ?? r().raw10.carbon).toFixed(1)}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.raw10?.decision2 ?? r().raw10.decision2).toFixed(
+                                    1,
+                                  )}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.meanPunch10 ?? r().meanPunch10).toFixed(1)}
+                                </td>
+                                <td class="num">
+                                  {(currentOpt()?.meanAppeal10 ?? r().meanAppeal10).toFixed(1)}
+                                </td>
+                                <td class="num">{r().iterateVotesOutOf4}/4</td>
+                                <td class="num">
+                                  {(currentOpt()?.minClearanceMm ?? r().minClearanceMm).toFixed(2)}
+                                  mm
+                                </td>
+                              </tr>
+                            );
+                          }}
+                        </Show>
                       );
                     }}
                   </For>
@@ -1669,7 +1824,9 @@ export default function RolesPage() {
                           return opt && !opt.isOriginal ? opt.deltaVsOriginal100 : undefined;
                         };
                         const activeNotes = () => currentOpt()?.notes ?? r().notes;
-                        const isEvaluating = () => Boolean(evaluatingByCard()[roleId]);
+                        const activeEvalJob = () => activeEvalJobByCard().get(roleId) ?? null;
+                        const isEvaluating = () =>
+                          Boolean(submittingEvalByCard()[roleId]) || activeEvalJob() !== null;
                         const evalError = () => evalErrorByCard()[roleId] ?? null;
                         const hasModifiedText = () => {
                           const cp = customPrint();
@@ -1836,7 +1993,11 @@ export default function RolesPage() {
                                           strokeWidth={2}
                                           class={styles.spinIcon}
                                         />
-                                        <span>Evaluating 5 models…</span>
+                                        <span>
+                                          {activeEvalJob()?.status === 'queued'
+                                            ? 'Queued…'
+                                            : 'Evaluating 5 models…'}
+                                        </span>
                                       </Show>
                                     </button>
                                   </div>

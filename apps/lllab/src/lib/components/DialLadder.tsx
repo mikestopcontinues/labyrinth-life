@@ -193,7 +193,7 @@ export function DialLadder(props: DialLadderProps) {
                               top: `calc(50% + ${yOffsets().get(item.value) ?? 0}px)`,
                               opacity: op,
                             }}
-                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${isEstimated ? '~' : ''}${formatSigned(delta, decimals())}, ${confNote}${isGhost ? ', filtered out' : ''})`}
+                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${formatSigned(delta, decimals())}, ${confNote}${isGhost ? ', filtered out' : ''})`}
                             onClick={() => props.onSelect(rec.key)}
                             onMouseEnter={() => props.onHover?.(rec.key)}
                             onMouseLeave={() => props.onHover?.(null)}
@@ -229,29 +229,28 @@ export function DialLadder(props: DialLadderProps) {
                         }
                         onClick={() => props.onSelect(be().target.key)}
                       >
-                        <Show when={conf() !== 'confident'}>
-                          <span class="low-conf-mark" aria-label="Low confidence">
-                            ⊙
-                          </span>
-                        </Show>
                         <span class={styles.bestVal}>
                           {formatCompactAxisValue(row.axis, be().toValue)}
                         </span>
-                        <span
-                          class={cx(
-                            'mono',
-                            conf() === 'confident' &&
+                        <span class={styles.bestNumWrap}>
+                          <Show when={conf() !== 'confident'}>
+                            <span class="low-conf-mark" aria-label="Low confidence">
+                              ◌
+                            </span>
+                          </Show>
+                          <span
+                            class={cx(
+                              'mono',
                               isPositiveDelta(bestDelta()) &&
-                              Math.abs(bestDelta()) > 0.001 &&
-                              'delta-pos',
-                            conf() === 'confident' &&
+                                Math.abs(bestDelta()) > 0.001 &&
+                                'delta-pos',
                               !isPositiveDelta(bestDelta()) &&
-                              Math.abs(bestDelta()) > 0.001 &&
-                              'delta-neg',
-                          )}
-                        >
-                          {conf() === 'estimated' ? '~' : ''}
-                          {formatSigned(bestDelta(), decimals())}
+                                Math.abs(bestDelta()) > 0.001 &&
+                                'delta-neg',
+                            )}
+                          >
+                            {formatSigned(bestDelta(), decimals())}
+                          </span>
                         </span>
                       </button>
                     );

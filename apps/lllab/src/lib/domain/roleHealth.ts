@@ -490,3 +490,48 @@ export function selectVisibleRoleOptions<T extends RankedRoleOptionLike>(
 
   return [...chosen].toSorted((a, b) => a - b).map((i) => sortedOptions[i]!);
 }
+
+export interface SearchableRoleLike {
+  readonly id: string;
+  readonly flatName: string;
+  readonly printName: string;
+  readonly powers: readonly string[];
+}
+
+function normalizeSearchPhrase(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function collapseHyphenBreaks(text: string): string {
+  return text
+    .replace(/-\s*\n\s*/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Matches a role card against a user search query using card ID, power names,
+ * the active/selected role text, AND the original role name (both flat and line-broken).
+ */
+export function matchesRoleSearch(
+  role: SearchableRoleLike,
+  currentText: string,
+  rawQuery: string,
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+
+  const hay = [
+    role.id,
+    role.flatName,
+    normalizeSearchPhrase(role.printName),
+    collapseHyphenBreaks(role.printName),
+    normalizeSearchPhrase(currentText),
+    collapseHyphenBreaks(currentText),
+    role.powers.join(' '),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return hay.includes(q);
+}

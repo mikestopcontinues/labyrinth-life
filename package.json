@@ -18,6 +18,7 @@
     "playtest:build": "vp -C apps/playtest build",
     "playtest:e2e": "playwright test --config apps/playtest/playwright.config.ts",
     "lllab": "pnpm --filter @labyrinth-life/lllab dev",
+    "lllab:worker": "pnpm --filter @labyrinth-life/lllab worker",
     "lllab:build": "pnpm --filter @labyrinth-life/lllab build",
     "lllab:e2e": "playwright test --config apps/lllab/playwright.config.ts",
     "simulate": "dotenv -c -- ./src/commands/simulate.sh.ts",
