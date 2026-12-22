@@ -3,6 +3,7 @@ import {
   aiMetricValue,
   buildDialLadder,
   buildLandscapeIndex,
+  classifyConfidence,
   classifyEligibility,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
@@ -226,5 +227,60 @@ describe('landscape domain analytics', () => {
     const f5 = computeParetoFrontier([c3, c5], 'coalition', 'eb5');
     expect(f246.map((r) => r.key)).toEqual(['c5', 'c3']);
     expect(f5.map((r) => r.key)).toEqual(['c5']);
+  });
+
+  it('retains all canonical axis options and classifies confidence tiers cleanly', () => {
+    const openRec = makeRecord({
+      key: 'open-only',
+      board: 'open',
+      eb246: 81.0,
+      coalition: 7.75,
+      avgN: 60,
+    });
+    const estPm9: JointRecord = {
+      ...makeRecord({ key: 'pm9-est', board: 'pm9', eb246: 89.0, coalition: 7.78, avgN: 0 }),
+      bayes: {
+        source: 'surrogate',
+        joint5Mean: 89,
+        joint5Sd: 1.5,
+        joint5Ci90: [86.5, 91.5],
+        joint5Ci95: [86, 92],
+        bggCi90: [7.6, 7.9],
+        pGatePass: 0.9,
+        pPareto: 0.2,
+        pTopK: 0.1,
+        acquisitionScore: 1,
+        acquisitionBucket: 'coverage',
+        minCellN: 0,
+        maxCellN: 0,
+        totalGames: 0,
+      },
+    };
+    const lowPm18 = makeRecord({
+      key: 'pm18-low',
+      board: 'pm18',
+      eb246: 82.0,
+      coalition: 7.76,
+      avgN: 12,
+    });
+
+    const idx = buildLandscapeIndex([openRec, estPm9, lowPm18]);
+    expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18', 'pm9', 'pm0']);
+    expect(idx.axisDomain.get('turn_order')).toEqual(['choice', 'move-first', 'play-move-power']);
+
+    expect(classifyConfidence(null)).toBe('untested');
+    expect(classifyConfidence(estPm9)).toBe('estimated');
+    expect(classifyConfidence(lowPm18)).toBe('low');
+    expect(classifyConfidence(openRec)).toBe('confident');
+
+    const ladder = buildDialLadder(idx, openRec, 'eb246');
+    const boardRow = ladder.find((r) => r.axis === 'board')!;
+    expect(boardRow.values.map((v) => [v.value, v.confidence])).toEqual([
+      ['open', 'confident'],
+      ['pm18', 'low'],
+      ['pm9', 'estimated'],
+      ['pm0', 'untested'],
+    ]);
+    expect(boardRow.bestEdge?.toValue).toBe('pm18');
   });
 });

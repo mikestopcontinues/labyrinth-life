@@ -472,6 +472,7 @@ export default function TunerPage() {
             ladder={ladder()}
             index={index()}
             metric={deltaMetric()}
+            epoch={data().epoch}
             canGoBack={history().length > 0}
             onSelect={selectKey}
             onBack={stepBack}
@@ -486,7 +487,7 @@ export default function TunerPage() {
               <PlateHeader
                 number="#01"
                 title="Every dot is a tested single-rule swap — click to step there"
-                caption="Center line = current ruleset · darker dots = more games tested · ringed dot = best swap"
+                caption="Center line = current ruleset · solid dots = confident · muted hollow dots = low confidence / predicted · ringed = best swap"
                 controls={
                   <For each={DELTA_OPTIONS}>
                     {(opt) => (

@@ -139,11 +139,33 @@
   border-style: dashed;
 }
 
+.dotBtn.isEstimated {
+  background: var(--surface);
+  border-color: var(--ink-subtle);
+  border-style: dashed;
+}
+
+.dotBtn.isLowConf {
+  border-style: dotted;
+}
+
 .dotBtn.isBest {
   box-shadow:
     0 0 0 2px var(--surface),
     0 0 0 3px var(--ink-primary);
   z-index: 4;
+}
+
+.bestLink.isBestLowConf {
+  color: var(--ink-subtle);
+}
+
+.bestConfTag {
+  font-size: 9px;
+  padding: 0 3px;
+  border-radius: 2px;
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-subtle);
 }
 
 .rowBest {

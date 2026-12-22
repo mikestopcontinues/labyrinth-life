@@ -15,7 +15,7 @@ import {
   readRecordAxisValue,
   type EditableAxisKey,
 } from '~/lib/domain/ruleset';
-import type { JointRecord } from '~/lib/domain/schemas';
+import type { DatasetEpoch, JointRecord } from '~/lib/domain/schemas';
 import styles from './RulesetSentence.module.css';
 
 export interface RulesetSentenceProps {
@@ -24,6 +24,7 @@ export interface RulesetSentenceProps {
   ladder: readonly DialLadderRow[];
   index: LandscapeIndex;
   metric: DeltaMetricKey;
+  epoch?: DatasetEpoch;
   canGoBack: boolean;
   onSelect: (key: string) => void;
   onBack: () => void;
@@ -82,13 +83,24 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                   <Show
                     when={item.observed && item.record}
                     fallback={
-                      <div class={`${styles.popItem} ${styles.isUnsim}`}>
+                      <div
+                        class={`${styles.popItem} ${styles.isUnsim}`}
+                        title={
+                          props.epoch === 'v9'
+                            ? 'Not included in the v9 search grid (switch to v7/v8 Archive to inspect earlier runs)'
+                            : 'Not tested from this ruleset'
+                        }
+                      >
                         <span>{formatAxisValue(clauseProps.axis, item.value)}</span>
-                        <span class="mono">not tested</span>
+                        <span class="mono">
+                          {props.epoch === 'v9' ? 'not in v9' : 'not tested'}
+                        </span>
                       </div>
                     }
                   >
                     {(rec) => {
+                      const isEstimated = () => item.confidence === 'estimated';
+                      const isLowConf = () => item.confidence === 'low' || isEstimated();
                       const good = () =>
                         item.delta !== null &&
                         Math.abs(item.delta) > 0.001 &&
@@ -97,10 +109,24 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                         item.delta !== null &&
                         Math.abs(item.delta) > 0.001 &&
                         (higherIsBetter() ? item.delta < 0 : item.delta > 0);
+                      const tooltip = () => {
+                        if (isEstimated()) {
+                          return 'Low confidence — predicted from similar rulesets (0 games played yet). Click to preview or wait for more games.';
+                        }
+                        if (item.confidence === 'low') {
+                          return `Low confidence — only ${rec().ai.avgN} games tested so far. Wait for more games before locking.`;
+                        }
+                        return undefined;
+                      };
                       return (
                         <button
                           type="button"
-                          class={cx(styles.popItem, item.isCurrent && styles.isCur)}
+                          class={cx(
+                            styles.popItem,
+                            item.isCurrent && styles.isCur,
+                            !item.isCurrent && isLowConf() && styles.isLowConf,
+                          )}
+                          title={tooltip()}
                           onClick={() => {
                             props.onSelect(rec().key);
                             setOpen(false);
@@ -111,14 +137,26 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                             <Show when={!rec().coherent || !rec().okAll}>
                               <span class={styles.popFlag}>filtered</span>
                             </Show>
+                            <Show when={!item.isCurrent && isEstimated()}>
+                              <span class={styles.popLowTag}>low conf · est</span>
+                            </Show>
+                            <Show when={!item.isCurrent && item.confidence === 'low'}>
+                              <span class={styles.popLowTag}>low conf</span>
+                            </Show>
                           </span>
                           <span class={`${styles.popMeta} mono`}>
                             <Show when={!item.isCurrent} fallback="current">
                               <Show when={item.delta !== null}>
-                                <span class={cx(good() && 'delta-pos', bad() && 'delta-neg')}>
+                                <span
+                                  class={cx(
+                                    !isLowConf() && good() && 'delta-pos',
+                                    !isLowConf() && bad() && 'delta-neg',
+                                  )}
+                                >
+                                  {isEstimated() ? '~' : ''}
                                   {formatSigned(item.delta!, decimals())}
                                 </span>
-                                {` · ${rec().ai.avgN}g`}
+                                {isEstimated() ? ' · 0g' : ` · ${rec().ai.avgN}g`}
                               </Show>
                             </Show>
                           </span>

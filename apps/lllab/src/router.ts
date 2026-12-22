@@ -36,6 +36,7 @@ const DELTA_METRIC_VALUES = [
 const FrontierSearchSchema = v.object({
   key: v.optional(v.string()),
   epoch: v.optional(v.picklist(['v9', 'v7'])),
+  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   ai: v.optional(v.picklist(AI_MODE_VALUES)),
   tension: v.optional(v.picklist(['0', '1'])),

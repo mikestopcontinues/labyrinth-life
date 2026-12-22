@@ -41,6 +41,16 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
   expect(canvasBox?.width ?? 0).toBeGreaterThan(200);
   expect(canvasBox?.height ?? 0).toBeGreaterThan(150);
 
+  // Verify Board filter dropdown lists all 4 boards + All boards
+  const boardOptions = await page.locator('#frontier-board-filter option').allTextContents();
+  expect(boardOptions).toEqual([
+    'Open table',
+    'Play Mat · 18 loops',
+    'Play Mat · 9 loops',
+    'Play Mat · 0 loops',
+    'All boards',
+  ]);
+
   // Switching AI mode to 2–6P (eb5) syncs to URL search params
   await page.getByRole('button', { name: '2–6P', exact: true }).click();
   await expect(page).toHaveURL(/ai=eb5/);
@@ -52,6 +62,21 @@ test('Frontier (/), Tuner (/tuner), and /api/manifest hydrate cleanly with tree-
 
   const tunerCanvas = page.locator('canvas').first();
   await expect(tunerCanvas).toBeVisible();
+
+  // Verify RulesetSentence popovers keep all canonical options visible (even untested/low-confidence ones)
+  await page
+    .locator('section[aria-label="Active ruleset controls"] button', { hasText: 'Board' })
+    .click();
+  await expect(page.locator('.ll-popover')).toContainText('Play Mat · 18 loops');
+  await expect(page.locator('.ll-popover')).toContainText('Play Mat · 0 loops');
+  await page.keyboard.press('Escape');
+
+  await page
+    .locator('section[aria-label="Active ruleset controls"] button', { hasText: 'Turn' })
+    .click();
+  await expect(page.locator('.ll-popover')).toContainText('Move first');
+  await expect(page.locator('.ll-popover')).toContainText('Play · Move · Power');
+  await page.keyboard.press('Escape');
 
   // Verify interactive Tuner controls work (regression guard against undefined RPC arg halt)
   await page.getByRole('button', { name: 'Pin as baseline' }).click();

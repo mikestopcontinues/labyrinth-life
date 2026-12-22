@@ -23,17 +23,21 @@ import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,
+  classifyConfidence,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   type AiMetricMode,
   type AudienceLensKey,
 } from '~/lib/domain/landscape';
-import { formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
+import { BOARD_OPTIONS, formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import { paths } from '../router';
 import styles from './FrontierPage.module.css';
 
 const STORAGE_KEY = 'lllab-frontier-state-v1';
+
+const BoardFilterSchema = v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0']);
+type BoardFilterValue = v.InferOutput<typeof BoardFilterSchema>;
 
 const AudienceLensSchema = v.picklist([
   'coalition',
@@ -45,6 +49,7 @@ const AudienceLensSchema = v.picklist([
 ]);
 
 const FrontierStorageSchema = v.object({
+  boardFilter: v.optional(BoardFilterSchema),
   excludeZeroTension: v.optional(v.boolean()),
   aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
   audienceLens: v.optional(AudienceLensSchema),
@@ -56,6 +61,9 @@ export default function FrontierPage() {
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
+  const [boardFilter, setBoardFilter] = createSignal<BoardFilterValue>(
+    untrack(() => searchParams.board ?? 'open'),
+  );
   const [excludeZeroTension, setExcludeZeroTension] = createSignal(
     untrack(() => searchParams.tension === '1'),
   );
@@ -70,6 +78,7 @@ export default function FrontierPage() {
     const d = data();
     const saved = readStorage(STORAGE_KEY, v.nullable(FrontierStorageSchema), null);
     if (saved) {
+      if (saved.boardFilter) setBoardFilter(saved.boardFilter);
       if (typeof saved.excludeZeroTension === 'boolean') {
         setExcludeZeroTension(saved.excludeZeroTension);
       }
@@ -79,6 +88,7 @@ export default function FrontierPage() {
         setSelectedKey(saved.selectedKey);
       }
     }
+    if (searchParams.board) setBoardFilter(searchParams.board);
     if (searchParams.tension === '1') setExcludeZeroTension(true);
     else if (searchParams.tension === '0') setExcludeZeroTension(false);
     if (searchParams.ai) setAiMode(searchParams.ai);
@@ -92,6 +102,7 @@ export default function FrontierPage() {
   createEffect(
     () => ({
       h: hydrated(),
+      boardFilter: boardFilter(),
       excludeZeroTension: excludeZeroTension(),
       aiMode: aiMode(),
       audienceLens: audienceLens(),
@@ -100,29 +111,37 @@ export default function FrontierPage() {
     ({ h, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
+      const nextBoard = state.boardFilter === 'open' ? undefined : state.boardFilter;
       const nextLens = state.audienceLens === 'coalition' ? undefined : state.audienceLens;
       const nextAi = state.aiMode === 'eb246' ? undefined : state.aiMode;
       const nextTension = state.excludeZeroTension ? '1' : undefined;
       const nextKey = state.selectedKey || undefined;
       const cur = untrack(() => ({
+        board: searchParams.board,
         lens: searchParams.lens,
         ai: searchParams.ai,
         tension: searchParams.tension,
         key: searchParams.key,
       }));
       if (
+        cur.board !== nextBoard ||
         cur.lens !== nextLens ||
         cur.ai !== nextAi ||
         cur.tension !== nextTension ||
         cur.key !== nextKey
       ) {
         setSearchParams(
-          { lens: nextLens, ai: nextAi, tension: nextTension, key: nextKey },
+          { board: nextBoard, lens: nextLens, ai: nextAi, tension: nextTension, key: nextKey },
           { replace: true, scroll: false },
         );
       }
     },
   );
+
+  const boardLabel = createMemo(() => {
+    const bf = boardFilter();
+    return bf === 'all' ? 'All Boards' : formatAxisValue('board', bf);
+  });
 
   const initialKey = createMemo(() => {
     const d = data();
@@ -134,16 +153,18 @@ export default function FrontierPage() {
 
   const filter = createMemo(() => ({
     ...DEFAULT_ELIGIBILITY,
+    boardFilter: boardFilter(),
     excludeZeroTension: excludeZeroTension(),
   }));
 
   const activeFrontier = createMemo(() => {
     const d = data();
     if (!d.ready) return [];
+    const bf = boardFilter();
     const excl = excludeZeroTension();
     const pool = d.records.filter(
       (r) =>
-        r.axes.board === 'open' &&
+        (bf === 'all' || r.axes.board === bf) &&
         r.coherent &&
         r.okAll &&
         (!excl || !isZeroTensionHazard(r.axes.hazards)),
@@ -240,7 +261,7 @@ export default function FrontierPage() {
               <section class="plate">
                 <PlateHeader
                   number="#01"
-                  title={`Top ${activeFrontier().length} ruleset trade-offs (Open Table)`}
+                  title={`Top ${activeFrontier().length} ruleset trade-offs (${boardLabel()})`}
                   caption={
                     d().bayesianRun
                       ? `${d().bayesianRun!.measuredConfigs.toLocaleString()} tested · ${Math.max(0, d().meta.totalConfigs - d().bayesianRun!.measuredConfigs).toLocaleString()} predicted of ${d().meta.totalConfigs.toLocaleString()} rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`
@@ -248,6 +269,22 @@ export default function FrontierPage() {
                   }
                   controls={
                     <>
+                      <select
+                        id="frontier-board-filter"
+                        name="boardFilter"
+                        class={styles.sel}
+                        aria-label="Filter by board"
+                        value={boardFilter()}
+                        onChange={(e) => {
+                          const parsed = v.safeParse(BoardFilterSchema, e.currentTarget.value);
+                          if (parsed.success) setBoardFilter(parsed.output);
+                        }}
+                      >
+                        <For each={BOARD_OPTIONS}>
+                          {(b) => <option value={b.value}>{b.label}</option>}
+                        </For>
+                        <option value="all">All boards</option>
+                      </select>
                       <select
                         id="frontier-audience-lens"
                         name="audienceLens"
@@ -357,7 +394,7 @@ export default function FrontierPage() {
             <section class="plate">
               <PlateHeader
                 number="#02"
-                title={`The ${activeFrontier().length} top trade-off rulesets (Open Table)`}
+                title={`The ${activeFrontier().length} top trade-off rulesets (${boardLabel()})`}
                 caption="Best balance of AI playability and player appeal · click any row to inspect details"
               />
               <div class={styles.tblScroll}>
@@ -410,7 +447,13 @@ export default function FrontierPage() {
                             <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
                           </td>
                           <td class="num">{r.ai.raw.toFixed(1)}</td>
-                          <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>{r.ai.avgN}</td>
+                          <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>
+                            {classifyConfidence(r) === 'estimated'
+                              ? 'est (0)'
+                              : classifyConfidence(r) === 'low'
+                                ? `${r.ai.avgN} (low)`
+                                : r.ai.avgN}
+                          </td>
                           <td class="num">{r.audience.coalition.toFixed(3)}</td>
                           <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
                           <td class="num">{r.ai.ded.toFixed(2)}</td>

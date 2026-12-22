@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import type { DeltaMetricKey, DialLadderRow } from '~/lib/domain/landscape';
-import { formatSigned } from '~/lib/domain/landscape';
+import { classifyConfidence, formatSigned } from '~/lib/domain/landscape';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import styles from './DialLadder.module.css';
 
@@ -154,17 +154,32 @@ export function DialLadder(props: DialLadderProps) {
                         const pos = () => isPositiveDelta(delta);
                         const good = () => Math.abs(delta) > 0.001 && pos();
                         const bad = () => Math.abs(delta) > 0.001 && !pos();
-                        const op = rec.ai.avgN >= 120 ? 1 : rec.ai.avgN >= 36 ? 0.78 : 0.48;
+                        const isEstimated = item.confidence === 'estimated';
+                        const isLow = item.confidence === 'low';
+                        const op = isEstimated
+                          ? 0.44
+                          : isLow
+                            ? 0.56
+                            : rec.ai.avgN >= 120
+                              ? 1
+                              : 0.82;
                         const isGhost = !rec.coherent || !rec.okAll;
                         const isBest = row.bestEdge?.toValue === item.value;
+                        const confNote = isEstimated
+                          ? 'low confidence · predicted (0 games)'
+                          : isLow
+                            ? `low confidence · ${rec.ai.avgN} games`
+                            : `${rec.ai.avgN} games`;
                         return (
                           <button
                             type="button"
                             class={cx(
                               styles.dot,
                               styles.dotBtn,
-                              good() && styles.isGood,
-                              bad() && styles.isBad,
+                              !isEstimated && good() && styles.isGood,
+                              !isEstimated && bad() && styles.isBad,
+                              isEstimated && styles.isEstimated,
+                              isLow && styles.isLowConf,
                               isGhost && styles.isGhost,
                               isBest && styles.isBest,
                             )}
@@ -173,7 +188,7 @@ export function DialLadder(props: DialLadderProps) {
                               top: `calc(50% + ${yOffsets().get(item.value) ?? 0}px)`,
                               opacity: op,
                             }}
-                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${formatSigned(delta, decimals())}, ${rec.ai.avgN} games${isGhost ? ', filtered out' : ''})`}
+                            title={`${row.label} → ${formatCompactAxisValue(row.axis, item.value)} (${isEstimated ? '~' : ''}${formatSigned(delta, decimals())}, ${confNote}${isGhost ? ', filtered out' : ''})`}
                             onClick={() => props.onSelect(rec.key)}
                             onMouseEnter={() => props.onHover?.(rec.key)}
                             onMouseLeave={() => props.onHover?.(null)}
@@ -194,30 +209,49 @@ export function DialLadder(props: DialLadderProps) {
                   when={row.bestEdge}
                   fallback={<span class={`mono ${styles.mutedDash}`}>—</span>}
                 >
-                  {(be) => (
-                    <button
-                      type="button"
-                      class={styles.bestLink}
-                      onClick={() => props.onSelect(be().target.key)}
-                    >
-                      <span class={styles.bestVal}>
-                        {formatCompactAxisValue(row.axis, be().toValue)}
-                      </span>
-                      <span
-                        class={cx(
-                          'mono',
-                          isPositiveDelta(bestDelta()) &&
-                            Math.abs(bestDelta()) > 0.001 &&
-                            'delta-pos',
-                          !isPositiveDelta(bestDelta()) &&
-                            Math.abs(bestDelta()) > 0.001 &&
-                            'delta-neg',
-                        )}
+                  {(be) => {
+                    const conf = () => classifyConfidence(be().target);
+                    return (
+                      <button
+                        type="button"
+                        class={cx(styles.bestLink, conf() !== 'confident' && styles.isBestLowConf)}
+                        title={
+                          conf() === 'estimated'
+                            ? 'Low confidence — predicted from similar rulesets (0 games tested yet)'
+                            : conf() === 'low'
+                              ? `Low confidence — only ${be().target.ai.avgN} games tested so far`
+                              : undefined
+                        }
+                        onClick={() => props.onSelect(be().target.key)}
                       >
-                        {formatSigned(bestDelta(), decimals())}
-                      </span>
-                    </button>
-                  )}
+                        <span class={styles.bestVal}>
+                          {formatCompactAxisValue(row.axis, be().toValue)}
+                        </span>
+                        <Show when={conf() === 'estimated'}>
+                          <span class={`${styles.bestConfTag} mono`}>est</span>
+                        </Show>
+                        <Show when={conf() === 'low'}>
+                          <span class={`${styles.bestConfTag} mono`}>low</span>
+                        </Show>
+                        <span
+                          class={cx(
+                            'mono',
+                            conf() === 'confident' &&
+                              isPositiveDelta(bestDelta()) &&
+                              Math.abs(bestDelta()) > 0.001 &&
+                              'delta-pos',
+                            conf() === 'confident' &&
+                              !isPositiveDelta(bestDelta()) &&
+                              Math.abs(bestDelta()) > 0.001 &&
+                              'delta-neg',
+                          )}
+                        >
+                          {conf() === 'estimated' ? '~' : ''}
+                          {formatSigned(bestDelta(), decimals())}
+                        </span>
+                      </button>
+                    );
+                  }}
                 </Show>
               </div>
             </div>

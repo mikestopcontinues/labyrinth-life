@@ -1,4 +1,5 @@
 import {
+  CANONICAL_AXIS_VALUES,
   compareTargetAxisValues,
   EDITABLE_AXES,
   isZeroTensionHazard,
@@ -8,6 +9,21 @@ import {
 import type { JointRecord } from './schemas';
 
 export type AiMetricMode = 'eb246' | 'eb5' | 'raw';
+
+export type OptionConfidence = 'confident' | 'low' | 'estimated' | 'untested';
+
+/**
+ * Classifies how trustworthy a ruleset's measurements are so dropdowns and ladders
+ * can keep every canonical option visible while dimming low-confidence or predicted entries.
+ */
+export function classifyConfidence(record: JointRecord | null): OptionConfidence {
+  if (!record) return 'untested';
+  if (record.bayes?.source === 'surrogate' || record.ai.avgN === 0) return 'estimated';
+  if (record.ai.avgN < 18 || (record.bayes !== undefined && record.bayes.minCellN < 12)) {
+    return 'low';
+  }
+  return 'confident';
+}
 
 export type DeltaMetricKey =
   | 'eb246'
@@ -236,6 +252,7 @@ export interface DialLadderRow {
     readonly value: string;
     readonly observed: boolean;
     readonly isCurrent: boolean;
+    readonly confidence: OptionConfidence;
     readonly record: JointRecord | null;
     readonly delta: number | null;
     readonly edge: NeighborEdge | null;
@@ -255,7 +272,7 @@ export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeI
   const byAxisRest = new Map<EditableAxisKey, Map<string, JointRecord[]>>();
 
   for (const axis of EDITABLE_AXES) {
-    domainSets.set(axis.key, new Set());
+    domainSets.set(axis.key, new Set(CANONICAL_AXIS_VALUES[axis.key]));
     byAxisRest.set(axis.key, new Map());
   }
 
@@ -277,12 +294,18 @@ export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeI
 
   const axisDomain = new Map<EditableAxisKey, readonly string[]>();
   for (const [key, set] of domainSets) {
-    const arr = [...set];
-    arr.sort((a, b) => {
-      if (key === 'target_offset') return compareTargetAxisValues(a, b);
-      return a.localeCompare(b);
-    });
-    axisDomain.set(key, arr);
+    if (key === 'target_offset') {
+      const arr = [...set];
+      arr.sort(compareTargetAxisValues);
+      axisDomain.set(key, arr);
+    } else {
+      const canonical = CANONICAL_AXIS_VALUES[key];
+      const canonicalSet = new Set(canonical);
+      const extras = [...set]
+        .filter((v) => !canonicalSet.has(v))
+        .toSorted((a, b) => a.localeCompare(b));
+      axisDomain.set(key, [...canonical, ...extras]);
+    }
   }
 
   return { byKey, axisDomain, byAxisRest };
@@ -343,32 +366,51 @@ export function buildDialLadder(
     const currentValue = readRecordAxisValue(origin, axis.key);
     const edgeMap = byAxis.get(axis.key);
 
-    let bestEdge: NeighborEdge | null = null;
-    let bestScore = higherIsBetter ? -Infinity : Infinity;
+    let bestMeasuredEdge: NeighborEdge | null = null;
+    let bestMeasuredScore = higherIsBetter ? -Infinity : Infinity;
+    let bestFallbackEdge: NeighborEdge | null = null;
+    let bestFallbackScore = higherIsBetter ? -Infinity : Infinity;
 
     const values = domain.map((val) => {
       const isCurrent = val === currentValue;
       const edge = edgeMap?.get(val) ?? null;
+      const rec = isCurrent ? origin : (edge?.target ?? null);
+      const confidence = classifyConfidence(rec);
       const delta = isCurrent
         ? 0
         : edge
           ? metricValue(edge.target, deltaMetric) - metricValue(origin, deltaMetric)
           : null;
       if (edge && delta !== null && edge.target.coherent && edge.target.okAll) {
-        if ((higherIsBetter && delta > bestScore) || (!higherIsBetter && delta < bestScore)) {
-          bestScore = delta;
-          bestEdge = edge;
+        if (confidence !== 'estimated') {
+          if (
+            (higherIsBetter && delta > bestMeasuredScore) ||
+            (!higherIsBetter && delta < bestMeasuredScore)
+          ) {
+            bestMeasuredScore = delta;
+            bestMeasuredEdge = edge;
+          }
+        }
+        if (
+          (higherIsBetter && delta > bestFallbackScore) ||
+          (!higherIsBetter && delta < bestFallbackScore)
+        ) {
+          bestFallbackScore = delta;
+          bestFallbackEdge = edge;
         }
       }
       return {
         value: val,
         observed: isCurrent || edge !== null,
         isCurrent,
-        record: isCurrent ? origin : (edge?.target ?? null),
+        confidence,
+        record: rec,
         delta,
         edge,
       };
     });
+
+    const bestEdge = bestMeasuredEdge ?? bestFallbackEdge;
 
     return {
       axis: axis.key,

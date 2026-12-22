@@ -211,6 +211,28 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   },
 };
 
+export const BOARD_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
+  { value: 'open', label: 'Open table' },
+  { value: 'pm18', label: 'Play Mat · 18 loops' },
+  { value: 'pm9', label: 'Play Mat · 9 loops' },
+  { value: 'pm0', label: 'Play Mat · 0 loops' },
+];
+
+export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> = {
+  board: Object.keys(VALUE_LABELS.board!),
+  turn_order: Object.keys(VALUE_LABELS.turn_order!),
+  hazards: Object.keys(VALUE_LABELS.hazards!),
+  void_rule: Object.keys(VALUE_LABELS.void_rule!),
+  hazard_move: Object.keys(VALUE_LABELS.hazard_move!),
+  luck: Object.keys(VALUE_LABELS.luck!),
+  sanctuary_slot: Object.keys(VALUE_LABELS.sanctuary_slot!),
+  sanctuary_mode: Object.keys(VALUE_LABELS.sanctuary_mode!),
+  command: Object.keys(VALUE_LABELS.command!),
+  know_how_override: Object.keys(VALUE_LABELS.know_how_override!),
+  deck_exhaustion: Object.keys(VALUE_LABELS.deck_exhaustion!),
+  target_offset: ['0'],
+};
+
 export function extractTargetLadderFromKey(recordKey?: string): string | null {
   if (!recordKey) return null;
   const lastSeg = recordKey.split('|').at(-1) ?? '';
