@@ -52,7 +52,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
       value: [number, number, string, number];
       itemStyle: { opacity: number };
     }[] = [];
-    const zeroTensionDots: { value: [number, number, string, number] }[] = [];
     const ghostDots: { value: [number, number, string, string] }[] = [];
     let selectedPt: { value: [number, number, string, number] } | null = null;
     let baselinePt: { value: [number, number, string, number] } | null = null;
@@ -80,8 +79,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
       const elig = classifyEligibility(r, props.filter);
       if (elig.excluded) {
         ghostDots.push({ value: [x, y, r.key, elig.reasons.join('; ')] });
-      } else if (isZeroTensionHazard(r.axes.hazards)) {
-        zeroTensionDots.push({ value: [x, y, r.key, r.ai.avgN] });
       } else {
         const opacity = r.ai.avgN >= 120 ? 0.38 : r.ai.avgN >= 36 ? 0.25 : 0.14;
         eligibleDots.push({ value: [x, y, r.key, r.ai.avgN], itemStyle: { opacity } });
@@ -171,11 +168,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
       lens === 'negChurn' ? Math.floor((minY - padY) * 2) / 2 : Math.floor((minY - padY) * 5) / 5;
     const yHi =
       lens === 'negChurn' ? Math.ceil((maxY + padY) * 2) / 2 : Math.ceil((maxY + padY) * 5) / 5;
-
-    const zeroTensionSample = zeroTensionDots.reduce<(typeof zeroTensionDots)[number] | null>(
-      (best, cur) => (!best || cur.value[1] > best.value[1] ? cur : best),
-      null,
-    );
 
     return {
       animation: false,
@@ -299,38 +291,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
           z: 2,
         },
         {
-          name: 'No tension floor',
-          type: 'scatter',
-          symbolSize: 6.5,
-          data: zeroTensionDots,
-          itemStyle: {
-            color: '#f6efe2',
-            borderColor: '#7a4c00',
-            borderWidth: 1.2,
-          },
-          markPoint: zeroTensionSample
-            ? {
-                symbol: 'none',
-                silent: true,
-                data: [
-                  {
-                    coord: [zeroTensionSample.value[0], zeroTensionSample.value[1]],
-                    label: {
-                      show: true,
-                      formatter: 'no hazard stakes (hollow)',
-                      position: 'top',
-                      distance: 8,
-                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                      fontSize: 9.5,
-                      color: '#7a4c00',
-                    },
-                  },
-                ],
-              }
-            : undefined,
-          z: 3,
-        },
-        {
           name: 'Frontier step',
           type: 'line',
           data: stepCoords,
@@ -409,9 +369,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
         <span>
           <i class={`${styles.sw} ${styles.swGhost}`} /> Filtered out (
           {excludedCount().toLocaleString()})
-        </span>
-        <span>
-          <i class={`${styles.sw} ${styles.swTension}`} /> No hazard stakes
         </span>
         <span>
           <i class={`${styles.sw} ${styles.swFrontier}`} /> Top trade-off (#{props.frontier.length})

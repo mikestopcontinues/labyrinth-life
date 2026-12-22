@@ -141,7 +141,6 @@ export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): numb
 export interface EligibilityFilter {
   readonly requireCoherent: boolean;
   readonly requireGatePass: boolean;
-  readonly excludeZeroTension: boolean;
   readonly maxDeadEndDodge: number | null;
   readonly boardFilter: string;
   readonly turnOrderFilter: string;
@@ -151,7 +150,6 @@ export interface EligibilityFilter {
 export const DEFAULT_ELIGIBILITY: EligibilityFilter = {
   requireCoherent: true,
   requireGatePass: true,
-  excludeZeroTension: false,
   maxDeadEndDodge: null,
   boardFilter: 'all',
   turnOrderFilter: 'all',
@@ -168,7 +166,7 @@ export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter)
   if (filter.requireCoherent && !rec.coherent)
     reasons.push('invalid combo (0-pt void + optional swap)');
   if (filter.requireGatePass && !rec.okAll) reasons.push('failed playability check');
-  if (filter.excludeZeroTension && isZeroTensionHazard(rec.axes.hazards)) {
+  if (isZeroTensionHazard(rec.axes.hazards)) {
     reasons.push('no hazard stakes');
   }
   if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {

@@ -41,7 +41,6 @@ const FrontierSearchSchema = v.object({
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   ai: v.optional(v.picklist(AI_MODE_VALUES)),
-  tension: v.optional(v.picklist(['0', '1'])),
 });
 
 const TunerSearchSchema = v.object({

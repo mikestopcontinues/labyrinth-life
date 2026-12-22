@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as v from 'valibot';
 import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
+import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
   loadIconStudioData,
@@ -48,7 +49,9 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
 
   const records = joint.summaryRecords;
   const index = buildLandscapeIndex(records);
-  const stdEligible = records.filter((r) => r.axes.board === 'open' && r.coherent && r.okAll);
+  const stdEligible = records.filter(
+    (r) => r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+  );
   const frontier = computeParetoFrontier(stdEligible);
   const peaks = findEbPeaks(records, index, 10);
 

@@ -133,13 +133,12 @@ describe('landscape domain analytics', () => {
   it('computes the non-dominated Pareto step frontier ordered by EB246', () => {
     const eligible = sample.filter((r) => !classifyEligibility(r, DEFAULT_ELIGIBILITY).excluded);
     const frontier = computeParetoFrontier(eligible);
-    expect(frontier.map((r) => r.key)).toEqual(['zero', 'pm9', 'base', 'rico']);
+    expect(frontier.map((r) => r.key)).toEqual(['pm9', 'base', 'rico']);
   });
 
   it('flags incoherent and zero-tension configs explicitly', () => {
     expect(classifyEligibility(sample[4]!, DEFAULT_ELIGIBILITY).excluded).toBe(true);
-    const withTension = { ...DEFAULT_ELIGIBILITY, excludeZeroTension: true };
-    const res = classifyEligibility(sample[3]!, withTension);
+    const res = classifyEligibility(sample[3]!, DEFAULT_ELIGIBILITY);
     expect(res.excluded).toBe(true);
     expect(res.reasons).toContain('no hazard stakes');
   });

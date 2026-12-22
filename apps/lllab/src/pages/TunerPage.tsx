@@ -71,7 +71,6 @@ const TunerStorageSchema = v.object({
     v.object({
       requireCoherent: v.optional(v.boolean()),
       requireGatePass: v.optional(v.boolean()),
-      excludeZeroTension: v.optional(v.boolean()),
       maxDeadEndDodge: v.optional(v.nullable(v.number())),
       boardFilter: v.optional(v.string()),
       turnOrderFilter: v.optional(v.string()),
@@ -489,16 +488,6 @@ export default function TunerPage() {
                 title="Hide rulesets that failed minimum balance or pacing checks"
               >
                 Passes checks
-              </button>
-              <button
-                type="button"
-                class={cx('btn', filter().excludeZeroTension && 'btn-active')}
-                onClick={() =>
-                  setFilter((f) => ({ ...f, excludeZeroTension: !f.excludeZeroTension }))
-                }
-                title="Hide rulesets where walls/hazards carry no meaningful penalty"
-              >
-                Require stakes
               </button>
               <select
                 id="tuner-board-filter"
