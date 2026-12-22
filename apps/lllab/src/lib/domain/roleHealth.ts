@@ -203,6 +203,15 @@ const STOPWORDS = new Set([
   'will',
   'all',
   'plus',
+  'someone',
+  'anyone',
+  'everyone',
+  'nobody',
+  'something',
+  'anything',
+  'everything',
+  'nothing',
+  'else',
 ]);
 
 /**
