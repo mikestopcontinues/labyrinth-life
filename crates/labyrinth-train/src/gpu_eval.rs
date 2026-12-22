@@ -208,12 +208,14 @@ impl PackedF16Slab {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct WorkerPackedF16Submission {
     tag: usize,
+    model_id: u8,
     slab: PackedF16Slab,
     reply_tx: mpsc::Sender<WorkerReply>,
 }
 
 struct WorkerSubmission {
     tag: usize,
+    model_id: u8,
     items: Vec<LeafItem>,
     reply_tx: mpsc::Sender<WorkerReply>,
 }
@@ -345,23 +347,39 @@ pub struct GpuEvalServer {
     metrics: Arc<SharedMetrics>,
     handle: Option<JoinHandle<()>>,
     unified_packed: bool,
+    num_models: usize,
     backend_label: &'static str,
 }
 
 impl GpuEvalServer {
     pub fn spawn(fast_net: &FastNet) -> Self {
+        Self::spawn_multi(&[fast_net])
+    }
+
+    /// Spawns a multi-model GPU inference server holding `fast_nets` (`1..=16` models, ~8 MB FP16
+    /// each on Apple Silicon) behind one unified Metal command queue. Workers select models via
+    /// `LocalBankEval::with_model(model_id)` so self-play league opponents and head-to-head round
+    /// evaluation matches execute 100% on GPU with zero CPU `FastNet` bottlenecks!
+    pub fn spawn_multi(fast_nets: &[&FastNet]) -> Self {
+        assert!(!fast_nets.is_empty(), "GpuEvalServer requires at least one model");
+        assert!(fast_nets.len() <= 16, "GpuEvalServer supports up to 16 concurrent models");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            if let Some(native) = Self::try_spawn_native_metal_fp16(fast_net) {
+            if let Some(native) = Self::try_spawn_native_metal_fp16_multi(fast_nets) {
                 return native;
             }
         }
-        Self::spawn_with_dtype(fast_net, &LabyrinthNetConfig::new(), FloatDType::F32)
+        Self::spawn_with_dtype(fast_nets[0], &LabyrinthNetConfig::new(), FloatDType::F32)
     }
 
     #[must_use]
     pub const fn backend_label(&self) -> &'static str {
         self.backend_label
+    }
+
+    #[must_use]
+    pub const fn num_models(&self) -> usize {
+        self.num_models
     }
 
     /// Native Apple Silicon Metal FP16 Packed-Token inference server (`objc2-metal`):
@@ -372,7 +390,13 @@ impl GpuEvalServer {
     /// Returns `None` gracefully if no Metal device is available (e.g., headless VM).
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub fn try_spawn_native_metal_fp16(fast_net: &FastNet) -> Option<Self> {
-        let fast_clone = fast_net.clone();
+        Self::try_spawn_native_metal_fp16_multi(&[fast_net])
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn try_spawn_native_metal_fp16_multi(fast_nets: &[&FastNet]) -> Option<Self> {
+        let num_models = fast_nets.len();
+        let fast_clones: Vec<FastNet> = fast_nets.iter().map(|n| (*n).clone()).collect();
         let (tx, rx) = mpsc::channel::<ServerMsg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
         let metrics = Arc::new(SharedMetrics::default());
@@ -381,20 +405,24 @@ impl GpuEvalServer {
         let handle = thread::Builder::new()
             .name("labyrinth-metal-fp16-eval".to_string())
             .spawn(move || {
-                let Some(engine) = MetalFastNetEngine::try_new(&fast_clone) else {
-                    let _ = ready_tx.send(false);
-                    return;
-                };
-                // One tiny warmup dispatch to prime Apple Silicon GPU clocks & command queue
+                let mut engines = Vec::with_capacity(fast_clones.len());
+                for fc in &fast_clones {
+                    let Some(engine) = MetalFastNetEngine::try_new(fc) else {
+                        let _ = ready_tx.send(false);
+                        return;
+                    };
+                    engines.push(engine);
+                }
+                // One tiny warmup dispatch on engine 0 to prime Apple Silicon GPU clocks & queue
                 let dummy_state = [0.0f32; STATE_DIM];
                 let dummy_act = [[0.0f32; ACTION_DIM]; 4];
-                let _ = engine.eval_batch(&[MetalLeafInput {
+                let _ = engines[0].eval_batch(&[MetalLeafInput {
                     state: &dummy_state,
                     actions: &dummy_act,
                     player_count: 2,
                 }]);
                 let _ = ready_tx.send(true);
-                native_metal_server_loop(&rx, &engine, &metrics_srv);
+                native_metal_server_loop_multi(&rx, &engines, &metrics_srv);
             })
             .expect("spawn labyrinth-metal-fp16-eval thread");
 
@@ -408,6 +436,7 @@ impl GpuEvalServer {
             metrics,
             handle: Some(handle),
             unified_packed: true,
+            num_models,
             backend_label: "Native Metal FP16 Packed-Token",
         })
     }
@@ -519,6 +548,7 @@ impl GpuEvalServer {
             metrics,
             handle: Some(handle),
             unified_packed: false,
+            num_models: 1,
             backend_label: if dtype == FloatDType::F32 {
                 "Burn Metal F32"
             } else {
@@ -587,6 +617,7 @@ impl GpuEvalServer {
                 .expect("server alive")
                 .send(ServerMsg::SubmitPackedF16(WorkerPackedF16Submission {
                     tag: 0,
+                    model_id: 0,
                     slab,
                     reply_tx,
                 }))
@@ -615,6 +646,7 @@ impl GpuEvalServer {
             .expect("server alive")
             .send(ServerMsg::Submit(WorkerSubmission {
                 tag: 0,
+                model_id: 0,
                 items,
                 reply_tx,
             }))
@@ -659,6 +691,7 @@ impl GpuEvalServer {
         let mut handles = Vec::with_capacity(workers);
 
         let unified_packed = self.unified_packed;
+        let num_models = self.num_models;
         for wi in 0..workers {
             let tx = server_tx.clone();
             let q = Arc::clone(&shared);
@@ -667,7 +700,16 @@ impl GpuEvalServer {
             let h = thread::Builder::new()
                 .name(format!("labyrinth-gpu-worker-{wi}"))
                 .spawn(move || {
-                    run_streaming_worker_loop(&q, workers, fpw, unified_packed, &tx, &m, mf.as_ref());
+                    run_streaming_worker_loop(
+                        &q,
+                        workers,
+                        fpw,
+                        unified_packed,
+                        num_models,
+                        &tx,
+                        &m,
+                        mf.as_ref(),
+                    );
                 })
                 .expect("spawn streaming gpu worker");
             handles.push(h);
@@ -709,6 +751,7 @@ impl GpuEvalServer {
         let active_fibers = Arc::clone(&self.metrics);
 
         let unified_packed = self.unified_packed;
+        let num_models = self.num_models;
         thread::scope(|scope| {
             for _ in 0..workers {
                 let tx = server_tx.clone();
@@ -723,6 +766,7 @@ impl GpuEvalServer {
                         out_ref,
                         fibers_per_worker,
                         unified_packed,
+                        num_models,
                         &tx,
                         &metrics_ref,
                         make_ref,
@@ -1287,6 +1331,7 @@ impl F16SlabQueue {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct PendingMetalBatch {
+    model_id: usize,
     slot_idx: usize,
     b_len: usize,
     inflight: MetalInFlight,
@@ -1298,7 +1343,7 @@ fn enqueue_packed_f16_submission(
     mut sub: WorkerPackedF16Submission,
     subs: &mut Vec<Option<ActiveSubmission>>,
     free_ids: &mut Vec<usize>,
-    queue: &mut F16SlabQueue,
+    queues: &mut [F16SlabQueue],
 ) {
     let count = sub.slab.len();
     if count == 0 {
@@ -1325,7 +1370,8 @@ fn enqueue_packed_f16_submission(
         subs.push(Some(active));
         id
     };
-    queue.push(sub_id, sub.slab);
+    let m_idx = usize::from(sub.model_id).min(queues.len() - 1);
+    queues[m_idx].push(sub_id, sub.slab);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1333,7 +1379,7 @@ fn enqueue_f32_fallback_into_f16_queue(
     sub: WorkerSubmission,
     subs: &mut Vec<Option<ActiveSubmission>>,
     free_ids: &mut Vec<usize>,
-    queue: &mut F16SlabQueue,
+    queues: &mut [F16SlabQueue],
 ) {
     let est_tokens: usize = sub.items.iter().map(|it| it.actions.len()).sum();
     let mut slab = PackedF16Slab::with_capacity(sub.items.len(), est_tokens);
@@ -1343,18 +1389,20 @@ fn enqueue_f32_fallback_into_f16_queue(
     enqueue_packed_f16_submission(
         WorkerPackedF16Submission {
             tag: sub.tag,
+            model_id: sub.model_id,
             slab,
             reply_tx: sub.reply_tx,
         },
         subs,
         free_ids,
-        queue,
+        queues,
     );
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn submit_metal_batch(
     engine: &MetalFastNetEngine,
+    model_id: usize,
     slot_idx: usize,
     batch: Vec<DispatchedSlabSlice>,
     subs: &mut [Option<ActiveSubmission>],
@@ -1395,6 +1443,7 @@ fn submit_metal_batch(
         .total_pack_us
         .fetch_add(t_pack.elapsed().as_micros() as u64, Ordering::Relaxed);
     PendingMetalBatch {
+        model_id,
         slot_idx,
         b_len,
         inflight,
@@ -1453,19 +1502,34 @@ fn finish_metal_batch(
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn native_metal_server_loop(
+fn native_metal_server_loop_multi(
     rx: &mpsc::Receiver<ServerMsg>,
-    engine: &MetalFastNetEngine,
+    engines: &[MetalFastNetEngine],
     metrics: &SharedMetrics,
 ) {
     let _alive_guard = ServerAliveGuard(metrics);
-    let mut queue = F16SlabQueue::with_capacity(256);
+    let n_models = engines.len();
+    let mut queues: Vec<F16SlabQueue> = (0..n_models)
+        .map(|_| F16SlabQueue::with_capacity(256))
+        .collect();
+    let mut next_slot_by_model: Vec<usize> = vec![0; n_models];
     let mut subs: Vec<Option<ActiveSubmission>> = Vec::with_capacity(512);
     let mut free_ids: Vec<usize> = Vec::with_capacity(512);
     let mut shutting_down = false;
     let mut in_flight: Option<PendingMetalBatch> = None;
 
-    let ready_immediate = |q_leaves: usize| -> bool {
+    let total_queued = |qs: &[F16SlabQueue]| -> usize {
+        qs.iter().map(F16SlabQueue::total_leaves).sum()
+    };
+    let best_model_queue = |qs: &[F16SlabQueue]| -> Option<usize> {
+        qs.iter()
+            .enumerate()
+            .filter(|(_, q)| !q.is_empty())
+            .max_by_key(|(_, q)| q.total_leaves())
+            .map(|(i, _)| i)
+    };
+    let ready_immediate = |qs: &[F16SlabQueue]| -> bool {
+        let q_leaves = total_queued(qs);
         if q_leaves >= METAL_IMMEDIATE_B {
             return true;
         }
@@ -1476,14 +1540,14 @@ fn native_metal_server_loop(
     let handle_msg = |msg: ServerMsg,
                       subs: &mut Vec<Option<ActiveSubmission>>,
                       free_ids: &mut Vec<usize>,
-                      queue: &mut F16SlabQueue,
+                      queues: &mut [F16SlabQueue],
                       shutting_down: &mut bool| {
         match msg {
             ServerMsg::SubmitPackedF16(sub) => {
-                enqueue_packed_f16_submission(sub, subs, free_ids, queue);
+                enqueue_packed_f16_submission(sub, subs, free_ids, queues);
             }
             ServerMsg::Submit(sub) => {
-                enqueue_f32_fallback_into_f16_queue(sub, subs, free_ids, queue);
+                enqueue_f32_fallback_into_f16_queue(sub, subs, free_ids, queues);
             }
             ServerMsg::Shutdown => {
                 *shutting_down = true;
@@ -1493,12 +1557,18 @@ fn native_metal_server_loop(
 
     loop {
         while let Ok(msg) = rx.try_recv() {
-            handle_msg(msg, &mut subs, &mut free_ids, &mut queue, &mut shutting_down);
+            handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
         }
 
-        if queue.is_empty() {
+        if total_queued(&queues) == 0 {
             if let Some(prev) = in_flight.take() {
-                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+                finish_metal_batch(
+                    &engines[prev.model_id],
+                    prev,
+                    &mut subs,
+                    &mut free_ids,
+                    metrics,
+                );
                 continue;
             }
             if shutting_down {
@@ -1510,58 +1580,80 @@ fn native_metal_server_loop(
                     metrics
                         .total_wait_us
                         .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
-                    handle_msg(msg, &mut subs, &mut free_ids, &mut queue, &mut shutting_down);
+                    handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
                 }
                 Err(_) => break,
             }
             while let Ok(msg) = rx.try_recv() {
-                handle_msg(msg, &mut subs, &mut free_ids, &mut queue, &mut shutting_down);
+                handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
             }
-            if shutting_down && queue.is_empty() {
+            if shutting_down && total_queued(&queues) == 0 {
                 break;
             }
         }
 
         if let Some(prev) = in_flight.take() {
-            // Double-buffered overlap: if enough work is already queued, commit the opposite
-            // Metal slot BEFORE waiting on `prev` so GPU never goes idle between batches!
             let live = metrics.active_fibers.load(Ordering::Relaxed);
             let overlap_thresh = if live > 0 {
                 METAL_OVERLAP_MIN_B.min((live / 3).max(1))
             } else {
                 METAL_OVERLAP_MIN_B
             };
-            if !queue.is_empty() && (queue.total_leaves() >= overlap_thresh || shutting_down) {
-                let next_slot = 1 - prev.slot_idx;
-                let batch = queue.pop_batch();
-                let next_pending = submit_metal_batch(engine, next_slot, batch, &mut subs, metrics);
-                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+            if let Some(next_m) = best_model_queue(&queues)
+                && (queues[next_m].total_leaves() >= overlap_thresh || shutting_down)
+            {
+                let next_slot = if next_m == prev.model_id {
+                    1 - prev.slot_idx
+                } else {
+                    next_slot_by_model[next_m]
+                };
+                next_slot_by_model[next_m] = 1 - next_slot;
+                let batch = queues[next_m].pop_batch();
+                let next_pending = submit_metal_batch(
+                    &engines[next_m],
+                    next_m,
+                    next_slot,
+                    batch,
+                    &mut subs,
+                    metrics,
+                );
+                finish_metal_batch(
+                    &engines[prev.model_id],
+                    prev,
+                    &mut subs,
+                    &mut free_ids,
+                    metrics,
+                );
                 in_flight = Some(next_pending);
             } else {
-                // Low-queue latency path: finish `prev` immediately so workers wake up & submit more leaves!
-                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+                finish_metal_batch(
+                    &engines[prev.model_id],
+                    prev,
+                    &mut subs,
+                    &mut free_ids,
+                    metrics,
+                );
             }
             continue;
         }
 
-        // No batch currently in flight: briefly coalesce incoming leaves, then launch slot 0.
-        if !ready_immediate(queue.total_leaves()) && !shutting_down {
+        if !ready_immediate(&queues) && !shutting_down {
             let tw = Instant::now();
             let deadline = tw + Duration::from_micros(METAL_COALESCE_US);
-            while !ready_immediate(queue.total_leaves()) {
+            while !ready_immediate(&queues) {
                 let rem = deadline.saturating_duration_since(Instant::now());
                 if rem.is_zero() {
                     break;
                 }
                 match rx.recv_timeout(rem) {
                     Ok(msg) => {
-                        handle_msg(msg, &mut subs, &mut free_ids, &mut queue, &mut shutting_down);
+                        handle_msg(msg, &mut subs, &mut free_ids, &mut queues, &mut shutting_down);
                         while let Ok(m2) = rx.try_recv() {
                             handle_msg(
                                 m2,
                                 &mut subs,
                                 &mut free_ids,
-                                &mut queue,
+                                &mut queues,
                                 &mut shutting_down,
                             );
                         }
@@ -1581,14 +1673,29 @@ fn native_metal_server_loop(
                 .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
 
-        if !queue.is_empty() {
-            let batch = queue.pop_batch();
-            in_flight = Some(submit_metal_batch(engine, 0, batch, &mut subs, metrics));
+        if let Some(m_idx) = best_model_queue(&queues) {
+            let slot = next_slot_by_model[m_idx];
+            next_slot_by_model[m_idx] = 1 - slot;
+            let batch = queues[m_idx].pop_batch();
+            in_flight = Some(submit_metal_batch(
+                &engines[m_idx],
+                m_idx,
+                slot,
+                batch,
+                &mut subs,
+                metrics,
+            ));
         }
     }
 
     if let Some(prev) = in_flight.take() {
-        finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+        finish_metal_batch(
+            &engines[prev.model_id],
+            prev,
+            &mut subs,
+            &mut free_ids,
+            metrics,
+        );
     }
 }
 
@@ -1669,12 +1776,13 @@ struct BankCollector {
     current_slot: usize,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     unified_packed: bool,
+    num_models: usize,
     pending_items: [Vec<LeafItem>; NUM_K_BUCKETS],
     pending_refs: [Vec<PendingLeafRef>; NUM_K_BUCKETS],
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pending_slab: PackedF16Slab,
+    pending_slabs: Vec<PackedF16Slab>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pending_slab_refs: Vec<PendingLeafRef>,
+    pending_slab_refs: Vec<Vec<PendingLeafRef>>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     recycled_slabs: Vec<PackedF16Slab>,
     fiber_slots: Vec<Option<FiberEvalSlot>>,
@@ -1682,11 +1790,13 @@ struct BankCollector {
 }
 
 impl BankCollector {
-    fn new(num_slots: usize, unified_packed: bool) -> Self {
+    fn new(num_slots: usize, unified_packed: bool, num_models: usize) -> Self {
+        let nm = num_models.max(1);
         Self {
             current_slot: 0,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             unified_packed,
+            num_models: nm,
             pending_items: if unified_packed {
                 [Vec::new(), Vec::new()]
             } else {
@@ -1698,14 +1808,21 @@ impl BankCollector {
                 [Vec::with_capacity(256), Vec::with_capacity(256)]
             },
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            pending_slab: if unified_packed {
-                PackedF16Slab::with_capacity(WORKER_FLUSH_CHUNK, WORKER_FLUSH_CHUNK * 32)
+            pending_slabs: if unified_packed {
+                (0..nm)
+                    .map(|m| {
+                        let cap = if m == 0 { WORKER_FLUSH_CHUNK } else { 32 };
+                        PackedF16Slab::with_capacity(cap, cap * 32)
+                    })
+                    .collect()
             } else {
-                PackedF16Slab::with_capacity(0, 0)
+                Vec::new()
             },
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             pending_slab_refs: if unified_packed {
-                Vec::with_capacity(WORKER_FLUSH_CHUNK)
+                (0..nm)
+                    .map(|m| Vec::with_capacity(if m == 0 { WORKER_FLUSH_CHUNK } else { 32 }))
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -1720,7 +1837,7 @@ impl BankCollector {
     fn pending_len(&self) -> usize {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if self.unified_packed {
-            return self.pending_slab.len();
+            return self.pending_slabs.iter().map(PackedF16Slab::len).sum();
         }
         self.pending_items[0].len() + self.pending_items[1].len()
     }
@@ -1729,10 +1846,27 @@ impl BankCollector {
 #[derive(Clone)]
 pub struct LocalBankEval {
     collector: Rc<RefCell<BankCollector>>,
+    model_id: u8,
+}
+
+impl LocalBankEval {
+    #[must_use]
+    pub fn with_model(&self, model_id: usize) -> Self {
+        let nm = self.collector.borrow().num_models;
+        assert!(
+            model_id < nm,
+            "LocalBankEval::with_model({model_id}) out of range (num_models={nm})"
+        );
+        Self {
+            collector: Rc::clone(&self.collector),
+            model_id: model_id as u8,
+        }
+    }
 }
 
 struct BankEvalFuture {
     collector: Rc<RefCell<BankCollector>>,
+    model_id: u8,
     parked_slot: Option<usize>,
     pending_items: Vec<LeafItem>,
 }
@@ -1764,12 +1898,11 @@ impl Future for BankEvalFuture {
         });
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if col.unified_packed {
-            // Pack f32 -> f16 directly into flat contiguous worker slab while L1-hot, and drop
-            // `items` immediately on the originating worker thread (zero cross-thread free()!).
+            let m_idx = usize::from(this.model_id);
             for (leaf_idx, item) in items.iter().enumerate() {
-                col.pending_slab
+                col.pending_slabs[m_idx]
                     .push_leaf(&item.state, &item.actions, item.player_count);
-                col.pending_slab_refs.push(PendingLeafRef {
+                col.pending_slab_refs[m_idx].push(PendingLeafRef {
                     fiber_slot: slot,
                     leaf_idx,
                 });
@@ -1777,7 +1910,6 @@ impl Future for BankEvalFuture {
             this.parked_slot = Some(slot);
             return Poll::Pending;
         }
-        // Burn fallback: route EVERY individual leaf to its exact K-bucket (`[4, 64]`).
         for (leaf_idx, item) in items.into_iter().enumerate() {
             let kb = k_bucket_index(item.actions.len());
             col.pending_items[kb].push(item);
@@ -1814,6 +1946,7 @@ impl AsyncLeafEvaluator for LocalBankEval {
             .collect();
         BankEvalFuture {
             collector: Rc::clone(&self.collector),
+            model_id: self.model_id,
             parked_slot: None,
             pending_items: items,
         }
@@ -1841,6 +1974,7 @@ impl AsyncLeafEvaluator for LocalBankEval {
             .collect();
         BankEvalFuture {
             collector: Rc::clone(&self.collector),
+            model_id: self.model_id,
             parked_slot: None,
             pending_items: items,
         }
@@ -1871,37 +2005,49 @@ fn flush_worker_pending(
 ) -> bool {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if unified_packed {
-        let (slab, refs) = {
+        let mut to_send: Vec<(u8, PackedF16Slab, Vec<PendingLeafRef>)> = Vec::new();
+        {
             let mut col = collector.borrow_mut();
-            if col.pending_slab.is_empty() {
-                return true;
+            let nm = col.pending_slabs.len();
+            for m in 0..nm {
+                if col.pending_slabs[m].is_empty() {
+                    continue;
+                }
+                let next_slab = col.recycled_slabs.pop().unwrap_or_else(|| {
+                    let cap = if m == 0 { WORKER_FLUSH_CHUNK } else { 32 };
+                    PackedF16Slab::with_capacity(cap, cap * 32)
+                });
+                let slab = std::mem::replace(&mut col.pending_slabs[m], next_slab);
+                let refs = std::mem::replace(
+                    &mut col.pending_slab_refs[m],
+                    Vec::with_capacity(if m == 0 { WORKER_FLUSH_CHUNK } else { 32 }),
+                );
+                to_send.push((m as u8, slab, refs));
             }
-            let next_slab = col.recycled_slabs.pop().unwrap_or_else(|| {
-                PackedF16Slab::with_capacity(WORKER_FLUSH_CHUNK, WORKER_FLUSH_CHUNK * 32)
-            });
-            let slab = std::mem::replace(&mut col.pending_slab, next_slab);
-            let refs = std::mem::replace(
-                &mut col.pending_slab_refs,
-                Vec::with_capacity(WORKER_FLUSH_CHUNK),
-            );
-            (slab, refs)
-        };
-        let tag = if let Some(t) = free_tags.pop() {
-            in_flight_refs[t] = Some(refs);
-            t
-        } else {
-            let t = in_flight_refs.len();
-            in_flight_refs.push(Some(refs));
-            t
-        };
-        *in_flight_count += 1;
-        return server_tx
-            .send(ServerMsg::SubmitPackedF16(WorkerPackedF16Submission {
-                tag,
-                slab,
-                reply_tx: reply_tx.clone(),
-            }))
-            .is_ok();
+        }
+        for (model_id, slab, refs) in to_send {
+            let tag = if let Some(t) = free_tags.pop() {
+                in_flight_refs[t] = Some(refs);
+                t
+            } else {
+                let t = in_flight_refs.len();
+                in_flight_refs.push(Some(refs));
+                t
+            };
+            *in_flight_count += 1;
+            if server_tx
+                .send(ServerMsg::SubmitPackedF16(WorkerPackedF16Submission {
+                    tag,
+                    model_id,
+                    slab,
+                    reply_tx: reply_tx.clone(),
+                }))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        return true;
     }
     let _ = unified_packed;
     for kb in 0..NUM_K_BUCKETS {
@@ -1927,6 +2073,7 @@ fn flush_worker_pending(
         if server_tx
             .send(ServerMsg::Submit(WorkerSubmission {
                 tag,
+                model_id: 0,
                 items,
                 reply_tx: reply_tx.clone(),
             }))
@@ -1945,6 +2092,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
     out_slots: &[std::sync::Mutex<Option<Out>>],
     num_fibers: usize,
     unified_packed: bool,
+    num_models: usize,
     server_tx: &mpsc::Sender<ServerMsg>,
     metrics: &SharedMetrics,
     make_fiber: &'a F,
@@ -1955,7 +2103,11 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
     let active_fibers = &metrics.active_fibers;
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
-    let collector = Rc::new(RefCell::new(BankCollector::new(num_fibers, unified_packed)));
+    let collector = Rc::new(RefCell::new(BankCollector::new(
+        num_fibers,
+        unified_packed,
+        num_models,
+    )));
     let mut fibers: Vec<FiberSlot<'a, Out>> = (0..num_fibers).map(|_| None).collect();
     let mut ready_slots: Vec<usize> = Vec::with_capacity(num_fibers);
 
@@ -1969,6 +2121,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
         }
         let eval = LocalBankEval {
             collector: Rc::clone(collector),
+            model_id: 0,
         };
         let fut = Box::pin(make_fiber(&jobs[idx], eval));
         fibers[slot] = Some((idx, fut));
@@ -2231,6 +2384,7 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
     num_workers: usize,
     num_fibers: usize,
     unified_packed: bool,
+    num_models: usize,
     server_tx: &mpsc::Sender<ServerMsg>,
     metrics: &SharedMetrics,
     make_fiber: &F,
@@ -2241,7 +2395,11 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
     let active_fibers = &metrics.active_fibers;
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
-    let collector = Rc::new(RefCell::new(BankCollector::new(num_fibers, unified_packed)));
+    let collector = Rc::new(RefCell::new(BankCollector::new(
+        num_fibers,
+        unified_packed,
+        num_models,
+    )));
     let mut fibers: Vec<StreamFiberSlot<Out>> = (0..num_fibers).map(|_| None).collect();
     let mut empty_slots: Vec<usize> = (0..num_fibers).rev().collect();
     let mut ready_slots: Vec<usize> = Vec::with_capacity(num_fibers);
@@ -2285,6 +2443,7 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
             active_fibers.fetch_add(1, Ordering::AcqRel);
             let eval = LocalBankEval {
                 collector: Rc::clone(collector),
+                model_id: 0,
             };
             let fut = Box::pin(make_fiber(item.job, eval));
             fibers[slot] = Some((item.batch, item.local_idx, fut));

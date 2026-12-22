@@ -108,6 +108,7 @@ pub struct ArenaMatchResult {
 pub enum AsyncSeatAgent {
     Heuristic(AiDifficulty),
     AlphaZero(MctsConfig),
+    AlphaZeroModel(MctsConfig, usize),
 }
 
 pub struct SingleGameStats {
@@ -621,7 +622,7 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
         let orig_agent_idx = (actor + rot) % n;
         let action = match agents[orig_agent_idx] {
             AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
-            AsyncSeatAgent::AlphaZero(cfg) => {
+            AsyncSeatAgent::AlphaZero(cfg) | AsyncSeatAgent::AlphaZeroModel(cfg, _) => {
                 let sr = run_mcts_with_session_async(
                     &state,
                     eval,
@@ -1460,19 +1461,46 @@ const ANCHOR_EASY_ELO: f32 = 1220.0;
 const ANCHOR_MED_ELO: f32 = 1500.0;
 const ANCHOR_HARD_ELO: f32 = 1680.0;
 
+struct EvalSuiteJob {
+    match_id: usize,
+    label: &'static str,
+    agents: Vec<AsyncSeatAgent>,
+    target: i16,
+    ruleset: RulesetConfig,
+    game_idx: usize,
+}
+
+type EvalMatchDef = (usize, &'static str, Vec<AsyncSeatAgent>, i16, RulesetConfig, usize);
+
 pub fn evaluate_round_suite(
     net: &FastNet,
     prev_best: Option<&FastNet>,
     sims: usize,
     games_per_match: usize,
 ) -> RoundEvalReport {
-    let az = SeatAgent::az_eval(net, sims, 1);
-    let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
-    let med = SeatAgent::Heuristic(AiDifficulty::Medium);
-    let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
+    let az_cfg = MctsConfig {
+        simulations: sims,
+        determinizations: 1,
+        c_puct: 1.45,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: 0.0,
+        use_gumbel: true,
+        gumbel_top_k: 16,
+        gumbel_noise: false,
+        prune_policy_target: false,
+        record_features: false,
+        fast_argmax_clinch: true,
+    };
+    let az = AsyncSeatAgent::AlphaZeroModel(az_cfg, 0);
+    let pb_agent = AsyncSeatAgent::AlphaZeroModel(az_cfg, 1);
+    let easy = AsyncSeatAgent::Heuristic(AiDifficulty::Easy);
+    let med = AsyncSeatAgent::Heuristic(AiDifficulty::Medium);
+    let hard = AsyncSeatAgent::Heuristic(AiDifficulty::Hard);
 
     let canon = RulesetConfig::canonical();
-    // v7-Stratified Anchor Suite (100% active v7 mechanics — zero legacy v4/12-power noise!)
+    // Stratified Anchor Suite
     let mut v7_pm9 = RulesetConfig::canonical();
     v7_pm9.match_points = 3;
     v7_pm9.infinite_playmat = true;
@@ -1534,60 +1562,101 @@ pub fn evaluate_round_suite(
     v7_dev_sanc.command_controller = CommandController::TargetPlayer;
     v7_dev_sanc.luck_mode = LuckMode::Draw3Keep3;
 
-    // Canonical suite (2P..5P) — exact seat-divisible game counts!
+    // Run ALL 13–14 round-eval matches concurrently in ONE Multi-Model Native Metal FP16 pass!
     let games_4p = games_per_match.div_ceil(4) * 4;
     let games_5p = games_per_match.max(15).div_ceil(5) * 5;
-    let r_2e = run_arena_match("eval-2e", &[az, easy], 7, &canon, None, games_per_match);
-    let r_2m = run_arena_match("eval-2m", &[az, med], 7, &canon, None, games_per_match);
-    let r_2h = run_arena_match("eval-2h", &[az, hard], 7, &canon, None, games_per_match);
-    let r_4m = run_arena_match("eval-4m", &[az, med, med, med], 7, &canon, None, games_4p);
-    let r_4h = run_arena_match("eval-4h", &[az, hard, hard, hard], 7, &canon, None, games_4p);
-    let r_5h = run_arena_match(
-        "eval-5h",
-        &[az, hard, hard, hard, hard],
-        7,
-        &canon,
-        None,
-        games_5p,
-    );
-
-    let vs_prev_best_2p = prev_best.map(|pb| {
-        let pb_agent = SeatAgent::az_eval(pb, sims, 1);
-        run_arena_match("eval-prev", &[az, pb_agent], 14, &v7_choice_all3, None, games_per_match)
-            .win_rates[0]
-    });
-
-    // v7-Stratified Anchor Suite — multiples of 12 for exact 2P/3P/4P seat balance!
     let ood_games = (games_per_match * 3 / 4).max(12).div_ceil(12) * 12;
-    let r_suba = run_arena_match("v7-pmp2", &[az, hard], 16, &v7_pmp, None, ood_games);
-    let r_subb = run_arena_match("v7-phys2", &[az, hard], 14, &v7_phys_ric, None, ood_games);
-    let r_pm = run_arena_match("v7-pm9-3p", &[az, hard, hard], 14, &v7_pm9, None, ood_games);
-    let r_sd = run_arena_match(
-        "v7-ch-4p",
-        &[az, hard, hard, hard],
-        12,
-        &v7_choice_all3,
-        None,
-        ood_games,
+
+    let match_defs: Vec<EvalMatchDef> = vec![
+        (0, "eval-2e", vec![az, easy], 7, canon.clone(), games_per_match),
+        (1, "eval-2m", vec![az, med], 7, canon.clone(), games_per_match),
+        (2, "eval-2h", vec![az, hard], 7, canon.clone(), games_per_match),
+        (3, "eval-4m", vec![az, med, med, med], 7, canon.clone(), games_4p),
+        (4, "eval-4h", vec![az, hard, hard, hard], 7, canon.clone(), games_4p),
+        (5, "eval-5h", vec![az, hard, hard, hard, hard], 7, canon, games_5p),
+        (6, "v7-pmp2", vec![az, hard], 16, v7_pmp, ood_games),
+        (7, "v7-phys2", vec![az, hard], 14, v7_phys_ric, ood_games),
+        (8, "v7-pm9-3p", vec![az, hard, hard], 14, v7_pm9, ood_games),
+        (9, "v7-ch-4p", vec![az, hard, hard, hard], 12, v7_choice_all3.clone(), ood_games),
+        (10, "v7-pm0-3p", vec![az, hard, hard], 11, v7_pm0_tc, ood_games),
+        (11, "v7-ch-2p", vec![az, hard], 14, v7_choice_all3.clone(), ood_games),
+        (12, "v7-dev-4p", vec![az, hard, hard, hard], 12, v7_dev_sanc, ood_games),
+    ];
+
+    let mut jobs: Vec<EvalSuiteJob> = Vec::with_capacity(320);
+    for (mid, label, agents, target, ruleset, cnt) in match_defs {
+        for g in 0..cnt {
+            jobs.push(EvalSuiteJob {
+                match_id: mid,
+                label,
+                agents: agents.clone(),
+                target,
+                ruleset: ruleset.clone(),
+                game_idx: g,
+            });
+        }
+    }
+    if prev_best.is_some() {
+        for g in 0..games_per_match {
+            jobs.push(EvalSuiteJob {
+                match_id: 13,
+                label: "eval-prev",
+                agents: vec![az, pb_agent],
+                target: 14,
+                ruleset: v7_choice_all3.clone(),
+                game_idx: g,
+            });
+        }
+    }
+
+    let mut model_refs = vec![net];
+    if let Some(pb) = prev_best {
+        model_refs.push(pb);
+    }
+    let gpu = crate::gpu_eval::GpuEvalServer::spawn_multi(&model_refs);
+    let workers = 11usize.min(jobs.len().max(1));
+    let fibers_per_bank = jobs.len().div_ceil(workers * 2).clamp(8, 64);
+
+    let results: Vec<(usize, f32)> = gpu.run_jobs_batched(
+        &jobs,
+        workers,
+        fibers_per_bank,
+        |job, eval| {
+            let match_id = job.match_id;
+            let label = job.label;
+            let agents = job.agents.clone();
+            let target = job.target;
+            let ruleset = job.ruleset.clone();
+            let g = job.game_idx;
+            async move {
+                let win0 = play_eval_suite_game_gpu(label, &agents, &eval, target, &ruleset, g).await;
+                (match_id, win0)
+            }
+        },
     );
-    let r_sky = run_arena_match("v7-pm0-3p", &[az, hard, hard], 11, &v7_pm0_tc, None, ood_games);
-    let r_ca = run_arena_match("v7-ch-2p", &[az, hard], 14, &v7_choice_all3, None, ood_games);
-    let r_av = run_arena_match(
-        "v7-dev-4p",
-        &[az, hard, hard, hard],
-        12,
-        &v7_dev_sanc,
-        None,
-        ood_games,
-    );
+    drop(gpu);
+
+    let mut win_sums = [0.0f32; 14];
+    let mut cnts = [0usize; 14];
+    for (mid, w0) in results {
+        win_sums[mid] += w0;
+        cnts[mid] += 1;
+    }
+    let wr = |mid: usize| -> f32 { win_sums[mid] / (cnts[mid].max(1) as f32) };
+
+    let vs_prev_best_2p = if prev_best.is_some() {
+        Some(wr(13))
+    } else {
+        None
+    };
 
     // Anchored Elo calculation
-    let elo_2e = ANCHOR_EASY_ELO + win_rate_to_elo_delta(r_2e.win_rates[0]);
-    let elo_2m = ANCHOR_MED_ELO + win_rate_to_elo_delta(r_2m.win_rates[0]);
-    let elo_2h = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_2h.win_rates[0]);
-    let elo_4m = ANCHOR_MED_ELO + multiplayer_win_rate_to_elo_delta(r_4m.win_rates[0], 4);
-    let elo_4h = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_4h.win_rates[0], 4);
-    let elo_5h = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_5h.win_rates[0], 5);
+    let elo_2e = ANCHOR_EASY_ELO + win_rate_to_elo_delta(wr(0));
+    let elo_2m = ANCHOR_MED_ELO + win_rate_to_elo_delta(wr(1));
+    let elo_2h = ANCHOR_HARD_ELO + win_rate_to_elo_delta(wr(2));
+    let elo_4m = ANCHOR_MED_ELO + multiplayer_win_rate_to_elo_delta(wr(3), 4);
+    let elo_4h = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(4), 4);
+    let elo_5h = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(5), 5);
     let canon_elo = 0.08 * elo_2e
         + 0.20 * elo_2m
         + 0.27 * elo_2h
@@ -1595,13 +1664,13 @@ pub fn evaluate_round_suite(
         + 0.17 * elo_4h
         + 0.15 * elo_5h;
 
-    let elo_suba = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_suba.win_rates[0]);
-    let elo_subb = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_subb.win_rates[0]);
-    let elo_pm = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_pm.win_rates[0], 3);
-    let elo_sd = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_sd.win_rates[0], 4);
-    let elo_sky = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_sky.win_rates[0], 3);
-    let elo_ca = ANCHOR_HARD_ELO + win_rate_to_elo_delta(r_ca.win_rates[0]);
-    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(r_av.win_rates[0], 4);
+    let elo_suba = ANCHOR_HARD_ELO + win_rate_to_elo_delta(wr(6));
+    let elo_subb = ANCHOR_HARD_ELO + win_rate_to_elo_delta(wr(7));
+    let elo_pm = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(8), 3);
+    let elo_sd = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(9), 4);
+    let elo_sky = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(10), 3);
+    let elo_ca = ANCHOR_HARD_ELO + win_rate_to_elo_delta(wr(11));
+    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(12), 4);
     let ood_elo = 0.20 * elo_suba
         + 0.10 * elo_subb
         + 0.18 * elo_pm
@@ -1613,24 +1682,102 @@ pub fn evaluate_round_suite(
     let combined_elo = 0.35 * canon_elo + 0.65 * ood_elo;
 
     RoundEvalReport {
-        canon_2p_vs_easy: r_2e.win_rates[0],
-        canon_2p_vs_med: r_2m.win_rates[0],
-        canon_2p_vs_hard: r_2h.win_rates[0],
-        canon_4p_vs_med: r_4m.win_rates[0],
-        canon_4p_vs_hard: r_4h.win_rates[0],
-        canon_5p_vs_hard: r_5h.win_rates[0],
+        canon_2p_vs_easy: wr(0),
+        canon_2p_vs_med: wr(1),
+        canon_2p_vs_hard: wr(2),
+        canon_4p_vs_med: wr(3),
+        canon_4p_vs_hard: wr(4),
+        canon_5p_vs_hard: wr(5),
         vs_prev_best_2p,
-        ood_sub_a_2p_vs_hard: r_suba.win_rates[0],
-        ood_sub_b_2p_vs_hard: r_subb.win_rates[0],
-        ood_playmat_3p_vs_hard: r_pm.win_rates[0],
-        ood_sd_4p_vs_med: r_sd.win_rates[0],
-        ood_skyscraper_3p_vs_med: r_sky.win_rates[0],
-        ood_choice_adj_2p_vs_hard: r_ca.win_rates[0],
-        ood_avatar_3p_vs_hard: r_av.win_rates[0],
+        ood_sub_a_2p_vs_hard: wr(6),
+        ood_sub_b_2p_vs_hard: wr(7),
+        ood_playmat_3p_vs_hard: wr(8),
+        ood_sd_4p_vs_med: wr(9),
+        ood_skyscraper_3p_vs_med: wr(10),
+        ood_choice_adj_2p_vs_hard: wr(11),
+        ood_avatar_3p_vs_hard: wr(12),
         canon_elo,
         ood_elo,
         combined_elo,
     }
+}
+
+async fn play_eval_suite_game_gpu(
+    label: &str,
+    agents: &[AsyncSeatAgent],
+    eval: &crate::gpu_eval::LocalBankEval,
+    target_points: i16,
+    ruleset: &RulesetConfig,
+    g: usize,
+) -> f32 {
+    let n = agents.len();
+    let seed = format!("arena-{label}-{n}p-T{target_points}-{g}");
+    let mut state = create_game(&seed, n, target_points, ruleset.clone(), None)
+        .expect("valid arena eval game config");
+    let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
+    let rot = g % n;
+    let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
+    let mut steps = 0usize;
+
+    while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
+        let actor = get_acting_player_index(&state).expect("acting player") as usize;
+        let orig_agent_idx = (actor + rot) % n;
+        let action = match agents[orig_agent_idx] {
+            AsyncSeatAgent::Heuristic(diff) => choose_ai_action(&state, diff, &mut rng),
+            AsyncSeatAgent::AlphaZero(cfg) => {
+                run_mcts_with_session_async(
+                    &state,
+                    eval,
+                    &cfg,
+                    &mut rng,
+                    Some(&mut sessions[actor]),
+                )
+                .await
+                .chosen_action
+            }
+            AsyncSeatAgent::AlphaZeroModel(cfg, model_id) => {
+                let m_eval = eval.with_model(model_id);
+                run_mcts_with_session_async(
+                    &state,
+                    &m_eval,
+                    &cfg,
+                    &mut rng,
+                    Some(&mut sessions[actor]),
+                )
+                .await
+                .chosen_action
+            }
+        };
+        let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
+        apply_action_mut(&mut state, action).expect("eval arena action legal");
+        sessions[actor].advance_after_action_meta(prev_meta, action, &state);
+        for (si, sess) in sessions.iter_mut().enumerate() {
+            if si != actor {
+                sess.clear();
+            }
+        }
+        steps += 1;
+    }
+
+    let outcome = labyrinth_ai::mcts::terminal_outcome(&state).unwrap_or_else(|| {
+        let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+        let leaders: Vec<usize> = state
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.score == best)
+            .map(|(i, _)| i)
+            .collect();
+        let mut vals = [0.0f32; labyrinth_ai::encoder::MAX_PLAYERS];
+        let share = 1.0 / (leaders.len().max(1) as f32);
+        for i in leaders {
+            vals[i] = share;
+        }
+        vals
+    });
+    // Seat for original agent 0 under `orig_agent_idx = (seat + rot) % n` is `(n - rot) % n`
+    let seat0 = (n - rot) % n;
+    outcome[seat0]
 }
 
 pub fn run_tier_calibration(net: &FastNet, games: usize) {

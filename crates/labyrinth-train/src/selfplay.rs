@@ -9,8 +9,7 @@ use labyrinth_ai::encoder::encode_state;
 use labyrinth_ai::fast_net::{f16_to_f32, f32_to_f16};
 use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
 use labyrinth_ai::mcts::{
-    abs_to_ego, run_mcts_with_session, run_mcts_with_session_async, terminal_outcome, MctsConfig,
-    MctsSession,
+    abs_to_ego, run_mcts_with_session_async, terminal_outcome, MctsConfig, MctsSession,
 };
 use labyrinth_deck::{
     generate_deck, hash_seed, next_rng, DeckGenerationConfig, DeckSpec, RoleCandidate,
@@ -425,9 +424,10 @@ fn compute_rank_targets(state: &GameState, abs_outcome: &[f32; MAX_PLAYERS]) -> 
     ranks
 }
 
-/// Runs a full parallel batch of generalist self-play games on the 4-shape Metal GPU eval server!
-/// Uses LPT scheduling + 10 CPU workers × 2 banks double-buffering to saturate the Metal GPU at
-/// 30k–39k evals/s, then shuts down the GPU eval server cleanly before Burn backprop begins.
+/// Runs a full parallel batch of generalist self-play games on the Multi-Model Native Metal FP16
+/// GPU eval server! BOTH pure self-play AND league-opponent games execute 100% asynchronously on
+/// Metal GPU in ONE unified 11-worker wave (zero CPU `FastNet` bottleneck!), then shuts down the
+/// GPU eval server cleanly before Burn backprop begins.
 pub fn run_self_play_batch(
     net: &FastNet,
     league: &[FastNet],
@@ -458,83 +458,55 @@ pub fn run_self_play_batch(
         sb.cmp(&sa)
     });
 
-    // Partition pure self-play games (GPU fiber pool, zero CPU MCTS stalls!) from league-opponent games
-    // (run concurrently on CPU Rayon so synchronous league seats never freeze GPU fiber banks!).
-    let mut pure_specs: Vec<(usize, GameSpec)> = Vec::with_capacity(specs.len());
-    let mut league_specs: Vec<(usize, GameSpec)> = Vec::new();
-    for (g_idx, spec) in specs {
-        let mut r_check = hash_seed(&format!("mcts:r{round}:g{g_idx}:{}", spec.seed));
-        let (ns_l, r_league) = next_rng(r_check);
-        r_check = ns_l;
-        let _ = r_check;
-        if !league.is_empty() && r_league < cfg.league_prob {
-            league_specs.push((g_idx, spec));
-        } else {
-            pure_specs.push((g_idx, spec));
-        }
-    }
-
     let done_cnt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let total_games = pure_specs.len() + league_specs.len();
-    let gpu = GpuEvalServer::spawn(net);
+    let total_games = specs.len();
+    let num_league = league.len();
+    let mut model_refs: Vec<&FastNet> = Vec::with_capacity(1 + num_league);
+    model_refs.push(net);
+    for lnet in league {
+        model_refs.push(lnet);
+    }
+    let gpu = GpuEvalServer::spawn_multi(&model_refs);
     let t_run = std::time::Instant::now();
 
-    let (mut per_game, league_results) = std::thread::scope(|scope| {
-        let dc_league = Arc::clone(&done_cnt);
-        let league_handle = scope.spawn(move || {
-            league_specs
-                .par_iter()
-                .map(|(g_idx, spec)| {
-                    let res = play_one_self_play_game_sync(net, league, round, *g_idx, spec, cfg);
-                    let d = dc_league.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    if total_games >= 60
-                        && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games)
-                    {
-                        println!("    [self-play R{round:02}] {d}/{total_games} games done");
-                    }
-                    res
-                })
-                .collect::<Vec<_>>()
-        });
-
-        let gpu_res: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
-            &pure_specs,
-            8,
-            24,
-            |(g_idx, spec), eval| {
-                let g_idx = *g_idx;
-                let spec = spec.clone();
-                let dc = Arc::clone(&done_cnt);
-                async move {
-                    let res =
-                        play_one_self_play_game_async(&[], round, g_idx, &spec, cfg, &eval).await;
-                    let d = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    if total_games >= 60
-                        && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games)
-                    {
-                        println!("    [self-play R{round:02}] {d}/{total_games} games done");
-                    }
-                    res
+    // Saturate Apple Silicon Metal FP16 in ONE unified wave across 11 CPU workers!
+    let workers = 11usize.min(total_games.max(1));
+    let fibers_per_bank = total_games.div_ceil(workers * 2).clamp(16, 128);
+    let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
+        &specs,
+        workers,
+        fibers_per_bank,
+        |(g_idx, spec), eval| {
+            let g_idx = *g_idx;
+            let spec = spec.clone();
+            let dc = Arc::clone(&done_cnt);
+            async move {
+                let res =
+                    play_one_self_play_game_gpu(num_league, round, g_idx, &spec, cfg, &eval).await;
+                let d = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if total_games >= 60
+                    && (d.is_multiple_of((total_games / 4).max(1)) || d == total_games)
+                {
+                    println!("    [self-play R{round:02}] {d}/{total_games} games done");
                 }
-            },
-        );
-        let cpu_res = league_handle.join().expect("league self-play thread");
-        (gpu_res, cpu_res)
-    });
-    per_game.extend(league_results);
+                res
+            }
+        },
+    );
 
     let st = gpu.stats();
     let wall_s = t_run.elapsed().as_secs_f64().max(1e-6);
     let avg_b = (st.total_leaves as f64) / (st.total_dispatches.max(1) as f64);
     let gpu_pct = 100.0 * (st.total_gpu_us as f64 / 1e6) / wall_s;
     println!(
-        "    [self-play GPU R{:02}] {} leaves in {:.1}s ({:.0} evals/s, avg B={:.1}, GPU {:.1}%)",
+        "    [self-play GPU R{:02}] {} leaves in {:.1}s ({:.0} evals/s, avg B={:.1}, GPU {:.1}%, {} models)",
         round,
         st.total_leaves,
         wall_s,
         (st.total_leaves as f64) / wall_s,
         avg_b,
-        gpu_pct
+        gpu_pct,
+        1 + num_league
     );
     drop(gpu);
 
@@ -567,39 +539,13 @@ pub fn run_self_play_batch(
     }
 }
 
-fn play_one_self_play_game_sync(
-    net: &FastNet,
-    league: &[FastNet],
+async fn play_one_self_play_game_gpu(
+    num_league: usize,
     round: usize,
     game_idx: usize,
     spec: &GameSpec,
     cfg: &SelfPlayConfig,
-) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
-    fn no_op(_: *const ()) {}
-    fn clone_noop(p: *const ()) -> core::task::RawWaker {
-        core::task::RawWaker::new(p, &VT)
-    }
-    static VT: core::task::RawWakerVTable =
-        core::task::RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
-    let waker = unsafe {
-        core::task::Waker::from_raw(core::task::RawWaker::new(core::ptr::null(), &VT))
-    };
-    let mut cx = core::task::Context::from_waker(&waker);
-    let fut = play_one_self_play_game_async(league, round, game_idx, spec, cfg, net);
-    let mut pinned = core::pin::pin!(fut);
-    match pinned.as_mut().poll(&mut cx) {
-        core::task::Poll::Ready(out) => out,
-        core::task::Poll::Pending => panic!("sync FastNet self-play must not suspend"),
-    }
-}
-
-async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator>(
-    league: &[FastNet],
-    round: usize,
-    game_idx: usize,
-    spec: &GameSpec,
-    cfg: &SelfPlayConfig,
-    gpu_eval: &E,
+    gpu_eval: &crate::gpu_eval::LocalBankEval,
 ) -> (Vec<TrainingSample>, usize, bool, u32, bool) {
     struct PendingRec {
         state_feat: [f32; STATE_DIM],
@@ -627,17 +573,18 @@ async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator
     .expect("valid self-play game config");
     let mut rng_state = hash_seed(&format!("mcts:r{round}:g{game_idx}:{}", spec.seed));
 
-    // Decide whether this is a League game (current model vs historical checkpoint seats)
+    // Decide whether this is a League game (model 0 vs historical checkpoint model 1..=num_league)
     let (ns_l, r_league) = next_rng(rng_state);
     rng_state = ns_l;
-    let use_league = !league.is_empty() && r_league < cfg.league_prob;
-    let (league_opp, current_seat) = if use_league {
+    let use_league = num_league > 0 && r_league < cfg.league_prob;
+    let (opp_eval, current_seat) = if use_league {
         let (ns1, r1) = next_rng(rng_state);
         let (ns2, r2) = next_rng(ns1);
         rng_state = ns2;
-        let opp_idx = (r1 * (league.len() as f64)).floor() as usize;
+        let opp_idx = (r1 * (num_league as f64)).floor() as usize;
         let seat = (r2 * (spec.player_count as f64)).floor() as u8;
-        (Some(&league[opp_idx.min(league.len() - 1)]), seat)
+        let opp_model_id = 1 + opp_idx.min(num_league - 1);
+        (Some(gpu_eval.with_model(opp_model_id)), seat)
     } else {
         (None, 0)
     };
@@ -649,7 +596,7 @@ async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
         let actor = get_acting_player_index(&state).expect("acting player in active phase");
-        let is_current_actor = league_opp.is_none() || actor == current_seat;
+        let is_current_actor = opp_eval.is_none() || actor == current_seat;
 
         // KataGo Playout Cap Randomization:
         // Only record policy targets on full-search moves from the current model!
@@ -681,24 +628,21 @@ async fn play_one_self_play_game_async<E: labyrinth_ai::mcts::AsyncLeafEvaluator
             record_features: is_current_actor,
             fast_argmax_clinch: false,
         };
-        let sr = if let Some(opp_net) = league_opp.filter(|_| !is_current_actor) {
-            run_mcts_with_session(
-                &state,
-                opp_net,
-                &mcts_cfg,
-                &mut rng_state,
-                Some(&mut session),
-            )
+        let active_eval = if let Some(ref opp) = opp_eval
+            && !is_current_actor
+        {
+            opp
         } else {
-            run_mcts_with_session_async(
-                &state,
-                gpu_eval,
-                &mcts_cfg,
-                &mut rng_state,
-                Some(&mut session),
-            )
-            .await
+            gpu_eval
         };
+        let sr = run_mcts_with_session_async(
+            &state,
+            active_eval,
+            &mcts_cfg,
+            &mut rng_state,
+            Some(&mut session),
+        )
+        .await;
 
         if sr.action_feats.len() >= 2 && is_current_actor {
             let pw = if is_full_search {
@@ -982,6 +926,92 @@ fn play_one_expert_game(spec: &GameSpec) -> (Vec<TrainingSample>, bool, u32, boo
 // --- Compact binary replay buffer persistence for resumable Round 0 -> Round N training ---
 
 const REPLAY_MAGIC: &[u8; 4] = b"LRB4";
+
+/// Fast contiguous serialization for any slice of `TrainingSample`s (used by per-round sharded
+/// replay persistence so saving a round writes only ~20k new samples in ~30ms instead of
+/// rewriting 240k samples synchronously!).
+pub fn save_replay_slice(samples: &[TrainingSample], path: &Path) -> std::io::Result<()> {
+    let est_bytes = 16 + samples.len() * (STATE_DIM * 2 + 12 * ACTION_DIM * 2 + 64);
+    let mut buf: Vec<u8> = Vec::with_capacity(est_bytes);
+    buf.extend_from_slice(REPLAY_MAGIC);
+    buf.extend_from_slice(&(STATE_DIM as u32).to_le_bytes());
+    buf.extend_from_slice(&(ACTION_DIM as u32).to_le_bytes());
+    buf.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+
+    let push_f16 = |b: &mut Vec<u8>, v: f32| {
+        b.extend_from_slice(&f32_to_f16(v).to_le_bytes());
+    };
+    for s in samples {
+        buf.push(s.player_count as u8);
+        push_f16(&mut buf, s.policy_weight);
+        push_f16(&mut buf, s.rem_turns_target);
+        for &v in &s.ego_value_target {
+            push_f16(&mut buf, v);
+        }
+        for &v in &s.ego_rank_target {
+            push_f16(&mut buf, v);
+        }
+        for &v in &s.ego_margin_target {
+            push_f16(&mut buf, v);
+        }
+        for &v in &s.state_feat {
+            push_f16(&mut buf, v);
+        }
+        let k = s.action_feats.len() as u16;
+        buf.extend_from_slice(&k.to_le_bytes());
+        for &p in &s.visit_policy {
+            push_f16(&mut buf, p);
+        }
+        for af in &s.action_feats {
+            for &v in af {
+                push_f16(&mut buf, v);
+            }
+        }
+    }
+    let tmp = path.with_extension("lrb.tmp");
+    std::fs::write(&tmp, &buf)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Loads per-round replay shards (`replay-r*.lrb`) in ascending round order up to `capacity`,
+/// falling back to legacy monolithic `replay.bin` when no shards exist.
+pub fn load_replay_shards(
+    dir: &Path,
+    legacy_path: &Path,
+    capacity: usize,
+) -> std::io::Result<VecDeque<TrainingSample>> {
+    let mut shards: Vec<(usize, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if let Some(name) = p.file_name().and_then(|s| s.to_str())
+                && let Some(rest) = name.strip_prefix("replay-r")
+                && let Some(num_s) = rest.strip_suffix(".lrb")
+                && let Ok(r) = num_s.parse::<usize>()
+            {
+                shards.push((r, p));
+            }
+        }
+    }
+    if shards.is_empty() {
+        if legacy_path.exists() {
+            return load_replay_buffer(legacy_path, capacity);
+        }
+        return Ok(VecDeque::with_capacity(capacity));
+    }
+    shards.sort_by_key(|(r, _)| *r);
+    let mut out = VecDeque::with_capacity(capacity);
+    for (_, sp) in shards {
+        let chunk = load_replay_buffer(&sp, capacity)?;
+        for s in chunk {
+            if out.len() >= capacity {
+                out.pop_front();
+            }
+            out.push_back(s);
+        }
+    }
+    Ok(out)
+}
 
 pub fn save_replay_buffer(replay: &VecDeque<TrainingSample>, path: &Path) -> std::io::Result<()> {
     let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
