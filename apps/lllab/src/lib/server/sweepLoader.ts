@@ -52,8 +52,11 @@ export async function writeSweepConfig(rawInput: unknown): Promise<{
     throw new Error(stats.validationErrors[0] ?? 'Invalid sweep configuration.');
   }
 
+  const { target_ladders: _dropAxisLadders, ...cleanAxes } = parsed.axes;
+  const { targetLadders: _dropLadders, ...restConfig } = parsed;
   const stamped: SweepConfig = {
-    ...parsed,
+    ...restConfig,
+    axes: cleanAxes,
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
     updatedBy: 'lllab-sweep-ui',

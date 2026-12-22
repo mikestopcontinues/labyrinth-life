@@ -107,6 +107,20 @@
   color: var(--ink-muted);
 }
 
+.overrideStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 10px;
+  background: var(--accent-baseline-soft);
+  border: 1px solid var(--accent-baseline);
+  border-radius: var(--radius);
+  font-size: 11.5px;
+  color: var(--ink-primary);
+}
+
 .powItem {
   display: inline-flex;
   align-items: center;

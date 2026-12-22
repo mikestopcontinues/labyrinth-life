@@ -113,6 +113,7 @@ const RawTargetCurveRowSchema = v.object({
   ci90_lo: v.number(),
   ci90_hi: v.number(),
   turns: v.number(),
+  p95: v.optional(v.nullable(v.number())),
   sd_pct: v.number(),
   skill: v.number(),
   pacing: v.number(),
@@ -120,7 +121,12 @@ const RawTargetCurveRowSchema = v.object({
   fairness: v.number(),
   loss_pct: v.number(),
   p_ok: v.number(),
+  bgg_delta: v.optional(v.nullable(v.number())),
   joint_p: v.number(),
+});
+
+const PragmaColRowSchema = v.object({
+  name: v.string(),
 });
 
 const FeatureInteractionSchema = v.object({
@@ -298,6 +304,14 @@ function queryTargetCurvesByKeys(
 ): Map<string, TargetCurvePoint[]> {
   const byKey = new Map<string, TargetCurvePoint[]>();
   if (keys.length === 0) return byKey;
+  const colRows = v.parse(
+    v.array(PragmaColRowSchema),
+    db.prepare(`PRAGMA table_info(target_curves)`).all(),
+  );
+  const colNames = new Set(colRows.map((c) => c.name));
+  const p95Expr = colNames.has('p95') ? 'p95' : 'NULL AS p95';
+  const bggDeltaExpr = colNames.has('bgg_delta') ? 'bgg_delta' : 'NULL AS bgg_delta';
+
   const placeholders = keys.map(() => '?').join(',');
   const rows = v.parse(
     v.array(RawTargetCurveRowSchema),
@@ -307,7 +321,7 @@ function queryTargetCurvesByKeys(
         SELECT
           config_key, players, target, n, is_opt,
           pm, se, ci90_lo, ci90_hi,
-          turns, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, joint_p
+          turns, ${p95Expr}, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, ${bggDeltaExpr}, joint_p
         FROM target_curves
         WHERE config_key IN (${placeholders})
         ORDER BY config_key, players, target
@@ -326,6 +340,7 @@ function queryTargetCurvesByKeys(
       ci90Lo: r.ci90_lo,
       ci90Hi: r.ci90_hi,
       turns: r.turns,
+      ...(typeof r.p95 === 'number' ? { p95: r.p95 } : {}),
       sdPct: r.sd_pct,
       skill: r.skill,
       pacing: r.pacing,
@@ -333,6 +348,7 @@ function queryTargetCurvesByKeys(
       fairness: r.fairness,
       lossPct: r.loss_pct,
       pOk: r.p_ok,
+      ...(typeof r.bgg_delta === 'number' ? { bggDelta: r.bgg_delta } : {}),
       jointP: r.joint_p,
     };
     const arr = byKey.get(r.config_key);

@@ -16,6 +16,13 @@ import {
   readRecordAxisValue,
 } from '~/lib/domain/ruleset';
 import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
+import {
+  formatTargetVector,
+  getRecordTargetOpt,
+  targetsEqual,
+  type TargetOverrideMap,
+  type TargetOverrideSummary,
+} from '~/lib/domain/targetOverrides';
 import { PlayerCountStrip } from './PlayerCountStrip';
 import styles from './ConfigDossier.module.css';
 
@@ -24,6 +31,9 @@ export interface ConfigDossierProps {
   baseline?: JointRecord | null;
   detail?: JointConfigDetail | null;
   baselineDetail?: JointConfigDetail | null;
+  targetOverrideSummary?: TargetOverrideSummary | null;
+  targetOverrides?: TargetOverrideMap;
+  onResetTargets?: () => void;
   exploreHref?: string;
   onPin?: () => void;
   compact?: boolean;
@@ -68,9 +78,25 @@ export function ConfigDossier(props: ConfigDossierProps) {
     Boolean(props.baseline && hasFull5PlayerCounts(props.baseline)),
   );
   const targetVal = createMemo(() => readRecordAxisValue(props.record, 'target_offset'));
+  const targetOpt = createMemo(() => getRecordTargetOpt(props.record, props.detail));
+  const baseTargetOpt = createMemo(() =>
+    props.baseline ? getRecordTargetOpt(props.baseline, props.baselineDetail) : null,
+  );
   const diff = createMemo(() =>
     props.baseline && !isBaseline() ? diffAxes(props.baseline, props.record) : [],
   );
+  const targetScheduleDiff = createMemo(() => {
+    if (!props.baseline || isBaseline()) return null;
+    const baseOpt = baseTargetOpt();
+    const curOpt = targetOpt();
+    if (!baseOpt || !curOpt) return null;
+    const curActive = props.targetOverrideSummary?.activeTargets ?? curOpt.optimal;
+    if (targetsEqual(baseOpt.optimal, curActive)) return null;
+    return {
+      baseStr: formatTargetVector(baseOpt.optimal),
+      candStr: formatTargetVector(curActive),
+    };
+  });
 
   const orderedCohorts = createMemo(() => {
     const cohorts = props.detail?.cohorts ?? props.record.audience.cohorts;
@@ -182,7 +208,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <span>{props.record.axes.void_rule}</span>
             <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
             <Show
-              when={props.detail?.targetOpt}
+              when={targetOpt()}
               fallback={
                 <Show when={targetVal() !== '0'}>
                   <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
@@ -191,10 +217,12 @@ export function ConfigDossier(props: ConfigDossierProps) {
             >
               {(opt) => (
                 <span
-                  title={`Optimal per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
+                  title={`Per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
                 >
-                  T* {opt().optimal.join('/')}
-                  <Show when={opt().atBounds.some(Boolean)}>
+                  {props.targetOverrideSummary
+                    ? `Custom T ${formatTargetVector(props.targetOverrideSummary.activeTargets)}`
+                    : `T* ${formatTargetVector(opt().optimal)}`}
+                  <Show when={!props.targetOverrideSummary && opt().atBounds.some(Boolean)}>
                     {' '}
                     <span class="mark-tag mark-tag-caution">bound</span>
                   </Show>
@@ -226,6 +254,25 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </span>
           </div>
         </div>
+
+        <Show when={props.targetOverrideSummary}>
+          {(ov) => (
+            <div class={styles.overrideStrip} role="status">
+              <span class="mono">
+                <strong>Custom targets ({formatTargetVector(ov().activeTargets)})</strong> · Δ AI{' '}
+                <span class={dClass(ov().dAi5)}>{formatSigned(ov().dAi5, 2)}</span> · Δ BGG{' '}
+                <span class={dClass(ov().dBgg)}>{formatSigned(ov().dBgg, 3)}</span> · Δ Combined{' '}
+                <span class={dClass(ov().dJoint5)}>{formatSigned(ov().dJoint5, 2)}</span> · Δ Turns{' '}
+                <span class="delta-flat">{formatSigned(ov().dTurns, 1)}</span>
+              </span>
+              <Show when={props.onResetTargets}>
+                <button type="button" class="btn" onClick={() => props.onResetTargets?.()}>
+                  Reset to T*
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
       </header>
 
       <div class={cx(styles.dosBody, props.wide && styles.dosBodyWide)}>
@@ -449,9 +496,11 @@ export function ConfigDossier(props: ConfigDossierProps) {
         </div>
 
         <div class={styles.dosCol}>
-          <Show when={diff().length > 0 && props.baseline}>
+          <Show when={(diff().length > 0 || targetScheduleDiff()) && props.baseline}>
             <section class={`${styles.dosSection} ${styles.diffBox}`}>
-              <span class="eyebrow">Changes vs. pinned baseline ({diff().length})</span>
+              <span class="eyebrow">
+                Changes vs. pinned baseline ({diff().length + (targetScheduleDiff() ? 1 : 0)})
+              </span>
               <ul class={styles.diffList}>
                 <For each={diff()}>
                   {(d) => (
@@ -464,6 +513,16 @@ export function ConfigDossier(props: ConfigDossierProps) {
                     </li>
                   )}
                 </For>
+                <Show when={targetScheduleDiff()}>
+                  {(td) => (
+                    <li>
+                      <span class={styles.diffAxis}>Targets (2P–6P)</span>
+                      <span class={`mono ${styles.diffVals}`}>
+                        {td().baseStr} → <strong>{td().candStr}</strong>
+                      </span>
+                    </li>
+                  )}
+                </Show>
               </ul>
             </section>
           </Show>
@@ -572,6 +631,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
               baseline={props.baseline}
               detail={props.detail}
               baselineDetail={props.baselineDetail}
+              targetOverrides={props.targetOverrides}
             />
           </section>
         </div>

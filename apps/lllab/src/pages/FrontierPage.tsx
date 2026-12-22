@@ -31,6 +31,11 @@ import {
 } from '~/lib/domain/landscape';
 import { BOARD_OPTIONS, formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
+import {
+  formatTargetVector,
+  monotonicDirectionLabel,
+  stripTrailingTargetsFromLabel,
+} from '~/lib/domain/targetOverrides';
 import { paths } from '../router';
 import styles from './FrontierPage.module.css';
 
@@ -158,6 +163,14 @@ export default function FrontierPage() {
     );
     return computeParetoFrontier(pool, audienceLens(), aiMode());
   });
+
+  const hasDecoupledTargets = createMemo(() =>
+    activeFrontier().some((r) => Boolean(r.bayes?.targetOpt)),
+  );
+  const frontierBoundHitCount = createMemo(
+    () =>
+      activeFrontier().filter((r) => Boolean(r.bayes?.targetOpt?.atBounds.some(Boolean))).length,
+  );
 
   const selectedRecord = createMemo(() => {
     const d = data();
@@ -354,6 +367,24 @@ export default function FrontierPage() {
                       before locking a rule.
                     </p>
                   </div>
+                  <Show when={hasDecoupledTargets()}>
+                    <div class={styles.noteItem}>
+                      <span class="eyebrow">Per-Count Point Targets</span>
+                      <p>
+                        Every ruleset independently optimizes its <span class="mono">2P–6P</span>{' '}
+                        point targets.
+                        <Show when={frontierBoundHitCount() > 0}>
+                          {' '}
+                          <strong>{frontierBoundHitCount()}</strong> top trade-off
+                          {frontierBoundHitCount() === 1 ? '' : 's'} hit a search range bound —{' '}
+                          <a href={paths.sweep()} class={styles.inlineLink}>
+                            widen range in Sweep Designer
+                          </a>
+                          .
+                        </Show>
+                      </p>
+                    </div>
+                  </Show>
                   <Show when={d().cqrCalibrationSummary}>
                     {(cal) => (
                       <div class={styles.noteItem}>
@@ -403,6 +434,14 @@ export default function FrontierPage() {
                     <tr>
                       <th>#</th>
                       <th>Ruleset</th>
+                      <Show when={hasDecoupledTargets()}>
+                        <th
+                          class="num"
+                          title="Independently optimized 2P–6P point targets for each ruleset"
+                        >
+                          Targets (2P–6P)
+                        </th>
+                      </Show>
                       <th
                         class="num"
                         title={
@@ -446,7 +485,28 @@ export default function FrontierPage() {
                           onClick={() => setSelectedKey(r.key)}
                         >
                           <td class="mono">{i() + 1}</td>
-                          <td>{r.label}</td>
+                          <td>
+                            {hasDecoupledTargets()
+                              ? stripTrailingTargetsFromLabel(r.label)
+                              : r.label}
+                          </td>
+                          <Show when={hasDecoupledTargets()}>
+                            <td class="num mono">
+                              <Show when={r.bayes?.targetOpt} fallback="—">
+                                {(opt) => (
+                                  <span
+                                    title={`Optimal: ${formatTargetVector(opt().optimal)} · Monotonic (${monotonicDirectionLabel(opt().monotonic)}): ${formatTargetVector(opt().monotonic)} · Range ${opt().range[0]}–${opt().range[1]}`}
+                                  >
+                                    {formatTargetVector(opt().optimal)}
+                                    <Show when={opt().atBounds.some(Boolean)}>
+                                      {' '}
+                                      <span class="mark-tag mark-tag-caution">bound</span>
+                                    </Show>
+                                  </span>
+                                )}
+                              </Show>
+                            </td>
+                          </Show>
                           <td class="num">
                             <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
                           </td>

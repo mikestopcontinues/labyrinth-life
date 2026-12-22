@@ -24,6 +24,17 @@ export function DialLadder(props: DialLadderProps) {
         : 1,
   );
 
+  const visibleRows = createMemo(() =>
+    props.rows.filter(
+      (row) =>
+        !(
+          row.axis === 'target_offset' &&
+          row.currentValue === 'opt' &&
+          !row.values.some((v) => !v.isCurrent && v.observed)
+        ),
+    ),
+  );
+
   const extent = createMemo(() => {
     let maxAbs =
       props.metric === 'coalition' || props.metric === 'cqrBgg'
@@ -31,7 +42,7 @@ export function DialLadder(props: DialLadderProps) {
         : props.metric === 'teachMin'
           ? 0.6
           : 1.8;
-    for (const row of props.rows) {
+    for (const row of visibleRows()) {
       for (const v of row.values) {
         if (v.delta === null) continue;
         const abs = Math.abs(v.delta);
@@ -80,7 +91,7 @@ export function DialLadder(props: DialLadderProps) {
         <span class={styles.axisBest}>Best swap</span>
       </div>
 
-      <For each={props.rows}>
+      <For each={visibleRows()}>
         {(row) => {
           const activeCount = row.values.filter((v) => v.observed).length;
           const missingCount = row.values.length - activeCount;

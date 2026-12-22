@@ -3,6 +3,7 @@ import { DEFAULT_SWEEP_CONFIG } from '~/lib/domain/sweep';
 import {
   enumerateActiveOneEditKeys,
   evalFeatureSparse,
+  evalFeatureSparseAvg,
   evalFeatureSparseForCell,
   modelMapKey,
   parseConfigKey,
@@ -168,6 +169,18 @@ describe('onDemandSurrogate math & key parsing', () => {
     expect(colMap.get(9)).toBe(1);
     expect(colMap.get(10)).toBeCloseTo(1.0, 6);
 
+    // evalFeatureSparseAvg averages RBFs across all 5 player counts (distinct from single-point mean(T_p))
+    const avgRow = evalFeatureSparseAvg(v2Plan, parsed.axes, { 2: 24, 3: 20, 4: 18, 5: 16, 6: 12 });
+    const avgMap = new Map<number, number>();
+    for (let i = 0; i < avgRow.idx.length; i++) avgMap.set(avgRow.idx[i]!, avgRow.val[i]!);
+    expect(avgMap.get(0)).toBeCloseTo(1.0, 6);
+    expect(avgMap.get(1)).toBeCloseTo(1.0, 6);
+    const expectedRbf0 =
+      [24, 20, 18, 16, 12]
+        .map((t) => Math.exp(-0.5 * ((t - 12) / 4.0) ** 2))
+        .reduce((a, b) => a + b, 0) / 5;
+    expect(avgMap.get(4)).toBeCloseTo(expectedRbf0, 6);
+
     const neighbors = enumerateActiveOneEditKeys(optKey, DEFAULT_SWEEP_CONFIG);
     expect(neighbors.every((k) => k.endsWith('|opt'))).toBe(true);
     expect(neighbors.some((k) => k.startsWith('open|'))).toBe(true);
@@ -201,11 +214,15 @@ describe('onDemandSurrogate math & key parsing', () => {
     expect(scored!.detail.targetOpt).toBeDefined();
     expect(scored!.detail.targetOpt!.range).toEqual([12, 24]);
     expect(scored!.detail.targetCurves).toHaveLength(5 * (24 - 12 + 1));
-    // Monotonic schedule must satisfy T_2 >= T_3 >= T_4 >= T_5 >= T_6
+    // Monotonic schedule must be either entirely non-increasing or entirely non-decreasing
     const mono = scored!.detail.targetOpt!.monotonic;
-    for (let i = 0; i < 4; i++) {
-      expect(mono[i]!).toBeGreaterThanOrEqual(mono[i + 1]!);
-    }
+    const isNonInc = mono.every((v, i) => i === 0 || mono[i - 1]! >= v);
+    const isNonDec = mono.every((v, i) => i === 0 || mono[i - 1]! <= v);
+    expect(isNonInc || isNonDec).toBe(true);
+    // Summary bayes also carries targetOpt for Frontier/Neighborhood rendering
+    expect(scored!.record.bayes?.targetOpt).toEqual(scored!.detail.targetOpt);
+    expect(scored!.detail.targetCurves?.[0]?.p95).toBeDefined();
+    expect(scored!.detail.targetCurves?.[0]?.bggDelta).toBeDefined();
     // Exactly one isOpt=true per player count
     for (const p of [2, 3, 4, 5, 6]) {
       const pPts = scored!.detail.targetCurves!.filter((pt) => pt.players === p);

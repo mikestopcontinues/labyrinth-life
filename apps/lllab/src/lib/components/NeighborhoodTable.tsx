@@ -5,10 +5,13 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { classifyConfidence, formatSigned, type NeighborEdge } from '~/lib/domain/landscape';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
+import type { JointRecord } from '~/lib/domain/schemas';
+import { formatTargetShift, formatTargetVector } from '~/lib/domain/targetOverrides';
 import styles from './NeighborhoodTable.module.css';
 
 export interface NeighborhoodTableProps {
   edges: readonly NeighborEdge[];
+  originRecord?: JointRecord | null;
   onSelect: (key: string) => void;
   onHover?: (key: string | null) => void;
 }
@@ -109,19 +112,36 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
     return list;
   });
 
+  const showTargetsCol = createMemo(
+    () =>
+      Boolean(props.originRecord?.bayes?.targetOpt) ||
+      props.edges.some((e) => Boolean(e.target.bayes?.targetOpt)),
+  );
+  const originOptTargets = createMemo(() => props.originRecord?.bayes?.targetOpt?.optimal ?? null);
+
   return (
     <div class={styles.tblScroll}>
       <table class="ledger">
         <thead>
           <tr>
             <For each={COLUMNS}>
-              {(col) => (
-                <th class={cx(col.numeric && 'num')}>
-                  <button type="button" class={styles.sortBtn} onClick={() => toggleSort(col.id)}>
-                    <span>{col.label}</span>
-                    <ArrowUpDown size={10} strokeWidth={1.8} />
-                  </button>
-                </th>
+              {(col, idx) => (
+                <>
+                  <th class={cx(col.numeric && 'num')}>
+                    <button type="button" class={styles.sortBtn} onClick={() => toggleSort(col.id)}>
+                      <span>{col.label}</span>
+                      <ArrowUpDown size={10} strokeWidth={1.8} />
+                    </button>
+                  </th>
+                  <Show when={idx() === 0 && showTargetsCol()}>
+                    <th
+                      class="num"
+                      title="Optimal 2P–6P point targets under this rule swap (with shift vs current ruleset)"
+                    >
+                      Targets (2P–6P)
+                    </th>
+                  </Show>
+                </>
               )}
             </For>
           </tr>
@@ -130,6 +150,12 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           <For each={sortedEdges()}>
             {(e) => {
               const ghost = !e.target.coherent || !e.target.okAll;
+              const edgeOpt = () => e.target.bayes?.targetOpt ?? null;
+              const shift = () => {
+                const base = originOptTargets();
+                const cand = edgeOpt()?.optimal;
+                return base && cand ? formatTargetShift(base, cand) : null;
+              };
               return (
                 <tr
                   class={cx(ghost && 'is-ghost')}
@@ -144,6 +170,35 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                       <strong>{formatCompactAxisValue(e.axis, e.toValue)}</strong>
                     </span>
                   </td>
+                  <Show when={showTargetsCol()}>
+                    <td class="num mono">
+                      <Show when={edgeOpt()} fallback="—">
+                        {(opt) => (
+                          <div
+                            title={
+                              shift()?.changed
+                                ? `Shift vs current: ${shift()!.compactDelta}`
+                                : 'Same optimal targets as current ruleset'
+                            }
+                          >
+                            <span>{formatTargetVector(opt().optimal)}</span>
+                            <Show when={opt().atBounds.some(Boolean)}>
+                              {' '}
+                              <span
+                                class="mark-tag mark-tag-caution"
+                                title="One or more optimal targets hit a search bound"
+                              >
+                                bound
+                              </span>
+                            </Show>
+                            <Show when={shift()?.changed}>
+                              <div class={styles.targetShiftSub}>{shift()!.compactDelta}</div>
+                            </Show>
+                          </div>
+                        )}
+                      </Show>
+                    </td>
+                  </Show>
                   <td class={`num ${dClass(e.dEb)}`}>{formatSigned(e.dEb, 2)}</td>
                   <td class={`num ${dClass(e.dBgg)}`}>{formatSigned(e.dBgg, 3)}</td>
                   <td class={`num ${dClass(e.dCqrBgg)}`}>{formatSigned(e.dCqrBgg, 3)}</td>
@@ -204,7 +259,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           </For>
           <Show when={props.edges.length === 0}>
             <tr>
-              <td colspan={9} class={styles.emptyRow}>
+              <td colspan={showTargetsCol() ? 10 : 9} class={styles.emptyRow}>
                 No tested single-rule alternatives for this ruleset.
               </td>
             </tr>

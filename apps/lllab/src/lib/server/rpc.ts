@@ -38,6 +38,11 @@ import {
 import { MAX_CLIENT_SUMMARY_RECORDS } from '~/lib/server/v9SqliteLoader';
 import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
+import {
+  enqueuePriorityRequest,
+  loadPriorityRequests,
+  type EnqueuePriorityInput,
+} from '~/lib/server/priorityRequestsStore';
 import { loadSweepData, writeSweepConfig } from '~/lib/server/sweepLoader';
 
 export async function fetchManifest() {
@@ -304,6 +309,14 @@ export async function fetchTunerNeighborhood(
   epoch: DatasetEpoch | null = null,
 ) {
   return loadTunerNeighborhoodForEpoch(focusKeys, epoch ?? undefined);
+}
+
+export async function fetchPriorityRequests() {
+  return loadPriorityRequests();
+}
+
+export async function submitPriorityTargetRequest(input: EnqueuePriorityInput) {
+  return enqueuePriorityRequest(input);
 }
 
 export async function fetchLoopsData() {

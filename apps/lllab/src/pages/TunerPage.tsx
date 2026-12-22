@@ -38,8 +38,25 @@ import {
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
 import type { EditableAxisKey } from '~/lib/domain/ruleset';
-import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
-import { fetchTunerNeighborhood } from '~/lib/server/rpc';
+import type {
+  DatasetEpoch,
+  JointConfigDetail,
+  JointRecord,
+  PriorityRequest,
+} from '~/lib/domain/schemas';
+import {
+  applyTargetOverrides,
+  getRecordTargetOpt,
+  parseTargetsParam,
+  semanticPriorityCellKey,
+  serializeTargetsParam,
+  type TargetOverrideMap,
+} from '~/lib/domain/targetOverrides';
+import {
+  fetchPriorityRequests,
+  fetchTunerNeighborhood,
+  submitPriorityTargetRequest,
+} from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './TunerPage.module.css';
 
@@ -90,6 +107,14 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
   { key: 'raw', label: 'Δ Raw' },
 ];
 
+function scrollToTargetCurves() {
+  if (typeof document === 'undefined') return;
+  document.getElementById('tuner-target-curves')?.scrollIntoView({
+    behavior: 'smooth',
+    block: 'start',
+  });
+}
+
 export default function TunerPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.tuner);
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
@@ -118,12 +143,23 @@ export default function TunerPage() {
   const [neighborhoodDetails, setNeighborhoodDetails] = createSignal<
     Record<string, JointConfigDetail>
   >({});
+  const [targetOverrides, setTargetOverrides] = createSignal<TargetOverrideMap>(
+    untrack(() => parseTargetsParam(searchParams.targets)),
+  );
+  const [priorityRequests, setPriorityRequests] = createSignal<readonly PriorityRequest[]>([]);
+  const [requestingCellKey, setRequestingCellKey] = createSignal<string | null>(null);
 
   const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
     const cfg = data().activeSweepConfig;
     if (!cfg) return {};
+    const isV2Dataset = data().records.some((r) => r.key.endsWith('|opt'));
     const targetVals: string[] = [];
-    if (cfg.targetLadders && cfg.axes.target_ladders && cfg.axes.target_ladders.length > 0) {
+    if (
+      !isV2Dataset &&
+      cfg.targetLadders &&
+      cfg.axes.target_ladders &&
+      cfg.axes.target_ladders.length > 0
+    ) {
       const ladderMap = new Map(cfg.targetLadders.map((l) => [l.id, l]));
       for (const lid of cfg.axes.target_ladders) {
         const ladder = ladderMap.get(lid);
@@ -297,14 +333,96 @@ export default function TunerPage() {
     () => data().epoch,
   );
 
+  // Sync pending priority GPU requests whenever data refreshes
+  createEffect(
+    () => ({ ready: data().ready, genAt: data().generatedAt }),
+    ({ ready }) => {
+      if (typeof window === 'undefined' || !ready) return;
+      void fetchPriorityRequests()
+        .then((reqs) => setPriorityRequests(reqs))
+        .catch(() => {});
+    },
+  );
+
+  const pendingPriorityKeys = createMemo(() => {
+    const out = new Set<string>();
+    for (const r of priorityRequests()) {
+      out.add(semanticPriorityCellKey(r.axes, r.players, r.target));
+    }
+    return out;
+  });
+
+  const effectiveSelected = createMemo(() => {
+    const rec = selectedRecord();
+    if (!rec) return null;
+    return applyTargetOverrides(rec, detailFor(rec.key), targetOverrides());
+  });
+
+  function handleChangeTarget(players: number, target: number) {
+    const rec = selectedRecord();
+    const opt = getRecordTargetOpt(rec, rec ? detailFor(rec.key) : null);
+    const pIdx = players - 2;
+    const optTarget = opt?.optimal[pIdx];
+    setTargetOverrides((prev) => {
+      const next = { ...prev };
+      if (optTarget !== undefined && optTarget === target) {
+        delete next[players];
+      } else {
+        next[players] = target;
+      }
+      return next;
+    });
+  }
+
+  function handleApplyMonotonic() {
+    const rec = selectedRecord();
+    const opt = getRecordTargetOpt(rec, rec ? detailFor(rec.key) : null);
+    if (!opt) return;
+    const next: TargetOverrideMap = {};
+    for (let i = 0; i < 5; i++) {
+      const p = i + 2;
+      const monoT = opt.monotonic[i]!;
+      if (monoT !== opt.optimal[i]) next[p] = monoT;
+    }
+    setTargetOverrides(next);
+  }
+
+  function handleResetTargets() {
+    setTargetOverrides({});
+  }
+
+  async function handleRequestGpuTest(players: number, target: number) {
+    const rec = selectedRecord();
+    if (!rec) return;
+    const cellKey = semanticPriorityCellKey(rec.axes, players, target);
+    setRequestingCellKey(cellKey);
+    try {
+      const res = await submitPriorityTargetRequest({
+        axes: rec.axes,
+        players,
+        target,
+        minGames: 16,
+      });
+      setPriorityRequests((prev) => [
+        ...prev.filter((r) => semanticPriorityCellKey(r.axes, r.players, r.target) !== cellKey),
+        res.request,
+      ]);
+    } catch {
+      // ignore transient write errors
+    } finally {
+      setRequestingCellKey((cur) => (cur === cellKey ? null : cur));
+    }
+  }
+
   function handleSelectEpoch(nextEpoch: DatasetEpoch) {
     setSelectedKey('');
     setBaselineKey(null);
     setHistory([]);
+    setTargetOverrides({});
     setNeighborhoodRecords([]);
     setNeighborhoodDetails({});
     setSearchParams(
-      { epoch: nextEpoch, key: undefined, base: undefined },
+      { epoch: nextEpoch, key: undefined, base: undefined, targets: undefined },
       { replace: true, scroll: false },
     );
   }
@@ -319,8 +437,13 @@ export default function TunerPage() {
       audienceLens: audienceLens(),
       aiMode: aiMode(),
       filter: filter(),
+      overrides: targetOverrides(),
+      optTargets: getRecordTargetOpt(
+        selectedRecord(),
+        selectedRecord() ? detailFor(selectedRecord()!.key) : null,
+      )?.optimal,
     }),
-    ({ h, ...state }) => {
+    ({ h, overrides, optTargets, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
       const nextKey = state.selectedKey || undefined;
@@ -333,6 +456,7 @@ export default function TunerPage() {
       const parsedTurn = v.safeParse(TurnSearchSchema, state.filter.turnOrderFilter);
       const nextTurn = parsedTurn.success ? parsedTurn.output : undefined;
       const nextMinN = state.filter.minAvgN > 0 ? String(state.filter.minAvgN) : undefined;
+      const nextTargets = serializeTargetsParam(overrides, optTargets);
       const cur = untrack(() => ({
         key: searchParams.key,
         base: searchParams.base,
@@ -342,6 +466,7 @@ export default function TunerPage() {
         board: searchParams.board,
         turn: searchParams.turn,
         minN: searchParams.minN,
+        targets: searchParams.targets,
       }));
       if (
         cur.key !== nextKey ||
@@ -351,7 +476,8 @@ export default function TunerPage() {
         cur.delta !== nextDelta ||
         cur.board !== nextBoard ||
         cur.turn !== nextTurn ||
-        cur.minN !== nextMinN
+        cur.minN !== nextMinN ||
+        cur.targets !== nextTargets
       ) {
         setSearchParams(
           {
@@ -363,6 +489,7 @@ export default function TunerPage() {
             board: nextBoard,
             turn: nextTurn,
             minN: nextMinN,
+            targets: nextTargets,
           },
           { replace: true, scroll: false },
         );
@@ -391,6 +518,7 @@ export default function TunerPage() {
     const valid = index().byKey.has(next) || (isSqliteV9 && next.split('|').length === 12);
     if (!next || next === cur || !valid) return;
     setHistory((prev) => [...prev.slice(-30), cur]);
+    setTargetOverrides({});
     setSelectedKey(next);
   }
 
@@ -399,6 +527,7 @@ export default function TunerPage() {
     if (h.length === 0) return;
     const prev = h.at(-1)!;
     setHistory(h.slice(0, -1));
+    setTargetOverrides({});
     setSelectedKey(prev);
   }
 
@@ -554,11 +683,19 @@ export default function TunerPage() {
           <RulesetSentence
             record={rec()}
             baseline={baselineRecord()}
+            detail={detailFor(rec().key)}
             ladder={ladder()}
             index={index()}
             metric={deltaMetric()}
             epoch={data().epoch}
             canGoBack={history().length > 0}
+            targetOverrides={targetOverrides()}
+            onChangeTarget={handleChangeTarget}
+            onApplyMonotonic={handleApplyMonotonic}
+            onResetTargets={handleResetTargets}
+            onFocusTargetCurves={
+              detailFor(rec().key)?.targetCurves?.length ? scrollToTargetCurves : undefined
+            }
             onSelect={selectKey}
             onBack={stepBack}
             onTogglePin={togglePin}
@@ -567,11 +704,40 @@ export default function TunerPage() {
             onJumpTopPeak={jumpTopPeak}
           />
 
+          <ConfigDossier
+            record={effectiveSelected()?.record ?? rec()}
+            baseline={baselineRecord()}
+            detail={effectiveSelected()?.detail ?? detailFor(rec().key)}
+            baselineDetail={detailFor(baselineRecord()?.key)}
+            targetOverrideSummary={effectiveSelected()?.overrideSummary ?? null}
+            targetOverrides={targetOverrides()}
+            onResetTargets={handleResetTargets}
+            onPin={togglePin}
+            wide
+          />
+
+          <TargetCurvesPanel
+            record={rec()}
+            detail={detailFor(rec().key)}
+            overrides={targetOverrides()}
+            onChangeTarget={handleChangeTarget}
+            onApplyMonotonic={handleApplyMonotonic}
+            onResetOverrides={handleResetTargets}
+            pendingPriorityKeys={pendingPriorityKeys()}
+            requestingCellKey={requestingCellKey()}
+            onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
+            plateNumber="#01"
+          />
+
           <section class="plate">
             <PlateHeader
-              number="#01"
+              number={detailFor(rec().key)?.targetCurves?.length ? '#02' : '#01'}
               title="Every dot is a tested single-rule swap — click to step there"
-              caption="Center line = current ruleset · solid dot = confident · red ◌ = low confidence · ringed = best swap"
+              caption={
+                detailFor(rec().key)?.targetCurves?.length
+                  ? 'Center line = current ruleset · each swap re-optimizes 2P–6P point targets · red ◌ = low confidence · ringed = best swap'
+                  : 'Center line = current ruleset · solid dot = confident · red ◌ = low confidence · ringed = best swap'
+              }
               controls={
                 <For each={DELTA_OPTIONS}>
                   {(opt) => (
@@ -588,17 +754,6 @@ export default function TunerPage() {
             />
             <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
           </section>
-
-          <ConfigDossier
-            record={rec()}
-            baseline={baselineRecord()}
-            detail={detailFor(rec().key)}
-            baselineDetail={detailFor(baselineRecord()?.key)}
-            onPin={togglePin}
-            wide
-          />
-
-          <TargetCurvesPanel detail={detailFor(rec().key)} plateNumber="#02" />
 
           <section class="plate">
             <PlateHeader
@@ -670,7 +825,7 @@ export default function TunerPage() {
               title={`${neighbors().length} tested single-rule swaps`}
               caption="Click any row to step · press Backspace to go back"
             />
-            <NeighborhoodTable edges={neighbors()} onSelect={selectKey} />
+            <NeighborhoodTable edges={neighbors()} originRecord={rec()} onSelect={selectKey} />
           </section>
         </div>
       )}

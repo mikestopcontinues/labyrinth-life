@@ -353,6 +353,41 @@ export function evalFeatureSparseForCell(
   };
 }
 
+/**
+ * Computes `(1/5) * sum_{p=2..6} evalFeatureSparseForCell(spec, ax, p, targetsByP[p])`,
+ * matching Rust's `eval_feature_sparse_avg` for `players = 0` (`aud:*`) models so nonlinear
+ * RBF basis columns are averaged across all 5 player counts rather than evaluated at `mean(T_p)`.
+ */
+export function evalFeatureSparseAvg(
+  spec: FeaturePlanSpec,
+  ax: ConfigAxes,
+  targetsByP: Readonly<Record<number, number>>,
+): SparseRow {
+  const accum = new Map<number, number>();
+  for (const p of PLAYERS) {
+    const tP = targetsByP[p] ?? CANON_TARGET_BY_P[p] ?? 18;
+    const row = evalFeatureSparseForCell(spec, ax, p, tP);
+    for (let i = 0; i < row.idx.length; i++) {
+      const col = row.idx[i]!;
+      accum.set(col, (accum.get(col) ?? 0) + row.val[i]! / 5);
+    }
+  }
+  const cols = [...accum.keys()].toSorted((a, b) => a - b);
+  const idxArr: number[] = [];
+  const valArr: number[] = [];
+  for (const col of cols) {
+    const v = accum.get(col)!;
+    if (Math.abs(v) > 1e-12) {
+      idxArr.push(col);
+      valArr.push(v);
+    }
+  }
+  return {
+    idx: Uint8Array.from(idxArr),
+    val: Float64Array.from(valArr),
+  };
+}
+
 export function evalFeatureSparse(
   spec: FeaturePlanSpec,
   ax: ConfigAxes,
@@ -966,29 +1001,33 @@ function emptyMetricRecord(): Record<CellMetricKey, number> {
 }
 
 function buildConfigLabel(parsed: ParsedConfigKey): string {
-  const { axes, targetsByP } = parsed;
+  const { axes, targetsByP, targetSeg } = parsed;
   const sanc =
     axes.sanctuary_slot === 'none'
       ? 'Sanc:none'
       : `Sanc:${axes.sanctuary_slot}/${axes.sanctuary_mode}`;
   const kh = axes.know_how_override ? ` · KH:${axes.know_how_override}` : '';
   const deck = axes.deck_exhaustion ? ` · ${axes.deck_exhaustion}` : '';
-  const tStr = `[2p${targetsByP[2]}-3p${targetsByP[3]}-4p${targetsByP[4]}-5p${targetsByP[5]}-6p${targetsByP[6]}]`;
+  const tStr =
+    targetSeg === 'opt'
+      ? `· T* ${targetsByP[2]}/${targetsByP[3]}/${targetsByP[4]}/${targetsByP[5]}/${targetsByP[6]}`
+      : `[2p${targetsByP[2]}-3p${targetsByP[3]}-4p${targetsByP[4]}-5p${targetsByP[5]}-6p${targetsByP[6]}]`;
   return `${axes.board} · ${axes.turn_order} · ${axes.hazards} · ${axes.void_rule} · ${axes.hazard_move} · Luck:${axes.luck} · ${sanc}${kh} · Cmd:${axes.command}${deck} ${tStr}`;
 }
 
-function solveMonotonicSchedule(
+function curvePointUtility(pt: TargetCurvePoint): number {
+  return pt.jointP - (pt.pOk < 0.5 ? 25 * (0.5 - pt.pOk) : 0);
+}
+
+function solveMonotonicDirection(
   curvesByIdx: readonly (readonly TargetCurvePoint[])[],
   targets: readonly number[],
-): [number, number, number, number, number] {
+  direction: 'non-increasing' | 'non-decreasing',
+): { readonly score: number; readonly schedule: [number, number, number, number, number] } {
   const m = targets.length;
-  if (m === 0) return [24, 20, 18, 16, 15];
-  // DP over pIdx = 0..4 (2P..6P) requiring target[0] >= target[1] >= ... >= target[4]
   const scoreAt = (pIdx: number, tIdx: number): number => {
     const pt = curvesByIdx[pIdx]?.[tIdx];
-    if (!pt) return -1e9;
-    // Slight preference for passing gates when picking the rulebook schedule
-    return pt.jointP + (pt.pOk >= 0.5 ? 0 : -15);
+    return pt ? curvePointUtility(pt) : -1e9;
   };
 
   let prevDp = Array.from({ length: m }, (_, ti) => scoreAt(0, ti));
@@ -997,16 +1036,29 @@ function solveMonotonicSchedule(
   for (let pIdx = 1; pIdx < 5; pIdx++) {
     const curDp = Array.from({ length: m }, () => -1e12);
     const curBack = Array.from({ length: m }, () => 0);
-    // For non-increasing: previous index prevTi >= curTi
     let bestPrevVal = -1e12;
-    let bestPrevIdx = m - 1;
-    for (let ti = m - 1; ti >= 0; ti--) {
-      if (prevDp[ti]! > bestPrevVal) {
-        bestPrevVal = prevDp[ti]!;
-        bestPrevIdx = ti;
+    let bestPrevIdx = direction === 'non-increasing' ? m - 1 : 0;
+
+    if (direction === 'non-increasing') {
+      // prevTi >= curTi (T_2 >= T_3 >= ... >= T_6)
+      for (let ti = m - 1; ti >= 0; ti--) {
+        if (prevDp[ti]! > bestPrevVal) {
+          bestPrevVal = prevDp[ti]!;
+          bestPrevIdx = ti;
+        }
+        curDp[ti] = bestPrevVal + scoreAt(pIdx, ti);
+        curBack[ti] = bestPrevIdx;
       }
-      curDp[ti] = bestPrevVal + scoreAt(pIdx, ti);
-      curBack[ti] = bestPrevIdx;
+    } else {
+      // prevTi <= curTi (T_2 <= T_3 <= ... <= T_6)
+      for (let ti = 0; ti < m; ti++) {
+        if (prevDp[ti]! > bestPrevVal) {
+          bestPrevVal = prevDp[ti]!;
+          bestPrevIdx = ti;
+        }
+        curDp[ti] = bestPrevVal + scoreAt(pIdx, ti);
+        curBack[ti] = bestPrevIdx;
+      }
     }
     prevDp = curDp;
     backPtr.push(curBack);
@@ -1027,13 +1079,30 @@ function solveMonotonicSchedule(
     chosenIdx[pIdx] = cur;
     cur = backPtr[pIdx]?.[cur] ?? cur;
   }
-  return [
-    targets[chosenIdx[0]!]!,
-    targets[chosenIdx[1]!]!,
-    targets[chosenIdx[2]!]!,
-    targets[chosenIdx[3]!]!,
-    targets[chosenIdx[4]!]!,
-  ];
+  return {
+    score: bestEndVal,
+    schedule: [
+      targets[chosenIdx[0]!]!,
+      targets[chosenIdx[1]!]!,
+      targets[chosenIdx[2]!]!,
+      targets[chosenIdx[3]!]!,
+      targets[chosenIdx[4]!]!,
+    ],
+  };
+}
+
+/**
+ * Picks the highest-scoring globally monotonic rulebook schedule across 2P..6P,
+ * allowing EITHER non-increasing (T_2 >= ... >= T_6) OR non-decreasing (T_2 <= ... <= T_6).
+ */
+function solveMonotonicSchedule(
+  curvesByIdx: readonly (readonly TargetCurvePoint[])[],
+  targets: readonly number[],
+): [number, number, number, number, number] {
+  if (targets.length === 0) return [24, 20, 18, 16, 15];
+  const dec = solveMonotonicDirection(curvesByIdx, targets, 'non-increasing');
+  const inc = solveMonotonicDirection(curvesByIdx, targets, 'non-decreasing');
+  return inc.score > dec.score + 1e-6 ? inc.schedule : dec.schedule;
 }
 
 export interface SynthesizedTargetsResult {
@@ -1068,20 +1137,18 @@ export function synthesizeTargetCurvesAndOpt(
   const targets: number[] = [];
   for (let t = tMin; t <= tMax; t++) targets.push(t);
 
-  const baseAudRow = evalFeatureSparseForCell(
-    ctx.featurePlan,
-    ax,
-    0,
-    ctx.featurePlan.contTargetCenter,
-  );
+  const canonTargetsByP: Record<number, number> = { 2: 24, 3: 20, 4: 18, 5: 16, 6: 15 };
+  const baseAudRow = evalFeatureSparseAvg(ctx.featurePlan, ax, canonTargetsByP);
   const baseCoalition = clamp(
     predictModelMean(ctx.models.get(modelMapKey(0, 'aud:coalition')), baseAudRow, 7.5),
     3.0,
     9.5,
   );
 
-  const S = 16;
-  const randn = makeNormalSampler(hashSeed(`${seedKey}:target-curves`));
+  // Strip trailing target segment so CRN noise depends solely on (ruleOnlyKey, p)
+  const ruleOnlyKey = seedKey.split('|').slice(0, 11).join('|');
+  const S = 24;
+  const M = METRIC_KEYS.length;
   const curvesByIdx: TargetCurvePoint[][] = [];
   const optimal: number[] = [];
   const atBounds: boolean[] = [];
@@ -1090,6 +1157,11 @@ export function synthesizeTargetCurvesAndOpt(
     const p = PLAYERS[pIdx]!;
     const canonT = CANON_TARGET_BY_P[p] ?? 18;
     const gP = ctx.bggGradByP[p];
+
+    // Pre-sample S x M Common Random Numbers once per (ruleOnlyKey, p) and reuse across all t
+    const randn = makeNormalSampler(hashSeed(`${ruleOnlyKey}:p${p}:crn`));
+    const crnZ = new Float64Array(S * M);
+    for (let i = 0; i < crnZ.length; i++) crnZ[i] = randn();
 
     // Predict canonical baseline metrics for delta-based BGG adjustment along target curve
     const canonRow = evalFeatureSparseForCell(ctx.featurePlan, ax, p, canonT);
@@ -1126,9 +1198,11 @@ export function synthesizeTargetCurvesAndOpt(
       const tmp = { ...postMean };
 
       for (let s = 0; s < S; s++) {
-        for (const mk of METRIC_KEYS) {
+        const zOffset = s * M;
+        for (let mIdx = 0; mIdx < M; mIdx++) {
+          const mk = METRIC_KEYS[mIdx]!;
           const [lo, hi] = METRIC_BOUNDS[mk];
-          tmp[mk] = clamp(postMean[mk] + postSd[mk] * randn(), lo, hi);
+          tmp[mk] = clamp(postMean[mk] + postSd[mk] * crnZ[zOffset + mIdx]!, lo, hi);
         }
         const sc = scoreCellAi(tmp, p);
         pmDraws[s] = sc.pm;
@@ -1164,11 +1238,12 @@ export function synthesizeTargetCurvesAndOpt(
         target: t,
         n: 0,
         isOpt: false,
-        pm: round2(pointAi.pm),
+        pm: round2(pmMean),
         se: round2(Math.sqrt(pmVar)),
         ci90Lo: round2(quantile(pmDraws, 0.05)),
         ci90Hi: round2(quantile(pmDraws, 0.95)),
         turns: round2(postMean.turns),
+        p95: Math.round(postMean.p95),
         sdPct: round2(postMean.sd_plus_draw * 100),
         skill: round2(pointAi.sk),
         pacing: round2(pointAi.pc),
@@ -1176,20 +1251,22 @@ export function synthesizeTargetCurvesAndOpt(
         fairness: round2(pointAi.fr),
         lossPct: round2(postMean.unclamp_loss * 100),
         pOk: round3(okCount / S),
+        bggDelta: round4(bggDelta),
         jointP,
       });
     }
 
-    const passing = pts.filter((pt) => pt.pOk >= 0.5);
-    const pool = passing.length > 0 ? passing : pts;
-    let bestPt = pool[0]!;
-    for (const pt of pool) {
+    let bestPt = pts[0]!;
+    let bestUtil = curvePointUtility(bestPt);
+    for (const pt of pts) {
+      const util = curvePointUtility(pt);
       if (
-        pt.jointP > bestPt.jointP + 1e-6 ||
-        (Math.abs(pt.jointP - bestPt.jointP) <= 1e-6 &&
+        util > bestUtil + 1e-6 ||
+        (Math.abs(util - bestUtil) <= 1e-6 &&
           Math.abs(pt.target - canonT) < Math.abs(bestPt.target - canonT))
       ) {
         bestPt = pt;
+        bestUtil = util;
       }
     }
 
@@ -1243,16 +1320,8 @@ export function scoreConfigOnDemand(
     }
   }
 
-  const meanEffectiveTarget =
-    ((effectiveTargetsByP[2] ?? 24) +
-      (effectiveTargetsByP[3] ?? 20) +
-      (effectiveTargetsByP[4] ?? 18) +
-      (effectiveTargetsByP[5] ?? 16) +
-      (effectiveTargetsByP[6] ?? 15)) /
-    5;
-
   const audRow = isV2
-    ? evalFeatureSparseForCell(ctx.featurePlan, parsed.axes, 0, meanEffectiveTarget)
+    ? evalFeatureSparseAvg(ctx.featurePlan, parsed.axes, effectiveTargetsByP)
     : evalFeatureSparse(ctx.featurePlan, parsed.axes, effectiveTargetsByP, parsed.ladderId);
 
   const S = 32;
@@ -1312,11 +1381,13 @@ export function scoreConfigOnDemand(
     bggDeltaByP.set(p, bggDraws);
     okDrawsByP.set(p, okDraws);
 
+    const cellPmMean = pmDraws.reduce((acc, x) => acc + x, 0) / S;
+
     cells.push({
       p,
       t: targetP,
       n: 0,
-      pm: round2(pointAi.pm),
+      pm: round2(cellPmMean),
       sk: round2(pointAi.sk),
       pc: round2(pointAi.pc),
       ar: round2(pointAi.ar),
@@ -1472,6 +1543,7 @@ export function scoreConfigOnDemand(
       minCellN: 0,
       maxCellN: 0,
       totalGames: 0,
+      ...(synthV2 ? { targetOpt: synthV2.targetOpt } : {}),
     },
   };
 

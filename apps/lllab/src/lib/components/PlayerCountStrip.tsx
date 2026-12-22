@@ -2,6 +2,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { verdictLabel } from '~/lib/domain/cohorts';
 import { PLAYER_COUNT_COLORS } from '~/lib/domain/ruleset';
 import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
+import { getRecordTargetOpt, type TargetOverrideMap } from '~/lib/domain/targetOverrides';
 import styles from './PlayerCountStrip.module.css';
 
 export interface PlayerCountStripProps {
@@ -9,6 +10,7 @@ export interface PlayerCountStripProps {
   baseline?: JointRecord | null;
   detail?: JointConfigDetail | null;
   baselineDetail?: JointConfigDetail | null;
+  targetOverrides?: TargetOverrideMap;
 }
 
 export function PlayerCountStrip(props: PlayerCountStripProps) {
@@ -19,11 +21,18 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
   const playerCounts = createMemo(() => pollRows().map((r) => r.p));
   const cellByP = createMemo(() => new Map(cells().map((c) => [c.p, c])));
   const baseCellByP = createMemo(() => new Map(baseCells().map((c) => [c.p, c])));
+  const targetOpt = createMemo(() => getRecordTargetOpt(props.record, props.detail));
+  const baseTargetOpt = createMemo(() =>
+    props.baseline ? getRecordTargetOpt(props.baseline, props.baselineDetail) : null,
+  );
 
   return (
     <div class={styles.pstrip}>
       <div class={styles.pstripHead}>
         <span>Count</span>
+        <span class="num" title="Point target for this player count">
+          Pts
+        </span>
         <span>BGG Poll (Best / Rec / Not)</span>
         <span class="num">Time</span>
         <span class="num">Wait</span>
@@ -35,6 +44,24 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
           const row = createMemo(() => pollByP().get(p));
           const cell = () => cellByP().get(p);
           const bcell = () => baseCellByP().get(p);
+          const pIdx = () => p - 2;
+          const targetPts = () => {
+            const c = cell();
+            if (c) return c.t;
+            return targetOpt()?.optimal[pIdx()];
+          };
+          const baseTargetPts = () => {
+            const bc = bcell();
+            if (bc) return bc.t;
+            return baseTargetOpt()?.optimal[pIdx()];
+          };
+          const targetDelta = () => {
+            const t = targetPts();
+            const bt = baseTargetPts();
+            return t !== undefined && bt !== undefined && t !== bt ? t - bt : null;
+          };
+          const isOverridden = () => props.targetOverrides?.[p] !== undefined;
+          const isAtBound = () => Boolean(targetOpt()?.atBounds[pIdx()]);
           const delta = () => {
             const c = cell();
             const b = bcell();
@@ -52,6 +79,36 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
                     <span class="mono">{p}P</span>
                     <span class={styles.verdict}>{verdictLabel(r().verdict)}</span>
                   </div>
+
+                  <span
+                    class={`num mono ${styles.small} ${isOverridden() ? styles.targetOverridden : ''}`}
+                    title={
+                      isOverridden()
+                        ? `Custom override target for ${p}P`
+                        : isAtBound()
+                          ? `Optimal target for ${p}P hit search range edge`
+                          : `Point target for ${p}P`
+                    }
+                  >
+                    <Show
+                      when={targetPts() !== undefined}
+                      fallback={<span class={styles.muted}>—</span>}
+                    >
+                      {targetPts()}
+                      <Show when={isAtBound()}>
+                        <span class={styles.boundFlag} aria-label="At search bound">
+                          !
+                        </span>
+                      </Show>
+                      <Show when={targetDelta() !== null}>
+                        <span class={styles.tDelta}>
+                          {targetDelta()! > 0
+                            ? `+${targetDelta()!}`
+                            : `−${Math.abs(targetDelta()!)}`}
+                        </span>
+                      </Show>
+                    </Show>
+                  </span>
 
                   <div
                     class={styles.pollBar}

@@ -50,6 +50,57 @@ export const AiMetricsSchema = v.object({
 
 export type AiMetrics = v.InferOutput<typeof AiMetricsSchema>;
 
+export const TargetOptSchema = v.object({
+  optimal: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
+  monotonic: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
+  atBounds: v.tuple([v.boolean(), v.boolean(), v.boolean(), v.boolean(), v.boolean()]),
+  range: v.tuple([v.number(), v.number()]),
+});
+
+export type TargetOpt = v.InferOutput<typeof TargetOptSchema>;
+
+export const TargetCurvePointSchema = v.object({
+  players: v.number(),
+  target: v.number(),
+  n: v.number(),
+  isOpt: v.boolean(),
+  pm: v.number(),
+  se: v.number(),
+  ci90Lo: v.number(),
+  ci90Hi: v.number(),
+  turns: v.number(),
+  p95: v.optional(v.number()),
+  sdPct: v.number(),
+  skill: v.number(),
+  pacing: v.number(),
+  arc: v.number(),
+  fairness: v.number(),
+  lossPct: v.number(),
+  pOk: v.number(),
+  bggDelta: v.optional(v.number()),
+  jointP: v.number(),
+});
+
+export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
+
+export const PriorityRequestSchema = v.object({
+  id: v.string(),
+  axes: AxesSchema,
+  players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
+  target: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(50)),
+  minGames: v.pipe(v.number(), v.integer(), v.minValue(4), v.maxValue(180)),
+  requestedAt: v.string(),
+});
+
+export type PriorityRequest = v.InferOutput<typeof PriorityRequestSchema>;
+
+export const PriorityRequestsFileSchema = v.object({
+  version: v.literal(1),
+  requests: v.array(PriorityRequestSchema),
+});
+
+export type PriorityRequestsFile = v.InferOutput<typeof PriorityRequestsFileSchema>;
+
 export const BayesRecordSchema = v.object({
   source: v.picklist(['surrogate', 'measured']),
   joint5Mean: v.number(),
@@ -66,6 +117,7 @@ export const BayesRecordSchema = v.object({
   minCellN: v.number(),
   maxCellN: v.number(),
   totalGames: v.number(),
+  targetOpt: v.optional(TargetOptSchema),
 });
 
 export type BayesRecord = v.InferOutput<typeof BayesRecordSchema>;
@@ -189,37 +241,6 @@ export const JointRecordSchema = v.object({
 });
 
 export type JointRecord = v.InferOutput<typeof JointRecordSchema>;
-
-export const TargetOptSchema = v.object({
-  optimal: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
-  monotonic: v.tuple([v.number(), v.number(), v.number(), v.number(), v.number()]),
-  atBounds: v.tuple([v.boolean(), v.boolean(), v.boolean(), v.boolean(), v.boolean()]),
-  range: v.tuple([v.number(), v.number()]),
-});
-
-export type TargetOpt = v.InferOutput<typeof TargetOptSchema>;
-
-export const TargetCurvePointSchema = v.object({
-  players: v.number(),
-  target: v.number(),
-  n: v.number(),
-  isOpt: v.boolean(),
-  pm: v.number(),
-  se: v.number(),
-  ci90Lo: v.number(),
-  ci90Hi: v.number(),
-  turns: v.number(),
-  sdPct: v.number(),
-  skill: v.number(),
-  pacing: v.number(),
-  arc: v.number(),
-  fairness: v.number(),
-  lossPct: v.number(),
-  pOk: v.number(),
-  jointP: v.number(),
-});
-
-export type TargetCurvePoint = v.InferOutput<typeof TargetCurvePointSchema>;
 
 export interface JointConfigDetail {
   readonly key: string;

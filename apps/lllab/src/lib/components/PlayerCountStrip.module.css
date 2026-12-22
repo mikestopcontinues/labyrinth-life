@@ -6,9 +6,9 @@
 .pstripHead,
 .pstripRow {
   display: grid;
-  grid-template-columns: 72px minmax(52px, 1fr) 30px 36px 86px;
+  grid-template-columns: 68px 46px minmax(44px, 1fr) 30px 34px 76px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 0;
   min-width: 0;
 }
@@ -82,6 +82,23 @@
   color: var(--ink-subtle);
 }
 
+.targetOverridden {
+  color: var(--accent-baseline);
+  font-weight: 700;
+}
+
+.boundFlag {
+  color: var(--accent-caution);
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.tDelta {
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  margin-left: 2px;
+}
+
 .pstripLegend {
   display: flex;
   gap: 12px;
@@ -107,11 +124,11 @@
 @media (max-width: 480px) {
   .pstripHead,
   .pstripRow {
-    grid-template-columns: 60px minmax(44px, 1fr) 28px 62px;
+    grid-template-columns: 58px 38px minmax(40px, 1fr) 28px 60px;
   }
 
-  .pstripHead span:nth-child(4),
-  .pstripRow > span:nth-child(4) {
+  .pstripHead span:nth-child(5),
+  .pstripRow > span:nth-child(5) {
     display: none;
   }
 }

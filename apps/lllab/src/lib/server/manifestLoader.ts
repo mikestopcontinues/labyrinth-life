@@ -200,7 +200,9 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   ];
   const tunerParts = [
     ...(sqlitePart ? [sqlitePart] : []),
-    ...pickRoot(new Set(['v7-joint-rules-audience.json', 'sweep-status.json'])),
+    ...pickRoot(
+      new Set(['v7-joint-rules-audience.json', 'sweep-status.json', 'priority-requests.json']),
+    ),
     ...pickAudience(TUNER_AUDIENCE_FILES),
   ];
   const loopsParts = pickRoot(new Set(['loops.json']));

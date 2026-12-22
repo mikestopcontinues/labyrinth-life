@@ -1,14 +1,27 @@
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { formatSigned } from '~/lib/domain/landscape';
-import type { JointConfigDetail, TargetCurvePoint } from '~/lib/domain/schemas';
+import type { JointConfigDetail, JointRecord, TargetCurvePoint } from '~/lib/domain/schemas';
+import {
+  monotonicDirectionLabel,
+  semanticPriorityCellKey,
+  type TargetOverrideMap,
+} from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
 import { PlateHeader } from './PlateHeader';
 import styles from './TargetCurvesPanel.module.css';
 
 export interface TargetCurvesPanelProps {
+  record: JointRecord;
   detail: JointConfigDetail | null | undefined;
+  overrides: TargetOverrideMap;
+  onChangeTarget: (players: number, target: number) => void;
+  onApplyMonotonic: () => void;
+  onResetOverrides: () => void;
+  pendingPriorityKeys?: ReadonlySet<string>;
+  requestingCellKey?: string | null;
+  onRequestGpuTest?: (players: number, target: number) => void;
   plateNumber?: string;
 }
 
@@ -64,18 +77,11 @@ function readCurveMetric(pt: TargetCurvePoint, metric: CurveMetricKey): number {
 
 export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   const [metric, setMetric] = createSignal<CurveMetricKey>('jointP');
-  const [overrides, setOverrides] = createSignal<Partial<Record<number, number>>>({});
-
-  // Reset manual overrides when switching to a different ruleset
-  createEffect(
-    () => props.detail?.key,
-    () => {
-      setOverrides({});
-    },
-  );
 
   const curves = createMemo(() => props.detail?.targetCurves ?? []);
-  const targetOpt = createMemo(() => props.detail?.targetOpt ?? null);
+  const targetOpt = createMemo(
+    () => props.detail?.targetOpt ?? props.record.bayes?.targetOpt ?? null,
+  );
 
   const byPlayer = createMemo(() => {
     const map = new Map<number, TargetCurvePoint[]>();
@@ -107,7 +113,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   const inspectedTargetByPlayer = createMemo(() => {
-    const ov = overrides();
+    const ov = props.overrides;
     const out = new Map<number, number>();
     for (const p of PLAYERS) {
       const custom = ov[p];
@@ -122,7 +128,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   const hasAnyOverride = createMemo(() => {
-    const ov = overrides();
+    const ov = props.overrides;
     for (const p of PLAYERS) {
       const custom = ov[p];
       const optPt = optPointByPlayer().get(p);
@@ -152,6 +158,26 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     return opt.optimal.some((t, i) => t !== opt.monotonic[i]);
   });
 
+  const monotonicJointDelta = createMemo(() => {
+    const opt = targetOpt();
+    if (!opt || !monotonicDiffers()) return null;
+    let optSum = 0;
+    let monoSum = 0;
+    let count = 0;
+    for (let i = 0; i < PLAYERS.length; i++) {
+      const p = PLAYERS[i]!;
+      const pts = byPlayer().get(p) ?? [];
+      const optPt = optPointByPlayer().get(p);
+      const monoPt = pts.find((pt) => pt.target === opt.monotonic[i]);
+      if (optPt && monoPt) {
+        optSum += optPt.jointP;
+        monoSum += monoPt.jointP;
+        count += 1;
+      }
+    }
+    return count > 0 ? (monoSum - optSum) / count : null;
+  });
+
   const overrideJointDelta = createMemo(() => {
     if (!hasAnyOverride()) return null;
     let optSum = 0;
@@ -171,19 +197,6 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     return count > 0 ? (curSum - optSum) / count : null;
   });
 
-  function setPlayerTarget(p: number, nextTarget: number) {
-    const optPt = optPointByPlayer().get(p);
-    setOverrides((prev) => {
-      const next = { ...prev };
-      if (optPt && optPt.target === nextTarget) {
-        delete next[p];
-      } else {
-        next[p] = nextTarget;
-      }
-      return next;
-    });
-  }
-
   function stepPlayerTarget(p: number, delta: number) {
     const pts = byPlayer().get(p) ?? [];
     if (pts.length === 0) return;
@@ -191,19 +204,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     const curIdx = pts.findIndex((pt) => pt.target === curT);
     const nextIdx = Math.max(0, Math.min(pts.length - 1, (curIdx >= 0 ? curIdx : 0) + delta));
     const nextPt = pts[nextIdx];
-    if (nextPt) setPlayerTarget(p, nextPt.target);
-  }
-
-  function applyMonotonicSchedule() {
-    const opt = targetOpt();
-    if (!opt) return;
-    const next: Partial<Record<number, number>> = {};
-    for (let i = 0; i < PLAYERS.length; i++) {
-      const p = PLAYERS[i]!;
-      const mT = opt.monotonic[i]!;
-      if (mT !== opt.optimal[i]) next[p] = mT;
-    }
-    setOverrides(next);
+    if (nextPt) props.onChangeTarget(p, nextPt.target);
   }
 
   const metricMeta = createMemo(
@@ -287,11 +288,12 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
           if (!pt) return '';
           const badge = pt.isOpt ? ' · <strong>Optimal T*</strong>' : '';
           const src = pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction';
+          const p95Bit = pt.p95 !== undefined ? ` · P95 ${Math.round(pt.p95)}` : '';
           return [
             `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${pt.target} pts${badge}</div>`,
             `<div>Joint Score: <strong>${pt.jointP.toFixed(2)}</strong></div>`,
             `<div>AI Score: <strong>${pt.pm.toFixed(1)}</strong> ±${pt.se.toFixed(1)} <span style="color:#666">(90% ${pt.ci90Lo.toFixed(1)}–${pt.ci90Hi.toFixed(1)})</span></div>`,
-            `<div>Turns: <strong>${pt.turns.toFixed(1)}</strong> · Tiebreak: ${pt.sdPct.toFixed(1)}% · Setbacks: ${pt.lossPct.toFixed(1)}%</div>`,
+            `<div>Turns: <strong>${pt.turns.toFixed(1)}</strong>${p95Bit} · Tiebreak: ${pt.sdPct.toFixed(1)}% · Setbacks: ${pt.lossPct.toFixed(1)}%</div>`,
             `<div style="color:#555;margin-top:3px">Pass odds ${(pt.pOk * 100).toFixed(0)}% · ${src}</div>`,
           ].join('');
         },
@@ -330,17 +332,21 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     const p = Number(val[2]);
     const t = Number(val[3]);
     if (Number.isInteger(p) && Number.isInteger(t)) {
-      setPlayerTarget(p, t);
+      props.onChangeTarget(p, t);
     }
   }
 
   return (
     <Show when={curves().length > 0}>
-      <section class="plate" aria-label="Per-player-count point target curves">
+      <section
+        id="tuner-target-curves"
+        class="plate"
+        aria-label="Per-player-count point target curves"
+      >
         <PlateHeader
-          number={props.plateNumber ?? '#02'}
+          number={props.plateNumber ?? '#01'}
           title="Point target response curves by player count (2P–6P)"
-          caption="Solid markers = measured games · hollow = surrogate · large dot = optimal T* · click any point or step below to inspect overrides"
+          caption="Solid markers = measured games · hollow = predicted · large dot = optimal T* · stepping any player count updates the dossier above live"
           controls={
             <For each={METRIC_OPTIONS}>
               {(opt) => (
@@ -370,7 +376,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                   </div>
 
                   <div class={styles.pillGroup}>
-                    <span class="eyebrow">Rulebook (T₂ ≥ … ≥ T₆)</span>
+                    <span class="eyebrow">
+                      Monotonic ({monotonicDirectionLabel(opt().monotonic)})
+                    </span>
                     <span class={`mono ${styles.vecVal}`}>
                       {monotonicDiffers() ? opt().monotonic.join(' / ') : 'Matches optimal'}
                     </span>
@@ -378,10 +386,14 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                       <button
                         type="button"
                         class="btn"
-                        onClick={applyMonotonicSchedule}
-                        title="Preview the best non-increasing rulebook target schedule across 2P–6P"
+                        onClick={() => props.onApplyMonotonic()}
+                        title="Apply the highest-scoring monotonic rulebook target schedule (either non-increasing or non-decreasing)"
                       >
-                        Inspect monotonic
+                        Apply monotonic
+                        <Show when={monotonicJointDelta() !== null}>
+                          {' '}
+                          ({formatSigned(monotonicJointDelta()!, 2)})
+                        </Show>
                       </button>
                     </Show>
                   </div>
@@ -401,7 +413,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
             <Show when={hasAnyOverride()}>
               <div class={styles.overrideBanner}>
                 <span class="mono">
-                  Inspecting override
+                  Override active
                   <Show when={overrideJointDelta() !== null}>
                     {' '}
                     (Δ Joint{' '}
@@ -411,7 +423,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     )
                   </Show>
                 </span>
-                <button type="button" class="btn" onClick={() => setOverrides({})}>
+                <button type="button" class="btn" onClick={() => props.onResetOverrides()}>
                   Reset to T*
                 </button>
               </div>
@@ -457,6 +469,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                   return Boolean(o && curT() !== o.target);
                 };
                 const atBound = () => Boolean(targetOpt()?.atBounds[pIdx()]);
+                const cellQueueKey = () => semanticPriorityCellKey(props.record.axes, p, curT());
+                const isQueued = () => Boolean(props.pendingPriorityKeys?.has(cellQueueKey()));
+                const isRequesting = () => props.requestingCellKey === cellQueueKey();
 
                 return (
                   <div class={cx(styles.pCard, isOverridden() && styles.pCardOverridden)}>
@@ -511,59 +526,87 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                         const dPm = () => (optPt() ? pt().pm - optPt()!.pm : 0);
                         const dTurns = () => (optPt() ? pt().turns - optPt()!.turns : 0);
                         return (
-                          <dl class={styles.statList}>
-                            <div class={styles.statRow}>
-                              <dt>Joint</dt>
-                              <dd class="mono">
-                                <strong>{pt().jointP.toFixed(2)}</strong>
-                                <Show when={isOverridden() && Math.abs(dJoint()) >= 0.01}>
-                                  {' '}
-                                  <span class={dJoint() >= 0 ? 'delta-pos' : 'delta-neg'}>
-                                    {formatSigned(dJoint(), 2)}
+                          <>
+                            <dl class={styles.statList}>
+                              <div class={styles.statRow}>
+                                <dt>Joint</dt>
+                                <dd class="mono">
+                                  <strong>{pt().jointP.toFixed(2)}</strong>
+                                  <Show when={isOverridden() && Math.abs(dJoint()) >= 0.01}>
+                                    {' '}
+                                    <span class={dJoint() >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                      {formatSigned(dJoint(), 2)}
+                                    </span>
+                                  </Show>
+                                </dd>
+                              </div>
+                              <div class={styles.statRow}>
+                                <dt>AI</dt>
+                                <dd class="mono">
+                                  {pt().pm.toFixed(1)}
+                                  <Show when={isOverridden() && Math.abs(dPm()) >= 0.05}>
+                                    {' '}
+                                    <span class={dPm() >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                      {formatSigned(dPm(), 1)}
+                                    </span>
+                                  </Show>
+                                </dd>
+                              </div>
+                              <div class={styles.statRow}>
+                                <dt>Turns</dt>
+                                <dd class="mono">
+                                  {pt().turns.toFixed(1)}
+                                  <Show when={isOverridden() && Math.abs(dTurns()) >= 0.1}>
+                                    {' '}
+                                    <span class="delta-flat">{formatSigned(dTurns(), 1)}</span>
+                                  </Show>
+                                </dd>
+                              </div>
+                              <div class={styles.statRow}>
+                                <dt>SD / Pass</dt>
+                                <dd class="mono">
+                                  {pt().sdPct.toFixed(1)}% · {(pt().pOk * 100).toFixed(0)}%
+                                </dd>
+                              </div>
+                              <div class={styles.statRow}>
+                                <dt>Sample</dt>
+                                <dd class="mono">
+                                  <Show when={pt().n === 0}>
+                                    <span class="low-conf-mark" aria-label="Surrogate prediction">
+                                      ◌
+                                    </span>{' '}
+                                  </Show>
+                                  {pt().n > 0 ? `${pt().n} games` : 'predicted'}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            <Show when={pt().n < 16 && props.onRequestGpuTest}>
+                              <div class={styles.gpuActionRow}>
+                                <Show
+                                  when={isQueued()}
+                                  fallback={
+                                    <button
+                                      type="button"
+                                      class={`btn ${styles.gpuBtn}`}
+                                      disabled={isRequesting()}
+                                      onClick={() => props.onRequestGpuTest?.(p, pt().target)}
+                                      title="Queue 16 real GPU games for this exact player count & point target (~15–25s)"
+                                    >
+                                      {isRequesting() ? 'Queueing…' : 'Test on GPU (16g)'}
+                                    </button>
+                                  }
+                                >
+                                  <span
+                                    class={`mark-tag mark-tag-select ${styles.gpuQueued}`}
+                                    title="Drained at the start of the next GPU batch (~15–25s)"
+                                  >
+                                    Queued for GPU…
                                   </span>
                                 </Show>
-                              </dd>
-                            </div>
-                            <div class={styles.statRow}>
-                              <dt>AI</dt>
-                              <dd class="mono">
-                                {pt().pm.toFixed(1)}
-                                <Show when={isOverridden() && Math.abs(dPm()) >= 0.05}>
-                                  {' '}
-                                  <span class={dPm() >= 0 ? 'delta-pos' : 'delta-neg'}>
-                                    {formatSigned(dPm(), 1)}
-                                  </span>
-                                </Show>
-                              </dd>
-                            </div>
-                            <div class={styles.statRow}>
-                              <dt>Turns</dt>
-                              <dd class="mono">
-                                {pt().turns.toFixed(1)}
-                                <Show when={isOverridden() && Math.abs(dTurns()) >= 0.1}>
-                                  {' '}
-                                  <span class="delta-flat">{formatSigned(dTurns(), 1)}</span>
-                                </Show>
-                              </dd>
-                            </div>
-                            <div class={styles.statRow}>
-                              <dt>SD / Pass</dt>
-                              <dd class="mono">
-                                {pt().sdPct.toFixed(1)}% · {(pt().pOk * 100).toFixed(0)}%
-                              </dd>
-                            </div>
-                            <div class={styles.statRow}>
-                              <dt>Sample</dt>
-                              <dd class="mono">
-                                <Show when={pt().n === 0}>
-                                  <span class="low-conf-mark" aria-label="Surrogate prediction">
-                                    ◌
-                                  </span>{' '}
-                                </Show>
-                                {pt().n > 0 ? `${pt().n} games` : 'predicted'}
-                              </dd>
-                            </div>
-                          </dl>
+                              </div>
+                            </Show>
+                          </>
                         );
                       }}
                     </Show>

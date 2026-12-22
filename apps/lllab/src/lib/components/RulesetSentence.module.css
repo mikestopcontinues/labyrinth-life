@@ -48,6 +48,89 @@
   color: var(--accent-select);
 }
 
+.clauseBtnOverridden {
+  background: var(--accent-baseline-soft);
+  border-color: var(--accent-baseline);
+  color: var(--accent-baseline);
+}
+
+.boundDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-caution);
+  display: inline-block;
+}
+
+.targetPopList {
+  display: grid;
+  gap: 5px;
+  padding: 4px 2px 8px;
+}
+
+.targetPopRow {
+  display: grid;
+  grid-template-columns: 78px 92px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.targetPopP {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.miniStepper {
+  display: grid;
+  grid-template-columns: 24px 1fr 24px;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.miniStepBtn {
+  height: 24px;
+  border: 0;
+  background: var(--surface-soft);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.miniStepBtn:hover:not(:disabled) {
+  background: var(--accent-select-soft);
+  color: var(--accent-select);
+}
+
+.miniStepBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.miniStepVal {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.targetPopMeta {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  text-align: right;
+}
+
+.targetPopActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .clausePre {
   font-family: var(--font-mono);
   font-weight: 500;

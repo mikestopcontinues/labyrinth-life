@@ -1,0 +1,379 @@
+import type {
+  ConfigAxes,
+  JointConfigDetail,
+  JointRecord,
+  PlayerCell,
+  TargetCurvePoint,
+  TargetOpt,
+} from './schemas';
+
+const PLAYERS = [2, 3, 4, 5, 6] as const;
+
+const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
+const round2 = (x: number): number => Math.round(x * 100) / 100;
+const round3 = (x: number): number => Math.round(x * 1000) / 1000;
+const avg = (arr: readonly number[]): number =>
+  arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+
+export type TargetOverrideMap = Partial<Record<number, number>>;
+
+export function getRecordTargetOpt(
+  record: JointRecord | null | undefined,
+  detail?: JointConfigDetail | null,
+): TargetOpt | null {
+  return detail?.targetOpt ?? record?.bayes?.targetOpt ?? null;
+}
+
+export function isDecoupledTargetRecord(
+  record: JointRecord | null | undefined,
+  detail?: JointConfigDetail | null,
+): boolean {
+  if (getRecordTargetOpt(record, detail)) return true;
+  return Boolean(record?.key.endsWith('|opt'));
+}
+
+export function formatTargetVector(targets: readonly number[], sep = '/'): string {
+  return targets.join(sep);
+}
+
+export function monotonicDirectionLabel(targets: readonly number[]): string {
+  if (targets.length < 2) return 'monotonic';
+  const first = targets[0]!;
+  const last = targets.at(-1)!;
+  if (first > last) return 'T₂ ≥ … ≥ T₆';
+  if (first < last) return 'T₂ ≤ … ≤ T₆';
+  return 'flat';
+}
+
+export function targetsEqual(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function formatTargetShift(
+  base: readonly number[],
+  cand: readonly number[],
+): {
+  readonly changed: boolean;
+  readonly deltas: readonly number[];
+  readonly compactDelta: string;
+} {
+  const deltas: number[] = [];
+  let changed = false;
+  for (let i = 0; i < Math.min(base.length, cand.length); i++) {
+    const d = cand[i]! - base[i]!;
+    if (d !== 0) changed = true;
+    deltas.push(d);
+  }
+  const compactDelta = deltas
+    .map((d) => (d > 0 ? `+${d}` : d < 0 ? `−${Math.abs(d)}` : '0'))
+    .join('/');
+  return { changed, deltas, compactDelta };
+}
+
+/**
+ * Strips trailing target summary suffix (`· T* 24/20/18/16/15` or `[2p24-...]`)
+ * when a table already renders a dedicated Targets column.
+ */
+export function stripTrailingTargetsFromLabel(label: string): string {
+  return label
+    .replace(/\s*·\s*T\*\s*\d+(?:\/\d+){4}\s*$/i, '')
+    .replace(/\s*\[2p\d+-3p\d+-4p\d+-5p\d+-6p\d+\]\s*$/i, '')
+    .trim();
+}
+
+export function parseTargetsParam(raw: string | undefined): TargetOverrideMap {
+  if (!raw) return {};
+  const parts = raw.split(',').map((s) => Number(s.trim()));
+  if (parts.length !== 5) return {};
+  const out: TargetOverrideMap = {};
+  for (let i = 0; i < PLAYERS.length; i++) {
+    const val = parts[i]!;
+    if (!Number.isInteger(val) || val < 3 || val > 50) return {};
+    out[PLAYERS[i]!] = val;
+  }
+  return out;
+}
+
+export function serializeTargetsParam(
+  overrides: TargetOverrideMap,
+  optTargets: readonly number[] | null | undefined,
+): string | undefined {
+  if (!optTargets || optTargets.length !== 5) return undefined;
+  let anyDiff = false;
+  const nums: number[] = [];
+  for (let i = 0; i < PLAYERS.length; i++) {
+    const p = PLAYERS[i]!;
+    const optT = optTargets[i]!;
+    const curT = overrides[p] ?? optT;
+    if (curT !== optT) anyDiff = true;
+    nums.push(curT);
+  }
+  return anyDiff ? nums.join(',') : undefined;
+}
+
+/**
+ * Canonical deduplication key matching Rules' `priority-requests.json` contract.
+ */
+export function semanticPriorityCellKey(axes: ConfigAxes, players: number, target: number): string {
+  return [
+    axes.board,
+    axes.turn_order,
+    axes.hazards,
+    axes.void_rule,
+    axes.hazard_move,
+    axes.luck,
+    axes.sanctuary_slot,
+    axes.sanctuary_mode,
+    axes.know_how_override ?? '',
+    axes.command,
+    axes.deck_exhaustion ?? 'reshuffle',
+    String(players),
+    String(target),
+  ].join('|');
+}
+
+function pointBggDelta(pt: TargetCurvePoint): number {
+  if (pt.bggDelta !== undefined) return pt.bggDelta;
+  // Exact inverse of joint_p = 0.55 * pm + 0.45 * ((7.4 + bggDelta - 3.0) * 20)
+  return (pt.jointP - 0.55 * pt.pm) / 9 - 4.4;
+}
+
+export interface TargetOverrideSummary {
+  readonly dAi5: number;
+  readonly dBgg: number;
+  readonly dJoint5: number;
+  readonly dTurns: number;
+  readonly activeTargets: readonly [number, number, number, number, number];
+}
+
+export interface AppliedTargetOverrides {
+  readonly record: JointRecord;
+  readonly detail: JointConfigDetail | null;
+  readonly isOverridden: boolean;
+  readonly activeTargets: readonly [number, number, number, number, number] | null;
+  readonly overrideSummary: TargetOverrideSummary | null;
+}
+
+/**
+ * Live recomputes a ruleset's `JointRecord` and `JointConfigDetail` when the user
+ * overrides one or more player counts' point targets (`2P..6P`) on the Tuner.
+ */
+export function applyTargetOverrides(
+  record: JointRecord,
+  detail: JointConfigDetail | null | undefined,
+  overrides: TargetOverrideMap,
+): AppliedTargetOverrides {
+  const targetOpt = getRecordTargetOpt(record, detail);
+  const curves = detail?.targetCurves;
+
+  if (!curves || curves.length === 0) {
+    return {
+      record,
+      detail: detail ?? null,
+      isOverridden: false,
+      activeTargets: targetOpt ? targetOpt.optimal : null,
+      overrideSummary: null,
+    };
+  }
+
+  const byPlayer = new Map<number, TargetCurvePoint[]>();
+  for (const p of PLAYERS) byPlayer.set(p, []);
+  for (const pt of curves) {
+    byPlayer.get(pt.players)?.push(pt);
+  }
+
+  const optPts: TargetCurvePoint[] = [];
+  const curPts: TargetCurvePoint[] = [];
+  let anyDiff = false;
+
+  for (let i = 0; i < PLAYERS.length; i++) {
+    const p = PLAYERS[i]!;
+    const pts = byPlayer.get(p) ?? [];
+    const optTarget = targetOpt?.optimal[i];
+    const optPt =
+      (optTarget !== undefined ? pts.find((pt) => pt.target === optTarget) : undefined) ??
+      pts.find((pt) => pt.isOpt) ??
+      pts[0];
+    if (!optPt) {
+      return {
+        record,
+        detail: detail ?? null,
+        isOverridden: false,
+        activeTargets: targetOpt ? targetOpt.optimal : null,
+        overrideSummary: null,
+      };
+    }
+    const desired = overrides[p];
+    const curPt =
+      (desired !== undefined ? pts.find((pt) => pt.target === desired) : undefined) ?? optPt;
+    if (curPt.target !== optPt.target) anyDiff = true;
+    optPts.push(optPt);
+    curPts.push(curPt);
+  }
+
+  const activeTargets: [number, number, number, number, number] = [
+    curPts[0]!.target,
+    curPts[1]!.target,
+    curPts[2]!.target,
+    curPts[3]!.target,
+    curPts[4]!.target,
+  ];
+
+  if (!anyDiff) {
+    return {
+      record,
+      detail: detail ?? null,
+      isOverridden: false,
+      activeTargets,
+      overrideSummary: null,
+    };
+  }
+
+  const existingCellsByP = new Map((detail?.cells ?? record.cells).map((c) => [c.p, c]));
+  const nextCells: PlayerCell[] = curPts.map((pt) => {
+    const prev = existingCellsByP.get(pt.players);
+    return {
+      p: pt.players,
+      t: pt.target,
+      n: pt.n,
+      pm: round2(pt.pm),
+      sk: round2(pt.skill),
+      pc: round2(pt.pacing),
+      ar: round2(pt.arc),
+      fr: round2(pt.fairness),
+      tr: round2(pt.turns),
+      p95: Math.round(pt.p95 ?? prev?.p95 ?? pt.turns * 1.45),
+      sd: round2(pt.sdPct),
+      ls: round2(pt.lossPct),
+      vl: prev?.vl ?? 0,
+      de: prev?.de ?? 0,
+      ok: pt.pOk >= 0.5,
+      se: round2(pt.se),
+      ci90: [round2(pt.ci90Lo), round2(pt.ci90Hi)],
+      pOk: round3(pt.pOk),
+    };
+  });
+
+  const baseAi5 = record.ai.eb5 ?? record.ai.eb246;
+  const optPmAvg = avg(optPts.map((pt) => pt.pm));
+  const curPmAvg = avg(curPts.map((pt) => pt.pm));
+  const dAi5 = curPmAvg - optPmAvg;
+
+  const optPm246 = (optPts[0]!.pm + optPts[2]!.pm + optPts[4]!.pm) / 3;
+  const curPm246 = (curPts[0]!.pm + curPts[2]!.pm + curPts[4]!.pm) / 3;
+  const dAi246 = curPm246 - optPm246;
+
+  const dBgg = avg(curPts.map((pt, i) => pointBggDelta(pt) - pointBggDelta(optPts[i]!)));
+
+  const nextEb5 = round2(clamp(baseAi5 + dAi5, 0, 100));
+  const nextEb246 = round2(clamp(record.ai.eb246 + dAi246, 0, 100));
+  const nextRaw = round2(clamp(record.ai.raw + dAi5, 0, 100));
+
+  const nextCoalition = round3(clamp(record.audience.coalition + dBgg, 3.0, 9.5));
+  const nextBggNorm = round2(clamp((nextCoalition - 3.0) * 20, 0, 100));
+  const nextJointScore = round2(0.55 * nextEb246 + 0.45 * nextBggNorm);
+  const nextJoint5p = round2(0.55 * nextEb5 + 0.45 * nextBggNorm);
+  const baseJoint5p = record.jointScore5p ?? record.jointScore;
+
+  const optTurnsAvg = avg(optPts.map((pt) => pt.turns));
+  const curTurnsAvg = avg(curPts.map((pt) => pt.turns));
+  const dTurns = curTurnsAvg - optTurnsAvg;
+  const turnScale = optTurnsAvg > 1 ? curTurnsAvg / optTurnsAvg : 1;
+
+  const nextPoll = (detail?.poll ?? record.audience.poll).map((entry) => {
+    const idx = entry.p - 2;
+    if (idx < 0 || idx >= PLAYERS.length) return entry;
+    const oTurns = optPts[idx]!.turns;
+    const cTurns = curPts[idx]!.turns;
+    const ratio = oTurns > 1 ? cTurns / oTurns : 1;
+    return {
+      ...entry,
+      min: Math.max(8, Math.round(entry.min * ratio)),
+    };
+  });
+
+  const nextCohorts = (detail?.cohorts ?? record.audience.cohorts).map((c) => ({
+    ...c,
+    bgg: round3(clamp(c.bgg + dBgg, 3.0, 9.5)),
+  }));
+
+  const nextRecord: JointRecord = {
+    ...record,
+    okAll: nextCells.every((c) => c.ok),
+    ai: {
+      ...record.ai,
+      raw: nextRaw,
+      raw246: nextEb246,
+      eb246: nextEb246,
+      eb5: nextEb5,
+      skill: round2(avg(nextCells.map((c) => c.sk))),
+      pacing: round2(avg(nextCells.map((c) => c.pc))),
+      arc: round2(avg(nextCells.map((c) => c.ar))),
+      fairness: round2(avg(nextCells.map((c) => c.fr))),
+      turns: round2(curTurnsAvg),
+      p95: Math.round(avg(nextCells.map((c) => c.p95))),
+      sdPct: round2(avg(nextCells.map((c) => c.sd))),
+      lossPct: round2(avg(nextCells.map((c) => c.ls))),
+      avgN: Math.round(avg(nextCells.map((c) => c.n))),
+    },
+    audience: {
+      ...record.audience,
+      coalition: nextCoalition,
+      bggNorm100: nextBggNorm,
+      coreBgg: round3(clamp(record.audience.coreBgg + dBgg, 3.0, 9.5)),
+      addrBgg: round3(clamp(record.audience.addrBgg + dBgg, 3.0, 9.5)),
+      buyerBgg: round3(clamp(record.audience.buyerBgg + dBgg, 3.0, 9.5)),
+      strategy24p: round3(clamp(record.audience.strategy24p + dBgg, 3.0, 9.5)),
+      social46p: round3(clamp(record.audience.social46p + dBgg, 3.0, 9.5)),
+      playTimeMin: Math.max(10, Math.round(record.audience.playTimeMin * turnScale)),
+      ...(record.audience.cqrBgg !== undefined
+        ? { cqrBgg: round3(clamp(record.audience.cqrBgg + dBgg, 3.0, 9.5)) }
+        : {}),
+      ...(record.audience.cqr80 !== undefined
+        ? {
+            cqr80: [
+              round3(clamp(record.audience.cqr80[0] + dBgg, 3.0, 9.5)),
+              round3(clamp(record.audience.cqr80[1] + dBgg, 3.0, 9.5)),
+            ] as [number, number],
+          }
+        : {}),
+      ...(record.audience.cqr90 !== undefined
+        ? {
+            cqr90: [
+              round3(clamp(record.audience.cqr90[0] + dBgg, 3.0, 9.5)),
+              round3(clamp(record.audience.cqr90[1] + dBgg, 3.0, 9.5)),
+            ] as [number, number],
+          }
+        : {}),
+    },
+    jointScore: nextJointScore,
+    jointScore5p: nextJoint5p,
+  };
+
+  const nextDetail: JointConfigDetail | null = detail
+    ? {
+        ...detail,
+        cells: nextCells,
+        cohorts: nextCohorts,
+        poll: nextPoll,
+      }
+    : null;
+
+  return {
+    record: nextRecord,
+    detail: nextDetail,
+    isOverridden: true,
+    activeTargets,
+    overrideSummary: {
+      dAi5: round2(dAi5),
+      dBgg: round3(dBgg),
+      dJoint5: round2(nextJoint5p - baseJoint5p),
+      dTurns: round2(dTurns),
+      activeTargets,
+    },
+  };
+}

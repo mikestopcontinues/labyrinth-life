@@ -13,6 +13,7 @@ import {
 } from '~/lib/domain/landscape';
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
+import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
 import styles from './ParetoScatter.module.css';
 
@@ -219,8 +220,13 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec.okAll) flags.push('failed check');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
           const has5p = hasFull5PlayerCounts(rec);
+          const tOpt = rec.bayes?.targetOpt;
+          const titleLabel = tOpt ? stripTrailingTargetsFromLabel(rec.label) : rec.label;
           return [
-            `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${rec.label}</div>`,
+            `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${titleLabel}</div>`,
+            tOpt
+              ? `Targets (2P–6P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
+              : '',
             `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
             has5p
               ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`

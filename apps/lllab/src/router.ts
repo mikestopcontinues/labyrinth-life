@@ -55,6 +55,7 @@ const TunerSearchSchema = v.object({
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
   turn: v.optional(v.picklist(['all', 'choice', 'play-move-power', 'move-first'])),
   minN: v.optional(v.string()),
+  targets: v.optional(v.string()),
 });
 
 const SimsSearchSchema = v.object({

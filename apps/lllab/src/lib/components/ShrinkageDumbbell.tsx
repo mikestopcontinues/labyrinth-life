@@ -1,6 +1,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
+import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
 import styles from './ShrinkageDumbbell.module.css';
 
 export interface ShrinkageDumbbellProps {
@@ -49,10 +50,22 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
               onClick={() => props.onSelect(r.key)}
             >
               <div class={styles.dbLabel}>
-                <span class={styles.dbTitle}>{r.label}</span>
+                <span class={styles.dbTitle}>
+                  {r.bayes?.targetOpt ? stripTrailingTargetsFromLabel(r.label) : r.label}
+                </span>
                 <span class={styles.dbFlags}>
                   <Show when={entry.isGlobal} fallback={<span class="mark-tag">Peak</span>}>
                     <span class="mark-tag mark-tag-select">Global</span>
+                  </Show>
+                  <Show when={r.bayes?.targetOpt}>
+                    {(opt) => (
+                      <span
+                        class={cx('mark-tag', opt().atBounds.some(Boolean) && 'mark-tag-caution')}
+                        title={`Optimal 2P–6P point targets over ${opt().range[0]}–${opt().range[1]} pts`}
+                      >
+                        T* {formatTargetVector(opt().optimal)}
+                      </span>
+                    )}
                   </Show>
                   <Show when={r.tags.length > 0}>
                     <span class={`${styles.tagTxt} mono`}>{r.tags.join(' ')}</span>
