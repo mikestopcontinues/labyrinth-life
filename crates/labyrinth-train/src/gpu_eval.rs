@@ -1,7 +1,7 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::metal_eval::{
-    ACT_K_PAD, METAL_MAX_B, METAL_MAX_T, MetalF16SlabSlice, MetalFastNetEngine, MetalInFlight,
-    MetalLeafInput, RULE_K_PAD, STATE_K_PAD, pack_f32_to_f16_sat_padded,
+    ACT_K_PAD, METAL_MAX_B, METAL_MAX_T, MetalF16SlabSlice, MetalFastNetEngine, MetalFlatOutputs,
+    MetalInFlight, MetalLeafInput, STATE_K_PAD, pack_f32_to_f16_sat_padded,
 };
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use burn::prelude::*;
@@ -11,7 +11,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use labyrinth_ai::encoder::{MAX_CANDIDATE_ACTIONS, RULE_DIM};
+use labyrinth_ai::encoder::MAX_CANDIDATE_ACTIONS;
 use labyrinth_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use labyrinth_ai::mcts::{AsyncLeafEvaluator, EvalOutput};
 use std::collections::VecDeque;
@@ -96,9 +96,48 @@ struct LeafItem {
     player_count: usize,
 }
 
+enum ReplyPayload {
+    Vec(Vec<RawEvalOutput>),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Flat(MetalFlatOutputs),
+}
+
+impl ReplyPayload {
+    fn into_eval_outputs(self) -> Vec<EvalOutput> {
+        match self {
+            Self::Vec(outputs) => outputs
+                .into_iter()
+                .map(|(ego_v, logits)| {
+                    let priors = softmax_in_place(&logits);
+                    (ego_v, logits, priors)
+                })
+                .collect(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::Flat(flat) => {
+                let mut out = Vec::with_capacity(flat.v_probs.len());
+                let mut offset = 0usize;
+                for (ego_v, k_u16) in flat.v_probs.into_iter().zip(flat.tok_lens) {
+                    let k = usize::from(k_u16);
+                    let logits = if k > 0 {
+                        let v = flat.logits_flat[offset..offset + k].to_vec();
+                        offset += k;
+                        v
+                    } else {
+                        Vec::new()
+                    };
+                    let priors = softmax_in_place(&logits);
+                    out.push((ego_v, logits, priors));
+                }
+                debug_assert_eq!(offset, flat.logits_flat.len());
+                out
+            }
+        }
+    }
+}
+
 struct WorkerReply {
     tag: usize,
-    outputs: Vec<RawEvalOutput>,
+    payload: ReplyPayload,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     recycled_slab: Option<PackedF16Slab>,
 }
@@ -106,7 +145,6 @@ struct WorkerReply {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct PackedF16Slab {
     states_f16: Vec<u16>,
-    rules_f16: Vec<u16>,
     actions_f16: Vec<u16>,
     tok_lens: Vec<u16>,
     tok_offsets: Vec<u32>,
@@ -120,7 +158,6 @@ impl PackedF16Slab {
         tok_offsets.push(0);
         Self {
             states_f16: Vec::with_capacity(leaves * STATE_K_PAD),
-            rules_f16: Vec::with_capacity(leaves * RULE_K_PAD),
             actions_f16: Vec::with_capacity(est_tokens * ACT_K_PAD),
             tok_lens: Vec::with_capacity(leaves),
             tok_offsets,
@@ -130,7 +167,6 @@ impl PackedF16Slab {
 
     fn clear(&mut self) {
         self.states_f16.clear();
-        self.rules_f16.clear();
         self.actions_f16.clear();
         self.tok_lens.clear();
         self.tok_offsets.truncate(1);
@@ -167,10 +203,6 @@ impl PackedF16Slab {
         pack_f32_to_f16_sat_padded(state, &mut s_buf);
         self.states_f16.extend_from_slice(&s_buf);
 
-        let mut r_buf = [0u16; RULE_K_PAD];
-        r_buf[..RULE_DIM].copy_from_slice(&s_buf[..RULE_DIM]);
-        self.rules_f16.extend_from_slice(&r_buf);
-
         if k > 0 {
             self.actions_f16.reserve(k * ACT_K_PAD);
             let mut a_buf = [0u16; ACT_K_PAD];
@@ -197,7 +229,6 @@ impl PackedF16Slab {
         let t_end = self.tok_offsets[end] as usize;
         MetalF16SlabSlice {
             states_f16: &self.states_f16[start * STATE_K_PAD..end * STATE_K_PAD],
-            rules_f16: &self.rules_f16[start * RULE_K_PAD..end * RULE_K_PAD],
             actions_f16: &self.actions_f16[t_start * ACT_K_PAD..t_end * ACT_K_PAD],
             tok_lens: &self.tok_lens[start..end],
             player_counts: &self.player_counts[start..end],
@@ -623,14 +654,7 @@ impl GpuEvalServer {
                 }))
                 .expect("send packed f16 to gpu server");
             let reply = reply_rx.recv().expect("gpu server reply");
-            return reply
-                .outputs
-                .into_iter()
-                .map(|(ego_v, logits)| {
-                    let priors = softmax_in_place(&logits);
-                    (ego_v, logits, priors)
-                })
-                .collect();
+            return reply.payload.into_eval_outputs();
         }
         let items: Vec<LeafItem> = states
             .iter()
@@ -652,14 +676,7 @@ impl GpuEvalServer {
             }))
             .expect("send to gpu server");
         let reply = reply_rx.recv().expect("gpu server reply");
-        reply
-            .outputs
-            .into_iter()
-            .map(|(ego_v, logits)| {
-                let priors = softmax_in_place(&logits);
-                (ego_v, logits, priors)
-            })
-            .collect()
+        reply.payload.into_eval_outputs()
     }
 
     /// Spawns a persistent worker pool of `num_workers` OS threads, each multiplexing
@@ -807,7 +824,7 @@ fn enqueue_submission_multi(
     if count == 0 {
         let _ = sub.reply_tx.send(WorkerReply {
             tag: sub.tag,
-            outputs: Vec::new(),
+            payload: ReplyPayload::Vec(Vec::new()),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             recycled_slab: None,
         });
@@ -993,7 +1010,7 @@ fn dispatch_cpu_stragglers(
             if let Some(reply_tx) = done.reply_tx {
                 let _ = reply_tx.send(WorkerReply {
                     tag: done.tag,
-                    outputs,
+                    payload: ReplyPayload::Vec(outputs),
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     recycled_slab: done.recycled_slab,
                 });
@@ -1350,7 +1367,7 @@ fn enqueue_packed_f16_submission(
         sub.slab.clear();
         let _ = sub.reply_tx.send(WorkerReply {
             tag: sub.tag,
-            outputs: Vec::new(),
+            payload: ReplyPayload::Vec(Vec::new()),
             recycled_slab: Some(sub.slab),
         });
         return;
@@ -1461,7 +1478,7 @@ fn finish_metal_batch(
 ) {
     // Measure pure blocking GPU wait (never double-counting overlapped next-slot CPU packing!)
     let t_wait = Instant::now();
-    let outputs = engine.finish_slot(pending.inflight);
+    let flat = engine.finish_slot_flat(pending.inflight);
     let gpu_us = t_wait.elapsed().as_micros() as u64;
     let b_len = pending.b_len as u64;
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
@@ -1470,33 +1487,82 @@ fn finish_metal_batch(
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
 
     let mut kb_counts = [0u64; NUM_K_BUCKETS];
-    let mut out_iter = outputs.into_iter();
+    let mut b_off = 0usize;
+    let mut t_off = 0usize;
     for route in pending.routes {
-        let slot = subs[route.sub_id].as_mut().expect("active submission");
-        for cell in &mut slot.results[route.start..route.start + route.count] {
-            let item = out_iter.next().expect("exact Metal output count");
-            kb_counts[k_bucket_index(item.1.len())] += 1;
-            *cell = Some(item);
+        let route_b_end = b_off + route.count;
+        let mut route_tokens = 0usize;
+        for &k_u16 in &flat.tok_lens[b_off..route_b_end] {
+            let k = usize::from(k_u16);
+            kb_counts[k_bucket_index(k)] += 1;
+            route_tokens += k;
         }
-        slot.remaining -= route.count;
-        if slot.remaining == 0 {
+        let route_t_end = t_off + route_tokens;
+
+        let is_whole_submission = {
+            let slot = subs[route.sub_id].as_ref().expect("active submission");
+            route.start == 0 && route.count == slot.remaining && slot.results.len() == route.count
+        };
+
+        if is_whole_submission {
+            // Fast path (~99.5% of submissions): 1 contiguous Vec<f32> slice copy per worker slab
+            // instead of `route.count` per-leaf heap allocations on the single Metal server thread!
             let done = subs[route.sub_id].take().expect("active submission");
             free_ids.push(route.sub_id);
-            let done_outputs: Vec<RawEvalOutput> = done
-                .results
-                .into_iter()
-                .map(|r| r.expect("filled result"))
-                .collect();
             if let Some(reply_tx) = done.reply_tx {
+                let sub_flat = MetalFlatOutputs {
+                    v_probs: flat.v_probs[b_off..route_b_end].to_vec(),
+                    logits_flat: flat.logits_flat[t_off..route_t_end].to_vec(),
+                    tok_lens: flat.tok_lens[b_off..route_b_end].to_vec(),
+                };
                 let _ = reply_tx.send(WorkerReply {
                     tag: done.tag,
-                    outputs: done_outputs,
+                    payload: ReplyPayload::Flat(sub_flat),
                     recycled_slab: done.recycled_slab,
                 });
             }
+        } else {
+            let slot = subs[route.sub_id].as_mut().expect("active submission");
+            let mut cur_t = t_off;
+            for (local_i, cell) in slot.results[route.start..route.start + route.count]
+                .iter_mut()
+                .enumerate()
+            {
+                let bi = b_off + local_i;
+                let k = usize::from(flat.tok_lens[bi]);
+                let logits = if k > 0 {
+                    let v = flat.logits_flat[cur_t..cur_t + k].to_vec();
+                    cur_t += k;
+                    v
+                } else {
+                    Vec::new()
+                };
+                *cell = Some((flat.v_probs[bi], logits));
+            }
+            debug_assert_eq!(cur_t, route_t_end);
+            slot.remaining -= route.count;
+            if slot.remaining == 0 {
+                let done = subs[route.sub_id].take().expect("active submission");
+                free_ids.push(route.sub_id);
+                let done_outputs: Vec<RawEvalOutput> = done
+                    .results
+                    .into_iter()
+                    .map(|r| r.expect("filled result"))
+                    .collect();
+                if let Some(reply_tx) = done.reply_tx {
+                    let _ = reply_tx.send(WorkerReply {
+                        tag: done.tag,
+                        payload: ReplyPayload::Vec(done_outputs),
+                        recycled_slab: done.recycled_slab,
+                    });
+                }
+            }
         }
+        b_off = route_b_end;
+        t_off = route_t_end;
     }
-    debug_assert!(out_iter.next().is_none());
+    debug_assert_eq!(b_off, flat.v_probs.len());
+    debug_assert_eq!(t_off, flat.logits_flat.len());
     metrics.k_bucket_leaves[0].fetch_add(kb_counts[0], Ordering::Relaxed);
     metrics.k_bucket_leaves[1].fetch_add(kb_counts[1], Ordering::Relaxed);
 }
@@ -1529,12 +1595,16 @@ fn native_metal_server_loop_multi(
             .map(|(i, _)| i)
     };
     let ready_immediate = |qs: &[F16SlabQueue]| -> bool {
-        let q_leaves = total_queued(qs);
-        if q_leaves >= METAL_IMMEDIATE_B {
+        let max_q = qs.iter().map(F16SlabQueue::total_leaves).max().unwrap_or(0);
+        if max_q >= METAL_IMMEDIATE_B {
             return true;
         }
         let live = metrics.active_fibers.load(Ordering::Relaxed);
-        live > 0 && q_leaves >= (live.saturating_mul(3) / 4).max(1)
+        if live == 0 {
+            return false;
+        }
+        let q_leaves = total_queued(qs);
+        max_q >= (live.saturating_mul(3) / 4).max(1) || q_leaves >= live
     };
 
     let handle_msg = |msg: ServerMsg,
@@ -1749,7 +1819,7 @@ fn finish_in_flight(
             if let Some(reply_tx) = done.reply_tx {
                 let _ = reply_tx.send(WorkerReply {
                     tag: done.tag,
-                    outputs,
+                    payload: ReplyPayload::Vec(outputs),
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     recycled_slab: done.recycled_slab,
                 });
@@ -1864,11 +1934,21 @@ impl LocalBankEval {
     }
 }
 
+enum PendingEvalInput {
+    Empty,
+    Items(Vec<LeafItem>),
+    Owned {
+        states: Vec<[f32; STATE_DIM]>,
+        actions: Vec<Vec<[f32; ACTION_DIM]>>,
+        player_count: usize,
+    },
+}
+
 struct BankEvalFuture {
     collector: Rc<RefCell<BankCollector>>,
     model_id: u8,
     parked_slot: Option<usize>,
-    pending_items: Vec<LeafItem>,
+    pending_input: PendingEvalInput,
 }
 
 impl Unpin for BankEvalFuture {}
@@ -1886,8 +1966,12 @@ impl Future for BankEvalFuture {
             }
             return Poll::Pending;
         }
-        let items = std::mem::take(&mut this.pending_items);
-        let count = items.len();
+        let input = std::mem::replace(&mut this.pending_input, PendingEvalInput::Empty);
+        let count = match &input {
+            PendingEvalInput::Empty => 0,
+            PendingEvalInput::Items(items) => items.len(),
+            PendingEvalInput::Owned { states, .. } => states.len(),
+        };
         if count == 0 {
             return Poll::Ready(Vec::new());
         }
@@ -1899,17 +1983,54 @@ impl Future for BankEvalFuture {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if col.unified_packed {
             let m_idx = usize::from(this.model_id);
-            for (leaf_idx, item) in items.iter().enumerate() {
-                col.pending_slabs[m_idx]
-                    .push_leaf(&item.state, &item.actions, item.player_count);
-                col.pending_slab_refs[m_idx].push(PendingLeafRef {
-                    fiber_slot: slot,
-                    leaf_idx,
-                });
+            match input {
+                PendingEvalInput::Empty => {}
+                PendingEvalInput::Items(items) => {
+                    for (leaf_idx, item) in items.iter().enumerate() {
+                        col.pending_slabs[m_idx]
+                            .push_leaf(&item.state, &item.actions, item.player_count);
+                        col.pending_slab_refs[m_idx].push(PendingLeafRef {
+                            fiber_slot: slot,
+                            leaf_idx,
+                        });
+                    }
+                }
+                PendingEvalInput::Owned {
+                    states,
+                    actions,
+                    player_count,
+                } => {
+                    for (leaf_idx, (state, acts)) in
+                        states.iter().zip(actions.iter()).enumerate()
+                    {
+                        col.pending_slabs[m_idx].push_leaf(state, acts, player_count);
+                        col.pending_slab_refs[m_idx].push(PendingLeafRef {
+                            fiber_slot: slot,
+                            leaf_idx,
+                        });
+                    }
+                }
             }
             this.parked_slot = Some(slot);
             return Poll::Pending;
         }
+        let items: Vec<LeafItem> = match input {
+            PendingEvalInput::Empty => Vec::new(),
+            PendingEvalInput::Items(items) => items,
+            PendingEvalInput::Owned {
+                states,
+                actions,
+                player_count,
+            } => states
+                .into_iter()
+                .zip(actions)
+                .map(|(state, actions)| LeafItem {
+                    state,
+                    actions,
+                    player_count,
+                })
+                .collect(),
+        };
         for (leaf_idx, item) in items.into_iter().enumerate() {
             let kb = k_bucket_index(item.actions.len());
             col.pending_items[kb].push(item);
@@ -1948,7 +2069,7 @@ impl AsyncLeafEvaluator for LocalBankEval {
             collector: Rc::clone(&self.collector),
             model_id: self.model_id,
             parked_slot: None,
-            pending_items: items,
+            pending_input: PendingEvalInput::Items(items),
         }
     }
 
@@ -1963,20 +2084,15 @@ impl AsyncLeafEvaluator for LocalBankEval {
             actions.len(),
             "LocalBankEval::eval_batch_owned states/actions length mismatch"
         );
-        let items: Vec<LeafItem> = states
-            .into_iter()
-            .zip(actions)
-            .map(|(state, actions)| LeafItem {
-                state,
-                actions,
-                player_count,
-            })
-            .collect();
         BankEvalFuture {
             collector: Rc::clone(&self.collector),
             model_id: self.model_id,
             parked_slot: None,
-            pending_items: items,
+            pending_input: PendingEvalInput::Owned {
+                states,
+                actions,
+                player_count,
+            },
         }
     }
 }
@@ -2083,6 +2199,61 @@ fn flush_worker_pending(
         }
     }
     true
+}
+
+fn deliver_reply_to_collector(
+    col: &mut BankCollector,
+    refs: Vec<PendingLeafRef>,
+    payload: ReplyPayload,
+    ready_slots: &mut Vec<usize>,
+) {
+    let mut push_one = |lref: PendingLeafRef, ego_v: [f32; MAX_PLAYERS], logits: Vec<f32>| {
+        let priors = softmax_in_place(&logits);
+        let fslot = col.fiber_slots[lref.fiber_slot]
+            .as_mut()
+            .expect("active fiber eval slot");
+        fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
+        fslot.remaining -= 1;
+        if fslot.remaining == 0 {
+            let done = col.fiber_slots[lref.fiber_slot]
+                .take()
+                .expect("completed fiber eval slot");
+            let out_vec: Vec<EvalOutput> = done
+                .results
+                .into_iter()
+                .map(|r| r.expect("filled fiber output"))
+                .collect();
+            col.ready_outputs[lref.fiber_slot] = Some(out_vec);
+            ready_slots.push(lref.fiber_slot);
+        }
+    };
+    match payload {
+        ReplyPayload::Vec(outputs) => {
+            for (lref, (ego_v, logits)) in refs.into_iter().zip(outputs) {
+                push_one(lref, ego_v, logits);
+            }
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        ReplyPayload::Flat(flat) => {
+            let mut offset = 0usize;
+            for ((lref, ego_v), k_u16) in refs
+                .into_iter()
+                .zip(flat.v_probs)
+                .zip(flat.tok_lens)
+            {
+                let k = usize::from(k_u16);
+                let logits = if k > 0 {
+                    let v = flat.logits_flat[offset..offset + k].to_vec();
+                    offset += k;
+                    v
+                } else {
+                    Vec::new()
+                };
+                push_one(lref, ego_v, logits);
+            }
+            debug_assert_eq!(offset, flat.logits_flat.len());
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2234,26 +2405,7 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
                 .take()
                 .expect("leaf refs for tag");
             free_tags.push(reply.tag);
-            for (lref, (ego_v, logits)) in refs.into_iter().zip(reply.outputs) {
-                let priors = softmax_in_place(&logits);
-                let fslot = col.fiber_slots[lref.fiber_slot]
-                    .as_mut()
-                    .expect("active fiber eval slot");
-                fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
-                fslot.remaining -= 1;
-                if fslot.remaining == 0 {
-                    let done = col.fiber_slots[lref.fiber_slot]
-                        .take()
-                        .expect("completed fiber eval slot");
-                    let out_vec: Vec<EvalOutput> = done
-                        .results
-                        .into_iter()
-                        .map(|r| r.expect("filled fiber output"))
-                        .collect();
-                    col.ready_outputs[lref.fiber_slot] = Some(out_vec);
-                    ready_slots.push(lref.fiber_slot);
-                }
-            }
+            deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
         }
     }
 }
@@ -2554,26 +2706,7 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
                 .take()
                 .expect("leaf refs for tag");
             free_tags.push(reply.tag);
-            for (lref, (ego_v, logits)) in refs.into_iter().zip(reply.outputs) {
-                let priors = softmax_in_place(&logits);
-                let fslot = col.fiber_slots[lref.fiber_slot]
-                    .as_mut()
-                    .expect("active fiber eval slot");
-                fslot.results[lref.leaf_idx] = Some((ego_v, logits, priors));
-                fslot.remaining -= 1;
-                if fslot.remaining == 0 {
-                    let done = col.fiber_slots[lref.fiber_slot]
-                        .take()
-                        .expect("completed fiber eval slot");
-                    let out_vec: Vec<EvalOutput> = done
-                        .results
-                        .into_iter()
-                        .map(|r| r.expect("filled fiber output"))
-                        .collect();
-                    col.ready_outputs[lref.fiber_slot] = Some(out_vec);
-                    ready_slots.push(lref.fiber_slot);
-                }
-            }
+            deliver_reply_to_collector(&mut col, refs, reply.payload, &mut ready_slots);
         }
     }
 }

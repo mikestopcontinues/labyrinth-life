@@ -515,7 +515,7 @@ pub fn run_self_play_batch(
 
     // Saturate Apple Silicon Metal FP16 in ONE unified wave across 11 CPU workers!
     let workers = 11usize.min(total_games.max(1));
-    let fibers_per_bank = total_games.div_ceil(workers * 2).clamp(16, 128);
+    let fibers_per_bank = total_games.div_ceil(workers).clamp(16, 128);
     let per_game: Vec<(Vec<TrainingSample>, usize, bool, u32, bool)> = gpu.run_jobs_batched(
         &specs,
         workers,

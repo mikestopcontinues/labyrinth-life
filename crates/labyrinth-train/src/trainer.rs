@@ -127,20 +127,20 @@ pub fn load_fast_net_from_checkpoint(path: &Path) -> FastNet {
     model.to_fast_net()
 }
 
-fn load_league_checkpoints(dir: &Path, up_to_round: usize) -> Vec<FastNet> {
+fn load_league_checkpoints(dir: &Path, up_to_round: usize, round: usize) -> Vec<FastNet> {
     let mut nets = Vec::new();
-    // Sample up to 5 evenly-spaced historical rounds so memory stays small while preventing cycling
-    let mut candidates: Vec<usize> = (0..=up_to_round).collect();
-    if candidates.len() > 5 {
-        let step = (candidates.len() - 1) as f64 / 4.0;
-        let mut picked = Vec::with_capacity(5);
-        for i in 0..5 {
-            picked.push(candidates[(i as f64 * step).round() as usize]);
+    // Sample 2 historical checkpoints per round (latest + rotating older anchor) so self-play
+    // maintains full historical opponent diversity across rounds while keeping <= 3 simultaneous
+    // Metal models in SLC (2.5x larger per-model GPU batches, zero SLC weight thrashing!).
+    let mut picked: Vec<usize> = Vec::with_capacity(2);
+    picked.push(up_to_round);
+    if up_to_round > 0 {
+        let older_idx = round % up_to_round;
+        if older_idx != up_to_round {
+            picked.push(older_idx);
         }
-        picked.dedup();
-        candidates = picked;
     }
-    for r in candidates {
+    for r in picked {
         let p = dir.join(format!("round-{r:02}.bpk"));
         if p.exists() {
             nets.push(load_fast_net_from_checkpoint(&p));
@@ -400,7 +400,7 @@ pub fn run_training(cfg: &TrainConfig) {
         };
 
         let league = if round >= 2 {
-            load_league_checkpoints(&cfg.checkpoint_dir, round - 1)
+            load_league_checkpoints(&cfg.checkpoint_dir, round - 1, round)
         } else {
             Vec::new()
         };

@@ -44,18 +44,18 @@ const _: () = assert!(
 );
 const _: () = assert!(
     STATE_DIM.is_multiple_of(4)
-        && RULE_DIM.is_multiple_of(4)
+        && RULE_DIM == 64
+        && RULE_K_PAD == 64
         && ACTION_DIM.is_multiple_of(4)
         && HIDDEN_DIM == 512
         && ACTION_HIDDEN_DIM == 128
         && NUM_RES_BLOCKS == 6,
-    "Wave 4+ vectorized Metal kernels require exact 4-aligned dims, HIDDEN=512, ACT=128, 6 ResBlocks"
+    "Wave 4+ vectorized Metal kernels require exact 4-aligned dims, RULE_DIM=64, HIDDEN=512, ACT=128, 6 ResBlocks"
 );
 
 pub const RULE_K_PAD: usize = RULE_DIM.div_ceil(32) * 32;
 pub const STATE_K_PAD: usize = STATE_DIM.div_ceil(32) * 32;
 pub const ACT_K_PAD: usize = ACTION_DIM.div_ceil(32) * 32;
-const VAL_OUT_PAD: usize = MAX_PLAYERS.div_ceil(32) * 32;
 const ALL_FILM_OUT_DIM: usize = NUM_RES_BLOCKS * HIDDEN_DIM * 2;
 
 /// Fast `ARMv8` `AdvSIMD` saturating `f32 -> f16` (`[-65504.0, 65504.0]`) with zero-padding to `dst.len()`.
@@ -324,6 +324,238 @@ inline void gemm_core_32x32_direct(
     simdgroup_barrier(mem_flags::mem_threadgroup);
 }
 
+// Direct L1-cached 16x32 FP16->FP32 simdgroup_matrix GEMM core (64 threads = 2 simdgroups, 1x2x8x32)
+// for small-M dispatches (M <= 256, rule_fc, all_film_fc, wave tails): 4x more threadgroups than 32x64!
+inline void gemm_core_16x32_direct(
+    device const half* A,
+    device const half* B,
+    uint N,
+    uint K,
+    uint block_m,
+    uint block_n,
+    uint sg_id,
+    threadgroup float (&Cs)[2][8][32]
+) {
+    uint sg_m = sg_id * 8u;
+
+    simdgroup_matrix<float, 8, 8> c00 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_matrix<float, 8, 8> c01 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_matrix<float, 8, 8> c02 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_matrix<float, 8, 8> c03 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+    device const half* a_row0 = A + (block_m + sg_m) * K;
+    device const half* b_col0 = B + block_n;
+
+    for (uint k = 0; k < K; k += 16u) {
+        simdgroup_matrix<half, 8, 8> a0;
+        simdgroup_matrix<half, 8, 8> b0, b1, b2, b3;
+
+        simdgroup_load(a0, a_row0 + k, K);
+        device const half* bk0 = b_col0 + k * N;
+        simdgroup_load(b0, bk0 + 0u,  N);
+        simdgroup_load(b1, bk0 + 8u,  N);
+        simdgroup_load(b2, bk0 + 16u, N);
+        simdgroup_load(b3, bk0 + 24u, N);
+        simdgroup_multiply_accumulate(c00, a0, b0, c00);
+        simdgroup_multiply_accumulate(c01, a0, b1, c01);
+        simdgroup_multiply_accumulate(c02, a0, b2, c02);
+        simdgroup_multiply_accumulate(c03, a0, b3, c03);
+
+        uint k1 = k + 8u;
+        simdgroup_load(a0, a_row0 + k1, K);
+        device const half* bk1 = b_col0 + k1 * N;
+        simdgroup_load(b0, bk1 + 0u,  N);
+        simdgroup_load(b1, bk1 + 8u,  N);
+        simdgroup_load(b2, bk1 + 16u, N);
+        simdgroup_load(b3, bk1 + 24u, N);
+        simdgroup_multiply_accumulate(c00, a0, b0, c00);
+        simdgroup_multiply_accumulate(c01, a0, b1, c01);
+        simdgroup_multiply_accumulate(c02, a0, b2, c02);
+        simdgroup_multiply_accumulate(c03, a0, b3, c03);
+    }
+
+    simdgroup_store(c00, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c01, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c02, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c03, &Cs[sg_id][0][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+kernel void gemm_f16_plain_16x32(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device half* C [[buffer(3)]],
+    constant GemmParams& p [[buffer(4)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    alignas(16) threadgroup float Cs[2][8][32];
+    uint block_n = tgid.x * 32u;
+    uint block_m = tgid.y * 16u;
+    gemm_core_16x32_direct(A, B, p.N, p.K, block_m, block_n, sg_id, Cs);
+    uint lane = tid & 31u;
+    uint row = lane >> 2;
+    uint col0 = (lane & 3u) * 8u;
+    uint g_m = block_m + sg_id * 8u + row;
+    if (g_m < p.M) {
+        uint g_n = block_n + col0;
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device const float4* b4 = (device const float4*)(bias + g_n);
+        device half4* out4 = (device half4*)(C + g_m * p.N + g_n);
+        out4[0] = to_half4_sat(c4[0] + b4[0]);
+        out4[1] = to_half4_sat(c4[1] + b4[1]);
+    }
+}
+
+kernel void gemm_f16_gelu_16x32(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device half* C [[buffer(3)]],
+    constant GemmParams& p [[buffer(4)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    alignas(16) threadgroup float Cs[2][8][32];
+    uint block_n = tgid.x * 32u;
+    uint block_m = tgid.y * 16u;
+    gemm_core_16x32_direct(A, B, p.N, p.K, block_m, block_n, sg_id, Cs);
+    uint lane = tid & 31u;
+    uint row = lane >> 2;
+    uint col0 = (lane & 3u) * 8u;
+    uint g_m = block_m + sg_id * 8u + row;
+    if (g_m < p.M) {
+        uint g_n = block_n + col0;
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device const float4* b4 = (device const float4*)(bias + g_n);
+        device half4* out4 = (device half4*)(C + g_m * p.N + g_n);
+        out4[0] = to_half4_sat(fast_gelu4(c4[0] + b4[0]));
+        out4[1] = to_half4_sat(fast_gelu4(c4[1] + b4[1]));
+    }
+}
+
+kernel void gemm_f16_resid_16x32(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device const half* resid [[buffer(3)]],
+    device half* C [[buffer(4)]],
+    constant GemmParams& p [[buffer(5)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    alignas(16) threadgroup float Cs[2][8][32];
+    uint block_n = tgid.x * 32u;
+    uint block_m = tgid.y * 16u;
+    gemm_core_16x32_direct(A, B, p.N, p.K, block_m, block_n, sg_id, Cs);
+    uint lane = tid & 31u;
+    uint row = lane >> 2;
+    uint col0 = (lane & 3u) * 8u;
+    uint g_m = block_m + sg_id * 8u + row;
+    if (g_m < p.M) {
+        uint g_n = block_n + col0;
+        uint off = g_m * p.N + g_n;
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device const float4* b4 = (device const float4*)(bias + g_n);
+        device const half4* r4 = (device const half4*)(resid + off);
+        device half4* out4 = (device half4*)(C + off);
+        out4[0] = to_half4_sat(c4[0] + b4[0] + float4(r4[0]));
+        out4[1] = to_half4_sat(c4[1] + b4[1] + float4(r4[1]));
+    }
+}
+
+// Fused val_fc2 ([B, 128] -> [B, 32]) + masked FP32 softmax -> v_probs [B, 6]
+// Eliminates intermediate v_logits_f32 buffer, val_softmax kernel launch, and device barrier!
+kernel void gemm_val_fc2_softmax_f32(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device const uint* player_counts [[buffer(3)]],
+    device float* v_probs [[buffer(4)]],
+    constant GemmParams& p [[buffer(5)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    alignas(16) threadgroup float Cs[2][16][32];
+    uint block_m = tgid.y * 32u;
+    gemm_core_32x32_direct(A, B, p.N, p.K, block_m, 0u, sg_id, Cs);
+    uint lane = tid & 31u;
+    if (lane < 16u) {
+        uint g_m = block_m + sg_id * 16u + lane;
+        if (g_m < p.M) {
+            uint pc = clamp(player_counts[g_m], 1u, 6u);
+            float logits[6];
+            for (uint i = 0u; i < pc; ++i) {
+                logits[i] = Cs[sg_id][lane][i] + bias[i];
+            }
+            float mx = logits[0];
+            for (uint i = 1u; i < pc; ++i) {
+                mx = max(mx, logits[i]);
+            }
+            float sm = 0.0f;
+            float ex[6];
+            for (uint i = 0u; i < pc; ++i) {
+                ex[i] = exp(logits[i] - mx);
+                sm += ex[i];
+            }
+            float inv = 1.0f / max(sm, 1e-12f);
+            uint out_base = g_m * 6u;
+            for (uint i = 0u; i < 6u; ++i) {
+                v_probs[out_base + i] = (i < pc) ? (ex[i] * inv) : 0.0f;
+            }
+        }
+    }
+}
+
+// Fused act_score ([T, 128] -> [T, 64] + GELU) + act_out_dot ([T, 64] . w + b -> logits [T])
+// Uses 4 threads/row across all 128 threads with zero score_h_f16 buffer traffic or device barrier!
+kernel void gemm_act_score_out_f32(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* score_bias [[buffer(2)]],
+    device const float* out_w [[buffer(3)]],
+    device const float* out_b [[buffer(4)]],
+    device float* logits_out [[buffer(5)]],
+    constant GemmParams& p [[buffer(6)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    alignas(16) threadgroup float Cs[4][16][32];
+    uint block_m = tgid.y * 32u;
+    gemm_core_32x64_direct(A, B, p.N, p.K, block_m, 0u, sg_id, Cs);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint row_local = tid >> 2;
+    uint quarter = tid & 3u;
+    uint g_m = block_m + row_local;
+    uint sg_row = row_local >> 4;
+    uint rr = row_local & 15u;
+    uint cs_sg = sg_row * 2u + (quarter >> 1);
+    uint col_in_sg = (quarter & 1u) * 16u;
+    uint g_n = (quarter >> 1) * 32u + col_in_sg;
+
+    threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[cs_sg][rr][col_in_sg]);
+    device const float4* b4 = (device const float4*)(score_bias + g_n);
+    device const float4* w4 = (device const float4*)(out_w + g_n);
+    float partial =
+          dot(fast_gelu4(c4[0] + b4[0]), w4[0])
+        + dot(fast_gelu4(c4[1] + b4[1]), w4[1])
+        + dot(fast_gelu4(c4[2] + b4[2]), w4[2])
+        + dot(fast_gelu4(c4[3] + b4[3]), w4[3]);
+
+    partial += simd_shuffle_xor(partial, 1u);
+    partial += simd_shuffle_xor(partial, 2u);
+    if (quarter == 0u && g_m < p.M) {
+        logits_out[g_m] = partial + out_b[0];
+    }
+}
+
 kernel void gemm_f16_plain(
     device const half* A [[buffer(0)]],
     device const half* B [[buffer(1)]],
@@ -543,19 +775,20 @@ kernel void layernorm_512_f16_gelu(
 }
 
 // 1-simdgroup fused ResBlock ln2 + FiLM(1 + gamma, beta) + GELU in-place on [B, 512]
-// Reads fused `all_film` [B, 6144] at `tgid * 6144 + blk_idx * 1024`.
+// Reads deduplicated `all_film` [U, 6144] at `rule_owner[tgid] * 6144 + blk_idx * 1024` (L1/L2 cached!).
 kernel void layernorm_512_film_gelu_f16(
     device half* s2 [[buffer(0)]],
     device const float* gamma [[buffer(1)]],
     device const float* beta [[buffer(2)]],
     device const half* all_film [[buffer(3)]],
-    constant LnParams& p [[buffer(4)]],
+    device const uint* rule_owner [[buffer(4)]],
+    constant LnParams& p [[buffer(5)]],
     uint tgid [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_threadgroup]]
 ) {
     if (tgid >= p.rows) return;
     device half4* s4 = (device half4*)(s2 + tgid * 512u);
-    uint fbase = tgid * 6144u + p.blk_idx * 1024u;
+    uint fbase = rule_owner[tgid] * 6144u + p.blk_idx * 1024u;
     device const half4* fg4 = (device const half4*)(all_film + fbase);
     device const half4* fb4 = (device const half4*)(all_film + fbase + 512u);
     device const float4* g4 = (device const float4*)gamma;
@@ -783,58 +1016,6 @@ kernel void ragged_mha_4h_32d_f16(
     }
 }
 
-// Masked FP32 value softmax: v_logits [B, 32] -> v_probs [B, 6]
-kernel void val_softmax_f32(
-    device const float* v_logits [[buffer(0)]],
-    device const uint* player_counts [[buffer(1)]],
-    device float* v_probs [[buffer(2)]],
-    constant CountParams& p [[buffer(3)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    if (gid >= p.count) return;
-    uint pc = clamp(player_counts[gid], 1u, 6u);
-    uint in_base = gid * 32u;
-    uint out_base = gid * 6u;
-    float mx = v_logits[in_base];
-    for (uint i = 1u; i < pc; ++i) {
-        mx = max(mx, v_logits[in_base + i]);
-    }
-    float sm = 0.0f;
-    float tmp[6];
-    for (uint i = 0u; i < pc; ++i) {
-        tmp[i] = exp(v_logits[in_base + i] - mx);
-        sm += tmp[i];
-    }
-    float inv = 1.0f / max(sm, 1e-12f);
-    for (uint i = 0u; i < 6u; ++i) {
-        v_probs[out_base + i] = (i < pc) ? (tmp[i] * inv) : 0.0f;
-    }
-}
-
-// Final action logit dot product: score_h [T, 64] . act_out_w [64] + act_out_b[0] -> logits [T]
-// 64 threads per TG = 64 tokens per TG (64x fewer threadgroups than 1-TG-per-token), cached w4[16] + half4 loads!
-kernel void act_out_dot_f32(
-    device const half* score_h [[buffer(0)]],
-    device const float* act_out_w [[buffer(1)]],
-    device const float* act_out_b [[buffer(2)]],
-    device float* logits_out [[buffer(3)]],
-    constant CountParams& p [[buffer(4)]],
-    uint gid [[thread_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]]
-) {
-    threadgroup float4 w4[16];
-    if (tid < 16u) {
-        w4[tid] = ((device const float4*)act_out_w)[tid];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (gid >= p.count) return;
-    device const half4* s4 = (device const half4*)(score_h + gid * 64u);
-    float acc = act_out_b[0];
-    for (uint i = 0u; i < 16u; ++i) {
-        acc += dot(float4(s4[i]), w4[i]);
-    }
-    logits_out[gid] = acc;
-}
 ";
 
 #[repr(C)]
@@ -859,12 +1040,6 @@ struct FusedActLnParams {
     rows: u32,
     eps1: f32,
     eps2: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CountParams {
-    count: u32,
 }
 
 struct MetalLinear {
@@ -915,21 +1090,24 @@ struct MetalPipelines {
     gemm_plain: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_gelu: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_resid: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    gemm_f32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_plain_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_gelu_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_resid_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_val_fc2_softmax: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_act_score_out: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     ln128_plain: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     ln512_plain: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     ln512_gelu: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     ln512_film_gelu: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     act_ln1_add_state_gelu_and_attn_ln: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     ragged_mha: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    val_softmax: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    act_out_dot: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
 }
 
 struct MetalSlot {
     // Host-written FP16 padded inputs & metadata (`MTLStorageModeShared` zero-copy unified memory)
     states_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     rule_in_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
+    rule_owner_u32: Retained<ProtocolObject<dyn MTLBuffer>>,
     actions_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     tok_offset_u32: Retained<ProtocolObject<dyn MTLBuffer>>,
     tok_len_u32: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -944,7 +1122,6 @@ struct MetalSlot {
     s2_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     all_film_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     vh_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
-    v_logits_f32: Retained<ProtocolObject<dyn MTLBuffer>>,
     s_proj_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
 
     tokens_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -952,11 +1129,17 @@ struct MetalSlot {
     qkv_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     attn_concat_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
     ffn_h_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
-    score_h_f16: Retained<ProtocolObject<dyn MTLBuffer>>,
 
     // Host-read outputs (`MTLStorageModeShared` zero-copy unified memory)
     v_probs_out_f32: Retained<ProtocolObject<dyn MTLBuffer>>,
     logits_out_f32: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+/// Flat zero-fragmentation GPU batch output (`1` contiguous `logits_flat` buffer instead of `B` Vecs).
+pub struct MetalFlatOutputs {
+    pub v_probs: Vec<[f32; MAX_PLAYERS]>,
+    pub logits_flat: Vec<f32>,
+    pub tok_lens: Vec<u16>,
 }
 
 /// Non-blocking RAII handle for an in-flight Metal FP16 command buffer executing on one ping-pong slot.
@@ -996,7 +1179,6 @@ pub struct MetalLeafInput<'a> {
 #[derive(Clone, Copy)]
 pub struct MetalF16SlabSlice<'a> {
     pub states_f16: &'a [u16],
-    pub rules_f16: &'a [u16],
     pub actions_f16: &'a [u16],
     pub tok_lens: &'a [u16],
     pub player_counts: &'a [u8],
@@ -1164,6 +1346,7 @@ impl MetalSlot {
         Self {
             states_f16: alloc_shared_buf(device, METAL_MAX_B * STATE_K_PAD * 2),
             rule_in_f16: alloc_shared_buf(device, METAL_MAX_B * RULE_K_PAD * 2),
+            rule_owner_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
             actions_f16: alloc_shared_buf(device, METAL_MAX_T * ACT_K_PAD * 2),
             tok_offset_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
             tok_len_u32: alloc_shared_buf(device, METAL_MAX_B * 4),
@@ -1177,7 +1360,6 @@ impl MetalSlot {
             s2_f16: alloc_private_buf(device, METAL_MAX_B * HIDDEN_DIM * 2),
             all_film_f16: alloc_private_buf(device, METAL_MAX_B * ALL_FILM_OUT_DIM * 2),
             vh_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2),
-            v_logits_f32: alloc_private_buf(device, METAL_MAX_B * VAL_OUT_PAD * 4),
             s_proj_f16: alloc_private_buf(device, METAL_MAX_B * ACTION_HIDDEN_DIM * 2),
 
             tokens_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
@@ -1185,7 +1367,6 @@ impl MetalSlot {
             qkv_f16: alloc_private_buf(device, METAL_MAX_T * (ACTION_HIDDEN_DIM * 3) * 2),
             attn_concat_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
             ffn_h_f16: alloc_private_buf(device, METAL_MAX_T * ACTION_HIDDEN_DIM * 2),
-            score_h_f16: alloc_private_buf(device, METAL_MAX_T * 64 * 2),
 
             v_probs_out_f32: alloc_shared_buf(device, METAL_MAX_B * MAX_PLAYERS * 4),
             logits_out_f32: alloc_shared_buf(device, METAL_MAX_T * 4),
@@ -1238,6 +1419,100 @@ pub struct MetalFastNetEngine {
     weights: MetalWeights,
     slots: [MetalSlot; 2],
     slot_busy: Arc<[AtomicBool; 2]>,
+}
+
+const SMALL_M_GEMM_THRESH: usize = 256;
+
+#[inline]
+fn hash_rule_f16(rule: &[u16]) -> u64 {
+    debug_assert_eq!(rule.len(), RULE_K_PAD);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in rule.as_chunks::<4>().0 {
+        let word = u64::from(chunk[0])
+            | (u64::from(chunk[1]) << 16)
+            | (u64::from(chunk[2]) << 32)
+            | (u64::from(chunk[3]) << 48);
+        h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h | 1
+}
+
+/// Stack-resident zero-allocation rule deduplicator for a single Metal batch.
+/// Guarantees `u_count <= b <= METAL_MAX_B` and exact 128-byte equality (collision-proof!).
+struct BatchRuleDedup {
+    rules_dst: *mut u16,
+    u_count: usize,
+    last_uid: u32,
+    table: [(u64, u32); 256],
+}
+
+impl BatchRuleDedup {
+    #[inline]
+    fn new(rules_dst: *mut u16) -> Self {
+        Self {
+            rules_dst,
+            u_count: 0,
+            last_uid: 0,
+            table: [(0, u32::MAX); 256],
+        }
+    }
+
+    #[inline]
+    unsafe fn intern(&mut self, rule: &[u16]) -> u32 {
+        debug_assert_eq!(rule.len(), RULE_K_PAD);
+        if self.u_count > 0 {
+            // SAFETY: `last_uid < u_count <= METAL_MAX_B` and `rules_dst` holds `METAL_MAX_B * RULE_K_PAD`.
+            let prev = unsafe {
+                std::slice::from_raw_parts(
+                    self.rules_dst.add(self.last_uid as usize * RULE_K_PAD),
+                    RULE_K_PAD,
+                )
+            };
+            if prev == rule {
+                return self.last_uid;
+            }
+        }
+        let h = hash_rule_f16(rule);
+        let base = (h as usize) & 255;
+        let mut empty_slot: Option<usize> = None;
+        for probe in 0..8 {
+            let idx = (base + probe) & 255;
+            let (sh, suid) = self.table[idx];
+            if suid == u32::MAX {
+                empty_slot = Some(idx);
+                break;
+            }
+            if sh == h {
+                // SAFETY: `suid < u_count <= METAL_MAX_B`.
+                let existing = unsafe {
+                    std::slice::from_raw_parts(
+                        self.rules_dst.add(suid as usize * RULE_K_PAD),
+                        RULE_K_PAD,
+                    )
+                };
+                if existing == rule {
+                    self.last_uid = suid;
+                    return suid;
+                }
+            }
+        }
+        let uid = self.u_count as u32;
+        // SAFETY: `u_count < b <= METAL_MAX_B`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                rule.as_ptr(),
+                self.rules_dst.add(self.u_count * RULE_K_PAD),
+                RULE_K_PAD,
+            );
+        }
+        self.u_count += 1;
+        if let Some(slot_idx) = empty_slot {
+            self.table[slot_idx] = (h, uid);
+        }
+        self.last_uid = uid;
+        uid
+    }
 }
 
 impl MetalFastNetEngine {
@@ -1314,7 +1589,11 @@ impl MetalFastNetEngine {
                 gemm_plain: build_pipeline(&device, &lib, "gemm_f16_plain"),
                 gemm_gelu: build_pipeline(&device, &lib, "gemm_f16_gelu"),
                 gemm_resid: build_pipeline(&device, &lib, "gemm_f16_resid"),
-                gemm_f32: build_pipeline(&device, &lib, "gemm_f16_to_f32"),
+                gemm_plain_16x32: build_pipeline(&device, &lib, "gemm_f16_plain_16x32"),
+                gemm_gelu_16x32: build_pipeline(&device, &lib, "gemm_f16_gelu_16x32"),
+                gemm_resid_16x32: build_pipeline(&device, &lib, "gemm_f16_resid_16x32"),
+                gemm_val_fc2_softmax: build_pipeline(&device, &lib, "gemm_val_fc2_softmax_f32"),
+                gemm_act_score_out: build_pipeline(&device, &lib, "gemm_act_score_out_f32"),
                 ln128_plain: build_pipeline(&device, &lib, "layernorm_128_f16_plain"),
                 ln512_plain: build_pipeline(&device, &lib, "layernorm_512_f16_plain"),
                 ln512_gelu: build_pipeline(&device, &lib, "layernorm_512_f16_gelu"),
@@ -1325,8 +1604,6 @@ impl MetalFastNetEngine {
                     "act_ln1_add_state_gelu_and_attn_ln_f16",
                 ),
                 ragged_mha: build_pipeline(&device, &lib, "ragged_mha_4h_32d_f16"),
-                val_softmax: build_pipeline(&device, &lib, "val_softmax_f32"),
-                act_out_dot: build_pipeline(&device, &lib, "act_out_dot_f32"),
             };
 
             let blit_cmd = queue
@@ -1423,7 +1700,8 @@ impl MetalFastNetEngine {
 
     fn dispatch_gemm(
         enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-        pipe: &ProtocolObject<dyn MTLComputePipelineState>,
+        pipe_32x64: &ProtocolObject<dyn MTLComputePipelineState>,
+        pipe_16x32: &ProtocolObject<dyn MTLComputePipelineState>,
         a: &ProtocolObject<dyn MTLBuffer>,
         lin: &MetalLinear,
         c: &ProtocolObject<dyn MTLBuffer>,
@@ -1432,11 +1710,8 @@ impl MetalFastNetEngine {
         if m == 0 {
             return;
         }
-        debug_assert!(
-            lin.n_pad.is_multiple_of(64),
-            "32x64 GEMM requires n_pad % 64 == 0, got {}",
-            lin.n_pad
-        );
+        let use_small = m <= SMALL_M_GEMM_THRESH;
+        let pipe = if use_small { pipe_16x32 } else { pipe_32x64 };
         enc.setComputePipelineState(pipe);
         set_buf(enc, a, 0);
         set_buf(enc, &lin.w_f16, 1);
@@ -1448,48 +1723,108 @@ impl MetalFastNetEngine {
             k: lin.k_pad as u32,
         };
         set_params(enc, &params, 4);
+        let (tg, tptg) = if use_small {
+            (
+                MTLSize {
+                    width: lin.n_pad / 32,
+                    height: m.div_ceil(16),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 64,
+                    height: 1,
+                    depth: 1,
+                },
+            )
+        } else {
+            debug_assert!(
+                lin.n_pad.is_multiple_of(64),
+                "32x64 GEMM requires n_pad % 64 == 0, got {}",
+                lin.n_pad
+            );
+            (
+                MTLSize {
+                    width: lin.n_pad / 64,
+                    height: m.div_ceil(32),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                },
+            )
+        };
+        enc.dispatchThreadgroups_threadsPerThreadgroup(tg, tptg);
+    }
+
+    fn dispatch_val_fc2_softmax(
+        &self,
+        enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+        a: &ProtocolObject<dyn MTLBuffer>,
+        lin: &MetalLinear,
+        player_counts: &ProtocolObject<dyn MTLBuffer>,
+        v_probs: &ProtocolObject<dyn MTLBuffer>,
+        m: usize,
+    ) {
+        if m == 0 {
+            return;
+        }
+        enc.setComputePipelineState(&self.pipelines.gemm_val_fc2_softmax);
+        set_buf(enc, a, 0);
+        set_buf(enc, &lin.w_f16, 1);
+        set_buf(enc, &lin.b_f32, 2);
+        set_buf(enc, player_counts, 3);
+        set_buf(enc, v_probs, 4);
+        let params = GemmParams {
+            m: m as u32,
+            n: lin.n_pad as u32,
+            k: lin.k_pad as u32,
+        };
+        set_params(enc, &params, 5);
         let tg = MTLSize {
-            width: lin.n_pad / 64,
+            width: 1,
             height: m.div_ceil(32),
             depth: 1,
         };
         let tptg = MTLSize {
-            width: 128,
+            width: 64,
             height: 1,
             depth: 1,
         };
         enc.dispatchThreadgroups_threadsPerThreadgroup(tg, tptg);
     }
 
-    fn dispatch_gemm_f32_32x32(
+    fn dispatch_act_score_out(
         &self,
         enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
         a: &ProtocolObject<dyn MTLBuffer>,
-        lin: &MetalLinear,
-        c: &ProtocolObject<dyn MTLBuffer>,
+        logits_out: &ProtocolObject<dyn MTLBuffer>,
         m: usize,
     ) {
         if m == 0 {
             return;
         }
-        enc.setComputePipelineState(&self.pipelines.gemm_f32);
+        enc.setComputePipelineState(&self.pipelines.gemm_act_score_out);
         set_buf(enc, a, 0);
-        set_buf(enc, &lin.w_f16, 1);
-        set_buf(enc, &lin.b_f32, 2);
-        set_buf(enc, c, 3);
+        set_buf(enc, &self.weights.act_score.w_f16, 1);
+        set_buf(enc, &self.weights.act_score.b_f32, 2);
+        set_buf(enc, &self.weights.act_out_w_f32, 3);
+        set_buf(enc, &self.weights.act_out_b_f32, 4);
+        set_buf(enc, logits_out, 5);
         let params = GemmParams {
             m: m as u32,
-            n: lin.n_pad as u32,
-            k: lin.k_pad as u32,
+            n: self.weights.act_score.n_pad as u32,
+            k: self.weights.act_score.k_pad as u32,
         };
-        set_params(enc, &params, 4);
+        set_params(enc, &params, 6);
         let tg = MTLSize {
-            width: lin.n_pad / 32,
+            width: 1,
             height: m.div_ceil(32),
             depth: 1,
         };
         let tptg = MTLSize {
-            width: 64,
+            width: 128,
             height: 1,
             depth: 1,
         };
@@ -1508,12 +1843,13 @@ impl MetalFastNetEngine {
         if m == 0 {
             return;
         }
-        debug_assert!(
-            lin.n_pad.is_multiple_of(64),
-            "32x64 GEMM resid requires n_pad % 64 == 0, got {}",
-            lin.n_pad
-        );
-        enc.setComputePipelineState(&self.pipelines.gemm_resid);
+        let use_small = m <= SMALL_M_GEMM_THRESH;
+        let pipe = if use_small {
+            &self.pipelines.gemm_resid_16x32
+        } else {
+            &self.pipelines.gemm_resid
+        };
+        enc.setComputePipelineState(pipe);
         set_buf(enc, a, 0);
         set_buf(enc, &lin.w_f16, 1);
         set_buf(enc, &lin.b_f32, 2);
@@ -1525,15 +1861,37 @@ impl MetalFastNetEngine {
             k: lin.k_pad as u32,
         };
         set_params(enc, &params, 5);
-        let tg = MTLSize {
-            width: lin.n_pad / 64,
-            height: m.div_ceil(32),
-            depth: 1,
-        };
-        let tptg = MTLSize {
-            width: 128,
-            height: 1,
-            depth: 1,
+        let (tg, tptg) = if use_small {
+            (
+                MTLSize {
+                    width: lin.n_pad / 32,
+                    height: m.div_ceil(16),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 64,
+                    height: 1,
+                    depth: 1,
+                },
+            )
+        } else {
+            debug_assert!(
+                lin.n_pad.is_multiple_of(64),
+                "32x64 GEMM resid requires n_pad % 64 == 0, got {}",
+                lin.n_pad
+            );
+            (
+                MTLSize {
+                    width: lin.n_pad / 64,
+                    height: m.div_ceil(32),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 128,
+                    height: 1,
+                    depth: 1,
+                },
+            )
         };
         enc.dispatchThreadgroups_threadsPerThreadgroup(tg, tptg);
     }
@@ -1598,11 +1956,6 @@ impl MetalFastNetEngine {
                 sb * STATE_K_PAD,
                 "MetalF16SlabSlice states_f16 len mismatch"
             );
-            assert_eq!(
-                s.rules_f16.len(),
-                sb * RULE_K_PAD,
-                "MetalF16SlabSlice rules_f16 len mismatch"
-            );
             let mut st = 0usize;
             for &k in s.tok_lens {
                 let ku = usize::from(k);
@@ -1634,6 +1987,7 @@ impl MetalFastNetEngine {
 
         let slot = &self.slots[slot_idx];
         let mut tok_lens = Vec::with_capacity(b);
+        let u_rules: usize;
 
         // SAFETY: `slot_busy[slot_idx]` is exclusively owned by this call until `finish_slot`
         // (or `MetalInFlight::drop` after `waitUntilCompleted`), and all slice lengths & totals
@@ -1641,12 +1995,14 @@ impl MetalFastNetEngine {
         unsafe {
             let states_dst = slot.states_f16.contents().as_ptr().cast::<u16>();
             let rules_dst = slot.rule_in_f16.contents().as_ptr().cast::<u16>();
+            let rule_owner_dst = slot.rule_owner_u32.contents().as_ptr().cast::<u32>();
             let actions_dst = slot.actions_f16.contents().as_ptr().cast::<u16>();
             let tok_off_dst = slot.tok_offset_u32.contents().as_ptr().cast::<u32>();
             let tok_len_dst = slot.tok_len_u32.contents().as_ptr().cast::<u32>();
             let tok_owner_dst = slot.tok_owner_u32.contents().as_ptr().cast::<u32>();
             let pc_dst = slot.player_counts_u32.contents().as_ptr().cast::<u32>();
 
+            let mut dedup = BatchRuleDedup::new(rules_dst);
             let mut bi = 0usize;
             let mut t_cur = 0usize;
             for s in slices {
@@ -1659,11 +2015,6 @@ impl MetalFastNetEngine {
                     states_dst.add(bi * STATE_K_PAD),
                     s.states_f16.len(),
                 );
-                std::ptr::copy_nonoverlapping(
-                    s.rules_f16.as_ptr(),
-                    rules_dst.add(bi * RULE_K_PAD),
-                    s.rules_f16.len(),
-                );
                 if !s.actions_f16.is_empty() {
                     std::ptr::copy_nonoverlapping(
                         s.actions_f16.as_ptr(),
@@ -1671,7 +2022,12 @@ impl MetalFastNetEngine {
                         s.actions_f16.len(),
                     );
                 }
-                for (&k_u16, &pc_u8) in s.tok_lens.iter().zip(s.player_counts.iter()) {
+                for (local_i, (&k_u16, &pc_u8)) in
+                    s.tok_lens.iter().zip(s.player_counts.iter()).enumerate()
+                {
+                    let rule_slice =
+                        &s.states_f16[local_i * STATE_K_PAD..local_i * STATE_K_PAD + RULE_K_PAD];
+                    *rule_owner_dst.add(bi) = dedup.intern(rule_slice);
                     let k = usize::from(k_u16);
                     *tok_off_dst.add(bi) = t_cur as u32;
                     *tok_len_dst.add(bi) = k as u32;
@@ -1684,11 +2040,12 @@ impl MetalFastNetEngine {
                     bi += 1;
                 }
             }
+            u_rules = dedup.u_count;
             debug_assert_eq!(bi, b);
             debug_assert_eq!(t_cur, total_tokens);
         }
 
-        self.encode_and_commit_slot(slot_idx, b, total_tokens, tok_lens)
+        self.encode_and_commit_slot(slot_idx, b, u_rules, total_tokens, tok_lens)
     }
 
     /// Packs `f32` `items` into `slots[slot_idx]` via NEON saturating FP16 conversion and commits
@@ -1720,26 +2077,26 @@ impl MetalFastNetEngine {
         let slot = &self.slots[slot_idx];
         let mut tok_lens = Vec::with_capacity(b);
         let mut t_total = 0usize;
+        let u_rules: usize;
 
         // SAFETY: `slot_busy[slot_idx]` is exclusively owned by this call until `finish_slot`
         // (or `MetalInFlight::drop` after `waitUntilCompleted`), and all bounds are pre-checked.
         unsafe {
             let states_dst = slot.states_f16.contents().as_ptr().cast::<u16>();
             let rules_dst = slot.rule_in_f16.contents().as_ptr().cast::<u16>();
+            let rule_owner_dst = slot.rule_owner_u32.contents().as_ptr().cast::<u32>();
             let actions_dst = slot.actions_f16.contents().as_ptr().cast::<u16>();
             let tok_off_dst = slot.tok_offset_u32.contents().as_ptr().cast::<u32>();
             let tok_len_dst = slot.tok_len_u32.contents().as_ptr().cast::<u32>();
             let tok_owner_dst = slot.tok_owner_u32.contents().as_ptr().cast::<u32>();
             let pc_dst = slot.player_counts_u32.contents().as_ptr().cast::<u32>();
 
+            let mut dedup = BatchRuleDedup::new(rules_dst);
             for (bi, item) in items.iter().enumerate() {
                 let s_row =
                     std::slice::from_raw_parts_mut(states_dst.add(bi * STATE_K_PAD), STATE_K_PAD);
                 pack_f32_to_f16_sat_padded(item.state, s_row);
-                let r_row =
-                    std::slice::from_raw_parts_mut(rules_dst.add(bi * RULE_K_PAD), RULE_K_PAD);
-                r_row[..RULE_DIM].copy_from_slice(&s_row[..RULE_DIM]);
-                r_row[RULE_DIM..].fill(0);
+                *rule_owner_dst.add(bi) = dedup.intern(&s_row[..RULE_K_PAD]);
 
                 let k = item.actions.len();
                 *tok_off_dst.add(bi) = t_total as u32;
@@ -1758,15 +2115,17 @@ impl MetalFastNetEngine {
                 }
                 tok_lens.push(k);
             }
+            u_rules = dedup.u_count;
         }
 
-        self.encode_and_commit_slot(slot_idx, b, t_total, tok_lens)
+        self.encode_and_commit_slot(slot_idx, b, u_rules, t_total, tok_lens)
     }
 
     fn encode_and_commit_slot(
         &self,
         slot_idx: usize,
         b: usize,
+        u_rules: usize,
         t_total: usize,
         tok_lens: Vec<usize>,
     ) -> MetalInFlight {
@@ -1780,18 +2139,20 @@ impl MetalFastNetEngine {
                 .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
                 .expect("create Metal concurrent compute command encoder");
 
-            // Stage 1 (Concurrent): rule_fc || in_fc || act_fc1 directly from pre-packed FP16 shared slabs!
+            // Stage 1 (Concurrent): deduplicated rule_fc[U] || in_fc[B] || act_fc1[T]
             Self::dispatch_gemm(
                 &enc,
                 &self.pipelines.gemm_gelu,
+                &self.pipelines.gemm_gelu_16x32,
                 &slot.rule_in_f16,
                 &self.weights.rule_fc,
                 &slot.rule_emb_f16,
-                b,
+                u_rules,
             );
             Self::dispatch_gemm(
                 &enc,
                 &self.pipelines.gemm_plain,
+                &self.pipelines.gemm_plain_16x32,
                 &slot.states_f16,
                 &self.weights.in_fc,
                 &slot.hb_f16,
@@ -1801,6 +2162,7 @@ impl MetalFastNetEngine {
                 Self::dispatch_gemm(
                     &enc,
                     &self.pipelines.gemm_plain,
+                    &self.pipelines.gemm_plain_16x32,
                     &slot.actions_f16,
                     &self.weights.act_fc1,
                     &slot.tokens_f16,
@@ -1809,14 +2171,15 @@ impl MetalFastNetEngine {
             }
             enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-            // Stage 2 (Concurrent): Fused all_film_fc [B,64]->[B,6144] || in_ln+GELU (disjoint!)
+            // Stage 2 (Concurrent): deduplicated all_film_fc [U,64]->[U,6144] || in_ln+GELU[B] (disjoint!)
             Self::dispatch_gemm(
                 &enc,
                 &self.pipelines.gemm_plain,
+                &self.pipelines.gemm_plain_16x32,
                 &slot.rule_emb_f16,
                 &self.weights.all_film_fc,
                 &slot.all_film_f16,
-                b,
+                u_rules,
             );
             Self::dispatch_ln_1sg(
                 &enc,
@@ -1829,7 +2192,7 @@ impl MetalFastNetEngine {
             );
             enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-            // Stage 3: 6x FiLM-Conditioned Pre-LN Residual Blocks (ping-pong ha <-> hb, all_film_f16 read-only)
+            // Stage 3: 6x FiLM-Conditioned Pre-LN Residual Blocks (ping-pong ha <-> hb, all_film_f16 L1/L2 cached!)
             let mut cur_a = true;
             for (blk_idx, blk) in self.weights.res_blocks.iter().enumerate() {
                 let (x_in, x_out) = if cur_a {
@@ -1851,6 +2214,7 @@ impl MetalFastNetEngine {
                 Self::dispatch_gemm(
                     &enc,
                     &self.pipelines.gemm_plain,
+                    &self.pipelines.gemm_plain_16x32,
                     &slot.s1_f16,
                     &blk.fc1,
                     &slot.s2_f16,
@@ -1858,13 +2222,14 @@ impl MetalFastNetEngine {
                 );
                 enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-                // 1-simdgroup fused ln2 + FiLM(all_film[blk_idx]) + GELU in-place on s2_f16
+                // 1-simdgroup fused ln2 + deduplicated FiLM(all_film[rule_owner[b], blk_idx]) + GELU in-place on s2_f16
                 {
                     enc.setComputePipelineState(&self.pipelines.ln512_film_gelu);
                     set_buf(&enc, &slot.s2_f16, 0);
                     set_buf(&enc, &blk.ln2.gamma_f32, 1);
                     set_buf(&enc, &blk.ln2.beta_f32, 2);
                     set_buf(&enc, &slot.all_film_f16, 3);
+                    set_buf(&enc, &slot.rule_owner_u32, 4);
                     set_params(
                         &enc,
                         &LnParams {
@@ -1872,7 +2237,7 @@ impl MetalFastNetEngine {
                             blk_idx: blk_idx as u32,
                             eps: blk.ln2.eps,
                         },
-                        4,
+                        5,
                     );
                     enc.dispatchThreadgroups_threadsPerThreadgroup(
                         MTLSize {
@@ -1911,6 +2276,7 @@ impl MetalFastNetEngine {
             Self::dispatch_gemm(
                 &enc,
                 &self.pipelines.gemm_gelu,
+                &self.pipelines.gemm_gelu_16x32,
                 &slot.s1_f16,
                 &self.weights.val_fc1,
                 &slot.vh_f16,
@@ -1920,6 +2286,7 @@ impl MetalFastNetEngine {
                 Self::dispatch_gemm(
                     &enc,
                     &self.pipelines.gemm_plain,
+                    &self.pipelines.gemm_plain_16x32,
                     &slot.s1_f16,
                     &self.weights.state_to_act,
                     &slot.s_proj_f16,
@@ -1928,12 +2295,13 @@ impl MetalFastNetEngine {
             }
             enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-            // Stage 6 (Concurrent): val_fc2(f32) || fused (act_ln1 + s_proj + GELU -> attn_ln)
-            self.dispatch_gemm_f32_32x32(
+            // Stage 6 (Concurrent): fused val_fc2+softmax -> v_probs_out_f32 || fused (act_ln1+s_proj+GELU -> attn_ln)
+            self.dispatch_val_fc2_softmax(
                 &enc,
                 &slot.vh_f16,
                 &self.weights.val_fc2,
-                &slot.v_logits_f32,
+                &slot.player_counts_u32,
+                &slot.v_probs_out_f32,
                 b,
             );
             if t_total > 0 {
@@ -1967,33 +2335,13 @@ impl MetalFastNetEngine {
                         depth: 1,
                     },
                 );
-            }
-            enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-            // Stage 7 (Concurrent): val_softmax || attn_qkv (100% disjoint!)
-            {
-                enc.setComputePipelineState(&self.pipelines.val_softmax);
-                set_buf(&enc, &slot.v_logits_f32, 0);
-                set_buf(&enc, &slot.player_counts_u32, 1);
-                set_buf(&enc, &slot.v_probs_out_f32, 2);
-                set_params(&enc, &CountParams { count: b as u32 }, 3);
-                enc.dispatchThreadgroups_threadsPerThreadgroup(
-                    MTLSize {
-                        width: b.div_ceil(64),
-                        height: 1,
-                        depth: 1,
-                    },
-                    MTLSize {
-                        width: 64,
-                        height: 1,
-                        depth: 1,
-                    },
-                );
-            }
-            if t_total > 0 {
+                // Stage 7: attn_qkv
                 Self::dispatch_gemm(
                     &enc,
                     &self.pipelines.gemm_plain,
+                    &self.pipelines.gemm_plain_16x32,
                     &slot.ln_tokens_f16,
                     &self.weights.attn_qkv,
                     &slot.qkv_f16,
@@ -2047,6 +2395,7 @@ impl MetalFastNetEngine {
                 Self::dispatch_gemm(
                     &enc,
                     &self.pipelines.gemm_gelu,
+                    &self.pipelines.gemm_gelu_16x32,
                     &slot.ln_tokens_f16,
                     &self.weights.act_ffn1,
                     &slot.attn_concat_f16,
@@ -2064,36 +2413,8 @@ impl MetalFastNetEngine {
                 );
                 enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-                Self::dispatch_gemm(
-                    &enc,
-                    &self.pipelines.gemm_gelu,
-                    &slot.tokens_f16,
-                    &self.weights.act_score,
-                    &slot.score_h_f16,
-                    t_total,
-                );
-                enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
-
-                {
-                    enc.setComputePipelineState(&self.pipelines.act_out_dot);
-                    set_buf(&enc, &slot.score_h_f16, 0);
-                    set_buf(&enc, &self.weights.act_out_w_f32, 1);
-                    set_buf(&enc, &self.weights.act_out_b_f32, 2);
-                    set_buf(&enc, &slot.logits_out_f32, 3);
-                    set_params(&enc, &CountParams { count: t_total as u32 }, 4);
-                    enc.dispatchThreadgroups_threadsPerThreadgroup(
-                        MTLSize {
-                            width: t_total.div_ceil(64),
-                            height: 1,
-                            depth: 1,
-                        },
-                        MTLSize {
-                            width: 64,
-                            height: 1,
-                            depth: 1,
-                        },
-                    );
-                }
+                // Stage 9: Fused act_score + GELU + act_out_dot -> logits_out_f32 (zero score_h buffer!)
+                self.dispatch_act_score_out(&enc, &slot.tokens_f16, &slot.logits_out_f32, t_total);
             }
 
             enc.endEncoding();
@@ -2111,10 +2432,10 @@ impl MetalFastNetEngine {
         })
     }
 
-    /// Waits for `in_flight` to finish on GPU and reads zero-copy `f32` outputs from unified memory.
-    /// Consumes `MetalInFlight` by value to enforce single-completion ownership of the slot!
+    /// Waits for `in_flight` and reads zero-fragmentation flat unified-memory outputs (`1` `Vec<f32>`
+    /// bulk copy instead of `B` per-leaf heap allocations on the Metal server thread!).
     #[must_use]
-    pub fn finish_slot(&self, mut in_flight: MetalInFlight) -> Vec<([f32; MAX_PLAYERS], Vec<f32>)> {
+    pub fn finish_slot_flat(&self, mut in_flight: MetalInFlight) -> MetalFlatOutputs {
         assert!(
             Arc::ptr_eq(&self.slot_busy, &in_flight.slot_busy),
             "MetalInFlight belongs to a different MetalFastNetEngine instance"
@@ -2133,7 +2454,8 @@ impl MetalFastNetEngine {
             }
 
             let slot = &self.slots[slot_idx];
-            let mut out = Vec::with_capacity(b_count);
+            let mut v_probs = Vec::with_capacity(b_count);
+            let logits_flat: Vec<f32>;
 
             // SAFETY: `waitUntilCompleted` guarantees GPU writes to `v_probs_out_f32` and `logits_out_f32`
             // are globally visible on CPU unified memory while `slot_busy[slot_idx]` is still held.
@@ -2142,28 +2464,47 @@ impl MetalFastNetEngine {
                     slot.v_probs_out_f32.contents().as_ptr().cast::<f32>(),
                     b_count * MAX_PLAYERS,
                 );
+                for bi in 0..b_count {
+                    let mut vp = [0.0f32; MAX_PLAYERS];
+                    vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
+                    v_probs.push(vp);
+                }
                 let l_slice = std::slice::from_raw_parts(
                     slot.logits_out_f32.contents().as_ptr().cast::<f32>(),
                     t_count,
                 );
-                let mut offset = 0usize;
-                for (bi, &k) in in_flight.tok_lens.iter().enumerate() {
-                    let mut vp = [0.0f32; MAX_PLAYERS];
-                    vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
-                    let logits = if k > 0 {
-                        let v = l_slice[offset..offset + k].to_vec();
-                        offset += k;
-                        v
-                    } else {
-                        Vec::new()
-                    };
-                    out.push((vp, logits));
-                }
+                logits_flat = l_slice.to_vec();
             }
+            let tok_lens: Vec<u16> = in_flight.tok_lens.iter().map(|&k| k as u16).collect();
             in_flight.completed = true;
             self.slot_busy[slot_idx].store(false, Ordering::Release);
-            out
+            MetalFlatOutputs {
+                v_probs,
+                logits_flat,
+                tok_lens,
+            }
         })
+    }
+
+    /// Waits for `in_flight` to finish on GPU and reads zero-copy `f32` outputs from unified memory.
+    /// Consumes `MetalInFlight` by value to enforce single-completion ownership of the slot!
+    #[must_use]
+    pub fn finish_slot(&self, in_flight: MetalInFlight) -> Vec<([f32; MAX_PLAYERS], Vec<f32>)> {
+        let flat = self.finish_slot_flat(in_flight);
+        let mut out = Vec::with_capacity(flat.v_probs.len());
+        let mut offset = 0usize;
+        for (vp, k_u16) in flat.v_probs.into_iter().zip(flat.tok_lens) {
+            let k = usize::from(k_u16);
+            let logits = if k > 0 {
+                let v = flat.logits_flat[offset..offset + k].to_vec();
+                offset += k;
+                v
+            } else {
+                Vec::new()
+            };
+            out.push((vp, logits));
+        }
+        out
     }
 
     /// Synchronous batch helper that automatically chunks arbitrary inputs by `(METAL_MAX_B, METAL_MAX_T)`.
@@ -2364,15 +2705,12 @@ mod tests {
 
         // Also verify `submit_slot_f16_slabs` produces BIT-EXACT outputs vs `submit_slot`!
         let mut slab_states = vec![0u16; states.len() * STATE_K_PAD];
-        let mut slab_rules = vec![0u16; states.len() * RULE_K_PAD];
         let mut slab_actions = Vec::new();
         let mut slab_lens = Vec::with_capacity(states.len());
         let mut slab_pcs = Vec::with_capacity(states.len());
         for (i, (sf, af, pc)) in states.iter().enumerate() {
             let s_row = &mut slab_states[i * STATE_K_PAD..(i + 1) * STATE_K_PAD];
             pack_f32_to_f16_sat_padded(sf, s_row);
-            let r_row = &mut slab_rules[i * RULE_K_PAD..(i + 1) * RULE_K_PAD];
-            r_row[..RULE_DIM].copy_from_slice(&s_row[..RULE_DIM]);
             let mut a_buf = [0u16; ACT_K_PAD];
             for act in af {
                 pack_f32_to_f16_sat_padded(act, &mut a_buf);
@@ -2385,14 +2723,12 @@ mod tests {
         let t_mid: usize = slab_lens[..mid].iter().map(|&k| usize::from(k)).sum();
         let slice0 = MetalF16SlabSlice {
             states_f16: &slab_states[..mid * STATE_K_PAD],
-            rules_f16: &slab_rules[..mid * RULE_K_PAD],
             actions_f16: &slab_actions[..t_mid * ACT_K_PAD],
             tok_lens: &slab_lens[..mid],
             player_counts: &slab_pcs[..mid],
         };
         let slice1 = MetalF16SlabSlice {
             states_f16: &slab_states[mid * STATE_K_PAD..],
-            rules_f16: &slab_rules[mid * RULE_K_PAD..],
             actions_f16: &slab_actions[t_mid * ACT_K_PAD..],
             tok_lens: &slab_lens[mid..],
             player_counts: &slab_pcs[mid..],
@@ -2483,8 +2819,6 @@ mod tests {
         assert_eq!(k64_state.1.len(), 64);
         let mut s64 = [0u16; STATE_K_PAD];
         pack_f32_to_f16_sat_padded(&k64_state.0, &mut s64);
-        let mut r64 = [0u16; RULE_K_PAD];
-        r64[..RULE_DIM].copy_from_slice(&s64[..RULE_DIM]);
         let mut a64 = Vec::with_capacity(64 * ACT_K_PAD);
         let mut a_buf = [0u16; ACT_K_PAD];
         for act in &k64_state.1 {
@@ -2493,18 +2827,15 @@ mod tests {
         }
         for &bs in &[512usize, 1024] {
             let mut b_states = Vec::with_capacity(bs * STATE_K_PAD);
-            let mut b_rules = Vec::with_capacity(bs * RULE_K_PAD);
             let mut b_actions = Vec::with_capacity(bs * 64 * ACT_K_PAD);
             for _ in 0..bs {
                 b_states.extend_from_slice(&s64);
-                b_rules.extend_from_slice(&r64);
                 b_actions.extend_from_slice(&a64);
             }
             let b_lens = vec![64u16; bs];
             let b_pcs = vec![k64_state.2 as u8; bs];
             let sl = MetalF16SlabSlice {
                 states_f16: &b_states,
-                rules_f16: &b_rules,
                 actions_f16: &b_actions,
                 tok_lens: &b_lens,
                 player_counts: &b_pcs,
@@ -2528,6 +2859,81 @@ mod tests {
                 (sec / iters as f64) * 1000.0,
                 eps
             );
+        }
+    }
+
+    #[test]
+    fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
+        let device = burn::prelude::Device::default();
+        let mut net = crate::model::LabyrinthNet::new(
+            &crate::model::LabyrinthNetConfig::new(),
+            &device,
+        )
+        .to_fast_net();
+        for blk in &mut net.res_blocks {
+            for (i, w) in blk.film_fc.w_t.iter_mut().enumerate() {
+                *w = ((i % 19) as f32 - 9.0) * 0.012;
+            }
+        }
+        let Some(engine) = MetalFastNetEngine::try_new(&net) else {
+            return;
+        };
+
+        // Construct 12 distinct ruleset encodings interleaved across small-M (B=96 <= 256 -> 16x32)
+        // and large-M (B=320 > 256 -> 32x64) batches and verify exact parity against FP32 FastNet!
+        let mut rulesets = Vec::new();
+        for r in 0..12usize {
+            let mut rs = RulesetConfig::canonical();
+            rs.steps_per_move = 5 + (r % 3) as u8;
+            rs.optional_power = (r & 1) != 0;
+            rs.match_points = if (r & 2) != 0 { 3 } else { 1 };
+            rs.dead_end_penalty = if (r & 4) != 0 { -1 } else { 0 };
+            rulesets.push(rs);
+        }
+        let mut pool = Vec::new();
+        for (ri, rs) in rulesets.iter().enumerate() {
+            let st = create_game(&format!("dedup-{ri}"), 2 + (ri % 3), 20, rs.clone(), None)
+                .expect("valid game");
+            let mut rng = 1000 + ri as u32;
+            let cands = get_candidate_actions(&st, &mut rng);
+            let sf = encode_state(&st);
+            let af = encode_actions(&st, &cands);
+            pool.push((sf, af, st.players.len()));
+        }
+
+        for &batch_b in &[96usize, 320usize] {
+            let batch_items: Vec<MetalLeafInput<'_>> = (0..batch_b)
+                .map(|i| {
+                    let (sf, af, pc) = &pool[(i * 7 + (i / 12)) % pool.len()];
+                    MetalLeafInput {
+                        state: sf,
+                        actions: af,
+                        player_count: *pc,
+                    }
+                })
+                .collect();
+            let out = engine.eval_batch(&batch_items);
+            assert_eq!(out.len(), batch_b);
+            for (i, (inp, (gv, gl))) in batch_items.iter().zip(out.iter()).enumerate() {
+                let (cv, cl, _) = net.evaluate_with_logits(inp.state, inp.actions, inp.player_count);
+                for p in 0..MAX_PLAYERS {
+                    let err = (gv[p] - cv[p]).abs();
+                    assert!(
+                        err < 0.015,
+                        "B={batch_b} item {i} p={p} val err {err} (gpu={} cpu={})",
+                        gv[p],
+                        cv[p]
+                    );
+                }
+                assert_eq!(gl.len(), cl.len());
+                for (j, (&a, &b)) in gl.iter().zip(cl.iter()).enumerate() {
+                    let err = (a - b).abs();
+                    assert!(
+                        err < 0.10,
+                        "B={batch_b} item {i} act {j} logit err {err} (gpu={a} cpu={b})"
+                    );
+                }
+            }
         }
     }
 }
