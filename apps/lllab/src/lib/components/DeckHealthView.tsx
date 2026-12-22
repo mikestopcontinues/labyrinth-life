@@ -293,7 +293,6 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               <tbody>
                 <For each={bottom15()}>
                   {(row) => {
-                    const charBadge = row.ontology ? CHARACTER_TYPE_LABEL[row.ontology] : undefined;
                     const topIdea = row.topIdeas?.[0];
                     const extraIdeas = Math.max(0, (row.topIdeas?.length ?? 0) - 1);
                     return (
@@ -303,17 +302,6 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                           <div class={styles.roleCell}>
                             <span class={styles.roleName}>{row.flatName}</span>
                             <span class={`mono ${styles.cardId}`}>{row.cardId}</span>
-                            <Show when={charBadge && charBadge.tone !== 'plain'}>
-                              <span
-                                class={cx(
-                                  'mark-tag',
-                                  charBadge!.tone === 'select' && 'mark-tag-select',
-                                  charBadge!.tone === 'caution' && 'mark-tag-caution',
-                                )}
-                              >
-                                {charBadge!.label}
-                              </span>
-                            </Show>
                           </div>
                         </td>
                         <td>
