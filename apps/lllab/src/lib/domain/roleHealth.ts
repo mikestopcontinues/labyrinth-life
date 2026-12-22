@@ -21,7 +21,7 @@ export interface DimensionMeta {
 export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> = {
   ontology: {
     title: 'Who You Play',
-    subtitle: 'Everyday jobs and personas alongside a flavor budget of myths, creatures & oddities',
+    subtitle: 'Everyday jobs and personas alongside a flavor budget of oddities',
     order: 1,
     maxShown: 3,
   },
@@ -74,7 +74,7 @@ export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   // Who You Play
   human_vocational_aspirational: 'Jobs & ambitions',
   human_relational_persona: 'Relationships & social',
-  mythic_creature_or_oddity: 'Myths, creatures & oddities',
+  mythic_creature_or_oddity: 'Oddities',
   // World & Setting
   universal_human_mosaic: 'Humanity',
   diegetic_labyrinth_lore: 'Labyrinth lore',
@@ -83,7 +83,7 @@ export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   highbrow_intellectual_wit: 'Clever / bookish wit',
   wry_institutional_civic_satire: 'Institutional satire',
   transgressive_adult_boundary: 'Cheeky / edgy',
-  deadpan_meta_restraint: 'Deadpan / meta',
+  deadpan_meta_restraint: 'Dry & deadpan',
   aspirational_human_warmth: 'Warm / aspirational',
   absurdist_mythic_play: 'Absurd / mythic',
   // Joke Style

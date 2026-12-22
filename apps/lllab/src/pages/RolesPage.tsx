@@ -39,11 +39,11 @@ import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
 import {
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
+  DIMENSION_META,
   humanCategory,
-  humanDimension,
   isNonHumanOntologySlug,
   normalizeOntologySlug,
-  RoleDimensionKeySchema,
+  ROLE_DIMENSIONS,
   selectVisibleRoleOptions,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
@@ -160,13 +160,13 @@ type FilterKey =
   | 'writers_room'
   | 'queued'
   | 'bottom15'
-  | 'mythic_nonhuman'
-  | 'pop_mythic'
   | 'votes4'
   | 'votes3'
   | 'newly_surfaced'
   | 'vindicated'
   | 'top_classic';
+
+type DimensionFilters = Partial<Record<RoleDimensionKey, string>>;
 
 type SortKey = 'weakest' | 'strongest' | 'grok_low' | 'fable_low' | 'punch_low' | 'id';
 
@@ -185,7 +185,7 @@ const TIER_LABEL: Record<string, string> = {
 };
 
 const ONTOLOGY_BADGE: Record<string, { label: string; tone: 'select' | 'caution' | 'neutral' }> = {
-  mythic_creature_or_oddity: { label: 'Myth, Creature or Oddity', tone: 'select' },
+  mythic_creature_or_oddity: { label: 'Oddity', tone: 'select' },
   human_vocational_aspirational: { label: 'Jobs & ambitions', tone: 'neutral' },
   human_relational_persona: { label: 'Relationships & social', tone: 'neutral' },
 };
@@ -199,8 +199,6 @@ const FilterKeySchema = v.picklist([
   'writers_room',
   'queued',
   'bottom15',
-  'mythic_nonhuman',
-  'pop_mythic',
   'votes4',
   'votes3',
   'newly_surfaced',
@@ -219,8 +217,15 @@ const SortKeySchema = v.picklist([
 
 const RoleStorageSchema = v.object({
   filter: v.optional(FilterKeySchema),
-  dim: v.optional(RoleDimensionKeySchema),
-  bucket: v.optional(v.string()),
+  dimFilters: v.optional(
+    v.object({
+      ontology: v.optional(v.string()),
+      worldLayer: v.optional(v.string()),
+      register: v.optional(v.string()),
+      comedicDevice: v.optional(v.string()),
+      humanDomain: v.optional(v.string()),
+    }),
+  ),
   stem: v.optional(v.string()),
   sort: v.optional(SortKeySchema),
   query: v.optional(v.string()),
@@ -231,13 +236,11 @@ const RoleStorageSchema = v.object({
   queuedMap: v.optional(v.record(v.string(), v.boolean())),
 });
 
-const FILTER_CHIPS: readonly { key: FilterKey; label: string }[] = [
-  { key: 'all', label: 'All 120' },
-  { key: 'writers_room', label: "Writers' Room" },
+const SUBSET_OPTIONS: readonly { key: FilterKey; label: string }[] = [
+  { key: 'all', label: 'Subset: All roles' },
   { key: 'queued', label: 'Queued' },
   { key: 'bottom15', label: 'Bottom 15' },
-  { key: 'mythic_nonhuman', label: 'Myths, Creatures & Oddities' },
-  { key: 'pop_mythic', label: 'Labyrinth Lore' },
+  { key: 'writers_room', label: "Writers' Room" },
   { key: 'votes4', label: '4/4 Flagged' },
   { key: 'votes3', label: '3/4 Flagged' },
   { key: 'newly_surfaced', label: 'New Weak Spots' },
@@ -292,14 +295,19 @@ export default function RolesPage() {
     parseRecordObject<DeckHealthAudit>(data().workingBaselineAudit),
   );
 
+  const readDimParams = (): DimensionFilters => {
+    const out: DimensionFilters = {};
+    for (const dim of ROLE_DIMENSIONS) {
+      const val = searchParams[dim]?.trim();
+      if (val) {
+        out[dim] = dim === 'ontology' ? (normalizeOntologySlug(val) ?? val) : val;
+      }
+    }
+    return out;
+  };
+
   const [filter, setFilter] = createSignal<FilterKey>(untrack(() => searchParams.filter ?? 'all'));
-  const [dimFilter, setDimFilter] = createSignal<{ dim: RoleDimensionKey; bucket: string } | null>(
-    untrack(() =>
-      searchParams.dim && searchParams.bucket
-        ? { dim: searchParams.dim, bucket: searchParams.bucket }
-        : null,
-    ),
-  );
+  const [dimFilters, setDimFilters] = createSignal<DimensionFilters>(untrack(readDimParams));
   const [stemFilter, setStemFilter] = createSignal<string | null>(
     untrack(() => searchParams.stem?.trim() || null),
   );
@@ -336,8 +344,13 @@ export default function RolesPage() {
     const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
     if (parsed) {
       if (parsed.filter) setFilter(parsed.filter);
-      if (parsed.dim && parsed.bucket) {
-        setDimFilter({ dim: parsed.dim, bucket: parsed.bucket });
+      if (parsed.dimFilters) {
+        const cleaned: DimensionFilters = {};
+        for (const dim of ROLE_DIMENSIONS) {
+          const val = parsed.dimFilters[dim];
+          if (val) cleaned[dim] = dim === 'ontology' ? (normalizeOntologySlug(val) ?? val) : val;
+        }
+        setDimFilters(cleaned);
       }
       if (parsed.stem) setStemFilter(parsed.stem);
       if (parsed.sort) setSort(parsed.sort);
@@ -348,28 +361,29 @@ export default function RolesPage() {
       if (parsed.customPrint) setCustomPrint(parsed.customPrint);
     }
 
+    const urlDims = readDimParams();
     const hasFocusParam = Boolean(searchParams.focus && searchParams.focus.length > 0);
-    const hasDimParam = Boolean(searchParams.dim && searchParams.bucket);
+    const hasDimParam = Object.keys(urlDims).length > 0;
     const hasStemParam = Boolean(searchParams.stem && searchParams.stem.length > 0);
 
     if (hasDimParam) {
-      setDimFilter({ dim: searchParams.dim!, bucket: searchParams.bucket! });
+      setDimFilters(urlDims);
       setStemFilter(null);
       if (!searchParams.filter) setFilter('all');
     } else if (hasStemParam) {
       setStemFilter(searchParams.stem!.trim());
-      setDimFilter(null);
+      setDimFilters({});
       if (!searchParams.filter) setFilter('all');
     }
 
     if (searchParams.filter) {
       setFilter(searchParams.filter);
-      if (!hasDimParam) setDimFilter(null);
+      if (!hasDimParam) setDimFilters({});
       if (!hasStemParam) setStemFilter(null);
     } else if (hasFocusParam) {
       // Explicit ?focus=... link from another page should never be hidden by a stale localStorage filter.
       setFilter('all');
-      setDimFilter(null);
+      setDimFilters({});
       setStemFilter(null);
     }
     if (searchParams.sort) setSort(searchParams.sort);
@@ -447,8 +461,7 @@ export default function RolesPage() {
     () => ({
       h: hydratedStorage(),
       filter: filter(),
-      dim: dimFilter()?.dim,
-      bucket: dimFilter()?.bucket,
+      dimFilters: dimFilters(),
       stem: stemFilter() ?? undefined,
       sort: sort(),
       query: query(),
@@ -462,16 +475,18 @@ export default function RolesPage() {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
       const nextFilter = state.filter === 'all' ? undefined : state.filter;
-      const nextDim = state.dim;
-      const nextBucket = state.bucket;
+      const df = state.dimFilters;
       const nextStem = state.stem;
       const nextSort = state.sort === 'weakest' ? undefined : state.sort;
       const nextView = state.viewMode === 'grid' ? undefined : state.viewMode;
       const nextFocus = state.query.trim() || undefined;
       const cur = untrack(() => ({
         filter: searchParams.filter,
-        dim: searchParams.dim,
-        bucket: searchParams.bucket,
+        ontology: searchParams.ontology,
+        worldLayer: searchParams.worldLayer,
+        register: searchParams.register,
+        comedicDevice: searchParams.comedicDevice,
+        humanDomain: searchParams.humanDomain,
         stem: searchParams.stem,
         sort: searchParams.sort,
         view: searchParams.view,
@@ -479,8 +494,11 @@ export default function RolesPage() {
       }));
       if (
         cur.filter !== nextFilter ||
-        cur.dim !== nextDim ||
-        cur.bucket !== nextBucket ||
+        cur.ontology !== df.ontology ||
+        cur.worldLayer !== df.worldLayer ||
+        cur.register !== df.register ||
+        cur.comedicDevice !== df.comedicDevice ||
+        cur.humanDomain !== df.humanDomain ||
         cur.stem !== nextStem ||
         cur.sort !== nextSort ||
         cur.view !== nextView ||
@@ -489,8 +507,11 @@ export default function RolesPage() {
         setSearchParams(
           {
             filter: nextFilter,
-            dim: nextDim,
-            bucket: nextBucket,
+            ontology: df.ontology,
+            worldLayer: df.worldLayer,
+            register: df.register,
+            comedicDevice: df.comedicDevice,
+            humanDomain: df.humanDomain,
             stem: nextStem,
             sort: nextSort,
             view: nextView,
@@ -583,9 +604,29 @@ export default function RolesPage() {
   function handleFilterChange(next: FilterKey) {
     refreshBaselineSortSnapshot();
     setFilter(next);
-    setDimFilter(null);
-    setStemFilter(null);
     if (viewMode() === 'gradient') setViewMode(lastListView());
+  }
+
+  function handleDimensionFilterChange(dim: RoleDimensionKey, val: string) {
+    refreshBaselineSortSnapshot();
+    setDimFilters((prev) => {
+      const next = { ...prev };
+      if (!val || val === 'all') {
+        delete next[dim];
+      } else {
+        next[dim] = dim === 'ontology' ? (normalizeOntologySlug(val) ?? val) : val;
+      }
+      return next;
+    });
+    if (viewMode() === 'gradient') setViewMode(lastListView());
+  }
+
+  function resetAllFilters() {
+    refreshBaselineSortSnapshot();
+    setFilter('all');
+    setDimFilters({});
+    setStemFilter(null);
+    setQuery('');
   }
 
   function handleSortChange(next: SortKey) {
@@ -700,7 +741,7 @@ export default function RolesPage() {
 
   function inspectCardFromFrontier(cardId: string) {
     setFilter('all');
-    setDimFilter(null);
+    setDimFilters({});
     setStemFilter(null);
     setQuery(cardId);
     setViewMode('grid');
@@ -711,7 +752,8 @@ export default function RolesPage() {
     setFilter('all');
     setQuery('');
     setStemFilter(null);
-    setDimFilter({ dim, bucket });
+    const normalized = dim === 'ontology' ? (normalizeOntologySlug(bucket) ?? bucket) : bucket;
+    setDimFilters({ [dim]: normalized });
     setViewMode(lastListView());
   }
 
@@ -719,7 +761,7 @@ export default function RolesPage() {
     refreshBaselineSortSnapshot();
     setFilter('all');
     setQuery('');
-    setDimFilter(null);
+    setDimFilters({});
     setStemFilter(stem);
     setViewMode(lastListView());
   }
@@ -866,11 +908,6 @@ export default function RolesPage() {
       writers_room: list.filter((r) => wrMap.has(r.id) || priorMap.has(r.id)).length,
       queued: list.filter((r) => isQueued(r)).length,
       bottom15: b15.size,
-      mythic_nonhuman: list.filter((r) => isNonHumanOntology(activeDimensionValue(r, 'ontology')))
-        .length,
-      pop_mythic: list.filter(
-        (r) => activeDimensionValue(r, 'worldLayer') === 'diegetic_labyrinth_lore',
-      ).length,
       votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
       votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
       newly_surfaced: list.filter((r) => ns.has(r.id)).length,
@@ -879,10 +916,59 @@ export default function RolesPage() {
     };
   });
 
+  const activePriors = createMemo(
+    () => workingBaselineAudit()?.priors ?? setGradient()?.priors ?? {},
+  );
+
+  const dimensionDropdownOptions = createMemo(() => {
+    const distCounts = liveDistributions().counts;
+    const priors = activePriors();
+    const out: Record<
+      RoleDimensionKey,
+      readonly { value: string; label: string; count: number }[]
+    > = {
+      ontology: [],
+      worldLayer: [],
+      register: [],
+      comedicDevice: [],
+      humanDomain: [],
+    };
+    for (const dim of ROLE_DIMENSIONS) {
+      const countsMap = distCounts[dim] ?? {};
+      const priorRaw = priors[dim] ?? {};
+      const priorNorm: Record<string, number> = {};
+      for (const [k, val] of Object.entries(priorRaw)) {
+        const key = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
+        priorNorm[key] = (priorNorm[key] ?? 0) + val;
+      }
+      const keys = new Set([...Object.keys(countsMap), ...Object.keys(priorNorm)]);
+      out[dim] = [...keys]
+        .map((val) => ({
+          value: val,
+          label: humanCategory(val),
+          count: countsMap[val] ?? 0,
+          target: priorNorm[val] ?? 0,
+        }))
+        .toSorted(
+          (a, b) => b.target - a.target || b.count - a.count || a.label.localeCompare(b.label),
+        )
+        .map(({ value, label, count }) => ({ value, label, count }));
+    }
+    return out;
+  });
+
+  const hasActiveFilters = createMemo(
+    () =>
+      filter() !== 'all' ||
+      Object.keys(dimFilters()).length > 0 ||
+      stemFilter() !== null ||
+      query().trim().length > 0,
+  );
+
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const f = filter();
-    const df = dimFilter();
+    const dfs = dimFilters();
     const sf = stemFilter();
     const s = sort();
     const wrMap = writersRoomMap();
@@ -897,19 +983,15 @@ export default function RolesPage() {
       if (f === 'writers_room' && !wrMap.has(r.id) && !priorMap.has(r.id)) return false;
       if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
       if (f === 'bottom15' && !b15.has(r.id)) return false;
-      if (f === 'mythic_nonhuman' && !isNonHumanOntology(activeDimensionValue(r, 'ontology')))
-        return false;
-      if (f === 'pop_mythic' && activeDimensionValue(r, 'worldLayer') !== 'diegetic_labyrinth_lore')
-        return false;
       if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
       if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
       if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
       if (f === 'vindicated' && !vi.has(r.id)) return false;
       if (f === 'top_classic' && r.tier !== 'top_classic') return false;
-      if (df) {
-        const targetBucket =
-          df.dim === 'ontology' ? (normalizeOntologySlug(df.bucket) ?? df.bucket) : df.bucket;
-        if (activeDimensionValue(r, df.dim) !== targetBucket) return false;
+      for (const dim of ROLE_DIMENSIONS) {
+        const wanted = dfs[dim];
+        if (!wanted) continue;
+        if (activeDimensionValue(r, dim) !== wanted) return false;
       }
       if (stemIds && !stemIds.has(r.id)) return false;
       if (q) {
@@ -1081,21 +1163,6 @@ export default function RolesPage() {
         </header>
 
         <section class={`plate ${styles.controlsBar}`} aria-label="Role filters and sorting">
-          <div class={styles.chipRow}>
-            <For each={FILTER_CHIPS}>
-              {(fc) => (
-                <button
-                  type="button"
-                  class={cx('btn', filter() === fc.key && 'btn-active')}
-                  onClick={() => handleFilterChange(fc.key)}
-                >
-                  <span>{fc.label}</span>
-                  <span class={`mono ${styles.chipCount}`}>{counts()[fc.key]}</span>
-                </button>
-              )}
-            </For>
-          </div>
-
           <div class={styles.toolRow}>
             <label class={styles.searchBox}>
               <Search size={13} strokeWidth={1.8} />
@@ -1104,7 +1171,12 @@ export default function RolesPage() {
                 name="roleSearch"
                 type="search"
                 value={query()}
-                onInput={(e) => setQuery(e.currentTarget.value)}
+                onInput={(e) => {
+                  setQuery(e.currentTarget.value);
+                  if (viewMode() === 'gradient' && e.currentTarget.value.trim()) {
+                    setViewMode(lastListView());
+                  }
+                }}
                 placeholder="Search id, role copy, or power…"
               />
             </label>
@@ -1169,25 +1241,56 @@ export default function RolesPage() {
             </span>
           </div>
 
-          <Show when={dimFilter() || stemFilter()}>
-            <div class={styles.activeSliceBar}>
-              <Show when={dimFilter()}>
-                {(df) => (
-                  <span class={styles.activeSlicePill}>
-                    <span>
-                      {humanDimension(df().dim)}: <strong>{humanCategory(df().bucket)}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      class={styles.activeSliceClear}
-                      onClick={() => setDimFilter(null)}
-                      aria-label={`Clear ${humanCategory(df().bucket)} filter`}
+          <Show when={viewMode() !== 'gradient'}>
+            <div class={styles.filterDropdownRow}>
+              <select
+                id="role-filter-subset"
+                name="roleSubset"
+                class={cx(styles.sel, filter() !== 'all' && styles.selActive)}
+                aria-label="Filter by subset"
+                value={filter()}
+                onChange={(e) => {
+                  const parsed = v.safeParse(FilterKeySchema, e.currentTarget.value);
+                  if (parsed.success) handleFilterChange(parsed.output);
+                }}
+              >
+                <For each={SUBSET_OPTIONS}>
+                  {(opt) => (
+                    <option value={opt.key} selected={filter() === opt.key}>
+                      {opt.label} ({counts()[opt.key]})
+                    </option>
+                  )}
+                </For>
+              </select>
+
+              <For each={ROLE_DIMENSIONS}>
+                {(dim) => {
+                  const meta = DIMENSION_META[dim];
+                  const val = () => dimFilters()[dim] ?? 'all';
+                  return (
+                    <select
+                      id={`role-filter-${dim}`}
+                      name={`roleFilter_${dim}`}
+                      class={cx(styles.sel, val() !== 'all' && styles.selActive)}
+                      aria-label={`Filter by ${meta.title}`}
+                      value={val()}
+                      onChange={(e) => handleDimensionFilterChange(dim, e.currentTarget.value)}
                     >
-                      <X size={12} strokeWidth={2} />
-                    </button>
-                  </span>
-                )}
-              </Show>
+                      <option value="all" selected={val() === 'all'}>
+                        {meta.title}: All
+                      </option>
+                      <For each={dimensionDropdownOptions()[dim]}>
+                        {(opt) => (
+                          <option value={opt.value} selected={val() === opt.value}>
+                            {opt.label} ({opt.count})
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  );
+                }}
+              </For>
+
               <Show when={stemFilter()}>
                 {(sf) => (
                   <span class={styles.activeSlicePill}>
@@ -1205,9 +1308,10 @@ export default function RolesPage() {
                   </span>
                 )}
               </Show>
-              <Show when={viewMode() !== 'gradient' && (setGradient() || workingBaselineAudit())}>
-                <button type="button" class="btn btn-quiet" onClick={() => setViewMode('gradient')}>
-                  ← Deck Health
+
+              <Show when={hasActiveFilters()}>
+                <button type="button" class="btn btn-quiet" onClick={resetAllFilters}>
+                  Reset filters
                 </button>
               </Show>
             </div>

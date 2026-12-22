@@ -416,9 +416,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
         <section class={`plate ${styles.sectionPlate}`}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>
-                #03 · Myths, Creatures &amp; Oddities ({nonHumans().length} of 120)
-              </h2>
+              <h2 class={styles.secTitle}>#03 · Oddities ({nonHumans().length} of 120)</h2>
               <p class={styles.secSub}>
                 Flavor budget of non-human characters, creatures, and oddities · click any row to
                 edit
