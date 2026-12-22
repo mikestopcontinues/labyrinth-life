@@ -22,6 +22,11 @@ import {
 import { getLoadedCqrRuntimeModel } from '~/lib/server/cqrRuntimeScorer';
 import { formatBytes, getDataDir } from '~/lib/server/dataRoot';
 import {
+  deleteHumanRoleRating,
+  loadHumanRoleRaterBundle,
+  saveHumanRoleRating,
+} from '~/lib/server/humanRoleRaterStore';
+import {
   cancelQueuedOrRunningRoleJob,
   enqueueCustomRoleEvaluationJob,
   enqueueQueuedRoleIdeasJob,
@@ -354,6 +359,18 @@ export async function fetchSimsData() {
 
 export async function fetchRoleStudioData() {
   return loadRoleStudioData();
+}
+
+export async function fetchHumanRoleRaterData() {
+  return loadHumanRoleRaterBundle();
+}
+
+export async function recordHumanRoleRating(input: unknown) {
+  return saveHumanRoleRating(input);
+}
+
+export async function undoHumanRoleRating(input: unknown) {
+  return deleteHumanRoleRating(input);
 }
 
 export async function fetchIconStudioData(initialPower: string | null = null) {

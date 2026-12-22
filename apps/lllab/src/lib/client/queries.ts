@@ -3,6 +3,7 @@ import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   fetchDynamicPage,
   fetchFrontierData,
+  fetchHumanRoleRaterData,
   fetchIconStudioData,
   fetchLoopsData,
   fetchManifest,
@@ -24,6 +25,7 @@ export const getTunerQuery = query(
 export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
 export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');
+export const getHumanRoleRaterQuery = query(() => fetchHumanRoleRaterData(), 'lllab:role-rate');
 export const getIconStudioQuery = query(
   (initialPower: string | null = null) => fetchIconStudioData(initialPower),
   'lllab:icons',

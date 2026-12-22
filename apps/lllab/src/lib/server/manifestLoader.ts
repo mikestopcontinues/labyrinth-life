@@ -16,6 +16,7 @@ import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 const IGNORED_AUDIENCE_FILES = new Set([
   'user-role-selections-live.json',
   'user-role-selections-live.bak.json',
+  'human-role-ratings.bak.json',
   'queued-role-gen-request.json',
   'queued-role-gen-status.json',
 ]);
@@ -26,6 +27,8 @@ const ROLE_STUDIO_FILES = new Set([
   'deck-set-gradient-study.json',
   'working-baseline-v1-audit.json',
 ]);
+
+const ROLE_RATE_FILES = new Set(['human-role-calibration-pool.json', 'human-role-ratings.json']);
 
 const ICON_STUDIO_FILES = new Set(['icon-permutation-study.json']);
 
@@ -213,6 +216,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   ];
   const simsParts = pickAudience(SIMS_BUNDLE_FILES);
   const rolesParts = pickAudience(ROLE_STUDIO_FILES);
+  const roleRateParts = pickAudience(ROLE_RATE_FILES);
   const iconsParts = pickAudience(ICON_STUDIO_FILES);
   const manifestParts = [
     ...pickRoot(new Set(['manifest.json'])),
@@ -226,6 +230,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     sweep: sweepParts.join('|') || 'empty',
     sims: simsParts.join('|') || 'empty',
     roles: rolesParts.join('|') || 'empty',
+    roleRate: roleRateParts.join('|') || 'empty',
     icons: iconsParts.join('|') || 'empty',
     manifest: manifestParts.join('|') || 'empty',
   };

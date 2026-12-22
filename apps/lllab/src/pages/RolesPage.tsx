@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   Search,
   Sparkles,
+  Star,
   X,
 } from '@lucide/solid';
 import {
@@ -1429,6 +1430,10 @@ export default function RolesPage() {
               </Show>
             </div>
             <div class={styles.headActions}>
+              <a href={paths.sims.roles.rate()} class="btn">
+                <Star size={13} strokeWidth={1.8} />
+                <span>Rate Roles (1–5)</span>
+              </a>
               <button type="button" class="btn" onClick={() => setGuideOpen(true)}>
                 <BookOpen size={13} strokeWidth={1.8} />
                 <span>Metric Guide</span>

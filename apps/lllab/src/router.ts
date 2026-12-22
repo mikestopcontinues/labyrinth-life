@@ -6,6 +6,7 @@ import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   getDynamicPageQuery,
   getFrontierQuery,
+  getHumanRoleRaterQuery,
   getIconStudioQuery,
   getLoopsQuery,
   getManifestQuery,
@@ -84,6 +85,11 @@ const RoleSearchSchema = v.object({
   view: v.optional(v.picklist(['grid', 'table', 'gradient'])),
 });
 
+const RoleRateSearchSchema = v.object({
+  rater: v.optional(v.string()),
+  tab: v.optional(v.picklist(['rate', 'insights'])),
+});
+
 const IconSearchSchema = v.object({
   power: v.optional(v.string()),
   set: v.optional(v.string()),
@@ -150,6 +156,14 @@ export const Router = createRouter({
         void getRoleStudioQuery();
       },
       component: lazy(() => import('./pages/RolesPage')),
+    },
+    {
+      path: '/sims/roles/rate',
+      search: RoleRateSearchSchema,
+      preload: () => {
+        void getHumanRoleRaterQuery();
+      },
+      component: lazy(() => import('./pages/RoleRatePage')),
     },
     {
       path: '/sims/icons',

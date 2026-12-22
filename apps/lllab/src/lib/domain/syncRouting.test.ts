@@ -8,6 +8,7 @@ const BASE_FPS: ScreenFingerprints = {
   sweep: 'sw1',
   sims: 's1',
   roles: 'r1',
+  roleRate: 'rr1',
   icons: 'i1',
   manifest: 'm1',
 };
@@ -23,6 +24,10 @@ describe('syncRouting', () => {
     expect(getRouteSyncTarget('/sims/roles/')).toEqual({
       screen: 'roles',
       queryKeys: ['lllab:roles'],
+    });
+    expect(getRouteSyncTarget('/sims/roles/rate')).toEqual({
+      screen: 'roleRate',
+      queryKeys: ['lllab:role-rate'],
     });
     expect(getRouteSyncTarget('/explore/custom-report')).toEqual({
       screen: 'manifest',
@@ -66,5 +71,19 @@ describe('syncRouting', () => {
     const diff = diffScreenFingerprints(BASE_FPS, next, '/sims/roles');
     expect(diff.revalidateNow).toEqual(['lllab:manifest']);
     expect(diff.markStaleForLater).toEqual(['lllab:page']);
+  });
+
+  it('scopes roleRate updates strictly to /sims/roles/rate', () => {
+    const next: ScreenFingerprints = {
+      ...BASE_FPS,
+      roleRate: 'rr2',
+    };
+    const onRoles = diffScreenFingerprints(BASE_FPS, next, '/sims/roles');
+    expect(onRoles.revalidateNow).toEqual([]);
+    expect(onRoles.markStaleForLater).toEqual(['lllab:role-rate']);
+
+    const onRate = diffScreenFingerprints(BASE_FPS, next, '/sims/roles/rate');
+    expect(onRate.revalidateNow).toEqual(['lllab:role-rate']);
+    expect(onRate.markStaleForLater).toEqual([]);
   });
 });

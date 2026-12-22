@@ -296,3 +296,60 @@ test('Client-side sidebar navigation traverses every route cleanly (including pl
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('Human Role Rater (/sims/roles/rate) supports blind CardSvg rating, keyboard 1-5/Backspace/Skip, and Insights & Roster without writing disk under webdriver', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+
+  await page.goto('/sims/roles');
+  const rateLink = page.getByRole('link', { name: 'Rate Roles (1–5)' });
+  await expect(rateLink).toBeVisible();
+  await rateLink.click();
+
+  await expect(page).toHaveURL(/\/sims\/roles\/rate/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Human Role Rater' })).toBeVisible();
+  await expect(page.locator('svg[viewBox="-106 -94 212 188"]')).toHaveCount(1);
+  await expect(page.getByText('Card 1 of 36')).toBeVisible();
+
+  // Attempting to rate before naming prompts for rater name
+  await page.keyboard.press('4');
+  await expect(page.getByText('Enter your name first, then press 1–5.')).toBeVisible();
+
+  // Enter name and press Enter to blur input & focus stage
+  const nameInput = page.locator('#human-rater-name');
+  await nameInput.fill('E2E Tester');
+  await nameInput.press('Enter');
+  await expect(page).toHaveURL(/rater=E2E\+Tester|rater=E2E%20Tester/);
+
+  // Press 4 -> advances immediately to Card 2 of 36
+  await page.keyboard.press('4');
+  await expect(page.getByText('Card 2 of 36')).toBeVisible();
+
+  // Backspace steps back to Card 1 of 36 with "Really like" (4) highlighted, then revise to 5
+  await page.keyboard.press('Backspace');
+  await expect(page.getByText('Card 1 of 36')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Really like/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.keyboard.press('5');
+  await expect(page.getByText('Card 2 of 36')).toBeVisible();
+
+  // ArrowRight skips to Card 3 of 36 without rating
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByText('Card 3 of 36')).toBeVisible();
+
+  // Switch to Insights & Roster tab and confirm optimistic rater row appears
+  await page.getByRole('tab', { name: /Insights & Roster/ }).click();
+  await expect(page).toHaveURL(/tab=insights/);
+  await expect(page.getByText("Who's Been Asked (Roster)")).toBeVisible();
+  await expect(page.locator('table.ledger').first()).toContainText('E2E Tester');
+
+  // Back link returns cleanly to /sims/roles
+  await page.getByRole('link', { name: 'Back to Role Explorer' }).click();
+  await expect(page).toHaveURL(/\/sims\/roles(?:\?|$)/);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

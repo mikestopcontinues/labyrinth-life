@@ -7,6 +7,7 @@ export const SCREEN_KEYS = [
   'sweep',
   'sims',
   'roles',
+  'roleRate',
   'icons',
   'manifest',
 ] as const;
@@ -20,6 +21,7 @@ export const ScreenFingerprintsSchema = v.object({
   sweep: v.string(),
   sims: v.string(),
   roles: v.string(),
+  roleRate: v.string(),
   icons: v.string(),
   manifest: v.string(),
 });
@@ -32,6 +34,7 @@ export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>
   sweep: ['lllab:sweep'],
   sims: ['lllab:sims'],
   roles: ['lllab:roles'],
+  roleRate: ['lllab:role-rate'],
   icons: ['lllab:icons'],
   manifest: ['lllab:manifest', 'lllab:page'],
 };
@@ -49,6 +52,7 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/sweep') return { screen: 'sweep', queryKeys: ['lllab:sweep'] };
   if (clean === '/sims') return { screen: 'sims', queryKeys: ['lllab:sims'] };
   if (clean === '/sims/roles') return { screen: 'roles', queryKeys: ['lllab:roles'] };
+  if (clean === '/sims/roles/rate') return { screen: 'roleRate', queryKeys: ['lllab:role-rate'] };
   if (clean === '/sims/icons') return { screen: 'icons', queryKeys: ['lllab:icons'] };
   if (clean === '/explore') return { screen: 'manifest', queryKeys: ['lllab:manifest'] };
   if (clean.startsWith('/explore/')) {
