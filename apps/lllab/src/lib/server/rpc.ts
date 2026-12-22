@@ -1,6 +1,6 @@
 'use server';
 
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   EvaluateCustomRoleJob,
@@ -376,7 +376,7 @@ export interface RoleExplorerBrowserStateBackup {
 
 export async function saveRoleExplorerBrowserState(
   payload: unknown,
-): Promise<{ ok: true; skippedEmpty?: boolean; path?: string }> {
+): Promise<{ ok: true; skippedEmpty?: boolean; skippedClobber?: boolean; path?: string }> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('Invalid browser state payload.');
   }
@@ -398,8 +398,9 @@ export async function saveRoleExplorerBrowserState(
       ? p.queuedMap
       : {};
 
+  const incomingChosenCount = Object.keys(chosenOption).length;
   const nonEmptyEntries =
-    Object.keys(chosenOption).length +
+    incomingChosenCount +
     Object.keys(chosenFlatName).length +
     Object.keys(customPrint).length +
     Object.keys(queuedMap).length;
@@ -410,6 +411,26 @@ export async function saveRoleExplorerBrowserState(
   const audienceDir = path.join(getDataDir(), 'audience');
   await mkdir(audienceDir, { recursive: true });
   const targetPath = path.join(audienceDir, 'user-role-selections-live.json');
+
+  // Guard against a fresh/empty browser context (e.g. incognito or automated test) clobbering
+  // an established live selections file on disk.
+  try {
+    const existingRaw: unknown = JSON.parse(await readFile(targetPath, 'utf8'));
+    if (existingRaw && typeof existingRaw === 'object' && 'chosenOption' in existingRaw) {
+      const existingChosen = existingRaw.chosenOption;
+      if (existingChosen && typeof existingChosen === 'object' && !Array.isArray(existingChosen)) {
+        const existingCount = Object.keys(existingChosen).length;
+        if (existingCount >= 6 && incomingChosenCount <= Math.floor(existingCount * 0.3)) {
+          return { ok: true, skippedClobber: true, path: targetPath };
+        }
+      }
+    }
+    const bakPath = path.join(audienceDir, 'user-role-selections-live.bak.json');
+    await copyFile(targetPath, bakPath).catch(() => {});
+  } catch {
+    // No existing file yet — proceed cleanly
+  }
+
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
 
   const body = JSON.stringify(

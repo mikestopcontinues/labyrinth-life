@@ -15,6 +15,7 @@ import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
 const IGNORED_AUDIENCE_FILES = new Set([
   'user-role-selections-live.json',
+  'user-role-selections-live.bak.json',
   'queued-role-gen-request.json',
   'queued-role-gen-status.json',
 ]);

@@ -648,6 +648,8 @@ export default function RolesPage() {
     }),
     ({ h, chosenOption: co, chosenFlatName: cf, customPrint: cp, queuedMap: qm }) => {
       if (!h) return;
+      // Never mirror ephemeral headless/automated browser sessions (e.g. Playwright E2E) over live user selections.
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
       const total =
         Object.keys(co).length +
         Object.keys(cf).length +
