@@ -14,6 +14,63 @@
   min-width: 0;
 }
 
+.dosHeadTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dosIdentity {
+  display: grid;
+  gap: 6px;
+}
+
+.isWide .dosIdentity {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.dosActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dosBody {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dosCol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dosBodyWide {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: stretch;
+}
+
+.dosBodyWide .dosCol {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.dosBodyWide .dosCol:last-child {
+  border-right: 0;
+}
+
+.dosBodyWide .dosCol .dosSection:last-child {
+  border-bottom: 0;
+}
+
 .dosEyebrowRow {
   display: flex;
   align-items: center;
@@ -222,4 +279,36 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+@media (max-width: 1120px) {
+  .dosBodyWide {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dosBodyWide .dosCol:nth-child(2) {
+    border-right: 0;
+  }
+
+  .dosBodyWide .dosCol:nth-child(3) {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--border-subtle);
+    border-right: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .dosBodyWide {
+    grid-template-columns: 1fr;
+  }
+
+  .dosBodyWide .dosCol {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .dosBodyWide .dosCol:last-child {
+    border-bottom: 0;
+    border-top: 0;
+  }
 }

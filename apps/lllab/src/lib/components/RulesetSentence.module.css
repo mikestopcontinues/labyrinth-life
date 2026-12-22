@@ -127,11 +127,10 @@
 
 .popItem.isLowConf {
   color: var(--ink-muted);
-  opacity: 0.72;
 }
 
 .popItem.isLowConf:hover {
-  opacity: 0.95;
+  color: var(--ink-primary);
 }
 
 .popName {
@@ -147,16 +146,6 @@
   padding: 0 3px;
   border: 1px solid var(--border-strong);
   color: var(--ink-muted);
-}
-
-.popLowTag {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--surface-soft);
-  border: 1px dashed var(--border-strong);
-  color: var(--ink-subtle);
 }
 
 .popMeta {

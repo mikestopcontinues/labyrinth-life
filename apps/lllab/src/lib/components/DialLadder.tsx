@@ -156,13 +156,8 @@ export function DialLadder(props: DialLadderProps) {
                         const bad = () => Math.abs(delta) > 0.001 && !pos();
                         const isEstimated = item.confidence === 'estimated';
                         const isLow = item.confidence === 'low';
-                        const op = isEstimated
-                          ? 0.44
-                          : isLow
-                            ? 0.56
-                            : rec.ai.avgN >= 120
-                              ? 1
-                              : 0.82;
+                        const isLowConf = isEstimated || isLow;
+                        const op = isLowConf ? 0.95 : rec.ai.avgN >= 120 ? 1 : 0.85;
                         const isGhost = !rec.coherent || !rec.okAll;
                         const isBest = row.bestEdge?.toValue === item.value;
                         const confNote = isEstimated
@@ -176,10 +171,9 @@ export function DialLadder(props: DialLadderProps) {
                             class={cx(
                               styles.dot,
                               styles.dotBtn,
-                              !isEstimated && good() && styles.isGood,
-                              !isEstimated && bad() && styles.isBad,
-                              isEstimated && styles.isEstimated,
-                              isLow && styles.isLowConf,
+                              !isLowConf && good() && styles.isGood,
+                              !isLowConf && bad() && styles.isBad,
+                              isLowConf && styles.isLowConf,
                               isGhost && styles.isGhost,
                               isBest && styles.isBest,
                             )}
@@ -214,7 +208,7 @@ export function DialLadder(props: DialLadderProps) {
                     return (
                       <button
                         type="button"
-                        class={cx(styles.bestLink, conf() !== 'confident' && styles.isBestLowConf)}
+                        class={styles.bestLink}
                         title={
                           conf() === 'estimated'
                             ? 'Low confidence — predicted from similar rulesets (0 games tested yet)'
@@ -224,15 +218,14 @@ export function DialLadder(props: DialLadderProps) {
                         }
                         onClick={() => props.onSelect(be().target.key)}
                       >
+                        <Show when={conf() !== 'confident'}>
+                          <span class="low-conf-mark" aria-label="Low confidence">
+                            ⊙
+                          </span>
+                        </Show>
                         <span class={styles.bestVal}>
                           {formatCompactAxisValue(row.axis, be().toValue)}
                         </span>
-                        <Show when={conf() === 'estimated'}>
-                          <span class={`${styles.bestConfTag} mono`}>est</span>
-                        </Show>
-                        <Show when={conf() === 'low'}>
-                          <span class={`${styles.bestConfTag} mono`}>low</span>
-                        </Show>
                         <span
                           class={cx(
                             'mono',

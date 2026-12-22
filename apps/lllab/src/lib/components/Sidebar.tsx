@@ -99,23 +99,26 @@ export function Sidebar(props: SidebarProps) {
         </div>
 
         <nav class={styles.sbNav}>
-          <a
-            href={paths()}
-            class={cx(styles.navItem, isActive('/', true) && styles.isActive)}
-            aria-current={isActive('/', true) ? 'page' : undefined}
-            title="Top Rulesets"
-            onClick={handleNavClick}
-          >
-            <Compass size={15} strokeWidth={1.75} />
-            <Show when={showLabels()}>
-              <span>Top Rulesets</span>
-            </Show>
-          </a>
-
           <div class={styles.navGroup}>
             <Show when={showLabels()}>
               <div class={styles.groupLabel}>Rules</div>
             </Show>
+            <a
+              href={paths()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/', true) && styles.isActive,
+              )}
+              aria-current={isActive('/', true) ? 'page' : undefined}
+              title="Top Rulesets"
+              onClick={handleNavClick}
+            >
+              <Compass size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Top Rulesets</span>
+              </Show>
+            </a>
             <a
               href={paths.tuner()}
               class={cx(

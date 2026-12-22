@@ -133,15 +133,18 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                           }}
                         >
                           <span class={styles.popName}>
+                            <Show when={!item.isCurrent && isLowConf()}>
+                              <span
+                                class="low-conf-mark"
+                                title={tooltip()}
+                                aria-label="Low confidence"
+                              >
+                                ⊙
+                              </span>
+                            </Show>
                             {formatAxisValue(clauseProps.axis, item.value)}
                             <Show when={!rec().coherent || !rec().okAll}>
                               <span class={styles.popFlag}>filtered</span>
-                            </Show>
-                            <Show when={!item.isCurrent && isEstimated()}>
-                              <span class={styles.popLowTag}>low conf · est</span>
-                            </Show>
-                            <Show when={!item.isCurrent && item.confidence === 'low'}>
-                              <span class={styles.popLowTag}>low conf</span>
                             </Show>
                           </span>
                           <span class={`${styles.popMeta} mono`}>

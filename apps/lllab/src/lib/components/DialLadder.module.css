@@ -139,14 +139,24 @@
   border-style: dashed;
 }
 
-.dotBtn.isEstimated {
+/* Standardized bright red ⊙ mark for low-confidence / predicted dots */
+.dotBtn.isLowConf {
+  width: 11px;
+  height: 11px;
   background: var(--surface);
-  border-color: var(--ink-subtle);
-  border-style: dashed;
+  border: 1.5px solid var(--low-conf);
 }
 
-.dotBtn.isLowConf {
-  border-style: dotted;
+.dotBtn.isLowConf::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--low-conf);
+  transform: translate(-50%, -50%);
 }
 
 .dotBtn.isBest {
@@ -154,18 +164,6 @@
     0 0 0 2px var(--surface),
     0 0 0 3px var(--ink-primary);
   z-index: 4;
-}
-
-.bestLink.isBestLowConf {
-  color: var(--ink-subtle);
-}
-
-.bestConfTag {
-  font-size: 9px;
-  padding: 0 3px;
-  border-radius: 2px;
-  border: 1px dashed var(--border-strong);
-  color: var(--ink-subtle);
 }
 
 .rowBest {

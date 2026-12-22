@@ -386,6 +386,7 @@ export default function FrontierPage() {
                     detail={detailFor(rec().key)}
                     baselineDetail={detailFor(baselineRecord()?.key)}
                     exploreHref={paths.tuner({ key: rec().key, epoch: d().epoch })}
+                    wide
                   />
                 )}
               </Show>
@@ -447,12 +448,21 @@ export default function FrontierPage() {
                             <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
                           </td>
                           <td class="num">{r.ai.raw.toFixed(1)}</td>
-                          <td class={cx('num', r.ai.avgN <= 36 && styles.lowN)}>
-                            {classifyConfidence(r) === 'estimated'
-                              ? 'est (0)'
-                              : classifyConfidence(r) === 'low'
-                                ? `${r.ai.avgN} (low)`
-                                : r.ai.avgN}
+                          <td class="num">
+                            <Show when={classifyConfidence(r) !== 'confident'} fallback={r.ai.avgN}>
+                              <span
+                                class="low-conf-mark"
+                                title={
+                                  classifyConfidence(r) === 'estimated'
+                                    ? 'Low confidence (predicted, 0 games tested)'
+                                    : `Low confidence (${r.ai.avgN} games tested)`
+                                }
+                                aria-label="Low confidence"
+                              >
+                                ⊙
+                              </span>{' '}
+                              {r.ai.avgN}
+                            </Show>
                           </td>
                           <td class="num">{r.audience.coalition.toFixed(3)}</td>
                           <td class="num">{r.ai.lossPct.toFixed(1)}%</td>

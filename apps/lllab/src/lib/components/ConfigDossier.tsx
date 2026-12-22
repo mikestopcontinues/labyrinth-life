@@ -2,7 +2,12 @@ import { ArrowRight, Pin } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { COHORT_ORDER, getCohortMeta } from '~/lib/domain/cohorts';
-import { diffAxes, formatSigned, hasFull5PlayerCounts } from '~/lib/domain/landscape';
+import {
+  classifyConfidence,
+  diffAxes,
+  formatSigned,
+  hasFull5PlayerCounts,
+} from '~/lib/domain/landscape';
 import {
   formatAxisValue,
   formatCompactAxisValue,
@@ -22,6 +27,7 @@ export interface ConfigDossierProps {
   exploreHref?: string;
   onPin?: () => void;
   compact?: boolean;
+  wide?: boolean;
 }
 
 function bucketLabel(bucket: string): string {
@@ -74,389 +80,421 @@ export function ConfigDossier(props: ConfigDossierProps) {
       };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
   });
+  const confidence = createMemo(() => classifyConfidence(props.record));
+  const isLowConf = createMemo(() => confidence() !== 'confident');
   const frictions = createMemo(() => props.detail?.frictions ?? props.record.audience.frictions);
 
+  const actionControls = () => (
+    <div class={styles.dosActions}>
+      <Show when={props.onPin}>
+        <button
+          type="button"
+          class={cx('btn', isBaseline() && 'btn-baseline')}
+          onClick={() => props.onPin?.()}
+        >
+          <Pin size={12} strokeWidth={1.8} />
+          <span>{isBaseline() ? 'Pinned baseline' : 'Pin baseline'}</span>
+        </button>
+      </Show>
+      <Show when={props.exploreHref}>
+        {(href) => (
+          <a href={href()} class="btn btn-active">
+            <span>Test rule swaps</span>
+            <ArrowRight size={13} strokeWidth={1.9} />
+          </a>
+        )}
+      </Show>
+    </div>
+  );
+
   return (
-    <aside class={`${styles.dossier} plate`} aria-label="Selected ruleset details">
+    <aside
+      class={cx(styles.dossier, props.wide && styles.isWide, 'plate')}
+      aria-label="Selected ruleset details"
+    >
       <header class={styles.dosHead}>
-        <div class={styles.dosEyebrowRow}>
-          <span class="eyebrow">Selected Ruleset</span>
-          <div class={styles.dosTags}>
-            <Show when={props.record.jointParetoStd}>
-              <span class="mark-tag mark-tag-select">Top Trade-Off</span>
-            </Show>
-            <Show when={has5p()}>
-              <span class="mark-tag mark-tag-select">2P–6P</span>
-            </Show>
-            <Show when={props.record.bayes}>
-              {(b) => (
-                <>
-                  <span
-                    class={cx(
-                      'mark-tag',
-                      b().source === 'surrogate' ? 'mark-tag-caution' : 'mark-tag-select',
-                    )}
-                  >
-                    {b().source === 'surrogate' ? 'Predicted (0 games)' : 'Tested'}
-                  </span>
-                  <span class="mark-tag">{bucketLabel(b().acquisitionBucket)}</span>
-                </>
-              )}
-            </Show>
-            <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
-              <span class="mark-tag mark-tag-caution">No hazard stakes</span>
-            </Show>
-            <Show
-              when={props.record.ai.avgN <= 36}
-              fallback={<span class="mark-tag">{props.record.ai.avgN} games</span>}
-            >
-              <span class="mark-tag mark-tag-caution">
-                {props.record.ai.avgN} games · low sample
-              </span>
-            </Show>
-            <Show
-              when={!props.record.coherent}
-              fallback={
-                <Show when={!props.record.okAll}>
-                  <span class="mark-tag mark-tag-caution">Failed check</span>
+        <div class={styles.dosHeadTop}>
+          <div class={styles.dosEyebrowRow}>
+            <span class="eyebrow">Selected Ruleset</span>
+            <div class={styles.dosTags}>
+              <Show when={props.record.jointParetoStd}>
+                <span class="mark-tag mark-tag-select">Top Trade-Off</span>
+              </Show>
+              <Show when={has5p()}>
+                <span class="mark-tag mark-tag-select">2P–6P</span>
+              </Show>
+              <Show when={props.record.bayes}>
+                {(b) => <span class="mark-tag">{bucketLabel(b().acquisitionBucket)}</span>}
+              </Show>
+              <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
+                <span class="mark-tag mark-tag-caution">No hazard stakes</span>
+              </Show>
+              <span
+                class="mark-tag"
+                title={
+                  confidence() === 'estimated'
+                    ? 'Low confidence (predicted, 0 games tested)'
+                    : confidence() === 'low'
+                      ? `Low confidence (${props.record.ai.avgN} games tested)`
+                      : `${props.record.ai.avgN} games tested`
+                }
+              >
+                <Show when={isLowConf()}>
+                  <span class="low-conf-mark" aria-label="Low confidence">
+                    ⊙
+                  </span>{' '}
                 </Show>
-              }
-            >
-              <span class="mark-tag mark-tag-caution">Invalid rules</span>
-            </Show>
-          </div>
-        </div>
-
-        <h3 class={styles.dosTitle}>
-          {formatAxisValue('board', props.record.axes.board)} ·{' '}
-          {formatAxisValue('turn_order', props.record.axes.turn_order)}
-        </h3>
-        <div class={`${styles.dosRuleSummary} mono`}>
-          <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
-          <span>{props.record.axes.void_rule}</span>
-          <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
-          <Show when={targetVal() !== '0'}>
-            <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
-          </Show>
-          <Show when={props.record.axes.know_how_override}>{(kh) => <span>KH:{kh()}</span>}</Show>
-        </div>
-
-        <div class={styles.dosPowers}>
-          <Show when={props.record.axes.sanctuary_slot !== 'none'}>
-            <span class={styles.powItem}>
-              <i
-                class="power-swatch"
-                style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
-              />
-              <span>
-                Sanctuary: {formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
+                {props.record.ai.avgN} games
               </span>
+              <Show
+                when={!props.record.coherent}
+                fallback={
+                  <Show when={!props.record.okAll}>
+                    <span class="mark-tag mark-tag-caution">Failed check</span>
+                  </Show>
+                }
+              >
+                <span class="mark-tag mark-tag-caution">Invalid rules</span>
+              </Show>
+            </div>
+          </div>
+
+          <Show when={props.wide && (props.exploreHref || props.onPin)}>{actionControls()}</Show>
+        </div>
+
+        <div class={styles.dosIdentity}>
+          <h3 class={styles.dosTitle}>
+            {formatAxisValue('board', props.record.axes.board)} ·{' '}
+            {formatAxisValue('turn_order', props.record.axes.turn_order)}
+          </h3>
+          <div class={`${styles.dosRuleSummary} mono`}>
+            <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
+            <span>{props.record.axes.void_rule}</span>
+            <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
+            <Show when={targetVal() !== '0'}>
+              <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
+            </Show>
+            <Show when={props.record.axes.know_how_override}>{(kh) => <span>KH:{kh()}</span>}</Show>
+          </div>
+
+          <div class={styles.dosPowers}>
+            <Show when={props.record.axes.sanctuary_slot !== 'none'}>
+              <span class={styles.powItem}>
+                <i
+                  class="power-swatch"
+                  style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
+                />
+                <span>
+                  Sanctuary: {formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
+                </span>
+              </span>
+            </Show>
+            <span class={styles.powItem}>
+              <i class="power-swatch" style={{ background: POWER_HUES.luck }} />
+              <span>Luck: {formatAxisValue('luck', props.record.axes.luck)}</span>
             </span>
-          </Show>
-          <span class={styles.powItem}>
-            <i class="power-swatch" style={{ background: POWER_HUES.luck }} />
-            <span>Luck: {formatAxisValue('luck', props.record.axes.luck)}</span>
-          </span>
-          <span class={styles.powItem}>
-            <i class="power-swatch" style={{ background: POWER_HUES.command }} />
-            <span>Command: {formatAxisValue('command', props.record.axes.command)}</span>
-          </span>
+            <span class={styles.powItem}>
+              <i class="power-swatch" style={{ background: POWER_HUES.command }} />
+              <span>Command: {formatAxisValue('command', props.record.axes.command)}</span>
+            </span>
+          </div>
         </div>
       </header>
 
-      <section class={styles.dosSection}>
-        <div class={styles.metricTable}>
-          <div class={styles.mtRow}>
-            <span title="Sample-size-adjusted AI balance across 2, 4, and 6 players">
-              AI Score (2·4·6P) <em class={styles.mtSub}>unadj {props.record.ai.raw.toFixed(1)}</em>
-            </span>
-            <span class="num mono">
-              <strong>{props.record.ai.eb246.toFixed(2)}</strong>
-              <Show when={props.baseline && !isBaseline()}>
-                {' '}
-                <span class={dClass(props.record.ai.eb246 - props.baseline!.ai.eb246)}>
-                  {formatSigned(props.record.ai.eb246 - props.baseline!.ai.eb246, 2)}
-                </span>
-              </Show>
-            </span>
-          </div>
-          <Show when={has5p()}>
-            <div class={styles.mtRow}>
-              <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
-                AI Score (2–6P){' '}
-                <em class={styles.mtSub}>
-                  {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
-                    ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
-                    : props.record.ai.se !== undefined
-                      ? `±${props.record.ai.se.toFixed(2)} margin`
-                      : 'all 5 player counts'}
-                </em>
-              </span>
-              <span class="num mono">
-                <strong>{props.record.ai.eb5!.toFixed(2)}</strong>
-                <Show when={props.baseline && !isBaseline() && baseHas5p()}>
-                  {' '}
-                  <span class={dClass(props.record.ai.eb5! - props.baseline!.ai.eb5!)}>
-                    {formatSigned(props.record.ai.eb5! - props.baseline!.ai.eb5!, 2)}
-                  </span>
-                </Show>
-              </span>
-            </div>
-            <Show when={props.record.jointScore5p !== undefined}>
+      <div class={cx(styles.dosBody, props.wide && styles.dosBodyWide)}>
+        <div class={styles.dosCol}>
+          <section class={styles.dosSection}>
+            <div class={styles.metricTable}>
               <div class={styles.mtRow}>
-                <span title="Single headline score blending 2P–6P AI balance and expected player rating">
-                  Combined Score{' '}
-                  <em class={styles.mtSub}>2·4·6P: {props.record.jointScore.toFixed(2)}</em>
+                <span title="Sample-size-adjusted AI balance across 2, 4, and 6 players">
+                  AI Score (2·4·6P){' '}
+                  <em class={styles.mtSub}>unadj {props.record.ai.raw.toFixed(1)}</em>
                 </span>
                 <span class="num mono">
-                  <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
-                  <Show
-                    when={
-                      props.baseline &&
-                      !isBaseline() &&
-                      baseHas5p() &&
-                      props.baseline.jointScore5p !== undefined
-                    }
-                  >
+                  <strong>{props.record.ai.eb246.toFixed(2)}</strong>
+                  <Show when={props.baseline && !isBaseline()}>
                     {' '}
-                    <span
-                      class={dClass(props.record.jointScore5p! - props.baseline!.jointScore5p!)}
-                    >
-                      {formatSigned(props.record.jointScore5p! - props.baseline!.jointScore5p!, 2)}
+                    <span class={dClass(props.record.ai.eb246 - props.baseline!.ai.eb246)}>
+                      {formatSigned(props.record.ai.eb246 - props.baseline!.ai.eb246, 2)}
                     </span>
                   </Show>
                 </span>
               </div>
-            </Show>
-          </Show>
-          <div class={styles.mtRow}>
-            <span title="Predicted BoardGameGeek rating across target player groups">
-              Expected BGG{' '}
-              <em class={styles.mtSub}>core {props.record.audience.coreBgg.toFixed(2)}</em>
-            </span>
-            <span class="num mono">
-              <strong>{props.record.audience.coalition.toFixed(3)}</strong>
-              <Show when={props.baseline && !isBaseline()}>
-                {' '}
-                <span
-                  class={dClass(
-                    props.record.audience.coalition - props.baseline!.audience.coalition,
-                  )}
-                >
-                  {formatSigned(
-                    props.record.audience.coalition - props.baseline!.audience.coalition,
-                    3,
-                  )}
-                </span>
-              </Show>
-            </span>
-          </div>
-          <div class={styles.mtRow}>
-            <span title="Share of turns with a setback and modeled emotional sting">
-              Turn Setbacks{' '}
-              <em class={styles.mtSub}>sting {props.record.audience.lossAversion.toFixed(3)}</em>
-            </span>
-            <span class="num mono">
-              {props.record.ai.lossPct.toFixed(1)}%
-              <Show when={props.baseline && !isBaseline()}>
-                {' '}
-                <span class={dClass(props.record.ai.lossPct - props.baseline!.ai.lossPct, true)}>
-                  {formatSigned(props.record.ai.lossPct - props.baseline!.ai.lossPct, 1)}
-                </span>
-              </Show>
-            </span>
-          </div>
-          <div class={styles.mtRow}>
-            <span>
-              Teach &amp; Play Time{' '}
-              <em class={styles.mtSub}>complexity {props.record.audience.weight.toFixed(2)}</em>
-            </span>
-            <span class="num mono">
-              {props.record.audience.teachMin.toFixed(1)}m · {props.record.audience.playTimeMin}m
-            </span>
-          </div>
-          <div class={styles.mtRow}>
-            <span title="Average turns, 95th-percentile long game, and tiebreak rate">
-              Turns / 95th / Tiebreak
-            </span>
-            <span class="num mono">
-              {props.record.ai.turns.toFixed(1)} / {props.record.ai.p95.toFixed(0)} /{' '}
-              {props.record.ai.sdPct.toFixed(1)}%
-            </span>
-          </div>
-          <div class={styles.mtRow}>
-            <span title="Exploit watch: dead-end wall dodges and live void-loop cycling per game">
-              Dead-End Dodges / Void Loops
-            </span>
-            <span class="num mono">
-              {props.record.ai.ded.toFixed(2)} / {props.record.ai.vl.toFixed(2)}
-            </span>
-          </div>
-        </div>
-
-        <div class={styles.pillarsBar}>
-          <div class={styles.pillar}>
-            <span class="eyebrow">Skill</span>
-            <span class="mono">{props.record.ai.skill.toFixed(1)}</span>
-          </div>
-          <div class={styles.pillar}>
-            <span class="eyebrow">Pacing</span>
-            <span class="mono">{props.record.ai.pacing.toFixed(1)}</span>
-          </div>
-          <div class={styles.pillar}>
-            <span class="eyebrow">Drama</span>
-            <span class="mono">{props.record.ai.arc.toFixed(1)}</span>
-          </div>
-          <div class={styles.pillar}>
-            <span class="eyebrow">Fairness</span>
-            <span class="mono">{props.record.ai.fairness.toFixed(1)}</span>
-          </div>
-        </div>
-      </section>
-
-      <Show when={diff().length > 0 && props.baseline}>
-        <section class={`${styles.dosSection} ${styles.diffBox}`}>
-          <span class="eyebrow">Changes vs. pinned baseline ({diff().length})</span>
-          <ul class={styles.diffList}>
-            <For each={diff()}>
-              {(d) => (
-                <li>
-                  <span class={styles.diffAxis}>{d.label}</span>
-                  <span class={`mono ${styles.diffVals}`}>
-                    {formatCompactAxisValue(d.axis, d.baseVal)} →{' '}
-                    <strong>{formatCompactAxisValue(d.axis, d.candVal)}</strong>
+              <Show when={has5p()}>
+                <div class={styles.mtRow}>
+                  <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
+                    AI Score (2–6P){' '}
+                    <em class={styles.mtSub}>
+                      {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
+                        ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
+                        : props.record.ai.se !== undefined
+                          ? `±${props.record.ai.se.toFixed(2)} margin`
+                          : 'all 5 player counts'}
+                    </em>
                   </span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-
-      <Show when={props.record.bayes}>
-        {(b) => (
-          <section class={styles.dosSection}>
-            <div class={styles.secHead}>
-              <span class="eyebrow">Confidence &amp; Next Sample</span>
-              <span class={`mono ${styles.secSub}`}>
-                {b().minCellN}–{b().maxCellN} games
-                {b().nextTargetP ? ` · next ${b().nextTargetP}P` : ''}
-              </span>
-            </div>
-            <div class={styles.metricTable}>
-              <div class={styles.mtRow}>
-                <span>
-                  Combined Estimate{' '}
-                  <em class={styles.mtSub}>
-                    90% range [{b().joint5Ci90[0].toFixed(2)}, {b().joint5Ci90[1].toFixed(2)}]
-                  </em>
-                </span>
-                <span class="num mono">
-                  <strong>{b().joint5Mean.toFixed(2)}</strong> ±{b().joint5Sd.toFixed(2)}
-                </span>
-              </div>
-              <div class={styles.mtRow}>
-                <span>
-                  Expected BGG Range <em class={styles.mtSub}>90% confidence</em>
-                </span>
-                <span class="num mono">
-                  [{b().bggCi90[0].toFixed(3)}, {b().bggCi90[1].toFixed(3)}]
-                </span>
-              </div>
-              <div class={styles.mtRow}>
-                <span>Top Trade-Off · Top-4 · Pass</span>
-                <span class="num mono">
-                  <strong>{(b().pPareto * 100).toFixed(0)}%</strong> ·{' '}
-                  <strong>{(b().pTopK * 100).toFixed(0)}%</strong> ·{' '}
-                  {(b().pGatePass * 100).toFixed(0)}%
-                </span>
-              </div>
-            </div>
-          </section>
-        )}
-      </Show>
-
-      <section class={styles.dosSection}>
-        <div class={styles.secHead}>
-          <span class="eyebrow">Player Count Breakdown (2P–6P)</span>
-          <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
-        </div>
-        <PlayerCountStrip
-          record={props.record}
-          baseline={props.baseline}
-          detail={props.detail}
-          baselineDetail={props.baselineDetail}
-        />
-      </section>
-
-      <Show when={!props.compact}>
-        <section class={styles.dosSection}>
-          <div class={styles.secHead}>
-            <span class="eyebrow">Rating by Player Group</span>
-            <span class={`mono ${styles.secSub}`}>
-              quit risk {props.record.audience.churnPct.toFixed(1)}%
-            </span>
-          </div>
-          <div class={styles.cohorts}>
-            <For each={orderedCohorts()}>
-              {(c) => {
-                const w = Math.max(4, Math.min(100, ((c.bgg - 4.5) / 4.2) * 100));
-                return (
-                  <div class={styles.cohortRow}>
-                    <span class={styles.cohortName} title={c.meta.roleLabel}>
-                      {c.meta.shortName}
+                  <span class="num mono">
+                    <strong>{props.record.ai.eb5!.toFixed(2)}</strong>
+                    <Show when={props.baseline && !isBaseline() && baseHas5p()}>
+                      {' '}
+                      <span class={dClass(props.record.ai.eb5! - props.baseline!.ai.eb5!)}>
+                        {formatSigned(props.record.ai.eb5! - props.baseline!.ai.eb5!, 2)}
+                      </span>
+                    </Show>
+                  </span>
+                </div>
+                <Show when={props.record.jointScore5p !== undefined}>
+                  <div class={styles.mtRow}>
+                    <span title="Single headline score blending 2P–6P AI balance and expected player rating">
+                      Combined Score{' '}
+                      <em class={styles.mtSub}>2·4·6P: {props.record.jointScore.toFixed(2)}</em>
                     </span>
-                    <div class={styles.cohortTrack}>
-                      <span
-                        class={cx(styles.cohortFill, c.meta.role === 'guardrail' && styles.isGuard)}
-                        style={{ width: `${w}%` }}
-                      />
-                    </div>
-                    <span class={`num mono ${styles.cohortVal}`}>
-                      {c.bgg.toFixed(2)}
-                      <Show when={c.delta !== null && Math.abs(c.delta) >= 0.01}>
+                    <span class="num mono">
+                      <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
+                      <Show
+                        when={
+                          props.baseline &&
+                          !isBaseline() &&
+                          baseHas5p() &&
+                          props.baseline.jointScore5p !== undefined
+                        }
+                      >
                         {' '}
-                        <span class={dClass(c.delta)}>{formatSigned(c.delta!, 2)}</span>
+                        <span
+                          class={dClass(props.record.jointScore5p! - props.baseline!.jointScore5p!)}
+                        >
+                          {formatSigned(
+                            props.record.jointScore5p! - props.baseline!.jointScore5p!,
+                            2,
+                          )}
+                        </span>
                       </Show>
                     </span>
                   </div>
-                );
-              }}
-            </For>
-          </div>
-        </section>
-      </Show>
+                </Show>
+              </Show>
+              <div class={styles.mtRow}>
+                <span title="Predicted BoardGameGeek rating across target player groups">
+                  Expected BGG{' '}
+                  <em class={styles.mtSub}>core {props.record.audience.coreBgg.toFixed(2)}</em>
+                </span>
+                <span class="num mono">
+                  <strong>{props.record.audience.coalition.toFixed(3)}</strong>
+                  <Show when={props.baseline && !isBaseline()}>
+                    {' '}
+                    <span
+                      class={dClass(
+                        props.record.audience.coalition - props.baseline!.audience.coalition,
+                      )}
+                    >
+                      {formatSigned(
+                        props.record.audience.coalition - props.baseline!.audience.coalition,
+                        3,
+                      )}
+                    </span>
+                  </Show>
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span title="Share of turns with a setback and modeled emotional sting">
+                  Turn Setbacks{' '}
+                  <em class={styles.mtSub}>
+                    sting {props.record.audience.lossAversion.toFixed(3)}
+                  </em>
+                </span>
+                <span class="num mono">
+                  {props.record.ai.lossPct.toFixed(1)}%
+                  <Show when={props.baseline && !isBaseline()}>
+                    {' '}
+                    <span
+                      class={dClass(props.record.ai.lossPct - props.baseline!.ai.lossPct, true)}
+                    >
+                      {formatSigned(props.record.ai.lossPct - props.baseline!.ai.lossPct, 1)}
+                    </span>
+                  </Show>
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span>
+                  Teach &amp; Play Time{' '}
+                  <em class={styles.mtSub}>complexity {props.record.audience.weight.toFixed(2)}</em>
+                </span>
+                <span class="num mono">
+                  {props.record.audience.teachMin.toFixed(1)}m · {props.record.audience.playTimeMin}
+                  m
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span title="Average turns, 95th-percentile long game, and tiebreak rate">
+                  Turns / 95th / Tiebreak
+                </span>
+                <span class="num mono">
+                  {props.record.ai.turns.toFixed(1)} / {props.record.ai.p95.toFixed(0)} /{' '}
+                  {props.record.ai.sdPct.toFixed(1)}%
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span title="Exploit watch: dead-end wall dodges and live void-loop cycling per game">
+                  Dead-End Dodges / Void Loops
+                </span>
+                <span class="num mono">
+                  {props.record.ai.ded.toFixed(2)} / {props.record.ai.vl.toFixed(2)}
+                </span>
+              </div>
+            </div>
 
-      <Show when={frictions().length > 0}>
-        <section class={`${styles.dosSection} ${styles.frictionBox}`}>
-          <span class="eyebrow">Player Friction Notes</span>
-          <ul class={styles.frictionList}>
-            <For each={frictions()}>{(f) => <li>{f}</li>}</For>
-          </ul>
-        </section>
-      </Show>
+            <div class={styles.pillarsBar}>
+              <div class={styles.pillar}>
+                <span class="eyebrow">Skill</span>
+                <span class="mono">{props.record.ai.skill.toFixed(1)}</span>
+              </div>
+              <div class={styles.pillar}>
+                <span class="eyebrow">Pacing</span>
+                <span class="mono">{props.record.ai.pacing.toFixed(1)}</span>
+              </div>
+              <div class={styles.pillar}>
+                <span class="eyebrow">Drama</span>
+                <span class="mono">{props.record.ai.arc.toFixed(1)}</span>
+              </div>
+              <div class={styles.pillar}>
+                <span class="eyebrow">Fairness</span>
+                <span class="mono">{props.record.ai.fairness.toFixed(1)}</span>
+              </div>
+            </div>
+          </section>
+        </div>
 
-      <Show when={props.exploreHref || props.onPin}>
-        <footer class={styles.dosFoot}>
-          <Show when={props.onPin}>
-            <button
-              type="button"
-              class={cx('btn', isBaseline() && 'btn-baseline')}
-              onClick={() => props.onPin?.()}
-            >
-              <Pin size={12} strokeWidth={1.8} />
-              <span>{isBaseline() ? 'Pinned baseline' : 'Pin baseline'}</span>
-            </button>
+        <div class={styles.dosCol}>
+          <Show when={diff().length > 0 && props.baseline}>
+            <section class={`${styles.dosSection} ${styles.diffBox}`}>
+              <span class="eyebrow">Changes vs. pinned baseline ({diff().length})</span>
+              <ul class={styles.diffList}>
+                <For each={diff()}>
+                  {(d) => (
+                    <li>
+                      <span class={styles.diffAxis}>{d.label}</span>
+                      <span class={`mono ${styles.diffVals}`}>
+                        {formatCompactAxisValue(d.axis, d.baseVal)} →{' '}
+                        <strong>{formatCompactAxisValue(d.axis, d.candVal)}</strong>
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
           </Show>
-          <Show when={props.exploreHref}>
-            {(href) => (
-              <a href={href()} class="btn btn-active">
-                <span>Test rule swaps</span>
-                <ArrowRight size={13} strokeWidth={1.9} />
-              </a>
+
+          <Show when={props.record.bayes}>
+            {(b) => (
+              <section class={styles.dosSection}>
+                <div class={styles.secHead}>
+                  <span class="eyebrow">Confidence &amp; Next Sample</span>
+                  <span class={`mono ${styles.secSub}`}>
+                    {b().minCellN}–{b().maxCellN} games
+                    {b().nextTargetP ? ` · next ${b().nextTargetP}P` : ''}
+                  </span>
+                </div>
+                <div class={styles.metricTable}>
+                  <div class={styles.mtRow}>
+                    <span>
+                      Combined Estimate{' '}
+                      <em class={styles.mtSub}>
+                        90% range [{b().joint5Ci90[0].toFixed(2)}, {b().joint5Ci90[1].toFixed(2)}]
+                      </em>
+                    </span>
+                    <span class="num mono">
+                      <strong>{b().joint5Mean.toFixed(2)}</strong> ±{b().joint5Sd.toFixed(2)}
+                    </span>
+                  </div>
+                  <div class={styles.mtRow}>
+                    <span>
+                      Expected BGG Range <em class={styles.mtSub}>90% confidence</em>
+                    </span>
+                    <span class="num mono">
+                      [{b().bggCi90[0].toFixed(3)}, {b().bggCi90[1].toFixed(3)}]
+                    </span>
+                  </div>
+                  <div class={styles.mtRow}>
+                    <span>Top Trade-Off · Top-4 · Pass</span>
+                    <span class="num mono">
+                      <strong>{(b().pPareto * 100).toFixed(0)}%</strong> ·{' '}
+                      <strong>{(b().pTopK * 100).toFixed(0)}%</strong> ·{' '}
+                      {(b().pGatePass * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                </div>
+              </section>
             )}
           </Show>
-        </footer>
+
+          <section class={styles.dosSection}>
+            <div class={styles.secHead}>
+              <span class="eyebrow">Player Count Breakdown (2P–6P)</span>
+              <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
+            </div>
+            <PlayerCountStrip
+              record={props.record}
+              baseline={props.baseline}
+              detail={props.detail}
+              baselineDetail={props.baselineDetail}
+            />
+          </section>
+        </div>
+
+        <div class={styles.dosCol}>
+          <Show when={!props.compact}>
+            <section class={styles.dosSection}>
+              <div class={styles.secHead}>
+                <span class="eyebrow">Rating by Player Group</span>
+                <span class={`mono ${styles.secSub}`}>
+                  quit risk {props.record.audience.churnPct.toFixed(1)}%
+                </span>
+              </div>
+              <div class={styles.cohorts}>
+                <For each={orderedCohorts()}>
+                  {(c) => {
+                    const w = Math.max(4, Math.min(100, ((c.bgg - 4.5) / 4.2) * 100));
+                    return (
+                      <div class={styles.cohortRow}>
+                        <span class={styles.cohortName} title={c.meta.roleLabel}>
+                          {c.meta.shortName}
+                        </span>
+                        <div class={styles.cohortTrack}>
+                          <span
+                            class={cx(
+                              styles.cohortFill,
+                              c.meta.role === 'guardrail' && styles.isGuard,
+                            )}
+                            style={{ width: `${w}%` }}
+                          />
+                        </div>
+                        <span class={`num mono ${styles.cohortVal}`}>
+                          {c.bgg.toFixed(2)}
+                          <Show when={c.delta !== null && Math.abs(c.delta) >= 0.01}>
+                            {' '}
+                            <span class={dClass(c.delta)}>{formatSigned(c.delta!, 2)}</span>
+                          </Show>
+                        </span>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </section>
+          </Show>
+
+          <Show when={frictions().length > 0}>
+            <section class={`${styles.dosSection} ${styles.frictionBox}`}>
+              <span class="eyebrow">Player Friction Notes</span>
+              <ul class={styles.frictionList}>
+                <For each={frictions()}>{(f) => <li>{f}</li>}</For>
+              </ul>
+            </section>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={!props.wide && (props.exploreHref || props.onPin)}>
+        <footer class={styles.dosFoot}>{actionControls()}</footer>
       </Show>
     </aside>
   );

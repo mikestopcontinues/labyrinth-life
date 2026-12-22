@@ -24,6 +24,7 @@
   --accent-baseline-soft: #f5ede6;
   --accent-caution: #7a4c00;
   --accent-caution-soft: #f6efe2;
+  --low-conf: #e02424;
 
   /* Diverging delta endpoints (CVD-safe cobalt <-> burnt umber) */
   --delta-pos: #1b5e7a;
@@ -112,6 +113,13 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   min-width: 0;
+}
+
+.low-conf-mark {
+  color: var(--low-conf);
+  font-weight: 700;
+  line-height: 1;
+  display: inline-block;
 }
 
 .eyebrow {

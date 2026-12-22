@@ -4,6 +4,7 @@ import {
   aiMetricValue,
   AUDIENCE_LENSES,
   audienceLensValue,
+  classifyConfidence,
   classifyEligibility,
   hasFull5PlayerCounts,
   type AiMetricMode,
@@ -111,13 +112,20 @@ export function ParetoScatter(props: ParetoScatterProps) {
           offset = [0, 15];
         }
       }
+      const isLowConf = classifyConfidence(r) !== 'confident';
       return {
         value: [xVal(r), yVal(r), r.key, i + 1],
         name: String(i + 1),
         symbolSize: isSel ? 17 : 12,
         itemStyle: isSel
-          ? { color: '#1b5e7a', borderColor: '#ffffff', borderWidth: 2 }
-          : { color: '#ffffff', borderColor: '#1a1e1d', borderWidth: 1.6 },
+          ? {
+              color: '#1b5e7a',
+              borderColor: isLowConf ? '#e02424' : '#ffffff',
+              borderWidth: 2,
+            }
+          : isLowConf
+            ? { color: '#ffffff', borderColor: '#e02424', borderWidth: 1.8 }
+            : { color: '#ffffff', borderColor: '#1a1e1d', borderWidth: 1.6 },
         label: isSel
           ? {
               show: true,
@@ -200,15 +208,15 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec) return '';
           const fIdx = frontierMap.get(key);
           const flags: string[] = [];
+          const lowConf = classifyConfidence(rec) !== 'confident';
           if (fIdx) flags.push(`Top Trade-Off #${fIdx}`);
           if (!rec.coherent) flags.push('invalid combo');
           if (!rec.okAll) flags.push('failed check');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
-          if (rec.ai.avgN <= 36) flags.push('low sample');
           const has5p = hasFull5PlayerCounts(rec);
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${rec.label}</div>`,
-            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${rec.ai.avgN} games`,
+            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${lowConf ? '<span style="color:#e02424;font-weight:700;">⊙</span> ' : ''}${rec.ai.avgN} games`,
             has5p
               ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
               : '',
@@ -416,7 +424,9 @@ export function ParetoScatter(props: ParetoScatterProps) {
             <i class={`${styles.sw} ${styles.swBaseline}`} /> Baseline
           </span>
         </Show>
-        <span class={styles.opacityNote}>Darker dots = more games tested (120+)</span>
+        <span>
+          <span class="low-conf-mark">⊙</span> Low confidence
+        </span>
       </div>
     </div>
   );

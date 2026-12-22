@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'so
 import * as v from 'valibot';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
-import { formatSigned, type NeighborEdge } from '~/lib/domain/landscape';
+import { classifyConfidence, formatSigned, type NeighborEdge } from '~/lib/domain/landscape';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import styles from './NeighborhoodTable.module.css';
 
@@ -142,7 +142,25 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                   <td class={`num ${dClass(e.dBgg)}`}>{formatSigned(e.dBgg, 3)}</td>
                   <td class={`num ${dClass(e.dLoss, true)}`}>{formatSigned(e.dLoss, 1)}</td>
                   <td class={`num ${dClass(e.dTeach, true)}`}>{formatSigned(e.dTeach, 2)}m</td>
-                  <td class="num">{e.target.ai.avgN}</td>
+                  <td class="num">
+                    <Show
+                      when={classifyConfidence(e.target) !== 'confident'}
+                      fallback={e.target.ai.avgN}
+                    >
+                      <span
+                        class="low-conf-mark"
+                        title={
+                          classifyConfidence(e.target) === 'estimated'
+                            ? 'Low confidence (predicted, 0 games tested)'
+                            : `Low confidence (${e.target.ai.avgN} games tested)`
+                        }
+                        aria-label="Low confidence"
+                      >
+                        ⊙
+                      </span>{' '}
+                      {e.target.ai.avgN}
+                    </Show>
+                  </td>
                   <td>
                     <Show
                       when={e.target.coherent}

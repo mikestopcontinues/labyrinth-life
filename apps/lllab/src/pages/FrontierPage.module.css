@@ -34,9 +34,8 @@
 
 .heroGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr);
+  grid-template-columns: 1fr;
   gap: 16px;
-  align-items: start;
   min-width: 0;
 }
 
@@ -141,7 +140,6 @@
 }
 
 @media (max-width: 1080px) {
-  .heroGrid,
   .lowerGrid {
     grid-template-columns: 1fr;
   }
