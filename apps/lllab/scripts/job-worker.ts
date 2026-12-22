@@ -1,7 +1,14 @@
 #!/usr/bin/env -S npx tsx
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,9 +76,49 @@ const GeneratorStatusFileSchema = v.object({
   error: v.optional(v.string()),
 });
 
+const workerLogPath = path.join(dataDir, 'lllab-worker.log');
+const stdioIsLogFile = process.env.LLLAB_WORKER_STDIO_IS_LOGFILE === '1';
+let stdoutBroken = false;
+
+function isBrokenPipeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !('code' in err)) return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'EOF';
+}
+
+process.stdout.on('error', (err) => {
+  if (isBrokenPipeError(err)) {
+    stdoutBroken = true;
+    return;
+  }
+  throw err;
+});
+
+process.stderr.on('error', (err) => {
+  if (isBrokenPipeError(err)) return;
+  throw err;
+});
+
 function log(level: 'INFO' | 'WARN' | 'ERROR', msg: string): void {
   const ts = new Date().toISOString();
-  process.stdout.write(`[${ts}] [${level}] [pid=${process.pid}] ${msg}\n`);
+  const line = `[${ts}] [${level}] [pid=${process.pid}] ${msg}\n`;
+  if (!stdioIsLogFile || stdoutBroken) {
+    try {
+      mkdirSync(path.dirname(workerLogPath), { recursive: true });
+      appendFileSync(workerLogPath, line, 'utf8');
+    } catch {
+      // best-effort file logging
+    }
+  }
+  if (!stdoutBroken) {
+    try {
+      process.stdout.write(line);
+    } catch (err) {
+      if (isBrokenPipeError(err)) {
+        stdoutBroken = true;
+      }
+    }
+  }
 }
 
 function writeJsonAtomicSync(targetPath: string, value: unknown): void {

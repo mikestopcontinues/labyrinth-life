@@ -78,6 +78,7 @@ export function ensureJobWorkerRunning(): boolean {
         ...process.env,
         LLLAB_DATA_DIR: dataDir,
         LLLAB_AUDIENCE_WORKTREE: audienceWorktree,
+        LLLAB_WORKER_STDIO_IS_LOGFILE: '1',
       },
     });
     child.unref();

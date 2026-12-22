@@ -1,6 +1,8 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getJobArtifactsDir, getJobsDbPath, openJobStore } from './jobStore';
 
@@ -193,4 +195,36 @@ describe('jobStore', () => {
       store.close();
     }
   });
+
+  it('survives a closed stdout pipe (EPIPE) without crashing and logs to lllab-worker.log', async () => {
+    const dir = makeTempDir();
+    const lllabRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const workerScript = path.join(lllabRoot, 'scripts', 'job-worker.ts');
+    const tsxCandidates = [
+      path.resolve(lllabRoot, '../../node_modules/.bin/tsx'),
+      path.join(lllabRoot, 'node_modules/.bin/tsx'),
+    ];
+    const tsxBin = tsxCandidates.find((p) => existsSync(p)) ?? 'tsx';
+
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(tsxBin, [workerScript, '--once'], {
+        cwd: lllabRoot,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          LLLAB_DATA_DIR: dir,
+        },
+      });
+      // Immediately break stdout/stderr pipes to simulate parent task/terminal disconnect
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code));
+    });
+
+    expect(exitCode).toBe(0);
+    const logContent = readFileSync(path.join(dir, 'lllab-worker.log'), 'utf8');
+    expect(logContent).toContain('LLLab job worker started');
+    expect(logContent).toContain('LLLab job worker stopped cleanly.');
+  }, 15_000);
 });
