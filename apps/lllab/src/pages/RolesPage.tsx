@@ -30,6 +30,7 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getRoleStudioQuery } from '~/lib/client/queries';
 import {
   DeckHealthView,
+  type CategoryCredibleBand,
   type DeckHealthAudit,
   type DeckHealthBreakdown,
 } from '~/lib/components/DeckHealthView';
@@ -151,6 +152,7 @@ interface WritersRoomCard {
 
 interface SetGradientStudy {
   priors?: Record<string, Record<string, number>>;
+  priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
   initialBreakdown?: DeckHealthBreakdown;
   optimizedBreakdown?: DeckHealthBreakdown;
 }
@@ -1419,6 +1421,7 @@ export default function RolesPage() {
               <DeckHealthView
                 audit={bundle().audit}
                 priors={bundle().audit?.priors ?? bundle().sg?.priors}
+                priorBands={bundle().audit?.priorBands ?? bundle().sg?.priorBands}
                 fallbackBefore={bundle().sg?.initialBreakdown}
                 fallbackAfter={bundle().sg?.optimizedBreakdown}
                 liveRepeatedStems={liveRepeatedStems().duplicateStems}

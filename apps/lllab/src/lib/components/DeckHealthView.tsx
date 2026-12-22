@@ -3,12 +3,16 @@ import { cx } from '~/lib/client/cx';
 import {
   DIMENSION_META,
   humanCategory,
+  normalizeCredibleBandMap,
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
+  type CategoryCredibleBand,
   type LiveDimensionDistributions,
   type RepeatedStemEntry,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
+
+export type { CategoryCredibleBand };
 import { POWER_HUES } from '~/lib/domain/ruleset';
 import styles from './DeckHealthView.module.css';
 
@@ -45,6 +49,7 @@ export interface DeckHealthBottomRow {
 export interface DeckHealthAudit {
   studyId?: string;
   priors?: Record<string, Record<string, number>>;
+  priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
   canonicalObjectiveBefore?: DeckHealthBreakdown;
   workingBaselineObjective?: DeckHealthBreakdown;
   objectiveLiftPts?: number;
@@ -56,6 +61,7 @@ export interface DeckHealthAudit {
 export interface DeckHealthViewProps {
   audit: DeckHealthAudit | null;
   priors?: Record<string, Record<string, number>>;
+  priorBands?: Record<string, Record<string, CategoryCredibleBand>>;
   fallbackBefore?: DeckHealthBreakdown;
   fallbackAfter?: DeckHealthBreakdown;
   liveRepeatedStems?: readonly RepeatedStemEntry[];
@@ -117,6 +123,12 @@ export function DeckHealthView(props: DeckHealthViewProps) {
       const d = dists[k];
       return d !== undefined && Object.keys(d).length > 0;
     }).toSorted((a, b) => DIMENSION_META[a].order - DIMENSION_META[b].order);
+  });
+
+  const hasPriorBands = createMemo(() => {
+    const pb = props.priorBands;
+    if (!pb) return false;
+    return Object.values(pb).some((m) => Object.keys(m).length > 0);
   });
 
   return (
@@ -219,6 +231,11 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               <span class={styles.legendSwatch}>
                 <i class={styles.swatchTick} /> Target share
               </span>
+              <Show when={hasPriorBands()}>
+                <span class={styles.legendSwatch}>
+                  <i class={styles.swatchBand} /> 95% target band
+                </span>
+              </Show>
             </div>
           </div>
 
@@ -236,17 +253,24 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                     ? normalizeDimensionMap(dim, props.liveDistributions.counts[dim])
                     : undefined;
                 const prior = () => normalizeDimensionMap(dim, props.priors?.[dim]);
+                const bands = () => normalizeCredibleBandMap(dim, props.priorBands?.[dim]);
                 const status = () =>
                   balanceStatus(before()?.klByAxis[dim] ?? 0, after()?.klByAxis[dim] ?? 0);
                 const rows = () => {
                   const current = dist();
                   const targets = prior();
-                  const keys = new Set([...Object.keys(current), ...Object.keys(targets)]);
+                  const bMap = bands();
+                  const keys = new Set([
+                    ...Object.keys(current),
+                    ...Object.keys(targets),
+                    ...Object.keys(bMap),
+                  ]);
                   return [...keys]
                     .map((cat) => [cat, current[cat] ?? 0] as const)
                     .toSorted(
                       (a, b) =>
-                        (targets[b[0]] ?? 0) - (targets[a[0]] ?? 0) ||
+                        (bMap[b[0]]?.target ?? targets[b[0]] ?? 0) -
+                          (bMap[a[0]]?.target ?? targets[a[0]] ?? 0) ||
                         b[1] - a[1] ||
                         humanCategory(a[0]).localeCompare(humanCategory(b[0])),
                     )
@@ -254,8 +278,9 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                 };
                 const maxShare = () => {
                   let m = 0.25;
+                  const bMap = bands();
                   for (const [cat, share] of rows()) {
-                    m = Math.max(m, share, prior()[cat] ?? 0);
+                    m = Math.max(m, share, prior()[cat] ?? 0, bMap[cat]?.high95 ?? 0);
                   }
                   return Math.min(1, m * 1.12);
                 };
@@ -282,11 +307,26 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                       <For each={rows()}>
                         {([cat, share]) => {
                           const target = prior()[cat];
+                          const band = bands()[cat];
                           const scale = maxShare();
                           const fillPct = Math.min(100, (share / scale) * 100);
+                          const targetVal = band?.target ?? target;
                           const targetPct =
-                            target !== undefined && target > 0
-                              ? Math.min(100, (target / scale) * 100)
+                            targetVal !== undefined && targetVal > 0
+                              ? Math.min(100, (targetVal / scale) * 100)
+                              : null;
+                          const bandLeftPct = band
+                            ? Math.max(0, Math.min(100, (band.low95 / scale) * 100))
+                            : null;
+                          const bandWidthPct =
+                            band && bandLeftPct !== null
+                              ? Math.max(
+                                  0,
+                                  Math.min(
+                                    100 - bandLeftPct,
+                                    ((band.high95 - band.low95) / scale) * 100,
+                                  ),
+                                )
                               : null;
                           const cardCount = liveCounts()?.[cat] ?? Math.round(share * 120);
                           return (
@@ -298,14 +338,31 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                               title={
                                 cardCount === 0
                                   ? `${humanCategory(cat)}: 0 cards in current deck`
-                                  : target !== undefined
-                                    ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
-                                    : `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`
+                                  : band
+                                    ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) · Target ${(band.target * 100).toFixed(0)}% (95% band ${(band.low95 * 100).toFixed(0)}%–${(band.high95 * 100).toFixed(0)}%) — click to view roles`
+                                    : target !== undefined
+                                      ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
+                                      : `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`
                               }
                             >
                               <span class={styles.barName}>{humanCategory(cat)}</span>
                               <div class={styles.barTrack}>
                                 <span class={styles.barFill} style={{ width: `${fillPct}%` }} />
+                                <Show
+                                  when={
+                                    bandLeftPct !== null &&
+                                    bandWidthPct !== null &&
+                                    bandWidthPct > 0
+                                  }
+                                >
+                                  <span
+                                    class={styles.barBand}
+                                    style={{
+                                      left: `${bandLeftPct!}%`,
+                                      width: `${bandWidthPct!}%`,
+                                    }}
+                                  />
+                                </Show>
                                 <Show when={targetPct !== null}>
                                   <span
                                     class={styles.barTarget}

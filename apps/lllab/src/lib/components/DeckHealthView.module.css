@@ -298,6 +298,18 @@
   inset: 0 auto 0 0;
   background: var(--accent-select);
   opacity: 0.72;
+  z-index: 1;
+}
+
+.barBand {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  background: color-mix(in oklch, var(--ink-primary) 14%, transparent);
+  border-left: 1px solid color-mix(in oklch, var(--ink-primary) 38%, transparent);
+  border-right: 1px solid color-mix(in oklch, var(--ink-primary) 38%, transparent);
+  pointer-events: none;
+  z-index: 2;
 }
 
 .barTarget {
@@ -307,6 +319,7 @@
   width: 2px;
   background: var(--ink-primary);
   transform: translateX(-1px);
+  z-index: 3;
 }
 
 .barMeta {
@@ -349,4 +362,13 @@
   width: 2px;
   height: 11px;
   background: var(--ink-primary);
+}
+
+.swatchBand {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  background: color-mix(in oklch, var(--ink-primary) 14%, transparent);
+  border-left: 1px solid color-mix(in oklch, var(--ink-primary) 42%, transparent);
+  border-right: 1px solid color-mix(in oklch, var(--ink-primary) 42%, transparent);
 }

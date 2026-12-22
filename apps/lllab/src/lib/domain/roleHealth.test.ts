@@ -3,6 +3,7 @@ import {
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
   extractRoleContentStems,
+  normalizeCredibleBandMap,
   selectVisibleRoleOptions,
 } from './roleHealth';
 
@@ -89,5 +90,33 @@ describe('roleHealth', () => {
     const withSel = selectVisibleRoleOptions(opts, 12, 16);
     expect(withSel).toHaveLength(12);
     expect(withSel.map((o) => o.displayRank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16]);
+  });
+
+  it('normalizes legacy non-human ontology credible bands under mythic_creature_or_oddity', () => {
+    const normalized = normalizeCredibleBandMap('ontology', {
+      human_vocational_aspirational: { target: 0.45, low95: 0.38, high95: 0.52 },
+      sentient_mythic_or_anthropomorphic_agent: { target: 0.08, low95: 0.04, high95: 0.13 },
+      inanimate_object_or_abstract: { target: 0.04, low95: 0.01, high95: 0.08 },
+    });
+
+    expect(normalized.human_vocational_aspirational).toEqual({
+      target: 0.45,
+      low95: 0.38,
+      high95: 0.52,
+    });
+    expect(normalized.mythic_creature_or_oddity?.target).toBeCloseTo(0.12, 6);
+    expect(normalized.mythic_creature_or_oddity?.low95).toBeCloseTo(0.05, 6);
+    expect(normalized.mythic_creature_or_oddity?.high95).toBeCloseTo(0.21, 6);
+    expect(normalized.sentient_mythic_or_anthropomorphic_agent).toBeUndefined();
+
+    // Non-ontology dimensions pass through unchanged
+    const worldBands = normalizeCredibleBandMap('worldLayer', {
+      universal_human_mosaic: { target: 0.55, low95: 0.48, high95: 0.62 },
+    });
+    expect(worldBands.universal_human_mosaic).toEqual({
+      target: 0.55,
+      low95: 0.48,
+      high95: 0.62,
+    });
   });
 });

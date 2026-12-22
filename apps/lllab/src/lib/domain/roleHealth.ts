@@ -66,6 +66,41 @@ export function normalizeOntologySlug(slug?: string): string | undefined {
   return LEGACY_NONHUMAN_ONTOLOGIES.has(slug) ? MYTHIC_CREATURE_OR_ODDITY : slug;
 }
 
+export interface CategoryCredibleBand {
+  readonly target: number;
+  readonly low95: number;
+  readonly high95: number;
+  readonly cards120Target?: number;
+  readonly cards120Band?: readonly [number, number];
+}
+
+/**
+ * Normalizes a dimension's 95% credible-band map, merging any legacy non-human
+ * ontology keys under `mythic_creature_or_oddity` and clamping bounds to `[0, 1]`.
+ */
+export function normalizeCredibleBandMap(
+  dim: RoleDimensionKey,
+  source: Readonly<Record<string, CategoryCredibleBand>> | undefined,
+): Record<string, CategoryCredibleBand> {
+  if (!source) return {};
+  if (dim !== 'ontology') return { ...source };
+  const out: Record<string, CategoryCredibleBand> = {};
+  for (const [k, band] of Object.entries(source)) {
+    const norm = normalizeOntologySlug(k) ?? k;
+    const prev = out[norm];
+    if (!prev) {
+      out[norm] = { ...band };
+    } else {
+      out[norm] = {
+        target: Math.min(1, prev.target + band.target),
+        low95: Math.min(1, prev.low95 + band.low95),
+        high95: Math.min(1, prev.high95 + band.high95),
+      };
+    }
+  }
+  return out;
+}
+
 export function isNonHumanOntologySlug(slug?: string): boolean {
   return normalizeOntologySlug(slug) === MYTHIC_CREATURE_OR_ODDITY;
 }
