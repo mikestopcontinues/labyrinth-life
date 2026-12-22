@@ -43,6 +43,7 @@ import {
   humanCategory,
   isNonHumanOntologySlug,
   normalizeOntologySlug,
+  rankHueColor,
   ROLE_DIMENSIONS,
   selectVisibleRoleOptions,
   type RoleDimensionKey,
@@ -1576,6 +1577,8 @@ export default function RolesPage() {
                         );
                         const OptionRow = (props: {
                           item: { opt: WritersRoomOption; displayRank: number };
+                          idx: number;
+                          total: number;
                         }) => (
                           <button
                             type="button"
@@ -1585,7 +1588,12 @@ export default function RolesPage() {
                             )}
                             onClick={() => selectOption(r(), props.item.opt)}
                           >
-                            <span class={`mono ${styles.optNum}`}>#{props.item.displayRank}</span>
+                            <span
+                              class={`mono ${styles.optNum}`}
+                              style={{ color: rankHueColor(props.idx, props.total) }}
+                            >
+                              #{props.item.displayRank}
+                            </span>
                             <span class={styles.optCopy}>
                               <span class={styles.optTitleLine}>
                                 <strong>{props.item.opt.flatName}</strong>
@@ -1890,9 +1898,22 @@ export default function RolesPage() {
                                       ? `Role Suggestions · Top ${visibleOpts().length} of ${allSortedOpts().length} (incl. Original)`
                                       : `Role Suggestions (${visibleOpts().length})`}
                                   </span>
-                                  <div class={styles.optList}>
+                                  <div
+                                    class={styles.optList}
+                                    style={{
+                                      '--opt-rows': String(
+                                        Math.max(1, Math.ceil(visibleOpts().length / 2)),
+                                      ),
+                                    }}
+                                  >
                                     <For each={visibleOpts()}>
-                                      {(item) => <OptionRow item={item} />}
+                                      {(item, idx) => (
+                                        <OptionRow
+                                          item={item}
+                                          idx={idx()}
+                                          total={visibleOpts().length}
+                                        />
+                                      )}
                                     </For>
                                   </div>
                                 </div>
