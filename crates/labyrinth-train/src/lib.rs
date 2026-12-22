@@ -5,6 +5,8 @@ pub mod bayes_surrogate;
 pub mod bayes_worker;
 pub mod eval;
 pub mod gpu_eval;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod metal_eval;
 pub mod model;
 pub mod selfplay;
 pub mod trainer;

@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use crate::metal_eval::{METAL_MAX_B, METAL_MAX_T, MetalFastNetEngine, MetalInFlight, MetalLeafInput};
 use crate::model::{FastNet, LabyrinthNet, LabyrinthNetConfig};
 use burn::prelude::*;
 use burn::tensor::FloatDType;
@@ -222,11 +224,78 @@ pub struct GpuEvalServer {
     tx: Option<mpsc::Sender<ServerMsg>>,
     metrics: Arc<SharedMetrics>,
     handle: Option<JoinHandle<()>>,
+    unified_packed: bool,
+    backend_label: &'static str,
 }
 
 impl GpuEvalServer {
     pub fn spawn(fast_net: &FastNet) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            if let Some(native) = Self::try_spawn_native_metal_fp16(fast_net) {
+                return native;
+            }
+        }
         Self::spawn_with_dtype(fast_net, &LabyrinthNetConfig::new(), FloatDType::F32)
+    }
+
+    #[must_use]
+    pub const fn backend_label(&self) -> &'static str {
+        self.backend_label
+    }
+
+    /// Native Apple Silicon Metal FP16 Packed-Token inference server (`objc2-metal`):
+    /// - Zero Burn/wgpu overhead, ~100ms startup (vs ~43s Burn warmup)
+    /// - Zero K-bucket padding or switching: all leaves pack tightly into `[T, 128]`
+    /// - Double-buffered ping-pong `MTLStorageModeShared` slots overlapping CPU pack/reply with GPU execution!
+    ///
+    /// Returns `None` gracefully if no Metal device is available (e.g., headless VM).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn try_spawn_native_metal_fp16(fast_net: &FastNet) -> Option<Self> {
+        let fast_clone = fast_net.clone();
+        let (tx, rx) = mpsc::channel::<ServerMsg>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+        let metrics = Arc::new(SharedMetrics::default());
+        let metrics_srv = Arc::clone(&metrics);
+
+        let handle = thread::Builder::new()
+            .name("labyrinth-metal-fp16-eval".to_string())
+            .spawn(move || {
+                let Some(engine) = MetalFastNetEngine::try_new(&fast_clone) else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                // One tiny warmup dispatch to prime Apple Silicon GPU clocks & command queue
+                let dummy_state = [0.0f32; STATE_DIM];
+                let dummy_act = [[0.0f32; ACTION_DIM]; 4];
+                let _ = engine.eval_batch(&[MetalLeafInput {
+                    state: &dummy_state,
+                    actions: &dummy_act,
+                    player_count: 2,
+                }]);
+                let _ = ready_tx.send(true);
+                native_metal_server_loop(&rx, &engine, &metrics_srv);
+            })
+            .expect("spawn labyrinth-metal-fp16-eval thread");
+
+        if !ready_rx.recv().unwrap_or(false) {
+            let _ = handle.join();
+            return None;
+        }
+
+        Some(Self {
+            tx: Some(tx),
+            metrics,
+            handle: Some(handle),
+            unified_packed: true,
+            backend_label: "Native Metal FP16 Packed-Token",
+        })
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn spawn_native_metal_fp16(fast_net: &FastNet) -> Self {
+        Self::try_spawn_native_metal_fp16(fast_net)
+            .expect("no Apple Silicon Metal GPU device found")
     }
 
     pub fn spawn_f32(fast_net: &FastNet) -> Self {
@@ -329,6 +398,12 @@ impl GpuEvalServer {
             tx: Some(tx),
             metrics,
             handle: Some(handle),
+            unified_packed: false,
+            backend_label: if dtype == FloatDType::F32 {
+                "Burn Metal F32"
+            } else {
+                "Burn Metal F16"
+            },
         }
     }
 
@@ -432,6 +507,7 @@ impl GpuEvalServer {
         let make_arc = Arc::new(make_fiber);
         let mut handles = Vec::with_capacity(workers);
 
+        let unified_packed = self.unified_packed;
         for wi in 0..workers {
             let tx = server_tx.clone();
             let q = Arc::clone(&shared);
@@ -440,7 +516,7 @@ impl GpuEvalServer {
             let h = thread::Builder::new()
                 .name(format!("labyrinth-gpu-worker-{wi}"))
                 .spawn(move || {
-                    run_streaming_worker_loop(&q, fpw, &tx, &m, mf.as_ref());
+                    run_streaming_worker_loop(&q, workers, fpw, unified_packed, &tx, &m, mf.as_ref());
                 })
                 .expect("spawn streaming gpu worker");
             handles.push(h);
@@ -481,6 +557,7 @@ impl GpuEvalServer {
         let server_tx = self.tx.as_ref().expect("gpu server active");
         let active_fibers = Arc::clone(&self.metrics);
 
+        let unified_packed = self.unified_packed;
         thread::scope(|scope| {
             for _ in 0..workers {
                 let tx = server_tx.clone();
@@ -494,6 +571,7 @@ impl GpuEvalServer {
                         next_ref,
                         out_ref,
                         fibers_per_worker,
+                        unified_packed,
                         &tx,
                         &metrics_ref,
                         make_ref,
@@ -901,6 +979,286 @@ fn sticky_server_loop(
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const METAL_DISPATCH_MAX_B: usize = 1024;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const METAL_DISPATCH_MAX_T: usize = 24_576;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const METAL_IMMEDIATE_B: usize = 512;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const METAL_OVERLAP_MIN_B: usize = 96;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const METAL_COALESCE_US: u64 = 350;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct PendingMetalBatch {
+    slot_idx: usize,
+    inflight: MetalInFlight,
+    batch: Vec<QueuedLeaf>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn enqueue_submission_unified(
+    sub: WorkerSubmission,
+    subs: &mut Vec<Option<ActiveSubmission>>,
+    free_ids: &mut Vec<usize>,
+    queue: &mut VecDeque<QueuedLeaf>,
+) {
+    let count = sub.items.len();
+    if count == 0 {
+        let _ = sub.reply_tx.send(WorkerReply {
+            tag: sub.tag,
+            outputs: Vec::new(),
+        });
+        return;
+    }
+    let active = ActiveSubmission {
+        tag: sub.tag,
+        remaining: count,
+        results: (0..count).map(|_| None).collect(),
+        reply_tx: Some(sub.reply_tx),
+    };
+    let sub_id = if let Some(id) = free_ids.pop() {
+        subs[id] = Some(active);
+        id
+    } else {
+        let id = subs.len();
+        subs.push(Some(active));
+        id
+    };
+    for (local_idx, item) in sub.items.into_iter().enumerate() {
+        queue.push_back(QueuedLeaf {
+            sub_id,
+            local_idx,
+            item,
+        });
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn pop_metal_batch(queue: &mut VecDeque<QueuedLeaf>) -> Vec<QueuedLeaf> {
+    let max_b = METAL_DISPATCH_MAX_B.min(METAL_MAX_B);
+    let max_t = METAL_DISPATCH_MAX_T.min(METAL_MAX_T);
+    let mut batch = Vec::with_capacity(queue.len().min(max_b));
+    let mut t_acc = 0usize;
+    while batch.len() < max_b {
+        let Some(front) = queue.front() else {
+            break;
+        };
+        let k = front.item.actions.len();
+        if !batch.is_empty() && t_acc + k > max_t {
+            break;
+        }
+        if let Some(ql) = queue.pop_front() {
+            t_acc += k;
+            batch.push(ql);
+        }
+    }
+    batch
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn submit_metal_batch(
+    engine: &MetalFastNetEngine,
+    slot_idx: usize,
+    batch: Vec<QueuedLeaf>,
+    metrics: &SharedMetrics,
+) -> PendingMetalBatch {
+    let t_pack = Instant::now();
+    let inputs: Vec<MetalLeafInput<'_>> = batch
+        .iter()
+        .map(|ql| MetalLeafInput {
+            state: &ql.item.state,
+            actions: &ql.item.actions,
+            player_count: ql.item.player_count,
+        })
+        .collect();
+    let inflight = engine.submit_slot(slot_idx, &inputs);
+    metrics
+        .total_pack_us
+        .fetch_add(t_pack.elapsed().as_micros() as u64, Ordering::Relaxed);
+    PendingMetalBatch {
+        slot_idx,
+        inflight,
+        batch,
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn finish_metal_batch(
+    engine: &MetalFastNetEngine,
+    pending: PendingMetalBatch,
+    subs: &mut [Option<ActiveSubmission>],
+    free_ids: &mut Vec<usize>,
+    metrics: &SharedMetrics,
+) {
+    // Measure pure blocking GPU wait (never double-counting overlapped next-slot CPU packing!)
+    let t_wait = Instant::now();
+    let outputs = engine.finish_slot(pending.inflight);
+    let gpu_us = t_wait.elapsed().as_micros() as u64;
+    let b_len = pending.batch.len() as u64;
+    metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
+    metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
+    metrics.total_gpu_us.fetch_add(gpu_us, Ordering::Relaxed);
+    metrics.k_bucket_leaves[0].fetch_add(b_len, Ordering::Relaxed);
+    metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
+
+    for (ql, (ego_v, raw_logits)) in pending.batch.into_iter().zip(outputs) {
+        let slot = subs[ql.sub_id].as_mut().expect("active submission");
+        slot.results[ql.local_idx] = Some((ego_v, raw_logits));
+        slot.remaining -= 1;
+        if slot.remaining == 0 {
+            let done = subs[ql.sub_id].take().expect("active submission");
+            free_ids.push(ql.sub_id);
+            let done_outputs: Vec<RawEvalOutput> = done
+                .results
+                .into_iter()
+                .map(|r| r.expect("filled result"))
+                .collect();
+            if let Some(reply_tx) = done.reply_tx {
+                let _ = reply_tx.send(WorkerReply {
+                    tag: done.tag,
+                    outputs: done_outputs,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn native_metal_server_loop(
+    rx: &mpsc::Receiver<ServerMsg>,
+    engine: &MetalFastNetEngine,
+    metrics: &SharedMetrics,
+) {
+    let _alive_guard = ServerAliveGuard(metrics);
+    let mut queue: VecDeque<QueuedLeaf> = VecDeque::with_capacity(4096);
+    let mut subs: Vec<Option<ActiveSubmission>> = Vec::with_capacity(512);
+    let mut free_ids: Vec<usize> = Vec::with_capacity(512);
+    let mut shutting_down = false;
+    let mut in_flight: Option<PendingMetalBatch> = None;
+
+    let ready_immediate = |q_len: usize| -> bool {
+        if q_len >= METAL_IMMEDIATE_B {
+            return true;
+        }
+        let live = metrics.active_fibers.load(Ordering::Relaxed);
+        live > 0 && q_len >= (live.saturating_mul(3) / 4).max(1)
+    };
+
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                ServerMsg::Submit(sub) => {
+                    enqueue_submission_unified(sub, &mut subs, &mut free_ids, &mut queue);
+                }
+                ServerMsg::Shutdown => {
+                    shutting_down = true;
+                }
+            }
+        }
+
+        if queue.is_empty() {
+            if let Some(prev) = in_flight.take() {
+                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+                continue;
+            }
+            if shutting_down {
+                break;
+            }
+            let tw = Instant::now();
+            match rx.recv() {
+                Ok(ServerMsg::Submit(sub)) => {
+                    metrics
+                        .total_wait_us
+                        .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    enqueue_submission_unified(sub, &mut subs, &mut free_ids, &mut queue);
+                }
+                Ok(ServerMsg::Shutdown) => {
+                    shutting_down = true;
+                }
+                Err(_) => break,
+            }
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    ServerMsg::Submit(sub) => {
+                        enqueue_submission_unified(sub, &mut subs, &mut free_ids, &mut queue);
+                    }
+                    ServerMsg::Shutdown => shutting_down = true,
+                }
+            }
+            if shutting_down && queue.is_empty() {
+                break;
+            }
+        }
+
+        if let Some(prev) = in_flight.take() {
+            // Double-buffered overlap: if enough work is already queued, commit the opposite
+            // Metal slot BEFORE waiting on `prev` so GPU never goes idle between batches!
+            let live = metrics.active_fibers.load(Ordering::Relaxed);
+            let overlap_thresh = METAL_OVERLAP_MIN_B.min((live / 2).max(1));
+            if queue.len() >= overlap_thresh || shutting_down {
+                let next_slot = 1 - prev.slot_idx;
+                let batch = pop_metal_batch(&mut queue);
+                let next_pending = submit_metal_batch(engine, next_slot, batch, metrics);
+                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+                in_flight = Some(next_pending);
+            } else {
+                // Low-queue latency path: finish `prev` immediately so workers wake up & submit more leaves!
+                finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+            }
+            continue;
+        }
+
+        // No batch currently in flight: briefly coalesce incoming leaves, then launch slot 0.
+        if !ready_immediate(queue.len()) && !shutting_down {
+            let tw = Instant::now();
+            let deadline = tw + Duration::from_micros(METAL_COALESCE_US);
+            while !ready_immediate(queue.len()) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(rem) {
+                    Ok(ServerMsg::Submit(sub)) => {
+                        enqueue_submission_unified(sub, &mut subs, &mut free_ids, &mut queue);
+                        while let Ok(msg) = rx.try_recv() {
+                            match msg {
+                                ServerMsg::Submit(s2) => {
+                                    enqueue_submission_unified(
+                                        s2,
+                                        &mut subs,
+                                        &mut free_ids,
+                                        &mut queue,
+                                    );
+                                }
+                                ServerMsg::Shutdown => shutting_down = true,
+                            }
+                        }
+                    }
+                    Ok(ServerMsg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        shutting_down = true;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                }
+            }
+            metrics
+                .total_wait_us
+                .fetch_add(tw.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+
+        if !queue.is_empty() {
+            let batch = pop_metal_batch(&mut queue);
+            in_flight = Some(submit_metal_batch(engine, 0, batch, metrics));
+        }
+    }
+
+    if let Some(prev) = in_flight.take() {
+        finish_metal_batch(engine, prev, &mut subs, &mut free_ids, metrics);
+    }
+}
+
 fn finish_in_flight(
     pending: PendingGpuBatch,
     subs: &mut [Option<ActiveSubmission>],
@@ -1100,11 +1458,88 @@ fn noop_waker() -> Waker {
 
 type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;
 
+const WORKER_FLUSH_CHUNK: usize = 64;
+
+fn flush_worker_pending(
+    collector: &Rc<RefCell<BankCollector>>,
+    unified_packed: bool,
+    server_tx: &mpsc::Sender<ServerMsg>,
+    reply_tx: &mpsc::Sender<WorkerReply>,
+    in_flight_refs: &mut Vec<Option<Vec<PendingLeafRef>>>,
+    free_tags: &mut Vec<usize>,
+    in_flight_count: &mut usize,
+) -> bool {
+    if unified_packed {
+        let (items, refs) = {
+            let mut col = collector.borrow_mut();
+            let mut items = std::mem::take(&mut col.pending_items[0]);
+            let mut refs = std::mem::take(&mut col.pending_refs[0]);
+            items.append(&mut col.pending_items[1]);
+            refs.append(&mut col.pending_refs[1]);
+            (items, refs)
+        };
+        if items.is_empty() {
+            return true;
+        }
+        let tag = if let Some(t) = free_tags.pop() {
+            in_flight_refs[t] = Some(refs);
+            t
+        } else {
+            let t = in_flight_refs.len();
+            in_flight_refs.push(Some(refs));
+            t
+        };
+        *in_flight_count += 1;
+        server_tx
+            .send(ServerMsg::Submit(WorkerSubmission {
+                tag,
+                items,
+                reply_tx: reply_tx.clone(),
+            }))
+            .is_ok()
+    } else {
+        for kb in 0..NUM_K_BUCKETS {
+            let (items, refs) = {
+                let mut col = collector.borrow_mut();
+                if col.pending_items[kb].is_empty() {
+                    continue;
+                }
+                (
+                    std::mem::take(&mut col.pending_items[kb]),
+                    std::mem::take(&mut col.pending_refs[kb]),
+                )
+            };
+            let tag = if let Some(t) = free_tags.pop() {
+                in_flight_refs[t] = Some(refs);
+                t
+            } else {
+                let t = in_flight_refs.len();
+                in_flight_refs.push(Some(refs));
+                t
+            };
+            *in_flight_count += 1;
+            if server_tx
+                .send(ServerMsg::Submit(WorkerSubmission {
+                    tag,
+                    items,
+                    reply_tx: reply_tx.clone(),
+                }))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_worker_event_driven<'a, J, Out, F, Fut>(
     jobs: &'a [J],
     next_idx: &AtomicUsize,
     out_slots: &[std::sync::Mutex<Option<Out>>],
     num_fibers: usize,
+    unified_packed: bool,
     server_tx: &mpsc::Sender<ServerMsg>,
     metrics: &SharedMetrics,
     make_fiber: &'a F,
@@ -1158,7 +1593,30 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
                 };
                 collector.borrow_mut().current_slot = slot;
                 match fut.as_mut().poll(&mut cx) {
-                    Poll::Pending => break,
+                    Poll::Pending => {
+                        let pending_len = {
+                            let col = collector.borrow();
+                            col.pending_items[0].len() + col.pending_items[1].len()
+                        };
+                        if pending_len >= WORKER_FLUSH_CHUNK
+                            && !flush_worker_pending(
+                                &collector,
+                                unified_packed,
+                                server_tx,
+                                &reply_tx,
+                                &mut in_flight_refs,
+                                &mut free_tags,
+                                &mut in_flight_count,
+                            )
+                        {
+                            let live_left = fibers.iter().filter(|f| f.is_some()).count();
+                            if live_left > 0 {
+                                active_fibers.fetch_sub(live_left, Ordering::Relaxed);
+                            }
+                            return;
+                        }
+                        break;
+                    }
                     Poll::Ready(out) => {
                         *out_slots[job_idx]
                             .lock()
@@ -1173,34 +1631,21 @@ fn run_worker_event_driven<'a, J, Out, F, Fut>(
             }
         }
 
-        // 2. Submit newly parked leaves per K-bucket (independent per-leaf wakeups!)
-        for kb in 0..NUM_K_BUCKETS {
-            let (items, refs) = {
-                let mut col = collector.borrow_mut();
-                if col.pending_items[kb].is_empty() {
-                    continue;
-                }
-                (
-                    std::mem::take(&mut col.pending_items[kb]),
-                    std::mem::take(&mut col.pending_refs[kb]),
-                )
-            };
-            let tag = if let Some(t) = free_tags.pop() {
-                in_flight_refs[t] = Some(refs);
-                t
-            } else {
-                let t = in_flight_refs.len();
-                in_flight_refs.push(Some(refs));
-                t
-            };
-            in_flight_count += 1;
-            server_tx
-                .send(ServerMsg::Submit(WorkerSubmission {
-                    tag,
-                    items,
-                    reply_tx: reply_tx.clone(),
-                }))
-                .expect("gpu server submit");
+        // 2. Submit remaining newly parked leaves
+        if !flush_worker_pending(
+            &collector,
+            unified_packed,
+            server_tx,
+            &reply_tx,
+            &mut in_flight_refs,
+            &mut free_tags,
+            &mut in_flight_count,
+        ) {
+            let live_left = fibers.iter().filter(|f| f.is_some()).count();
+            if live_left > 0 {
+                active_fibers.fetch_sub(live_left, Ordering::Relaxed);
+            }
+            return;
         }
 
         if in_flight_count == 0 {
@@ -1371,9 +1816,12 @@ fn cleanup_abandoned_stream_fibers<Out>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_streaming_worker_loop<J, Out, F, Fut>(
     shared: &StreamingQueue<J, Out>,
+    num_workers: usize,
     num_fibers: usize,
+    unified_packed: bool,
     server_tx: &mpsc::Sender<ServerMsg>,
     metrics: &SharedMetrics,
     make_fiber: &F,
@@ -1394,6 +1842,8 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
     let mut free_tags: Vec<usize> = Vec::with_capacity(32);
     let mut in_flight_count: usize = 0;
 
+    // Fair-share refill: caps each worker to `(active + queued).div_ceil(num_workers)` so the
+    // first thread to lock `shared.queue` NEVER hogs all jobs and starves sibling CPU cores!
     let fill_empty_slots = |fibers: &mut [StreamFiberSlot<Out>],
                             empty_slots: &mut Vec<usize>,
                             ready_slots: &mut Vec<usize>,
@@ -1401,26 +1851,44 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
         if empty_slots.is_empty() || shared.shutdown.load(Ordering::Acquire) {
             return;
         }
+        let busy = num_fibers - empty_slots.len();
         let mut q = shared.queue.lock().expect("streaming queue mutex");
-        while let Some(slot) = empty_slots.pop() {
+        if q.is_empty() {
+            return;
+        }
+        let total_work = active_fibers.load(Ordering::Acquire) + q.len();
+        let fair_target = total_work.div_ceil(num_workers.max(1)).min(num_fibers);
+        let want = if busy == 0 {
+            fair_target.max(1)
+        } else {
+            fair_target.saturating_sub(busy)
+        }
+        .min(empty_slots.len());
+        let mut pulled = 0usize;
+        while pulled < want {
             let Some(item) = q.pop_front() else {
-                empty_slots.push(slot);
                 break;
             };
+            let Some(slot) = empty_slots.pop() else {
+                q.push_front(item);
+                break;
+            };
+            active_fibers.fetch_add(1, Ordering::AcqRel);
             let eval = LocalBankEval {
                 collector: Rc::clone(collector),
             };
             let fut = Box::pin(make_fiber(item.job, eval));
             fibers[slot] = Some((item.batch, item.local_idx, fut));
-            active_fibers.fetch_add(1, Ordering::Relaxed);
             ready_slots.push(slot);
+            pulled += 1;
         }
     };
 
     loop {
         fill_empty_slots(&mut fibers, &mut empty_slots, &mut ready_slots, &collector);
 
-        // 1. Poll ready fibers until each parks at GPU eval or completes
+        // 1. Poll ready fibers until each parks at GPU eval or completes, flushing mid-poll chunks
+        //    so GPU executes concurrently while this CPU thread continues encoding remaining fibers!
         while let Some(slot) = ready_slots.pop() {
             let poll_res = {
                 let Some((_, _, ref mut fut)) = fibers[slot] else {
@@ -1430,7 +1898,26 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
                 fut.as_mut().poll(&mut cx)
             };
             match poll_res {
-                Poll::Pending => {}
+                Poll::Pending => {
+                    let pending_len = {
+                        let col = collector.borrow();
+                        col.pending_items[0].len() + col.pending_items[1].len()
+                    };
+                    if pending_len >= WORKER_FLUSH_CHUNK
+                        && !flush_worker_pending(
+                            &collector,
+                            unified_packed,
+                            server_tx,
+                            &reply_tx,
+                            &mut in_flight_refs,
+                            &mut free_tags,
+                            &mut in_flight_count,
+                        )
+                    {
+                        cleanup_abandoned_stream_fibers(&mut fibers, active_fibers);
+                        return;
+                    }
+                }
                 Poll::Ready(out) => {
                     if let Some((batch, local_idx, _)) = fibers[slot].take() {
                         {
@@ -1443,7 +1930,7 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
                             let _ = tx.send(());
                         }
                     }
-                    active_fibers.fetch_sub(1, Ordering::Relaxed);
+                    active_fibers.fetch_sub(1, Ordering::AcqRel);
                     empty_slots.push(slot);
                     // Immediately backfill this freed slot before polling remaining slots
                     fill_empty_slots(&mut fibers, &mut empty_slots, &mut ready_slots, &collector);
@@ -1451,38 +1938,18 @@ fn run_streaming_worker_loop<J, Out, F, Fut>(
             }
         }
 
-        // 2. Submit newly parked leaves per K-bucket
-        for kb in 0..NUM_K_BUCKETS {
-            let (items, refs) = {
-                let mut col = collector.borrow_mut();
-                if col.pending_items[kb].is_empty() {
-                    continue;
-                }
-                (
-                    std::mem::take(&mut col.pending_items[kb]),
-                    std::mem::take(&mut col.pending_refs[kb]),
-                )
-            };
-            let tag = if let Some(t) = free_tags.pop() {
-                in_flight_refs[t] = Some(refs);
-                t
-            } else {
-                let t = in_flight_refs.len();
-                in_flight_refs.push(Some(refs));
-                t
-            };
-            in_flight_count += 1;
-            if server_tx
-                .send(ServerMsg::Submit(WorkerSubmission {
-                    tag,
-                    items,
-                    reply_tx: reply_tx.clone(),
-                }))
-                .is_err()
-            {
-                cleanup_abandoned_stream_fibers(&mut fibers, active_fibers);
-                return;
-            }
+        // 2. Flush any remaining parked leaves
+        if !flush_worker_pending(
+            &collector,
+            unified_packed,
+            server_tx,
+            &reply_tx,
+            &mut in_flight_refs,
+            &mut free_tags,
+            &mut in_flight_count,
+        ) {
+            cleanup_abandoned_stream_fibers(&mut fibers, active_fibers);
+            return;
         }
 
         // 3. If nothing is in flight on this worker, wait cleanly on the queue Condvar
@@ -1627,5 +2094,128 @@ mod tests {
             "GPU f16 top-1 agreement too low: {:.1}%",
             agree * 100.0
         );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn native_metal_server_streaming_pool_smoke() {
+        use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
+        use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
+        use labyrinth_rules::types::{HazardMoveMode, TurnOrderMode};
+
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
+            .expect("read alphazero-generalist-v9.laz");
+        let net = FastNet::from_bytes(&bytes).expect("decode v9.laz");
+        let server = GpuEvalServer::spawn(&net);
+        let pool = server.spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
+            let mut rs = RulesetConfig::canonical();
+            rs.match_points = 3;
+            rs.mismatch_points = 0;
+            rs.void_points = -1;
+            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let agents = vec![
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
+                AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
+            ];
+            play_single_arena_game_async_ex(
+                "metal-smoke",
+                &agents,
+                &eval,
+                18,
+                &rs,
+                None,
+                None,
+                gi,
+                None,
+                true,
+            )
+            .await
+        });
+
+        let h1 = pool.submit_batch((0..8).collect());
+        let h2 = pool.submit_batch((8..16).collect());
+        let r1 = h1.join();
+        let r2 = h2.join();
+        assert_eq!(r1.len(), 8);
+        assert_eq!(r2.len(), 8);
+        for s in r1.iter().chain(r2.iter()) {
+            assert!(s.turns() > 0);
+        }
+        drop(pool);
+        drop(server);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "manual end-to-end Native Metal FP16 MCTS throughput benchmark"]
+    fn bench_native_metal_mcts_end_to_end() {
+        use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
+        use crate::v7_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
+        use labyrinth_rules::types::{HazardMoveMode, TurnOrderMode};
+
+        let bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
+            .expect("read alphazero-generalist-v9.laz");
+        let net = FastNet::from_bytes(&bytes).expect("decode v9.laz");
+        let t_init = Instant::now();
+        let server = GpuEvalServer::spawn(&net);
+        eprintln!(
+            "[bench-metal] server init in {:.2}s",
+            t_init.elapsed().as_secs_f64()
+        );
+        let pool = server.spawn_streaming_pool(8, 320, |gi: usize, eval| async move {
+            let mut rs = RulesetConfig::canonical();
+            rs.match_points = 3;
+            rs.mismatch_points = 0;
+            rs.void_points = -1;
+            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let agents = if gi.is_multiple_of(2) {
+                // Sym 4P Club(32)
+                vec![AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)); 4]
+            } else {
+                // Mix 4P Expert(112)/Club(32)/Pol(0)
+                vec![
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(112, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
+                    AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
+                ]
+            };
+            play_single_arena_game_async_ex(
+                "metal-bench",
+                &agents,
+                &eval,
+                18,
+                &rs,
+                None,
+                None,
+                gi,
+                None,
+                gi.is_multiple_of(2),
+            )
+            .await
+        });
+
+        let n_games = 256usize;
+        let t0 = Instant::now();
+        let h = pool.submit_batch((0..n_games).collect());
+        let res = h.join();
+        let sec = t0.elapsed().as_secs_f64();
+        let st = server.stats();
+        let avg_b = st.total_leaves as f64 / st.total_dispatches.max(1) as f64;
+        eprintln!(
+            "[bench-metal] {n_games} 4P Sym+Mix games in {sec:.2}s -> {:.1} g/s | {} leaves @ {:.0} evals/s | avg B={avg_b:.1} | pack={:.2}s gpu={:.2}s wait={:.2}s",
+            res.len() as f64 / sec,
+            st.total_leaves,
+            st.total_leaves as f64 / sec,
+            st.total_pack_us as f64 / 1e6,
+            st.total_gpu_us as f64 / 1e6,
+            st.total_wait_us as f64 / 1e6,
+        );
+        drop(pool);
+        drop(server);
     }
 }

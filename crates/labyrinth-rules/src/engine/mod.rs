@@ -2,7 +2,7 @@ mod actions;
 mod powers;
 mod scoring;
 
-pub use actions::get_legal_actions;
+pub use actions::{get_legal_actions, has_any_placement_for_hand};
 
 use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
@@ -13,9 +13,7 @@ use crate::types::{
     PlayerState, Power, PowerSourceKey, RulesetConfig, TurnOrderChoice, TurnOrderMode,
     VoidBehavior,
 };
-use actions::{
-    can_use_avatar_ability, has_any_placement_for_hand, validate_single_placement,
-};
+use actions::{can_use_avatar_ability, validate_single_placement};
 use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
 use powers::apply_power_action;
 use scoring::{

@@ -1060,3 +1060,360 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
         match_rate * 100.0
     );
 }
+
+#[test]
+#[ignore = "manual CPU per-leaf micro-profiler"]
+fn profile_cpu_mcts_leaf_breakdown() {
+    use labyrinth_ai::encoder::{encode_state_and_actions, get_candidate_actions};
+    use labyrinth_rules::engine::{apply_action_mut, create_game};
+    use labyrinth_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
+    use std::time::Instant;
+
+    let mut rs = RulesetConfig::canonical();
+    rs.match_points = 3;
+    rs.mismatch_points = 0;
+    rs.void_points = -1;
+    rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    rs.hazard_move_mode = HazardMoveMode::Ricochet;
+
+    let mut rng = 0x51A7_9999u32;
+    let mut ns_cands = 0u128;
+    let mut ns_encode = 0u128;
+    let mut ns_clone_apply = 0u128;
+    let mut n_leaves = 0u64;
+    let mut n_playcard = 0u64;
+    let mut ns_cands_pc = 0u128;
+    let mut ns_encode_pc = 0u128;
+    let mut sum_k = 0u64;
+
+    for g in 0..40 {
+        let mut st = create_game(&format!("prof-{g}"), 4, 18, rs.clone(), None).expect("game");
+        for _ in 0..250 {
+            if matches!(st.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let is_pc = matches!(st.phase, GamePhase::PlayCard { .. });
+            let t0 = Instant::now();
+            let cands = get_candidate_actions(&st, &mut rng);
+            let dt_c = t0.elapsed().as_nanos();
+            ns_cands += dt_c;
+            if is_pc {
+                ns_cands_pc += dt_c;
+                n_playcard += 1;
+            }
+
+            let t1 = Instant::now();
+            let (_sf, af) = encode_state_and_actions(&st, &cands);
+            let dt_e = t1.elapsed().as_nanos();
+            ns_encode += dt_e;
+            if is_pc {
+                ns_encode_pc += dt_e;
+            }
+            sum_k += af.len() as u64;
+            n_leaves += 1;
+
+            let pick = cands[(rng as usize) % cands.len()];
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let t2 = Instant::now();
+            let mut next = st.clone();
+            apply_action_mut(&mut next, pick).expect("apply");
+            ns_clone_apply += t2.elapsed().as_nanos();
+            st = next;
+        }
+    }
+    let nf = n_leaves.max(1) as f64;
+    let npc = n_playcard.max(1) as f64;
+    eprintln!(
+        "[cpu-prof] {n_leaves} leaves (mean K={:.1}, PlayCard={n_playcard} {:.0}%): cands={:.1}us | encode={:.1}us | clone+apply={:.1}us | TOTAL={:.1}us/leaf",
+        sum_k as f64 / nf,
+        100.0 * npc / nf,
+        ns_cands as f64 / nf / 1000.0,
+        ns_encode as f64 / nf / 1000.0,
+        ns_clone_apply as f64 / nf / 1000.0,
+        (ns_cands + ns_encode + ns_clone_apply) as f64 / nf / 1000.0,
+    );
+    eprintln!(
+        "[cpu-prof] PlayCard only: cands={:.1}us | encode={:.1}us",
+        ns_cands_pc as f64 / npc / 1000.0,
+        ns_encode_pc as f64 / npc / 1000.0,
+    );
+}
+
+#[test]
+fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
+    use labyrinth_ai::encoder::{encode_actions, get_candidate_actions};
+    use labyrinth_ai::heuristic::{
+        count_board_goal_matches, evaluate_move_outlook, measure_safe_runway,
+        opponent_threat_weight,
+    };
+    use labyrinth_rules::engine::{
+        apply_action, apply_action_mut, create_game, get_acting_player_index, get_legal_actions,
+        shares_power_with_goal,
+    };
+    use labyrinth_rules::types::{
+        CommandMode, DeadlockMode, Facing, GameAction, GamePhase, HazardMoveMode, KnowHowMode,
+        LuckMode, OverdriveMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    };
+
+    // Exercises canonical DrawTie, PositionalOnly Command, BonusMatchPoint Overdrive + Luck,
+    // Sanctuary, Curiosity, Charm, Greed, TrimHand, and arbitrary illegal public-API calls!
+    let mut configs = Vec::new();
+    {
+        let mut r = RulesetConfig::canonical();
+        r.match_points = 3;
+        r.mismatch_points = -1;
+        r.dead_end_penalty = -1;
+        r.void_points = -1;
+        r.deadlock_mode = DeadlockMode::DrawTie;
+        r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+        r.command_mode = CommandMode::PositionalOnly;
+        r.overdrive_mode = OverdriveMode::BonusMatchPoint;
+        r.luck_mode = LuckMode::Draw2Keep3;
+        r.know_how_mode = KnowHowMode::Sanctuary;
+        r.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
+        r.hazard_move_mode = HazardMoveMode::Ricochet;
+        r.void_behavior = VoidBehavior::OptionalSwap;
+        configs.push((4usize, r));
+    }
+    {
+        let mut r = RulesetConfig::canonical();
+        r.match_points = 3;
+        r.deadlock_mode = DeadlockMode::DrawTie;
+        r.turn_order_mode = TurnOrderMode::MoveThenPlay;
+        r.luck_mode = LuckMode::Draw3Keep3;
+        r.overdrive_mode = OverdriveMode::BonusMatchPoint;
+        configs.push((3usize, r));
+    }
+
+    let mut checked_actions = 0usize;
+    let mut rng = 0x9182_7364u32;
+
+    for (ci, (np, rs)) in configs.into_iter().enumerate() {
+        for gi in 0..4 {
+            let mut state =
+                create_game(&format!("w3-oracle-{ci}-{gi}"), np, 14, rs.clone(), None)
+                    .expect("valid game");
+            for _step in 0..160 {
+                if matches!(state.phase, GamePhase::GameOver { .. }) {
+                    break;
+                }
+                let actor_id = get_acting_player_index(&state).expect("actor");
+                let ai = actor_id as usize;
+                let mut actions = get_candidate_actions(&state, &mut rng);
+                // Also inject intentionally ILLEGAL actions to test public-API parity!
+                actions.push(GameAction::DiscardHandCard { card_id: 1 });
+                actions.push(GameAction::PowerCuriosity {
+                    facing: Facing::In,
+                });
+                actions.push(GameAction::PowerCharm {
+                    target_player_id: ((ai + 1) % np) as u8,
+                    facing: Facing::Out,
+                });
+                actions.push(GameAction::PowerSanctuary {
+                    protect_perimeter: true,
+                });
+                actions.push(GameAction::PowerCommand {
+                    target_player_id: ((ai + 1) % np) as u8,
+                });
+
+                let enc = encode_actions(&state, &actions);
+                let steps = state.ruleset.steps_per_move;
+                let target = state.target_points.max(1) as f32;
+                let mut scores_before = [0i16; 6];
+                let mut outlook_before = [0.0f32; 6];
+                let mut runway_before = [0.0f32; 6];
+                let mut matches_before = [0.0f32; 6];
+                let mut opp_weights = [0.0f32; 6];
+                let mut opp_list: Vec<(u8, f32)> = Vec::new();
+                for p in &state.players {
+                    let pi = p.id as usize;
+                    scores_before[pi] = p.score;
+                    if let Some(ex) = p.explorer {
+                        outlook_before[pi] =
+                            evaluate_move_outlook(&state, p.id, ex, steps, true, 2);
+                        runway_before[pi] = measure_safe_runway(&state, ex, steps) as f32;
+                    }
+                    matches_before[pi] = count_board_goal_matches(&state, p) as f32;
+                    if p.id != actor_id {
+                        let w = opponent_threat_weight(&state, p, state.players[ai].score);
+                        opp_weights[pi] = w;
+                        opp_list.push((p.id, w));
+                    }
+                }
+                opp_list.sort_by(|x, y| y.1.total_cmp(&x.1));
+                let t1_opt = opp_list.first().map(|x| x.0);
+                let t2_opt = opp_list.get(1).map(|x| x.0);
+                let opp_w_sum: f32 = opp_list.iter().map(|x| x.1).sum();
+                let inv_opp_w = if opp_w_sum > 1e-6 {
+                    1.0 / opp_w_sum
+                } else {
+                    0.0
+                };
+
+                for (idx, &act) in actions.iter().enumerate() {
+                    // Check every newly fast-pathed action type + illegal injections!
+                    let check_this = matches!(
+                        act,
+                        GameAction::ChooseTurnOrder { .. }
+                            | GameAction::ChoosePower { .. }
+                            | GameAction::PowerGusto
+                            | GameAction::PowerCommand { .. }
+                            | GameAction::PowerFaith { .. }
+                            | GameAction::PowerWit { .. }
+                            | GameAction::PowerLust { .. }
+                            | GameAction::PowerGreed
+                            | GameAction::PowerSanctuary { .. }
+                            | GameAction::PowerFizzle
+                            | GameAction::DiscardHandCard { .. }
+                            | GameAction::PowerCuriosity { .. }
+                            | GameAction::PowerCharm { .. }
+                    );
+                    if !check_this {
+                        continue;
+                    }
+                    checked_actions += 1;
+                    let mut expected_46_68 = [0.0f32; 22];
+                    let mut expected_91_94 = [0.0f32; 3];
+                    if let Ok(next) = apply_action(&state, act) {
+                        if let GamePhase::GameOver { winner_ids, .. } = &next.phase {
+                            if winner_ids.contains(&actor_id) {
+                                expected_46_68[0] = 1.0;
+                            } else if winner_ids.is_empty() {
+                                expected_46_68[2] = 1.0;
+                            } else {
+                                expected_46_68[1] = 1.0;
+                            }
+                        }
+                        let me_after = &next.players[ai];
+                        let my_goal_blind = me_after.goal_card_id != state.players[ai].goal_card_id;
+                        expected_46_68[3] =
+                            ((me_after.score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
+                        let my_rw_after = me_after
+                            .explorer
+                            .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
+                        expected_46_68[5] = ((my_rw_after - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                        if !my_goal_blind {
+                            let my_out_after = me_after.explorer.map_or(0.0, |ex| {
+                                evaluate_move_outlook(&next, actor_id, ex, steps, true, 2)
+                            });
+                            let my_m_after = count_board_goal_matches(&next, me_after) as f32;
+                            expected_46_68[4] =
+                                ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                            expected_46_68[6] =
+                                ((my_m_after - matches_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                        }
+                        let mut w_sd = 0.0f32;
+                        let mut w_od = 0.0f32;
+                        let mut w_rd = 0.0f32;
+                        for p_after in &next.players {
+                            if p_after.id == actor_id {
+                                continue;
+                            }
+                            let pi = p_after.id as usize;
+                            let sd = ((p_after.score - scores_before[pi]) as f32 / target)
+                                .clamp(-1.0, 1.0);
+                            let rw_after = p_after
+                                .explorer
+                                .map_or(0.0, |ex| measure_safe_runway(&next, ex, steps) as f32);
+                            let rd = ((rw_after - runway_before[pi]) / 5.0).clamp(-1.0, 1.0);
+                            let out_after = p_after.explorer.map_or(0.0, |ex| {
+                                evaluate_move_outlook(&next, p_after.id, ex, steps, true, 2)
+                            });
+                            let od = ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5);
+                            let md = ((count_board_goal_matches(&next, p_after) as f32
+                                - matches_before[pi])
+                                / 5.0)
+                                .clamp(-1.0, 1.0);
+                            let w = opp_weights[pi];
+                            w_sd += w * sd;
+                            w_od += w * od;
+                            w_rd += w * rd;
+                            if Some(p_after.id) == t1_opt {
+                                expected_46_68[7] = sd;
+                                expected_46_68[8] = od;
+                                expected_46_68[9] = rd;
+                                expected_46_68[10] = md;
+                            } else if Some(p_after.id) == t2_opt {
+                                expected_46_68[11] = sd;
+                                expected_46_68[12] = od;
+                                expected_46_68[13] = rd;
+                                expected_46_68[14] = md;
+                            }
+                        }
+                        expected_46_68[15] = (w_sd * inv_opp_w).clamp(-1.0, 1.0);
+                        expected_46_68[16] = (w_od * inv_opp_w).clamp(-1.5, 1.5);
+                        expected_46_68[17] = (w_rd * inv_opp_w).clamp(-1.0, 1.0);
+                        if matches!(act, GameAction::PowerFizzle) {
+                            expected_46_68[21] = -1.0;
+                        }
+                        if matches!(act, GameAction::DiscardHandCard { .. })
+                            && !me_after.hand.is_empty()
+                        {
+                            let mut hm = 0.0f32;
+                            let mut pmask = 0u16;
+                            let mut hexits = 0.0f32;
+                            for &cid in &me_after.hand {
+                                if shares_power_with_goal(&next, me_after, cid) {
+                                    hm += 1.0;
+                                }
+                                let c = next.card(cid);
+                                pmask |= c.power_mask();
+                                for t in c.tiles {
+                                    if t.has_outer_portal() {
+                                        hexits += 1.0;
+                                    }
+                                }
+                            }
+                            let hlen = me_after.hand.len() as f32;
+                            expected_91_94[0] = (hm / hlen).clamp(0.0, 1.0);
+                            expected_91_94[1] =
+                                (pmask.count_ones() as f32 / (hlen * 2.0)).clamp(0.0, 1.0);
+                            expected_91_94[2] = (hexits / (hlen * 6.0)).clamp(0.0, 1.0);
+                        }
+                    }
+                    assert_eq!(
+                        &enc[idx][46..68],
+                        &expected_46_68,
+                        "fast-path delta mismatch for {act:?} in phase {:?}",
+                        state.phase
+                    );
+                    assert_eq!(
+                        &enc[idx][91..94],
+                        &expected_91_94,
+                        "fast-path trim-hand mismatch for {act:?} in phase {:?}",
+                        state.phase
+                    );
+                }
+
+                // Prefer Power::Luck / Command / Curiosity / Charm / Greed when offered for high coverage
+                let legal = get_legal_actions(&state, 360);
+                let pick = legal
+                    .iter()
+                    .copied()
+                    .find(|a| {
+                        matches!(
+                            a,
+                            GameAction::ChoosePower {
+                                power: Power::Luck
+                                    | Power::Command
+                                    | Power::Curiosity
+                                    | Power::Charm
+                                    | Power::Greed
+                                    | Power::KnowHow
+                            }
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        let c = legal[(rng as usize) % legal.len()];
+                        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        c
+                    });
+                apply_action_mut(&mut state, pick).expect("apply valid action");
+            }
+        }
+    }
+    assert!(
+        checked_actions >= 2000,
+        "too few actions checked: {checked_actions}"
+    );
+}
