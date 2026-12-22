@@ -358,6 +358,17 @@ export default function RolesPage() {
     BaselineScorePoint
   > | null>(null);
   const [queuedSnapshot, setQueuedSnapshot] = createSignal<ReadonlySet<string> | null>(null);
+  const [dimensionSnapshot, setDimensionSnapshot] = createSignal<Record<
+    string,
+    Partial<Record<RoleDimensionKey, string>>
+  > | null>(null);
+  const [stemIdsSnapshot, setStemIdsSnapshot] = createSignal<ReadonlyMap<
+    string,
+    ReadonlySet<string>
+  > | null>(null);
+  const [writersRoomSnapshot, setWritersRoomSnapshot] = createSignal<ReadonlySet<string> | null>(
+    null,
+  );
 
   onSettled(() => {
     const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
@@ -694,14 +705,39 @@ export default function RolesPage() {
   }
 
   function refreshBaselineSortSnapshot() {
+    const allRoles = untrack(() => roles());
     const snap: Record<string, BaselineScorePoint> = {};
     const qSet = new Set<string>();
-    for (const r of untrack(() => roles())) {
+    const dimSnap: Record<string, Partial<Record<RoleDimensionKey, string>>> = {};
+    const wrSet = new Set<string>();
+    const wrMap = untrack(() => writersRoomMap());
+    const priorMap = untrack(() => priorClinicMap());
+    const stemInputs: { id: string; activeText: string }[] = [];
+
+    for (const r of allRoles) {
       snap[r.id] = untrack(() => liveScorePoint(r));
       if (untrack(() => isQueued(r))) qSet.add(r.id);
+      if (wrMap.has(r.id) || priorMap.has(r.id)) wrSet.add(r.id);
+      const dims: Partial<Record<RoleDimensionKey, string>> = {};
+      for (const dim of ROLE_DIMENSIONS) {
+        const val = untrack(() => activeDimensionValue(r, dim));
+        if (val !== undefined) dims[dim] = val;
+      }
+      dimSnap[r.id] = dims;
+      stemInputs.push({ id: r.id, activeText: untrack(() => activeText(r)) });
     }
+
+    const stemRes = computeLiveRepeatedStems(stemInputs);
+    const stemMap = new Map<string, ReadonlySet<string>>();
+    for (const [stem, ids] of stemRes.cardIdsByStem.entries()) {
+      stemMap.set(stem, new Set(ids));
+    }
+
     setBaselineSortSnapshot(snap);
     setQueuedSnapshot(qSet);
+    setDimensionSnapshot(dimSnap);
+    setStemIdsSnapshot(stemMap);
+    setWritersRoomSnapshot(wrSet);
   }
 
   // Initialize snapshot once after localStorage hydration + roles load (never mid-click).
@@ -866,6 +902,7 @@ export default function RolesPage() {
   }
 
   function inspectCardFromFrontier(cardId: string) {
+    refreshBaselineSortSnapshot();
     setFilter('all');
     setDimFilters({});
     setStemFilter(null);
@@ -1089,16 +1126,27 @@ export default function RolesPage() {
     const dfs = dimFilters();
     const sf = stemFilter();
     const s = sort();
-    const wrMap = writersRoomMap();
-    const priorMap = priorClinicMap();
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
     const b15 = bottom15Ids();
     const qSnap = queuedSnapshot();
-    const stemIds = sf ? new Set(liveRepeatedStems().cardIdsByStem.get(sf) ?? []) : null;
+    const dimSnap = dimensionSnapshot();
+    const wrSnap = writersRoomSnapshot();
+    const stemSnap = stemIdsSnapshot();
+    const stemIds = sf
+      ? (stemSnap?.get(sf) ??
+        new Set(untrack(() => liveRepeatedStems().cardIdsByStem.get(sf) ?? [])))
+      : null;
 
     const list = roles().filter((r) => {
-      if (f === 'writers_room' && !wrMap.has(r.id) && !priorMap.has(r.id)) return false;
+      if (
+        f === 'writers_room' &&
+        !(wrSnap
+          ? wrSnap.has(r.id)
+          : untrack(() => writersRoomMap().has(r.id) || priorClinicMap().has(r.id)))
+      ) {
+        return false;
+      }
       if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
       if (f === 'bottom15' && !b15.has(r.id)) return false;
       if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
@@ -1109,7 +1157,8 @@ export default function RolesPage() {
       for (const dim of ROLE_DIMENSIONS) {
         const wanted = dfs[dim];
         if (!wanted) continue;
-        if (activeDimensionValue(r, dim) !== wanted) return false;
+        const val = dimSnap ? dimSnap[r.id]?.[dim] : untrack(() => activeDimensionValue(r, dim));
+        if (val !== wanted) return false;
       }
       if (stemIds && !stemIds.has(r.id)) return false;
       if (
@@ -1457,7 +1506,10 @@ export default function RolesPage() {
                     <button
                       type="button"
                       class={styles.activeSliceClear}
-                      onClick={() => setStemFilter(null)}
+                      onClick={() => {
+                        refreshBaselineSortSnapshot();
+                        setStemFilter(null);
+                      }}
                       aria-label={`Clear repeated word "${sf()}" filter`}
                     >
                       <X size={12} strokeWidth={2} />

@@ -162,6 +162,21 @@ test('Sims (/sims), Roles (/sims/roles?filter=bottom15), and Icons (/sims/icons)
   expect(await roleCards.count()).toBeGreaterThanOrEqual(10);
   await expect(page.locator('#role-filter-ontology')).toHaveValue('mythic_creature_or_oddity');
 
+  // Verify editing a role option keeps card order & position frozen until filters change
+  const beforeIds = await page.locator('article header .mono').allTextContents();
+  const firstAltOption = page
+    .locator('article')
+    .first()
+    .locator('button')
+    .filter({ hasText: /^#2/ })
+    .first();
+  if ((await firstAltOption.count()) > 0) {
+    await firstAltOption.click();
+    await page.waitForTimeout(150);
+    const afterIds = await page.locator('article header .mono').allTextContents();
+    expect(afterIds).toEqual(beforeIds);
+  }
+
   // Verify plain-English Deck Health view renders with zero horizontal overflow
   await page.goto('/sims/roles?view=gradient');
   await expect(page.getByText('#01 · Deck Variety Mix Across 5 Dimensions')).toBeVisible();
