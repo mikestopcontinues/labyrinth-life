@@ -33,9 +33,9 @@ export const DIMENSION_META: Readonly<Record<RoleDimensionKey, DimensionMeta>> =
   },
   register: {
     title: 'Comedy Tone',
-    subtitle: 'Spread across dry wit, institutional satire, warmth, and absurdity',
+    subtitle: 'Spread across clever wit, satire, warmth, sly mischief, and absurdity',
     order: 3,
-    maxShown: 6,
+    maxShown: 7,
   },
   comedicDevice: {
     title: 'Joke Style',
@@ -118,6 +118,7 @@ export const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   highbrow_intellectual_wit: 'Clever / bookish wit',
   wry_institutional_civic_satire: 'Institutional satire',
   transgressive_adult_boundary: 'Cheeky / edgy',
+  sly_and_mischievous: 'Sly & mischievous',
   deadpan_meta_restraint: 'Dry & deadpan',
   aspirational_human_warmth: 'Warm / aspirational',
   absurdist_mythic_play: 'Absurd / mythic',

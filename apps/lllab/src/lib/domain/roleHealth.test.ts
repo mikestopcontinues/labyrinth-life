@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DIMENSION_META,
   computeLiveDimensionDistributions,
   computeLiveRepeatedStems,
   extractRoleContentStems,
+  humanCategory,
   normalizeCredibleBandMap,
   selectVisibleRoleOptions,
 } from './roleHealth';
@@ -118,5 +120,22 @@ describe('roleHealth', () => {
       low95: 0.48,
       high95: 0.62,
     });
+  });
+
+  it('supports the 7-tone Comedy Tone schema including Sly & mischievous', () => {
+    expect(DIMENSION_META.register.maxShown).toBe(7);
+    expect(humanCategory('sly_and_mischievous')).toBe('Sly & mischievous');
+
+    const dist = computeLiveDimensionDistributions([
+      { register: 'sly_and_mischievous' },
+      { register: 'highbrow_intellectual_wit' },
+      { register: 'wry_institutional_civic_satire' },
+      { register: 'transgressive_adult_boundary' },
+      { register: 'deadpan_meta_restraint' },
+      { register: 'aspirational_human_warmth' },
+      { register: 'absurdist_mythic_play' },
+    ]);
+    expect(Object.keys(dist.counts.register)).toHaveLength(7);
+    expect(dist.counts.register.sly_and_mischievous).toBe(1);
   });
 });
