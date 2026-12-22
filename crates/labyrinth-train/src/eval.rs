@@ -42,6 +42,7 @@ impl<'a> SeatAgent<'a> {
                 gumbel_noise: false,
                 prune_policy_target: false,
                 record_features: false,
+                fast_argmax_clinch: false,
             },
         }
     }
@@ -112,6 +113,7 @@ pub struct SingleGameStats {
     wins: Vec<f32>,
     phys_wins: Vec<f32>,
     rank_scores: Vec<f32>,
+    norm_scores: Vec<f32>,
     turns: u32,
     sd: bool,
     is_draw: bool,
@@ -163,15 +165,33 @@ impl SingleGameStats {
     pub fn permute_agents(&mut self, perm: &[usize]) {
         debug_assert_eq!(perm.len(), self.wins.len());
         debug_assert_eq!(perm.len(), self.rank_scores.len());
+        debug_assert_eq!(perm.len(), self.norm_scores.len());
         let new_wins: Vec<f32> = perm.iter().map(|&idx| self.wins[idx]).collect();
         let new_ranks: Vec<f32> = perm.iter().map(|&idx| self.rank_scores[idx]).collect();
+        let new_norms: Vec<f32> = perm.iter().map(|&idx| self.norm_scores[idx]).collect();
         self.wins = new_wins;
         self.rank_scores = new_ranks;
+        self.norm_scores = new_norms;
     }
 
     #[inline]
     pub fn rank_scores(&self) -> &[f32] {
         &self.rank_scores
+    }
+
+    #[inline]
+    pub fn norm_scores(&self) -> &[f32] {
+        &self.norm_scores
+    }
+
+    #[inline]
+    pub fn sd(&self) -> bool {
+        self.sd
+    }
+
+    #[inline]
+    pub fn is_draw(&self) -> bool {
+        self.is_draw
     }
 
     #[inline]
@@ -608,33 +628,35 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                     Some(&mut sessions[actor]),
                 )
                 .await;
-                if sr.visit_policy.len() >= 2 {
-                    let h: f32 = sr
-                        .visit_policy
-                        .iter()
-                        .filter(|&&p| p > 1e-6)
-                        .map(|&p| -p * p.ln())
-                        .sum();
-                    entropy_sum += h / (sr.visit_policy.len() as f32).ln().max(1e-6);
-                    entropy_cnt += 1;
-                    if cfg.simulations > 0 {
-                        kl_sum += sr.kl_policy_prior;
-                        if sr.prior_top1_overthrown {
-                            overthrow_sum += 1;
+                if collect_full_telemetry {
+                    if sr.visit_policy.len() >= 2 {
+                        let h: f32 = sr
+                            .visit_policy
+                            .iter()
+                            .filter(|&&p| p > 1e-6)
+                            .map(|&p| -p * p.ln())
+                            .sum();
+                        entropy_sum += h / (sr.visit_policy.len() as f32).ln().max(1e-6);
+                        entropy_cnt += 1;
+                        if cfg.simulations > 0 {
+                            kl_sum += sr.kl_policy_prior;
+                            if sr.prior_top1_overthrown {
+                                overthrow_sum += 1;
+                            }
+                            q_spread_sum += sr.q_spread;
+                            search_cnt += 1;
                         }
-                        q_spread_sum += sr.q_spread;
-                        search_cnt += 1;
                     }
-                }
-                if sr.visit_policy.len() >= 2
-                    && state.turn >= 6
-                    && state.turn <= 42
-                    && (state.turn - 6).is_multiple_of(n as u32 + 1)
-                    && state.turn != last_brier_turn
-                    && midgame_preds.len() < 12
-                {
-                    last_brier_turn = state.turn;
-                    midgame_preds.push((actor, sr.root_value[0]));
+                    if sr.visit_policy.len() >= 2
+                        && state.turn >= 6
+                        && state.turn <= 42
+                        && (state.turn - 6).is_multiple_of(n as u32 + 1)
+                        && state.turn != last_brier_turn
+                        && midgame_preds.len() < 12
+                    {
+                        last_brier_turn = state.turn;
+                        midgame_preds.push((actor, sr.root_value[0]));
+                    }
                 }
                 sr.chosen_action
             }
@@ -764,32 +786,34 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
             }
         }
 
-        if state.turn > last_recorded_turn {
-            last_recorded_turn = state.turn;
-            turn_scores_history
-                .push((state.turn, state.players.iter().map(|p| p.score).collect()));
-        }
+        if collect_full_telemetry {
+            if state.turn > last_recorded_turn {
+                last_recorded_turn = state.turn;
+                turn_scores_history
+                    .push((state.turn, state.players.iter().map(|p| p.score).collect()));
+            }
 
-        let max_sc = state.players.iter().map(|p| p.score).max().unwrap_or(0);
-        if max_sc > 0 {
-            let leaders: Vec<usize> = state
-                .players
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.score == max_sc)
-                .map(|(i, _)| i)
-                .collect();
-            if leaders.len() == 1 {
-                let sole = Some(leaders[0]);
-                if last_sole_leader.is_some() && last_sole_leader != sole {
-                    lead_changes += 1;
-                }
-                last_sole_leader = sole;
-                if max_sc >= late_threshold {
-                    if last_late_leader.is_some() && last_late_leader != sole {
-                        late_lead_changes += 1;
+            let max_sc = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+            if max_sc > 0 {
+                let leaders: Vec<usize> = state
+                    .players
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.score == max_sc)
+                    .map(|(i, _)| i)
+                    .collect();
+                if leaders.len() == 1 {
+                    let sole = Some(leaders[0]);
+                    if last_sole_leader.is_some() && last_sole_leader != sole {
+                        lead_changes += 1;
                     }
-                    last_late_leader = sole;
+                    last_sole_leader = sole;
+                    if max_sc >= late_threshold {
+                        if last_late_leader.is_some() && last_late_leader != sole {
+                            late_lead_changes += 1;
+                        }
+                        last_late_leader = sole;
+                    }
                 }
             }
         }
@@ -885,10 +909,18 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
     let min_s = sorted_final.last().copied().unwrap_or(0);
     let runner_up_margin = ((max_s - second_s) as f32) / (target_points.max(1) as f32);
 
+    let mut norm_scores = vec![0.0f32; n];
+    let inv_target = 1.0 / (target_points.max(1) as f32);
+    for (seat, p) in state.players.iter().enumerate() {
+        let orig = (seat + rot) % n;
+        norm_scores[orig] = (p.score as f32) * inv_target;
+    }
+
     SingleGameStats {
         wins,
         phys_wins,
         rank_scores,
+        norm_scores,
         turns: state.turn,
         sd: state.telemetry.sudden_death_triggered,
         is_draw,
@@ -1286,10 +1318,18 @@ pub fn run_arena_match(
             let runner_up_margin =
                 ((max_s - second_s) as f32) / (target_points.max(1) as f32);
 
+            let mut norm_scores = vec![0.0f32; n];
+            let inv_target = 1.0 / (target_points.max(1) as f32);
+            for (seat, p) in state.players.iter().enumerate() {
+                let orig = (seat + rot) % n;
+                norm_scores[orig] = (p.score as f32) * inv_target;
+            }
+
             SingleGameStats {
                 wins,
                 phys_wins,
                 rank_scores,
+                norm_scores,
                 turns: state.turn,
                 sd: state.telemetry.sudden_death_triggered,
                 is_draw,
@@ -1764,6 +1804,7 @@ pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::P
         gumbel_noise: false,
         prune_policy_target: false,
         record_features: false,
+        fast_argmax_clinch: false,
     };
     let budgets: Vec<(&str, MctsConfig)> = vec![
         ("0 (Policy T=1.0)", mk_cfg(0, 1, 1.0)),
@@ -2006,6 +2047,7 @@ pub fn run_perf_bench(net: &FastNet) {
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: false,
+            fast_argmax_clinch: false,
         };
         let _ = run_mcts_with_session(&state, net, &cfg, &mut rng, None);
         let mcts64_ms = t4.elapsed().as_secs_f64() * 1000.0;
@@ -2236,6 +2278,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: false,
+            fast_argmax_clinch: false,
         };
 
         let modes: [(&str, MctsConfig); 5] = [
@@ -2294,6 +2337,7 @@ pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) {
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: false,
+            fast_argmax_clinch: false,
         };
         let a0 = SeatAgent::AlphaZero { net: net0, cfg };
         let a1 = SeatAgent::AlphaZero { net: net1, cfg };
@@ -2443,6 +2487,7 @@ pub fn run_balance_lab(
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: false,
+            fast_argmax_clinch: false,
         },
     };
     // Stage 1 (40 configs) uses high-budget MCTS; Stage 2 (384 full-factorial configs) uses crisp

@@ -117,7 +117,14 @@ pub(crate) fn az_mcts_cfg(sims: usize, dets: usize, temp: f32) -> MctsConfig {
         gumbel_noise: false,
         prune_policy_target: false,
         record_features: false,
+        fast_argmax_clinch: false,
     }
+}
+
+pub(crate) fn az_mcts_cfg_skill_clinch(sims: usize, dets: usize, temp: f32) -> MctsConfig {
+    let mut cfg = az_mcts_cfg(sims, dets, temp);
+    cfg.fast_argmax_clinch = sims >= 4 && temp <= 0.05;
+    cfg
 }
 
 fn az_det(net: &FastNet, sims: usize, dets: usize, temp: f32) -> SeatAgent<'_> {
@@ -194,16 +201,32 @@ pub(crate) fn build_v7_lab_row(
 ) -> V7LabRow {
     let (exp_rank, clb_rank, pol_rank, exp_minus_clb, clb_minus_pol, exp_vs_clb_wr) =
         if players == 2 {
-            let r_ec = r_ec.expect("2P requires r_ec");
-            let r_cp = r_cp.expect("2P requires r_cp");
-            let er = r_ec.avg_rank_scores[0];
-            let cr = f32::midpoint(r_ec.avg_rank_scores[1], r_cp.avg_rank_scores[0]);
-            let pr = r_cp.avg_rank_scores[1];
-            let ec_gap = 2.0 * r_ec.avg_rank_scores[0] - 1.0;
-            let cp_gap = 2.0 * r_cp.avg_rank_scores[0] - 1.0;
-            (er, cr, pr, ec_gap, cp_gap, r_ec.win_rates[0])
-        } else {
-            let r_mix = r_mix.expect("3P..6P requires r_mix");
+            let (er, ec_c, ec_gap, wr_ec) = if let Some(r_ec) = r_ec {
+                (
+                    r_ec.avg_rank_scores[0],
+                    Some(r_ec.avg_rank_scores[1]),
+                    2.0 * r_ec.avg_rank_scores[0] - 1.0,
+                    r_ec.win_rates[0],
+                )
+            } else {
+                (0.5, None, 0.0, 0.5)
+            };
+            let (cp_c, pr, cp_gap) = if let Some(r_cp) = r_cp {
+                (
+                    Some(r_cp.avg_rank_scores[0]),
+                    r_cp.avg_rank_scores[1],
+                    2.0 * r_cp.avg_rank_scores[0] - 1.0,
+                )
+            } else {
+                (None, 0.5, 0.0)
+            };
+            let cr = match (ec_c, cp_c) {
+                (Some(a), Some(b)) => f32::midpoint(a, b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => 0.5,
+            };
+            (er, cr, pr, ec_gap, cp_gap, wr_ec)
+        } else if let Some(r_mix) = r_mix {
             let (er, cr, pr, wr_ec, max_ec, max_cp) = match players {
                 3 => (
                     r_mix.avg_rank_scores[0],
@@ -255,6 +278,8 @@ pub(crate) fn build_v7_lab_row(
                 }
             };
             (er, cr, pr, (er - cr) / max_ec, (cr - pr) / max_cp, wr_ec)
+        } else {
+            (0.5, 0.5, 0.5, 0.0, 0.0, 0.5)
         };
 
     let fair = 1.0 / (players as f32);
@@ -1766,6 +1791,32 @@ impl RawCellAccumulator {
                 .games
                 .min(self.mix.as_ref().map_or(0, |a| a.games))
         }
+    }
+
+    pub(crate) fn sym_games(&self) -> usize {
+        self.sym.games
+    }
+
+    pub(crate) fn ec_games(&self) -> usize {
+        if self.players == 2 {
+            self.ec.as_ref().map_or(0, |a| a.games)
+        } else {
+            self.mix.as_ref().map_or(0, |a| a.games)
+        }
+    }
+
+    pub(crate) fn cp_games(&self) -> usize {
+        if self.players == 2 {
+            self.cp.as_ref().map_or(0, |a| a.games)
+        } else {
+            self.mix.as_ref().map_or(0, |a| a.games)
+        }
+    }
+
+    pub(crate) fn effective_games(&self) -> usize {
+        self.sym_games()
+            .max(self.ec_games())
+            .max(self.cp_games())
     }
 }
 

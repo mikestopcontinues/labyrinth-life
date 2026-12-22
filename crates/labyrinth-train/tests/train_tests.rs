@@ -307,6 +307,7 @@ fn bench_gpu_mcts_end_to_end() {
         gumbel_noise: false,
         prune_policy_target: false,
         record_features: false,
+        fast_argmax_clinch: false,
     };
 
     // 2,400 real games (800 × 6P, 800 × 4P, 800 × 2P LPT) across 10 workers × 2 banks × 96 fibers = 1,920 fibers

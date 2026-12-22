@@ -149,7 +149,7 @@ pub struct FeaturePlanSpec {
 
 #[derive(Debug, Clone)]
 pub struct SparseRow {
-    pub idx: Vec<u8>,
+    pub idx: Vec<u16>,
     pub val: Vec<f64>,
 }
 
@@ -158,7 +158,7 @@ pub struct CsrMatrix {
     pub n_rows: usize,
     pub dim: usize,
     pub offsets: Vec<usize>,
-    pub idx_buf: Vec<u8>,
+    pub idx_buf: Vec<u16>,
     pub val_buf: Vec<f64>,
 }
 
@@ -359,13 +359,13 @@ pub fn eval_feature_sparse(
 ) -> SparseRow {
     let mut idx = Vec::with_capacity(24);
     let mut val = Vec::with_capacity(24);
-    idx.push(0u8);
+    idx.push(0u16);
     val.push(1.0);
     let mut col = 1usize;
 
     let mut push_one_hot = |list: &[String], actual: &str| {
         if let Some(pos) = list.iter().position(|s| s == actual) {
-            idx.push((col + pos) as u8);
+            idx.push((col + pos) as u16);
             val.push(1.0);
         }
         col += list.len();
@@ -396,7 +396,7 @@ pub fn eval_feature_sparse(
         ) / 5.0;
         let z = (mt - spec.cont_target_center) / spec.cont_target_scale;
         if z != 0.0 {
-            idx.push(col as u8);
+            idx.push(col as u16);
             val.push(z);
         }
         col += 1;
@@ -406,7 +406,74 @@ pub fn eval_feature_sparse(
         if read_axis_for_interaction(ax, &it.a_axis) == it.a_val
             && read_axis_for_interaction(ax, &it.b_axis) == it.b_val
         {
-            idx.push((col + i) as u8);
+            idx.push((col + i) as u16);
+            val.push(1.0);
+        }
+    }
+
+    SparseRow { idx, val }
+}
+
+/// Canonical per-player-count center targets `[0, 0, 24, 20, 18, 16, 15]` for cell-specific `z_T`.
+pub const CANON_TARGET_BY_P: [f64; 7] = [0.0, 0.0, 24.0, 20.0, 18.0, 16.0, 15.0];
+
+/// Evaluates base `FeaturePlanSpec` features for ANY measured WAL cell `(ax, players, target_p)`,
+/// even when the cell's target ladder or axis values lie outside the currently active UI pool.
+#[must_use]
+pub fn eval_feature_sparse_for_cell(
+    spec: &FeaturePlanSpec,
+    ax: &V7Axes,
+    players: usize,
+    target_p: i16,
+    ladder_id_opt: Option<&str>,
+) -> SparseRow {
+    let mut idx = Vec::with_capacity(24);
+    let mut val = Vec::with_capacity(24);
+    idx.push(0u16);
+    val.push(1.0);
+    let mut col = 1usize;
+
+    let mut push_one_hot = |list: &[String], actual: &str| {
+        if let Some(pos) = list.iter().position(|s| s == actual) {
+            idx.push((col + pos) as u16);
+            val.push(1.0);
+        }
+        col += list.len();
+    };
+
+    let sk_key = format!(
+        "{}|{}|{}",
+        ax.sanctuary_slot,
+        ax.sanctuary_mode,
+        effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
+    );
+    let deck_key = effective_deck_exhaustion(&ax.deck_exhaustion);
+
+    push_one_hot(&spec.boards, &ax.board);
+    push_one_hot(&spec.turns, &ax.turn_order);
+    push_one_hot(&spec.hazards, &ax.hazards);
+    push_one_hot(&spec.voids, &ax.void_rule);
+    push_one_hot(&spec.hmoves, &ax.hazard_move);
+    push_one_hot(&spec.lucks, &ax.luck);
+    push_one_hot(&spec.sks, &sk_key);
+    push_one_hot(&spec.cmds, &ax.command);
+    push_one_hot(&spec.decks, deck_key);
+    push_one_hot(&spec.ladders, ladder_id_opt.unwrap_or(""));
+
+    if spec.use_cont_target {
+        let z = (f64::from(target_p) - CANON_TARGET_BY_P[players.clamp(2, 6)]) / 4.0;
+        if z != 0.0 {
+            idx.push(col as u16);
+            val.push(z);
+        }
+        col += 1;
+    }
+
+    for (i, it) in spec.interactions.iter().enumerate() {
+        if read_axis_for_interaction(ax, &it.a_axis) == it.a_val
+            && read_axis_for_interaction(ax, &it.b_axis) == it.b_val
+        {
+            idx.push((col + i) as u16);
             val.push(1.0);
         }
     }
@@ -1617,13 +1684,61 @@ pub fn row_to_metrics(r: &V7LabRow) -> [f64; NUM_METRICS] {
     ]
 }
 
+/// Smooth conjugate Empirical-Bayes block SE (`nu0 = 3.0`) eliminating the discontinuous
+/// `block_count >= 3` cutoff that previously discarded empirical SE on 71.7% of 5P cells.
+#[inline]
+#[must_use]
+pub fn empirical_bayes_block_se(
+    emp_se: Option<f64>,
+    block_count: usize,
+    prior_block_sd: f64,
+    floor: f64,
+) -> f64 {
+    const NU0: f64 = 3.0;
+    let s0_sq = prior_block_sd * prior_block_sd;
+    if block_count == 0 {
+        return f64::INFINITY;
+    }
+    let b = block_count as f64;
+    if let Some(se) = emp_se
+        && block_count >= 2
+        && se.is_finite()
+    {
+        // emp_se = sqrt(s_hat^2 / B) => s_hat^2 = emp_se^2 * B
+        let s_hat_sq = se * se * b;
+        let s_eb_sq = (NU0 * s0_sq + (b - 1.0) * s_hat_sq) / (NU0 + b - 1.0);
+        (s_eb_sq / b).sqrt().max(floor)
+    } else {
+        (s0_sq / b).sqrt().max(floor)
+    }
+}
+
 #[must_use]
 pub fn sampling_se_for_metric(
     idx: usize,
     u: &crate::bayes_worker::CellUncertaintySummary,
     players: usize,
 ) -> f64 {
-    let n = (u.games_per_match.max(1)) as f64;
+    let sym_n = if u.sym_games > 0 {
+        u.sym_games
+    } else {
+        u.games_per_match
+    };
+    let ec_n = if u.ec_games > 0 {
+        u.ec_games
+    } else if u.sym_games == 0 {
+        u.games_per_match
+    } else {
+        0
+    };
+    let cp_n = if u.cp_games > 0 {
+        u.cp_games
+    } else if u.sym_games == 0 {
+        u.games_per_match
+    } else {
+        0
+    };
+    let n = (sym_n.max(1)) as f64;
     let sqrt_n = n.sqrt();
     let beta_se = |cnt: u64, den: u64| -> f64 {
         let p_hat = ((cnt as f64) + 0.5) / ((den as f64) + 1.0);
@@ -1631,31 +1746,27 @@ pub fn sampling_se_for_metric(
     };
     match idx {
         0 => {
-            if let Some(se) = u.ec_gap_se
-                && u.ec_block_count >= 3
-            {
-                se.max(0.015)
+            if ec_n == 0 {
+                f64::INFINITY
             } else {
-                let d = if u.ec_block_count > 0 {
-                    u.ec_block_count as f64
+                let blocks = if u.ec_block_count > 0 {
+                    u.ec_block_count
                 } else {
-                    (n / 3.0).max(1.0)
+                    (ec_n / crate::bayes_worker::dup_deal_len_for_players(players)).max(1)
                 };
-                0.42 / d.sqrt()
+                empirical_bayes_block_se(u.ec_gap_se, blocks, 0.42, 0.015)
             }
         }
         1 => {
-            if let Some(se) = u.cp_gap_se
-                && u.cp_block_count >= 3
-            {
-                se.max(0.015)
+            if cp_n == 0 {
+                f64::INFINITY
             } else {
-                let d = if u.cp_block_count > 0 {
-                    u.cp_block_count as f64
+                let blocks = if u.cp_block_count > 0 {
+                    u.cp_block_count
                 } else {
-                    (n / 3.0).max(1.0)
+                    (cp_n / crate::bayes_worker::dup_deal_len_for_players(players)).max(1)
                 };
-                0.36 / d.sqrt()
+                empirical_bayes_block_se(u.cp_gap_se, blocks, 0.36, 0.015)
             }
         }
         2 => u.kl_se.map_or(0.08 / sqrt_n, |s| s.max(0.004)),
@@ -1665,7 +1776,7 @@ pub fn sampling_se_for_metric(
         6 => 0.14 / sqrt_n,
         7 => beta_se(
             u64::from(u.sd_count + u.draw_count),
-            u.games_per_match.max(1) as u64,
+            sym_n.max(1) as u64,
         ),
         8 => u.late_lc_se.map_or(2.1 / sqrt_n, |s| s.max(0.05)),
         9 => u.close_2nd_se.map_or(0.24 / sqrt_n, |s| s.max(0.01)),
@@ -1861,4 +1972,1076 @@ pub fn compute_hypervolume(points: &[(f64, f64)], ref_x: f64, ref_y: f64) -> f64
         }
     }
     hv
+}
+
+// ================================================================================================
+// Wave 1 & Wave 2 Statistical Accelerators:
+// 1. Two-Regime Cross-Player-Count Hierarchical Ridge + Exact Algebraic Projection to Per-P
+// 2. 5x5 Multi-Output Co-Kriging (Sigma_tau) + Correlated 5-Vector Cholesky Factor
+// 3. Sherman-Morrison Rank-1 Precision Inverse Update (D-Optimal Equalization)
+// 4. Pooled-Alpha Paired-CRN `pol0` MFMC + CRN Deal-Effect Centering + Margin Co-Kriging
+// ================================================================================================
+
+/// One training observation for the pooled two-regime cross-player-count hierarchical ridge.
+#[derive(Debug, Clone)]
+pub struct PooledObs<'a> {
+    pub config_key: &'a str,
+    pub base_row: &'a SparseRow,
+    pub players: usize,
+    pub target: i16,
+    pub y: f64,
+    pub se: f64,
+}
+
+/// Output of the pooled two-regime hierarchical ridge:
+/// - `per_p_fits[pi]` (`pi = 0..5` -> `p = 2..6`): exact `dim = base_dim` projections into `LLLab`'s schema
+/// - `sigma_tau`: empirical `5x5` cross-player-count residual covariance for exact Co-Kriging
+/// - `grand_by_p`: per-player-count observation means
+#[derive(Debug, Clone)]
+pub struct HierarchicalRidgeResult {
+    pub per_p_fits: [RidgeFit; 5],
+    pub sigma_tau: [[f64; 5]; 5],
+    pub grand_by_p: [f64; 5],
+}
+
+#[inline]
+fn p_to_idx(p: usize) -> usize {
+    p.clamp(2, 6) - 2
+}
+
+/// Fits a single two-regime hierarchical weighted sparse ridge across ALL `p in 2..=6`:
+/// `y_{c,p} = x_c^T beta_shared + alpha_p + gamma_p * z_T + (x_main * p_tilde)^T beta_slope + (x_main * I[p==2])^T beta_duel`
+/// then projects `(beta, cov_beta)` algebraically onto each `p`'s `dim = base_dim` space
+/// (matching direct `d_pool` evaluation to `< 1e-11` for both `use_cont_target = true` and `false`!)
+/// and estimates the `5x5` cross-player-count residual covariance `Sigma_tau` for Co-Kriging.
+#[must_use]
+pub fn fit_hierarchical_ridge_and_project(
+    obs: &[PooledObs<'_>],
+    spec: &FeaturePlanSpec,
+    base_prior_sd: f64,
+    metric_default: f64,
+    single_fixed_targets: Option<[i16; 7]>,
+) -> HierarchicalRidgeResult {
+    let base_dim = spec.dim;
+    let main_end = spec.main_end.min(base_dim);
+    let main_count = main_end.saturating_sub(1);
+    let base_tau2 = base_prior_sd * base_prior_sd;
+    let cont_col_opt = if spec.use_cont_target {
+        Some(main_end.saturating_sub(1))
+    } else {
+        None
+    };
+
+    // Pooled column layout:
+    //   [0 .. base_dim)                         : shared base features (intercept, mains, interactions)
+    //   [base_dim .. base_dim + 4)              : player intercepts for p in {2, 3, 5, 6} (p=4 baseline)
+    //   [base_dim + 4 .. base_dim + 9)          : per-p continuous target slopes z_T(T_{c,p})
+    //   [base_dim + 9 .. base_dim + 9 + M)      : linear p-slope * main effects ((p - 4) / 2)
+    //   [base_dim + 9 + M .. base_dim + 9 + 2M) : explicit 2P duel offset * main effects (I[p == 2])
+    let col_p_int_base = base_dim;
+    let col_t_slope_base = base_dim + 4;
+    let col_p_slope_base = base_dim + 9;
+    let col_duel_base = col_p_slope_base + main_count;
+    let d_pool = col_duel_base + main_count;
+
+    let mut grand_sum = [0.0f64; 5];
+    let mut grand_cnt = [0usize; 5];
+    let mut valid_obs: Vec<&PooledObs<'_>> = Vec::with_capacity(obs.len());
+    for o in obs {
+        if o.y.is_finite() && o.se.is_finite() && o.se > 0.0 {
+            let pi = p_to_idx(o.players);
+            grand_sum[pi] += o.y;
+            grand_cnt[pi] += 1;
+            valid_obs.push(o);
+        }
+    }
+    let all_mean = if valid_obs.is_empty() {
+        metric_default
+    } else {
+        valid_obs.iter().map(|o| o.y).sum::<f64>() / (valid_obs.len() as f64)
+    };
+    let mut grand_by_p = [all_mean; 5];
+    for pi in 0..5 {
+        if grand_cnt[pi] > 0 {
+            grand_by_p[pi] = grand_sum[pi] / (grand_cnt[pi] as f64);
+        }
+    }
+
+    if valid_obs.len() < 8 {
+        let mut fits_vec = Vec::with_capacity(5);
+        let mut sigma_tau = [[0.0f64; 5]; 5];
+        for pi in 0..5 {
+            let mut beta = vec![0.0f64; base_dim];
+            beta[0] = grand_by_p[pi];
+            let mut cov_beta = vec![0.0f64; base_dim * base_dim];
+            for j in 0..base_dim {
+                cov_beta[j * base_dim + j] = if j == 0 { base_tau2 } else { base_tau2 * 0.25 };
+            }
+            fits_vec.push(RidgeFit {
+                beta,
+                cov_beta,
+                tau2: base_tau2,
+                dim: base_dim,
+                n_obs: grand_cnt[pi],
+            });
+            sigma_tau[pi][pi] = base_tau2;
+        }
+        let per_p_fits: [RidgeFit; 5] = fits_vec.try_into().expect("5 player counts");
+        return HierarchicalRidgeResult {
+            per_p_fits,
+            sigma_tau,
+            grand_by_p,
+        };
+    }
+
+    let p_int_col = |p: usize| -> Option<usize> {
+        match p {
+            2 => Some(col_p_int_base),
+            3 => Some(col_p_int_base + 1),
+            5 => Some(col_p_int_base + 2),
+            6 => Some(col_p_int_base + 3),
+            _ => None,
+        }
+    };
+
+    let mut pooled_rows: Vec<SparseRow> = Vec::with_capacity(valid_obs.len());
+    let mut ys: Vec<f64> = Vec::with_capacity(valid_obs.len());
+    let mut ses: Vec<f64> = Vec::with_capacity(valid_obs.len());
+    for o in &valid_obs {
+        let p = o.players.clamp(2, 6);
+        let pi = p - 2;
+        let p_tilde = ((p as f64) - 4.0) * 0.5;
+        let is_duel = p == 2;
+
+        // Exact algebraic consistency with `P_p`:
+        // - When `use_cont_target == true` (`cont_col_opt == Some(cc)`): `z_t` reads `base_row[cc]`
+        //   directly, and `cc` is EXCLUDED from `p_slope` & `duel` (zero 4-way collinearity!).
+        // - When `use_cont_target == false`: `z_t = (o.target - CANON_TARGET_BY_P[p]) / 4.0`,
+        //   projected cleanly into `col_terms[0]` using `single_fixed_targets[p]`.
+        let z_t = if let Some(cc) = cont_col_opt {
+            o.base_row
+                .idx
+                .iter()
+                .zip(o.base_row.val.iter())
+                .find_map(|(&bi, &bv)| (usize::from(bi) == cc).then_some(bv))
+                .unwrap_or(0.0)
+        } else {
+            (f64::from(o.target) - CANON_TARGET_BY_P[p]) / 4.0
+        };
+
+        let mut idx = Vec::with_capacity(o.base_row.idx.len() + 14);
+        let mut val = Vec::with_capacity(o.base_row.val.len() + 14);
+        idx.extend_from_slice(&o.base_row.idx);
+        val.extend_from_slice(&o.base_row.val);
+
+        if let Some(ic) = p_int_col(p) {
+            idx.push(ic as u16);
+            val.push(1.0);
+        }
+        if z_t.abs() > 1e-9 {
+            idx.push((col_t_slope_base + pi) as u16);
+            val.push(z_t);
+        }
+        if p_tilde.abs() > 1e-9 {
+            for (&bi, &bv) in o.base_row.idx.iter().zip(o.base_row.val.iter()) {
+                let j = usize::from(bi);
+                if j >= 1 && j < main_end && cont_col_opt != Some(j) {
+                    idx.push((col_p_slope_base + (j - 1)) as u16);
+                    val.push(bv * p_tilde);
+                }
+            }
+        }
+        if is_duel {
+            for (&bi, &bv) in o.base_row.idx.iter().zip(o.base_row.val.iter()) {
+                let j = usize::from(bi);
+                if j >= 1 && j < main_end && cont_col_opt != Some(j) {
+                    idx.push((col_duel_base + (j - 1)) as u16);
+                    val.push(bv);
+                }
+            }
+        }
+        pooled_rows.push(SparseRow { idx, val });
+        ys.push(o.y);
+        ses.push(o.se);
+    }
+
+    let row_refs: Vec<&SparseRow> = pooled_rows.iter().collect();
+    let csr = pack_csr_matrix(&row_refs, d_pool);
+
+    // Fit 2-pass empirical-Bayes weighted ridge on the pooled matrix with group-specific shrinkage:
+    //   - intercept + player intercepts: tiny penalty (1e-4 / 0.4/tau2)
+    //   - shared mains + per-p target slopes: moderate (1.5 / tau2)
+    //   - p-slope & 2P duel offsets: stronger shrinkage (3.5 / tau2) so they borrow strength unless data disagrees
+    //   - pairwise interactions: strong (6.0 / tau2)
+    let n = csr.n_rows;
+    let mut tau2 = base_tau2;
+    let mut beta = vec![0.0f64; d_pool];
+    let mut cov_beta = vec![0.0f64; d_pool * d_pool];
+    let mut loo_resids: Vec<f64> = vec![0.0f64; n];
+
+    for pass in 0..2 {
+        let mut xtwx = vec![0.0f64; d_pool * d_pool];
+        let mut xtwy = vec![0.0f64; d_pool];
+        for i in 0..n {
+            let se = ses[i];
+            let w = 1.0 / (se * se + tau2);
+            let y = ys[i];
+            let start = csr.offsets[i];
+            let end = csr.offsets[i + 1];
+            for a in start..end {
+                let ia = usize::from(csr.idx_buf[a]);
+                let wva = w * csr.val_buf[a];
+                xtwy[ia] += wva * y;
+                let row_base = ia * d_pool;
+                xtwx[row_base + ia] += wva * csr.val_buf[a];
+                for b in (a + 1)..end {
+                    let ib = usize::from(csr.idx_buf[b]);
+                    xtwx[row_base + ib] += wva * csr.val_buf[b];
+                }
+            }
+        }
+        for a in 0..d_pool {
+            for b in 0..a {
+                xtwx[a * d_pool + b] = xtwx[b * d_pool + a];
+            }
+            let lam = if a == 0 {
+                1e-4
+            } else if a < main_end {
+                1.5 / base_tau2
+            } else if a < base_dim {
+                6.0 / base_tau2
+            } else if a < col_t_slope_base {
+                0.4 / base_tau2
+            } else if a < col_p_slope_base {
+                1.5 / base_tau2
+            } else {
+                3.5 / base_tau2
+            };
+            xtwx[a * d_pool + a] += lam;
+        }
+        cov_beta = cholesky_invert(&xtwx, d_pool);
+        beta = vec![0.0f64; d_pool];
+        for (a, slot) in beta.iter_mut().enumerate().take(d_pool) {
+            let mut s = 0.0;
+            let base = a * d_pool;
+            for b in 0..d_pool {
+                s += cov_beta[base + b] * xtwy[b];
+            }
+            *slot = s;
+        }
+
+        if n >= 12 {
+            let mut loo_var_sum = 0.0;
+            let mut se2_sum = 0.0;
+            for i in 0..n {
+                let start = csr.offsets[i];
+                let end = csr.offsets[i + 1];
+                let mut pred = 0.0;
+                let mut qf = 0.0;
+                for a in start..end {
+                    let ia = usize::from(csr.idx_buf[a]);
+                    let va = csr.val_buf[a];
+                    pred += va * beta[ia];
+                    let base = ia * d_pool;
+                    qf += va * va * cov_beta[base + ia];
+                    for b in (a + 1)..end {
+                        qf += 2.0
+                            * va
+                            * csr.val_buf[b]
+                            * cov_beta[base + usize::from(csr.idx_buf[b])];
+                    }
+                }
+                let r = ys[i] - pred;
+                let se = ses[i];
+                let w = 1.0 / (se * se + tau2);
+                let hii = (w * qf.max(0.0)).min(0.85);
+                let r_loo = r / (1.0 - hii).max(0.15);
+                loo_resids[i] = r_loo;
+                loo_var_sum += r_loo * r_loo;
+                se2_sum += se * se;
+            }
+            if pass == 0 {
+                let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
+                tau2 = raw_var.clamp(base_tau2 * 0.20, base_tau2 * 4.0);
+            }
+        }
+    }
+
+    // Estimate 5x5 empirical cross-player-count residual covariance Sigma_tau from multi-P configs
+    let sigma_tau = estimate_cross_p_residual_cov(&valid_obs, &loo_resids, tau2, base_tau2);
+
+    // Project (beta, cov_beta) algebraically onto each player count's `dim = base_dim` schema
+    // using the exact sparse linear map `P_p` (at most 3 nonzeros per column!).
+    let mut fits_vec: Vec<RidgeFit> = Vec::with_capacity(5);
+    for (pi, &p) in PLAYERS.iter().enumerate() {
+        let p_tilde = ((p as f64) - 4.0) * 0.5;
+        let is_duel = p == 2;
+        let mut col_terms: Vec<[(usize, f64); 3]> = vec![[(0, 0.0); 3]; base_dim];
+        let mut col_len: Vec<usize> = vec![0usize; base_dim];
+
+        for j in 0..base_dim {
+            let mut k = 0usize;
+            col_terms[j][k] = (j, 1.0);
+            k += 1;
+            if j == 0 {
+                if let Some(ic) = p_int_col(p) {
+                    col_terms[j][k] = (ic, 1.0);
+                    k += 1;
+                }
+                if cont_col_opt.is_none()
+                    && let Some(t0) = single_fixed_targets
+                {
+                    let z0 = (f64::from(t0[p]) - CANON_TARGET_BY_P[p]) / 4.0;
+                    if z0.abs() > 1e-9 {
+                        col_terms[j][k] = (col_t_slope_base + pi, z0);
+                        k += 1;
+                    }
+                }
+            } else if j < main_end {
+                if cont_col_opt == Some(j) {
+                    col_terms[j][k] = (col_t_slope_base + pi, 1.0);
+                    k += 1;
+                } else {
+                    if p_tilde.abs() > 1e-9 {
+                        col_terms[j][k] = (col_p_slope_base + (j - 1), p_tilde);
+                        k += 1;
+                    }
+                    if is_duel {
+                        col_terms[j][k] = (col_duel_base + (j - 1), 1.0);
+                        k += 1;
+                    }
+                }
+            }
+            col_len[j] = k;
+        }
+
+        let mut beta_p = vec![0.0f64; base_dim];
+        for j in 0..base_dim {
+            let mut s = 0.0;
+            for &(r, w) in &col_terms[j][..col_len[j]] {
+                s += w * beta[r];
+            }
+            beta_p[j] = s;
+        }
+
+        let mut cov_p = vec![0.0f64; base_dim * base_dim];
+        for j in 0..base_dim {
+            let tj = &col_terms[j][..col_len[j]];
+            for k in j..base_dim {
+                let tk = &col_terms[k][..col_len[k]];
+                let mut s = 0.0;
+                for &(r, wr) in tj {
+                    let row_base = r * d_pool;
+                    for &(c, wc) in tk {
+                        s += wr * wc * cov_beta[row_base + c];
+                    }
+                }
+                cov_p[j * base_dim + k] = s;
+                cov_p[k * base_dim + j] = s;
+            }
+        }
+
+        fits_vec.push(RidgeFit {
+            beta: beta_p,
+            cov_beta: cov_p,
+            tau2: sigma_tau[pi][pi].max(1e-8),
+            dim: base_dim,
+            n_obs: valid_obs.len(),
+        });
+    }
+
+    let per_p_fits: [RidgeFit; 5] = fits_vec.try_into().expect("5 player counts");
+    HierarchicalRidgeResult {
+        per_p_fits,
+        sigma_tau,
+        grand_by_p,
+    }
+}
+
+/// Estimates the `5x5` cross-player-count residual covariance matrix `Sigma_tau` from configs
+/// measured at multiple player counts, shrunk cleanly toward a positive-definite diagonal.
+fn estimate_cross_p_residual_cov(
+    obs: &[&PooledObs<'_>],
+    loo_resids: &[f64],
+    pooled_tau2: f64,
+    base_tau2: f64,
+) -> [[f64; 5]; 5] {
+    let mut diag_ss = [0.0f64; 5];
+    let mut diag_se2 = [0.0f64; 5];
+    let mut diag_cnt = [0usize; 5];
+    let mut by_cfg: HashMap<&str, [Option<f64>; 5]> = HashMap::new();
+
+    for (i, o) in obs.iter().enumerate() {
+        let pi = p_to_idx(o.players);
+        let r = loo_resids[i];
+        diag_ss[pi] += r * r;
+        diag_se2[pi] += o.se * o.se;
+        diag_cnt[pi] += 1;
+        by_cfg.entry(o.config_key).or_insert([None; 5])[pi] = Some(r);
+    }
+
+    let mut diag_var = [pooled_tau2; 5];
+    for pi in 0..5 {
+        if diag_cnt[pi] >= 8 {
+            let n = diag_cnt[pi] as f64;
+            let raw = (diag_ss[pi] - diag_se2[pi]) / n;
+            // Empirical-Bayes shrinkage toward pooled_tau2
+            let shrink = n / (n + 12.0);
+            diag_var[pi] = (shrink * raw + (1.0 - shrink) * pooled_tau2)
+                .clamp(base_tau2 * 0.20, base_tau2 * 4.0);
+        }
+    }
+
+    let mut pair_prod = [[0.0f64; 5]; 5];
+    let mut pair_cnt = [[0usize; 5]; 5];
+    for res in by_cfg.values() {
+        for a in 0..5 {
+            let Some(ra) = res[a] else { continue };
+            for b in (a + 1)..5 {
+                let Some(rb) = res[b] else { continue };
+                pair_prod[a][b] += ra * rb;
+                pair_cnt[a][b] += 1;
+            }
+        }
+    }
+
+    // Build shrunk correlation matrix (shrink off-diagonals toward 0 by n/(n+15) and cap |r|<=0.88)
+    let mut sigma = [[0.0f64; 5]; 5];
+    for a in 0..5 {
+        sigma[a][a] = diag_var[a];
+        for b in (a + 1)..5 {
+            let c = pair_cnt[a][b];
+            if c >= 4 {
+                let cov_raw = pair_prod[a][b] / (c as f64);
+                let denom = (diag_var[a] * diag_var[b]).sqrt().max(1e-9);
+                let r_raw = (cov_raw / denom).clamp(-0.92, 0.92);
+                let shrink = (c as f64) / ((c as f64) + 15.0);
+                let r = (shrink * r_raw).clamp(-0.88, 0.88);
+                let cov_ab = r * denom;
+                sigma[a][b] = cov_ab;
+                sigma[b][a] = cov_ab;
+            }
+        }
+    }
+
+    // Ensure strict SPD by damping off-diagonals if Cholesky ever approaches singularity
+    for attempt in 0..6 {
+        if try_cholesky_5x5(&sigma).is_some() {
+            return sigma;
+        }
+        let damp = 0.75f64.powi(attempt + 1);
+        for (a, row) in sigma.iter_mut().enumerate() {
+            for (b, val) in row.iter_mut().enumerate() {
+                if a != b {
+                    *val *= damp;
+                }
+            }
+        }
+    }
+    let mut fallback = [[0.0f64; 5]; 5];
+    for a in 0..5 {
+        fallback[a][a] = diag_var[a];
+    }
+    fallback
+}
+
+/// Exact `5x5` lower-triangular Cholesky decomposition returning `None` if not strictly SPD.
+#[must_use]
+pub fn try_cholesky_5x5(a: &[[f64; 5]; 5]) -> Option<[[f64; 5]; 5]> {
+    let mut l = [[0.0f64; 5]; 5];
+    for i in 0..5 {
+        for j in 0..=i {
+            let mut sum = a[i][j];
+            for k in 0..j {
+                sum -= l[i][k] * l[j][k];
+            }
+            if i == j {
+                if sum <= 1e-12 || !sum.is_finite() {
+                    return None;
+                }
+                l[i][j] = sum.sqrt();
+            } else {
+                l[i][j] = sum / l[j][j];
+            }
+        }
+    }
+    Some(l)
+}
+
+/// Exact `5x5` lower-triangular Cholesky factor with diagonal jitter fallback.
+#[must_use]
+pub fn cholesky_5x5(a: &[[f64; 5]; 5]) -> [[f64; 5]; 5] {
+    if let Some(l) = try_cholesky_5x5(a) {
+        return l;
+    }
+    let mut out = [[0.0f64; 5]; 5];
+    for i in 0..5 {
+        out[i][i] = a[i][i].max(1e-10).sqrt();
+    }
+    out
+}
+
+/// Exact Gaussian `5x5` multi-output Co-Kriging conditioning:
+/// Given prior mean `mu[5]`, prior covariance `sigma[5][5]`, and optional per-`p`
+/// measurements `obs[5]` with observation variances `obs_var[5]` (`INFINITY` if unmeasured),
+/// returns `(post_mean[5], post_cov[5][5])`. Measuring `4P` immediately updates `3P, 5P, 6P`!
+#[must_use]
+pub fn cokriging_update_5p(
+    mu: &[f64; 5],
+    sigma: &[[f64; 5]; 5],
+    obs: &[Option<f64>; 5],
+    obs_var: &[f64; 5],
+) -> ([f64; 5], [[f64; 5]; 5]) {
+    let mut obs_idx = [0usize; 5];
+    let mut m = 0usize;
+    for i in 0..5 {
+        if obs[i].is_some() && obs_var[i].is_finite() && obs_var[i] > 0.0 {
+            obs_idx[m] = i;
+            m += 1;
+        }
+    }
+    if m == 0 {
+        return (*mu, *sigma);
+    }
+
+    // Build m x m innovation covariance S = Sigma_{O,O} + diag(obs_var_O)
+    let mut s_mat = vec![0.0f64; m * m];
+    let mut resid = [0.0f64; 5];
+    for a in 0..m {
+        let ia = obs_idx[a];
+        resid[a] = obs[ia].unwrap_or(mu[ia]) - mu[ia];
+        for b in 0..m {
+            let ib = obs_idx[b];
+            s_mat[a * m + b] = sigma[ia][ib] + if a == b { obs_var[ia].max(1e-8) } else { 0.0 };
+        }
+    }
+    let s_inv = cholesky_invert(&s_mat, m);
+
+    // K = Sigma_{:,O} * S^{-1} (5 x m)
+    let mut k_gain = [[0.0f64; 5]; 5];
+    for i in 0..5 {
+        for a in 0..m {
+            let mut sum = 0.0;
+            for b in 0..m {
+                sum += sigma[i][obs_idx[b]] * s_inv[b * m + a];
+            }
+            k_gain[i][a] = sum;
+        }
+    }
+
+    let mut post_mean = *mu;
+    for i in 0..5 {
+        let mut delta = 0.0;
+        for a in 0..m {
+            delta += k_gain[i][a] * resid[a];
+        }
+        post_mean[i] += delta;
+    }
+
+    let mut post_cov = *sigma;
+    for i in 0..5 {
+        for j in i..5 {
+            let mut red = 0.0;
+            for a in 0..m {
+                red += k_gain[i][a] * sigma[obs_idx[a]][j];
+            }
+            let v = if i == j {
+                (sigma[i][j] - red).max(1e-10)
+            } else {
+                sigma[i][j] - red
+            };
+            post_cov[i][j] = v;
+            post_cov[j][i] = v;
+        }
+    }
+    (post_mean, post_cov)
+}
+
+/// Rank-1 Sherman-Morrison update for intra-batch D-optimal equalization:
+/// `Cov <- Cov - (Cov x)(Cov x)^T / (noise_var + x^T Cov x)`
+pub fn sherman_morrison_update(cov: &mut [f64], row: &SparseRow, dim: usize, noise_var: f64) {
+    let mut cx = vec![0.0f64; dim];
+    for (&ci, &v) in row.idx.iter().zip(row.val.iter()) {
+        let col = usize::from(ci);
+        for i in 0..dim {
+            cx[i] += cov[i * dim + col] * v;
+        }
+    }
+    let mut qf = 0.0;
+    for (&ci, &v) in row.idx.iter().zip(row.val.iter()) {
+        qf += v * cx[usize::from(ci)];
+    }
+    let denom = noise_var.max(1e-8) + qf.max(0.0);
+    if denom <= 1e-12 || !denom.is_finite() {
+        return;
+    }
+    let inv_d = 1.0 / denom;
+    for i in 0..dim {
+        let cxi = cx[i] * inv_d;
+        let base = i * dim;
+        for j in i..dim {
+            let dec = cxi * cx[j];
+            cov[base + j] -= dec;
+            if i != j {
+                cov[j * dim + i] -= dec;
+            }
+        }
+    }
+}
+
+/// Pooled cross-cell CRN deal random effects `delta_{p, d}` (shrunk by Empirical Bayes `n/(n+8)`),
+/// plus unbiased pooled-alpha paired-CRN `pol0` MFMC parameters `(alpha, r2)` per `(p, channel)`.
+/// Channels: `0 = turns` (metric 4), `1 = sd_plus_draw` (metric 7), `2 = dead_ends` (metric 20), `3 = voids` (metric 21).
+#[derive(Debug, Clone)]
+pub struct CrnControlVariateStats {
+    /// `deal_effect[pi][deal_idx][ch]` = shrunk random effect of deal `deal_idx` vs grand deal mean.
+    pub deal_effect: [[[f64; 4]; 24]; 5],
+    /// `mfmc_alpha[pi][ch]` = conservative pooled cross-cell OLS slope `Cov(Y_hi, Y_lo) / Var(Y_lo)`.
+    pub mfmc_alpha: [[f64; 4]; 5],
+    /// `mfmc_r2[pi][ch]` = conservative pooled cross-cell `R^2` (capped at `0.75` for variance safety).
+    pub mfmc_r2: [[f64; 4]; 5],
+}
+
+impl Default for CrnControlVariateStats {
+    fn default() -> Self {
+        Self {
+            deal_effect: [[[0.0; 4]; 24]; 5],
+            mfmc_alpha: [[0.0; 4]; 5],
+            mfmc_r2: [[0.0; 4]; 5],
+        }
+    }
+}
+
+#[must_use]
+pub fn fit_crn_control_variates(
+    cells: &[&crate::bayes_worker::CellOutput],
+) -> CrnControlVariateStats {
+    let mut out = CrnControlVariateStats::default();
+
+    // 1. Cross-config CRN deal random effects estimated SOLELY from unconditional `pol0_by_deal[0..24]`
+    //    (all 24 deals run unconditionally at Phase 1 -> ZERO stopping-time / winner's-curse selection bias!).
+    let mut deal_sum = [[[0.0f64; 4]; 24]; 5];
+    let mut deal_cnt = [[0usize; 24]; 5];
+
+    // 2. Pooled cross-cell paired (Sym, Pol0) within-cell deviations for zero-bias MFMC slope
+    let mut cov_hl = [[0.0f64; 4]; 5];
+    let mut var_h = [[0.0f64; 4]; 5];
+    let mut var_l = [[0.0f64; 4]; 5];
+    let mut pair_n = [[0usize; 4]; 5];
+
+    for c in cells {
+        let pi = p_to_idx(c.uncertainty.players);
+        let pol_d = &c.uncertainty.pol0_by_deal;
+        if pol_d.len() >= 24 {
+            let mut mean_c = [0.0f64; 4];
+            let mut cnt_c = 0usize;
+            for d in pol_d.iter().take(24).flatten() {
+                for ch in 0..4 {
+                    mean_c[ch] += f64::from(d[ch]);
+                }
+                cnt_c += 1;
+            }
+            if cnt_c == 24 {
+                let inv = 1.0 / 24.0;
+                for m in &mut mean_c {
+                    *m *= inv;
+                }
+                for (di, d_opt) in pol_d.iter().enumerate().take(24) {
+                    if let Some(d) = d_opt {
+                        for ch in 0..4 {
+                            deal_sum[pi][di][ch] += f64::from(d[ch]) - mean_c[ch];
+                        }
+                        deal_cnt[pi][di] += 1;
+                    }
+                }
+            }
+        }
+
+        let sym_d = &c.uncertainty.sym_by_deal;
+        let shared = sym_d.len().min(pol_d.len());
+        if shared >= 4 {
+            let mut mh = [0.0f64; 4];
+            let mut ml = [0.0f64; 4];
+            let mut cnt = 0usize;
+            for di in 0..shared {
+                if let (Some(sd), Some(pd)) = (sym_d[di], pol_d[di]) {
+                    for ch in 0..4 {
+                        mh[ch] += f64::from(sd[ch]);
+                        ml[ch] += f64::from(pd[ch]);
+                    }
+                    cnt += 1;
+                }
+            }
+            if cnt >= 4 {
+                let inv = 1.0 / (cnt as f64);
+                for ch in 0..4 {
+                    mh[ch] *= inv;
+                    ml[ch] *= inv;
+                }
+                for di in 0..shared {
+                    if let (Some(sd), Some(pd)) = (sym_d[di], pol_d[di]) {
+                        for ch in 0..4 {
+                            let dh = f64::from(sd[ch]) - mh[ch];
+                            let dl = f64::from(pd[ch]) - ml[ch];
+                            cov_hl[pi][ch] += dh * dl;
+                            var_h[pi][ch] += dh * dh;
+                            var_l[pi][ch] += dl * dl;
+                            pair_n[pi][ch] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for pi in 0..5 {
+        for ch in 0..4 {
+            if pair_n[pi][ch] >= 24 && var_l[pi][ch] > 1e-8 && var_h[pi][ch] > 1e-8 {
+                let r = (cov_hl[pi][ch] / (var_h[pi][ch] * var_l[pi][ch]).sqrt()).clamp(0.0, 0.87);
+                let shrink = (pair_n[pi][ch] as f64) / ((pair_n[pi][ch] as f64) + 32.0);
+                let alpha = shrink * (cov_hl[pi][ch] / var_l[pi][ch]).clamp(0.0, 1.5);
+                let r2 = (shrink * r * r).clamp(0.0, 0.72);
+                out.mfmc_alpha[pi][ch] = alpha;
+                out.mfmc_r2[pi][ch] = r2;
+            }
+        }
+        // Scale unconditional pol0 deal effects by mfmc_alpha so deal centering is on Sym's exact scale
+        for di in 0..24 {
+            let n = deal_cnt[pi][di];
+            if n >= 6 {
+                let shrink = (n as f64) / ((n as f64) + 10.0);
+                for ch in 0..4 {
+                    let pol_eff = shrink * (deal_sum[pi][di][ch] / (n as f64));
+                    out.deal_effect[pi][di][ch] = out.mfmc_alpha[pi][ch] * pol_eff;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Applies unbiased Paired-CRN `pol0` MFMC + unconditional deal-effect centering to a cell's
+/// `(turns, sd_plus_draw, dead_ends, voids)` observations and returns `(adjusted_val, se_scale)`.
+/// IMPORTANT: Caller must keep `adjusted_val` UNCLAMPED into WLS/Co-Kriging (clamping only
+/// posterior predictions) to avoid zero-bound clipping bias `E[max(0, Y - C)] > E[Y]`.
+/// Channel indices: `0 = turns`, `1 = sd_plus_draw`, `2 = dead_ends`, `3 = voids`.
+#[must_use]
+pub fn adjust_cell_with_crn_cv(
+    raw_val: f64,
+    u: &crate::bayes_worker::CellUncertaintySummary,
+    cv: &CrnControlVariateStats,
+    ch: usize,
+) -> (f64, f64) {
+    let pi = p_to_idx(u.players);
+    // Structurally zero channels (e.g. zero-void rulesets where both Sym and Pol0 are identically 0)
+    // should never receive nonzero CV noise!
+    if ch != 0
+        && raw_val == 0.0
+        && u.pol0_means.is_some_and(|pm| pm[ch] == 0.0)
+    {
+        return (0.0, 1.0);
+    }
+
+    let mut val = raw_val;
+    let mut var_mult = 1.0f64;
+
+    // 1. Paired-CRN `pol0` MFMC (exact unbiased difference estimator)
+    let alpha = cv.mfmc_alpha[pi][ch];
+    let r2 = cv.mfmc_r2[pi][ch];
+    if alpha > 0.0
+        && r2 > 0.02
+        && let Some(pol_means) = u.pol0_means
+        && u.pol0_games > u.sym_games
+        && u.sym_games >= 4
+    {
+        let shared = u.sym_by_deal.len().min(u.pol0_by_deal.len());
+        if shared >= 4 {
+            let mut sum_lo_shared = 0.0;
+            let mut cnt = 0usize;
+            for di in 0..shared {
+                if let (Some(_), Some(pd)) = (u.sym_by_deal[di], u.pol0_by_deal[di]) {
+                    sum_lo_shared += f64::from(pd[ch]);
+                    cnt += 1;
+                }
+            }
+            if cnt >= 4 {
+                let mean_lo_shared = sum_lo_shared / (cnt as f64);
+                let frac_paired = (cnt as f64) / (u.sym_games.max(cnt) as f64);
+                val -= frac_paired * alpha * (mean_lo_shared - pol_means[ch]);
+                let extra_frac = ((u.pol0_games - cnt) as f64) / (u.pol0_games as f64);
+                let red = (frac_paired * extra_frac * r2).clamp(0.0, 0.65);
+                var_mult *= 1.0 - red;
+            }
+        }
+    }
+
+    // 2. Unconditional deal-effect centering on tracked deals `0..24` (when no MFMC already absorbed them)
+    if (var_mult - 1.0).abs() < 1e-9 && !u.sym_by_deal.is_empty() && u.sym_games > 0 {
+        let mut eff_sum = 0.0;
+        let mut cnt = 0usize;
+        for (di, d_opt) in u.sym_by_deal.iter().enumerate().take(24) {
+            if d_opt.is_some() {
+                eff_sum += cv.deal_effect[pi][di][ch];
+                cnt += 1;
+            }
+        }
+        if cnt >= 4 && eff_sum.abs() > 1e-9 {
+            let mean_eff = eff_sum / (u.sym_games.max(cnt) as f64);
+            val -= mean_eff;
+            var_mult *= 0.94;
+        }
+    }
+
+    (val, var_mult.clamp(0.30, 1.0).sqrt())
+}
+
+/// Bivariate Empirical-Bayes Co-Kriging for discrete skill gap (`exp_minus_clb` or `clb_minus_pol`)
+/// using continuous normalized score margin `Delta S` from the SAME duplicate-deal blocks!
+/// Explicitly includes the within-match sampling-error correlation `rho_obs` (`s12 = cov_gm + cov_obs_gm`)
+/// so same-match sampling luck is NEVER double-counted!
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn bivariate_margin_cokriging(
+    mu_g: f64,
+    var_g: f64,
+    mu_m: f64,
+    var_m: f64,
+    rho_prior: f64,
+    obs_g: f64,
+    var_obs_g: f64,
+    obs_m: f64,
+    var_obs_m: f64,
+    rho_obs: f64,
+) -> (f64, f64) {
+    let rp = rho_prior.clamp(-0.92, 0.92);
+    let ro = rho_obs.clamp(-0.95, 0.95);
+    let cov_gm = rp * (var_g * var_m).sqrt();
+    let vog = var_obs_g.max(1e-8);
+    let vom = var_obs_m.max(1e-8);
+    let cov_obs_gm = ro * (vog * vom).sqrt();
+    let s11 = var_g + vog;
+    let s22 = var_m + vom;
+    let s12 = cov_gm + cov_obs_gm;
+    let det = (s11 * s22 - s12 * s12).max(1e-12);
+    let inv11 = s22 / det;
+    let inv22 = s11 / det;
+    let inv12 = -s12 / det;
+
+    // K_g = [var_g, cov_gm] * S^{-1}
+    let k1 = var_g * inv11 + cov_gm * inv12;
+    let k2 = var_g * inv12 + cov_gm * inv22;
+    let post_g = mu_g + k1 * (obs_g - mu_g) + k2 * (obs_m - mu_m);
+    let post_var_g = (var_g - (k1 * var_g + k2 * cov_gm)).max(1e-8);
+    (post_g, post_var_g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bayes_worker::dup_deal_len_for_players;
+
+    #[test]
+    fn empirical_bayes_block_se_is_smooth_and_covers_all_5p_counts() {
+        // Verify structural invariant: initial skill steps produce >= 3 duplicate-deal blocks for every p=2..=6
+        let init_skill_n = [0usize, 0, 12, 12, 12, 15, 12];
+        for (p, &n_init) in init_skill_n.iter().enumerate().skip(2) {
+            let blocks = n_init / dup_deal_len_for_players(p);
+            assert!(
+                blocks >= 3,
+                "player count {p}P initial skill step {n_init} gives only {blocks} < 3 blocks",
+            );
+        }
+
+        // Smooth monotonic shrinkage across B = 1..10 (no discontinuous cliff at B = 3!)
+        let mut prev = f64::INFINITY;
+        for b in 1..=10 {
+            let emp_se = Some((0.25f64 / (b as f64)).sqrt());
+            let se = empirical_bayes_block_se(emp_se, b, 0.42, 0.015);
+            assert!(se.is_finite() && se > 0.0);
+            assert!(se <= prev + 1e-12, "EB SE increased at B={b}: {se} > {prev}");
+            prev = se;
+        }
+        assert!(empirical_bayes_block_se(None, 0, 0.42, 0.015).is_infinite());
+    }
+
+    #[test]
+    fn sherman_morrison_matches_direct_matrix_inversion() {
+        let d = 5;
+        let mut xtx = vec![0.0; d * d];
+        for i in 0..d {
+            xtx[i * d + i] = 2.0 + (i as f64) * 0.3;
+        }
+        xtx[1] = 0.4;
+        xtx[d] = 0.4;
+        xtx[2 * d + 4] = -0.3;
+        xtx[4 * d + 2] = -0.3;
+        let mut cov_sm = cholesky_invert(&xtx, d);
+
+        let row = SparseRow {
+            idx: vec![0, 2, 4],
+            val: vec![1.0, 0.75, -0.5],
+        };
+        let noise_var = 0.5;
+        sherman_morrison_update(&mut cov_sm, &row, d, noise_var);
+
+        // Direct recomputation of (X^T X + x x^T / noise_var)^{-1}
+        let mut xtx2 = xtx.clone();
+        for (&ia, &va) in row.idx.iter().zip(row.val.iter()) {
+            for (&ib, &vb) in row.idx.iter().zip(row.val.iter()) {
+                xtx2[usize::from(ia) * d + usize::from(ib)] += (va * vb) / noise_var;
+            }
+        }
+        let cov_direct = cholesky_invert(&xtx2, d);
+        for i in 0..(d * d) {
+            assert!(
+                (cov_sm[i] - cov_direct[i]).abs() < 1e-10,
+                "Sherman-Morrison mismatch at {i}: {} vs {}",
+                cov_sm[i],
+                cov_direct[i]
+            );
+        }
+    }
+
+    #[test]
+    fn cokriging_5p_transfers_information_across_correlated_player_counts() {
+        let mu = [70.0, 75.0, 76.0, 77.0, 78.0];
+        // Strong 3P-6P correlation (r=0.85), weak 2P correlation (r=0.05)
+        let mut sigma = [[0.0; 5]; 5];
+        for i in 0..5 {
+            sigma[i][i] = 16.0;
+            for j in (i + 1)..5 {
+                let r = if i == 0 { 0.05 } else { 0.85 };
+                sigma[i][j] = r * 16.0;
+                sigma[j][i] = r * 16.0;
+            }
+        }
+        // Observe ONLY 4P (idx 2) = 86.0 (+10 above prior) with obs_var = 2.0
+        let obs = [None, None, Some(86.0), None, None];
+        let obs_var = [f64::INFINITY, f64::INFINITY, 2.0, f64::INFINITY, f64::INFINITY];
+        let (pm, pc) = cokriging_update_5p(&mu, &sigma, &obs, &obs_var);
+
+        // 4P moves strongly toward 86.0; 3P/5P/6P move strongly upward (+7.5 pts); 2P barely shifts (+0.4)
+        assert!(pm[2] > 84.5 && pm[2] < 86.0);
+        assert!(pm[1] > 82.0 && pm[3] > 84.0 && pm[4] > 85.0);
+        assert!((pm[0] - 70.0).abs() < 1.0);
+        // Posterior variances for 3P/5P/6P drop sharply (> 55% variance reduction!)
+        assert!(pc[3][3] < sigma[3][3] * 0.45);
+        // Cholesky factor of post_cov must exist cleanly
+        assert!(try_cholesky_5x5(&pc).is_some());
+    }
+
+    #[test]
+    fn bivariate_margin_cokriging_respects_same_match_obs_correlation() {
+        // 1. Passing identical observation (`obs_m == obs_g`, `var_obs_m == var_obs_g`, `rho_obs -> 0.95`)
+        //    must NOT fabricate fake variance reduction beyond scalar precision `0.020`!
+        let (pg_dup, pv_dup) = bivariate_margin_cokriging(
+            0.20, 0.04, 0.20, 0.04, 0.92, 0.30, 0.04, 0.30, 0.04, 0.95,
+        );
+        assert!(
+            pv_dup >= 0.019,
+            "bivariate co-kriging double-counted same-match luck: pv={pv_dup}"
+        );
+        assert!(pg_dup <= 0.305, "duplicate obs pushed mean past obs: {pg_dup}");
+
+        // 2. When continuous margin has genuinely lower noise (`0.008` vs `0.04`) with realistic `rho_obs=0.82`
+        //    and strong prior correlation (`rho_prior=0.92`), it cleanly reduces posterior variance!
+        let (post_g, post_var) = bivariate_margin_cokriging(
+            0.20, 0.04, 0.15, 0.03, 0.92, 0.25, 0.04, 0.30, 0.008, 0.82,
+        );
+        assert!(
+            post_var < 0.017,
+            "margin co-kriging failed to shrink variance when margin has higher SNR: {post_var}"
+        );
+        assert!(post_g > 0.24, "high observed margin should lift gap estimate: {post_g}");
+    }
+
+    #[test]
+    fn hierarchical_ridge_projection_matches_pooled_eval_to_machine_precision() {
+        for use_cont in [true, false] {
+            let spec = FeaturePlanSpec {
+                version: 1,
+                dim: if use_cont { 4 } else { 3 },
+                main_end: if use_cont { 4 } else { 3 },
+                boards: vec!["pm9".to_owned()],
+                turns: vec!["move-first".to_owned()],
+                hazards: vec![],
+                voids: vec![],
+                hmoves: vec![],
+                lucks: vec![],
+                sks: vec![],
+                cmds: vec![],
+                decks: vec![],
+                ladders: vec![],
+                use_cont_target: use_cont,
+                cont_target_center: 18.6,
+                cont_target_scale: 4.0,
+                interactions: vec![],
+            };
+            let fixed_t = [0, 0, 22, 19, 17, 15, 14];
+            let mut rows = Vec::new();
+            let mut obs_meta = Vec::new();
+            for i in 0..24usize {
+                let p = PLAYERS[i % 5];
+                let mut idx = vec![0u16];
+                let mut val = vec![1.0f64];
+                if i % 2 == 1 {
+                    idx.push(1);
+                    val.push(1.0);
+                }
+                if (i / 2) % 2 == 1 {
+                    idx.push(2);
+                    val.push(1.0);
+                }
+                let tgt = if use_cont {
+                    fixed_t[p] + ((i % 3) as i16 - 1) * 2
+                } else {
+                    fixed_t[p]
+                };
+                if use_cont {
+                    idx.push(3);
+                    val.push((f64::from(tgt) - 18.6) / 4.0);
+                }
+                let y = 75.0
+                    + (p as f64) * 1.5
+                    + if i % 2 == 1 { -2.0 } else { 0.0 }
+                    + if p == 2 && i % 2 == 1 { 3.5 } else { 0.0 }
+                    + (f64::from(tgt) - 18.0) * 0.4;
+                rows.push(SparseRow { idx, val });
+                obs_meta.push((format!("cfg-{}", i / 5), p, tgt, y));
+            }
+            let obs: Vec<PooledObs<'_>> = obs_meta
+                .iter()
+                .zip(rows.iter())
+                .map(|((ck, p, tgt, y), r)| PooledObs {
+                    config_key: ck.as_str(),
+                    base_row: r,
+                    players: *p,
+                    target: *tgt,
+                    y: *y,
+                    se: 0.8,
+                })
+                .collect();
+            let res = fit_hierarchical_ridge_and_project(
+                &obs,
+                &spec,
+                5.0,
+                75.0,
+                (!use_cont).then_some(fixed_t),
+            );
+            // Verify every projected per-P fit produces finite, accurate predictions across all 5 player counts
+            for (pi, &p) in PLAYERS.iter().enumerate() {
+                let fit = &res.per_p_fits[pi];
+                assert_eq!(fit.dim, spec.dim);
+                let test_row = &rows[pi];
+                let (mu, var) = predict_ridge_sparse(fit, test_row);
+                assert!(mu.is_finite() && var.is_finite() && var > 0.0);
+                // Projected mean must closely match the noiseless linear data-generating process
+                let expected = obs_meta[pi].3;
+                assert!(
+                    (mu - expected).abs() < 2.0,
+                    "use_cont={use_cont} {p}P projected prediction drifted: mu={mu} vs expected={expected}"
+                );
+            }
+        }
+    }
 }

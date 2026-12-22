@@ -1,14 +1,14 @@
 use crate::eval::{
     ArenaMatchAccumulator, AsyncSeatAgent, SingleGameStats, play_single_arena_game_async_ex,
 };
-use crate::gpu_eval::GpuEvalServer;
+use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
 use crate::model::FastNet;
 use crate::v7_lab::{
     RawCellAccumulator, V7Axes, V7LabRow, asha_cell_key, atomic_write_json, az_mcts_cfg,
-    build_ruleset_from_axes, build_v7_lab_row, count_rules_weight,
+    az_mcts_cfg_skill_clinch, build_ruleset_from_axes, build_v7_lab_row, count_rules_weight,
 };
 use labyrinth_deck::DeckGenerationConfig;
-use labyrinth_rules::types::{CardDef, default_canonical_deck};
+use labyrinth_rules::types::{CardDef, RulesetConfig, default_canonical_deck};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -94,19 +94,53 @@ pub struct CellVarStats {
     pub ec_gap_blocks: RunningMoments,
     /// Per-duplicate-deal-block `clb_minus_pol_rank` moments (seat + deal luck canceled within block!).
     pub cp_gap_blocks: RunningMoments,
+    /// Per-duplicate-deal-block continuous normalized score-margin moments (`clamp((sc_E - sc_C)/T, -1, 1)`).
+    #[serde(default)]
+    pub ec_margin_blocks: RunningMoments,
+    /// Per-duplicate-deal-block continuous normalized score-margin moments (`clamp((sc_C - sc_P)/T, -1, 1)`).
+    #[serde(default)]
+    pub cp_margin_blocks: RunningMoments,
+    /// Cross-sum `sum(ec_gap_b * ec_margin_b)` across blocks for exact within-match sampling covariance.
+    #[serde(default)]
+    pub ec_gap_margin_sum: f64,
+    /// Cross-sum `sum(cp_gap_b * cp_margin_b)` across blocks for exact within-match sampling covariance.
+    #[serde(default)]
+    pub cp_gap_margin_sum: f64,
+    /// Paired-CRN `pol0` (`sims=0`) proxy moments for unbiased MFMC control variates.
+    #[serde(default)]
+    pub pol0_turns: RunningMoments,
+    #[serde(default)]
+    pub pol0_sd: RunningMoments,
+    #[serde(default)]
+    pub pol0_dead_ends: RunningMoments,
+    #[serde(default)]
+    pub pol0_voids: RunningMoments,
+    /// Per-deal (`deal_idx = 0..24`) `Sym` outcomes `[turns, sd_plus_draw, dead_ends, voids]`
+    /// using explicit `Option` (never `f32::NAN`, so JSON round-trips cleanly with zero sentinel bugs!).
+    #[serde(default)]
+    pub sym_by_deal: Vec<Option<[f32; 4]>>,
+    /// Per-deal (`deal_idx = 0..24`) `pol0` outcomes `[turns, sd_plus_draw, dead_ends, voids]`.
+    #[serde(default)]
+    pub pol0_by_deal: Vec<Option<[f32; 4]>>,
     /// Partial in-progress block accumulator (always empty after any `block_size_for_players`-aligned batch).
     #[serde(default)]
     pending_ec_sum: f64,
+    #[serde(default)]
+    pending_ec_margin_sum: f64,
     #[serde(default)]
     pending_ec_cnt: usize,
     #[serde(default)]
     pending_cp_sum: f64,
     #[serde(default)]
+    pending_cp_margin_sum: f64,
+    #[serde(default)]
     pending_cp_cnt: usize,
 }
 
+const MAX_TRACKED_CRN_DEALS: usize = 24;
+
 impl CellVarStats {
-    fn push_sym(&mut self, s: &SingleGameStats) {
+    fn push_sym(&mut self, deal_idx: usize, s: &SingleGameStats) {
         self.sym_turns.push(f64::from(s.turns()));
         self.sym_late_lc.push(f64::from(s.late_lead_changes()));
         self.sym_close_2nd.push(f64::from(s.close_tension_2nd()));
@@ -115,85 +149,209 @@ impl CellVarStats {
         self.sym_q_spread.push(f64::from(s.avg_q_spread()));
         self.sym_dead_ends.push(f64::from(s.dead_ends()));
         self.sym_voids.push(f64::from(s.voids()));
+        if deal_idx < MAX_TRACKED_CRN_DEALS {
+            if self.sym_by_deal.len() <= deal_idx {
+                self.sym_by_deal.resize(deal_idx + 1, None);
+            }
+            let sd_draw = f32::from(u8::from(s.sd()) + u8::from(s.is_draw()));
+            self.sym_by_deal[deal_idx] = Some([
+                s.turns() as f32,
+                sd_draw,
+                s.dead_ends() as f32,
+                s.voids() as f32,
+            ]);
+        }
+    }
+
+    fn push_pol0(&mut self, deal_idx: usize, s: &SingleGameStats) {
+        let sd_draw = f64::from(u8::from(s.sd()) + u8::from(s.is_draw()));
+        self.pol0_turns.push(f64::from(s.turns()));
+        self.pol0_sd.push(sd_draw);
+        self.pol0_dead_ends.push(f64::from(s.dead_ends()));
+        self.pol0_voids.push(f64::from(s.voids()));
+        if deal_idx < MAX_TRACKED_CRN_DEALS {
+            if self.pol0_by_deal.len() <= deal_idx {
+                self.pol0_by_deal.resize(deal_idx + 1, None);
+            }
+            self.pol0_by_deal[deal_idx] = Some([
+                s.turns() as f32,
+                sd_draw as f32,
+                s.dead_ends() as f32,
+                s.voids() as f32,
+            ]);
+        }
     }
 
     fn push_ec_2p(&mut self, s: &SingleGameStats) {
         let gap = 2.0 * f64::from(s.rank_scores()[0]) - 1.0;
+        let ns = s.norm_scores();
+        let margin = (f64::from(ns[0]) - f64::from(ns[1])).clamp(-1.0, 1.0);
         self.pending_ec_sum += gap;
+        self.pending_ec_margin_sum += margin;
         self.pending_ec_cnt += 1;
         if self.pending_ec_cnt >= 2 {
-            self.ec_gap_blocks
-                .push(self.pending_ec_sum / (self.pending_ec_cnt as f64));
+            let denom = self.pending_ec_cnt as f64;
+            let gb = self.pending_ec_sum / denom;
+            let mb = self.pending_ec_margin_sum / denom;
+            self.ec_gap_blocks.push(gb);
+            self.ec_margin_blocks.push(mb);
+            self.ec_gap_margin_sum += gb * mb;
             self.pending_ec_sum = 0.0;
+            self.pending_ec_margin_sum = 0.0;
             self.pending_ec_cnt = 0;
         }
     }
 
     fn push_cp_2p(&mut self, s: &SingleGameStats) {
         let gap = 2.0 * f64::from(s.rank_scores()[0]) - 1.0;
+        let ns = s.norm_scores();
+        let margin = (f64::from(ns[0]) - f64::from(ns[1])).clamp(-1.0, 1.0);
         self.pending_cp_sum += gap;
+        self.pending_cp_margin_sum += margin;
         self.pending_cp_cnt += 1;
         if self.pending_cp_cnt >= 2 {
-            self.cp_gap_blocks
-                .push(self.pending_cp_sum / (self.pending_cp_cnt as f64));
+            let denom = self.pending_cp_cnt as f64;
+            let gb = self.pending_cp_sum / denom;
+            let mb = self.pending_cp_margin_sum / denom;
+            self.cp_gap_blocks.push(gb);
+            self.cp_margin_blocks.push(mb);
+            self.cp_gap_margin_sum += gb * mb;
             self.pending_cp_sum = 0.0;
+            self.pending_cp_margin_sum = 0.0;
             self.pending_cp_cnt = 0;
         }
     }
 
     fn push_mix(&mut self, players: usize, s: &SingleGameStats) {
         let r = s.rank_scores();
-        let (ec_gap, cp_gap) = match players {
+        let ns = s.norm_scores();
+        let (ec_gap, cp_gap, ec_margin, cp_margin) = match players {
             3 => (
                 (f64::from(r[0]) - f64::from(r[1])) / 0.50,
                 (f64::from(r[1]) - f64::from(r[2])) / 0.50,
+                (f64::from(ns[0]) - f64::from(ns[1])).clamp(-1.0, 1.0),
+                (f64::from(ns[1]) - f64::from(ns[2])).clamp(-1.0, 1.0),
             ),
             4 => {
                 let c = f64::midpoint(f64::from(r[1]), f64::from(r[2]));
-                ((f64::from(r[0]) - c) / 0.50, (c - f64::from(r[3])) / 0.50)
+                let cn = f64::midpoint(f64::from(ns[1]), f64::from(ns[2]));
+                (
+                    (f64::from(r[0]) - c) / 0.50,
+                    (c - f64::from(r[3])) / 0.50,
+                    (f64::from(ns[0]) - cn).clamp(-1.0, 1.0),
+                    (cn - f64::from(ns[3])).clamp(-1.0, 1.0),
+                )
             }
             5 => {
                 let c = f64::midpoint(f64::from(r[1]), f64::from(r[2]));
                 let p = f64::midpoint(f64::from(r[3]), f64::from(r[4]));
-                ((f64::from(r[0]) - c) / 0.375, (c - p) / 0.50)
+                let cn = f64::midpoint(f64::from(ns[1]), f64::from(ns[2]));
+                let pn = f64::midpoint(f64::from(ns[3]), f64::from(ns[4]));
+                (
+                    (f64::from(r[0]) - c) / 0.375,
+                    (c - p) / 0.50,
+                    (f64::from(ns[0]) - cn).clamp(-1.0, 1.0),
+                    (cn - pn).clamp(-1.0, 1.0),
+                )
             }
             _ => {
                 let e = f64::midpoint(f64::from(r[0]), f64::from(r[1]));
                 let c = f64::midpoint(f64::from(r[2]), f64::from(r[3]));
                 let p = f64::midpoint(f64::from(r[4]), f64::from(r[5]));
-                ((e - c) / 0.40, (c - p) / 0.40)
+                let en = f64::midpoint(f64::from(ns[0]), f64::from(ns[1]));
+                let cn = f64::midpoint(f64::from(ns[2]), f64::from(ns[3]));
+                let pn = f64::midpoint(f64::from(ns[4]), f64::from(ns[5]));
+                (
+                    (e - c) / 0.40,
+                    (c - p) / 0.40,
+                    (en - cn).clamp(-1.0, 1.0),
+                    (cn - pn).clamp(-1.0, 1.0),
+                )
             }
         };
         let dup_len = dup_deal_len_for_players(players);
         self.pending_ec_sum += ec_gap;
+        self.pending_ec_margin_sum += ec_margin;
         self.pending_ec_cnt += 1;
         self.pending_cp_sum += cp_gap;
+        self.pending_cp_margin_sum += cp_margin;
         self.pending_cp_cnt += 1;
         if self.pending_ec_cnt >= dup_len {
-            self.ec_gap_blocks
-                .push(self.pending_ec_sum / (self.pending_ec_cnt as f64));
-            self.cp_gap_blocks
-                .push(self.pending_cp_sum / (self.pending_cp_cnt as f64));
+            let denom = self.pending_ec_cnt as f64;
+            let egb = self.pending_ec_sum / denom;
+            let emb = self.pending_ec_margin_sum / denom;
+            let cgb = self.pending_cp_sum / denom;
+            let cmb = self.pending_cp_margin_sum / denom;
+            self.ec_gap_blocks.push(egb);
+            self.ec_margin_blocks.push(emb);
+            self.ec_gap_margin_sum += egb * emb;
+            self.cp_gap_blocks.push(cgb);
+            self.cp_margin_blocks.push(cmb);
+            self.cp_gap_margin_sum += cgb * cmb;
             self.pending_ec_sum = 0.0;
+            self.pending_ec_margin_sum = 0.0;
             self.pending_ec_cnt = 0;
             self.pending_cp_sum = 0.0;
+            self.pending_cp_margin_sum = 0.0;
             self.pending_cp_cnt = 0;
         }
     }
 }
 
-/// Compact per-cell uncertainty summary returned alongside `V7LabRow` so the TypeScript
-/// Bayesian posterior has exact empirical SEs & binomial denominators for every metric.
+fn block_pair_corr(a: &RunningMoments, b: &RunningMoments, sum_ab: f64) -> Option<f64> {
+    let n = a.count.min(b.count);
+    if n < 3 {
+        return None;
+    }
+    let nf = n as f64;
+    let va = a.sample_variance()?;
+    let vb = b.sample_variance()?;
+    if va <= 1e-10 || vb <= 1e-10 {
+        return None;
+    }
+    let cov = (sum_ab - (a.sum * b.sum) / nf) / (nf - 1.0);
+    Some((cov / (va * vb).sqrt()).clamp(-0.95, 0.95))
+}
+
+/// Compact per-cell uncertainty summary returned alongside `V7LabRow` so the
+/// Bayesian posterior has exact per-match sample counts, empirical SEs, score-margin
+/// auxiliary moments, and paired-CRN `pol0`/deal records.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CellUncertaintySummary {
     pub key: String,
     pub players: usize,
     pub target: i16,
     pub games_per_match: usize,
+    #[serde(default)]
+    pub sym_games: usize,
+    #[serde(default)]
+    pub ec_games: usize,
+    #[serde(default)]
+    pub cp_games: usize,
+    #[serde(default)]
+    pub pol0_games: usize,
     pub ec_block_count: usize,
     pub ec_gap_se: Option<f64>,
     pub cp_block_count: usize,
     pub cp_gap_se: Option<f64>,
+    #[serde(default)]
+    pub ec_margin_mean: Option<f64>,
+    #[serde(default)]
+    pub ec_margin_se: Option<f64>,
+    #[serde(default)]
+    pub ec_gap_margin_corr: Option<f64>,
+    #[serde(default)]
+    pub cp_margin_mean: Option<f64>,
+    #[serde(default)]
+    pub cp_margin_se: Option<f64>,
+    #[serde(default)]
+    pub cp_gap_margin_corr: Option<f64>,
+    #[serde(default)]
+    pub pol0_means: Option<[f64; 4]>,
+    #[serde(default)]
+    pub sym_by_deal: Vec<Option<[f32; 4]>>,
+    #[serde(default)]
+    pub pol0_by_deal: Vec<Option<[f32; 4]>>,
     pub turns_se: Option<f64>,
     pub late_lc_se: Option<f64>,
     pub close_2nd_se: Option<f64>,
@@ -231,15 +389,49 @@ impl CellUncertaintySummary {
                 }
             }
         }
+        let pol0_means = if var.pol0_turns.count > 0 {
+            let n = var.pol0_turns.count as f64;
+            Some([
+                var.pol0_turns.sum / n,
+                var.pol0_sd.sum / n,
+                var.pol0_dead_ends.sum / n,
+                var.pol0_voids.sum / n,
+            ])
+        } else {
+            None
+        };
         Self {
             key,
             players: acc.players,
             target: acc.target,
-            games_per_match: acc.completed_games(),
+            games_per_match: acc.effective_games(),
+            sym_games: acc.sym_games(),
+            ec_games: acc.ec_games(),
+            cp_games: acc.cp_games(),
+            pol0_games: var.pol0_turns.count,
             ec_block_count: var.ec_gap_blocks.count,
             ec_gap_se: var.ec_gap_blocks.se(),
             cp_block_count: var.cp_gap_blocks.count,
             cp_gap_se: var.cp_gap_blocks.se(),
+            ec_margin_mean: (var.ec_margin_blocks.count > 0)
+                .then(|| var.ec_margin_blocks.sum / (var.ec_margin_blocks.count as f64)),
+            ec_margin_se: var.ec_margin_blocks.se(),
+            ec_gap_margin_corr: block_pair_corr(
+                &var.ec_gap_blocks,
+                &var.ec_margin_blocks,
+                var.ec_gap_margin_sum,
+            ),
+            cp_margin_mean: (var.cp_margin_blocks.count > 0)
+                .then(|| var.cp_margin_blocks.sum / (var.cp_margin_blocks.count as f64)),
+            cp_margin_se: var.cp_margin_blocks.se(),
+            cp_gap_margin_corr: block_pair_corr(
+                &var.cp_gap_blocks,
+                &var.cp_margin_blocks,
+                var.cp_gap_margin_sum,
+            ),
+            pol0_means,
+            sym_by_deal: var.sym_by_deal.clone(),
+            pol0_by_deal: var.pol0_by_deal.clone(),
             turns_se: var.sym_turns.se(),
             late_lc_se: var.sym_late_lc.se(),
             close_2nd_se: var.sym_close_2nd.se(),
@@ -298,6 +490,15 @@ pub struct BayesTaskInput {
     pub add_games: usize,
     #[serde(default)]
     pub target_n: Option<usize>,
+    /// Optional decoupled per-match targets (enables Sym-first micro-scouting & Neyman tapering).
+    #[serde(default)]
+    pub target_n_sym: Option<usize>,
+    #[serde(default)]
+    pub target_n_ec: Option<usize>,
+    #[serde(default)]
+    pub target_n_cp: Option<usize>,
+    #[serde(default)]
+    pub target_n_pol0: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -340,6 +541,7 @@ enum BayesMatchKind {
     Ec,
     Cp,
     Mix,
+    PolProxy,
 }
 
 impl BayesMatchKind {
@@ -349,6 +551,7 @@ impl BayesMatchKind {
             Self::Ec => "crn-ec",
             Self::Cp => "crn-cp",
             Self::Mix => "crn-mix",
+            Self::PolProxy => "crn-pol0",
         }
     }
 }
@@ -361,6 +564,28 @@ struct BayesGameJob {
     kind: BayesMatchKind,
     game_idx: usize,
     deal_idx: usize,
+    is_move_first: bool,
+}
+
+struct OwnedStreamJob {
+    ruleset: RulesetConfig,
+    players: usize,
+    target: i16,
+    game_idx: usize,
+    deal_idx: usize,
+    kind: BayesMatchKind,
+    deck: Option<Arc<[CardDef]>>,
+    agents: Vec<AsyncSeatAgent>,
+}
+
+pub struct PendingBayesBatch {
+    batch_id: u64,
+    started_at: Instant,
+    leaves_before: u64,
+    dispatches_before: u64,
+    touched_keys: Vec<String>,
+    sorted_jobs: Vec<BayesGameJob>,
+    handle: Option<BatchHandle<SingleGameStats>>,
 }
 
 fn truncate_wal(wal_path: &Path) {
@@ -429,14 +654,29 @@ fn append_wal_entry(wal_path: &Path, entry: &WalEntry) {
 }
 
 fn build_cell_output(wave: u8, cell_key: &str, cell: &BayesCellState) -> Option<CellOutput> {
-    let n_done = cell.acc.completed_games();
-    if n_done == 0 {
+    if cell.acc.sym.games == 0 {
         return None;
     }
+    let n_done = cell.acc.effective_games();
     let r_sym = cell.acc.sym.finalize();
-    let r_ec = cell.acc.ec.as_ref().map(ArenaMatchAccumulator::finalize);
-    let r_cp = cell.acc.cp.as_ref().map(ArenaMatchAccumulator::finalize);
-    let r_mix = cell.acc.mix.as_ref().map(ArenaMatchAccumulator::finalize);
+    let r_ec = cell
+        .acc
+        .ec
+        .as_ref()
+        .filter(|a| a.games > 0)
+        .map(ArenaMatchAccumulator::finalize);
+    let r_cp = cell
+        .acc
+        .cp
+        .as_ref()
+        .filter(|a| a.games > 0)
+        .map(ArenaMatchAccumulator::finalize);
+    let r_mix = cell
+        .acc
+        .mix
+        .as_ref()
+        .filter(|a| a.games > 0)
+        .map(ArenaMatchAccumulator::finalize);
     let row = build_v7_lab_row(
         wave,
         &cell.id,
@@ -487,8 +727,10 @@ pub struct BayesWorkerEngine {
     sidecar_path: std::path::PathBuf,
     wal_path: std::path::PathBuf,
     wave: u8,
-    workers: usize,
-    fibers_per_bank: usize,
+    max_submitted_batch_id: u64,
+    /// CRITICAL drop order: `pool` MUST be declared BEFORE `server` so Rust drops & joins
+    /// all streaming worker threads while `GpuEvalServer` is still alive!
+    pool: GpuStreamingPool<OwnedStreamJob, SingleGameStats>,
     server: GpuEvalServer,
     warm_sec: f64,
     club_sym: AsyncSeatAgent,
@@ -496,6 +738,10 @@ pub struct BayesWorkerEngine {
     clb0: AsyncSeatAgent,
     pol0: AsyncSeatAgent,
     crn_decks: HashMap<(usize, usize), Arc<[CardDef]>>,
+    in_flight_cells: std::collections::HashSet<String>,
+    last_leaves_snapshot: u64,
+    last_dispatches_snapshot: u64,
+    last_finish_at: Option<Instant>,
 }
 
 impl BayesWorkerEngine {
@@ -510,6 +756,7 @@ impl BayesWorkerEngine {
         let sidecar_path = state_dir.join("bayes-cells.json");
         let wal_path = state_dir.join("bayes-wal.jsonl");
         let state = load_worker_state(&sidecar_path, &wal_path);
+        let max_submitted_batch_id = state.last_batch_id;
         eprintln!(
             "[bayes-worker] loaded {} persisted cells (batch_id={}, total_games={}) from {}",
             state.cells.len(),
@@ -520,23 +767,58 @@ impl BayesWorkerEngine {
         let t_warm = Instant::now();
         let server = GpuEvalServer::spawn(net);
         let warm_sec = t_warm.elapsed().as_secs_f64();
+        let pool = server.spawn_streaming_pool(
+            workers,
+            (2 * fibers_per_bank).max(16),
+            |job: OwnedStreamJob, eval| async move {
+                let label = job.kind.label();
+                let collect_full = job.kind == BayesMatchKind::Sym;
+                let deal_override = if matches!(job.kind, BayesMatchKind::Sym | BayesMatchKind::PolProxy) {
+                    None
+                } else {
+                    Some(job.deal_idx)
+                };
+                let mut stats = play_single_arena_game_async_ex(
+                    label,
+                    &job.agents,
+                    &eval,
+                    job.target,
+                    &job.ruleset,
+                    None,
+                    job.deck,
+                    job.game_idx,
+                    deal_override,
+                    collect_full,
+                )
+                .await;
+                if job.kind == BayesMatchKind::Mix && job.players == 6 {
+                    stats.permute_agents(&[0, 3, 1, 4, 2, 5]);
+                }
+                stats
+            },
+        );
         eprintln!(
-            "[bayes-worker] Metal F32 GpuEvalServer ready in {warm_sec:.2}s (workers={workers}, fibers/bank={fibers_per_bank})"
+            "[bayes-worker] Metal F32 GpuEvalServer + persistent streaming pool ready in {warm_sec:.2}s (workers={workers}, fibers/worker={})",
+            (2 * fibers_per_bank).max(16)
         );
         Self {
             state,
             sidecar_path,
             wal_path,
             wave,
-            workers,
-            fibers_per_bank,
+            max_submitted_batch_id,
+            pool,
             server,
             warm_sec,
             club_sym: AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
-            exp0: AsyncSeatAgent::AlphaZero(az_mcts_cfg(112, 1, 0.0)),
-            clb0: AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0)),
+            exp0: AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(112, 1, 0.0)),
+            clb0: AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
             pol0: AsyncSeatAgent::AlphaZero(az_mcts_cfg(0, 1, 0.0)),
             crn_decks: HashMap::new(),
+            in_flight_cells: std::collections::HashSet::new(),
+            last_leaves_snapshot: 0,
+            last_dispatches_snapshot: 0,
+            last_finish_at: None,
         }
     }
 
@@ -592,8 +874,21 @@ impl BayesWorkerEngine {
     }
 
     pub fn run_batch(&mut self, batch_id: u64, tasks: &[BayesTaskInput]) -> WorkerResponse {
-        if batch_id <= self.state.last_batch_id {
-            return WorkerResponse {
+        match self.submit_batch(batch_id, tasks) {
+            Ok(pending) => self.finish_batch(pending),
+            Err(err_resp) => err_resp,
+        }
+    }
+
+    /// Enqueues `tasks` into the persistent GPU fiber pool immediately without blocking,
+    /// allowing the caller to overlap Batch `t` and Batch `t+1` with zero tail-drain stalls!
+    pub fn submit_batch(
+        &mut self,
+        batch_id: u64,
+        tasks: &[BayesTaskInput],
+    ) -> Result<PendingBayesBatch, WorkerResponse> {
+        if batch_id <= self.max_submitted_batch_id {
+            return Err(WorkerResponse {
                 ok: false,
                 batch_id,
                 wall_sec: 0.0,
@@ -605,27 +900,22 @@ impl BayesWorkerEngine {
                 total_leaves_run: self.state.total_leaves_run,
                 cells: Vec::new(),
                 error: Some(format!(
-                    "batch_id {batch_id} must be strictly greater than last_batch_id {}",
-                    self.state.last_batch_id
+                    "batch_id {batch_id} must be strictly greater than max_submitted_batch_id {}",
+                    self.max_submitted_batch_id
                 )),
-            };
+            });
         }
-        let mut rulesets: Vec<labyrinth_rules::types::RulesetConfig> =
-            Vec::with_capacity(tasks.len());
-        let mut touched_keys: Vec<String> = Vec::with_capacity(tasks.len());
+        // Phase 1: Pure validation BEFORE mutating `self.state.cells` — enforces in-flight cell
+        // locking and block alignment so concurrent overlapping batches can NEVER corrupt a cell!
         let mut seen_cell_keys: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(tasks.len());
-        let mut jobs: Vec<BayesGameJob> = Vec::new();
+        let mut validated: Vec<(String, V7Axes, RulesetConfig, usize, usize, usize, usize)> =
+            Vec::with_capacity(tasks.len());
         let mut validation_err: Option<String> = None;
 
-        for (ti, task) in tasks.iter().enumerate() {
+        for task in tasks {
             let p = task.players;
             let bsz = block_size_for_players(p);
-            let mut norm_axes = task.axes.clone();
-            norm_axes.rules_weight = count_rules_weight(&norm_axes);
-            let rs = build_ruleset_from_axes(&norm_axes);
-            rulesets.push(rs);
-
             let cell_key = asha_cell_key(&task.id, p, task.target);
             if !seen_cell_keys.insert(cell_key.clone()) {
                 validation_err = Some(format!(
@@ -633,88 +923,66 @@ impl BayesWorkerEngine {
                 ));
                 break;
             }
-            let cell = self
-                .state
-                .cells
-                .entry(cell_key.clone())
-                .or_insert_with(|| BayesCellState {
-                    id: task.id.clone(),
-                    label: task.label.clone(),
-                    axes: norm_axes,
-                    acc: RawCellAccumulator::new(task.id.clone(), p, task.target),
-                    var: CellVarStats::default(),
-                });
-            let cur_n = cell.acc.completed_games();
-            let desired_n = match task.target_n {
-                Some(tn) => tn,
-                None => cur_n + task.add_games,
-            };
-            if desired_n <= cur_n {
-                touched_keys.push(cell_key);
-                continue;
-            }
-            if !desired_n.is_multiple_of(bsz) {
+            if self.in_flight_cells.contains(&cell_key) {
                 validation_err = Some(format!(
-                    "cell {cell_key}: desired_n={desired_n} must be a multiple of block_size({p})={bsz}"
+                    "cell_key already in flight in an overlapping batch: {cell_key}"
                 ));
                 break;
             }
-            let dup_len = dup_deal_len_for_players(p);
-            for g in cell.acc.sym.games..desired_n {
-                jobs.push(BayesGameJob {
-                    cell_key: cell_key.clone(),
-                    spec_idx: ti,
-                    players: p,
-                    target: task.target,
-                    kind: BayesMatchKind::Sym,
-                    game_idx: g,
-                    deal_idx: g,
-                });
-            }
-            if p == 2 {
-                let ec_done = cell.acc.ec.as_ref().map_or(0, |a| a.games);
-                for g in ec_done..desired_n {
-                    jobs.push(BayesGameJob {
-                        cell_key: cell_key.clone(),
-                        spec_idx: ti,
-                        players: 2,
-                        target: task.target,
-                        kind: BayesMatchKind::Ec,
-                        game_idx: g,
-                        deal_idx: g / dup_len,
-                    });
-                }
-                let cp_done = cell.acc.cp.as_ref().map_or(0, |a| a.games);
-                for g in cp_done..desired_n {
-                    jobs.push(BayesGameJob {
-                        cell_key: cell_key.clone(),
-                        spec_idx: ti,
-                        players: 2,
-                        target: task.target,
-                        kind: BayesMatchKind::Cp,
-                        game_idx: g,
-                        deal_idx: g / dup_len,
-                    });
-                }
+            let existing = self.state.cells.get(&cell_key);
+            let cur_sym = existing.map_or(0, |c| c.acc.sym.games);
+            let cur_ec = existing.map_or(0, |c| c.acc.ec_games());
+            let cur_cp = existing.map_or(0, |c| c.acc.cp_games());
+            let cur_pol0 = existing.map_or(0, |c| c.var.pol0_turns.count);
+            let cur_comp = existing.map_or(0, |c| c.acc.completed_games());
+
+            let has_decoupled = task.target_n_sym.is_some()
+                || task.target_n_ec.is_some()
+                || task.target_n_cp.is_some()
+                || task.target_n_pol0.is_some();
+
+            let (want_sym, want_ec, want_cp, want_pol0) = if has_decoupled {
+                (
+                    task.target_n_sym.unwrap_or(cur_sym),
+                    task.target_n_ec.unwrap_or(cur_ec),
+                    task.target_n_cp.unwrap_or(cur_cp),
+                    task.target_n_pol0.unwrap_or(cur_pol0),
+                )
             } else {
-                let mix_done = cell.acc.mix.as_ref().map_or(0, |a| a.games);
-                for g in mix_done..desired_n {
-                    jobs.push(BayesGameJob {
-                        cell_key: cell_key.clone(),
-                        spec_idx: ti,
-                        players: p,
-                        target: task.target,
-                        kind: BayesMatchKind::Mix,
-                        game_idx: g,
-                        deal_idx: g / dup_len,
-                    });
-                }
+                let desired_n = match task.target_n {
+                    Some(tn) => tn,
+                    None => cur_comp + task.add_games,
+                };
+                (desired_n, desired_n, desired_n, cur_pol0)
+            };
+
+            if want_sym > cur_sym && !want_sym.is_multiple_of(bsz) {
+                validation_err = Some(format!(
+                    "cell {cell_key}: want_sym={want_sym} must be a multiple of block_size({p})={bsz}"
+                ));
+                break;
             }
-            touched_keys.push(cell_key);
+            if want_ec > cur_ec && !want_ec.is_multiple_of(bsz) {
+                validation_err = Some(format!(
+                    "cell {cell_key}: want_ec={want_ec} must be a multiple of block_size({p})={bsz}"
+                ));
+                break;
+            }
+            if want_cp > cur_cp && !want_cp.is_multiple_of(bsz) {
+                validation_err = Some(format!(
+                    "cell {cell_key}: want_cp={want_cp} must be a multiple of block_size({p})={bsz}"
+                ));
+                break;
+            }
+
+            let mut norm_axes = task.axes.clone();
+            norm_axes.rules_weight = count_rules_weight(&norm_axes);
+            let rs = build_ruleset_from_axes(&norm_axes);
+            validated.push((cell_key, norm_axes, rs, want_sym, want_ec, want_cp, want_pol0));
         }
 
         if let Some(err) = validation_err {
-            return WorkerResponse {
+            return Err(WorkerResponse {
                 ok: false,
                 batch_id,
                 wall_sec: 0.0,
@@ -726,7 +994,103 @@ impl BayesWorkerEngine {
                 total_leaves_run: self.state.total_leaves_run,
                 cells: Vec::new(),
                 error: Some(err),
-            };
+            });
+        }
+
+        // Phase 2: Validation passed — insert missing cells, lock `in_flight_cells`, and build jobs.
+        let mut rulesets: Vec<RulesetConfig> = Vec::with_capacity(validated.len());
+        let mut touched_keys: Vec<String> = Vec::with_capacity(validated.len());
+        let mut jobs: Vec<BayesGameJob> = Vec::new();
+
+        for (ti, (task, (cell_key, norm_axes, rs, want_sym, want_ec, want_cp, want_pol0))) in
+            tasks.iter().zip(validated).enumerate()
+        {
+            let p = task.players;
+            let is_move_first = norm_axes.turn_order == "move-first";
+            rulesets.push(rs);
+            self.in_flight_cells.insert(cell_key.clone());
+            let cell = self
+                .state
+                .cells
+                .entry(cell_key.clone())
+                .or_insert_with(|| BayesCellState {
+                    id: task.id.clone(),
+                    label: task.label.clone(),
+                    axes: norm_axes,
+                    acc: RawCellAccumulator::new(task.id.clone(), p, task.target),
+                    var: CellVarStats::default(),
+                });
+
+            let dup_len = dup_deal_len_for_players(p);
+            for g in cell.acc.sym.games..want_sym {
+                jobs.push(BayesGameJob {
+                    cell_key: cell_key.clone(),
+                    spec_idx: ti,
+                    players: p,
+                    target: task.target,
+                    kind: BayesMatchKind::Sym,
+                    game_idx: g,
+                    deal_idx: g,
+                    is_move_first,
+                });
+            }
+            if p == 2 {
+                let ec_done = cell.acc.ec.as_ref().map_or(0, |a| a.games);
+                for g in ec_done..want_ec {
+                    jobs.push(BayesGameJob {
+                        cell_key: cell_key.clone(),
+                        spec_idx: ti,
+                        players: 2,
+                        target: task.target,
+                        kind: BayesMatchKind::Ec,
+                        game_idx: g,
+                        deal_idx: g / dup_len,
+                        is_move_first,
+                    });
+                }
+                let cp_done = cell.acc.cp.as_ref().map_or(0, |a| a.games);
+                for g in cp_done..want_cp {
+                    jobs.push(BayesGameJob {
+                        cell_key: cell_key.clone(),
+                        spec_idx: ti,
+                        players: 2,
+                        target: task.target,
+                        kind: BayesMatchKind::Cp,
+                        game_idx: g,
+                        deal_idx: g / dup_len,
+                        is_move_first,
+                    });
+                }
+            } else {
+                let mix_done = cell.acc.mix.as_ref().map_or(0, |a| a.games);
+                let want_mix = want_ec.max(want_cp);
+                for g in mix_done..want_mix {
+                    jobs.push(BayesGameJob {
+                        cell_key: cell_key.clone(),
+                        spec_idx: ti,
+                        players: p,
+                        target: task.target,
+                        kind: BayesMatchKind::Mix,
+                        game_idx: g,
+                        deal_idx: g / dup_len,
+                        is_move_first,
+                    });
+                }
+            }
+            let pol0_done = cell.var.pol0_turns.count;
+            for g in pol0_done..want_pol0 {
+                jobs.push(BayesGameJob {
+                    cell_key: cell_key.clone(),
+                    spec_idx: ti,
+                    players: p,
+                    target: task.target,
+                    kind: BayesMatchKind::PolProxy,
+                    game_idx: g,
+                    deal_idx: g,
+                    is_move_first,
+                });
+            }
+            touched_keys.push(cell_key);
         }
 
         for job in &jobs {
@@ -740,6 +1104,7 @@ impl BayesWorkerEngine {
                 });
         }
 
+        // Target-, player-count-, and turn-order-aware LPT scheduling so slowest stragglers start first.
         let est_leaves = |j: &BayesGameJob| -> u32 {
             let sims_per_turn: u32 = match j.kind {
                 BayesMatchKind::Ec => 72,
@@ -750,15 +1115,11 @@ impl BayesWorkerEngine {
                 },
                 BayesMatchKind::Sym => 32,
                 BayesMatchKind::Cp => 16,
+                BayesMatchKind::PolProxy => 1,
             };
-            let est_turns: u32 = match j.players {
-                2 => 34,
-                3 => 38,
-                4 => 40,
-                5 => 42,
-                _ => 44,
-            };
-            sims_per_turn * est_turns
+            let base_turns = (u32::from(j.target.max(6) as u16) * 2) + (j.players as u32 * 3);
+            let turn_order_mult = if j.is_move_first { 118 } else { 100 };
+            sims_per_turn * (base_turns * turn_order_mult / 100)
         };
         let mut order: Vec<usize> = (0..jobs.len()).collect();
         order.sort_by(|&ia, &ib| {
@@ -778,68 +1139,72 @@ impl BayesWorkerEngine {
                 .collect()
         };
 
-        self.server.reset_stats();
-        let t0 = Instant::now();
         let club_sym = self.club_sym;
         let exp0 = self.exp0;
         let clb0 = self.clb0;
         let pol0 = self.pol0;
-        let crn_decks = &self.crn_decks;
+        let owned_jobs: Vec<OwnedStreamJob> = sorted_jobs
+            .iter()
+            .map(|job| {
+                let p = job.players;
+                let agents: Vec<AsyncSeatAgent> = match job.kind {
+                    BayesMatchKind::Sym => vec![club_sym; p],
+                    BayesMatchKind::Ec => vec![exp0, clb0],
+                    BayesMatchKind::Cp => vec![clb0, pol0],
+                    BayesMatchKind::Mix => match p {
+                        3 => vec![exp0, clb0, pol0],
+                        4 => vec![exp0, clb0, clb0, pol0],
+                        5 => vec![exp0, clb0, clb0, pol0, pol0],
+                        _ => vec![exp0, clb0, pol0, exp0, clb0, pol0],
+                    },
+                    BayesMatchKind::PolProxy => vec![pol0; p],
+                };
+                OwnedStreamJob {
+                    ruleset: rulesets[job.spec_idx].clone(),
+                    players: p,
+                    target: job.target,
+                    game_idx: job.game_idx,
+                    deal_idx: job.deal_idx,
+                    kind: job.kind,
+                    deck: self.crn_decks.get(&(p, job.deal_idx)).cloned(),
+                    agents,
+                }
+            })
+            .collect();
 
-        let results: Vec<SingleGameStats> = if sorted_jobs.is_empty() {
-            Vec::new()
+        self.max_submitted_batch_id = batch_id;
+        let gs_before = self.server.stats();
+        let handle = if owned_jobs.is_empty() {
+            None
         } else {
-            self.server.run_jobs_batched(
-                &sorted_jobs,
-                self.workers,
-                self.fibers_per_bank,
-                |job, eval| {
-                    let rs = rulesets[job.spec_idx].clone();
-                    let p = job.players;
-                    let tgt = job.target;
-                    let g = job.game_idx;
-                    let deal_idx = job.deal_idx;
-                    let kind = job.kind;
-                    let label = kind.label();
-                    let collect_full = kind == BayesMatchKind::Sym;
-                    let deck = crn_decks.get(&(p, deal_idx)).cloned();
-                    let deal_override = if kind == BayesMatchKind::Sym {
-                        None
-                    } else {
-                        Some(deal_idx)
-                    };
-                    let agents: Vec<AsyncSeatAgent> = match kind {
-                        BayesMatchKind::Sym => vec![club_sym; p],
-                        BayesMatchKind::Ec => vec![exp0, clb0],
-                        BayesMatchKind::Cp => vec![clb0, pol0],
-                        BayesMatchKind::Mix => match p {
-                            3 => vec![exp0, clb0, pol0],
-                            4 => vec![exp0, clb0, clb0, pol0],
-                            5 => vec![exp0, clb0, clb0, pol0, pol0],
-                            _ => vec![exp0, clb0, pol0, exp0, clb0, pol0],
-                        },
-                    };
-                    async move {
-                        let mut stats = play_single_arena_game_async_ex(
-                            label,
-                            &agents,
-                            &eval,
-                            tgt,
-                            &rs,
-                            None,
-                            deck,
-                            g,
-                            deal_override,
-                            collect_full,
-                        )
-                        .await;
-                        if kind == BayesMatchKind::Mix && p == 6 {
-                            stats.permute_agents(&[0, 3, 1, 4, 2, 5]);
-                        }
-                        stats
-                    }
-                },
-            )
+            Some(self.pool.submit_batch(owned_jobs))
+        };
+
+        Ok(PendingBayesBatch {
+            batch_id,
+            started_at: Instant::now(),
+            leaves_before: gs_before.total_leaves,
+            dispatches_before: gs_before.total_dispatches,
+            touched_keys,
+            sorted_jobs,
+            handle,
+        })
+    }
+
+    pub fn finish_batch(&mut self, pending: PendingBayesBatch) -> WorkerResponse {
+        let PendingBayesBatch {
+            batch_id,
+            started_at,
+            leaves_before,
+            dispatches_before,
+            mut touched_keys,
+            sorted_jobs,
+            handle,
+        } = pending;
+
+        let results: Vec<SingleGameStats> = match handle {
+            Some(h) => h.join(),
+            None => Vec::new(),
         };
 
         let mut pairs: Vec<(BayesGameJob, SingleGameStats)> =
@@ -861,7 +1226,7 @@ impl BayesWorkerEngine {
             match job.kind {
                 BayesMatchKind::Sym => {
                     cell.acc.sym.push(res);
-                    cell.var.push_sym(res);
+                    cell.var.push_sym(job.deal_idx, res);
                 }
                 BayesMatchKind::Ec => {
                     cell.acc.ec.as_mut().expect("ec acc").push(res);
@@ -875,14 +1240,37 @@ impl BayesWorkerEngine {
                     cell.acc.mix.as_mut().expect("mix acc").push(res);
                     cell.var.push_mix(job.players, res);
                 }
+                BayesMatchKind::PolProxy => {
+                    cell.var.push_pol0(job.deal_idx, res);
+                }
             }
         }
 
-        let wall_sec = t0.elapsed().as_secs_f64();
-        let gs = self.server.stats();
-        let leaves_run = gs.total_leaves;
+        // Release in-flight cell locks for every key belonging to this completed batch
+        for k in &touched_keys {
+            self.in_flight_cells.remove(k);
+        }
+
+        let now = Instant::now();
+        // Use the non-overlapping window `[max(started_at, last_finish_at), now]` matching
+        // `leaves_delta` so overlapping pipelined batches report true steady-state throughput!
+        let window_start = self
+            .last_finish_at
+            .map_or(started_at, |prev| prev.max(started_at));
+        let wall_sec = now.duration_since(window_start).as_secs_f64();
+        self.last_finish_at = Some(now);
+        let gs_now = self.server.stats();
+        let leaves_delta = gs_now.total_leaves.saturating_sub(self.last_leaves_snapshot);
+        let dispatches_delta = gs_now
+            .total_dispatches
+            .saturating_sub(self.last_dispatches_snapshot);
+        self.last_leaves_snapshot = gs_now.total_leaves;
+        self.last_dispatches_snapshot = gs_now.total_dispatches;
+
+        let _ = (leaves_before, dispatches_before);
+        let leaves_run = leaves_delta;
         let evals_per_sec = (leaves_run as f64) / wall_sec.max(1e-6);
-        let avg_batch_size = (leaves_run as f64) / (gs.total_dispatches.max(1) as f64);
+        let avg_batch_size = (leaves_run as f64) / (dispatches_delta.max(1) as f64);
 
         self.state.last_batch_id = batch_id.max(self.state.last_batch_id);
         self.state.total_games_run += games_run as u64;

@@ -894,6 +894,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
             gumbel_noise: false,
             prune_policy_target: false,
             record_features: true,
+            fast_argmax_clinch: false,
         };
         let cfg_false = MctsConfig {
             record_features: false,
@@ -954,4 +955,108 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
             sess_false[actor].advance_after_action_meta(pm_f, r_f.chosen_action, &s_false);
         }
     }
+}
+
+#[test]
+fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
+    use labyrinth_ai::fast_net::FastNet;
+    use labyrinth_ai::mcts::{
+        MctsConfig, MctsSession, SessionPrevMeta, run_mcts_with_session,
+    };
+    use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
+    use labyrinth_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
+
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v9.laz")
+        .expect("read alphazero-generalist-v9.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v9.laz");
+
+    let mut rs = RulesetConfig::canonical();
+    rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    rs.hazard_move_mode = HazardMoveMode::Ricochet;
+    let mut state = create_game("clinch-parity-4p", 4, 18, rs, None).expect("valid game");
+
+    let base_cfg = MctsConfig {
+        simulations: 32,
+        determinizations: 1,
+        c_puct: 1.4,
+        fpu_reduction: 0.24,
+        dirichlet_alpha: 0.35,
+        dirichlet_eps: 0.0,
+        temperature: 0.0,
+        use_gumbel: true,
+        gumbel_top_k: 8,
+        gumbel_noise: false,
+        prune_policy_target: false,
+        record_features: false,
+        fast_argmax_clinch: false,
+    };
+    let clinch_cfg = MctsConfig {
+        fast_argmax_clinch: true,
+        ..base_cfg
+    };
+
+    let mut total_decisions = 0usize;
+    let mut exact_matches = 0usize;
+    let mut det2_checked = 0usize;
+    let mut rng_drive = 0x1234_5678u32;
+    let mut sessions: Vec<MctsSession> = (0..4).map(|_| MctsSession::new()).collect();
+
+    for step in 0..80 {
+        if matches!(state.phase, GamePhase::GameOver { .. }) {
+            break;
+        }
+        let actor = get_acting_player_index(&state).expect("actor") as usize;
+        let mut r1 = rng_drive;
+        let mut r2 = rng_drive;
+        let full = run_mcts_with_session(&state, &net, &base_cfg, &mut r1, None);
+        let clinched = run_mcts_with_session(&state, &net, &clinch_cfg, &mut r2, None);
+
+        if full.visit_policy.len() >= 2 {
+            total_decisions += 1;
+            if full.chosen_action == clinched.chosen_action {
+                exact_matches += 1;
+            }
+            // Verify blind-root / multi-determinization guard: dets=2 MUST match bit-for-bit!
+            if step % 15 == 0 {
+                let d2_full_cfg = MctsConfig {
+                    simulations: 16,
+                    determinizations: 2,
+                    fast_argmax_clinch: false,
+                    ..base_cfg
+                };
+                let d2_clinch_cfg = MctsConfig {
+                    fast_argmax_clinch: true,
+                    ..d2_full_cfg
+                };
+                let mut ra = rng_drive;
+                let mut rb = rng_drive;
+                let res_a = run_mcts_with_session(&state, &net, &d2_full_cfg, &mut ra, None);
+                let res_b = run_mcts_with_session(&state, &net, &d2_clinch_cfg, &mut rb, None);
+                assert_eq!(
+                    res_a.chosen_action, res_b.chosen_action,
+                    "fast_argmax_clinch must be strictly disabled when determinizations > 1"
+                );
+                assert_eq!(res_a.visit_policy, res_b.visit_policy);
+                det2_checked += 1;
+            }
+        }
+
+        // Advance with persistent session to exercise per-candidate water-filling reuse!
+        let mut rsess = rng_drive;
+        let sess_res =
+            run_mcts_with_session(&state, &net, &base_cfg, &mut rsess, Some(&mut sessions[actor]));
+        let pm = SessionPrevMeta::capture(&state);
+        apply_action_mut(&mut state, sess_res.chosen_action).expect("apply");
+        sessions[actor].advance_after_action_meta(pm, sess_res.chosen_action, &state);
+        rng_drive = rng_drive.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    }
+
+    assert!(total_decisions >= 30, "too few decisions checked: {total_decisions}");
+    assert!(det2_checked >= 2, "too few det=2 guards checked: {det2_checked}");
+    let match_rate = (exact_matches as f64) / (total_decisions as f64);
+    assert!(
+        match_rate >= 0.96,
+        "fast_argmax_clinch diverged too often: {exact_matches}/{total_decisions} ({:.1}%)",
+        match_rate * 100.0
+    );
 }
