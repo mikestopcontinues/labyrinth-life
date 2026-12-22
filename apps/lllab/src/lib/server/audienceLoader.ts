@@ -6,6 +6,17 @@ function asRecord(raw: unknown): Record<string, unknown> {
   return isRecord(raw) ? { ...raw } : {};
 }
 
+function pickFields(
+  obj: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (obj[f] !== undefined) out[f] = obj[f];
+  }
+  return out;
+}
+
 function pickSubRecord(
   obj: Record<string, unknown>,
   key: string,
@@ -13,15 +24,8 @@ function pickSubRecord(
 ): Record<string, unknown> | undefined {
   const val = obj[key];
   if (!isRecord(val)) return undefined;
-  const out: Record<string, unknown> = {};
-  let found = false;
-  for (const f of fields) {
-    if (val[f] !== undefined) {
-      out[f] = val[f];
-      found = true;
-    }
-  }
-  return found ? out : undefined;
+  const out = pickFields(val, fields);
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function projectIconCandidate(raw: unknown): Record<string, unknown> | null {
@@ -78,6 +82,171 @@ function projectIconPermutations(raw: Record<string, unknown>): Record<string, u
   };
 }
 
+const ROLE_AUDIT_ITEM_FIELDS = [
+  'deckRank',
+  'id',
+  'powers',
+  'flatName',
+  'printName',
+  'tier',
+  'minClearanceMm',
+  'wasInInitial18Clinic',
+  'iterateVotesOutOf4',
+  'deckComposite100',
+  'meanRaw10',
+  'meanPunch10',
+  'meanAppeal10',
+  'raw10',
+  'notes',
+  'ontology',
+  'worldLayer',
+  'register',
+  'humanDomain',
+  'comedicDevice',
+  'inhabitableAgency10',
+  'cahShock10',
+] as const;
+
+const SIMS_ROLE_ITEM_FIELDS = [
+  'deckRank',
+  'id',
+  'powers',
+  'flatName',
+  'printName',
+  'tier',
+  'minClearanceMm',
+  'wasInInitial18Clinic',
+  'iterateVotesOutOf4',
+  'deckComposite100',
+  'meanPunch10',
+  'meanAppeal10',
+  'raw10',
+] as const;
+
+const WRITERS_ROOM_OPTION_FIELDS = [
+  'optionNumber',
+  'isOriginal',
+  'isCoordinateAscentOptimal',
+  'isPriorSuggestion',
+  'priorSourceLabel',
+  'isUserCustom',
+  'mechanism',
+  'authorModel',
+  'flatName',
+  'printName',
+  'minClearanceMm',
+  'ontology',
+  'worldLayer',
+  'register',
+  'humanDomain',
+  'comedicDevice',
+  'inhabitableAgency10',
+  'cahShock10',
+  'composite100',
+  'deltaVsOriginal100',
+  'meanPunch10',
+  'meanAppeal10',
+  'raw10',
+  'notes',
+] as const;
+
+function projectIdOnlyArray(raw: unknown): { id: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string }[] = [];
+  for (const item of raw) {
+    if (isRecord(item) && typeof item.id === 'string') {
+      out.push({ id: item.id });
+    }
+  }
+  return out;
+}
+
+function projectRoleAuditForStudio(raw: Record<string, unknown>): Record<string, unknown> {
+  const rankedRaw = Array.isArray(raw.ranked120) ? raw.ranked120 : [];
+  const ranked120 = rankedRaw.filter(isRecord).map((r) => pickFields(r, ROLE_AUDIT_ITEM_FIELDS));
+  return {
+    generatedAt: raw.generatedAt,
+    summary: raw.summary,
+    tierCounts: raw.tierCounts,
+    ranked120,
+    newlySurfacedOutsideInitial18: projectIdOnlyArray(raw.newlySurfacedOutsideInitial18),
+    initial18VindicatedInFullDeck: projectIdOnlyArray(raw.initial18VindicatedInFullDeck),
+  };
+}
+
+function projectRoleAuditForSims(raw: Record<string, unknown>): Record<string, unknown> {
+  const rankedRaw = Array.isArray(raw.ranked120) ? raw.ranked120 : [];
+  const ranked120 = rankedRaw.filter(isRecord).map((r) => pickFields(r, SIMS_ROLE_ITEM_FIELDS));
+  return {
+    generatedAt: raw.generatedAt,
+    summary: raw.summary,
+    tierCounts: raw.tierCounts,
+    ranked120,
+  };
+}
+
+function trimCardOptions(
+  rawOptions: unknown,
+  recommendedOptionNumber: unknown,
+  maxNonPinned = 14,
+): Record<string, unknown>[] {
+  if (!Array.isArray(rawOptions)) return [];
+  const opts = rawOptions.filter(isRecord).map((o) => pickFields(o, WRITERS_ROOM_OPTION_FIELDS));
+  if (opts.length <= maxNonPinned + 2) return opts;
+
+  const pinned: Record<string, unknown>[] = [];
+  const rest: Record<string, unknown>[] = [];
+  for (const o of opts) {
+    const isPinned =
+      o.isOriginal === true ||
+      o.isUserCustom === true ||
+      o.isCoordinateAscentOptimal === true ||
+      (recommendedOptionNumber !== undefined && o.optionNumber === recommendedOptionNumber);
+    if (isPinned) pinned.push(o);
+    else rest.push(o);
+  }
+  rest.sort((a, b) => {
+    const sa = typeof a.composite100 === 'number' ? a.composite100 : -Infinity;
+    const sb = typeof b.composite100 === 'number' ? b.composite100 : -Infinity;
+    return sb - sa;
+  });
+  return [...pinned, ...rest.slice(0, maxNonPinned)];
+}
+
+function projectWritersRoomCard(raw: unknown): Record<string, unknown> | null {
+  if (!isRecord(raw)) return null;
+  const out = pickFields(raw, [
+    'id',
+    'deckRank',
+    'originalDeckComposite100',
+    'recommendedOptionNumber',
+    'bestNewComposite100',
+    'bestDeltaVsOriginal100',
+  ]);
+  out.options = trimCardOptions(raw.options, raw.recommendedOptionNumber, 14);
+  if (Array.isArray(raw.priorOptions) && raw.priorOptions.length > 0) {
+    out.priorOptions = trimCardOptions(raw.priorOptions, raw.recommendedOptionNumber, 6);
+  }
+  return out;
+}
+
+function projectWritersRoomForStudio(raw: Record<string, unknown>): Record<string, unknown> {
+  const cards = Array.isArray(raw.cards)
+    ? raw.cards.map(projectWritersRoomCard).filter((c): c is Record<string, unknown> => c !== null)
+    : [];
+  const priorClinicCards = Array.isArray(raw.priorClinicCards)
+    ? raw.priorClinicCards
+        .map(projectWritersRoomCard)
+        .filter((c): c is Record<string, unknown> => c !== null)
+    : [];
+  return {
+    generatedAt: raw.generatedAt,
+    cards,
+    priorClinicCards,
+    ...(raw.setOptimization !== undefined ? { setOptimization: raw.setOptimization } : {}),
+  };
+}
+
 async function loadAudienceFile(filename: string): Promise<{
   data: Record<string, unknown>;
   source: 'drop' | 'sims-worktree';
@@ -99,6 +268,20 @@ async function loadAudienceFile(filename: string): Promise<{
   return null;
 }
 
+export async function loadBacktestSummary(): Promise<{
+  pearsonR: number;
+  gamesEvaluated: number;
+} | null> {
+  const loaded = await loadAudienceFile('bgg-backtest-report.json');
+  const btRaw = loaded?.data.cohortMatrixValidation;
+  if (!isRecord(btRaw)) return null;
+  return {
+    pearsonR:
+      typeof btRaw.unseenCohortRatingPearsonR === 'number' ? btRaw.unseenCohortRatingPearsonR : 0,
+    gamesEvaluated: typeof btRaw.gamesEvaluated === 'number' ? btRaw.gamesEvaluated : 50,
+  };
+}
+
 export interface SimsBundle {
   readonly backtest: Record<string, unknown> | null;
   readonly avatarCohorts: Record<string, unknown> | null;
@@ -116,6 +299,26 @@ export interface SimsBundle {
     mtimeIso: string | null;
   }[];
 }
+
+let cachedRoleStudio: {
+  key: string;
+  value: {
+    audit: Record<string, unknown> | null;
+    auditSource: 'drop' | 'sims-worktree' | 'missing';
+    writersRoom: Record<string, unknown> | null;
+    writersRoomMtime: string | null;
+    setGradient: Record<string, unknown> | null;
+    workingBaselineAudit: Record<string, unknown> | null;
+  };
+} | null = null;
+
+let cachedIconStudio: {
+  key: string;
+  value: {
+    permutations: Record<string, unknown> | null;
+    permutationsMtime: string | null;
+  };
+} | null = null;
 
 export async function loadSimsBundle(): Promise<SimsBundle> {
   const files = [
@@ -147,7 +350,11 @@ export async function loadSimsBundle(): Promise<SimsBundle> {
   }[] = [];
 
   for (const e of entries) {
-    map.set(e.key, e.loaded?.data ?? null);
+    const val =
+      e.key === 'roleDeckAudit' && e.loaded
+        ? projectRoleAuditForSims(e.loaded.data)
+        : (e.loaded?.data ?? null);
+    map.set(e.key, val);
     sources.push({
       file: e.filename,
       source: e.loaded?.source ?? 'missing',
@@ -177,20 +384,40 @@ export async function loadRoleStudioData() {
     loadAudienceFile('deck-set-gradient-study.json'),
     loadAudienceFile('working-baseline-v1-audit.json'),
   ]);
-  return {
-    audit: audit?.data ?? null,
-    auditSource: audit?.source ?? 'missing',
-    writersRoom: writersRoom?.data ?? null,
+
+  const cacheKey = [
+    audit?.mtimeIso ?? 'none',
+    writersRoom?.mtimeIso ?? 'none',
+    setGradient?.mtimeIso ?? 'none',
+    workingBaselineAudit?.mtimeIso ?? 'none',
+  ].join('|');
+
+  if (cachedRoleStudio && cachedRoleStudio.key === cacheKey) {
+    return cachedRoleStudio.value;
+  }
+
+  const value = {
+    audit: audit ? projectRoleAuditForStudio(audit.data) : null,
+    auditSource: audit?.source ?? ('missing' as const),
+    writersRoom: writersRoom ? projectWritersRoomForStudio(writersRoom.data) : null,
     writersRoomMtime: writersRoom?.mtimeIso ?? null,
     setGradient: setGradient?.data ?? null,
     workingBaselineAudit: workingBaselineAudit?.data ?? null,
   };
+  cachedRoleStudio = { key: cacheKey, value };
+  return value;
 }
 
 export async function loadIconStudioData() {
   const permutations = await loadAudienceFile('icon-permutation-study.json');
-  return {
+  const cacheKey = permutations?.mtimeIso ?? 'none';
+  if (cachedIconStudio && cachedIconStudio.key === cacheKey) {
+    return cachedIconStudio.value;
+  }
+  const value = {
     permutations: permutations ? projectIconPermutations(permutations.data) : null,
     permutationsMtime: permutations?.mtimeIso ?? null,
   };
+  cachedIconStudio = { key: cacheKey, value };
+  return value;
 }

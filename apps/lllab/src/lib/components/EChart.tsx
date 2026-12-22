@@ -33,6 +33,7 @@ export function EChart(props: EChartProps) {
       let disposed = false;
       let instance: EChartsType | null = null;
       let ro: ResizeObserver | null = null;
+      let rafId = 0;
 
       void loadEChartsCore().then((echarts) => {
         if (disposed || !el.isConnected) return;
@@ -48,13 +49,18 @@ export function EChart(props: EChartProps) {
         setChart(instance);
 
         ro = new ResizeObserver(() => {
-          instance?.resize();
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            if (!disposed) instance?.resize();
+          });
         });
         ro.observe(el);
       });
 
       return () => {
         disposed = true;
+        if (rafId) cancelAnimationFrame(rafId);
         ro?.disconnect();
         instance?.dispose();
         setChart(null);

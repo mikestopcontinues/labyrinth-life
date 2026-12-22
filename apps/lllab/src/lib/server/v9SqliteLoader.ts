@@ -31,6 +31,12 @@ import {
 
 export const V9_SQLITE_FILENAME = 'v9-sweep.sqlite';
 export const MAX_UI_SUMMARY_RECORDS = 8_000;
+export const MAX_CLIENT_SUMMARY_RECORDS = 1_500;
+
+const EMPTY_CELLS: JointRecord['cells'] = [];
+const EMPTY_STRINGS: string[] = [];
+const EMPTY_COHORTS: JointRecord['audience']['cohorts'] = [];
+const EMPTY_POLL: JointRecord['audience']['poll'] = [];
 
 const MetaRowSchema = v.object({
   key: v.string(),
@@ -147,6 +153,8 @@ export interface LoadedV9SqliteSnapshot {
 
 let cachedDb: { path: string; ino: number; db: DatabaseSync } | null = null;
 let cachedSnapshot: LoadedV9SqliteSnapshot | null = null;
+let cachedRowVersion = '';
+const parsedRowCache = new Map<string, { sig: string; rec: JointRecord }>();
 
 function openReaderDb(dbPath: string): { db: DatabaseSync; ino: number } | null {
   let st: ReturnType<typeof statSync>;
@@ -217,12 +225,12 @@ function parseSummaryRow(row: RawSummaryRow): JointRecord {
     okAll: row.ok_all !== 0,
     ai,
     cellCount: 5,
-    cells: [],
+    cells: EMPTY_CELLS,
     audience: {
       ...audienceSummary,
-      frictions: [],
-      cohorts: [],
-      poll: [],
+      frictions: EMPTY_STRINGS,
+      cohorts: EMPTY_COHORTS,
+      poll: EMPTY_POLL,
     },
     jointScore: row.joint_score,
     jointScore5p: row.joint_score_5p,
@@ -334,9 +342,31 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
 
   const meta = new Map(metaRows.map((r) => [r.key, r.value]));
   const cqrModel = getLoadedCqrRuntimeModel();
-  const summaryRecords = summaryRows.map((row) =>
-    enrichRecordWithCqr(parseSummaryRow(row), cqrModel),
-  );
+  const cqrVersion = cqrModel ? `${cqrModel.corpusSize}:${cqrModel.cvPearsonR}` : 'none';
+  if (cachedRowVersion !== cqrVersion) {
+    parsedRowCache.clear();
+    cachedRowVersion = cqrVersion;
+  }
+
+  const summaryRecords: JointRecord[] = [];
+  const liveKeys = new Set<string>();
+  for (const row of summaryRows) {
+    liveKeys.add(row.key);
+    const sig = `${row.coherent}|${row.ok_all}|${row.joint_pareto_std}|${row.joint_score}|${row.joint_score_5p}|${row.tags_json}|${row.ai_json}|${row.audience_summary_json}|${row.bayes_json}`;
+    const hit = parsedRowCache.get(row.key);
+    if (hit && hit.sig === sig) {
+      summaryRecords.push(hit.rec);
+      continue;
+    }
+    const parsed = enrichRecordWithCqr(parseSummaryRow(row), cqrModel);
+    parsedRowCache.set(row.key, { sig, rec: parsed });
+    summaryRecords.push(parsed);
+  }
+  if (parsedRowCache.size > MAX_UI_SUMMARY_RECORDS * 2) {
+    for (const k of parsedRowCache.keys()) {
+      if (!liveKeys.has(k)) parsedRowCache.delete(k);
+    }
+  }
   const byKey = new Map(summaryRecords.map((r) => [r.key, r]));
 
   const bayesianRunRaw = meta.get('bayesianRunJson');

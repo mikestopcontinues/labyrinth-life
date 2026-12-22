@@ -88,6 +88,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
       };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
   });
+  const cohortById = createMemo(() => new Map(orderedCohorts().map((c) => [c.id, c])));
+  const orderedCohortIds = createMemo(() => orderedCohorts().map((c) => c.id));
   const confidence = createMemo(() => classifyConfidence(props.record));
   const isLowConf = createMemo(() => confidence() !== 'confident');
   const frictions = createMemo(() => props.detail?.frictions ?? props.record.audience.frictions);
@@ -567,31 +569,40 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 </span>
               </div>
               <div class={styles.cohorts}>
-                <For each={orderedCohorts()}>
-                  {(c) => {
-                    const w = Math.max(4, Math.min(100, ((c.bgg - 4.5) / 4.2) * 100));
+                <For each={orderedCohortIds()}>
+                  {(cohortId) => {
+                    const entry = createMemo(() => cohortById().get(cohortId));
                     return (
-                      <div class={styles.cohortRow}>
-                        <span class={styles.cohortName} title={c.meta.roleLabel}>
-                          {c.meta.shortName}
-                        </span>
-                        <div class={styles.cohortTrack}>
-                          <span
-                            class={cx(
-                              styles.cohortFill,
-                              c.meta.role === 'guardrail' && styles.isGuard,
-                            )}
-                            style={{ width: `${w}%` }}
-                          />
-                        </div>
-                        <span class={`num mono ${styles.cohortVal}`}>
-                          {c.bgg.toFixed(2)}
-                          <Show when={c.delta !== null && Math.abs(c.delta) >= 0.01}>
-                            {' '}
-                            <span class={dClass(c.delta)}>{formatSigned(c.delta!, 2)}</span>
-                          </Show>
-                        </span>
-                      </div>
+                      <Show when={entry()}>
+                        {(c) => {
+                          const w = () => Math.max(4, Math.min(100, ((c().bgg - 4.5) / 4.2) * 100));
+                          return (
+                            <div class={styles.cohortRow}>
+                              <span class={styles.cohortName} title={c().meta.roleLabel}>
+                                {c().meta.shortName}
+                              </span>
+                              <div class={styles.cohortTrack}>
+                                <span
+                                  class={cx(
+                                    styles.cohortFill,
+                                    c().meta.role === 'guardrail' && styles.isGuard,
+                                  )}
+                                  style={{ width: `${w()}%` }}
+                                />
+                              </div>
+                              <span class={`num mono ${styles.cohortVal}`}>
+                                {c().bgg.toFixed(2)}
+                                <Show when={c().delta !== null && Math.abs(c().delta!) >= 0.01}>
+                                  {' '}
+                                  <span class={dClass(c().delta)}>
+                                    {formatSigned(c().delta!, 2)}
+                                  </span>
+                                </Show>
+                              </span>
+                            </div>
+                          );
+                        }}
+                      </Show>
                     );
                   }}
                 </For>

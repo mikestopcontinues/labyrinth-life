@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SWEEP_CONFIG } from '~/lib/domain/sweep';
+import { selectUiSummaryRecords } from './jointLoader';
 import {
   fetchV9SqliteConfigDetails,
   fetchV9SqliteTunerNeighborhood,
@@ -305,6 +306,41 @@ describe('v9SqliteLoader (WAL reader + on-demand neighborhood)', () => {
       expect(hood.records.some((r) => r.key === key && r.bayes?.source === 'measured')).toBe(true);
       expect(hood.records.some((r) => r.key !== key && r.bayes?.source === 'surrogate')).toBe(true);
       expect(hood.details[key]?.cells).toHaveLength(1);
+    } finally {
+      writer.close();
+    }
+  });
+
+  it('bounds client summary records while preserving pinned keys, Pareto entries, and every board', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lllab-v9-select-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'v9-sweep.sqlite');
+    const { db: writer } = createFixtureDb(dbPath);
+    try {
+      const snap = loadV9SqliteSnapshot(dbPath)!;
+      const base = snap.summaryRecords[0]!;
+      const boards = ['open', 'pm18', 'pm9', 'pm0'] as const;
+      const many = Array.from({ length: 4_000 }, (_, i) => ({
+        ...base,
+        key: `k-${i}`,
+        id: `id-${i}`,
+        axes: { ...base.axes, board: boards[i % boards.length]! },
+        coherent: i % 5 !== 0,
+        okAll: i % 3 !== 0,
+        jointParetoStd: i < 12,
+      }));
+      const pinned = new Set(['k-3999', 'k-2500']);
+      const selected = selectUiSummaryRecords(many, pinned, 1_500);
+      expect(selected).toHaveLength(1_500);
+      const keySet = new Set(selected.map((r) => r.key));
+      expect(keySet.has('k-3999')).toBe(true);
+      expect(keySet.has('k-2500')).toBe(true);
+      for (let i = 0; i < 12; i++) {
+        expect(keySet.has(`k-${i}`)).toBe(true);
+      }
+      for (const b of boards) {
+        expect(selected.filter((r) => r.axes.board === b).length).toBeGreaterThanOrEqual(80);
+      }
     } finally {
       writer.close();
     }

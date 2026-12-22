@@ -273,6 +273,8 @@
 .roleCard {
   display: grid;
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 540px;
 }
 
 .roleCard.isQueued {

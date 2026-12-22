@@ -15,6 +15,8 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
   const cells = createMemo(() => props.detail?.cells ?? props.record.cells);
   const baseCells = createMemo(() => props.baselineDetail?.cells ?? props.baseline?.cells ?? []);
   const pollRows = createMemo(() => props.detail?.poll ?? props.record.audience.poll);
+  const pollByP = createMemo(() => new Map(pollRows().map((r) => [r.p, r])));
+  const playerCounts = createMemo(() => pollRows().map((r) => r.p));
   const cellByP = createMemo(() => new Map(cells().map((c) => [c.p, c])));
   const baseCellByP = createMemo(() => new Map(baseCells().map((c) => [c.p, c])));
 
@@ -28,59 +30,70 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
         <span class="num">AI</span>
       </div>
 
-      <For each={pollRows()}>
-        {(row) => {
-          const cell = () => cellByP().get(row.p);
-          const bcell = () => baseCellByP().get(row.p);
+      <For each={playerCounts()}>
+        {(p) => {
+          const row = createMemo(() => pollByP().get(p));
+          const cell = () => cellByP().get(p);
+          const bcell = () => baseCellByP().get(p);
           const delta = () => {
             const c = cell();
             const b = bcell();
             return c && b ? c.pm - b.pm : null;
           };
           return (
-            <div class={styles.pstripRow}>
-              <div class={styles.pId}>
-                <i
-                  class={styles.pSwatch}
-                  style={{ background: PLAYER_COUNT_COLORS[row.p] ?? 'var(--ink-muted)' }}
-                />
-                <span class="mono">{row.p}P</span>
-                <span class={styles.verdict}>{verdictLabel(row.verdict)}</span>
-              </div>
+            <Show when={row()}>
+              {(r) => (
+                <div class={styles.pstripRow}>
+                  <div class={styles.pId}>
+                    <i
+                      class={styles.pSwatch}
+                      style={{ background: PLAYER_COUNT_COLORS[p] ?? 'var(--ink-muted)' }}
+                    />
+                    <span class="mono">{p}P</span>
+                    <span class={styles.verdict}>{verdictLabel(r().verdict)}</span>
+                  </div>
 
-              <div
-                class={styles.pollBar}
-                role="img"
-                aria-label={`${row.p} players: ${row.best.toFixed(0)}% best, ${row.rec.toFixed(0)}% recommended, ${row.notRec.toFixed(0)}% not recommended`}
-                title={`Best ${row.best.toFixed(1)}% · Rec ${row.rec.toFixed(1)}% · Not Rec ${row.notRec.toFixed(1)}%`}
-              >
-                <span class={`${styles.seg} ${styles.segBest}`} style={{ width: `${row.best}%` }} />
-                <span class={`${styles.seg} ${styles.segRec}`} style={{ width: `${row.rec}%` }} />
-                <span
-                  class={`${styles.seg} ${styles.segNot}`}
-                  style={{ width: `${row.notRec}%` }}
-                />
-              </div>
+                  <div
+                    class={styles.pollBar}
+                    role="img"
+                    aria-label={`${p} players: ${r().best.toFixed(0)}% best, ${r().rec.toFixed(0)}% recommended, ${r().notRec.toFixed(0)}% not recommended`}
+                    title={`Best ${r().best.toFixed(1)}% · Rec ${r().rec.toFixed(1)}% · Not Rec ${r().notRec.toFixed(1)}%`}
+                  >
+                    <span
+                      class={`${styles.seg} ${styles.segBest}`}
+                      style={{ width: `${r().best}%` }}
+                    />
+                    <span
+                      class={`${styles.seg} ${styles.segRec}`}
+                      style={{ width: `${r().rec}%` }}
+                    />
+                    <span
+                      class={`${styles.seg} ${styles.segNot}`}
+                      style={{ width: `${r().notRec}%` }}
+                    />
+                  </div>
 
-              <span class={`num mono ${styles.small}`}>{row.min}m</span>
-              <span class={`num mono ${styles.small}`}>{row.waitSec}s</span>
-              <span class={`num mono ${styles.small}`}>
-                <Show when={cell()} fallback={<span class={styles.muted}>—</span>}>
-                  {(c) => (
-                    <>
-                      {c().pm.toFixed(1)}
-                      <Show when={delta() !== null && Math.abs(delta()!) >= 0.1}>
-                        {' '}
-                        <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
-                          ({delta()! > 0 ? '+' : '−'}
-                          {Math.abs(delta()!).toFixed(1)})
-                        </span>
-                      </Show>
-                    </>
-                  )}
-                </Show>
-              </span>
-            </div>
+                  <span class={`num mono ${styles.small}`}>{r().min}m</span>
+                  <span class={`num mono ${styles.small}`}>{r().waitSec}s</span>
+                  <span class={`num mono ${styles.small}`}>
+                    <Show when={cell()} fallback={<span class={styles.muted}>—</span>}>
+                      {(c) => (
+                        <>
+                          {c().pm.toFixed(1)}
+                          <Show when={delta() !== null && Math.abs(delta()!) >= 0.1}>
+                            {' '}
+                            <span class={delta()! > 0 ? 'delta-pos' : 'delta-neg'}>
+                              ({delta()! > 0 ? '+' : '−'}
+                              {Math.abs(delta()!).toFixed(1)})
+                            </span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </span>
+                </div>
+              )}
+            </Show>
           );
         }}
       </For>

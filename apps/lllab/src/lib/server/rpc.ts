@@ -13,6 +13,7 @@ import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/d
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
+  loadBacktestSummary,
   loadIconStudioData,
   loadRoleStudioData,
   loadSimsBundle,
@@ -30,7 +31,9 @@ import {
   loadConfigDetailsForEpoch,
   loadJointDataset,
   loadTunerNeighborhoodForEpoch,
+  selectUiSummaryRecords,
 } from '~/lib/server/jointLoader';
+import { MAX_CLIENT_SUMMARY_RECORDS } from '~/lib/server/v9SqliteLoader';
 import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
 import { loadSweepData, writeSweepConfig } from '~/lib/server/sweepLoader';
@@ -41,10 +44,10 @@ export async function fetchManifest() {
 
 export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
   const resolvedEpoch = epoch ?? undefined;
-  const [joint, loops, sims] = await Promise.all([
+  const [joint, loops, backtestSummary] = await Promise.all([
     loadJointDataset(resolvedEpoch),
     loadLoops(),
-    loadSimsBundle(),
+    loadBacktestSummary(),
   ]);
 
   if (!joint) {
@@ -108,21 +111,10 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
       .filter((r) => r.coherent && r.okAll)
       .toSorted((a, b) => b.jointScore - a.jointScore)[0] ?? null;
 
-  const btRaw = sims.backtest?.cohortMatrixValidation;
-  const bt =
-    btRaw !== null && typeof btRaw === 'object' && !Array.isArray(btRaw)
-      ? {
-          unseenCohortRatingPearsonR:
-            'unseenCohortRatingPearsonR' in btRaw &&
-            typeof btRaw.unseenCohortRatingPearsonR === 'number'
-              ? btRaw.unseenCohortRatingPearsonR
-              : undefined,
-          gamesEvaluated:
-            'gamesEvaluated' in btRaw && typeof btRaw.gamesEvaluated === 'number'
-              ? btRaw.gamesEvaluated
-              : undefined,
-        }
-      : undefined;
+  const pinnedKeys = new Set<string>(seedKeys);
+  for (const p of peaks) pinnedKeys.add(p.record.key);
+  if (topJoint) pinnedKeys.add(topJoint.key);
+  const uiRecords = selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS);
 
   const cqrRuntime = getLoadedCqrRuntimeModel();
   const cqrCalibrationSummary = cqrRuntime
@@ -160,13 +152,8 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
       topJointScore: topJoint?.jointScore ?? null,
       topJointLabel: topJoint?.label ?? null,
     },
-    backtestSummary: bt
-      ? {
-          pearsonR: bt.unseenCohortRatingPearsonR ?? 0,
-          gamesEvaluated: bt.gamesEvaluated ?? 50,
-        }
-      : null,
-    records,
+    backtestSummary,
+    records: uiRecords,
     frontier,
     peaks,
     initialDetails,
@@ -218,6 +205,7 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
   }
+  const uiRecords = selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS);
   return {
     ready: true as const,
     epoch: joint.epoch,
@@ -225,7 +213,7 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
     bayesianRun: joint.dataset.bayesianRun ?? null,
     model: joint.dataset.model ?? null,
     sourceFile: joint.sourceFile,
-    records,
+    records: uiRecords,
     initialDetails,
     activeSweepConfig: joint.activeSweepConfig ?? null,
     generatedAt: joint.dataset.generatedAt,

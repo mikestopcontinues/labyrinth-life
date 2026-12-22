@@ -35,18 +35,97 @@ export interface LoadedJointDataset {
   readonly activeSweepConfig?: SweepConfig | null;
 }
 
+const EMPTY_CELLS: JointRecord['cells'] = [];
+const EMPTY_STRINGS: string[] = [];
+const EMPTY_COHORTS: JointRecord['audience']['cohorts'] = [];
+const EMPTY_POLL: JointRecord['audience']['poll'] = [];
+
 export function stripRecordDetail(rec: JointRecord): JointRecord {
   return {
     ...rec,
     cellCount: rec.cells.length,
-    cells: [],
+    cells: EMPTY_CELLS,
     audience: {
       ...rec.audience,
-      frictions: [],
-      cohorts: [],
-      poll: [],
+      frictions: EMPTY_STRINGS,
+      cohorts: EMPTY_COHORTS,
+      poll: EMPTY_POLL,
     },
   };
+}
+
+/**
+ * Selects a bounded, stratified subset of summary records for SSR/RPC transport so
+ * `seroval` stays well under V8's argument-spread limit (`sent.push(...fresh)`) while
+ * preserving 100% of pinned anchors, Pareto frontier records, top passing configs across
+ * every board, and a representative scatter cloud of the remaining search space.
+ */
+export function selectUiSummaryRecords(
+  records: readonly JointRecord[],
+  pinnedKeys: ReadonlySet<string>,
+  maxRecords = 1_500,
+): JointRecord[] {
+  if (records.length <= maxRecords) return [...records];
+
+  const chosen = new Map<string, JointRecord>();
+  const add = (r: JointRecord) => {
+    if (!chosen.has(r.key) && chosen.size < maxRecords) {
+      chosen.set(r.key, r);
+    }
+  };
+
+  // 1. Always preserve pinned keys (frontier, top peaks, W3 baseline, topConfigKey) & Pareto flags
+  for (const r of records) {
+    if (pinnedKeys.has(r.key) || r.jointParetoStd) {
+      add(r);
+    }
+  }
+
+  // 2. Top passing configs per board so every board filter has crisp frontier + dense top band
+  const perBoardQuota = Math.max(80, Math.floor((maxRecords - chosen.size) / 6));
+  const boardCounts = new Map<string, number>();
+  for (const r of records) {
+    if (chosen.size >= maxRecords) break;
+    if (!r.coherent || !r.okAll) continue;
+    const b = r.axes.board;
+    const c = boardCounts.get(b) ?? 0;
+    if (c < perBoardQuota) {
+      add(r);
+      boardCounts.set(b, c + 1);
+    }
+  }
+
+  // 3. Evenly strided sample across remaining passing and excluded records for full scatter shape
+  const remainingPassing: JointRecord[] = [];
+  const remainingExcluded: JointRecord[] = [];
+  for (const r of records) {
+    if (chosen.has(r.key)) continue;
+    if (r.coherent && r.okAll) remainingPassing.push(r);
+    else remainingExcluded.push(r);
+  }
+
+  const remainingSlots = maxRecords - chosen.size;
+  if (remainingSlots > 0) {
+    const excludedQuota = Math.min(remainingExcluded.length, Math.floor(remainingSlots * 0.25));
+    const passingQuota = Math.min(remainingPassing.length, remainingSlots - excludedQuota);
+
+    if (passingQuota > 0) {
+      const step = Math.max(1, remainingPassing.length / passingQuota);
+      for (let i = 0; i < passingQuota; i++) {
+        const rec = remainingPassing[Math.min(remainingPassing.length - 1, Math.floor(i * step))];
+        if (rec) add(rec);
+      }
+    }
+    if (excludedQuota > 0) {
+      const step = Math.max(1, remainingExcluded.length / excludedQuota);
+      for (let i = 0; i < excludedQuota; i++) {
+        const rec = remainingExcluded[Math.min(remainingExcluded.length - 1, Math.floor(i * step))];
+        if (rec) add(rec);
+      }
+    }
+  }
+
+  return [...chosen.values()];
 }
 
 export function extractConfigDetail(rec: JointRecord): JointConfigDetail {
