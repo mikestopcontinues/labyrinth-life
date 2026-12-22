@@ -365,8 +365,12 @@ export function RulesetSentence(props: RulesetSentenceProps) {
           <span class={`eyebrow ${styles.rowTag}`}>Structure</span>
           <ClauseEditor axis="board" prefix="Board" />
           <ClauseEditor axis="turn_order" prefix="Turn" />
+          <ClauseEditor axis="move_steps" prefix="Steps" compact />
+          <ClauseEditor axis="power_use" prefix="Power" compact />
           <ClauseEditor axis="hazards" prefix="Hazards" compact />
           <ClauseEditor axis="void_rule" prefix="Void" />
+          <ClauseEditor axis="goal_swap" prefix="Swap" compact />
+          <ClauseEditor axis="fresh_hex" prefix="Fresh hex" compact />
           <ClauseEditor axis="hazard_move" prefix="Hit" />
         </div>
         <div class={styles.clauseRow}>

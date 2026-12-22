@@ -24,15 +24,22 @@ export function DialLadder(props: DialLadderProps) {
         : 1,
   );
 
+  const V10_OPTIONAL_AXES = new Set(['move_steps', 'power_use', 'fresh_hex', 'goal_swap']);
+
   const visibleRows = createMemo(() =>
-    props.rows.filter(
-      (row) =>
-        !(
-          row.axis === 'target_offset' &&
-          row.currentValue === 'opt' &&
-          !row.values.some((v) => !v.isCurrent && v.observed)
-        ),
-    ),
+    props.rows.filter((row) => {
+      if (
+        row.axis === 'target_offset' &&
+        row.currentValue === 'opt' &&
+        !row.values.some((v) => !v.isCurrent && v.observed)
+      ) {
+        return false;
+      }
+      if (V10_OPTIONAL_AXES.has(row.axis) && !row.values.some((v) => !v.isCurrent && v.observed)) {
+        return false;
+      }
+      return true;
+    }),
   );
 
   const extent = createMemo(() => {

@@ -155,6 +155,10 @@ const FeaturePlanSchema = v.object({
   cmds: v.array(v.string()),
   decks: v.array(v.string()),
   ladders: v.array(v.string()),
+  moveSteps: v.optional(v.array(v.string())),
+  powerUses: v.optional(v.array(v.string())),
+  freshHexes: v.optional(v.array(v.string())),
+  goalSwaps: v.optional(v.array(v.string())),
   useContTarget: v.boolean(),
   contTargetCenter: v.number(),
   contTargetScale: v.number(),
@@ -176,6 +180,7 @@ const BggGradEntrySchema = v.object({
   dead_ends: v.optional(v.number(), 0),
   voids: v.optional(v.number(), 0),
   skill_lift: v.optional(v.number(), 0),
+  scoring_rate: v.optional(v.number(), 0),
 });
 
 const BggGradByPJsonSchema = v.record(v.string(), BggGradEntrySchema);

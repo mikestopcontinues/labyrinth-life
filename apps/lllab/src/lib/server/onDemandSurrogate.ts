@@ -10,6 +10,10 @@ import type {
 } from '~/lib/domain/schemas';
 import {
   DEFAULT_TARGET_RANGE,
+  resolveSweepFreshHex,
+  resolveSweepGoalSwap,
+  resolveSweepMoveSteps,
+  resolveSweepPowerUse,
   resolveTargetRange,
   TARGET_RANGE_MAX_BOUND,
   TARGET_RANGE_MIN_BOUND,
@@ -44,6 +48,10 @@ export interface FeaturePlanSpec {
   readonly cmds: readonly string[];
   readonly decks: readonly string[];
   readonly ladders: readonly string[];
+  readonly moveSteps?: readonly string[];
+  readonly powerUses?: readonly string[];
+  readonly freshHexes?: readonly string[];
+  readonly goalSwaps?: readonly string[];
   readonly useContTarget: boolean;
   readonly contTargetCenter: number;
   readonly contTargetScale: number;
@@ -58,7 +66,7 @@ export interface FeaturePlanSpec {
 export const CANON_TARGET_BY_P: readonly number[] = [0, 0, 24, 20, 18, 16, 15];
 
 export interface SparseRow {
-  readonly idx: Uint8Array;
+  readonly idx: Uint16Array;
   readonly val: Float64Array;
 }
 
@@ -76,7 +84,7 @@ export type CellMetricKey =
   | 'mid_lift'
   | 'ru_margin'
   | 'unclamp_loss'
-  | 'dual_const'
+  | 'scoring_rate'
   | 'seat_skew_excess'
   | 'min_hp'
   | 'max_fizzle'
@@ -95,7 +103,8 @@ export type BggGradMetric =
   | 'max_fizzle'
   | 'dead_ends'
   | 'voids'
-  | 'skill_lift';
+  | 'skill_lift'
+  | 'scoring_rate';
 
 export interface SurrogateModelEntry {
   readonly players: number;
@@ -132,7 +141,7 @@ const METRIC_KEYS: readonly CellMetricKey[] = [
   'mid_lift',
   'ru_margin',
   'unclamp_loss',
-  'dual_const',
+  'scoring_rate',
   'seat_skew_excess',
   'min_hp',
   'max_fizzle',
@@ -157,7 +166,7 @@ const METRIC_BOUNDS: Record<CellMetricKey, readonly [number, number]> = {
   mid_lift: [0.5, 4.0],
   ru_margin: [0.0, 1.0],
   unclamp_loss: [0.0, 1.0],
-  dual_const: [0.0, 1.2],
+  scoring_rate: [0.0, 1.0],
   seat_skew_excess: [0.0, 0.5],
   min_hp: [0.0, 1.0],
   max_fizzle: [0.0, 1.0],
@@ -182,7 +191,7 @@ const METRIC_BASE_PRIOR_SD: Record<CellMetricKey, number> = {
   mid_lift: 0.25,
   ru_margin: 0.05,
   unclamp_loss: 0.04,
-  dual_const: 0.05,
+  scoring_rate: 0.06,
   seat_skew_excess: 0.04,
   min_hp: 0.08,
   max_fizzle: 0.025,
@@ -225,6 +234,32 @@ export function effectiveDeckExhaustion(deck?: string): string {
   return deck === 'no-reshuffle-sd' ? 'no-reshuffle-sd' : 'reshuffle';
 }
 
+export function effectiveMoveSteps(ms?: string): '5' | '6' | '7' {
+  if (ms === '6') return '6';
+  if (ms === '7') return '7';
+  return '5';
+}
+
+export function effectivePowerUse(pu?: string): 'mandatory' | 'optional' {
+  return pu === 'optional' ? 'optional' : 'mandatory';
+}
+
+export function effectiveFreshHex(fh?: string): 'off' | 'once-per-turn' | 'exclude-turn-start' {
+  if (fh === 'once-per-turn') return 'once-per-turn';
+  if (fh === 'exclude-turn-start') return 'exclude-turn-start';
+  return 'off';
+}
+
+export function effectiveGoalSwap(
+  voidRule: string,
+  gs?: string,
+): 'blind-top' | 'draw2-pick1' | 'crossroads3' {
+  if (voidRule !== 'optional-swap') return 'blind-top';
+  if (gs === 'draw2-pick1') return 'draw2-pick1';
+  if (gs === 'crossroads3') return 'crossroads3';
+  return 'blind-top';
+}
+
 function readAxisForInteraction(ax: ConfigAxes, axis: string): string {
   switch (axis) {
     case 'board':
@@ -249,6 +284,14 @@ function readAxisForInteraction(ax: ConfigAxes, axis: string): string {
       return ax.command;
     case 'deck_exhaustion':
       return effectiveDeckExhaustion(ax.deck_exhaustion);
+    case 'move_steps':
+      return effectiveMoveSteps(ax.move_steps);
+    case 'power_use':
+      return effectivePowerUse(ax.power_use);
+    case 'fresh_hex':
+      return effectiveFreshHex(ax.fresh_hex);
+    case 'goal_swap':
+      return effectiveGoalSwap(ax.void_rule, ax.goal_swap);
     default:
       return '';
   }
@@ -285,6 +328,10 @@ export function evalFeatureSparseForCell(
 
   const skKey = `${ax.sanctuary_slot}|${ax.sanctuary_mode}|${effectiveKnowHow(ax.sanctuary_slot, ax.know_how_override)}`;
   const deckKey = effectiveDeckExhaustion(ax.deck_exhaustion);
+  const msKey = effectiveMoveSteps(ax.move_steps);
+  const puKey = effectivePowerUse(ax.power_use);
+  const fhKey = effectiveFreshHex(ax.fresh_hex);
+  const gsKey = effectiveGoalSwap(ax.void_rule, ax.goal_swap);
 
   pushOneHot(spec.boards, ax.board);
   pushOneHot(spec.turns, ax.turn_order);
@@ -297,6 +344,10 @@ export function evalFeatureSparseForCell(
   pushOneHot(spec.decks, deckKey);
   // v2 has ladders: [], keep col advancement consistent if ever non-empty
   col += spec.ladders.length;
+  pushOneHot(spec.moveSteps ?? [], msKey);
+  pushOneHot(spec.powerUses ?? [], puKey);
+  pushOneHot(spec.freshHexes ?? [], fhKey);
+  pushOneHot(spec.goalSwaps ?? [], gsKey);
 
   const center =
     players >= 2 && players <= 6
@@ -348,7 +399,7 @@ export function evalFeatureSparseForCell(
   }
 
   return {
-    idx: Uint8Array.from(idxArr),
+    idx: Uint16Array.from(idxArr),
     val: Float64Array.from(valArr),
   };
 }
@@ -383,7 +434,7 @@ export function evalFeatureSparseAvg(
     }
   }
   return {
-    idx: Uint8Array.from(idxArr),
+    idx: Uint16Array.from(idxArr),
     val: Float64Array.from(valArr),
   };
 }
@@ -409,6 +460,10 @@ export function evalFeatureSparse(
 
   const skKey = `${ax.sanctuary_slot}|${ax.sanctuary_mode}|${effectiveKnowHow(ax.sanctuary_slot, ax.know_how_override)}`;
   const deckKey = effectiveDeckExhaustion(ax.deck_exhaustion);
+  const msKey = effectiveMoveSteps(ax.move_steps);
+  const puKey = effectivePowerUse(ax.power_use);
+  const fhKey = effectiveFreshHex(ax.fresh_hex);
+  const gsKey = effectiveGoalSwap(ax.void_rule, ax.goal_swap);
 
   pushOneHot(spec.boards, ax.board);
   pushOneHot(spec.turns, ax.turn_order);
@@ -420,6 +475,10 @@ export function evalFeatureSparse(
   pushOneHot(spec.cmds, ax.command);
   pushOneHot(spec.decks, deckKey);
   pushOneHot(spec.ladders, ladderId);
+  pushOneHot(spec.moveSteps ?? [], msKey);
+  pushOneHot(spec.powerUses ?? [], puKey);
+  pushOneHot(spec.freshHexes ?? [], fhKey);
+  pushOneHot(spec.goalSwaps ?? [], gsKey);
 
   if (spec.useContTarget) {
     const mt =
@@ -449,7 +508,7 @@ export function evalFeatureSparse(
   }
 
   return {
-    idx: Uint8Array.from(idxArr),
+    idx: Uint16Array.from(idxArr),
     val: Float64Array.from(valArr),
   };
 }
@@ -499,10 +558,11 @@ function predictModelMeanVar(
   model: SurrogateModelEntry | undefined,
   row: SparseRow,
   fallbackSd: number,
+  fallbackMean = 0,
 ): { mean: number; variance: number } {
   if (!model || model.nObs < 12 || !model.covUpper) {
     return {
-      mean: model?.grandMean ?? 0,
+      mean: model?.grandMean ?? fallbackMean,
       variance: fallbackSd * fallbackSd,
     };
   }
@@ -546,7 +606,12 @@ export function resolveAutoTargets(
   offset: number,
 ): Record<number, number> {
   const { mp, de, vp } = hazardPenalties(hazards);
-  const turnAdj = turnOrder === 'move-first' ? -2 : turnOrder === 'play-move-power' ? 0 : 1;
+  const turnAdj =
+    turnOrder === 'move-first'
+      ? -2
+      : turnOrder === 'play-move-power' || turnOrder === 'play-then-move'
+        ? 0
+        : 1;
   const hazAdj = (mp === 0 ? 2 : vp < 0 ? -1 : 0) + (de === 0 ? 1 : 0);
   const maxT = offset > 0 ? 20 : 18;
   const baseByP: Record<number, number> = { 2: 14, 3: 13, 4: 12, 5: 11, 6: 9 };
@@ -556,7 +621,7 @@ export function resolveAutoTargets(
     let velAdj = 0;
     if (turnOrder === 'move-first') velAdj = p === 6 ? 1 : p === 5 ? -1 : -2;
     else if (turnOrder === 'play-move-power') velAdj = p === 4 ? -1 : 0;
-    else velAdj = p === 6 ? 3 : 2;
+    else if (turnOrder === 'choice') velAdj = p === 6 ? 3 : 2;
     const baseT = clamp(v7t + velAdj, 7, 18);
     out[p] = clamp(baseT + offset, 7, maxT);
   }
@@ -586,6 +651,7 @@ export interface ParsedConfigKey {
   readonly ladderId: string;
   readonly targetsByP: Record<number, number>;
   readonly coherent: boolean;
+  readonly isV10Key?: boolean;
 }
 
 export function parseConfigKey(
@@ -593,7 +659,8 @@ export function parseConfigKey(
   sweepConfig: SweepConfig | null,
 ): ParsedConfigKey | null {
   const segs = key.split('|');
-  if (segs.length !== 12) return null;
+  if (segs.length !== 12 && segs.length !== 16) return null;
+  const isV10Key = segs.length === 16;
   const [
     board,
     turn_order,
@@ -606,8 +673,12 @@ export function parseConfigKey(
     command,
     know_how_override,
     deck_exhaustion,
-    targetSeg,
   ] = segs;
+  const moveStepsRaw = isV10Key ? segs[11] : undefined;
+  const powerUseRaw = isV10Key ? segs[12] : undefined;
+  const freshHexRaw = isV10Key ? segs[13] : undefined;
+  const goalSwapRaw = isV10Key ? segs[14] : undefined;
+  const targetSeg = isV10Key ? segs[15] : segs[11];
 
   if (!board || !turn_order || !hazards || !void_rule || !hazard_move || !luck || !command) {
     return null;
@@ -652,10 +723,27 @@ export function parseConfigKey(
     targetsByP = resolveAutoTargets(turn_order, hazards, targetOffset);
   }
 
+  const move_steps = effectiveMoveSteps(moveStepsRaw);
+  const power_use = effectivePowerUse(powerUseRaw);
+  const fresh_hex = effectiveFreshHex(freshHexRaw);
+  const goal_swap = effectiveGoalSwap(void_rule, goalSwapRaw);
+
   const rulesWeight =
-    (command === 'none' ? 3 : command.endsWith('3') ? 4 : 5) +
-    (sanctuary_slot === 'none' ? 0 : 1) +
-    (hazards === 'physical-only' ? 0 : 1);
+    (turn_order !== 'move-first' ? 1 : 0) +
+    (hazards !== 'canonical' ? 1 : 0) +
+    (void_rule !== 'auto-replace' ? 1 : 0) +
+    (hazard_move !== 'stop' ? 1 : 0) +
+    (luck !== 'replace-hand' ? 1 : 0) +
+    (sanctuary_slot && sanctuary_slot !== 'none' ? 1 : 0) +
+    (sanctuary_slot !== 'know-how' &&
+    (know_how_override === 'remove-and-draw' ||
+      (sanctuary_slot === 'deviance' && !know_how_override))
+      ? 1
+      : 0) +
+    (command !== 'canon5' ? 1 : 0) +
+    (deck_exhaustion === 'no-reshuffle-sd' ? 1 : 0) +
+    (fresh_hex !== 'off' ? 1 : 0) +
+    (void_rule === 'optional-swap' && goal_swap !== 'blind-top' ? 1 : 0);
 
   const axes: ConfigAxes = {
     board,
@@ -671,6 +759,10 @@ export function parseConfigKey(
     know_how_override: know_how_override || undefined,
     deck_exhaustion: deck_exhaustion || undefined,
     target_offset: targetOffset,
+    move_steps,
+    power_use,
+    fresh_hex,
+    goal_swap,
   };
 
   const coherent = !(void_rule === 'optional-swap' && ZERO_PT_VOID_HAZARDS.has(hazards));
@@ -682,10 +774,37 @@ export function parseConfigKey(
     ladderId,
     targetsByP,
     coherent,
+    isV10Key,
   };
 }
 
-function buildKeyFromAxes(ax: ConfigAxes, targetSeg: string): string {
+export function buildConfigKey(ax: ConfigAxes, targetSeg: string, useV10Format = true): string {
+  const ms = effectiveMoveSteps(ax.move_steps);
+  const pu = effectivePowerUse(ax.power_use);
+  const fh = effectiveFreshHex(ax.fresh_hex);
+  const gs = effectiveGoalSwap(ax.void_rule, ax.goal_swap);
+  const needsV10 =
+    useV10Format || ms !== '5' || pu !== 'mandatory' || fh !== 'off' || gs !== 'blind-top';
+  if (needsV10) {
+    return [
+      ax.board,
+      ax.turn_order,
+      ax.hazards,
+      ax.void_rule,
+      ax.hazard_move,
+      ax.luck,
+      ax.sanctuary_slot,
+      ax.sanctuary_mode,
+      ax.command,
+      ax.know_how_override || '',
+      ax.deck_exhaustion || '',
+      ms,
+      pu,
+      fh,
+      gs,
+      targetSeg,
+    ].join('|');
+  }
   return [
     ax.board,
     ax.turn_order,
@@ -704,7 +823,7 @@ function buildKeyFromAxes(ax: ConfigAxes, targetSeg: string): string {
 
 /**
  * Enumerates all valid active-sweep 1-edit neighbor keys around `originKey`
- * (matching `bayes_explorer.ts` sanctuary/know-how/deck canonicalization).
+ * (matching `bayes_surrogate.rs` sanctuary/know-how/deck/v10 canonicalization).
  */
 export function enumerateActiveOneEditKeys(
   originKey: string,
@@ -712,25 +831,43 @@ export function enumerateActiveOneEditKeys(
 ): string[] {
   const parsed = parseConfigKey(originKey, sweepConfig);
   if (!parsed || !sweepConfig) return [];
-  const { axes, targetSeg } = parsed;
+  const { axes, targetSeg, isV10Key } = parsed;
+  const useV10Format = Boolean(isV10Key);
   const out = new Set<string>();
   const add = (nextAx: ConfigAxes, nextTargetSeg = targetSeg) => {
-    const k = buildKeyFromAxes(nextAx, nextTargetSeg);
+    const k = buildConfigKey(nextAx, nextTargetSeg, useV10Format);
     if (k !== originKey) out.add(k);
   };
 
   const defaultMode = sweepConfig.axes.sanctuary_mode[0] ?? 'perim-only';
   const defaultKh = sweepConfig.axes.know_how_override[0] ?? 'remove-only';
+  const sweepMoveSteps = resolveSweepMoveSteps(sweepConfig.axes);
+  const sweepPowerUse = resolveSweepPowerUse(sweepConfig.axes);
+  const sweepFreshHex = resolveSweepFreshHex(sweepConfig.axes);
+  const sweepGoalSwap = resolveSweepGoalSwap(sweepConfig.axes);
 
   for (const board of sweepConfig.axes.board) add({ ...axes, board });
   for (const turn_order of sweepConfig.axes.turn_order) add({ ...axes, turn_order });
   for (const hazards of sweepConfig.axes.hazards) add({ ...axes, hazards });
-  for (const void_rule of sweepConfig.axes.void_rule) add({ ...axes, void_rule });
+  for (const void_rule of sweepConfig.axes.void_rule) {
+    add({
+      ...axes,
+      void_rule,
+      goal_swap:
+        void_rule === 'optional-swap' ? effectiveGoalSwap(void_rule, axes.goal_swap) : 'blind-top',
+    });
+  }
   for (const hazard_move of sweepConfig.axes.hazard_move) add({ ...axes, hazard_move });
   for (const luck of sweepConfig.axes.luck) add({ ...axes, luck });
   for (const command of sweepConfig.axes.command) add({ ...axes, command });
   for (const deck of sweepConfig.axes.deck_exhaustion) {
     add({ ...axes, deck_exhaustion: deck === 'reshuffle' ? undefined : deck });
+  }
+  for (const move_steps of sweepMoveSteps) add({ ...axes, move_steps });
+  for (const power_use of sweepPowerUse) add({ ...axes, power_use });
+  for (const fresh_hex of sweepFreshHex) add({ ...axes, fresh_hex });
+  if (axes.void_rule === 'optional-swap') {
+    for (const goal_swap of sweepGoalSwap) add({ ...axes, goal_swap });
   }
 
   for (const slot of sweepConfig.axes.sanctuary_slot) {
@@ -792,8 +929,18 @@ function scoreCellAi(
   m: Record<CellMetricKey, number>,
   players: number,
 ): { pm: number; sk: number; pc: number; ar: number; fr: number; ok: boolean } {
-  const sEc = clamp((m.exp_minus_clb - 0.08) / 0.42, 0, 1);
-  const sCp = clamp((m.clb_minus_pol - 0.12) / 0.48, 0, 1);
+  const [ecSpan, cpSpan] =
+    players === 2
+      ? [0.42, 0.48]
+      : players === 3
+        ? [0.38, 0.44]
+        : players === 4
+          ? [0.32, 0.38]
+          : players === 5
+            ? [0.28, 0.34]
+            : [0.24, 0.3];
+  const sEc = clamp((m.exp_minus_clb - 0.08) / ecSpan, 0, 1);
+  const sCp = clamp((m.clb_minus_pol - 0.12) / cpSpan, 0, 1);
   const sKl = band(m.kl, 0.08, 0.55, 0.15);
   const sQs = band(m.q_spread * players * 0.5, 0.025, 0.25, 0.025);
   const sk = clamp(sEc * 35 + sCp * 25 + sKl * 20 + sQs * 20, 0, 100);
@@ -822,9 +969,9 @@ function scoreCellAi(
   const sMid = band(m.mid_lift, 1.3, 2.3, 0.7);
   const sRu = clamp(1 - Math.max(0, m.ru_margin - 0.22) / 0.3, 0, 1);
   const sLoss = clamp(1 - Math.max(0, m.unclamp_loss - 0.32) / 0.35, 0, 1);
-  const sDual = clamp(m.dual_const - 0.2, 0, 0.55) / 0.55;
+  const sScoreRate = clamp((m.scoring_rate - 0.35) / 0.3, 0, 1);
   const ar = clamp(
-    sLate * 22 + sClose * 20 + sMid * 18 + sRu * 15 + sLoss * 15 + sDual * 10,
+    sLate * 22 + sClose * 20 + sMid * 18 + sRu * 15 + sLoss * 15 + sScoreRate * 10,
     0,
     100,
   );
@@ -898,7 +1045,10 @@ function predictPoll(
 ): { poll: PollEntry[]; bestAt: string; sweetMaxP: number } {
   const isChoiceTurn = ax.turn_order === 'choice';
   const isPlaymat = ax.board !== 'open';
-  const isActiveCmd = ax.command.startsWith('canon') || ax.command.startsWith('pos');
+  const isActiveCmd =
+    ax.command.startsWith('canon') ||
+    ax.command.startsWith('pos') ||
+    ax.command.startsWith('hijack');
   const baseSecPerTurn = (isChoiceTurn ? 31 : 26) + (isPlaymat ? -1.5 : 0);
 
   const poll: PollEntry[] = PLAYERS.map((pCount) => {
@@ -988,7 +1138,7 @@ function emptyMetricRecord(): Record<CellMetricKey, number> {
     mid_lift: 0,
     ru_margin: 0,
     unclamp_loss: 0,
-    dual_const: 0,
+    scoring_rate: 0.48,
     seat_skew_excess: 0,
     min_hp: 0,
     max_fizzle: 0,
@@ -1008,11 +1158,24 @@ function buildConfigLabel(parsed: ParsedConfigKey): string {
       : `Sanc:${axes.sanctuary_slot}/${axes.sanctuary_mode}`;
   const kh = axes.know_how_override ? ` · KH:${axes.know_how_override}` : '';
   const deck = axes.deck_exhaustion ? ` · ${axes.deck_exhaustion}` : '';
+  const effMs = effectiveMoveSteps(axes.move_steps);
+  const effPu = effectivePowerUse(axes.power_use);
+  const effFh = effectiveFreshHex(axes.fresh_hex);
+  const effGs = effectiveGoalSwap(axes.void_rule, axes.goal_swap);
+  const v10Extras = [
+    effMs !== '5' ? `${effMs}st` : '',
+    effPu === 'optional' ? 'opt-pow' : '',
+    effFh !== 'off' ? effFh : '',
+    axes.void_rule === 'optional-swap' && effGs !== 'blind-top' ? effGs : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const v10Seg = v10Extras ? ` · ${v10Extras}` : '';
   const tStr =
     targetSeg === 'opt'
       ? `· T* ${targetsByP[2]}/${targetsByP[3]}/${targetsByP[4]}/${targetsByP[5]}/${targetsByP[6]}`
       : `[2p${targetsByP[2]}-3p${targetsByP[3]}-4p${targetsByP[4]}-5p${targetsByP[5]}-6p${targetsByP[6]}]`;
-  return `${axes.board} · ${axes.turn_order} · ${axes.hazards} · ${axes.void_rule} · ${axes.hazard_move} · Luck:${axes.luck} · ${sanc}${kh} · Cmd:${axes.command}${deck} ${tStr}`;
+  return `${axes.board} · ${axes.turn_order} · ${axes.hazards} · ${axes.void_rule} · ${axes.hazard_move} · Luck:${axes.luck} · ${sanc}${kh} · Cmd:${axes.command}${deck}${v10Seg} ${tStr}`;
 }
 
 function curvePointUtility(pt: TargetCurvePoint): number {
@@ -1146,7 +1309,8 @@ export function synthesizeTargetCurvesAndOpt(
   );
 
   // Strip trailing target segment so CRN noise depends solely on (ruleOnlyKey, p)
-  const ruleOnlyKey = seedKey.split('|').slice(0, 11).join('|');
+  const keyParts = seedKey.split('|');
+  const ruleOnlyKey = keyParts.slice(0, Math.max(0, keyParts.length - 1)).join('|');
   const S = 24;
   const M = METRIC_KEYS.length;
   const curvesByIdx: TargetCurvePoint[][] = [];
@@ -1172,6 +1336,7 @@ export function synthesizeTargetCurvesAndOpt(
         ctx.models.get(modelMapKey(p, mk)),
         canonRow,
         METRIC_BASE_PRIOR_SD[mk],
+        mk === 'scoring_rate' ? 0.48 : 0,
       );
       canonMean[mk] = clamp(pr.mean, lo, hi);
     }
@@ -1187,6 +1352,7 @@ export function synthesizeTargetCurvesAndOpt(
           ctx.models.get(modelMapKey(p, mk)),
           row,
           METRIC_BASE_PRIOR_SD[mk],
+          mk === 'scoring_rate' ? 0.48 : 0,
         );
         postMean[mk] = clamp(pr.mean, lo, hi);
         postSd[mk] = Math.sqrt(pr.variance);
@@ -1227,7 +1393,8 @@ export function synthesizeTargetCurvesAndOpt(
           (gP.max_fizzle ?? 0) * (postMean.max_fizzle - canonMean.max_fizzle) +
           (gP.dead_ends ?? 0) * (postMean.dead_ends - canonMean.dead_ends) +
           (gP.voids ?? 0) * (postMean.voids - canonMean.voids) +
-          (gP.skill_lift ?? 0) * dLift;
+          (gP.skill_lift ?? 0) * dLift +
+          (gP.scoring_rate ?? 0) * (postMean.scoring_rate - canonMean.scoring_rate);
       }
       const bggAtT = clamp(baseCoalition + bggDelta, 3.0, 9.5);
       const bggNorm = clamp((bggAtT - 3.0) * 20, 0, 100);
@@ -1340,7 +1507,12 @@ export function scoreConfigOnDemand(
     for (const mk of METRIC_KEYS) {
       const [lo, hi] = METRIC_BOUNDS[mk];
       const model = ctx.models.get(modelMapKey(p, mk));
-      const pr = predictModelMeanVar(model, row, METRIC_BASE_PRIOR_SD[mk]);
+      const pr = predictModelMeanVar(
+        model,
+        row,
+        METRIC_BASE_PRIOR_SD[mk],
+        mk === 'scoring_rate' ? 0.48 : 0,
+      );
       postMean[mk] = clamp(pr.mean, lo, hi);
       postSd[mk] = Math.sqrt(pr.variance);
     }
@@ -1374,7 +1546,8 @@ export function scoreConfigOnDemand(
           (gP.max_fizzle ?? 0) * (tmp.max_fizzle - postMean.max_fizzle) +
           (gP.dead_ends ?? 0) * (tmp.dead_ends - postMean.dead_ends) +
           (gP.voids ?? 0) * (tmp.voids - postMean.voids) +
-          (gP.skill_lift ?? 0) * dLift;
+          (gP.skill_lift ?? 0) * dLift +
+          (gP.scoring_rate ?? 0) * (tmp.scoring_rate - postMean.scoring_rate);
       }
     }
     pmDrawsByP.set(p, pmDraws);

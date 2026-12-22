@@ -39,8 +39,12 @@ export interface AxisDescriptor {
 export type EditableAxisKey =
   | 'board'
   | 'turn_order'
+  | 'move_steps'
+  | 'power_use'
   | 'hazards'
   | 'void_rule'
+  | 'goal_swap'
+  | 'fresh_hex'
   | 'hazard_move'
   | 'luck'
   | 'sanctuary_slot'
@@ -66,6 +70,20 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     description: 'Whether players pick phase order each turn or follow a fixed sequence.',
   },
   {
+    key: 'move_steps',
+    label: 'Move steps',
+    shortLabel: 'Steps',
+    group: 'structure',
+    description: 'Base steps per Move action (and Gusto move steps): 5, 6, or 7.',
+  },
+  {
+    key: 'power_use',
+    label: 'Power activation',
+    shortLabel: 'Power',
+    group: 'structure',
+    description: 'Whether activating a power each turn is mandatory or optional (may decline).',
+  },
+  {
     key: 'hazards',
     label: 'Hazard penalties',
     shortLabel: 'Hazards',
@@ -78,6 +96,22 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     shortLabel: 'Void',
     group: 'hazards',
     description: 'Forced goal replacement vs. optional swap when landing in a Void.',
+  },
+  {
+    key: 'goal_swap',
+    label: 'Void goal draw',
+    shortLabel: 'Goal swap',
+    group: 'hazards',
+    description:
+      'Under optional goal swap: blind top card, draw 2 pick 1, or Crossroads (pick 1 of 3).',
+  },
+  {
+    key: 'fresh_hex',
+    label: 'Fresh-hex scoring',
+    shortLabel: 'Fresh hex',
+    group: 'hazards',
+    description:
+      'Whether each hex can score repeatedly, once per turn, or excluding your turn-start tile.',
   },
   {
     key: 'hazard_move',
@@ -153,6 +187,16 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     choice: 'Choice per turn',
     'move-first': 'Move first',
     'play-move-power': 'Play · Move · Power',
+    'play-then-move': 'Play · Power · Move',
+  },
+  move_steps: {
+    '5': '5 steps',
+    '6': '6 steps',
+    '7': '7 steps',
+  },
+  power_use: {
+    mandatory: 'mandatory',
+    optional: 'optional (may decline)',
   },
   hazards: {
     'physical-only': 'Physical-only (0/−1/−1)',
@@ -168,6 +212,16 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'auto-replace': 'auto-replace goal',
     'optional-swap': 'optional goal swap',
   },
+  goal_swap: {
+    'blind-top': 'blind top (1 card)',
+    'draw2-pick1': 'draw 2, pick 1',
+    crossroads3: 'Crossroads (pick 1 of 3)',
+  },
+  fresh_hex: {
+    off: 'off (re-score allowed)',
+    'once-per-turn': 'once per turn',
+    'exclude-turn-start': 'exclude turn-start hex',
+  },
   hazard_move: {
     stop: 'stop on hazard',
     ricochet: 'ricochet',
@@ -177,6 +231,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'replace-hand': 'replace hand',
     'draw2-keep3': 'draw 2, keep 3',
     'draw3-keep3': 'draw 3, keep 3',
+    'top-deck-power': 'top-deck power',
   },
   sanctuary_slot: {
     none: 'none',
@@ -200,6 +255,8 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     target3: 'target picks (3)',
     'target-pos5': 'target positional (5)',
     'target-pos3': 'target positional (3)',
+    hijack4: 'hijack walk (4)',
+    hijack3: 'hijack walk (3)',
   },
   know_how_override: {
     default: 'standard',
@@ -222,8 +279,12 @@ export const BOARD_OPTIONS: readonly { readonly value: string; readonly label: s
 export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> = {
   board: Object.keys(VALUE_LABELS.board!),
   turn_order: Object.keys(VALUE_LABELS.turn_order!),
+  move_steps: Object.keys(VALUE_LABELS.move_steps!),
+  power_use: Object.keys(VALUE_LABELS.power_use!),
   hazards: Object.keys(VALUE_LABELS.hazards!),
   void_rule: Object.keys(VALUE_LABELS.void_rule!),
+  goal_swap: Object.keys(VALUE_LABELS.goal_swap!),
+  fresh_hex: Object.keys(VALUE_LABELS.fresh_hex!),
   hazard_move: Object.keys(VALUE_LABELS.hazard_move!),
   luck: Object.keys(VALUE_LABELS.luck!),
   sanctuary_slot: Object.keys(VALUE_LABELS.sanctuary_slot!),
@@ -248,10 +309,23 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?
       return axes.board;
     case 'turn_order':
       return axes.turn_order;
+    case 'move_steps':
+      return axes.move_steps === '6' || axes.move_steps === '7' ? axes.move_steps : '5';
+    case 'power_use':
+      return axes.power_use === 'optional' ? 'optional' : 'mandatory';
     case 'hazards':
       return axes.hazards;
     case 'void_rule':
       return axes.void_rule;
+    case 'goal_swap':
+      if (axes.void_rule !== 'optional-swap') return 'blind-top';
+      return axes.goal_swap === 'draw2-pick1' || axes.goal_swap === 'crossroads3'
+        ? axes.goal_swap
+        : 'blind-top';
+    case 'fresh_hex':
+      return axes.fresh_hex === 'once-per-turn' || axes.fresh_hex === 'exclude-turn-start'
+        ? axes.fresh_hex
+        : 'off';
     case 'hazard_move':
       return axes.hazard_move;
     case 'luck':
@@ -342,6 +416,18 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
     return short[raw] ?? raw;
   }
   if (key === 'board') return raw === 'open' ? 'Open' : raw.toUpperCase();
+  if (key === 'move_steps') return `${raw} steps`;
+  if (key === 'power_use') return raw === 'optional' ? 'opt-power' : 'mandatory';
+  if (key === 'fresh_hex') {
+    if (raw === 'once-per-turn') return 'fresh-hex';
+    if (raw === 'exclude-turn-start') return 'no-start-hex';
+    return 'off';
+  }
+  if (key === 'goal_swap') {
+    if (raw === 'draw2-pick1') return 'swap 2→1';
+    if (raw === 'crossroads3') return 'swap 3→1';
+    return 'blind-top';
+  }
   if (key === 'hazard_move') {
     return raw === 'ricochet-walls-stop-void' ? 'wall-bounce' : raw;
   }

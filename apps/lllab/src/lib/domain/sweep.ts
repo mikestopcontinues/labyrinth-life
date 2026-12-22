@@ -2,7 +2,14 @@ import * as v from 'valibot';
 import { POWER_HUES } from './ruleset';
 
 export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9', 'pm0'] as const;
-export const SWEEP_TURN_ORDER_VALUES = ['choice', 'move-first', 'play-move-power'] as const;
+export const SWEEP_TURN_ORDER_VALUES = [
+  'choice',
+  'move-first',
+  'play-move-power',
+  'play-then-move',
+] as const;
+export const SWEEP_MOVE_STEPS_VALUES = ['5', '6', '7'] as const;
+export const SWEEP_POWER_USE_VALUES = ['mandatory', 'optional'] as const;
 export const SWEEP_HAZARD_VALUES = [
   'physical-only',
   'canonical',
@@ -14,8 +21,15 @@ export const SWEEP_HAZARD_VALUES = [
   'zero-stakes',
 ] as const;
 export const SWEEP_VOID_RULE_VALUES = ['optional-swap', 'auto-replace'] as const;
+export const SWEEP_GOAL_SWAP_VALUES = ['blind-top', 'draw2-pick1', 'crossroads3'] as const;
+export const SWEEP_FRESH_HEX_VALUES = ['off', 'once-per-turn', 'exclude-turn-start'] as const;
 export const SWEEP_HAZARD_MOVE_VALUES = ['stop', 'ricochet-walls-stop-void', 'ricochet'] as const;
-export const SWEEP_LUCK_VALUES = ['draw3-keep3', 'draw2-keep3', 'replace-hand'] as const;
+export const SWEEP_LUCK_VALUES = [
+  'draw3-keep3',
+  'draw2-keep3',
+  'replace-hand',
+  'top-deck-power',
+] as const;
 export const SWEEP_SANCTUARY_SLOT_VALUES = ['none', 'know-how', 'deviance'] as const;
 export const SWEEP_SANCTUARY_MODE_VALUES = [
   'perim-only',
@@ -34,6 +48,8 @@ export const SWEEP_COMMAND_VALUES = [
   'pos3',
   'target3',
   'target-pos3',
+  'hijack4',
+  'hijack3',
 ] as const;
 export const SWEEP_DECK_EXHAUSTION_VALUES = ['reshuffle', 'no-reshuffle-sd'] as const;
 
@@ -108,9 +124,29 @@ export const SweepAxesSchema = v.object({
   command: v.pipe(v.array(v.picklist(SWEEP_COMMAND_VALUES)), v.minLength(1)),
   deck_exhaustion: v.pipe(v.array(v.picklist(SWEEP_DECK_EXHAUSTION_VALUES)), v.minLength(1)),
   target_ladders: v.optional(v.array(v.string())),
+  move_steps: v.optional(v.array(v.picklist(SWEEP_MOVE_STEPS_VALUES))),
+  power_use: v.optional(v.array(v.picklist(SWEEP_POWER_USE_VALUES))),
+  fresh_hex: v.optional(v.array(v.picklist(SWEEP_FRESH_HEX_VALUES))),
+  goal_swap: v.optional(v.array(v.picklist(SWEEP_GOAL_SWAP_VALUES))),
 });
 
 export type SweepAxes = v.InferOutput<typeof SweepAxesSchema>;
+
+export function resolveSweepMoveSteps(axes: Pick<SweepAxes, 'move_steps'>): readonly string[] {
+  return axes.move_steps && axes.move_steps.length > 0 ? axes.move_steps : ['5'];
+}
+
+export function resolveSweepPowerUse(axes: Pick<SweepAxes, 'power_use'>): readonly string[] {
+  return axes.power_use && axes.power_use.length > 0 ? axes.power_use : ['mandatory'];
+}
+
+export function resolveSweepFreshHex(axes: Pick<SweepAxes, 'fresh_hex'>): readonly string[] {
+  return axes.fresh_hex && axes.fresh_hex.length > 0 ? axes.fresh_hex : ['off'];
+}
+
+export function resolveSweepGoalSwap(axes: Pick<SweepAxes, 'goal_swap'>): readonly string[] {
+  return axes.goal_swap && axes.goal_swap.length > 0 ? axes.goal_swap : ['blind-top'];
+}
 
 export const SweepSamplerSchema = v.object({
   maxCellN: v.pipe(v.number(), v.integer(), v.minValue(12), v.maxValue(360)),
@@ -234,6 +270,10 @@ export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
     know_how_override: ['remove-only', 'remove-and-draw'],
     command: ['target5', 'pos5', 'canon5'],
     deck_exhaustion: ['reshuffle'],
+    move_steps: ['5'],
+    power_use: ['mandatory'],
+    fresh_hex: ['off'],
+    goal_swap: ['blind-top'],
   },
   targetRange: { ...DEFAULT_TARGET_RANGE },
   constraints: {
@@ -289,6 +329,30 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       { value: 'choice', label: 'Choice per turn', hint: 'pick Play / Move / Power order' },
       { value: 'move-first', label: 'Move first', hint: 'fixed Move → Play → Power' },
       { value: 'play-move-power', label: 'Play · Move · Power', hint: 'classic fixed sequence' },
+      { value: 'play-then-move', label: 'Play · Power · Move', hint: 'fixed Play → Power → Move' },
+    ],
+  },
+  {
+    key: 'move_steps',
+    group: 'structure',
+    label: 'Move Steps',
+    description: 'Steps per Move action (also sets Gusto movement steps).',
+    coreValues: ['5'],
+    options: [
+      { value: '5', label: '5 steps', hint: 'canonical base movement' },
+      { value: '6', label: '6 steps', hint: 'wider board reach' },
+      { value: '7', label: '7 steps', hint: 'long sprint reach' },
+    ],
+  },
+  {
+    key: 'power_use',
+    group: 'structure',
+    label: 'Power Activation',
+    description: 'Whether activating a card power each turn is mandatory or optional.',
+    coreValues: ['mandatory'],
+    options: [
+      { value: 'mandatory', label: 'Mandatory', hint: 'must use an active power when legal' },
+      { value: 'optional', label: 'Optional', hint: 'may decline power (DeclinePower)' },
     ],
   },
   {
@@ -317,6 +381,35 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     options: [
       { value: 'optional-swap', label: 'Optional goal swap', hint: 'choose whether to cycle goal' },
       { value: 'auto-replace', label: 'Auto-replace goal', hint: 'always draw a fresh goal' },
+    ],
+  },
+  {
+    key: 'goal_swap',
+    group: 'hazards',
+    label: 'Void Goal Swap Mode',
+    description:
+      'Applies only when Void = Optional goal swap (collapses to Blind top under Auto-replace).',
+    coreValues: ['blind-top'],
+    options: [
+      { value: 'blind-top', label: 'Blind top (1)', hint: 'swap for top deck goal blindly' },
+      { value: 'draw2-pick1', label: 'Draw 2, pick 1', hint: 'peek 2 goals, keep 1' },
+      { value: 'crossroads3', label: 'Crossroads (3)', hint: 'choose 1 of 3 goal options' },
+    ],
+  },
+  {
+    key: 'fresh_hex',
+    group: 'hazards',
+    label: 'Fresh-Hex Scoring',
+    description: 'Limits re-scoring the same hex during a turn to reward wider map routing.',
+    coreValues: ['off'],
+    options: [
+      { value: 'off', label: 'Off', hint: 'same hex can score repeatedly' },
+      { value: 'once-per-turn', label: 'Once per turn', hint: 'each hex scores at most once/turn' },
+      {
+        value: 'exclude-turn-start',
+        label: 'Exclude turn start',
+        hint: 'cannot score the hex you started on',
+      },
     ],
   },
   {
@@ -358,6 +451,12 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         value: 'replace-hand',
         label: 'Replace hand',
         hint: 'full 3-card redraw',
+        swatch: POWER_HUES.luck,
+      },
+      {
+        value: 'top-deck-power',
+        label: 'Top-deck power',
+        hint: 'flip top card & use either power',
         swatch: POWER_HUES.luck,
       },
     ],
@@ -474,6 +573,18 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         hint: 'target picks · fixed path · 3',
         swatch: POWER_HUES.command,
       },
+      {
+        value: 'hijack4',
+        label: 'Hijack walk (4)',
+        hint: 'move opponent 4 · YOU score walk',
+        swatch: POWER_HUES.command,
+      },
+      {
+        value: 'hijack3',
+        label: 'Hijack walk (3)',
+        hint: 'move opponent 3 · YOU score walk',
+        swatch: POWER_HUES.command,
+      },
     ],
   },
   {
@@ -503,6 +614,7 @@ export interface SweepStats {
   readonly excludedIncoherentPairs: number;
   readonly usesSanctuaryMode: boolean;
   readonly usesKnowHow: boolean;
+  readonly usesGoalSwap: boolean;
   readonly guardrail: GuardrailLevel;
   readonly validationErrors: readonly string[];
 }
@@ -518,11 +630,23 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     axes.sanctuary_slot.includes('know-how') || axes.sanctuary_slot.includes('deviance');
   const usesKnowHow =
     axes.sanctuary_slot.includes('none') || axes.sanctuary_slot.includes('deviance');
+  const usesGoalSwap = axes.void_rule.includes('optional-swap');
+
+  const moveSteps = axes.move_steps ?? ['5'];
+  const powerUse = axes.power_use ?? ['mandatory'];
+  const freshHex = axes.fresh_hex ?? ['off'];
+  const goalSwap = axes.goal_swap ?? ['blind-top'];
 
   if (axes.board.length === 0) errors.push('Select at least 1 board.');
   if (axes.turn_order.length === 0) errors.push('Select at least 1 turn structure.');
+  if (moveSteps.length === 0) errors.push('Select at least 1 move-steps value.');
+  if (powerUse.length === 0) errors.push('Select at least 1 power-activation mode.');
   if (axes.hazards.length === 0) errors.push('Select at least 1 hazard profile.');
   if (axes.void_rule.length === 0) errors.push('Select at least 1 Void goal rule.');
+  if (usesGoalSwap && goalSwap.length === 0) {
+    errors.push('Select at least 1 Void goal swap mode when Optional goal swap is enabled.');
+  }
+  if (freshHex.length === 0) errors.push('Select at least 1 Fresh-hex scoring mode.');
   if (axes.hazard_move.length === 0) errors.push('Select at least 1 hazard movement rule.');
   if (axes.luck.length === 0) errors.push('Select at least 1 Luck rework.');
   if (axes.sanctuary_slot.length === 0) errors.push('Select at least 1 Sanctuary slot.');
@@ -572,13 +696,14 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
 
   let hazardVoidPairs = 0;
   let excludedIncoherentPairs = 0;
+  const effectiveGoalSwaps = goalSwap.length > 0 ? goalSwap : ['blind-top'];
   for (const h of axes.hazards) {
     for (const vr of axes.void_rule) {
       if (constraints.requireCoherent && vr === 'optional-swap' && ZERO_PT_VOID_HAZARDS.has(h)) {
-        excludedIncoherentPairs += 1;
+        excludedIncoherentPairs += effectiveGoalSwaps.length;
         continue;
       }
-      hazardVoidPairs += 1;
+      hazardVoidPairs += vr === 'optional-swap' ? effectiveGoalSwaps.length : 1;
     }
   }
   if (axes.hazards.length > 0 && axes.void_rule.length > 0 && hazardVoidPairs === 0) {
@@ -595,7 +720,10 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     axes.luck.length *
     sanctuaryComboCount *
     axes.command.length *
-    axes.deck_exhaustion.length;
+    axes.deck_exhaustion.length *
+    moveSteps.length *
+    powerUse.length *
+    freshHex.length;
 
   const totalCells = totalConfigs * 5;
 
@@ -616,6 +744,7 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
     excludedIncoherentPairs,
     usesSanctuaryMode,
     usesKnowHow,
+    usesGoalSwap,
     guardrail,
     validationErrors: errors,
   };
@@ -746,6 +875,10 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
         know_how_override: ['remove-only', 'remove-and-draw'],
         command: ['canon5', 'target5'],
         deck_exhaustion: ['reshuffle'],
+        move_steps: ['5'],
+        power_use: ['mandatory'],
+        fresh_hex: ['off'],
+        goal_swap: ['blind-top'],
       },
       targetRange: { ...DEFAULT_TARGET_RANGE },
       constraints: { requireCoherent: true },
@@ -770,6 +903,10 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
         know_how_override: ['remove-only', 'remove-and-draw'],
         command: ['canon5', 'target5'],
         deck_exhaustion: ['reshuffle'],
+        move_steps: ['5'],
+        power_use: ['mandatory'],
+        fresh_hex: ['off'],
+        goal_swap: ['blind-top'],
       },
       targetRange: { min: 8, max: 36, coarseStep: 3 },
       constraints: { requireCoherent: true },
@@ -792,6 +929,10 @@ export function sweepConfigDraftEqual(a: SweepConfig, b: SweepConfig): boolean {
         know_how_override: [...c.axes.know_how_override].toSorted(),
         command: [...c.axes.command].toSorted(),
         deck_exhaustion: [...c.axes.deck_exhaustion].toSorted(),
+        move_steps: [...resolveSweepMoveSteps(c.axes)].toSorted(),
+        power_use: [...resolveSweepPowerUse(c.axes)].toSorted(),
+        fresh_hex: [...resolveSweepFreshHex(c.axes)].toSorted(),
+        goal_swap: [...resolveSweepGoalSwap(c.axes)].toSorted(),
       },
       targetRange: resolveTargetRange(c),
       constraints: c.constraints,

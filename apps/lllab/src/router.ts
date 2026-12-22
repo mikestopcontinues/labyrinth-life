@@ -56,7 +56,9 @@ const TunerSearchSchema = v.object({
   ai: v.optional(v.picklist(AI_MODE_VALUES)),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
-  turn: v.optional(v.picklist(['all', 'choice', 'play-move-power', 'move-first'])),
+  turn: v.optional(
+    v.picklist(['all', 'choice', 'play-move-power', 'play-then-move', 'move-first']),
+  ),
   minN: v.optional(v.string()),
   targets: v.optional(v.string()),
 });

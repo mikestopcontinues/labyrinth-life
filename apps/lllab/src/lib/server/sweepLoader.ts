@@ -56,7 +56,17 @@ export async function writeSweepConfig(rawInput: unknown): Promise<{
   const { targetLadders: _dropLadders, ...restConfig } = parsed;
   const stamped: SweepConfig = {
     ...restConfig,
-    axes: cleanAxes,
+    axes: {
+      ...cleanAxes,
+      move_steps:
+        cleanAxes.move_steps && cleanAxes.move_steps.length > 0 ? cleanAxes.move_steps : ['5'],
+      power_use:
+        cleanAxes.power_use && cleanAxes.power_use.length > 0 ? cleanAxes.power_use : ['mandatory'],
+      fresh_hex:
+        cleanAxes.fresh_hex && cleanAxes.fresh_hex.length > 0 ? cleanAxes.fresh_hex : ['off'],
+      goal_swap:
+        cleanAxes.goal_swap && cleanAxes.goal_swap.length > 0 ? cleanAxes.goal_swap : ['blind-top'],
+    },
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
     updatedBy: 'lllab-sweep-ui',

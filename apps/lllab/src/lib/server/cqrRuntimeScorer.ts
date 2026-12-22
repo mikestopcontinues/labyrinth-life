@@ -528,7 +528,10 @@ function estimatePollApprovals(
 } {
   const isChoice = axes.turn_order === 'choice';
   const isPlaymat = axes.board !== 'open';
-  const isActiveCmd = axes.command.startsWith('canon') || axes.command.startsWith('pos');
+  const isActiveCmd =
+    axes.command.startsWith('canon') ||
+    axes.command.startsWith('pos') ||
+    axes.command.startsWith('hijack');
   const baseSec = (isChoice ? 31 : 26) + (isPlaymat ? -1.5 : 0);
   const sdFrac = clamp01(ai.sdPct / 100);
 
@@ -678,11 +681,20 @@ function projectRecordToCqrInputs(
     ),
   );
 
-  const luckFilterBonus = axes.luck === 'draw2-keep3' || axes.luck === 'draw3-keep3' ? 0.05 : 0;
+  const luckFilterBonus =
+    axes.luck === 'draw2-keep3' || axes.luck === 'draw3-keep3'
+      ? 0.05
+      : axes.luck === 'top-deck-power'
+        ? 0.02
+        : 0;
   const basePlaymatSpatial = axes.board === 'open' ? 0.94 : axes.board === 'pm9' ? 0.93 : 0.9;
+  const freshHexSpatialBonus = axes.fresh_hex === 'once-per-turn' ? 0.015 : 0;
   const livingSpatialMap = round4(
     clamp(
-      basePlaymatSpatial - 0.34 * scaledExploitPenalty - 0.42 * scaledFlatnessPenalty,
+      basePlaymatSpatial +
+        freshHexSpatialBonus -
+        0.34 * scaledExploitPenalty -
+        0.42 * scaledFlatnessPenalty,
       0.35,
       0.96,
     ),
@@ -697,6 +709,17 @@ function projectRecordToCqrInputs(
     haz.negDeadEnd === 0
       ? -0.025
       : 0;
+  const optionalPowerBonus = axes.power_use === 'optional' ? 0.02 : 0;
+  const freshHexAgencyBonus =
+    axes.fresh_hex === 'once-per-turn' ? 0.02 : axes.fresh_hex === 'exclude-turn-start' ? 0.01 : 0;
+  const goalSwapAgencyBonus =
+    axes.void_rule === 'optional-swap'
+      ? axes.goal_swap === 'draw2-pick1'
+        ? 0.03
+        : axes.goal_swap === 'crossroads3'
+          ? 0.035
+          : 0
+      : 0;
 
   const agencyControl = round4(
     clamp(
@@ -704,6 +727,9 @@ function projectRecordToCqrInputs(
         0.38 * empiricalSkillSignal +
         (isChoiceTurn ? 0.07 : 0) +
         (hasSanctuary ? 0.08 : 0) +
+        optionalPowerBonus +
+        freshHexAgencyBonus +
+        goalSwapAgencyBonus +
         luckFilterBonus +
         fullRicochetBlindVoidPenalty +
         zeroPointWallBounceSoftness -
@@ -724,6 +750,8 @@ function projectRecordToCqrInputs(
     (axes.hazard_move === 'ricochet-walls-stop-void' ? 0.014 : 0);
   const unprintedExceptionHesitationTax =
     (knowHowMode === 'remove-and-draw' ? 0.016 : 0) + (negChannels >= 3 ? 0.024 : 0);
+  const goalSwapApTax =
+    axes.void_rule === 'optional-swap' && axes.goal_swap === 'crossroads3' ? 0.04 : 0;
 
   const stallApLockoutRisk = round4(
     clamp(
@@ -735,6 +763,7 @@ function projectRecordToCqrInputs(
         0.05 * Math.max(0, deductionMagSum - 1) * clamp(meanHazards / 6, 0, 1) +
         0.07 * Math.max(0, 5 - sweetMax) +
         0.14 * excessLiveVoidRatio +
+        goalSwapApTax +
         unprintedExceptionHesitationTax,
       0.02,
       0.95,
@@ -743,7 +772,8 @@ function projectRecordToCqrInputs(
 
   const isPosCmd = axes.command.includes('pos');
   const isTargetCmd = axes.command.startsWith('target');
-  const commandSharpness = isPosCmd ? 0.14 : isTargetCmd ? 0.2 : 0.28;
+  const isHijackCmd = axes.command.startsWith('hijack');
+  const commandSharpness = isPosCmd ? 0.14 : isHijackCmd ? 0.22 : isTargetCmd ? 0.2 : 0.28;
   const theftSharpness = 0.12 + 0.08 + (axes.sanctuary_slot === 'deviance' ? 0 : 0.08);
   const wallTrapTeethFactor =
     scaledFlatnessPenalty >= 0.3
@@ -758,7 +788,17 @@ function projectRecordToCqrInputs(
   );
   const peacefulCozySignal = round4(clamp(0.08 + 1.55 * scaledFlatnessPenalty, 0.08, 0.72));
 
-  const isCmd5Active = !isTargetCmd && axes.command.endsWith('5');
+  const isCmd5Active = !isTargetCmd && !isHijackCmd && axes.command.endsWith('5');
+  const topDeckChaosTax = axes.luck === 'top-deck-power' ? 0.025 : 0;
+  const hijackChaosTax = isHijackCmd ? 0.015 : 0;
+  const goalSwapChaosDelta =
+    axes.void_rule === 'optional-swap'
+      ? axes.goal_swap === 'draw2-pick1'
+        ? -0.015
+        : axes.goal_swap === 'crossroads3'
+          ? -0.02
+          : 0
+      : 0;
   const arbitraryChaosRisk = round4(
     clamp(
       0.08 +
@@ -766,7 +806,10 @@ function projectRecordToCqrInputs(
         0.22 * scaledLossPenalty +
         0.32 * scaledExploitPenalty +
         (hasSanctuary ? 0 : 0.09) +
-        (isCmd5Active ? 0.07 : 0) -
+        (isCmd5Active ? 0.07 : 0) +
+        hijackChaosTax +
+        topDeckChaosTax +
+        goalSwapChaosDelta -
         luckFilterBonus,
       0.03,
       0.88,

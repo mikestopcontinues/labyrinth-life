@@ -118,6 +118,47 @@ describe('sweep domain math & schemas', () => {
     expect(timeline.solidConf).toBe('10.8h');
   });
 
+  it('expands v10 optional axes accurately and collapses goal_swap under auto-replace', () => {
+    const v10 = v.parse(SweepConfigSchema, {
+      ...DEFAULT_SWEEP_CONFIG,
+      axes: {
+        ...DEFAULT_SWEEP_CONFIG.axes,
+        turn_order: ['choice', 'play-then-move'],
+        luck: ['draw3-keep3', 'top-deck-power'],
+        command: ['canon5', 'hijack4', 'hijack3'],
+        move_steps: ['5', '6', '7'],
+        power_use: ['mandatory', 'optional'],
+        fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'],
+        goal_swap: ['blind-top', 'draw2-pick1', 'crossroads3'],
+      },
+    });
+    const stats = computeSweepStats(v10);
+    expect(stats.usesGoalSwap).toBe(true);
+    // 1 hazard (physical-only): optional-swap × 3 goal_swap + auto-replace × 1 = 4 pairs
+    expect(stats.hazardVoidPairs).toBe(4);
+    expect(stats.validationErrors).toEqual([]);
+    expect(stats.totalConfigs).toBe(
+      4 * // board
+        2 * // turn_order
+        4 * // hazardVoidPairs (3 optional-swap + 1 auto-replace)
+        3 * // hazard_move
+        2 * // luck
+        14 * // sanctuaryComboCount
+        3 * // command
+        1 * // deck_exhaustion
+        3 * // move_steps
+        2 * // power_use
+        3, // fresh_hex
+    );
+
+    const autoOnly = computeSweepStats({
+      ...v10,
+      axes: { ...v10.axes, void_rule: ['auto-replace'] },
+    });
+    expect(autoOnly.usesGoalSwap).toBe(false);
+    expect(autoOnly.hazardVoidPairs).toBe(1);
+  });
+
   it('keeps all quick presets valid with zero validation errors', () => {
     for (const preset of SWEEP_PRESETS) {
       const cfg = preset.apply(DEFAULT_SWEEP_CONFIG);

@@ -265,7 +265,12 @@ describe('landscape domain analytics', () => {
 
     const idx = buildLandscapeIndex([openRec, estPm9, lowPm18]);
     expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18', 'pm9', 'pm0']);
-    expect(idx.axisDomain.get('turn_order')).toEqual(['choice', 'move-first', 'play-move-power']);
+    expect(idx.axisDomain.get('turn_order')).toEqual([
+      'choice',
+      'move-first',
+      'play-move-power',
+      'play-then-move',
+    ]);
 
     expect(classifyConfidence(null)).toBe('untested');
     expect(classifyConfidence(estPm9)).toBe('estimated');

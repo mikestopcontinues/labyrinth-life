@@ -74,7 +74,7 @@ const AudienceLensSchema = v.picklist([
 ]);
 
 const BoardSearchSchema = v.picklist(['open', 'pm18', 'pm9', 'pm0']);
-const TurnSearchSchema = v.picklist(['choice', 'play-move-power', 'move-first']);
+const TurnSearchSchema = v.picklist(['choice', 'play-move-power', 'play-then-move', 'move-first']);
 
 const TunerStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
@@ -226,8 +226,10 @@ export default function TunerPage() {
   onSettled(() => {
     const idx = index();
     const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
-    const isResolvableKey = (k: string) =>
-      idx.byKey.has(k) || (isSqliteV9 && k.split('|').length === 12);
+    const isResolvableKey = (k: string) => {
+      const segs = k.split('|').length;
+      return idx.byKey.has(k) || (isSqliteV9 && (segs === 12 || segs === 16));
+    };
     const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
     if (saved) {
       if (!initialKey() && saved.selectedKey && isResolvableKey(saved.selectedKey)) {
@@ -515,7 +517,8 @@ export default function TunerPage() {
   function selectKey(next: string) {
     const cur = activeKey();
     const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
-    const valid = index().byKey.has(next) || (isSqliteV9 && next.split('|').length === 12);
+    const segs = next.split('|').length;
+    const valid = index().byKey.has(next) || (isSqliteV9 && (segs === 12 || segs === 16));
     if (!next || next === cur || !valid) return;
     setHistory((prev) => [...prev.slice(-30), cur]);
     setTargetOverrides({});
@@ -654,6 +657,7 @@ export default function TunerPage() {
                 <option value="all">All turn orders</option>
                 <option value="choice">Choice</option>
                 <option value="play-move-power">Play·Move·Power</option>
+                <option value="play-then-move">Play·Power·Move</option>
                 <option value="move-first">Move-first</option>
               </select>
               <select

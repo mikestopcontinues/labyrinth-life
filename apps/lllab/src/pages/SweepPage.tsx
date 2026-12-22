@@ -10,6 +10,10 @@ import {
   computeBoardWeightSplit,
   computeSweepStats,
   estimateCoverageTimeline,
+  resolveSweepFreshHex,
+  resolveSweepGoalSwap,
+  resolveSweepMoveSteps,
+  resolveSweepPowerUse,
   resolveTargetRange,
   SWEEP_AXIS_META,
   SWEEP_PRESETS,
@@ -17,6 +21,7 @@ import {
   TARGET_RANGE_MAX_BOUND,
   TARGET_RANGE_MIN_BOUND,
   type NonTargetSweepAxisKey,
+  type SweepAxes,
   type SweepAxisMeta,
   type SweepConfig,
 } from '~/lib/domain/sweep';
@@ -56,6 +61,14 @@ const TARGET_RANGE_PRESETS = [
   { label: 'Tight (12–26)', min: 12, max: 26, coarseStep: 2 },
   { label: 'Wide (8–36)', min: 8, max: 36, coarseStep: 3 },
 ] as const;
+
+function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): readonly string[] {
+  if (axis === 'move_steps') return resolveSweepMoveSteps(axes);
+  if (axis === 'power_use') return resolveSweepPowerUse(axes);
+  if (axis === 'fresh_hex') return resolveSweepFreshHex(axes);
+  if (axis === 'goal_swap') return resolveSweepGoalSwap(axes);
+  return axes[axis];
+}
 
 export default function SweepPage() {
   const data = createDeferred(() => getSweepQuery());
@@ -160,7 +173,7 @@ export default function SweepPage() {
       ...prev,
       axes: {
         ...prev.axes,
-        [axis]: updater(prev.axes[axis]),
+        [axis]: updater(readAxisValues(prev.axes, axis)),
       },
     }));
   }
@@ -240,10 +253,11 @@ export default function SweepPage() {
   }
 
   function renderAxisCard(meta: SweepAxisMeta) {
-    const selected = () => draft().axes[meta.key] as readonly string[];
+    const selected = () => readAxisValues(draft().axes, meta.key);
     const isDimmed = () =>
       (meta.key === 'sanctuary_mode' && !stats().usesSanctuaryMode) ||
-      (meta.key === 'know_how_override' && !stats().usesKnowHow);
+      (meta.key === 'know_how_override' && !stats().usesKnowHow) ||
+      (meta.key === 'goal_swap' && !stats().usesGoalSwap);
 
     return (
       <article class={cx('plate', styles.axisCard, isDimmed() && styles.isDimmed)}>

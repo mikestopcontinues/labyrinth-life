@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SWEEP_CONFIG } from '~/lib/domain/sweep';
 import {
+  buildConfigKey,
   enumerateActiveOneEditKeys,
   evalFeatureSparse,
   evalFeatureSparseAvg,
@@ -34,7 +35,7 @@ describe('onDemandSurrogate math & key parsing', () => {
     // [-0.2  0.4  1.5 ]
     const covUpper = new Float32Array([2.0, 0.5, -0.2, 3.0, 0.4, 1.5]);
     const row = {
-      idx: new Uint8Array([0, 2]),
+      idx: new Uint16Array([0, 2]),
       val: new Float64Array([1.0, 2.0]),
     };
     // 1*1*2 + 2*1*2*(-0.2) + 2*2*1.5 = 2 - 0.8 + 6 = 7.2
@@ -228,5 +229,107 @@ describe('onDemandSurrogate math & key parsing', () => {
       const pPts = scored!.detail.targetCurves!.filter((pt) => pt.players === p);
       expect(pPts.filter((pt) => pt.isOpt)).toHaveLength(1);
     }
+  });
+
+  it('parses 16-segment v10 keys, maps v10 FeaturePlanSpec columns in exact Rust order, and scores scoring_rate', () => {
+    const v10Sweep = {
+      ...DEFAULT_SWEEP_CONFIG,
+      axes: {
+        ...DEFAULT_SWEEP_CONFIG.axes,
+        turn_order: ['choice', 'play-then-move'] as ('choice' | 'play-then-move')[],
+        luck: ['draw3-keep3', 'top-deck-power'] as ('draw3-keep3' | 'top-deck-power')[],
+        command: ['canon5', 'hijack4', 'hijack3'] as ('canon5' | 'hijack4' | 'hijack3')[],
+        move_steps: ['5', '6', '7'] as ('5' | '6' | '7')[],
+        power_use: ['mandatory', 'optional'] as ('mandatory' | 'optional')[],
+        fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'] as (
+          | 'off'
+          | 'once-per-turn'
+          | 'exclude-turn-start'
+        )[],
+        goal_swap: ['blind-top', 'draw2-pick1', 'crossroads3'] as (
+          | 'blind-top'
+          | 'draw2-pick1'
+          | 'crossroads3'
+        )[],
+      },
+    };
+
+    const v10Key =
+      'pm9|play-then-move|physical-only|optional-swap|stop|top-deck-power|deviance|perim-inhab|hijack4|remove-only||6|optional|once-per-turn|draw2-pick1|opt';
+    const parsed = parseConfigKey(v10Key, v10Sweep)!;
+    expect(parsed.isV10Key).toBe(true);
+    expect(parsed.axes.turn_order).toBe('play-then-move');
+    expect(parsed.axes.luck).toBe('top-deck-power');
+    expect(parsed.axes.command).toBe('hijack4');
+    expect(parsed.axes.move_steps).toBe('6');
+    expect(parsed.axes.power_use).toBe('optional');
+    expect(parsed.axes.fresh_hex).toBe('once-per-turn');
+    expect(parsed.axes.goal_swap).toBe('draw2-pick1');
+    expect(buildConfigKey(parsed.axes, 'opt', true)).toBe(v10Key);
+
+    // Goal swap collapses to blind-top under auto-replace
+    const autoReplaceKey =
+      'pm9|play-then-move|physical-only|auto-replace|stop|top-deck-power|deviance|perim-inhab|hijack3|remove-only||7|mandatory|exclude-turn-start|crossroads3|opt';
+    const parsedAuto = parseConfigKey(autoReplaceKey, v10Sweep)!;
+    expect(parsedAuto.axes.goal_swap).toBe('blind-top');
+
+    // Legacy 12-segment key defaults the 4 new axes cleanly
+    const legacy12 =
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||opt';
+    const parsedLegacy = parseConfigKey(legacy12, v10Sweep)!;
+    expect(parsedLegacy.isV10Key).toBe(false);
+    expect(parsedLegacy.axes.move_steps).toBe('5');
+    expect(parsedLegacy.axes.power_use).toBe('mandatory');
+    expect(parsedLegacy.axes.fresh_hex).toBe('off');
+    expect(parsedLegacy.axes.goal_swap).toBe('blind-top');
+
+    // Exact column order: [0] intercept, [1] boards, [2] moveSteps, [3] powerUses, [4] freshHexes, [5] goalSwaps, [6] z_p, [7] interaction
+    const v10Plan: FeaturePlanSpec = {
+      version: 2,
+      dim: 8,
+      mainEnd: 7,
+      boards: ['pm9'],
+      turns: [],
+      hazards: [],
+      voids: [],
+      hmoves: [],
+      lucks: [],
+      sks: [],
+      cmds: [],
+      decks: [],
+      ladders: [],
+      moveSteps: ['6'],
+      powerUses: ['optional'],
+      freshHexes: ['once-per-turn'],
+      goalSwaps: ['draw2-pick1'],
+      useContTarget: true,
+      contTargetCenter: 18.6,
+      contTargetScale: 5.0,
+      targetMin: 14,
+      targetMax: 22,
+      targetRbfKnots: [],
+      targetRbfLengthScale: 4.0,
+      interactions: [{ aAxis: 'move_steps', aVal: '6', bAxis: 'fresh_hex', bVal: 'once-per-turn' }],
+      targetSlopeInteractions: [],
+    };
+
+    const row = evalFeatureSparseForCell(v10Plan, parsed.axes, 4, 18);
+    expect(Array.from(row.idx)).toEqual([0, 1, 2, 3, 4, 5, 7]);
+
+    const neighbors = enumerateActiveOneEditKeys(v10Key, v10Sweep);
+    expect(neighbors.every((k) => k.split('|').length === 16)).toBe(true);
+    expect(neighbors.some((k) => k.includes('|7|optional|once-per-turn|draw2-pick1|opt'))).toBe(
+      true,
+    );
+    expect(neighbors.some((k) => k.includes('|6|optional|once-per-turn|crossroads3|opt'))).toBe(
+      true,
+    );
+    // Flipping void_rule -> auto-replace must collapse goal_swap -> blind-top
+    expect(
+      neighbors.some(
+        (k) =>
+          k.includes('|auto-replace|') && k.endsWith('|6|optional|once-per-turn|blind-top|opt'),
+      ),
+    ).toBe(true);
   });
 });

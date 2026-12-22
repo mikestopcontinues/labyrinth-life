@@ -207,6 +207,38 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
             <span>{props.record.axes.void_rule}</span>
             <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
+            <Show when={readRecordAxisValue(props.record, 'move_steps') !== '5'}>
+              <span>
+                {formatCompactAxisValue(
+                  'move_steps',
+                  readRecordAxisValue(props.record, 'move_steps'),
+                )}
+              </span>
+            </Show>
+            <Show when={readRecordAxisValue(props.record, 'power_use') === 'optional'}>
+              <span>opt-power</span>
+            </Show>
+            <Show when={readRecordAxisValue(props.record, 'fresh_hex') !== 'off'}>
+              <span>
+                {formatCompactAxisValue(
+                  'fresh_hex',
+                  readRecordAxisValue(props.record, 'fresh_hex'),
+                )}
+              </span>
+            </Show>
+            <Show
+              when={
+                props.record.axes.void_rule === 'optional-swap' &&
+                readRecordAxisValue(props.record, 'goal_swap') !== 'blind-top'
+              }
+            >
+              <span>
+                {formatCompactAxisValue(
+                  'goal_swap',
+                  readRecordAxisValue(props.record, 'goal_swap'),
+                )}
+              </span>
+            </Show>
             <Show
               when={targetOpt()}
               fallback={

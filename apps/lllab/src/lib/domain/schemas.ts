@@ -17,6 +17,10 @@ export const AxesSchema = v.object({
   know_how_override: v.optional(v.string()),
   target_offset: v.optional(v.number()),
   deck_exhaustion: v.optional(v.string()),
+  move_steps: v.optional(v.string()),
+  power_use: v.optional(v.string()),
+  fresh_hex: v.optional(v.string()),
+  goal_swap: v.optional(v.string()),
 });
 
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;
