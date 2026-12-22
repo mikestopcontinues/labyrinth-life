@@ -704,34 +704,9 @@ export default function TunerPage() {
             onJumpTopPeak={jumpTopPeak}
           />
 
-          <ConfigDossier
-            record={effectiveSelected()?.record ?? rec()}
-            baseline={baselineRecord()}
-            detail={effectiveSelected()?.detail ?? detailFor(rec().key)}
-            baselineDetail={detailFor(baselineRecord()?.key)}
-            targetOverrideSummary={effectiveSelected()?.overrideSummary ?? null}
-            targetOverrides={targetOverrides()}
-            onResetTargets={handleResetTargets}
-            onPin={togglePin}
-            wide
-          />
-
-          <TargetCurvesPanel
-            record={rec()}
-            detail={detailFor(rec().key)}
-            overrides={targetOverrides()}
-            onChangeTarget={handleChangeTarget}
-            onApplyMonotonic={handleApplyMonotonic}
-            onResetOverrides={handleResetTargets}
-            pendingPriorityKeys={pendingPriorityKeys()}
-            requestingCellKey={requestingCellKey()}
-            onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
-            plateNumber="#01"
-          />
-
           <section class="plate">
             <PlateHeader
-              number={detailFor(rec().key)?.targetCurves?.length ? '#02' : '#01'}
+              number="#01"
               title="Every dot is a tested single-rule swap — click to step there"
               caption={
                 detailFor(rec().key)?.targetCurves?.length
@@ -754,6 +729,31 @@ export default function TunerPage() {
             />
             <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
           </section>
+
+          <ConfigDossier
+            record={effectiveSelected()?.record ?? rec()}
+            baseline={baselineRecord()}
+            detail={effectiveSelected()?.detail ?? detailFor(rec().key)}
+            baselineDetail={detailFor(baselineRecord()?.key)}
+            targetOverrideSummary={effectiveSelected()?.overrideSummary ?? null}
+            targetOverrides={targetOverrides()}
+            onResetTargets={handleResetTargets}
+            onPin={togglePin}
+            wide
+          />
+
+          <TargetCurvesPanel
+            record={rec()}
+            detail={detailFor(rec().key)}
+            overrides={targetOverrides()}
+            onChangeTarget={handleChangeTarget}
+            onApplyMonotonic={handleApplyMonotonic}
+            onResetOverrides={handleResetTargets}
+            pendingPriorityKeys={pendingPriorityKeys()}
+            requestingCellKey={requestingCellKey()}
+            onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
+            plateNumber="#02"
+          />
 
           <section class="plate">
             <PlateHeader

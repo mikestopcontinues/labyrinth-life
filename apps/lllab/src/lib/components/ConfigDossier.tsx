@@ -493,39 +493,6 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </div>
             </div>
           </section>
-        </div>
-
-        <div class={styles.dosCol}>
-          <Show when={(diff().length > 0 || targetScheduleDiff()) && props.baseline}>
-            <section class={`${styles.dosSection} ${styles.diffBox}`}>
-              <span class="eyebrow">
-                Changes vs. pinned baseline ({diff().length + (targetScheduleDiff() ? 1 : 0)})
-              </span>
-              <ul class={styles.diffList}>
-                <For each={diff()}>
-                  {(d) => (
-                    <li>
-                      <span class={styles.diffAxis}>{d.label}</span>
-                      <span class={`mono ${styles.diffVals}`}>
-                        {formatCompactAxisValue(d.axis, d.baseVal)} →{' '}
-                        <strong>{formatCompactAxisValue(d.axis, d.candVal)}</strong>
-                      </span>
-                    </li>
-                  )}
-                </For>
-                <Show when={targetScheduleDiff()}>
-                  {(td) => (
-                    <li>
-                      <span class={styles.diffAxis}>Targets (2P–6P)</span>
-                      <span class={`mono ${styles.diffVals}`}>
-                        {td().baseStr} → <strong>{td().candStr}</strong>
-                      </span>
-                    </li>
-                  )}
-                </Show>
-              </ul>
-            </section>
-          </Show>
 
           <Show when={props.record.bayes}>
             {(b) => (
@@ -620,6 +587,39 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </section>
             )}
           </Show>
+        </div>
+
+        <div class={styles.dosCol}>
+          <Show when={(diff().length > 0 || targetScheduleDiff()) && props.baseline}>
+            <section class={`${styles.dosSection} ${styles.diffBox}`}>
+              <span class="eyebrow">
+                Changes vs. pinned baseline ({diff().length + (targetScheduleDiff() ? 1 : 0)})
+              </span>
+              <ul class={styles.diffList}>
+                <For each={diff()}>
+                  {(d) => (
+                    <li>
+                      <span class={styles.diffAxis}>{d.label}</span>
+                      <span class={`mono ${styles.diffVals}`}>
+                        {formatCompactAxisValue(d.axis, d.baseVal)} →{' '}
+                        <strong>{formatCompactAxisValue(d.axis, d.candVal)}</strong>
+                      </span>
+                    </li>
+                  )}
+                </For>
+                <Show when={targetScheduleDiff()}>
+                  {(td) => (
+                    <li>
+                      <span class={styles.diffAxis}>Targets (2P–6P)</span>
+                      <span class={`mono ${styles.diffVals}`}>
+                        {td().baseStr} → <strong>{td().candStr}</strong>
+                      </span>
+                    </li>
+                  )}
+                </Show>
+              </ul>
+            </section>
+          </Show>
 
           <section class={styles.dosSection}>
             <div class={styles.secHead}>
@@ -634,9 +634,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
               targetOverrides={props.targetOverrides}
             />
           </section>
-        </div>
 
-        <div class={styles.dosCol}>
           <Show when={!props.compact}>
             <section class={styles.dosSection}>
               <div class={styles.secHead}>
