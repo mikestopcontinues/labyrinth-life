@@ -5,7 +5,6 @@ import {
   BarChart3,
   Check,
   Keyboard,
-  Plus,
   Sparkles,
   UserPlus,
 } from '@lucide/solid';
@@ -267,7 +266,7 @@ export default function RoleRatePage() {
     return poolRoles().filter((r) => !rated.has(r.roleKey)).length;
   });
 
-  function dealBurstForRater(name: string, batchSize: number, sessionNumber = 1) {
+  function dealAllRemainingForRater(name: string, sessionNumber = 1) {
     const rolesList = untrack(poolRoles);
     const storeNow = untrack(mergedStore);
     const slug = normalizeRaterSlug(name) || 'guest';
@@ -275,7 +274,7 @@ export default function RoleRatePage() {
       pool: rolesList,
       store: storeNow,
       raterName: name || 'guest',
-      batchSize,
+      batchSize: rolesList.length,
     });
     setSession({
       raterSlug: slug,
@@ -337,7 +336,7 @@ export default function RoleRatePage() {
     },
   );
 
-  // Deal initial locked 36-role burst whenever the pool loads or the active rater slug changes
+  // Deal all remaining unrated roles in one continuous stream whenever the pool loads or the active rater changes
   createEffect(
     () => ({
       poolLen: poolRoles().length,
@@ -347,9 +346,8 @@ export default function RoleRatePage() {
       if (poolLen === 0) return;
       const cur = untrack(session);
       if (cur && cur.raterSlug === slug) return;
-      const defaultSize = untrack(() => pool()?.defaultSessionSize ?? 36);
       const name = untrack(raterName);
-      dealBurstForRater(name, defaultSize, 1);
+      dealAllRemainingForRater(name, 1);
     },
   );
 
@@ -380,7 +378,7 @@ export default function RoleRatePage() {
     return ratingsByActiveRater().get(role.roleKey)?.rating1To5 ?? null;
   });
 
-  const totalInBurst = () => session()?.roles.length ?? 36;
+  const totalInBurst = () => session()?.roles.length ?? poolRoles().length;
   const cardIndex = () => cursor() + 1;
   const progressPct = () => {
     const total = totalInBurst();
@@ -495,8 +493,7 @@ export default function RoleRatePage() {
     setNameAlert(false);
     setRaterName(name);
     setTab('rate');
-    const defaultSize = pool()?.defaultSessionSize ?? 36;
-    dealBurstForRater(name, defaultSize, 1);
+    dealAllRemainingForRater(name, 1);
     stageEl?.focus();
   }
 
@@ -504,18 +501,17 @@ export default function RoleRatePage() {
     setNameAlert(false);
     setRaterName('');
     setTab('rate');
-    const defaultSize = pool()?.defaultSessionSize ?? 36;
-    dealBurstForRater('', defaultSize, 1);
+    dealAllRemainingForRater('', 1);
     queueMicrotask(() => {
       nameInputEl?.focus();
     });
   }
 
-  function handleDealMore20() {
+  function handleDealSkippedRoles() {
     const cleanName = requireNameOrPrompt();
     if (!cleanName) return;
     const nextNum = (session()?.sessionNumber ?? 1) + 1;
-    dealBurstForRater(cleanName, 20, nextNum);
+    dealAllRemainingForRater(cleanName, nextNum);
     stageEl?.focus();
   }
 
@@ -573,8 +569,8 @@ export default function RoleRatePage() {
           <div class={styles.insightCardHead}>
             <h3>Who&apos;s Been Asked (Roster)</h3>
             <p class="prose-muted">
-              Click any person to resume their pool or deal +20 more roles. Scale offset measures
-              generous (+) vs. strict (−) scoring on the 8 shared anchor cards.
+              Click any person to view or resume their unrated roles in the 120-role pool. Scale
+              offset measures generous (+) vs. strict (−) scoring on the 8 shared anchor cards.
             </p>
           </div>
           <Show
@@ -828,14 +824,17 @@ export default function RoleRatePage() {
                   </h2>
                   <p class="prose-muted">
                     {remainingUnratedForActive() > 0
-                      ? `${remainingUnratedForActive()} unrated roles remain in the 120-role calibration pool.`
-                      : 'Every role in the 120-role calibration pool has been rated by this person.'}
+                      ? `${remainingUnratedForActive()} skipped or unrated role${remainingUnratedForActive() === 1 ? '' : 's'} remain in the ${poolRoles().length}-role calibration pool.`
+                      : `Every role in the ${poolRoles().length}-role calibration pool has been rated by this person.`}
                   </p>
                   <div class={styles.completeActions}>
                     <Show when={remainingUnratedForActive() > 0}>
-                      <button type="button" class="btn btn-active" onClick={handleDealMore20}>
-                        <Plus size={14} strokeWidth={2} />
-                        <span>+{Math.min(20, remainingUnratedForActive())} More Roles</span>
+                      <button type="button" class="btn btn-active" onClick={handleDealSkippedRoles}>
+                        <ArrowRight size={14} strokeWidth={2} />
+                        <span>
+                          Rate {remainingUnratedForActive()} skipped role
+                          {remainingUnratedForActive() === 1 ? '' : 's'}
+                        </span>
                       </button>
                     </Show>
                     <button type="button" class="btn" onClick={handleNewPerson}>

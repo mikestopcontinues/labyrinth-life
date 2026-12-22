@@ -89,40 +89,44 @@ describe('humanRoleRater domain logic', () => {
     expect(s3.ratings).toHaveLength(0);
   });
 
-  it('deals 36 unique cards including all 8 unrated shared anchors and respects prior exposure', () => {
-    const pool = makeMockPool(50);
+  it('defaults to all unrated roles in one continuous stream with all 8 shared anchors in the front third', () => {
+    const pool = makeMockPool(120);
     let store = emptyHumanRoleRatingsStore('2026-12-22T00:00:00Z');
 
-    const first = selectSessionDeckForRater({ pool, store, raterName: 'Mike', batchSize: 36 });
-    expect(first.sessionRoles).toHaveLength(36);
-    expect(first.alreadyRatedByThisRaterCount).toBe(0);
-    expect(first.remainingUnratedInPoolCount).toBe(50);
-    const anchorCount = first.sessionRoles.filter((r) => r.isSharedAnchor).length;
-    expect(anchorCount).toBe(8);
-    expect(new Set(first.sessionRoles.map((r) => r.roleKey)).size).toBe(36);
+    const full = selectSessionDeckForRater({ pool, store, raterName: 'Alvaro' });
+    expect(full.sessionRoles).toHaveLength(120);
+    expect(full.alreadyRatedByThisRaterCount).toBe(0);
+    expect(full.remainingUnratedInPoolCount).toBe(120);
+    expect(new Set(full.sessionRoles.map((r) => r.roleKey)).size).toBe(120);
 
-    // Record Mike's 36 ratings and deal +20 continuation -> remaining 14 unrated roles
-    for (const role of first.sessionRoles) {
+    // Every shared scale anchor lands within the front third (first 40 cards) so partial sessions still calibrate scale
+    const anchorPositions = full.sessionRoles
+      .map((r, idx) => (r.isSharedAnchor ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(anchorPositions).toHaveLength(8);
+    expect(Math.max(...anchorPositions)).toBeLessThan(40);
+
+    // If a rater leaves after 45 cards and returns later, they resume with only the remaining 75 unrated roles
+    for (const role of full.sessionRoles.slice(0, 45)) {
       store = upsertHumanRoleRating(store, {
-        raterName: 'Mike',
+        raterName: 'Alvaro',
         roleKey: role.roleKey,
         cardId: role.cardId,
         flatName: role.flatName,
         rating1To5: 4,
       });
     }
-    const next20 = selectSessionDeckForRater({ pool, store, raterName: 'Mike', batchSize: 20 });
-    expect(next20.alreadyRatedByThisRaterCount).toBe(36);
-    expect(next20.remainingUnratedInPoolCount).toBe(14);
-    expect(next20.sessionRoles).toHaveLength(14);
-    const prevSet = new Set(first.sessionRoles.map((r) => r.roleKey));
-    expect(next20.sessionRoles.every((r) => !prevSet.has(r.roleKey))).toBe(true);
+    const resumed = selectSessionDeckForRater({ pool, store, raterName: 'Alvaro' });
+    expect(resumed.alreadyRatedByThisRaterCount).toBe(45);
+    expect(resumed.remainingUnratedInPoolCount).toBe(75);
+    expect(resumed.sessionRoles).toHaveLength(75);
+    const doneSet = new Set(full.sessionRoles.slice(0, 45).map((r) => r.roleKey));
+    expect(resumed.sessionRoles.every((r) => !doneSet.has(r.roleKey))).toBe(true);
 
-    // Second rater still receives all 8 shared anchors and prefers unexposed roles
-    const alvaro = selectSessionDeckForRater({ pool, store, raterName: 'Alvaro', batchSize: 36 });
-    expect(alvaro.sessionRoles.filter((r) => r.isSharedAnchor)).toHaveLength(8);
-    const unexposedCount = alvaro.sessionRoles.filter((r) => !prevSet.has(r.roleKey)).length;
-    expect(unexposedCount).toBe(14);
+    // Explicit batchSize still works when requested
+    const batch = selectSessionDeckForRater({ pool, store, raterName: 'Guest', batchSize: 20 });
+    expect(batch.sessionRoles).toHaveLength(20);
+    expect(batch.sessionRoles.filter((r) => r.isSharedAnchor)).toHaveLength(8);
   });
 
   it('computes PPI++ calibration summary, rater roster, sleepers, and false positives', () => {

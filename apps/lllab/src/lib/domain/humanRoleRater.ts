@@ -250,13 +250,14 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Selects a balanced, zero-repeat session deck (`default 36` roles, or `+20` continuation)
- * for `raterName` using a Balanced Incomplete Block Design (BIBD):
+ * Selects a balanced, zero-repeat session deck (defaulting to all remaining unrated roles in the
+ * pool so raters flow continuously through all 120 roles unless they leave the page):
  * 1. Includes any of the 8 shared scale-calibration anchors this rater hasn't rated yet.
  * 2. Fills remaining slots greedily minimizing existing human exposure count across the pool
  *    while maximizing stratum/register/syntactic-frame spread and avoiding duplicate `cardId`s.
- * 3. Orders the selected roles so adjacent cards never share the same `cardId` or repeat the
- *    exact same `register` 3x in a row.
+ * 3. Sequences the stream so all unrated shared anchors land interleaved across the front third
+ *    (guaranteeing scale calibration even if someone leaves early), while preventing adjacent
+ *    duplicate `cardId`s or 3 identical `register` tones in a row.
  */
 export function selectSessionDeckForRater(params: {
   readonly pool: readonly CalibrationPoolRole[];
@@ -270,7 +271,7 @@ export function selectSessionDeckForRater(params: {
   readonly sessionRoles: readonly CalibrationPoolRole[];
 } {
   const slug = normalizeRaterSlug(params.raterName || 'guest') || 'guest';
-  const batchSize = params.batchSize ?? 36;
+  const batchSize = params.batchSize ?? params.pool.length;
 
   const ratedByMe = new Set<string>();
   const globalExposure = new Map<string, number>();
@@ -347,24 +348,59 @@ export function selectSessionDeckForRater(params: {
     addRole(best);
   }
 
-  // Step 3: Anti-clumping sequence ordering (prevent same cardId or 3 identical tones in a row)
-  const remaining = [...chosen].toSorted(
-    (a, b) => (jitter.get(a.roleKey) ?? 0) - (jitter.get(b.roleKey) ?? 0),
-  );
-  const sequenced: CalibrationPoolRole[] = [];
-  while (remaining.length > 0) {
-    const prev1 = sequenced[sequenced.length - 1];
-    const prev2 = sequenced[sequenced.length - 2];
-    let pickIdx = remaining.findIndex(
+  // Step 3: Anti-clumping sequence ordering with unrated shared anchors interleaved across the
+  // front third of the stream so even partial sessions still cover the 8 scale anchors.
+  const anchorsRemaining = chosen
+    .filter((c) => c.isSharedAnchor)
+    .toSorted((a, b) => (jitter.get(a.roleKey) ?? 0) - (jitter.get(b.roleKey) ?? 0));
+  const nonAnchorsRemaining = chosen
+    .filter((c) => !c.isSharedAnchor)
+    .toSorted((a, b) => (jitter.get(a.roleKey) ?? 0) - (jitter.get(b.roleKey) ?? 0));
+
+  const totalCount = chosen.length;
+  const anchorCount = anchorsRemaining.length;
+  const frontThirdLimit = Math.min(totalCount, Math.max(anchorCount, Math.ceil(totalCount / 3)));
+  const anchorTargetSlots = new Set<number>();
+  if (anchorCount > 0) {
+    for (let k = 0; k < anchorCount; k++) {
+      let slot = Math.floor(((k + 0.5) * frontThirdLimit) / anchorCount);
+      while (anchorTargetSlots.has(slot) && slot + 1 < frontThirdLimit) slot++;
+      while (anchorTargetSlots.has(slot) && slot > 0) slot--;
+      anchorTargetSlots.add(slot);
+    }
+  }
+
+  const pickBestFrom = (
+    bucket: CalibrationPoolRole[],
+    prev1: CalibrationPoolRole | undefined,
+    prev2: CalibrationPoolRole | undefined,
+  ): CalibrationPoolRole | null => {
+    if (bucket.length === 0) return null;
+    let pickIdx = bucket.findIndex(
       (c) =>
         c.cardId !== prev1?.cardId &&
         !(c.register === prev1?.register && c.register === prev2?.register),
     );
     if (pickIdx < 0) {
-      pickIdx = remaining.findIndex((c) => c.cardId !== prev1?.cardId);
+      pickIdx = bucket.findIndex((c) => c.cardId !== prev1?.cardId);
     }
     if (pickIdx < 0) pickIdx = 0;
-    sequenced.push(remaining.splice(pickIdx, 1)[0]!);
+    return bucket.splice(pickIdx, 1)[0] ?? null;
+  };
+
+  const sequenced: CalibrationPoolRole[] = [];
+  for (let pos = 0; pos < totalCount; pos++) {
+    const prev1 = sequenced[sequenced.length - 1];
+    const prev2 = sequenced[sequenced.length - 2];
+    const preferAnchor =
+      anchorsRemaining.length > 0 &&
+      (anchorTargetSlots.has(pos) || nonAnchorsRemaining.length === 0);
+    const picked = preferAnchor
+      ? (pickBestFrom(anchorsRemaining, prev1, prev2) ??
+        pickBestFrom(nonAnchorsRemaining, prev1, prev2))
+      : (pickBestFrom(nonAnchorsRemaining, prev1, prev2) ??
+        pickBestFrom(anchorsRemaining, prev1, prev2));
+    if (picked) sequenced.push(picked);
   }
 
   return {
