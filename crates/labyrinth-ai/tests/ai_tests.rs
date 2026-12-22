@@ -1170,6 +1170,156 @@ fn gumbel_waterfilling_and_fast_argmax_clinch_parity() {
 }
 
 #[test]
+#[ignore = "empirical probe for MCTS transposition cache hit rate & clinch savings"]
+fn probe_mcts_transposition_and_clinch() {
+    use labyrinth_ai::encoder::STATE_DIM;
+    use labyrinth_ai::fast_net::FastNet;
+    use labyrinth_ai::mcts::{
+        AsyncLeafEvaluator, EvalOutput, MctsConfig, MctsSession, SessionPrevMeta,
+        run_mcts_with_session_async,
+    };
+    use labyrinth_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
+    use labyrinth_rules::types::{
+        CommandMode, FreshHexMode, GamePhase, GoalSwapMode, HazardMoveMode, LuckMode,
+        RulesetConfig, TurnOrderMode, VoidBehavior,
+    };
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    struct CountingEval<'a> {
+        net: &'a FastNet,
+        total: RefCell<usize>,
+        hits: RefCell<usize>,
+        seen: RefCell<HashSet<u64>>,
+    }
+
+    fn hash_f32_slice(xs: &[f32]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &x in xs {
+            h = (h ^ u64::from(x.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    impl AsyncLeafEvaluator for CountingEval<'_> {
+        fn eval_batch<'a>(
+            &'a self,
+            states: &'a [[f32; STATE_DIM]],
+            actions: &'a [&'a [[f32; labyrinth_ai::encoder::ACTION_DIM]]],
+            player_count: usize,
+        ) -> impl core::future::Future<Output = Vec<EvalOutput>> + 'a {
+            let mut out = Vec::with_capacity(states.len());
+            let mut seen = self.seen.borrow_mut();
+            let mut tot = self.total.borrow_mut();
+            let mut hits = self.hits.borrow_mut();
+            for (s, a) in states.iter().zip(actions.iter()) {
+                *tot += 1;
+                let mut h = hash_f32_slice(s);
+                h ^= (a.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                for act in *a {
+                    h = (h ^ hash_f32_slice(act)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                if !seen.insert(h) {
+                    *hits += 1;
+                }
+                out.push(self.net.evaluate_with_logits(s, a, player_count));
+            }
+            async move { out }
+        }
+    }
+
+    fn block_on_ready<F: core::future::Future>(f: F) -> F::Output {
+        use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+        fn no_op(_: *const ()) {}
+        fn clone_noop(p: *const ()) -> RawWaker {
+            RawWaker::new(p, &VT)
+        }
+        static VT: RawWakerVTable = RawWakerVTable::new(clone_noop, no_op, no_op, no_op);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
+        let mut cx = Context::from_waker(&waker);
+        let mut pinned = Box::pin(f);
+        match pinned.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("expected immediate future"),
+        }
+    }
+
+    let laz_bytes = std::fs::read("../../apps/playtest/public/models/alphazero-generalist-v10.laz")
+        .expect("read v10.laz");
+    let net = FastNet::from_bytes(&laz_bytes).expect("decode v10.laz");
+
+    let mut rs = RulesetConfig::canonical();
+    rs.match_points = 3;
+    rs.mismatch_points = 0;
+    rs.dead_end_penalty = -1;
+    rs.void_points = -1;
+    rs.turn_order_mode = TurnOrderMode::PlayThenMove;
+    rs.steps_per_move = 6;
+    rs.gusto_steps = 6;
+    rs.optional_power = true;
+    rs.void_behavior = VoidBehavior::OptionalSwap;
+    rs.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    rs.hazard_move_mode = HazardMoveMode::Ricochet;
+    rs.luck_mode = LuckMode::TopDeckPower;
+    rs.command_mode = CommandMode::HijackScore;
+    rs.command_steps = 3;
+    rs.fresh_hex_mode = FreshHexMode::OncePerTurn;
+
+    for (label, sims, clinch) in [("exp112-clinch", 112usize, true), ("club32-sym", 32usize, false)] {
+        let cfg = MctsConfig {
+            simulations: sims,
+            determinizations: 1,
+            c_puct: 1.4,
+            fpu_reduction: 0.24,
+            dirichlet_alpha: 0.35,
+            dirichlet_eps: 0.0,
+            temperature: if clinch { 0.0 } else { 0.05 },
+            use_gumbel: true,
+            gumbel_top_k: if sims <= 40 { 8 } else { 16 },
+            gumbel_noise: false,
+            prune_policy_target: false,
+            record_features: false,
+            fast_argmax_clinch: clinch,
+        };
+        let eval = CountingEval {
+            net: &net,
+            total: RefCell::new(0),
+            hits: RefCell::new(0),
+            seen: RefCell::new(HashSet::new()),
+        };
+        let mut state = create_game("probe-v10-2p", 2, 24, rs.clone(), None).expect("valid");
+        let mut sessions = [MctsSession::new(), MctsSession::new()];
+        let mut rng = 0xCAFE_BABEu32;
+        let mut decisions = 0usize;
+        for _ in 0..400 {
+            if matches!(state.phase, GamePhase::GameOver { .. }) {
+                break;
+            }
+            let actor = get_acting_player_index(&state).expect("actor") as usize;
+            let sr = block_on_ready(run_mcts_with_session_async(
+                &state,
+                &eval,
+                &cfg,
+                &mut rng,
+                Some(&mut sessions[actor]),
+            ));
+            decisions += 1;
+            let pm = SessionPrevMeta::capture(&state);
+            apply_action_mut(&mut state, sr.chosen_action).expect("apply");
+            sessions[actor].advance_after_action_meta(pm, sr.chosen_action, &state);
+            sessions[1 - actor].clear();
+        }
+        let tot = *eval.total.borrow();
+        let hits = *eval.hits.borrow();
+        eprintln!(
+            "[probe {label}] decisions={decisions} total_leaves={tot} ({:.1}/dec) | trans_hits={hits} ({:.1}%)",
+            tot as f64 / decisions.max(1) as f64,
+            100.0 * hits as f64 / tot.max(1) as f64
+        );
+    }
+}
+
+#[test]
 #[ignore = "manual CPU per-leaf micro-profiler"]
 fn profile_cpu_mcts_leaf_breakdown() {
     use labyrinth_ai::encoder::{encode_state_and_actions_legal, get_candidate_actions};

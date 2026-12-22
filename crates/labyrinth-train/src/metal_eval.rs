@@ -39,8 +39,8 @@ const _: () = assert!(
     "ragged_mha threadgroup Ks/Vs[64][32] requires MAX_CANDIDATE_ACTIONS <= 64"
 );
 const _: () = assert!(
-    METAL_MAX_B.is_multiple_of(32) && METAL_MAX_T.is_multiple_of(32),
-    "direct simdgroup_load GEMM requires METAL_MAX_B and METAL_MAX_T to be multiples of 32"
+    METAL_MAX_B.is_multiple_of(64) && METAL_MAX_T.is_multiple_of(64),
+    "direct simdgroup_load 64x64 GEMM requires METAL_MAX_B and METAL_MAX_T to be multiples of 64"
 );
 const _: () = assert!(
     STATE_DIM.is_multiple_of(4)
@@ -553,6 +553,226 @@ kernel void gemm_act_score_out_f32(
     partial += simd_shuffle_xor(partial, 2u);
     if (quarter == 0u && g_m < p.M) {
         logits_out[g_m] = partial + out_b[0];
+    }
+}
+
+// High-intensity 64x64 FP16->FP32 simdgroup_matrix GEMM (128 threads = 4 simdgroups in 2x2).
+// Each simdgroup computes 32x32 (16 accumulators -> 8.0 FMAs/byte, half the B-weight traffic of 32x64!)
+// while reusing a compact 8 KB Cs[4][16][32] epilogue buffer in two 16-row halves for high occupancy.
+#define GEMM_64X64_LOOP_AND_SETUP \
+    uint block_n = tgid.x * 64u; \
+    uint block_m = tgid.y * 64u; \
+    uint sg_m = (sg_id >> 1) * 32u; \
+    uint sg_n = (sg_id & 1u) * 32u; \
+    simdgroup_matrix<float, 8, 8> c00 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c01 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c02 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c03 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c10 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c11 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c12 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c13 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c20 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c21 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c22 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c23 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c30 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c31 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c32 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    simdgroup_matrix<float, 8, 8> c33 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); \
+    device const half* a_row0 = A + (block_m + sg_m) * p.K; \
+    device const half* a_row1 = a_row0 + 8u * p.K; \
+    device const half* a_row2 = a_row0 + 16u * p.K; \
+    device const half* a_row3 = a_row0 + 24u * p.K; \
+    device const half* b_col0 = B + block_n + sg_n; \
+    for (uint k = 0; k < p.K; k += 8u) { \
+        simdgroup_matrix<half, 8, 8> a0, a1, a2, a3; \
+        simdgroup_matrix<half, 8, 8> b0, b1, b2, b3; \
+        simdgroup_load(a0, a_row0 + k, p.K); \
+        simdgroup_load(a1, a_row1 + k, p.K); \
+        simdgroup_load(a2, a_row2 + k, p.K); \
+        simdgroup_load(a3, a_row3 + k, p.K); \
+        device const half* bk = b_col0 + k * p.N; \
+        simdgroup_load(b0, bk + 0u,  p.N); \
+        simdgroup_load(b1, bk + 8u,  p.N); \
+        simdgroup_load(b2, bk + 16u, p.N); \
+        simdgroup_load(b3, bk + 24u, p.N); \
+        simdgroup_multiply_accumulate(c00, a0, b0, c00); \
+        simdgroup_multiply_accumulate(c01, a0, b1, c01); \
+        simdgroup_multiply_accumulate(c02, a0, b2, c02); \
+        simdgroup_multiply_accumulate(c03, a0, b3, c03); \
+        simdgroup_multiply_accumulate(c10, a1, b0, c10); \
+        simdgroup_multiply_accumulate(c11, a1, b1, c11); \
+        simdgroup_multiply_accumulate(c12, a1, b2, c12); \
+        simdgroup_multiply_accumulate(c13, a1, b3, c13); \
+        simdgroup_multiply_accumulate(c20, a2, b0, c20); \
+        simdgroup_multiply_accumulate(c21, a2, b1, c21); \
+        simdgroup_multiply_accumulate(c22, a2, b2, c22); \
+        simdgroup_multiply_accumulate(c23, a2, b3, c23); \
+        simdgroup_multiply_accumulate(c30, a3, b0, c30); \
+        simdgroup_multiply_accumulate(c31, a3, b1, c31); \
+        simdgroup_multiply_accumulate(c32, a3, b2, c32); \
+        simdgroup_multiply_accumulate(c33, a3, b3, c33); \
+    } \
+    alignas(16) threadgroup float Cs[4][16][32]; \
+    uint lane = tid & 31u; \
+    uint row = lane >> 1; \
+    uint col0 = (lane & 1u) * 16u; \
+    uint g_n = block_n + sg_n + col0; \
+    device const float4* b4 = (device const float4*)(bias + g_n);
+
+kernel void gemm_f16_plain_64x64(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device half* C [[buffer(3)]],
+    constant GemmParams& p [[buffer(4)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    GEMM_64X64_LOOP_AND_SETUP
+    simdgroup_store(c00, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c01, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c02, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c03, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c10, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c11, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c12, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c13, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m0 = block_m + sg_m + row;
+    if (g_m0 < p.M) {
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device half4* out4 = (device half4*)(C + g_m0 * p.N + g_n);
+        out4[0] = to_half4_sat(c4[0] + b4[0]);
+        out4[1] = to_half4_sat(c4[1] + b4[1]);
+        out4[2] = to_half4_sat(c4[2] + b4[2]);
+        out4[3] = to_half4_sat(c4[3] + b4[3]);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_store(c20, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c21, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c22, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c23, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c30, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c31, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c32, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c33, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m1 = block_m + sg_m + 16u + row;
+    if (g_m1 < p.M) {
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device half4* out4 = (device half4*)(C + g_m1 * p.N + g_n);
+        out4[0] = to_half4_sat(c4[0] + b4[0]);
+        out4[1] = to_half4_sat(c4[1] + b4[1]);
+        out4[2] = to_half4_sat(c4[2] + b4[2]);
+        out4[3] = to_half4_sat(c4[3] + b4[3]);
+    }
+}
+
+kernel void gemm_f16_gelu_64x64(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device half* C [[buffer(3)]],
+    constant GemmParams& p [[buffer(4)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    GEMM_64X64_LOOP_AND_SETUP
+    simdgroup_store(c00, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c01, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c02, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c03, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c10, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c11, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c12, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c13, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m0 = block_m + sg_m + row;
+    if (g_m0 < p.M) {
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device half4* out4 = (device half4*)(C + g_m0 * p.N + g_n);
+        out4[0] = to_half4_sat(fast_gelu4(c4[0] + b4[0]));
+        out4[1] = to_half4_sat(fast_gelu4(c4[1] + b4[1]));
+        out4[2] = to_half4_sat(fast_gelu4(c4[2] + b4[2]));
+        out4[3] = to_half4_sat(fast_gelu4(c4[3] + b4[3]));
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_store(c20, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c21, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c22, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c23, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c30, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c31, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c32, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c33, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m1 = block_m + sg_m + 16u + row;
+    if (g_m1 < p.M) {
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device half4* out4 = (device half4*)(C + g_m1 * p.N + g_n);
+        out4[0] = to_half4_sat(fast_gelu4(c4[0] + b4[0]));
+        out4[1] = to_half4_sat(fast_gelu4(c4[1] + b4[1]));
+        out4[2] = to_half4_sat(fast_gelu4(c4[2] + b4[2]));
+        out4[3] = to_half4_sat(fast_gelu4(c4[3] + b4[3]));
+    }
+}
+
+kernel void gemm_f16_resid_64x64(
+    device const half* A [[buffer(0)]],
+    device const half* B [[buffer(1)]],
+    device const float* bias [[buffer(2)]],
+    device const half* resid [[buffer(3)]],
+    device half* C [[buffer(4)]],
+    constant GemmParams& p [[buffer(5)]],
+    uint2 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
+) {
+    GEMM_64X64_LOOP_AND_SETUP
+    simdgroup_store(c00, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c01, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c02, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c03, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c10, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c11, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c12, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c13, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m0 = block_m + sg_m + row;
+    if (g_m0 < p.M) {
+        uint off = g_m0 * p.N + g_n;
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device const half4* r4 = (device const half4*)(resid + off);
+        device half4* out4 = (device half4*)(C + off);
+        out4[0] = to_half4_sat(c4[0] + b4[0] + float4(r4[0]));
+        out4[1] = to_half4_sat(c4[1] + b4[1] + float4(r4[1]));
+        out4[2] = to_half4_sat(c4[2] + b4[2] + float4(r4[2]));
+        out4[3] = to_half4_sat(c4[3] + b4[3] + float4(r4[3]));
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_store(c20, &Cs[sg_id][0][0],  32);
+    simdgroup_store(c21, &Cs[sg_id][0][8],  32);
+    simdgroup_store(c22, &Cs[sg_id][0][16], 32);
+    simdgroup_store(c23, &Cs[sg_id][0][24], 32);
+    simdgroup_store(c30, &Cs[sg_id][8][0],  32);
+    simdgroup_store(c31, &Cs[sg_id][8][8],  32);
+    simdgroup_store(c32, &Cs[sg_id][8][16], 32);
+    simdgroup_store(c33, &Cs[sg_id][8][24], 32);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint g_m1 = block_m + sg_m + 16u + row;
+    if (g_m1 < p.M) {
+        uint off = g_m1 * p.N + g_n;
+        threadgroup const float4* c4 = (threadgroup const float4*)(&Cs[sg_id][row][col0]);
+        device const half4* r4 = (device const half4*)(resid + off);
+        device half4* out4 = (device half4*)(C + off);
+        out4[0] = to_half4_sat(c4[0] + b4[0] + float4(r4[0]));
+        out4[1] = to_half4_sat(c4[1] + b4[1] + float4(r4[1]));
+        out4[2] = to_half4_sat(c4[2] + b4[2] + float4(r4[2]));
+        out4[3] = to_half4_sat(c4[3] + b4[3] + float4(r4[3]));
     }
 }
 
@@ -1090,6 +1310,9 @@ struct MetalPipelines {
     gemm_plain: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_gelu: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_resid: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_plain_64x64: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_gelu_64x64: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    gemm_resid_64x64: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_plain_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_gelu_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     gemm_resid_16x32: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -1414,7 +1637,7 @@ fn validate_ln(name: &str, ln: &FastLayerNorm, expected_dim: usize) {
 
 /// Native Apple Silicon Metal FP16 Packed-Token Inference Engine with 2 RAII-guarded ping-pong slots.
 pub struct MetalFastNetEngine {
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    queues: [Retained<ProtocolObject<dyn MTLCommandQueue>>; 2],
     pipelines: MetalPipelines,
     weights: MetalWeights,
     slots: [MetalSlot; 2],
@@ -1422,6 +1645,7 @@ pub struct MetalFastNetEngine {
 }
 
 const SMALL_M_GEMM_THRESH: usize = 256;
+const LARGE_M_GEMM_THRESH: usize = 512;
 
 #[inline]
 fn hash_rule_f16(rule: &[u16]) -> u64 {
@@ -1578,7 +1802,8 @@ impl MetalFastNetEngine {
 
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice()?;
-            let queue = device.newCommandQueue()?;
+            let queue0 = device.newCommandQueue()?;
+            let queue1 = device.newCommandQueue()?;
 
             let src = NSString::from_str(MSL_SOURCE);
             let lib = device
@@ -1589,6 +1814,9 @@ impl MetalFastNetEngine {
                 gemm_plain: build_pipeline(&device, &lib, "gemm_f16_plain"),
                 gemm_gelu: build_pipeline(&device, &lib, "gemm_f16_gelu"),
                 gemm_resid: build_pipeline(&device, &lib, "gemm_f16_resid"),
+                gemm_plain_64x64: build_pipeline(&device, &lib, "gemm_f16_plain_64x64"),
+                gemm_gelu_64x64: build_pipeline(&device, &lib, "gemm_f16_gelu_64x64"),
+                gemm_resid_64x64: build_pipeline(&device, &lib, "gemm_f16_resid_64x64"),
                 gemm_plain_16x32: build_pipeline(&device, &lib, "gemm_f16_plain_16x32"),
                 gemm_gelu_16x32: build_pipeline(&device, &lib, "gemm_f16_gelu_16x32"),
                 gemm_resid_16x32: build_pipeline(&device, &lib, "gemm_f16_resid_16x32"),
@@ -1606,7 +1834,7 @@ impl MetalFastNetEngine {
                 ragged_mha: build_pipeline(&device, &lib, "ragged_mha_4h_32d_f16"),
             };
 
-            let blit_cmd = queue
+            let blit_cmd = queue0
                 .commandBuffer()
                 .expect("allocate Metal blit command buffer");
             let blit = blit_cmd
@@ -1684,7 +1912,7 @@ impl MetalFastNetEngine {
             let slots = [MetalSlot::new(&device), MetalSlot::new(&device)];
             let slot_busy = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
             Some(Self {
-                queue,
+                queues: [queue0, queue1],
                 pipelines,
                 weights,
                 slots,
@@ -1698,8 +1926,10 @@ impl MetalFastNetEngine {
         Self::try_new(net).expect("no Apple Silicon Metal GPU device found")
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_gemm(
         enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+        pipe_64x64: &ProtocolObject<dyn MTLComputePipelineState>,
         pipe_32x64: &ProtocolObject<dyn MTLComputePipelineState>,
         pipe_16x32: &ProtocolObject<dyn MTLComputePipelineState>,
         a: &ProtocolObject<dyn MTLBuffer>,
@@ -1711,7 +1941,14 @@ impl MetalFastNetEngine {
             return;
         }
         let use_small = m <= SMALL_M_GEMM_THRESH;
-        let pipe = if use_small { pipe_16x32 } else { pipe_32x64 };
+        let use_large = m >= LARGE_M_GEMM_THRESH && lin.n_pad.is_multiple_of(64);
+        let pipe = if use_small {
+            pipe_16x32
+        } else if use_large {
+            pipe_64x64
+        } else {
+            pipe_32x64
+        };
         enc.setComputePipelineState(pipe);
         set_buf(enc, a, 0);
         set_buf(enc, &lin.w_f16, 1);
@@ -1732,6 +1969,19 @@ impl MetalFastNetEngine {
                 },
                 MTLSize {
                     width: 64,
+                    height: 1,
+                    depth: 1,
+                },
+            )
+        } else if use_large {
+            (
+                MTLSize {
+                    width: lin.n_pad / 64,
+                    height: m.div_ceil(64),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 128,
                     height: 1,
                     depth: 1,
                 },
@@ -1844,8 +2094,11 @@ impl MetalFastNetEngine {
             return;
         }
         let use_small = m <= SMALL_M_GEMM_THRESH;
+        let use_large = m >= LARGE_M_GEMM_THRESH && lin.n_pad.is_multiple_of(64);
         let pipe = if use_small {
             &self.pipelines.gemm_resid_16x32
+        } else if use_large {
+            &self.pipelines.gemm_resid_64x64
         } else {
             &self.pipelines.gemm_resid
         };
@@ -1870,6 +2123,19 @@ impl MetalFastNetEngine {
                 },
                 MTLSize {
                     width: 64,
+                    height: 1,
+                    depth: 1,
+                },
+            )
+        } else if use_large {
+            (
+                MTLSize {
+                    width: lin.n_pad / 64,
+                    height: m.div_ceil(64),
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 128,
                     height: 1,
                     depth: 1,
                 },
@@ -2131,8 +2397,7 @@ impl MetalFastNetEngine {
     ) -> MetalInFlight {
         autoreleasepool(|_| {
             let slot = &self.slots[slot_idx];
-            let cmd_buf = self
-                .queue
+            let cmd_buf = self.queues[slot_idx]
                 .commandBuffer()
                 .expect("allocate Metal command buffer");
             let enc = cmd_buf
@@ -2142,6 +2407,7 @@ impl MetalFastNetEngine {
             // Stage 1 (Concurrent): deduplicated rule_fc[U] || in_fc[B] || act_fc1[T]
             Self::dispatch_gemm(
                 &enc,
+                &self.pipelines.gemm_gelu_64x64,
                 &self.pipelines.gemm_gelu,
                 &self.pipelines.gemm_gelu_16x32,
                 &slot.rule_in_f16,
@@ -2151,6 +2417,7 @@ impl MetalFastNetEngine {
             );
             Self::dispatch_gemm(
                 &enc,
+                &self.pipelines.gemm_plain_64x64,
                 &self.pipelines.gemm_plain,
                 &self.pipelines.gemm_plain_16x32,
                 &slot.states_f16,
@@ -2161,6 +2428,7 @@ impl MetalFastNetEngine {
             if t_total > 0 {
                 Self::dispatch_gemm(
                     &enc,
+                    &self.pipelines.gemm_plain_64x64,
                     &self.pipelines.gemm_plain,
                     &self.pipelines.gemm_plain_16x32,
                     &slot.actions_f16,
@@ -2174,6 +2442,7 @@ impl MetalFastNetEngine {
             // Stage 2 (Concurrent): deduplicated all_film_fc [U,64]->[U,6144] || in_ln+GELU[B] (disjoint!)
             Self::dispatch_gemm(
                 &enc,
+                &self.pipelines.gemm_plain_64x64,
                 &self.pipelines.gemm_plain,
                 &self.pipelines.gemm_plain_16x32,
                 &slot.rule_emb_f16,
@@ -2213,6 +2482,7 @@ impl MetalFastNetEngine {
 
                 Self::dispatch_gemm(
                     &enc,
+                    &self.pipelines.gemm_plain_64x64,
                     &self.pipelines.gemm_plain,
                     &self.pipelines.gemm_plain_16x32,
                     &slot.s1_f16,
@@ -2275,6 +2545,7 @@ impl MetalFastNetEngine {
             // Stage 5 (Concurrent): val_fc1+GELU || state_to_act (both read s1_f16, disjoint outputs!)
             Self::dispatch_gemm(
                 &enc,
+                &self.pipelines.gemm_gelu_64x64,
                 &self.pipelines.gemm_gelu,
                 &self.pipelines.gemm_gelu_16x32,
                 &slot.s1_f16,
@@ -2285,6 +2556,7 @@ impl MetalFastNetEngine {
             if t_total > 0 {
                 Self::dispatch_gemm(
                     &enc,
+                    &self.pipelines.gemm_plain_64x64,
                     &self.pipelines.gemm_plain,
                     &self.pipelines.gemm_plain_16x32,
                     &slot.s1_f16,
@@ -2295,15 +2567,8 @@ impl MetalFastNetEngine {
             }
             enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-            // Stage 6 (Concurrent): fused val_fc2+softmax -> v_probs_out_f32 || fused (act_ln1+s_proj+GELU -> attn_ln)
-            self.dispatch_val_fc2_softmax(
-                &enc,
-                &slot.vh_f16,
-                &self.weights.val_fc2,
-                &slot.player_counts_u32,
-                &slot.v_probs_out_f32,
-                b,
-            );
+            // Stage 6..8: Action Head (`val_fc2_softmax` deferred to Stage 9 so Stage 6's barrier
+            // never stalls the action head waiting on value-head completion!)
             if t_total > 0 {
                 enc.setComputePipelineState(&self.pipelines.act_ln1_add_state_gelu_and_attn_ln);
                 set_buf(&enc, &slot.tokens_f16, 0);
@@ -2340,6 +2605,7 @@ impl MetalFastNetEngine {
                 // Stage 7: attn_qkv
                 Self::dispatch_gemm(
                     &enc,
+                    &self.pipelines.gemm_plain_64x64,
                     &self.pipelines.gemm_plain,
                     &self.pipelines.gemm_plain_16x32,
                     &slot.ln_tokens_f16,
@@ -2394,6 +2660,7 @@ impl MetalFastNetEngine {
 
                 Self::dispatch_gemm(
                     &enc,
+                    &self.pipelines.gemm_gelu_64x64,
                     &self.pipelines.gemm_gelu,
                     &self.pipelines.gemm_gelu_16x32,
                     &slot.ln_tokens_f16,
@@ -2413,9 +2680,17 @@ impl MetalFastNetEngine {
                 );
                 enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
 
-                // Stage 9: Fused act_score + GELU + act_out_dot -> logits_out_f32 (zero score_h buffer!)
+                // Stage 9 (Concurrent): fused act_score+out || fused val_fc2+softmax (100% disjoint!)
                 self.dispatch_act_score_out(&enc, &slot.tokens_f16, &slot.logits_out_f32, t_total);
             }
+            self.dispatch_val_fc2_softmax(
+                &enc,
+                &slot.vh_f16,
+                &self.weights.val_fc2,
+                &slot.player_counts_u32,
+                &slot.v_probs_out_f32,
+                b,
+            );
 
             enc.endEncoding();
             cmd_buf.commit();
@@ -2901,7 +3176,7 @@ mod tests {
             pool.push((sf, af, st.players.len()));
         }
 
-        for &batch_b in &[96usize, 320usize] {
+        for &batch_b in &[96usize, 320usize, 576usize] {
             let batch_items: Vec<MetalLeafInput<'_>> = (0..batch_b)
                 .map(|i| {
                     let (sf, af, pc) = &pool[(i * 7 + (i / 12)) % pool.len()];

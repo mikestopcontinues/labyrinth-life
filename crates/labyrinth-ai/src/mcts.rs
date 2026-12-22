@@ -1418,83 +1418,110 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
             let mut round = 0usize;
             while round < visits_per_cand && budget_used < cfg.simulations {
                 let desired_v = phase_start_target + (round as u32) + 1;
-                // Early clinching on 2-candidate finals in deterministic skill eval matches:
-                // check both exact adversarial [0, 1] Q-bounds (0% flip) and conservative 4*SE clinch
-                // evaluated at BOTH `max_v_now` AND `max_v_final`.
-                if can_fast_clinch && active.len() == 2 && round >= 2 {
-                    let s0 = active[0];
-                    let s1 = active[1];
-                    let (v0, sum0) = nodes[root_idx].children[s0].map_or((0u32, 0.0f32), |c| {
-                        (nodes[c].visits, nodes[c].value_sum[actor_u])
-                    });
-                    let (v1, sum1) = nodes[root_idx].children[s1].map_or((0u32, 0.0f32), |c| {
-                        (nodes[c].visits, nodes[c].value_sum[actor_u])
-                    });
-                    if v0 >= 8 && v1 >= 8 {
-                        let q0 = sum0 / (v0 as f32);
-                        let q1 = sum1 / (v1 as f32);
-                        let max_v_now = v0.max(v1) as f32;
-                        let score0 = root_logits[s0] + sigma_q(q0, max_v_now, n);
-                        let score1 = root_logits[s1] + sigma_q(q1, max_v_now, n);
-                        let (lead_s, lead_v, lead_sum, lead_q, trail_s, trail_v, trail_sum, trail_q) =
-                            if score0 >= score1 {
-                                (s0, v0, sum0, q0, s1, v1, sum1, q1)
-                            } else {
-                                (s1, v1, sum1, q1, s0, v0, sum0, q0)
-                            };
-                        let rem_rounds_left = (visits_per_cand - round) as f32;
-                        let max_v_final = (lead_v.max(trail_v) as f32) + rem_rounds_left;
-                        let lead_q_min = lead_sum / ((lead_v as f32) + rem_rounds_left);
-                        let trail_q_max =
-                            (trail_sum + rem_rounds_left) / ((trail_v as f32) + rem_rounds_left);
-                        let exact_clinched = root_logits[lead_s]
-                            + sigma_q(lead_q_min, max_v_final, n)
-                            > root_logits[trail_s] + sigma_q(trail_q_max, max_v_final, n);
+                // Early clinching in deterministic skill eval matches:
+                // 1) Exact adversarial [0, 1] Q-bound clinch on `2 <= active.len() <= 4` (0.00% move flip!)
+                // 2) Conservative 4*SE clinch on 2-candidate finals evaluated at BOTH `max_v_now` and `max_v_final`.
+                if can_fast_clinch && (2..=4).contains(&active.len()) && round >= 2 {
+                    let rem_rounds_left = (visits_per_cand - round) as f32;
+                    let rem_total_f = (cfg.simulations.saturating_sub(budget_used)) as f32;
+                    let mut best_idx = 0usize;
+                    let mut best_score = f32::NEG_INFINITY;
+                    let mut min_v = u32::MAX;
+                    let mut max_v_now_u = 0u32;
+                    let mut stats_buf = [(0usize, 0u32, 0.0f32, 0.0f32); 4];
+                    for (ai, &s) in active.iter().enumerate() {
+                        let (vv, ss) = nodes[root_idx].children[s].map_or((0u32, 0.0f32), |c| {
+                            (nodes[c].visits, nodes[c].value_sum[actor_u])
+                        });
+                        min_v = min_v.min(vv);
+                        max_v_now_u = max_v_now_u.max(vv);
+                        let qq = if vv > 0 { ss / (vv as f32) } else { ego_v[0] };
+                        stats_buf[ai] = (s, vv, ss, qq);
+                    }
+                    let max_v_now = max_v_now_u as f32;
+                    for (ai, &(s, _, _, qq)) in stats_buf[..active.len()].iter().enumerate() {
+                        let sc = root_logits[s] + sigma_q(qq, max_v_now, n);
+                        if sc > best_score {
+                            best_score = sc;
+                            best_idx = ai;
+                        }
+                    }
 
-                        let se_clinched = if !exact_clinched && lead_v >= 12 && trail_v >= 12 {
-                            let var_l = (lead_q * (1.0 - lead_q)).max(0.02) / (lead_v as f32);
-                            let var_t = (trail_q * (1.0 - trail_q)).max(0.02) / (trail_v as f32);
-                            let q_se = (var_l + var_t).sqrt();
-                            let slope_final = sigma_q(1.0, max_v_final, n);
-                            let margin_now = (root_logits[lead_s] + sigma_q(lead_q, max_v_now, n))
-                                - (root_logits[trail_s] + sigma_q(trail_q, max_v_now, n));
-                            let margin_final = (root_logits[lead_s]
-                                + sigma_q(lead_q, max_v_final, n))
-                                - (root_logits[trail_s] + sigma_q(trail_q, max_v_final, n));
-                            margin_now.min(margin_final) > 4.0 * slope_final * q_se
+                    let (lead_s, lead_v, lead_sum, lead_q) = stats_buf[best_idx];
+                    let exact_clinched = if min_v >= 4 {
+                        // Adversarial worst-case across ALL remaining phase + post-phase budget!
+                        let adv_rem = if active.len() == 2 {
+                            rem_rounds_left
                         } else {
-                            false
+                            rem_total_f
                         };
-
-                        if exact_clinched || se_clinched {
-                            // Verify no previously visited candidate beats `lead_s` at either `max_v_now` or `max_v_final`.
-                            let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, n);
-                            let lead_fin = root_logits[lead_s] + sigma_q(lead_q, max_v_final, n);
-                            let mut beats_all = true;
-                            for i in 0..k {
-                                if i == lead_s {
-                                    continue;
+                        let max_v_final = (max_v_now_u as f32) + adv_rem;
+                        let lead_q_min = lead_sum / ((lead_v as f32) + adv_rem);
+                        let lead_floor = root_logits[lead_s] + sigma_q(lead_q_min, max_v_final, n);
+                        stats_buf[..active.len()]
+                            .iter()
+                            .enumerate()
+                            .all(|(ai, &(ts, tv, tsum, _))| {
+                                if ai == best_idx {
+                                    return true;
                                 }
-                                if let Some(ci) = nodes[root_idx].children[i] {
-                                    let cn = &nodes[ci];
-                                    if cn.visits > 0 {
-                                        let qi = cn.value_sum[actor_u] / (cn.visits as f32);
-                                        if root_logits[i] + sigma_q(qi, max_v_now, n) >= lead_now
-                                            || root_logits[i] + sigma_q(qi, max_v_final, n)
-                                                >= lead_fin
-                                        {
-                                            beats_all = false;
-                                            break;
-                                        }
+                                let trail_q_max = (tsum + adv_rem) / ((tv as f32) + adv_rem);
+                                lead_floor
+                                    > root_logits[ts] + sigma_q(trail_q_max, max_v_final, n)
+                            })
+                    } else {
+                        false
+                    };
+
+                    let max_v_final_2p = (max_v_now_u as f32) + rem_rounds_left;
+                    let se_clinched = if !exact_clinched && active.len() == 2 && min_v >= 12 {
+                        let other_idx = 1 - best_idx;
+                        let (trail_s, trail_v, _, trail_q) = stats_buf[other_idx];
+                        let var_l = (lead_q * (1.0 - lead_q)).max(0.02) / (lead_v as f32);
+                        let var_t = (trail_q * (1.0 - trail_q)).max(0.02) / (trail_v as f32);
+                        let q_se = (var_l + var_t).sqrt();
+                        let slope_final = sigma_q(1.0, max_v_final_2p, n);
+                        let margin_now = (root_logits[lead_s] + sigma_q(lead_q, max_v_now, n))
+                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_now, n));
+                        let margin_final = (root_logits[lead_s]
+                            + sigma_q(lead_q, max_v_final_2p, n))
+                            - (root_logits[trail_s] + sigma_q(trail_q, max_v_final_2p, n));
+                        margin_now.min(margin_final) > 4.0 * slope_final * q_se
+                    } else {
+                        false
+                    };
+
+                    if exact_clinched || se_clinched {
+                        let check_v_fin = if exact_clinched && active.len() > 2 {
+                            (max_v_now_u as f32) + rem_total_f
+                        } else {
+                            max_v_final_2p
+                        };
+                        let lead_now = root_logits[lead_s] + sigma_q(lead_q, max_v_now, n);
+                        let lead_fin = root_logits[lead_s] + sigma_q(lead_q, check_v_fin, n);
+                        let mut beats_all = true;
+                        for i in 0..k {
+                            if i == lead_s {
+                                continue;
+                            }
+                            if let Some(ci) = nodes[root_idx].children[i] {
+                                let cn = &nodes[ci];
+                                if cn.visits > 0 {
+                                    let qi = cn.value_sum[actor_u] / (cn.visits as f32);
+                                    if root_logits[i] + sigma_q(qi, max_v_now, n) >= lead_now
+                                        || root_logits[i] + sigma_q(qi, check_v_fin, n) >= lead_fin
+                                    {
+                                        beats_all = false;
+                                        break;
                                     }
                                 }
                             }
-                            if beats_all {
-                                active.clear();
-                                active.push(lead_s);
-                                clinched_early = true;
-                                break;
-                            }
+                        }
+                        if beats_all {
+                            active.clear();
+                            active.push(lead_s);
+                            clinched_early = true;
+                            break;
                         }
                     }
                 }
@@ -1634,7 +1661,7 @@ async fn run_single_determinized_tree_async<E: AsyncLeafEvaluator>(
                 let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
                     (nodes[c].visits, nodes[c].value_sum[actor_u])
                 });
-                if (lv as usize) >= (cfg.simulations / 2).max(8) {
+                if (lv as usize) >= (cfg.simulations / 5).max(12) {
                     let rem_f = (cfg.simulations - budget_used) as f32;
                     let max_v_fin = (lv as f32) + rem_f;
                     let lq_min = lsum / ((lv as f32) + rem_f);

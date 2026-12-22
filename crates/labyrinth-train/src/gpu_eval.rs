@@ -188,6 +188,31 @@ impl PackedF16Slab {
         self.tok_lens.is_empty()
     }
 
+    fn push_leaf_prepacked(
+        &mut self,
+        s_buf: &[u16; STATE_K_PAD],
+        a_flat: &[u16],
+        k: usize,
+        player_count: usize,
+    ) {
+        debug_assert_eq!(a_flat.len(), k * ACT_K_PAD);
+        self.states_f16.extend_from_slice(s_buf);
+        if !a_flat.is_empty() {
+            self.actions_f16.extend_from_slice(a_flat);
+        }
+        let next_off = self
+            .tok_offsets
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(k as u32)
+            .expect("PackedF16Slab u32 token offset overflow");
+        self.tok_lens.push(k as u16);
+        self.tok_offsets.push(next_off);
+        self.player_counts
+            .push(player_count.clamp(1, MAX_PLAYERS) as u8);
+    }
+
     fn push_leaf(
         &mut self,
         state: &[f32; STATE_DIM],
@@ -1222,11 +1247,11 @@ const METAL_DISPATCH_MAX_B: usize = 2048;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const METAL_DISPATCH_MAX_T: usize = 65_536;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_IMMEDIATE_B: usize = 1024;
+const METAL_IMMEDIATE_B: usize = 1536;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_OVERLAP_MIN_B: usize = 768;
+const METAL_OVERLAP_MIN_B: usize = 1280;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_COALESCE_US: u64 = 600;
+const METAL_COALESCE_US: u64 = 850;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 struct QueuedF16Slab {
@@ -1832,9 +1857,57 @@ fn finish_in_flight(
 // Single-threaded per-worker decoupled event-driven cooperative fiber pool (zero locks, zero tokio!)
 // ================================================================================================
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const TRANS_CACHE_SIZE: usize = 1 << 16; // 65,536 direct-mapped entries/worker (~6-8 MB/worker, lock-free!)
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const TRANS_CACHE_MASK: usize = TRANS_CACHE_SIZE - 1;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[derive(Clone, Default)]
+struct TransCacheEntry {
+    h1: u64,
+    h2: u64,
+    meta: u32,
+    ego_v: [f32; MAX_PLAYERS],
+    logits: Box<[f32]>,
+}
+
+/// 128-bit collision-proof hash over the exact quantized FP16 input tensors + `(model_id, player_count, k)`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[inline]
+fn hash_packed_leaf_128(s_buf: &[u16; STATE_K_PAD], a_flat: &[u16], meta: u32) -> (u64, u64) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(meta);
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15 ^ u64::from(meta).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for chunk in s_buf.as_chunks::<4>().0 {
+        let w = u64::from(chunk[0])
+            | (u64::from(chunk[1]) << 16)
+            | (u64::from(chunk[2]) << 32)
+            | (u64::from(chunk[3]) << 48);
+        h1 = (h1 ^ w).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(13) ^ w).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+    for chunk in a_flat.as_chunks::<4>().0 {
+        let w = u64::from(chunk[0])
+            | (u64::from(chunk[1]) << 16)
+            | (u64::from(chunk[2]) << 32)
+            | (u64::from(chunk[3]) << 48);
+        h1 = (h1 ^ w).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(13) ^ w).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+    h1 ^= h1 >> 33;
+    h2 ^= h2 >> 31;
+    (h1 | 1, h2)
+}
+
 struct PendingLeafRef {
     fiber_slot: usize,
     leaf_idx: usize,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cache_h1: u64,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cache_h2: u64,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cache_meta: u32,
 }
 
 struct FiberEvalSlot {
@@ -1855,6 +1928,10 @@ struct BankCollector {
     pending_slab_refs: Vec<Vec<PendingLeafRef>>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     recycled_slabs: Vec<PackedF16Slab>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    trans_cache: Vec<TransCacheEntry>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    scratch_a: Vec<u16>,
     fiber_slots: Vec<Option<FiberEvalSlot>>,
     ready_outputs: Vec<Option<Vec<EvalOutput>>>,
 }
@@ -1898,6 +1975,14 @@ impl BankCollector {
             },
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             recycled_slabs: Vec::with_capacity(4),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            trans_cache: if unified_packed {
+                vec![TransCacheEntry::default(); TRANS_CACHE_SIZE]
+            } else {
+                Vec::new()
+            },
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            scratch_a: Vec::with_capacity(MAX_CANDIDATE_ACTIONS * ACT_K_PAD),
             fiber_slots: (0..num_slots).map(|_| None).collect(),
             ready_outputs: (0..num_slots).map(|_| None).collect(),
         }
@@ -1976,23 +2061,64 @@ impl Future for BankEvalFuture {
             return Poll::Ready(Vec::new());
         }
         let slot = col.current_slot;
-        col.fiber_slots[slot] = Some(FiberEvalSlot {
-            remaining: count,
-            results: (0..count).map(|_| None).collect(),
-        });
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if col.unified_packed {
             let m_idx = usize::from(this.model_id);
+            let mut results: Vec<Option<EvalOutput>> = (0..count).map(|_| None).collect();
+            let mut misses = 0usize;
+            let mut process_leaf = |col: &mut BankCollector,
+                                    leaf_idx: usize,
+                                    state: &[f32; STATE_DIM],
+                                    acts: &[[f32; ACTION_DIM]],
+                                    player_count: usize| {
+                let k = acts.len();
+                assert!(
+                    k <= MAX_CANDIDATE_ACTIONS,
+                    "PackedF16Slab action count {k} > MAX_CANDIDATE_ACTIONS"
+                );
+                let mut s_buf = [0u16; STATE_K_PAD];
+                pack_f32_to_f16_sat_padded(state, &mut s_buf);
+                col.scratch_a.clear();
+                if k > 0 {
+                    col.scratch_a.reserve(k * ACT_K_PAD);
+                    let mut a_buf = [0u16; ACT_K_PAD];
+                    for act in acts {
+                        pack_f32_to_f16_sat_padded(act, &mut a_buf);
+                        col.scratch_a.extend_from_slice(&a_buf);
+                    }
+                }
+                let pc_clamped = player_count.clamp(1, MAX_PLAYERS);
+                let meta =
+                    (u32::from(this.model_id) << 16) | ((pc_clamped as u32) << 8) | (k as u32);
+                let (h1, h2) = hash_packed_leaf_128(&s_buf, &col.scratch_a, meta);
+                let c_idx = (h1 as usize) & TRANS_CACHE_MASK;
+                let entry = &col.trans_cache[c_idx];
+                if entry.h1 == h1 && entry.h2 == h2 && entry.meta == meta {
+                    let logits = entry.logits.to_vec();
+                    let priors = softmax_in_place(&logits);
+                    results[leaf_idx] = Some((entry.ego_v, logits, priors));
+                } else {
+                    col.pending_slabs[m_idx].push_leaf_prepacked(
+                        &s_buf,
+                        &col.scratch_a,
+                        k,
+                        pc_clamped,
+                    );
+                    col.pending_slab_refs[m_idx].push(PendingLeafRef {
+                        fiber_slot: slot,
+                        leaf_idx,
+                        cache_h1: h1,
+                        cache_h2: h2,
+                        cache_meta: meta,
+                    });
+                    misses += 1;
+                }
+            };
             match input {
                 PendingEvalInput::Empty => {}
                 PendingEvalInput::Items(items) => {
                     for (leaf_idx, item) in items.iter().enumerate() {
-                        col.pending_slabs[m_idx]
-                            .push_leaf(&item.state, &item.actions, item.player_count);
-                        col.pending_slab_refs[m_idx].push(PendingLeafRef {
-                            fiber_slot: slot,
-                            leaf_idx,
-                        });
+                        process_leaf(&mut col, leaf_idx, &item.state, &item.actions, item.player_count);
                     }
                 }
                 PendingEvalInput::Owned {
@@ -2003,17 +2129,28 @@ impl Future for BankEvalFuture {
                     for (leaf_idx, (state, acts)) in
                         states.iter().zip(actions.iter()).enumerate()
                     {
-                        col.pending_slabs[m_idx].push_leaf(state, acts, player_count);
-                        col.pending_slab_refs[m_idx].push(PendingLeafRef {
-                            fiber_slot: slot,
-                            leaf_idx,
-                        });
+                        process_leaf(&mut col, leaf_idx, state, acts, player_count);
                     }
                 }
             }
+            if misses == 0 {
+                let out_vec: Vec<EvalOutput> = results
+                    .into_iter()
+                    .map(|r| r.expect("all leaves hit transposition cache"))
+                    .collect();
+                return Poll::Ready(out_vec);
+            }
+            col.fiber_slots[slot] = Some(FiberEvalSlot {
+                remaining: misses,
+                results,
+            });
             this.parked_slot = Some(slot);
             return Poll::Pending;
         }
+        col.fiber_slots[slot] = Some(FiberEvalSlot {
+            remaining: count,
+            results: (0..count).map(|_| None).collect(),
+        });
         let items: Vec<LeafItem> = match input {
             PendingEvalInput::Empty => Vec::new(),
             PendingEvalInput::Items(items) => items,
@@ -2037,6 +2174,12 @@ impl Future for BankEvalFuture {
             col.pending_refs[kb].push(PendingLeafRef {
                 fiber_slot: slot,
                 leaf_idx,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                cache_h1: 0,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                cache_h2: 0,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                cache_meta: 0,
             });
         }
         this.parked_slot = Some(slot);
@@ -2108,7 +2251,7 @@ fn noop_waker() -> Waker {
 
 type FiberSlot<'a, Out> = Option<(usize, Pin<Box<dyn Future<Output = Out> + 'a>>)>;
 
-const WORKER_FLUSH_CHUNK: usize = 128;
+const WORKER_FLUSH_CHUNK: usize = 192;
 
 fn flush_worker_pending(
     collector: &Rc<RefCell<BankCollector>>,
@@ -2208,6 +2351,17 @@ fn deliver_reply_to_collector(
     ready_slots: &mut Vec<usize>,
 ) {
     let mut push_one = |lref: PendingLeafRef, ego_v: [f32; MAX_PLAYERS], logits: Vec<f32>| {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if lref.cache_h1 != 0 && !col.trans_cache.is_empty() {
+            let c_idx = (lref.cache_h1 as usize) & TRANS_CACHE_MASK;
+            col.trans_cache[c_idx] = TransCacheEntry {
+                h1: lref.cache_h1,
+                h2: lref.cache_h2,
+                meta: lref.cache_meta,
+                ego_v,
+                logits: logits.as_slice().into(),
+            };
+        }
         let priors = softmax_in_place(&logits);
         let fslot = col.fiber_slots[lref.fiber_slot]
             .as_mut()

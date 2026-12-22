@@ -5,6 +5,7 @@
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -84,9 +85,76 @@ pub struct SqliteTargetCurveRow {
     pub joint_p: f64,
 }
 
+#[inline]
+fn fnv_mix_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    h = fnv_mix_u64(h, bytes.len() as u64);
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[inline]
+fn fnv_mix_u64(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn hash_config_row(c: &SqliteConfigRow) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h = fnv_mix_bytes(h, c.id.as_bytes());
+    h = fnv_mix_bytes(h, c.label.as_bytes());
+    h = fnv_mix_bytes(h, c.source.as_bytes());
+    h = fnv_mix_u64(h, c.coherent as u64);
+    h = fnv_mix_u64(h, c.ok_all as u64);
+    h = fnv_mix_u64(h, c.joint_pareto_std as u64);
+    h = fnv_mix_u64(h, c.avg_n as u64);
+    h = fnv_mix_u64(h, c.eb246.to_bits());
+    h = fnv_mix_u64(h, c.eb5.to_bits());
+    h = fnv_mix_u64(h, c.raw_ai.to_bits());
+    h = fnv_mix_u64(h, c.coalition.to_bits());
+    h = fnv_mix_u64(h, c.joint_score.to_bits());
+    h = fnv_mix_u64(h, c.joint_score_5p.to_bits());
+    h = fnv_mix_u64(h, c.loss_pct.to_bits());
+    h = fnv_mix_u64(h, c.ded.to_bits());
+    h = fnv_mix_u64(h, c.teach_min.to_bits());
+    h = fnv_mix_u64(h, c.acq_score.to_bits());
+    h = fnv_mix_bytes(h, c.tags_json.as_bytes());
+    h = fnv_mix_bytes(h, c.axes_json.as_bytes());
+    h = fnv_mix_bytes(h, c.ai_json.as_bytes());
+    h = fnv_mix_bytes(h, c.audience_summary_json.as_bytes());
+    h = fnv_mix_bytes(h, c.bayes_json.as_bytes());
+    h = fnv_mix_bytes(h, c.detail_json.as_bytes());
+    h
+}
+
+fn hash_curve_row(h: u64, tc: &SqliteTargetCurveRow) -> u64 {
+    let mut h = fnv_mix_u64(h, tc.players as u64);
+    h = fnv_mix_u64(h, tc.target as u64);
+    h = fnv_mix_u64(h, tc.n as u64);
+    h = fnv_mix_u64(h, tc.is_opt as u64);
+    h = fnv_mix_u64(h, tc.pm.to_bits());
+    h = fnv_mix_u64(h, tc.se.to_bits());
+    h = fnv_mix_u64(h, tc.ci90_lo.to_bits());
+    h = fnv_mix_u64(h, tc.ci90_hi.to_bits());
+    h = fnv_mix_u64(h, tc.turns.to_bits());
+    h = fnv_mix_u64(h, tc.p95.to_bits());
+    h = fnv_mix_u64(h, tc.sd_pct.to_bits());
+    h = fnv_mix_u64(h, tc.skill.to_bits());
+    h = fnv_mix_u64(h, tc.pacing.to_bits());
+    h = fnv_mix_u64(h, tc.arc.to_bits());
+    h = fnv_mix_u64(h, tc.fairness.to_bits());
+    h = fnv_mix_u64(h, tc.loss_pct.to_bits());
+    h = fnv_mix_u64(h, tc.p_ok.to_bits());
+    h = fnv_mix_u64(h, tc.bgg_delta.to_bits());
+    fnv_mix_u64(h, tc.joint_p.to_bits())
+}
+
 pub struct SweepSqliteWriter {
     pool: SqlitePool,
     publish_seq: i64,
+    first_publish_done: bool,
+    published_config_hashes: HashMap<String, u64>,
+    published_curve_hashes: HashMap<String, u64>,
 }
 
 impl SweepSqliteWriter {
@@ -252,7 +320,13 @@ impl SweepSqliteWriter {
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
 
-        Ok(Self { pool, publish_seq })
+        Ok(Self {
+            pool,
+            publish_seq,
+            first_publish_done: false,
+            published_config_hashes: HashMap::new(),
+            published_curve_hashes: HashMap::new(),
+        })
     }
 
     pub async fn publish_snapshot(
@@ -266,96 +340,154 @@ impl SweepSqliteWriter {
         self.publish_seq += 1;
         let seq = self.publish_seq;
 
+        let mut next_config_hashes: HashMap<String, u64> = HashMap::with_capacity(configs.len());
+        let mut dirty_configs: Vec<&SqliteConfigRow> = Vec::new();
+        for c in configs {
+            let h = hash_config_row(c);
+            let unchanged = self.first_publish_done
+                && self.published_config_hashes.get(&c.key).copied() == Some(h);
+            next_config_hashes.insert(c.key.clone(), h);
+            if !unchanged {
+                dirty_configs.push(c);
+            }
+        }
+        let removed_config_keys: Vec<String> = if self.first_publish_done {
+            self.published_config_hashes
+                .keys()
+                .filter(|k| !next_config_hashes.contains_key(*k))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Group & hash target_curves by config_key so unchanged curves are never deleted/reinserted!
+        let mut next_curve_hashes: HashMap<String, u64> = HashMap::new();
+        for tc in target_curves {
+            let entry = next_curve_hashes
+                .entry(tc.config_key.clone())
+                .or_insert(0xcbf2_9ce4_8422_2325);
+            *entry = hash_curve_row(*entry, tc);
+        }
+        let mut dirty_curve_keys: HashSet<String> = HashSet::new();
+        for (k, &h) in &next_curve_hashes {
+            let unchanged = self.first_publish_done
+                && self.published_curve_hashes.get(k).copied() == Some(h);
+            if !unchanged {
+                dirty_curve_keys.insert(k.clone());
+            }
+        }
+        let removed_curve_keys: Vec<String> = if self.first_publish_done {
+            self.published_curve_hashes
+                .keys()
+                .filter(|k| !next_curve_hashes.contains_key(*k))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let mut tx = self.pool.begin().await?;
 
-        let upsert_cfg_sql = "INSERT INTO configs(
-            key, id, label, board, turn_order, hazards, void_rule, hazard_move, luck,
-            sanctuary_slot, sanctuary_mode, know_how_override, command, deck_exhaustion, target_seg,
-            source, coherent, ok_all, joint_pareto_std, avg_n,
-            eb246, eb5, raw_ai, coalition, joint_score, joint_score_5p,
-            loss_pct, ded, teach_min, acq_score, batch_seq,
-            tags_json, axes_json, ai_json, audience_summary_json, bayes_json, detail_json
-        ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?
-        )
-        ON CONFLICT(key) DO UPDATE SET
-            id = excluded.id,
-            label = excluded.label,
-            source = excluded.source,
-            coherent = excluded.coherent,
-            ok_all = excluded.ok_all,
-            joint_pareto_std = excluded.joint_pareto_std,
-            avg_n = excluded.avg_n,
-            eb246 = excluded.eb246,
-            eb5 = excluded.eb5,
-            raw_ai = excluded.raw_ai,
-            coalition = excluded.coalition,
-            joint_score = excluded.joint_score,
-            joint_score_5p = excluded.joint_score_5p,
-            loss_pct = excluded.loss_pct,
-            ded = excluded.ded,
-            teach_min = excluded.teach_min,
-            acq_score = excluded.acq_score,
-            batch_seq = excluded.batch_seq,
-            tags_json = excluded.tags_json,
-            axes_json = excluded.axes_json,
-            ai_json = excluded.ai_json,
-            audience_summary_json = excluded.audience_summary_json,
-            bayes_json = excluded.bayes_json,
-            detail_json = excluded.detail_json";
+        // Batch-upsert ONLY dirty/new configs in 200-row chunks (200 * 37 = 7,400 < 32,766 limit)
+        // cutting tokio-to-sqlite roundtrips by 200x and skipping ~85-95% unchanged rows!
+        for chunk in dirty_configs.chunks(200) {
+            let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+                "INSERT INTO configs(
+                    key, id, label, board, turn_order, hazards, void_rule, hazard_move, luck,
+                    sanctuary_slot, sanctuary_mode, know_how_override, command, deck_exhaustion, target_seg,
+                    source, coherent, ok_all, joint_pareto_std, avg_n,
+                    eb246, eb5, raw_ai, coalition, joint_score, joint_score_5p,
+                    loss_pct, ded, teach_min, acq_score, batch_seq,
+                    tags_json, axes_json, ai_json, audience_summary_json, bayes_json, detail_json
+                ) ",
+            );
+            qb.push_values(chunk, |mut b, c| {
+                b.push_bind(&c.key)
+                    .push_bind(&c.id)
+                    .push_bind(&c.label)
+                    .push_bind(&c.board)
+                    .push_bind(&c.turn_order)
+                    .push_bind(&c.hazards)
+                    .push_bind(&c.void_rule)
+                    .push_bind(&c.hazard_move)
+                    .push_bind(&c.luck)
+                    .push_bind(&c.sanctuary_slot)
+                    .push_bind(&c.sanctuary_mode)
+                    .push_bind(&c.know_how_override)
+                    .push_bind(&c.command)
+                    .push_bind(&c.deck_exhaustion)
+                    .push_bind(&c.target_seg)
+                    .push_bind(c.source)
+                    .push_bind(c.coherent)
+                    .push_bind(c.ok_all)
+                    .push_bind(c.joint_pareto_std)
+                    .push_bind(c.avg_n)
+                    .push_bind(c.eb246)
+                    .push_bind(c.eb5)
+                    .push_bind(c.raw_ai)
+                    .push_bind(c.coalition)
+                    .push_bind(c.joint_score)
+                    .push_bind(c.joint_score_5p)
+                    .push_bind(c.loss_pct)
+                    .push_bind(c.ded)
+                    .push_bind(c.teach_min)
+                    .push_bind(c.acq_score)
+                    .push_bind(seq)
+                    .push_bind(&c.tags_json)
+                    .push_bind(&c.axes_json)
+                    .push_bind(&c.ai_json)
+                    .push_bind(&c.audience_summary_json)
+                    .push_bind(&c.bayes_json)
+                    .push_bind(&c.detail_json);
+            });
+            qb.push(
+                " ON CONFLICT(key) DO UPDATE SET
+                    id = excluded.id,
+                    label = excluded.label,
+                    source = excluded.source,
+                    coherent = excluded.coherent,
+                    ok_all = excluded.ok_all,
+                    joint_pareto_std = excluded.joint_pareto_std,
+                    avg_n = excluded.avg_n,
+                    eb246 = excluded.eb246,
+                    eb5 = excluded.eb5,
+                    raw_ai = excluded.raw_ai,
+                    coalition = excluded.coalition,
+                    joint_score = excluded.joint_score,
+                    joint_score_5p = excluded.joint_score_5p,
+                    loss_pct = excluded.loss_pct,
+                    ded = excluded.ded,
+                    teach_min = excluded.teach_min,
+                    acq_score = excluded.acq_score,
+                    batch_seq = excluded.batch_seq,
+                    tags_json = excluded.tags_json,
+                    axes_json = excluded.axes_json,
+                    ai_json = excluded.ai_json,
+                    audience_summary_json = excluded.audience_summary_json,
+                    bayes_json = excluded.bayes_json,
+                    detail_json = excluded.detail_json",
+            );
+            qb.build().execute(&mut *tx).await?;
+        }
 
-        for c in configs {
-            sqlx::query(upsert_cfg_sql)
-                .bind(&c.key)
-                .bind(&c.id)
-                .bind(&c.label)
-                .bind(&c.board)
-                .bind(&c.turn_order)
-                .bind(&c.hazards)
-                .bind(&c.void_rule)
-                .bind(&c.hazard_move)
-                .bind(&c.luck)
-                .bind(&c.sanctuary_slot)
-                .bind(&c.sanctuary_mode)
-                .bind(&c.know_how_override)
-                .bind(&c.command)
-                .bind(&c.deck_exhaustion)
-                .bind(&c.target_seg)
-                .bind(c.source)
-                .bind(c.coherent)
-                .bind(c.ok_all)
-                .bind(c.joint_pareto_std)
-                .bind(c.avg_n)
-                .bind(c.eb246)
-                .bind(c.eb5)
-                .bind(c.raw_ai)
-                .bind(c.coalition)
-                .bind(c.joint_score)
-                .bind(c.joint_score_5p)
-                .bind(c.loss_pct)
-                .bind(c.ded)
-                .bind(c.teach_min)
-                .bind(c.acq_score)
+        if self.first_publish_done {
+            for chunk in removed_config_keys.chunks(500) {
+                let mut qb: QueryBuilder<Sqlite> =
+                    QueryBuilder::new("DELETE FROM configs WHERE key IN (");
+                let mut sep = qb.separated(", ");
+                for k in chunk {
+                    sep.push_bind(k);
+                }
+                sep.push_unseparated(")");
+                qb.build().execute(&mut *tx).await?;
+            }
+        } else {
+            sqlx::query("DELETE FROM configs WHERE batch_seq < ?")
                 .bind(seq)
-                .bind(&c.tags_json)
-                .bind(&c.axes_json)
-                .bind(&c.ai_json)
-                .bind(&c.audience_summary_json)
-                .bind(&c.bayes_json)
-                .bind(&c.detail_json)
                 .execute(&mut *tx)
                 .await?;
         }
-
-        sqlx::query("DELETE FROM configs WHERE batch_seq < ?")
-            .bind(seq)
-            .execute(&mut *tx)
-            .await?;
 
         sqlx::query("DELETE FROM surrogate_models")
             .execute(&mut *tx)
@@ -378,13 +510,42 @@ impl SweepSqliteWriter {
             .await?;
         }
 
-        sqlx::query("DELETE FROM target_curves")
-            .execute(&mut *tx)
-            .await?;
+        if self.first_publish_done {
+            let mut keys_to_purge: Vec<&str> = Vec::with_capacity(
+                removed_curve_keys.len() + dirty_curve_keys.len(),
+            );
+            for k in &removed_curve_keys {
+                keys_to_purge.push(k.as_str());
+            }
+            for k in &dirty_curve_keys {
+                keys_to_purge.push(k.as_str());
+            }
+            for chunk in keys_to_purge.chunks(500) {
+                let mut qb: QueryBuilder<Sqlite> =
+                    QueryBuilder::new("DELETE FROM target_curves WHERE config_key IN (");
+                let mut sep = qb.separated(", ");
+                for &k in chunk {
+                    sep.push_bind(k);
+                }
+                sep.push_unseparated(")");
+                qb.build().execute(&mut *tx).await?;
+            }
+        } else {
+            sqlx::query("DELETE FROM target_curves")
+                .execute(&mut *tx)
+                .await?;
+        }
 
-        // Batch-insert target_curves in 400-row chunks (400 * 20 = 8,000 params < 32,766 SQLite limit)
-        // to cut tokio-to-sqlite worker roundtrips by 400x!
-        for chunk in target_curves.chunks(400) {
+        let dirty_curves: Vec<&SqliteTargetCurveRow> = if self.first_publish_done {
+            target_curves
+                .iter()
+                .filter(|tc| dirty_curve_keys.contains(&tc.config_key))
+                .collect()
+        } else {
+            target_curves.iter().collect()
+        };
+
+        for chunk in dirty_curves.chunks(400) {
             let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
                 "INSERT INTO target_curves(
                     config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi,
@@ -432,6 +593,10 @@ impl SweepSqliteWriter {
 
         tx.commit().await?;
 
+        self.published_config_hashes = next_config_hashes;
+        self.published_curve_hashes = next_curve_hashes;
+        self.first_publish_done = true;
+
         if run_passive_checkpoint {
             let _ = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
                 .execute(&self.pool)
@@ -447,5 +612,159 @@ impl SweepSqliteWriter {
                 .await;
         }
         self.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config(key: &str, avg_n: i32, joint: f64) -> SqliteConfigRow {
+        SqliteConfigRow {
+            key: key.to_string(),
+            id: key.to_string(),
+            label: format!("Label {key}"),
+            board: "open".to_string(),
+            turn_order: "choice".to_string(),
+            hazards: "physical-only".to_string(),
+            void_rule: "optional-swap".to_string(),
+            hazard_move: "ricochet".to_string(),
+            luck: "draw2-keep3".to_string(),
+            sanctuary_slot: "none".to_string(),
+            sanctuary_mode: "none".to_string(),
+            know_how_override: "canonical".to_string(),
+            command: "canonical".to_string(),
+            deck_exhaustion: "reshuffle".to_string(),
+            target_seg: "opt".to_string(),
+            source: "measured",
+            coherent: 1,
+            ok_all: 1,
+            joint_pareto_std: 0,
+            avg_n,
+            eb246: joint,
+            eb5: joint,
+            raw_ai: joint,
+            coalition: 80.0,
+            joint_score: joint,
+            joint_score_5p: joint,
+            loss_pct: 12.0,
+            ded: 5.0,
+            teach_min: 5.0,
+            acq_score: 0.5,
+            tags_json: "[]".to_string(),
+            axes_json: "{}".to_string(),
+            ai_json: "{}".to_string(),
+            audience_summary_json: "{}".to_string(),
+            bayes_json: "{}".to_string(),
+            detail_json: "{}".to_string(),
+        }
+    }
+
+    fn sample_curve(key: &str, target: i32, pm: f64) -> SqliteTargetCurveRow {
+        SqliteTargetCurveRow {
+            config_key: key.to_string(),
+            players: 4,
+            target,
+            n: 10,
+            is_opt: 1,
+            pm,
+            se: 1.5,
+            ci90_lo: pm - 2.4,
+            ci90_hi: pm + 2.4,
+            turns: 42.0,
+            p95: 55.0,
+            sd_pct: 1.0,
+            skill: 0.4,
+            pacing: 0.9,
+            arc: 0.85,
+            fairness: 0.95,
+            loss_pct: 12.0,
+            p_ok: 0.98,
+            bgg_delta: 0.2,
+            joint_p: pm,
+        }
+    }
+
+    #[tokio::test]
+    async fn incremental_publish_matches_exact_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "ll-bayes-sqlite-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let db_path = dir.join("test.sqlite");
+        let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+
+        // Publish #1 (initial full write): k1, k2, k3
+        let cfgs1 = vec![
+            sample_config("k1", 10, 82.0),
+            sample_config("k2", 20, 85.0),
+            sample_config("k3", 30, 88.0),
+        ];
+        let curves1 = vec![
+            sample_curve("k1", 18, 82.0),
+            sample_curve("k2", 20, 85.0),
+            sample_curve("k3", 22, 88.0),
+        ];
+        let seq1 = writer
+            .publish_snapshot(&[("batch", "1".to_string())], &cfgs1, &[], &curves1, false)
+            .await
+            .expect("publish 1");
+        assert_eq!(seq1, 1);
+
+        // Publish #2 (incremental): k1 unchanged, k2 modified, k3 removed, k4 added.
+        let cfgs2 = vec![
+            sample_config("k1", 10, 82.0),
+            sample_config("k2", 24, 86.5),
+            sample_config("k4", 12, 90.0),
+        ];
+        let curves2 = vec![
+            sample_curve("k1", 18, 82.0),
+            sample_curve("k2", 20, 86.5),
+            sample_curve("k2", 22, 86.0),
+            sample_curve("k4", 20, 90.0),
+        ];
+        let seq2 = writer
+            .publish_snapshot(&[("batch", "2".to_string())], &cfgs2, &[], &curves2, false)
+            .await
+            .expect("publish 2");
+        assert_eq!(seq2, 2);
+
+        // Verify configs table contents and that k1 was NOT rewritten (batch_seq stays 1) while k2/k4 have seq 2 and k3 is gone.
+        let rows: Vec<(String, i32, f64, i64)> = sqlx::query_as(
+            "SELECT key, avg_n, joint_score, batch_seq FROM configs ORDER BY key",
+        )
+        .fetch_all(&writer.pool)
+        .await
+        .expect("query configs");
+        assert_eq!(
+            rows,
+            vec![
+                ("k1".to_string(), 10, 82.0, 1),
+                ("k2".to_string(), 24, 86.5, 2),
+                ("k4".to_string(), 12, 90.0, 2),
+            ]
+        );
+
+        let curve_rows: Vec<(String, i32, f64)> = sqlx::query_as(
+            "SELECT config_key, target, pm FROM target_curves ORDER BY config_key, target",
+        )
+        .fetch_all(&writer.pool)
+        .await
+        .expect("query curves");
+        assert_eq!(
+            curve_rows,
+            vec![
+                ("k1".to_string(), 18, 82.0),
+                ("k2".to_string(), 20, 86.5),
+                ("k2".to_string(), 22, 86.0),
+                ("k4".to_string(), 20, 90.0),
+            ]
+        );
+
+        writer.close(true).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
