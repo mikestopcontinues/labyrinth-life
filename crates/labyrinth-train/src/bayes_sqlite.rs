@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Row, SqlitePool};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::path::Path;
 use std::time::Duration;
 
@@ -58,6 +58,30 @@ pub struct SqliteSurrogateRow {
     pub grand_mean: f64,
     pub beta_f32: Vec<u8>,
     pub cov_upper_f32: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqliteTargetCurveRow {
+    pub config_key: String,
+    pub players: i32,
+    pub target: i32,
+    pub n: i32,
+    pub is_opt: i32,
+    pub pm: f64,
+    pub se: f64,
+    pub ci90_lo: f64,
+    pub ci90_hi: f64,
+    pub turns: f64,
+    pub p95: f64,
+    pub sd_pct: f64,
+    pub skill: f64,
+    pub pacing: f64,
+    pub arc: f64,
+    pub fairness: f64,
+    pub loss_pct: f64,
+    pub p_ok: f64,
+    pub bgg_delta: f64,
+    pub joint_p: f64,
 }
 
 pub struct SweepSqliteWriter {
@@ -171,6 +195,53 @@ impl SweepSqliteWriter {
         .execute(&pool)
         .await?;
 
+        // Drop redundant secondary index if present from an older schema, and rebuild `target_curves`
+        // if an older table lacks `p95`/`bgg_delta` (it is a pure derived snapshot table).
+        sqlx::query("DROP INDEX IF EXISTS idx_target_curves_cfg")
+            .execute(&pool)
+            .await?;
+
+        let existing_tc_cols: Vec<String> = sqlx::query("PRAGMA table_info(target_curves)")
+            .fetch_all(&pool)
+            .await?
+            .into_iter()
+            .filter_map(|r| r.try_get::<String, _>("name").ok())
+            .collect();
+        if !existing_tc_cols.is_empty()
+            && (!existing_tc_cols.iter().any(|c| c == "p95")
+                || !existing_tc_cols.iter().any(|c| c == "bgg_delta"))
+        {
+            sqlx::query("DROP TABLE target_curves").execute(&pool).await?;
+        }
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS target_curves (
+                config_key TEXT NOT NULL,
+                players    INTEGER NOT NULL,
+                target     INTEGER NOT NULL,
+                n          INTEGER NOT NULL,
+                is_opt     INTEGER NOT NULL,
+                pm         REAL NOT NULL,
+                se         REAL NOT NULL,
+                ci90_lo    REAL NOT NULL,
+                ci90_hi    REAL NOT NULL,
+                turns      REAL NOT NULL,
+                p95        REAL NOT NULL,
+                sd_pct     REAL NOT NULL,
+                skill      REAL NOT NULL,
+                pacing     REAL NOT NULL,
+                arc        REAL NOT NULL,
+                fairness   REAL NOT NULL,
+                loss_pct   REAL NOT NULL,
+                p_ok       REAL NOT NULL,
+                bgg_delta  REAL NOT NULL,
+                joint_p    REAL NOT NULL,
+                PRIMARY KEY (config_key, players, target)
+            ) WITHOUT ROWID, STRICT",
+        )
+        .execute(&pool)
+        .await?;
+
         let existing_seq: Option<String> =
             sqlx::query("SELECT value FROM meta WHERE key = 'publishSeq'")
                 .fetch_optional(&pool)
@@ -189,6 +260,7 @@ impl SweepSqliteWriter {
         meta: &[(&str, String)],
         configs: &[SqliteConfigRow],
         surrogates: &[SqliteSurrogateRow],
+        target_curves: &[SqliteTargetCurveRow],
         run_passive_checkpoint: bool,
     ) -> Result<i64> {
         self.publish_seq += 1;
@@ -304,6 +376,44 @@ impl SweepSqliteWriter {
             .bind(s.cov_upper_f32.as_deref())
             .execute(&mut *tx)
             .await?;
+        }
+
+        sqlx::query("DELETE FROM target_curves")
+            .execute(&mut *tx)
+            .await?;
+
+        // Batch-insert target_curves in 400-row chunks (400 * 20 = 8,000 params < 32,766 SQLite limit)
+        // to cut tokio-to-sqlite worker roundtrips by 400x!
+        for chunk in target_curves.chunks(400) {
+            let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+                "INSERT INTO target_curves(
+                    config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi,
+                    turns, p95, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, bgg_delta, joint_p
+                ) ",
+            );
+            qb.push_values(chunk, |mut b, tc| {
+                b.push_bind(&tc.config_key)
+                    .push_bind(tc.players)
+                    .push_bind(tc.target)
+                    .push_bind(tc.n)
+                    .push_bind(tc.is_opt)
+                    .push_bind(tc.pm)
+                    .push_bind(tc.se)
+                    .push_bind(tc.ci90_lo)
+                    .push_bind(tc.ci90_hi)
+                    .push_bind(tc.turns)
+                    .push_bind(tc.p95)
+                    .push_bind(tc.sd_pct)
+                    .push_bind(tc.skill)
+                    .push_bind(tc.pacing)
+                    .push_bind(tc.arc)
+                    .push_bind(tc.fairness)
+                    .push_bind(tc.loss_pct)
+                    .push_bind(tc.p_ok)
+                    .push_bind(tc.bgg_delta)
+                    .push_bind(tc.joint_p);
+            });
+            qb.build().execute(&mut *tx).await?;
         }
 
         let upsert_meta_sql = "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";

@@ -1721,7 +1721,7 @@ mod tests {
     fn sweep_config_validation_and_neyman_sym_games_denominator() {
         use crate::bayes_surrogate::{
             CartesianSpace, SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig,
-            TargetLadderOption, cell_to_metrics,
+            cell_to_metrics,
         };
 
         let base_cfg = SweepConfig {
@@ -1740,15 +1740,10 @@ mod tests {
                 know_how_override: vec!["remove-only".to_owned()],
                 command: vec!["canon5".to_owned()],
                 deck_exhaustion: vec!["reshuffle-sd".to_owned()],
-                target_ladders: vec!["auto0".to_owned()],
+                target_ladders: Vec::new(),
             },
-            target_ladders: vec![TargetLadderOption {
-                id: "auto0".to_owned(),
-                label: "Auto 0".to_owned(),
-                mode: "auto".to_owned(),
-                targets: None,
-                auto_offset: Some(0),
-            }],
+            target_ladders: Vec::new(),
+            target_range: crate::bayes_surrogate::TargetRangeConfig::default(),
             constraints: SweepConstraints {
                 require_coherent: true,
             },

@@ -7,7 +7,7 @@ use labyrinth_rules::types::{RulesetConfig, TurnOrderMode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-pub const EXACT_ENUM_THRESHOLD: usize = 5_000;
+pub const EXACT_ENUM_THRESHOLD: usize = 10_000;
 pub const MAX_PERSISTED_SURROGATES: usize = 2_500;
 pub const CARRY_OVER_PER_BOARD: usize = 400;
 pub const NEIGHBOR_LEADERS_PER_BOARD: usize = 24;
@@ -60,6 +60,37 @@ impl BoardId {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRangeConfig {
+    #[serde(default = "default_target_min")]
+    pub min: i16,
+    #[serde(default = "default_target_max")]
+    pub max: i16,
+    #[serde(default = "default_target_coarse_step")]
+    pub coarse_step: i16,
+}
+
+const fn default_target_min() -> i16 {
+    10
+}
+const fn default_target_max() -> i16 {
+    30
+}
+const fn default_target_coarse_step() -> i16 {
+    3
+}
+
+impl Default for TargetRangeConfig {
+    fn default() -> Self {
+        Self {
+            min: default_target_min(),
+            max: default_target_max(),
+            coarse_step: default_target_coarse_step(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetLadderOption {
@@ -85,6 +116,7 @@ pub struct SweepAxesConfig {
     pub know_how_override: Vec<String>,
     pub command: Vec<String>,
     pub deck_exhaustion: Vec<String>,
+    #[serde(default)]
     pub target_ladders: Vec<String>,
 }
 
@@ -111,7 +143,10 @@ pub struct SweepConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     pub axes: SweepAxesConfig,
+    #[serde(default)]
     pub target_ladders: Vec<TargetLadderOption>,
+    #[serde(default)]
+    pub target_range: TargetRangeConfig,
     pub constraints: SweepConstraints,
     pub sampler: SweepSamplerConfig,
 }
@@ -123,6 +158,13 @@ pub struct FeatureInteractionSpec {
     pub a_val: String,
     pub b_axis: String,
     pub b_val: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetSlopeInteractionSpec {
+    pub axis: String,
+    pub val: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,7 +186,12 @@ pub struct FeaturePlanSpec {
     pub use_cont_target: bool,
     pub cont_target_center: f64,
     pub cont_target_scale: f64,
+    pub target_min: i16,
+    pub target_max: i16,
+    pub target_rbf_knots: Vec<f64>,
+    pub target_rbf_length_scale: f64,
     pub interactions: Vec<FeatureInteractionSpec>,
+    pub target_slope_interactions: Vec<TargetSlopeInteractionSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -351,22 +398,63 @@ fn read_axis_for_interaction<'a>(ax: &'a V7Axes, axis: &str) -> &'a str {
 }
 
 #[must_use]
-pub fn eval_feature_sparse(
-    spec: &FeaturePlanSpec,
-    ax: &V7Axes,
-    targets_by_p: &[i16; 7],
-    ladder_id: &str,
-) -> SparseRow {
-    let mut idx = Vec::with_capacity(24);
-    let mut val = Vec::with_capacity(24);
-    idx.push(0u16);
-    val.push(1.0);
+pub fn format_decoupled_label(ax: &V7Axes, board: BoardId, targets_by_p: &[i16; 7]) -> String {
+    let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
+    let kh_part = if ax.know_how_override.is_empty() {
+        String::new()
+    } else {
+        format!("({})", ax.know_how_override)
+    };
+    let deck_part = if eff_deck == "no-reshuffle-sd" {
+        " · no-reshuffle"
+    } else {
+        ""
+    };
+    format!(
+        "{} · {} · {} · {} · {} · {} · {}:{}{kh_part} · {}{deck_part} · T*:{}/{}/{}/{}/{}",
+        board.label(),
+        ax.turn_order,
+        ax.hazards,
+        ax.void_rule,
+        ax.hazard_move,
+        ax.luck,
+        ax.sanctuary_slot,
+        ax.sanctuary_mode,
+        ax.command,
+        targets_by_p[2],
+        targets_by_p[3],
+        targets_by_p[4],
+        targets_by_p[5],
+        targets_by_p[6],
+    )
+}
+
+/// Canonical per-player-count center targets `[0, 0, 24, 20, 18, 16, 15]` for cell-specific `z_p`.
+pub const CANON_TARGET_BY_P: [f64; 7] = [0.0, 0.0, 24.0, 20.0, 18.0, 16.0, 15.0];
+
+/// Precomputed target-independent rule features for a ruleset `ax`, enabling ultra-fast
+/// 21-target curve evaluation across `target_min..=target_max` with zero redundant string matching.
+#[derive(Debug, Clone)]
+pub struct RuleBaseFeatures {
+    /// Nonzero rule main-effect & Rule×Rule interaction column indices (all with value `1.0`).
+    pub static_ones: Vec<u16>,
+    /// Active Rule×Target slope interaction column indices (multiplied by `z_p` at evaluation time).
+    pub active_slope_cols: Vec<u16>,
+    /// Column index of linear target slope `z_p` (`target_basis_start`).
+    pub z_col: u16,
+    /// Column index of first RBF knot (`z_col + 1`).
+    pub rbf_start_col: u16,
+}
+
+#[must_use]
+pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &V7Axes) -> RuleBaseFeatures {
+    let mut static_ones = Vec::with_capacity(18);
+    static_ones.push(0u16);
     let mut col = 1usize;
 
     let mut push_one_hot = |list: &[String], actual: &str| {
         if let Some(pos) = list.iter().position(|s| s == actual) {
-            idx.push((col + pos) as u16);
-            val.push(1.0);
+            static_ones.push((col + pos) as u16);
         }
         col += list.len();
     };
@@ -388,97 +476,341 @@ pub fn eval_feature_sparse(
     push_one_hot(&spec.sks, &sk_key);
     push_one_hot(&spec.cmds, &ax.command);
     push_one_hot(&spec.decks, deck_key);
-    push_one_hot(&spec.ladders, ladder_id);
+    col += spec.ladders.len();
 
+    let z_col = col as u16;
     if spec.use_cont_target {
-        let mt = f64::from(
-            targets_by_p[2] + targets_by_p[3] + targets_by_p[4] + targets_by_p[5] + targets_by_p[6],
-        ) / 5.0;
-        let z = (mt - spec.cont_target_center) / spec.cont_target_scale;
-        if z != 0.0 {
-            idx.push(col as u16);
-            val.push(z);
-        }
         col += 1;
     }
+    let rbf_start_col = col as u16;
+    col += spec.target_rbf_knots.len();
+    debug_assert_eq!(col, spec.main_end);
 
     for (i, it) in spec.interactions.iter().enumerate() {
         if read_axis_for_interaction(ax, &it.a_axis) == it.a_val
             && read_axis_for_interaction(ax, &it.b_axis) == it.b_val
         {
-            idx.push((col + i) as u16);
-            val.push(1.0);
+            static_ones.push((col + i) as u16);
+        }
+    }
+    col += spec.interactions.len();
+
+    let mut active_slope_cols = Vec::with_capacity(6);
+    for (i, it) in spec.target_slope_interactions.iter().enumerate() {
+        if read_axis_for_interaction(ax, &it.axis) == it.val {
+            active_slope_cols.push((col + i) as u16);
         }
     }
 
+    RuleBaseFeatures {
+        static_ones,
+        active_slope_cols,
+        z_col,
+        rbf_start_col,
+    }
+}
+
+#[inline]
+#[must_use]
+pub fn standardized_target_z(spec: &FeaturePlanSpec, players: usize, target_p: i16) -> f64 {
+    let scale = spec.cont_target_scale.max(1.0);
+    ((f64::from(target_p) - CANON_TARGET_BY_P[players.clamp(2, 6)]) / scale).clamp(-3.0, 3.0)
+}
+
+#[must_use]
+pub fn eval_feature_sparse_from_base(
+    spec: &FeaturePlanSpec,
+    base: &RuleBaseFeatures,
+    players: usize,
+    target_p: i16,
+) -> SparseRow {
+    let cap = base.static_ones.len()
+        + usize::from(spec.use_cont_target)
+        + spec.target_rbf_knots.len()
+        + base.active_slope_cols.len();
+    let mut idx = Vec::with_capacity(cap);
+    let mut val = Vec::with_capacity(cap);
+    for &c in &base.static_ones {
+        if c < base.z_col {
+            idx.push(c);
+            val.push(1.0);
+        }
+    }
+    let z = standardized_target_z(spec, players, target_p);
+    if spec.use_cont_target && z.abs() > 1e-9 {
+        idx.push(base.z_col);
+        val.push(z);
+    }
+    let ls = spec.target_rbf_length_scale.max(1.0);
+    let inv_2ls2 = 0.5 / (ls * ls);
+    let tf = f64::from(target_p);
+    for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
+        let d = tf - knot;
+        let bump = (-d * d * inv_2ls2).exp();
+        if bump > 1e-9 {
+            idx.push(base.rbf_start_col + (k as u16));
+            val.push(bump);
+        }
+    }
+    for &c in &base.static_ones {
+        if c >= base.z_col {
+            idx.push(c);
+            val.push(1.0);
+        }
+    }
+    if z.abs() > 1e-9 {
+        for &c in &base.active_slope_cols {
+            idx.push(c);
+            val.push(z);
+        }
+    }
     SparseRow { idx, val }
 }
 
-/// Canonical per-player-count center targets `[0, 0, 24, 20, 18, 16, 15]` for cell-specific `z_T`.
-pub const CANON_TARGET_BY_P: [f64; 7] = [0.0, 0.0, 24.0, 20.0, 18.0, 16.0, 15.0];
-
-/// Evaluates base `FeaturePlanSpec` features for ANY measured WAL cell `(ax, players, target_p)`,
-/// even when the cell's target ladder or axis values lie outside the currently active UI pool.
+/// Evaluates `FeaturePlanSpec` v2 features for ANY cell `(ax, players, target_p)` using bounded
+/// Gaussian RBF knots + clamped linear `z_p` + Rule×`z_p` slope interactions.
 #[must_use]
 pub fn eval_feature_sparse_for_cell(
     spec: &FeaturePlanSpec,
     ax: &V7Axes,
     players: usize,
     target_p: i16,
-    ladder_id_opt: Option<&str>,
 ) -> SparseRow {
-    let mut idx = Vec::with_capacity(24);
-    let mut val = Vec::with_capacity(24);
-    idx.push(0u16);
-    val.push(1.0);
-    let mut col = 1usize;
+    let base = precompute_rule_base(spec, ax);
+    eval_feature_sparse_from_base(spec, &base, players, target_p)
+}
 
-    let mut push_one_hot = |list: &[String], actual: &str| {
-        if let Some(pos) = list.iter().position(|s| s == actual) {
-            idx.push((col + pos) as u16);
+/// Evaluates 5-player-count averaged `FeaturePlanSpec` v2 features for a ruleset at `targets_by_p`
+/// (used for `players = 0` Audience ridge surrogates and config-level D-optimal leverage).
+#[must_use]
+pub fn eval_feature_sparse_avg(
+    spec: &FeaturePlanSpec,
+    ax: &V7Axes,
+    targets_by_p: &[i16; 7],
+) -> SparseRow {
+    let base = precompute_rule_base(spec, ax);
+    let mut z_sum = 0.0;
+    let mut rbf_sums = vec![0.0f64; spec.target_rbf_knots.len()];
+    let ls = spec.target_rbf_length_scale.max(1.0);
+    let inv_2ls2 = 0.5 / (ls * ls);
+    for &p in &PLAYERS {
+        let t = targets_by_p[p];
+        z_sum += standardized_target_z(spec, p, t);
+        let tf = f64::from(t);
+        for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
+            let d = tf - knot;
+            rbf_sums[k] += (-d * d * inv_2ls2).exp();
+        }
+    }
+    let z_avg = z_sum / 5.0;
+    let cap = base.static_ones.len()
+        + usize::from(spec.use_cont_target)
+        + rbf_sums.len()
+        + base.active_slope_cols.len();
+    let mut idx = Vec::with_capacity(cap);
+    let mut val = Vec::with_capacity(cap);
+    for &c in &base.static_ones {
+        if c < base.z_col {
+            idx.push(c);
             val.push(1.0);
         }
-        col += list.len();
+    }
+    if spec.use_cont_target && z_avg.abs() > 1e-9 {
+        idx.push(base.z_col);
+        val.push(z_avg);
+    }
+    for (k, &rs) in rbf_sums.iter().enumerate() {
+        let v = rs / 5.0;
+        if v > 1e-9 {
+            idx.push(base.rbf_start_col + (k as u16));
+            val.push(v);
+        }
+    }
+    for &c in &base.static_ones {
+        if c >= base.z_col {
+            idx.push(c);
+            val.push(1.0);
+        }
+    }
+    if z_avg.abs() > 1e-9 {
+        for &c in &base.active_slope_cols {
+            idx.push(c);
+            val.push(z_avg);
+        }
+    }
+    SparseRow { idx, val }
+}
+
+/// Exact 5-step dynamic program finding the highest-scoring monotonic target schedule
+/// in EITHER direction: non-increasing (`T_2 >= T_3 >= T_4 >= T_5 >= T_6`) OR
+/// non-decreasing (`T_2 <= T_3 <= T_4 <= T_5 <= T_6`), returning whichever yields the higher
+/// sum of per-player-count utilities (non-increasing wins exact ties).
+#[must_use]
+pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
+    if curves.iter().any(|c| c.is_empty() || c.len() != curves[0].len()) {
+        return [0, 0, 24, 20, 18, 16, 15];
+    }
+    let n = curves[0].len();
+    let solve_dir = |non_increasing: bool| -> ([i16; 7], f64) {
+        let mut dp = vec![vec![f64::NEG_INFINITY; n]; 5];
+        let mut parent = vec![vec![0usize; n]; 5];
+        for j in 0..n {
+            dp[0][j] = curves[0][j].1;
+        }
+        for pi in 1..5 {
+            if non_increasing {
+                // `T[pi - 1] >= T[pi]`: suffix max over `prev_j >= j`
+                let mut best_val = f64::NEG_INFINITY;
+                let mut best_idx = n - 1;
+                for j in (0..n).rev() {
+                    if dp[pi - 1][j] > best_val {
+                        best_val = dp[pi - 1][j];
+                        best_idx = j;
+                    }
+                    dp[pi][j] = best_val + curves[pi][j].1;
+                    parent[pi][j] = best_idx;
+                }
+            } else {
+                // `T[pi - 1] <= T[pi]`: prefix max over `prev_j <= j`
+                let mut best_val = f64::NEG_INFINITY;
+                let mut best_idx = 0usize;
+                for j in 0..n {
+                    if dp[pi - 1][j] > best_val {
+                        best_val = dp[pi - 1][j];
+                        best_idx = j;
+                    }
+                    dp[pi][j] = best_val + curves[pi][j].1;
+                    parent[pi][j] = best_idx;
+                }
+            }
+        }
+        let mut cur_j = 0usize;
+        let mut best_final = f64::NEG_INFINITY;
+        for (j, &v) in dp[4].iter().enumerate() {
+            if v > best_final {
+                best_final = v;
+                cur_j = j;
+            }
+        }
+        let mut out = [0i16; 7];
+        for pi in (0..5).rev() {
+            out[PLAYERS[pi]] = curves[pi][cur_j].0;
+            if pi > 0 {
+                cur_j = parent[pi][cur_j];
+            }
+        }
+        (out, best_final)
     };
 
-    let sk_key = format!(
-        "{}|{}|{}",
-        ax.sanctuary_slot,
-        ax.sanctuary_mode,
-        effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
-    );
-    let deck_key = effective_deck_exhaustion(&ax.deck_exhaustion);
+    let (dec_sched, dec_score) = solve_dir(true);
+    let (inc_sched, inc_score) = solve_dir(false);
+    if inc_score > dec_score + 1e-9 {
+        inc_sched
+    } else {
+        dec_sched
+    }
+}
 
-    push_one_hot(&spec.boards, &ax.board);
-    push_one_hot(&spec.turns, &ax.turn_order);
-    push_one_hot(&spec.hazards, &ax.hazards);
-    push_one_hot(&spec.voids, &ax.void_rule);
-    push_one_hot(&spec.hmoves, &ax.hazard_move);
-    push_one_hot(&spec.lucks, &ax.luck);
-    push_one_hot(&spec.sks, &sk_key);
-    push_one_hot(&spec.cmds, &ax.command);
-    push_one_hot(&spec.decks, deck_key);
-    push_one_hot(&spec.ladders, ladder_id_opt.unwrap_or(""));
+/// Conditions a 1D `(R, p)` target curve `t in [t_min .. t_min + prior_means.len())` jointly on
+/// `m` measured targets `obs: &[(i16, f64, f64)]` = `(target, obs_val, obs_var)` using a smooth
+/// ruleset-plus-distance GP residual kernel:
+///   `K(t, t') = tau2 * (0.75 + 0.25 * exp(-(t - t')^2 / (2 * 4.5^2)))`
+///             `+ (if t == t' { epi(t) } else { 0.85 * sqrt(epi(t) * epi(t')) })`.
+///
+/// This eliminates Stage 2.5 "pothole evasion" (measuring `t = 18` below prior drags neighboring
+/// `t = 19` down proportionally instead of leaving an optimistic unconditioned bump) and transfers
+/// off-peak WAL measurements cleanly into both the curve and Stage 3's `5x5` Co-Kriging.
+#[must_use]
+pub fn condition_target_curve_1d(
+    t_min: i16,
+    prior_means: &[f64],
+    prior_vars: &[f64],
+    tau2: f64,
+    obs: &[(i16, f64, f64)],
+) -> (Vec<f64>, Vec<f64>) {
+    let n_t = prior_means.len();
+    if obs.is_empty() || n_t == 0 {
+        return (prior_means.to_vec(), prior_vars.to_vec());
+    }
+    let tau2_eff = tau2.max(1e-8);
+    let epi: Vec<f64> = prior_vars
+        .iter()
+        .map(|&v| (v - tau2_eff).max(0.0))
+        .collect();
+    let inv_2ls2 = 0.5 / (4.5 * 4.5);
+    let cov_fn = |a: usize, b: usize| -> f64 {
+        let dt = (a as f64) - (b as f64);
+        let k_res = tau2_eff * (0.75 + 0.25 * (-dt * dt * inv_2ls2).exp());
+        let k_epi = if a == b {
+            epi[a]
+        } else {
+            0.85 * (epi[a] * epi[b]).sqrt()
+        };
+        k_res + k_epi
+    };
 
-    if spec.use_cont_target {
-        let z = (f64::from(target_p) - CANON_TARGET_BY_P[players.clamp(2, 6)]) / 4.0;
-        if z != 0.0 {
-            idx.push(col as u16);
-            val.push(z);
+    // Filter observations inside `[t_min, t_min + n_t)`
+    let mut valid_obs: Vec<(usize, f64, f64)> = Vec::with_capacity(obs.len());
+    for &(t, y, v) in obs {
+        if t >= t_min {
+            let k = (t - t_min) as usize;
+            if k < n_t && y.is_finite() && v.is_finite() && v > 0.0 {
+                valid_obs.push((k, y, v));
+            }
         }
-        col += 1;
+    }
+    let m = valid_obs.len();
+    if m == 0 {
+        return (prior_means.to_vec(), prior_vars.to_vec());
     }
 
-    for (i, it) in spec.interactions.iter().enumerate() {
-        if read_axis_for_interaction(ax, &it.a_axis) == it.a_val
-            && read_axis_for_interaction(ax, &it.b_axis) == it.b_val
-        {
-            idx.push((col + i) as u16);
-            val.push(1.0);
+    let mut s_mat = vec![0.0f64; m * m];
+    let mut resid = vec![0.0f64; m];
+    for i in 0..m {
+        let (ki, yi, vi) = valid_obs[i];
+        resid[i] = yi - prior_means[ki];
+        for j in 0..m {
+            let (kj, _, _) = valid_obs[j];
+            let mut c = cov_fn(ki, kj);
+            if i == j {
+                c += vi.max(1e-8);
+            }
+            s_mat[i * m + j] = c;
         }
     }
+    let s_inv = cholesky_invert(&s_mat, m);
+    let mut alpha = vec![0.0f64; m];
+    for (i, slot) in alpha.iter_mut().enumerate().take(m) {
+        let mut sum = 0.0;
+        let row = i * m;
+        for j in 0..m {
+            sum += s_inv[row + j] * resid[j];
+        }
+        *slot = sum;
+    }
 
-    SparseRow { idx, val }
+    let mut post_m = vec![0.0f64; n_t];
+    let mut post_v = vec![0.0f64; n_t];
+    let mut k_vec = vec![0.0f64; m];
+    for t_idx in 0..n_t {
+        for i in 0..m {
+            k_vec[i] = cov_fn(t_idx, valid_obs[i].0);
+        }
+        let mut dm = 0.0;
+        let mut red = 0.0;
+        for i in 0..m {
+            dm += k_vec[i] * alpha[i];
+            let row = i * m;
+            let mut s_ik = 0.0;
+            for j in 0..m {
+                s_ik += s_inv[row + j] * k_vec[j];
+            }
+            red += k_vec[i] * s_ik;
+        }
+        post_m[t_idx] = prior_means[t_idx] + dm;
+        post_v[t_idx] = (prior_vars[t_idx] - red).max(1e-8);
+    }
+    (post_m, post_v)
 }
 
 #[must_use]
@@ -752,7 +1084,7 @@ pub struct CartesianSpace {
     pub sk_combos: Vec<SkCombo>,
     pub cmds: Vec<String>,
     pub decks: Vec<String>,
-    pub active_ladders: Vec<TargetLadderOption>,
+    pub target_range: TargetRangeConfig,
     pub feature_plan: FeaturePlanSpec,
     pub per_board_total: usize,
     pub total_configs: usize,
@@ -765,7 +1097,6 @@ pub struct CartesianSpace {
     sk_by_key: HashMap<String, usize>,
     cmd_set: HashSet<String>,
     deck_set: HashSet<String>,
-    ladder_by_id: HashMap<String, usize>,
     coprime_stride: usize,
 }
 
@@ -842,20 +1173,16 @@ impl CartesianSpace {
             }
         }
 
-        let mut ladder_catalog: HashMap<&str, &TargetLadderOption> = HashMap::new();
-        for l in &sweep_cfg.target_ladders {
-            ladder_catalog.insert(l.id.as_str(), l);
-        }
-        let mut active_ladders = Vec::new();
-        let mut ladder_by_id = HashMap::new();
-        for id in dedup_strings(&sweep_cfg.axes.target_ladders) {
-            if let Some(lad) = ladder_catalog.get(id.as_str()) {
-                ladder_by_id.insert(lad.id.clone(), active_ladders.len());
-                active_ladders.push((*lad).clone());
-            }
-        }
-        if active_ladders.is_empty() {
-            return Err("SweepConfig has zero valid active target_ladders".to_owned());
+        let target_range = sweep_cfg.target_range;
+        if target_range.min < 3
+            || target_range.max > 50
+            || target_range.min > target_range.max
+            || !(1..=10).contains(&target_range.coarse_step)
+        {
+            return Err(format!(
+                "invalid targetRange: min={}, max={}, coarseStep={} (expected 3 <= min <= max <= 50, step 1..=10)",
+                target_range.min, target_range.max, target_range.coarse_step
+            ));
         }
 
         let mut hazard_void_pairs = Vec::new();
@@ -994,19 +1321,6 @@ impl CartesianSpace {
         let active_slots =
             dedup_strings(&sk_combos.iter().map(|s| s.slot.clone()).collect::<Vec<_>>());
 
-        let mut t_min = f64::INFINITY;
-        let mut t_max = f64::NEG_INFINITY;
-        for to in &turns {
-            for hz in &active_hazards {
-                for lad in &active_ladders {
-                    let t = resolve_targets(to, hz, lad);
-                    let mt = f64::from(t[2] + t[3] + t[4] + t[5] + t[6]) / 5.0;
-                    t_min = t_min.min(mt);
-                    t_max = t_max.max(mt);
-                }
-            }
-        }
-
         let boards_s: Vec<String> = boards
             .iter()
             .skip(1)
@@ -1020,97 +1334,20 @@ impl CartesianSpace {
         let sks_s: Vec<String> = sk_combos.iter().skip(1).map(|s| s.sk_key.clone()).collect();
         let cmds_s: Vec<String> = cmds.iter().skip(1).cloned().collect();
         let decks_s: Vec<String> = decks.iter().skip(1).cloned().collect();
-        let ladders_s: Vec<String> = active_ladders
-            .iter()
-            .skip(1)
-            .take(7)
-            .map(|l| l.id.clone())
-            .collect();
-        let use_cont_target = (t_max - t_min) > 0.25;
 
-        let main_end = 1
-            + boards_s.len()
-            + turns_s.len()
-            + hazards_s.len()
-            + voids_s.len()
-            + hmoves_s.len()
-            + lucks_s.len()
-            + sks_s.len()
-            + cmds_s.len()
-            + decks_s.len()
-            + ladders_s.len()
-            + usize::from(use_cont_target);
-
-        let slots_s: Vec<String> = active_slots.iter().skip(1).cloned().collect();
-        let mut group_a: Vec<(&str, &str)> = Vec::new();
-        for v in &voids_s {
-            group_a.push(("void_rule", v.as_str()));
-        }
-        for v in &hmoves_s {
-            group_a.push(("hazard_move", v.as_str()));
-        }
-        for v in &turns_s {
-            group_a.push(("turn_order", v.as_str()));
-        }
-        for v in hazards_s.iter().take(4) {
-            group_a.push(("hazards", v.as_str()));
-        }
-        for v in &boards_s {
-            group_a.push(("board", v.as_str()));
-        }
-
-        let mut group_b: Vec<(&str, &str)> = Vec::new();
-        for v in &lucks_s {
-            group_b.push(("luck", v.as_str()));
-        }
-        for v in &slots_s {
-            group_b.push(("sanctuary_slot", v.as_str()));
-        }
-        for v in cmds_s.iter().take(3) {
-            group_b.push(("command", v.as_str()));
-        }
-        for v in &hmoves_s {
-            group_b.push(("hazard_move", v.as_str()));
-        }
-
-        let max_inter = 96usize.saturating_sub(main_end);
-        let mut interactions = Vec::with_capacity(max_inter);
-        'outer: for &(aa, av) in &group_a {
-            for &(ba, bv) in &group_b {
-                if interactions.len() >= max_inter {
-                    break 'outer;
-                }
-                if aa == ba {
-                    continue;
-                }
-                interactions.push(FeatureInteractionSpec {
-                    a_axis: aa.to_owned(),
-                    a_val: av.to_owned(),
-                    b_axis: ba.to_owned(),
-                    b_val: bv.to_owned(),
-                });
-            }
-        }
-
-        let feature_plan = FeaturePlanSpec {
-            version: 1,
-            dim: main_end + interactions.len(),
-            main_end,
-            boards: boards_s,
-            turns: turns_s,
-            hazards: hazards_s,
-            voids: voids_s,
-            hmoves: hmoves_s,
-            lucks: lucks_s,
-            sks: sks_s,
-            cmds: cmds_s,
-            decks: decks_s,
-            ladders: ladders_s,
-            use_cont_target,
-            cont_target_center: 18.6,
-            cont_target_scale: 4.0,
-            interactions,
-        };
+        let feature_plan = build_feature_plan_spec(
+            &boards_s,
+            &turns_s,
+            &hazards_s,
+            &voids_s,
+            &hmoves_s,
+            &lucks_s,
+            &sks_s,
+            &cmds_s,
+            &decks_s,
+            &active_slots.iter().skip(1).cloned().collect::<Vec<_>>(),
+            target_range,
+        );
 
         let per_board_total = turns.len()
             * hazard_void_pairs.len()
@@ -1118,8 +1355,7 @@ impl CartesianSpace {
             * lucks.len()
             * sk_combos.len()
             * cmds.len()
-            * decks.len()
-            * active_ladders.len();
+            * decks.len();
         let total_configs = per_board_total * boards.len();
         let coprime_stride = pick_coprime_stride(per_board_total);
 
@@ -1139,7 +1375,7 @@ impl CartesianSpace {
             sk_combos,
             cmds,
             decks,
-            active_ladders,
+            target_range,
             feature_plan,
             per_board_total,
             total_configs,
@@ -1151,9 +1387,153 @@ impl CartesianSpace {
             sk_by_key,
             cmd_set,
             deck_set,
-            ladder_by_id,
             coprime_stride,
         })
+    }
+
+    /// Returns a `FeaturePlanSpec` v2 covering BOTH the active `SweepConfig` space AND any extra
+    /// historical categorical values present in `wal_axes` (always keeping `self`'s active first
+    /// value as the zero-coded reference category so historical WAL cells NEVER alias onto `axis[0]`).
+    #[must_use]
+    pub fn expand_feature_plan_for_wal<'a>(
+        &self,
+        wal_axes: impl Iterator<Item = &'a V7Axes>,
+    ) -> FeaturePlanSpec {
+        let mut extra_boards: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_turns: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_hazards: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_voids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_hmoves: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_lucks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_sks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_cmds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_decks: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut extra_slots: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        let ref_board = self.boards.first().map_or("open", |b| b.as_str());
+        let ref_turn = self.turns.first().map_or("choice", String::as_str);
+        let ref_hazard = self
+            .hazard_void_pairs
+            .first()
+            .map_or("physical-only", |p| p.hazards.as_str());
+        let ref_void = self
+            .hazard_void_pairs
+            .first()
+            .map_or("optional-swap", |p| p.void_rule.as_str());
+        let ref_hmove = self.hmoves.first().map_or("ricochet", String::as_str);
+        let ref_luck = self.lucks.first().map_or("draw2-keep3", String::as_str);
+        let ref_sk = self
+            .sk_combos
+            .first()
+            .map_or("know-how|self-and-perim|", |s| s.sk_key.as_str());
+        let ref_slot = self
+            .sk_combos
+            .first()
+            .map_or("know-how", |s| s.slot.as_str());
+        let ref_cmd = self.cmds.first().map_or("canon5", String::as_str);
+        let ref_deck = self.decks.first().map_or("reshuffle", String::as_str);
+
+        let base = &self.feature_plan;
+        for ax in wal_axes {
+            if ax.board != ref_board && !base.boards.iter().any(|s| s == &ax.board) {
+                extra_boards.insert(ax.board.clone());
+            }
+            if ax.turn_order != ref_turn && !base.turns.iter().any(|s| s == &ax.turn_order) {
+                extra_turns.insert(ax.turn_order.clone());
+            }
+            if ax.hazards != ref_hazard && !base.hazards.iter().any(|s| s == &ax.hazards) {
+                extra_hazards.insert(ax.hazards.clone());
+            }
+            if ax.void_rule != ref_void && !base.voids.iter().any(|s| s == &ax.void_rule) {
+                extra_voids.insert(ax.void_rule.clone());
+            }
+            if ax.hazard_move != ref_hmove && !base.hmoves.iter().any(|s| s == &ax.hazard_move) {
+                extra_hmoves.insert(ax.hazard_move.clone());
+            }
+            if ax.luck != ref_luck && !base.lucks.iter().any(|s| s == &ax.luck) {
+                extra_lucks.insert(ax.luck.clone());
+            }
+            let sk_key = format!(
+                "{}|{}|{}",
+                ax.sanctuary_slot,
+                ax.sanctuary_mode,
+                effective_know_how(&ax.sanctuary_slot, &ax.know_how_override)
+            );
+            if sk_key != ref_sk && !base.sks.iter().any(|s| s == &sk_key) {
+                extra_sks.insert(sk_key);
+            }
+            if ax.sanctuary_slot != ref_slot {
+                extra_slots.insert(ax.sanctuary_slot.clone());
+            }
+            if ax.command != ref_cmd && !base.cmds.iter().any(|s| s == &ax.command) {
+                extra_cmds.insert(ax.command.clone());
+            }
+            let deck_key = effective_deck_exhaustion(&ax.deck_exhaustion);
+            if deck_key != ref_deck && !base.decks.iter().any(|s| s == deck_key) {
+                extra_decks.insert(deck_key.to_owned());
+            }
+        }
+
+        if extra_boards.is_empty()
+            && extra_turns.is_empty()
+            && extra_hazards.is_empty()
+            && extra_voids.is_empty()
+            && extra_hmoves.is_empty()
+            && extra_lucks.is_empty()
+            && extra_sks.is_empty()
+            && extra_cmds.is_empty()
+            && extra_decks.is_empty()
+        {
+            return base.clone();
+        }
+
+        let extend = |active: &[String], extra: std::collections::BTreeSet<String>| -> Vec<String> {
+            let mut out = active.to_vec();
+            out.extend(extra);
+            out
+        };
+        let active_slots = dedup_strings(
+            &self
+                .sk_combos
+                .iter()
+                .map(|s| s.slot.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut slots_s: Vec<String> = active_slots.iter().skip(1).cloned().collect();
+        for s in extra_slots {
+            if !slots_s.iter().any(|x| x == &s) {
+                slots_s.push(s);
+            }
+        }
+
+        build_feature_plan_spec(
+            &extend(&base.boards, extra_boards),
+            &extend(&base.turns, extra_turns),
+            &extend(&base.hazards, extra_hazards),
+            &extend(&base.voids, extra_voids),
+            &extend(&base.hmoves, extra_hmoves),
+            &extend(&base.lucks, extra_lucks),
+            &extend(&base.sks, extra_sks),
+            &extend(&base.cmds, extra_cmds),
+            &extend(&base.decks, extra_decks),
+            &slots_s,
+            self.target_range,
+        )
+    }
+
+    #[must_use]
+    pub fn canonical_sweep_config_for_meta(&self) -> SweepConfig {
+        let mut cfg = self.sweep_cfg.clone();
+        cfg.axes.deck_exhaustion = dedup_strings(
+            &cfg.axes
+                .deck_exhaustion
+                .iter()
+                .map(|d| effective_deck_exhaustion(d).to_owned())
+                .collect::<Vec<_>>(),
+        );
+        cfg.axes.target_ladders.clear();
+        cfg.target_ladders.clear();
+        cfg
     }
 
     #[must_use]
@@ -1194,9 +1574,11 @@ impl CartesianSpace {
         sk: &SkCombo,
         command: &str,
         deck_exhaustion: &str,
-        ladder: &TargetLadderOption,
     ) -> GridConfig {
-        let targets_by_p = resolve_targets(turn_order, &hv.hazards, ladder);
+        let mut targets_by_p = [0i16; 7];
+        for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
+            targets_by_p[p] = def.clamp(self.target_range.min, self.target_range.max);
+        }
         let eff_deck = effective_deck_exhaustion(deck_exhaustion);
         let mut axes = V7Axes {
             board: board.as_str().to_owned(),
@@ -1210,11 +1592,7 @@ impl CartesianSpace {
             command: command.to_owned(),
             rules_weight: 0,
             know_how_override: sk.kh_ov.clone(),
-            target_offset: if ladder.mode == "auto" {
-                ladder.auto_offset.unwrap_or(0)
-            } else {
-                0
-            },
+            target_offset: 0,
             deck_exhaustion: if eff_deck == "no-reshuffle-sd" {
                 "no-reshuffle-sd".to_owned()
             } else {
@@ -1223,10 +1601,6 @@ impl CartesianSpace {
         };
         axes.rules_weight = count_rules_weight(&axes);
 
-        let is_legacy = turn_order == "choice"
-            && hv.hazards == "physical-only"
-            && eff_deck == "reshuffle"
-            && ladder.id == "2p24-3p20-4p18-5p16-6p15";
         let v_slug = if hv.void_rule == "optional-swap" {
             "os"
         } else {
@@ -1242,60 +1616,29 @@ impl CartesianSpace {
             "draw2-keep3" => "d2",
             _ => "rh",
         };
-        let id = if is_legacy {
-            format!(
-                "v9-{}-{v_slug}-{hm_slug}-{lk_slug}-{}-{command}",
-                board.as_str(),
-                sk.slug
-            )
-        } else {
-            let nosd = if eff_deck == "no-reshuffle-sd" {
-                "-nosd"
-            } else {
-                ""
-            };
-            format!(
-                "v9-{}-{turn_order}-{}-{v_slug}-{hm_slug}-{lk_slug}-{}-{command}{nosd}-{}",
-                board.as_str(),
-                hv.hazards,
-                sk.slug,
-                ladder.id
-            )
-        };
-        let target_seg = target_segment_for(ladder);
-        let key = full_key(&axes, &target_seg);
-        let kh_part = if sk.kh_ov.is_empty() {
-            String::new()
-        } else {
-            format!("({})", sk.kh_ov)
-        };
-        let deck_part = if eff_deck == "no-reshuffle-sd" {
-            " · no-reshuffle"
+        let nosd = if eff_deck == "no-reshuffle-sd" {
+            "-nosd"
         } else {
             ""
         };
-        let label = format!(
-            "{} · {turn_order} · {} · {} · {hazard_move} · {luck} · {}:{}{kh_part} · {command}{deck_part} · T:{}/{}/{}/{}/{}",
-            board.label(),
+        let id = format!(
+            "v9-{}-{turn_order}-{}-{v_slug}-{hm_slug}-{lk_slug}-{}-{command}{nosd}-opt",
+            board.as_str(),
             hv.hazards,
-            hv.void_rule,
-            sk.slot,
-            sk.mode,
-            targets_by_p[2],
-            targets_by_p[3],
-            targets_by_p[4],
-            targets_by_p[5],
-            targets_by_p[6]
+            sk.slug,
         );
+        let target_seg = "opt".to_owned();
+        let key = full_key(&axes, &target_seg);
+        let label = format_decoupled_label(&axes, board, &targets_by_p);
         let ruleset = build_ruleset_from_axes(&axes);
-        let sparse = eval_feature_sparse(&self.feature_plan, &axes, &targets_by_p, &ladder.id);
+        let sparse = eval_feature_sparse_avg(&self.feature_plan, &axes, &targets_by_p);
         GridConfig {
             idx: 0,
             id,
             key,
             label,
             board,
-            ladder_id: ladder.id.clone(),
+            ladder_id: target_seg.clone(),
             target_seg,
             targets_by_p,
             coherent: hv.coherent,
@@ -1307,8 +1650,6 @@ impl CartesianSpace {
 
     #[must_use]
     pub fn decode_index(&self, board: BoardId, mut rem: usize) -> GridConfig {
-        let i_lad = rem % self.active_ladders.len();
-        rem /= self.active_ladders.len();
         let i_deck = rem % self.decks.len();
         rem /= self.decks.len();
         let i_cmd = rem % self.cmds.len();
@@ -1332,7 +1673,6 @@ impl CartesianSpace {
             &self.sk_combos[i_sk],
             &self.cmds[i_cmd],
             &self.decks[i_deck],
-            &self.active_ladders[i_lad],
         )
     }
 
@@ -1375,16 +1715,6 @@ impl CartesianSpace {
         if !self.deck_set.contains(eff_deck) {
             return None;
         }
-        let target_seg = segs[11];
-        let lad_idx = if let Some((_, lid)) = target_seg.split_once("-to-") {
-            *self.ladder_by_id.get(lid)?
-        } else if let Ok(off) = target_seg.parse::<i16>() {
-            self.active_ladders
-                .iter()
-                .position(|l| l.mode == "auto" && l.auto_offset.unwrap_or(0) == off)?
-        } else {
-            return None;
-        };
         Some(self.make_config(
             board,
             segs[1],
@@ -1394,7 +1724,6 @@ impl CartesianSpace {
             &self.sk_combos[sk_idx],
             segs[8],
             eff_deck,
-            &self.active_ladders[lad_idx],
         ))
     }
 
@@ -1437,24 +1766,17 @@ impl CartesianSpace {
             if !self.deck_set.contains(eff_deck) {
                 continue;
             }
-            for lad in &self.active_ladders {
-                let targets = resolve_targets(&ax.turn_order, &ax.hazards, lad);
-                if targets[row.players] != row.target {
-                    continue;
-                }
-                let cfg = self.make_config(
-                    board,
-                    &ax.turn_order,
-                    &self.hazard_void_pairs[hv_idx],
-                    &ax.hazard_move,
-                    &ax.luck,
-                    &self.sk_combos[sk_idx],
-                    &ax.command,
-                    eff_deck,
-                    lad,
-                );
-                out.entry(cfg.key.clone()).or_insert(cfg);
-            }
+            let cfg = self.make_config(
+                board,
+                &ax.turn_order,
+                &self.hazard_void_pairs[hv_idx],
+                &ax.hazard_move,
+                &ax.luck,
+                &self.sk_combos[sk_idx],
+                &ax.command,
+                eff_deck,
+            );
+            out.entry(cfg.key.clone()).or_insert(cfg);
         }
         out.into_values().collect()
     }
@@ -1474,12 +1796,8 @@ impl CartesianSpace {
         let Some(&sk_idx) = self.sk_by_key.get(&sk_key) else {
             return Vec::new();
         };
-        let Some(&lad_idx) = self.ladder_by_id.get(&cfg.ladder_id) else {
-            return Vec::new();
-        };
         let hv_cur = &self.hazard_void_pairs[hv_idx];
         let sk_cur = &self.sk_combos[sk_idx];
-        let lad_cur = &self.active_ladders[lad_idx];
         let eff_deck = effective_deck_exhaustion(&ax.deck_exhaustion);
 
         let mut seen = HashSet::new();
@@ -1502,7 +1820,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1517,7 +1834,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1534,7 +1850,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1549,7 +1864,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1564,7 +1878,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1579,7 +1892,6 @@ impl CartesianSpace {
                     sk,
                     &ax.command,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1594,7 +1906,6 @@ impl CartesianSpace {
                     sk_cur,
                     cmd,
                     eff_deck,
-                    lad_cur,
                 ));
             }
         }
@@ -1609,22 +1920,6 @@ impl CartesianSpace {
                     sk_cur,
                     &ax.command,
                     dk,
-                    lad_cur,
-                ));
-            }
-        }
-        for lad in &self.active_ladders {
-            if lad.id != cfg.ladder_id {
-                push(self.make_config(
-                    cfg.board,
-                    &ax.turn_order,
-                    hv_cur,
-                    &ax.hazard_move,
-                    &ax.luck,
-                    sk_cur,
-                    &ax.command,
-                    eff_deck,
-                    lad,
                 ));
             }
         }
@@ -2091,10 +2386,13 @@ fn p_to_idx(p: usize) -> usize {
     p.clamp(2, 6) - 2
 }
 
-/// Fits a single two-regime hierarchical weighted sparse ridge across ALL `p in 2..=6`:
-/// `y_{c,p} = x_c^T beta_shared + alpha_p + gamma_p * z_T + (x_main * p_tilde)^T beta_slope + (x_main * I[p==2])^T beta_duel`
-/// then projects `(beta, cov_beta)` algebraically onto each `p`'s `dim = base_dim` space
-/// (matching direct `d_pool` evaluation to `< 1e-11` for both `use_cont_target = true` and `false`!)
+/// Fits a single pooled Two-Regime Hierarchical Ridge model across all 5 player counts:
+/// - Rule main effects (`1..target_start`) get shared + linear `p_tilde` slope + 2P duel offset.
+/// - Target basis (`target_start..main_end`: linear `z_p` + bounded RBF knots) gets shared curve
+///   plus symmetric per-player-count offsets `delta_{p, k}` for every `p in {2,3,4,5,6}`, allowing
+///   each player count to form its own nonlinear target curve while borrowing strength where data is scarce.
+///
+/// Projects `(beta, cov_beta)` algebraically onto each `p`'s `dim = base_dim` space to `< 1e-11`
 /// and estimates the `5x5` cross-player-count residual covariance `Sigma_tau` for Co-Kriging.
 #[must_use]
 pub fn fit_hierarchical_ridge_and_project(
@@ -2102,29 +2400,25 @@ pub fn fit_hierarchical_ridge_and_project(
     spec: &FeaturePlanSpec,
     base_prior_sd: f64,
     metric_default: f64,
-    single_fixed_targets: Option<[i16; 7]>,
 ) -> HierarchicalRidgeResult {
     let base_dim = spec.dim;
     let main_end = spec.main_end.min(base_dim);
-    let main_count = main_end.saturating_sub(1);
+    let target_basis_len = usize::from(spec.use_cont_target) + spec.target_rbf_knots.len();
+    let target_start = main_end.saturating_sub(target_basis_len).max(1);
+    let rule_main_count = target_start.saturating_sub(1);
     let base_tau2 = base_prior_sd * base_prior_sd;
-    let cont_col_opt = if spec.use_cont_target {
-        Some(main_end.saturating_sub(1))
-    } else {
-        None
-    };
 
     // Pooled column layout:
-    //   [0 .. base_dim)                         : shared base features (intercept, mains, interactions)
-    //   [base_dim .. base_dim + 4)              : player intercepts for p in {2, 3, 5, 6} (p=4 baseline)
-    //   [base_dim + 4 .. base_dim + 9)          : per-p continuous target slopes z_T(T_{c,p})
-    //   [base_dim + 9 .. base_dim + 9 + M)      : linear p-slope * main effects ((p - 4) / 2)
-    //   [base_dim + 9 + M .. base_dim + 9 + 2M) : explicit 2P duel offset * main effects (I[p == 2])
+    //   [0 .. base_dim)                                       : shared base features (intercept, rule mains, target basis, interactions)
+    //   [base_dim .. base_dim + 4)                            : player intercepts for p in {2, 3, 5, 6} (p=4 baseline)
+    //   [col_p_target_base .. + 5 * target_basis_len)         : symmetric per-p target basis offsets (p=2..=6)
+    //   [col_p_slope_base .. + rule_main_count)               : linear p-slope * rule main effects ((p - 4) / 2)
+    //   [col_duel_base .. + rule_main_count)                  : explicit 2P duel offset * rule main effects (I[p == 2])
     let col_p_int_base = base_dim;
-    let col_t_slope_base = base_dim + 4;
-    let col_p_slope_base = base_dim + 9;
-    let col_duel_base = col_p_slope_base + main_count;
-    let d_pool = col_duel_base + main_count;
+    let col_p_target_base = col_p_int_base + 4;
+    let col_p_slope_base = col_p_target_base + 5 * target_basis_len;
+    let col_duel_base = col_p_slope_base + rule_main_count;
+    let d_pool = col_duel_base + rule_main_count;
 
     let mut grand_sum = [0.0f64; 5];
     let mut grand_cnt = [0usize; 5];
@@ -2195,24 +2489,8 @@ pub fn fit_hierarchical_ridge_and_project(
         let p_tilde = ((p as f64) - 4.0) * 0.5;
         let is_duel = p == 2;
 
-        // Exact algebraic consistency with `P_p`:
-        // - When `use_cont_target == true` (`cont_col_opt == Some(cc)`): `z_t` reads `base_row[cc]`
-        //   directly, and `cc` is EXCLUDED from `p_slope` & `duel` (zero 4-way collinearity!).
-        // - When `use_cont_target == false`: `z_t = (o.target - CANON_TARGET_BY_P[p]) / 4.0`,
-        //   projected cleanly into `col_terms[0]` using `single_fixed_targets[p]`.
-        let z_t = if let Some(cc) = cont_col_opt {
-            o.base_row
-                .idx
-                .iter()
-                .zip(o.base_row.val.iter())
-                .find_map(|(&bi, &bv)| (usize::from(bi) == cc).then_some(bv))
-                .unwrap_or(0.0)
-        } else {
-            (f64::from(o.target) - CANON_TARGET_BY_P[p]) / 4.0
-        };
-
-        let mut idx = Vec::with_capacity(o.base_row.idx.len() + 14);
-        let mut val = Vec::with_capacity(o.base_row.val.len() + 14);
+        let mut idx = Vec::with_capacity(o.base_row.idx.len() + 16);
+        let mut val = Vec::with_capacity(o.base_row.val.len() + 16);
         idx.extend_from_slice(&o.base_row.idx);
         val.extend_from_slice(&o.base_row.val);
 
@@ -2220,14 +2498,20 @@ pub fn fit_hierarchical_ridge_and_project(
             idx.push(ic as u16);
             val.push(1.0);
         }
-        if z_t.abs() > 1e-9 {
-            idx.push((col_t_slope_base + pi) as u16);
-            val.push(z_t);
+        if target_basis_len > 0 {
+            let p_t_off = col_p_target_base + pi * target_basis_len;
+            for (&bi, &bv) in o.base_row.idx.iter().zip(o.base_row.val.iter()) {
+                let j = usize::from(bi);
+                if j >= target_start && j < main_end {
+                    idx.push((p_t_off + (j - target_start)) as u16);
+                    val.push(bv);
+                }
+            }
         }
         if p_tilde.abs() > 1e-9 {
             for (&bi, &bv) in o.base_row.idx.iter().zip(o.base_row.val.iter()) {
                 let j = usize::from(bi);
-                if j >= 1 && j < main_end && cont_col_opt != Some(j) {
+                if j >= 1 && j < target_start {
                     idx.push((col_p_slope_base + (j - 1)) as u16);
                     val.push(bv * p_tilde);
                 }
@@ -2236,7 +2520,7 @@ pub fn fit_hierarchical_ridge_and_project(
         if is_duel {
             for (&bi, &bv) in o.base_row.idx.iter().zip(o.base_row.val.iter()) {
                 let j = usize::from(bi);
-                if j >= 1 && j < main_end && cont_col_opt != Some(j) {
+                if j >= 1 && j < target_start {
                     idx.push((col_duel_base + (j - 1)) as u16);
                     val.push(bv);
                 }
@@ -2250,11 +2534,6 @@ pub fn fit_hierarchical_ridge_and_project(
     let row_refs: Vec<&SparseRow> = pooled_rows.iter().collect();
     let csr = pack_csr_matrix(&row_refs, d_pool);
 
-    // Fit 2-pass empirical-Bayes weighted ridge on the pooled matrix with group-specific shrinkage:
-    //   - intercept + player intercepts: tiny penalty (1e-4 / 0.4/tau2)
-    //   - shared mains + per-p target slopes: moderate (1.5 / tau2)
-    //   - p-slope & 2P duel offsets: stronger shrinkage (3.5 / tau2) so they borrow strength unless data disagrees
-    //   - pairwise interactions: strong (6.0 / tau2)
     let n = csr.n_rows;
     let mut tau2 = base_tau2;
     let mut beta = vec![0.0f64; d_pool];
@@ -2292,10 +2571,17 @@ pub fn fit_hierarchical_ridge_and_project(
                 1.5 / base_tau2
             } else if a < base_dim {
                 6.0 / base_tau2
-            } else if a < col_t_slope_base {
+            } else if a < col_p_target_base {
                 0.4 / base_tau2
             } else if a < col_p_slope_base {
-                1.5 / base_tau2
+                // Per-P target basis offsets: keep RBF knots slightly looser than linear `z_p`
+                // so per-P interior peaks bend cleanly without linear extrapolation into boundaries!
+                let rel_k = (a - col_p_target_base) % target_basis_len.max(1);
+                if spec.use_cont_target && rel_k == 0 {
+                    1.5 / base_tau2
+                } else {
+                    0.8 / base_tau2
+                }
             } else {
                 3.5 / base_tau2
             };
@@ -2344,7 +2630,7 @@ pub fn fit_hierarchical_ridge_and_project(
             }
             if pass == 0 {
                 let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
-                tau2 = raw_var.clamp(base_tau2 * 0.20, base_tau2 * 4.0);
+                tau2 = raw_var.clamp((base_tau2 * 0.05).max(1e-6), base_tau2 * 4.0);
             }
         }
     }
@@ -2370,29 +2656,19 @@ pub fn fit_hierarchical_ridge_and_project(
                     col_terms[j][k] = (ic, 1.0);
                     k += 1;
                 }
-                if cont_col_opt.is_none()
-                    && let Some(t0) = single_fixed_targets
-                {
-                    let z0 = (f64::from(t0[p]) - CANON_TARGET_BY_P[p]) / 4.0;
-                    if z0.abs() > 1e-9 {
-                        col_terms[j][k] = (col_t_slope_base + pi, z0);
-                        k += 1;
-                    }
+            } else if j < target_start {
+                if p_tilde.abs() > 1e-9 {
+                    col_terms[j][k] = (col_p_slope_base + (j - 1), p_tilde);
+                    k += 1;
+                }
+                if is_duel {
+                    col_terms[j][k] = (col_duel_base + (j - 1), 1.0);
+                    k += 1;
                 }
             } else if j < main_end {
-                if cont_col_opt == Some(j) {
-                    col_terms[j][k] = (col_t_slope_base + pi, 1.0);
-                    k += 1;
-                } else {
-                    if p_tilde.abs() > 1e-9 {
-                        col_terms[j][k] = (col_p_slope_base + (j - 1), p_tilde);
-                        k += 1;
-                    }
-                    if is_duel {
-                        col_terms[j][k] = (col_duel_base + (j - 1), 1.0);
-                        k += 1;
-                    }
-                }
+                let p_t_col = col_p_target_base + pi * target_basis_len + (j - target_start);
+                col_terms[j][k] = (p_t_col, 1.0);
+                k += 1;
             }
             col_len[j] = k;
         }
@@ -2451,7 +2727,7 @@ fn estimate_cross_p_residual_cov(
     let mut diag_ss = [0.0f64; 5];
     let mut diag_se2 = [0.0f64; 5];
     let mut diag_cnt = [0usize; 5];
-    let mut by_cfg: HashMap<&str, [Option<f64>; 5]> = HashMap::new();
+    let mut by_cfg: HashMap<&str, [(f64, usize); 5]> = HashMap::new();
 
     for (i, o) in obs.iter().enumerate() {
         let pi = p_to_idx(o.players);
@@ -2459,7 +2735,9 @@ fn estimate_cross_p_residual_cov(
         diag_ss[pi] += r * r;
         diag_se2[pi] += o.se * o.se;
         diag_cnt[pi] += 1;
-        by_cfg.entry(o.config_key).or_insert([None; 5])[pi] = Some(r);
+        let entry = by_cfg.entry(o.config_key).or_insert([(0.0, 0); 5]);
+        entry[pi].0 += r;
+        entry[pi].1 += 1;
     }
 
     let mut diag_var = [pooled_tau2; 5];
@@ -2478,9 +2756,15 @@ fn estimate_cross_p_residual_cov(
     let mut pair_cnt = [[0usize; 5]; 5];
     for res in by_cfg.values() {
         for a in 0..5 {
-            let Some(ra) = res[a] else { continue };
+            if res[a].1 == 0 {
+                continue;
+            }
+            let ra = res[a].0 / (res[a].1 as f64);
             for b in (a + 1)..5 {
-                let Some(rb) = res[b] else { continue };
+                if res[b].1 == 0 {
+                    continue;
+                }
+                let rb = res[b].0 / (res[b].1 as f64);
                 pair_prod[a][b] += ra * rb;
                 pair_cnt[a][b] += 1;
             }
@@ -2917,6 +3201,161 @@ pub fn bivariate_margin_cokriging(
     (post_g, post_var_g)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_feature_plan_spec(
+    boards_s: &[String],
+    turns_s: &[String],
+    hazards_s: &[String],
+    voids_s: &[String],
+    hmoves_s: &[String],
+    lucks_s: &[String],
+    sks_s: &[String],
+    cmds_s: &[String],
+    decks_s: &[String],
+    slots_s: &[String],
+    target_range: TargetRangeConfig,
+) -> FeaturePlanSpec {
+    let span = f64::from(target_range.max - target_range.min);
+    let target_rbf_knots: Vec<f64> = if target_range.max > target_range.min {
+        (0..5)
+            .map(|k| f64::from(target_range.min) + span * (k as f64) / 4.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let target_rbf_length_scale = (span / 4.5).max(2.5);
+    let use_cont_target = target_range.max > target_range.min;
+
+    let main_end = 1
+        + boards_s.len()
+        + turns_s.len()
+        + hazards_s.len()
+        + voids_s.len()
+        + hmoves_s.len()
+        + lucks_s.len()
+        + sks_s.len()
+        + cmds_s.len()
+        + decks_s.len()
+        + usize::from(use_cont_target)
+        + target_rbf_knots.len();
+
+    let mut target_slope_interactions: Vec<TargetSlopeInteractionSpec> = Vec::new();
+    if use_cont_target {
+        for v in boards_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "board".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in turns_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "turn_order".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in hazards_s.iter().take(4) {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "hazards".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in hmoves_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "hazard_move".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in lucks_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "luck".to_owned(),
+                val: v.clone(),
+            });
+        }
+        for v in decks_s {
+            target_slope_interactions.push(TargetSlopeInteractionSpec {
+                axis: "deck_exhaustion".to_owned(),
+                val: v.clone(),
+            });
+        }
+    }
+
+    let mut group_a: Vec<(&str, &str)> = Vec::new();
+    for v in voids_s {
+        group_a.push(("void_rule", v.as_str()));
+    }
+    for v in hmoves_s {
+        group_a.push(("hazard_move", v.as_str()));
+    }
+    for v in turns_s {
+        group_a.push(("turn_order", v.as_str()));
+    }
+    for v in hazards_s.iter().take(4) {
+        group_a.push(("hazards", v.as_str()));
+    }
+    for v in boards_s {
+        group_a.push(("board", v.as_str()));
+    }
+
+    let mut group_b: Vec<(&str, &str)> = Vec::new();
+    for v in lucks_s {
+        group_b.push(("luck", v.as_str()));
+    }
+    for v in slots_s {
+        group_b.push(("sanctuary_slot", v.as_str()));
+    }
+    for v in cmds_s.iter().take(3) {
+        group_b.push(("command", v.as_str()));
+    }
+    for v in hmoves_s {
+        group_b.push(("hazard_move", v.as_str()));
+    }
+
+    // Cap total dim <= 140 (well under 255 for TS Uint8Array sparse indices!)
+    let max_inter = 140usize.saturating_sub(main_end + target_slope_interactions.len());
+    let mut interactions = Vec::with_capacity(max_inter);
+    'outer: for &(aa, av) in &group_a {
+        for &(ba, bv) in &group_b {
+            if interactions.len() >= max_inter {
+                break 'outer;
+            }
+            if aa == ba {
+                continue;
+            }
+            interactions.push(FeatureInteractionSpec {
+                a_axis: aa.to_owned(),
+                a_val: av.to_owned(),
+                b_axis: ba.to_owned(),
+                b_val: bv.to_owned(),
+            });
+        }
+    }
+
+    FeaturePlanSpec {
+        version: 2,
+        dim: main_end + interactions.len() + target_slope_interactions.len(),
+        main_end,
+        boards: boards_s.to_vec(),
+        turns: turns_s.to_vec(),
+        hazards: hazards_s.to_vec(),
+        voids: voids_s.to_vec(),
+        hmoves: hmoves_s.to_vec(),
+        lucks: lucks_s.to_vec(),
+        sks: sks_s.to_vec(),
+        cmds: cmds_s.to_vec(),
+        decks: decks_s.to_vec(),
+        ladders: Vec::new(),
+        use_cont_target,
+        cont_target_center: 18.6,
+        cont_target_scale: 5.0,
+        target_min: target_range.min,
+        target_max: target_range.max,
+        target_rbf_knots,
+        target_rbf_length_scale,
+        interactions,
+        target_slope_interactions,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3038,92 +3477,149 @@ mod tests {
     }
 
     #[test]
-    fn hierarchical_ridge_projection_matches_pooled_eval_to_machine_precision() {
-        for use_cont in [true, false] {
-            let spec = FeaturePlanSpec {
-                version: 1,
-                dim: if use_cont { 4 } else { 3 },
-                main_end: if use_cont { 4 } else { 3 },
-                boards: vec!["pm9".to_owned()],
-                turns: vec!["move-first".to_owned()],
-                hazards: vec![],
-                voids: vec![],
-                hmoves: vec![],
-                lucks: vec![],
-                sks: vec![],
-                cmds: vec![],
-                decks: vec![],
-                ladders: vec![],
-                use_cont_target: use_cont,
-                cont_target_center: 18.6,
-                cont_target_scale: 4.0,
-                interactions: vec![],
-            };
-            let fixed_t = [0, 0, 22, 19, 17, 15, 14];
-            let mut rows = Vec::new();
-            let mut obs_meta = Vec::new();
-            for i in 0..24usize {
-                let p = PLAYERS[i % 5];
-                let mut idx = vec![0u16];
-                let mut val = vec![1.0f64];
-                if i % 2 == 1 {
-                    idx.push(1);
-                    val.push(1.0);
+    fn hierarchical_ridge_v2_rbf_captures_distinct_per_p_interior_peaks() {
+        let spec = FeaturePlanSpec {
+            version: 2,
+            dim: 9,
+            main_end: 9,
+            boards: vec!["pm9".to_owned()],
+            turns: vec!["move-first".to_owned()],
+            hazards: vec![],
+            voids: vec![],
+            hmoves: vec![],
+            lucks: vec![],
+            sks: vec![],
+            cmds: vec![],
+            decks: vec![],
+            ladders: vec![],
+            use_cont_target: true,
+            cont_target_center: 18.6,
+            cont_target_scale: 5.0,
+            target_min: 10,
+            target_max: 30,
+            target_rbf_knots: vec![10.0, 15.0, 20.0, 25.0, 30.0],
+            target_rbf_length_scale: 4.5,
+            interactions: vec![],
+            target_slope_interactions: vec![],
+        };
+        let true_peaks: [f64; 7] = [0.0, 0.0, 26.0, 21.0, 18.0, 16.0, 14.0];
+        let base_ax = V7Axes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "stop".to_owned(),
+            luck: "draw3-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-and-perim".to_owned(),
+            command: "canon3".to_owned(),
+            rules_weight: 2,
+            know_how_override: String::new(),
+            target_offset: 0,
+            deck_exhaustion: String::new(),
+        };
+        let mut rows = Vec::new();
+        let mut obs_meta = Vec::new();
+        for &p in &PLAYERS {
+            for &t in &[10i16, 14, 18, 22, 26, 30] {
+                let mut ax = base_ax.clone();
+                if (t - 10) % 8 == 0 {
+                    ax.board = "pm9".to_owned();
                 }
-                if (i / 2) % 2 == 1 {
-                    idx.push(2);
-                    val.push(1.0);
-                }
-                let tgt = if use_cont {
-                    fixed_t[p] + ((i % 3) as i16 - 1) * 2
-                } else {
-                    fixed_t[p]
-                };
-                if use_cont {
-                    idx.push(3);
-                    val.push((f64::from(tgt) - 18.6) / 4.0);
-                }
-                let y = 75.0
-                    + (p as f64) * 1.5
-                    + if i % 2 == 1 { -2.0 } else { 0.0 }
-                    + if p == 2 && i % 2 == 1 { 3.5 } else { 0.0 }
-                    + (f64::from(tgt) - 18.0) * 0.4;
-                rows.push(SparseRow { idx, val });
-                obs_meta.push((format!("cfg-{}", i / 5), p, tgt, y));
-            }
-            let obs: Vec<PooledObs<'_>> = obs_meta
-                .iter()
-                .zip(rows.iter())
-                .map(|((ck, p, tgt, y), r)| PooledObs {
-                    config_key: ck.as_str(),
-                    base_row: r,
-                    players: *p,
-                    target: *tgt,
-                    y: *y,
-                    se: 0.8,
-                })
-                .collect();
-            let res = fit_hierarchical_ridge_and_project(
-                &obs,
-                &spec,
-                5.0,
-                75.0,
-                (!use_cont).then_some(fixed_t),
-            );
-            // Verify every projected per-P fit produces finite, accurate predictions across all 5 player counts
-            for (pi, &p) in PLAYERS.iter().enumerate() {
-                let fit = &res.per_p_fits[pi];
-                assert_eq!(fit.dim, spec.dim);
-                let test_row = &rows[pi];
-                let (mu, var) = predict_ridge_sparse(fit, test_row);
-                assert!(mu.is_finite() && var.is_finite() && var > 0.0);
-                // Projected mean must closely match the noiseless linear data-generating process
-                let expected = obs_meta[pi].3;
-                assert!(
-                    (mu - expected).abs() < 2.0,
-                    "use_cont={use_cont} {p}P projected prediction drifted: mu={mu} vs expected={expected}"
-                );
+                let row = eval_feature_sparse_for_cell(&spec, &ax, p, t);
+                let dist = f64::from(t) - true_peaks[p];
+                let y = 88.0 - 0.18 * dist * dist + if ax.board == "pm9" { -1.5 } else { 0.0 };
+                rows.push(row);
+                obs_meta.push((format!("cfg-{}", ax.board), p, t, y));
             }
         }
+        let obs: Vec<PooledObs<'_>> = obs_meta
+            .iter()
+            .zip(rows.iter())
+            .map(|((ck, p, tgt, y), r)| PooledObs {
+                config_key: ck.as_str(),
+                base_row: r,
+                players: *p,
+                target: *tgt,
+                y: *y,
+                se: 0.4,
+            })
+            .collect();
+        let res = fit_hierarchical_ridge_and_project(&obs, &spec, 5.0, 75.0);
+        // Verify each player count independently recovers its OWN interior peak within ±1 point!
+        let mut curves: [Vec<(i16, f64)>; 5] = Default::default();
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            let fit = &res.per_p_fits[pi];
+            assert_eq!(fit.dim, spec.dim);
+            let mut best_t = 10i16;
+            let mut best_y = f64::NEG_INFINITY;
+            for t in 10..=30i16 {
+                let row = eval_feature_sparse_for_cell(&spec, &base_ax, p, t);
+                let (mu, var) = predict_ridge_sparse(fit, &row);
+                assert!(mu.is_finite() && var.is_finite() && var > 0.0);
+                curves[pi].push((t, mu));
+                if mu > best_y {
+                    best_y = mu;
+                    best_t = t;
+                }
+            }
+            assert!(
+                (f64::from(best_t) - true_peaks[p]).abs() <= 1.0,
+                "{p}P recovered peak T={best_t}, expected {}",
+                true_peaks[p]
+            );
+        }
+        let mono = solve_monotonic_targets(&curves);
+        for w in PLAYERS.windows(2) {
+            assert!(
+                mono[w[0]] >= mono[w[1]],
+                "monotonic DP violated: T[{}]={} < T[{}]={}",
+                w[0],
+                mono[w[0]],
+                w[1],
+                mono[w[1]]
+            );
+        }
+    }
+
+    #[test]
+    fn solve_monotonic_targets_supports_both_directions_and_guards_empty() {
+        // Non-decreasing peaks: higher player counts want higher targets!
+        let inc_peaks: [i16; 5] = [12, 15, 18, 22, 26];
+        let inc_curves: [Vec<(i16, f64)>; 5] = std::array::from_fn(|pi| {
+            (10..=30i16)
+                .map(|t| (t, 90.0 - 0.5 * f64::from((t - inc_peaks[pi]).pow(2))))
+                .collect()
+        });
+        let inc = solve_monotonic_targets(&inc_curves);
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            assert_eq!(inc[p], inc_peaks[pi], "failed to recover non-decreasing {p}P");
+        }
+        // Guard against mismatched/empty curve lengths without panicking
+        let bad: [Vec<(i16, f64)>; 5] = [vec![(10, 1.0)], vec![], vec![], vec![], vec![]];
+        assert_eq!(solve_monotonic_targets(&bad), [0, 0, 24, 20, 18, 16, 15]);
+    }
+
+    #[test]
+    fn condition_target_curve_1d_eliminates_pothole_evasion() {
+        let t_min = 10i16;
+        let n_t = 21usize;
+        let prior_m = vec![85.0; n_t];
+        let prior_v = vec![9.0; n_t]; // tau2 = 6.0, epi = 3.0
+        // Measure t = 18 at 77.0 (-8 pts below prior!) with low sampling variance 0.5
+        let (pm, pv) = condition_target_curve_1d(t_min, &prior_m, &prior_v, 6.0, &[(18, 77.0, 0.5)]);
+        let m18 = pm[(18 - t_min) as usize];
+        let m19 = pm[(19 - t_min) as usize];
+        let m28 = pm[(28 - t_min) as usize];
+        // t = 19 must be dragged down strongly along with t = 18 (no pothole evasion!)
+        assert!(m18 < 78.0, "t=18 did not update toward obs: {m18}");
+        assert!(
+            (m19 - m18).abs() < 1.0 && m19 < 78.5,
+            "t=19 evaded t=18 negative residual (pothole evasion!): m18={m18}, m19={m19}"
+        );
+        // Far-away t = 28 still inherits ruleset-level shift while retaining more uncertainty
+        assert!(m28 < 80.5, "far target failed to inherit ruleset residual: {m28}");
+        assert!(pv[(19 - t_min) as usize] < prior_v[0] * 0.35);
+        assert!(pv[(28 - t_min) as usize] > pv[(19 - t_min) as usize]);
     }
 }
