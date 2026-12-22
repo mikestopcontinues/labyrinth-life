@@ -92,9 +92,9 @@ describe('roleHealth', () => {
     expect(withSel.map((o) => o.displayRank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16]);
   });
 
-  it('sweeps OKLCH hue cleanly from green through yellow to red across rank indices', () => {
-    expect(rankHueColor(0, 12)).toBe('oklch(0.520 0.170 145.0)');
-    expect(rankHueColor(5, 11)).toContain('86.0)');
-    expect(rankHueColor(11, 12)).toBe('oklch(0.520 0.210 27.0)');
+  it('sweeps OKLCH hue cleanly from green through yellow to red with constant lightness and chroma', () => {
+    expect(rankHueColor(0, 12)).toBe('oklch(0.60 0.155 145.0)');
+    expect(rankHueColor(5, 11)).toBe('oklch(0.60 0.155 86.0)');
+    expect(rankHueColor(11, 12)).toBe('oklch(0.60 0.155 27.0)');
   });
 });

@@ -456,14 +456,11 @@ export function selectVisibleRoleOptions<T extends RankedRoleOptionLike>(
 }
 
 /**
- * Computes an OKLCH color sweeping smoothly through hue from green (best, index 0)
- * through yellow (middle) to red (worst, last index), tuned for legibility on light paper.
+ * Computes an OKLCH color with constant lightness and chroma sweeping linearly
+ * through hue from green (145°, best) through yellow (86°) to red (27°, worst).
  */
 export function rankHueColor(index: number, total: number): string {
   const t = total <= 1 ? 0 : Math.max(0, Math.min(1, index / (total - 1)));
   const hue = 145 - t * 118;
-  const mid = Math.sin(Math.PI * t);
-  const l = 0.52 + 0.12 * mid;
-  const c = 0.17 + 0.04 * t * t;
-  return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${hue.toFixed(1)})`;
+  return `oklch(0.60 0.155 ${hue.toFixed(1)})`;
 }
