@@ -222,14 +222,18 @@ describe('cqrRuntimeScorer', () => {
     expect(enriched.audience.cqr80).toEqual(hEval.cqr80);
   });
 
-  it('loads the live exported bgg-cqr-runtime-model.json when present on disk', () => {
+  it('loads the live exported bgg-cqr-runtime-model.json (v1 or v2) when present on disk', () => {
     const live = getLoadedCqrRuntimeModel();
     if (live) {
       expect(live.corpusSize).toBeGreaterThanOrEqual(500);
       expect(live.cvRSquared).toBeGreaterThan(0.35);
+      if (live.version === 2) {
+        expect(live.transferCatalogSize).toBeGreaterThan(3000);
+        expect(live.cvRSquared).toBeGreaterThan(0.5);
+      }
       const scored = scoreJointRecordCqr(makeFixtureRecord(), live);
-      expect(scored.cqrBgg).toBeGreaterThan(7.3);
-      expect(scored.cqrBgg).toBeLessThan(7.85);
+      expect(scored.cqrBgg).toBeGreaterThan(7.0);
+      expect(scored.cqrBgg).toBeLessThan(8.0);
     }
   });
 });

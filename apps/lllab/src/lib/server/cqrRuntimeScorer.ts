@@ -76,26 +76,52 @@ const WithinGameReviewModelSchema = v.object({
 
 type WithinGameReviewModel = v.InferOutput<typeof WithinGameReviewModelSchema>;
 
-export const SerializedBggCqrRuntimeModelSchema = v.object({
-  version: v.literal(1),
-  generatedAt: v.string(),
-  corpusSize: v.number(),
-  standaloneCompetitiveCount: v.number(),
-  cvPearsonR: v.number(),
-  cvRSquared: v.number(),
-  oofCoverage80Pct: v.number(),
-  oofCoverage90Pct: v.number(),
-  stackAlphaSpline: v.number(),
-  cqrPad80Pts: v.number(),
-  cqrPad90Pts: v.number(),
-  withinGameReviewModel: WithinGameReviewModelSchema,
-  fullMultRidge: SerializedRidgeWeightsSchema,
-  fullGbdtEnsemble: v.array(SerializedGbdtTreeBagSchema),
-  fullQ05Head: SerializedQuantileHeadSchema,
-  fullQ10Head: SerializedQuantileHeadSchema,
-  fullQ90Head: SerializedQuantileHeadSchema,
-  fullQ95Head: SerializedQuantileHeadSchema,
-});
+export const SerializedBggCqrRuntimeModelSchema = v.variant('version', [
+  v.object({
+    version: v.literal(1),
+    generatedAt: v.string(),
+    corpusSize: v.number(),
+    standaloneCompetitiveCount: v.number(),
+    cvPearsonR: v.number(),
+    cvRSquared: v.number(),
+    oofCoverage80Pct: v.number(),
+    oofCoverage90Pct: v.number(),
+    stackAlphaSpline: v.number(),
+    cqrPad80Pts: v.number(),
+    cqrPad90Pts: v.number(),
+    withinGameReviewModel: WithinGameReviewModelSchema,
+    fullMultRidge: SerializedRidgeWeightsSchema,
+    fullGbdtEnsemble: v.array(SerializedGbdtTreeBagSchema),
+    fullQ05Head: SerializedQuantileHeadSchema,
+    fullQ10Head: SerializedQuantileHeadSchema,
+    fullQ90Head: SerializedQuantileHeadSchema,
+    fullQ95Head: SerializedQuantileHeadSchema,
+  }),
+  v.object({
+    version: v.literal(2),
+    generatedAt: v.string(),
+    corpusSize: v.number(),
+    transferCatalogSize: v.number(),
+    standaloneCompetitiveCount: v.number(),
+    cvPearsonR: v.number(),
+    cvRSquared: v.number(),
+    oofCoverage80Pct: v.number(),
+    oofCoverage90Pct: v.number(),
+    stackAlphaSpline: v.number(),
+    residualGbdtWeight: v.number(),
+    cqrPad80Pts: v.number(),
+    cqrPad90Pts: v.number(),
+    selectedTags: v.array(v.string()),
+    voterArrivalHeads: v.array(SerializedRidgeWeightsSchema),
+    withinGameReviewModel: WithinGameReviewModelSchema,
+    fullMultRidge: SerializedRidgeWeightsSchema,
+    fullGbdtEnsemble: v.array(SerializedGbdtTreeBagSchema),
+    fullQ05Head: SerializedQuantileHeadSchema,
+    fullQ10Head: SerializedQuantileHeadSchema,
+    fullQ90Head: SerializedQuantileHeadSchema,
+    fullQ95Head: SerializedQuantileHeadSchema,
+  }),
+]);
 
 export type SerializedBggCqrRuntimeModel = v.InferOutput<typeof SerializedBggCqrRuntimeModelSchema>;
 
@@ -212,6 +238,116 @@ function predictQuantileHead(
   return (
     0.55 * predictRidge(head.irlsRidge, xm) + 0.45 * predictGbdtEnsemble(head.gbdtEnsemble, xt).mean
   );
+}
+
+const STANDALONE_2026_GRAPH_AND_TIME: readonly number[] = [0, 0, 0, 0.45, 0.12, 0.25];
+
+function encodeStandaloneV2BaseSpline(d: DesignVectorInput): number[] {
+  const coreLoopQuality = clamp(
+    0.36 * d.agencyControl +
+      0.2 * d.briskPacing +
+      0.18 * d.multiUseCardCombo +
+      0.16 * d.livingSpatialMap +
+      0.18 * d.curatedLightTacticalSpark +
+      0.18 * d.community2to4Approval -
+      0.38 * d.stallApLockoutRisk -
+      0.36 * d.arbitraryChaosRisk,
+    -0.4,
+    1.2,
+  );
+  const wCentered = (d.weight - 1.95) / 0.55;
+  const conflictCentered = d.directConflictTeeth - 0.35;
+  const bigGroupFlag = d.maxPlayers >= 5 ? 1 : 0;
+  // Standalone 2026 release era knots (year=2026, minAge=12)
+  const k2010 = 1.6;
+  const k2017 = 1.125;
+  const k2021 = 1.0;
+  const ageNorm = 0.5;
+
+  return [
+    wCentered,
+    (d.playTimeMinutes - 36) / 18,
+    Math.log(Math.max(10, d.playTimeMinutes) / 35),
+    d.briskPacing,
+    bigGroupFlag,
+    d.community2to4Approval,
+    d.community5to6Approval,
+    d.scaleOverclaim,
+    d.livingSpatialMap,
+    d.multiUseCardCombo,
+    d.directConflictTeeth,
+    d.peacefulCozySignal,
+    d.agencyControl,
+    d.curatedLightTacticalSpark,
+    d.arbitraryChaosRisk,
+    d.stallApLockoutRisk,
+    d.craftVisualPresence,
+    d.ergonomicLegibility,
+    d.characterSatireWarmth,
+    d.sterileNamelessAbstract,
+    d.fomoWithheldRisk,
+    d.honestExpectationFraming,
+    coreLoopQuality * d.craftVisualPresence,
+    coreLoopQuality * d.characterSatireWarmth,
+    d.agencyControl * (1 - d.arbitraryChaosRisk),
+    d.briskPacing * (1 - d.stallApLockoutRisk),
+    d.directConflictTeeth * bigGroupFlag * (1 - d.community5to6Approval),
+    d.directConflictTeeth * d.peacefulCozySignal,
+    wCentered * wCentered,
+    Math.max(0, d.weight - 2.15),
+    Math.max(0, 1.55 - d.weight),
+    conflictCentered * conflictCentered,
+    d.multiUseCardCombo * d.agencyControl,
+    d.sterileNamelessAbstract * (1 - d.agencyControl),
+    1.0,
+    k2010,
+    k2017,
+    k2021,
+    k2017 * wCentered,
+    k2017 * d.directConflictTeeth,
+    ageNorm,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ];
+}
+
+function predictVoterArrivalShares6(
+  heads: readonly SerializedRidgeWeights[],
+  arrivalInput: readonly number[],
+): number[] {
+  const raw6 = heads.map((h) => clamp(predictRidge(h, arrivalInput), 0.01, 0.85));
+  const sum = raw6.reduce((a, b) => a + b, 0);
+  return raw6.map((val) => val / Math.max(1e-9, sum));
+}
+
+function buildLabyrinthLifeTagSet(axes: ConfigAxes, knowHowMode: string): ReadonlySet<string> {
+  const tags = new Set<string>([
+    'm:Hexagon Grid',
+    'm:Tile Placement',
+    'm:Connections',
+    'm:Map Addition',
+    'm:Map Deformation',
+    'm:Multi-Use Cards',
+    'm:Hand Management',
+    'm:Variable Player Powers',
+    'm:Chaining',
+    'm:Take That',
+    'm:Race',
+    'm:Grid Movement',
+    'c:Abstract Strategy',
+    'c:Card Game',
+    'c:Maze',
+    'c:Humor',
+    'f:Components: Hexagonal Tiles',
+    'f:Components: Multi-Use Cards',
+  ]);
+  if (axes.board === 'open') tags.add('m:Modular Board');
+  if (knowHowMode !== 'sanctuary') tags.add('m:Map Reduction');
+  return tags;
 }
 
 function encodeStandaloneMultSpline(d: DesignVectorInput): number[] {
@@ -383,7 +519,13 @@ function estimatePollApprovals(
   axes: ConfigAxes,
   ai: AiMetrics,
   skillLift: number,
-): { readonly approval2to4: number; readonly approval5to6: number; readonly sweetMax: number } {
+  audiencePoll: AudienceMetrics['poll'],
+): {
+  readonly approval2to4: number;
+  readonly approval5to6: number;
+  readonly sweetMax: number;
+  readonly fineSeatCurve: readonly number[];
+} {
   const isChoice = axes.turn_order === 'choice';
   const isPlaymat = axes.board !== 'open';
   const isActiveCmd = axes.command.startsWith('canon') || axes.command.startsWith('pos');
@@ -393,47 +535,65 @@ function estimatePollApprovals(
   let sum24 = 0;
   let sum56 = 0;
   let sweetMax = 2;
+  const bestShares: number[] = [0];
+  const notRecShares: number[] = [0.98];
+
+  const pollMap = new Map<number, AudienceMetrics['poll'][number]>();
+  for (const row of audiencePoll) pollMap.set(row.p, row);
 
   for (const pCount of [2, 3, 4, 5, 6] as const) {
-    const secPerTurn = baseSec + Math.max(0, pCount - 3) * 1.8;
-    const min = Math.round(clamp((ai.turns * secPerTurn * 1.25) / 60, 10, 120));
-    const waitSec = Math.round((pCount - 1) * secPerTurn);
-    const downtimePen = clamp((waitSec - 125) / 110, 0, 1);
-    const durationPen = clamp((min - 45) / 40, 0, 1);
-    const sdPen = clamp(1.8 * sdFrac, 0, 1);
-    const twoPSolitaire = pCount === 2 ? 0.11 : 0;
-    const crowdChaos = pCount >= 5 ? 0.12 * (pCount - 4) * (isActiveCmd ? 1.25 : 0.85) : 0;
+    const existing = pollMap.get(pCount);
+    let best = 0;
+    let rec = 0;
+    let notRec = 0;
+    if (existing) {
+      best = existing.best;
+      rec = existing.rec;
+      notRec = existing.notRec;
+    } else {
+      const secPerTurn = baseSec + Math.max(0, pCount - 3) * 1.8;
+      const min = Math.round(clamp((ai.turns * secPerTurn * 1.25) / 60, 10, 120));
+      const waitSec = Math.round((pCount - 1) * secPerTurn);
+      const downtimePen = clamp((waitSec - 125) / 110, 0, 1);
+      const durationPen = clamp((min - 45) / 40, 0, 1);
+      const sdPen = clamp(1.8 * sdFrac, 0, 1);
+      const twoPSolitaire = pCount === 2 ? 0.11 : 0;
+      const crowdChaos = pCount >= 5 ? 0.12 * (pCount - 4) * (isActiveCmd ? 1.25 : 0.85) : 0;
 
-    const quality = clamp(
-      0.78 +
-        0.22 * skillLift -
-        0.34 * downtimePen -
-        0.24 * durationPen -
-        0.48 * sdPen -
-        twoPSolitaire -
-        crowdChaos,
-      0.04,
-      0.96,
-    );
-    const notRec = clamp((1 - quality) * 100 * 0.92, 2, 92);
-    const remaining = 100 - notRec;
-    const bestShare = clamp(
-      (quality - 0.42) * 1.35 * (pCount === 3 || pCount === 4 ? 1.12 : 0.85),
-      0.05,
-      0.76,
-    );
-    const best = remaining * bestShare;
-    const rec = Math.max(0, 100 - notRec - best);
+      const quality = clamp(
+        0.78 +
+          0.22 * skillLift -
+          0.34 * downtimePen -
+          0.24 * durationPen -
+          0.48 * sdPen -
+          twoPSolitaire -
+          crowdChaos,
+        0.04,
+        0.96,
+      );
+      notRec = clamp((1 - quality) * 100 * 0.92, 2, 92);
+      const remaining = 100 - notRec;
+      const bestShare = clamp(
+        (quality - 0.42) * 1.35 * (pCount === 3 || pCount === 4 ? 1.12 : 0.85),
+        0.05,
+        0.76,
+      );
+      best = remaining * bestShare;
+      rec = Math.max(0, 100 - notRec - best);
+    }
     if (best + rec >= 68) sweetMax = Math.max(sweetMax, pCount);
     const score = clamp01((best + 0.8 * rec) / 100);
     if (pCount <= 4) sum24 += score;
     else sum56 += score;
+    bestShares.push(round4(clamp01(best / 100)));
+    notRecShares.push(round4(clamp01(notRec / 100)));
   }
 
   return {
     approval2to4: sum24 / 3,
     approval5to6: sum56 / 2,
     sweetMax,
+    fineSeatCurve: [...bestShares, ...notRecShares, 0],
   };
 }
 
@@ -441,7 +601,13 @@ function projectRecordToCqrInputs(
   axes: ConfigAxes,
   ai: AiMetrics,
   audience: AudienceMetrics,
-): { readonly design: DesignVectorInput; readonly execution: ExecutionInput } {
+): {
+  readonly design: DesignVectorInput;
+  readonly execution: ExecutionInput;
+  readonly fineSeatCurve: readonly number[];
+  readonly cohortSummary4: readonly number[];
+  readonly activeTags: ReadonlySet<string>;
+} {
   const isChoiceTurn = axes.turn_order === 'choice';
   const hasSanctuary = axes.sanctuary_slot === 'know-how' || axes.sanctuary_slot === 'deviance';
   const infinitePlaymat = axes.board !== 'open';
@@ -491,10 +657,11 @@ function projectRecordToCqrInputs(
             : 0;
 
   const scaledLossPenalty = clamp(audience.lossAversion, 0, 0.95);
-  const { approval2to4, approval5to6, sweetMax } = estimatePollApprovals(
+  const { approval2to4, approval5to6, sweetMax, fineSeatCurve } = estimatePollApprovals(
     axes,
     ai,
     empiricalSkillSignal,
+    audience.poll,
   );
   const scaleOverclaim = round4(clamp01(Math.max(0, 6 - sweetMax) / 4));
 
@@ -661,6 +828,13 @@ function projectRecordToCqrInputs(
     ),
   );
 
+  const cohortSummary4 = [
+    round4((audience.coreBgg - 7.0) / 0.8),
+    round4((audience.addrBgg - 7.0) / 0.8),
+    round4((audience.buyerBgg - 7.0) / 0.8),
+    round4(clamp(audience.churnPct / 100 / 0.1, 0, 1.5)),
+  ];
+
   return {
     design: {
       weight,
@@ -701,6 +875,9 @@ function projectRecordToCqrInputs(
       tacticalComboCrispnessCentered,
       craftLoopCouplingAlpha,
     },
+    fineSeatCurve,
+    cohortSummary4,
+    activeTags: buildLabyrinthLifeTagSet(axes, knowHowMode),
   };
 }
 
@@ -708,21 +885,76 @@ export function scoreJointRecordCqr(
   rec: JointRecord,
   model: SerializedBggCqrRuntimeModel,
 ): CqrRecordEvaluation {
-  const { design, execution } = projectRecordToCqrInputs(rec.axes, rec.ai, rec.audience);
-  const xm = encodeStandaloneMultSpline(design);
-  const xt = encodeStandaloneTree(design);
+  const { design, execution, fineSeatCurve, cohortSummary4, activeTags } = projectRecordToCqrInputs(
+    rec.axes,
+    rec.ai,
+    rec.audience,
+  );
 
-  const splinePred = predictRidge(model.fullMultRidge, xm);
-  const gbdtPred = predictGbdtEnsemble(model.fullGbdtEnsemble, xt);
-  const catalogBgg =
-    model.stackAlphaSpline * splinePred + (1 - model.stackAlphaSpline) * gbdtPred.mean;
+  let catalogBgg = 0;
+  let rawQ10 = 0;
+  let rawQ90 = 0;
+  let rawQ05 = 0;
+  let rawQ95 = 0;
+  let modelDisagreementPad = 0;
 
-  const rawQ10 = Math.min(predictQuantileHead(model.fullQ10Head, xm, xt), catalogBgg - 0.08);
-  const rawQ90 = Math.max(predictQuantileHead(model.fullQ90Head, xm, xt), catalogBgg + 0.08);
-  const rawQ05 = Math.min(predictQuantileHead(model.fullQ05Head, xm, xt), rawQ10 - 0.04);
-  const rawQ95 = Math.max(predictQuantileHead(model.fullQ95Head, xm, xt), rawQ90 + 0.04);
-
-  const modelDisagreementPad = 0.22 * Math.abs(splinePred - gbdtPred.mean) + 0.5 * gbdtPred.sd;
+  switch (model.version) {
+    case 1: {
+      const xm = encodeStandaloneMultSpline(design);
+      const xt = encodeStandaloneTree(design);
+      const splinePred = predictRidge(model.fullMultRidge, xm);
+      const gbdtPred = predictGbdtEnsemble(model.fullGbdtEnsemble, xt);
+      catalogBgg =
+        model.stackAlphaSpline * splinePred + (1 - model.stackAlphaSpline) * gbdtPred.mean;
+      rawQ10 = Math.min(predictQuantileHead(model.fullQ10Head, xm, xt), catalogBgg - 0.08);
+      rawQ90 = Math.max(predictQuantileHead(model.fullQ90Head, xm, xt), catalogBgg + 0.08);
+      rawQ05 = Math.min(predictQuantileHead(model.fullQ05Head, xm, xt), rawQ10 - 0.04);
+      rawQ95 = Math.max(predictQuantileHead(model.fullQ95Head, xm, xt), rawQ90 + 0.04);
+      modelDisagreementPad = 0.22 * Math.abs(splinePred - gbdtPred.mean) + 0.5 * gbdtPred.sd;
+      break;
+    }
+    case 2: {
+      const baseSpline47 = encodeStandaloneV2BaseSpline(design);
+      const arrival6 = predictVoterArrivalShares6(model.voterArrivalHeads, [
+        ...baseSpline47,
+        ...cohortSummary4,
+      ]);
+      const tagsVec = model.selectedTags.map((t) => (activeTags.has(t) ? 1 : 0));
+      const halo6 = [0, 0, 0, 0, 0, 0];
+      const xm = [
+        ...baseSpline47,
+        ...fineSeatCurve,
+        ...STANDALONE_2026_GRAPH_AND_TIME,
+        ...cohortSummary4,
+        ...tagsVec,
+        ...arrival6,
+        ...halo6,
+      ];
+      const splinePred = predictRidge(model.fullMultRidge, xm);
+      const xt = [
+        splinePred,
+        ...baseSpline47,
+        ...fineSeatCurve,
+        ...STANDALONE_2026_GRAPH_AND_TIME,
+        ...cohortSummary4,
+        ...arrival6,
+        ...halo6,
+      ];
+      const gbdtResid = predictGbdtEnsemble(model.fullGbdtEnsemble, xt);
+      catalogBgg = splinePred + model.residualGbdtWeight * gbdtResid.mean;
+      rawQ10 = Math.min(predictQuantileHead(model.fullQ10Head, xt, xt), catalogBgg - 0.08);
+      rawQ90 = Math.max(predictQuantileHead(model.fullQ90Head, xt, xt), catalogBgg + 0.08);
+      rawQ05 = Math.min(predictQuantileHead(model.fullQ05Head, xt, xt), rawQ10 - 0.04);
+      rawQ95 = Math.max(predictQuantileHead(model.fullQ95Head, xt, xt), rawQ90 + 0.04);
+      modelDisagreementPad =
+        0.22 * Math.abs(model.residualGbdtWeight * gbdtResid.mean) + 0.5 * gbdtResid.sd;
+      break;
+    }
+    default: {
+      const exhaustive: never = model;
+      throw new Error(`Unsupported CQR runtime model: ${String(exhaustive)}`);
+    }
+  }
   const execDelta = computeExecutionDeltaPts(execution, model.withinGameReviewModel);
   const meanBgg = catalogBgg + execDelta;
 
