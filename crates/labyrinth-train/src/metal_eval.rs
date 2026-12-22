@@ -1645,7 +1645,7 @@ pub struct MetalFastNetEngine {
 }
 
 const SMALL_M_GEMM_THRESH: usize = 256;
-const LARGE_M_GEMM_THRESH: usize = 512;
+const LARGE_M_GEMM_THRESH: usize = 896;
 
 #[inline]
 fn hash_rule_f16(rule: &[u16]) -> u64 {
@@ -3176,7 +3176,7 @@ mod tests {
             pool.push((sf, af, st.players.len()));
         }
 
-        for &batch_b in &[96usize, 320usize, 576usize] {
+        for &batch_b in &[96usize, 320usize, 960usize] {
             let batch_items: Vec<MetalLeafInput<'_>> = (0..batch_b)
                 .map(|i| {
                     let (sf, af, pc) = &pool[(i * 7 + (i / 12)) % pool.len()];

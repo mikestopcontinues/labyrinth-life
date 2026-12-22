@@ -284,6 +284,7 @@ struct PendingGpuBatch {
 #[derive(Debug, Default)]
 pub struct GpuEvalStats {
     pub total_leaves: u64,
+    pub total_tokens: u64,
     pub total_dispatches: u64,
     pub total_pack_us: u64,
     pub total_stage_us: u64,
@@ -295,6 +296,7 @@ pub struct GpuEvalStats {
 
 struct SharedMetrics {
     total_leaves: AtomicU64,
+    total_tokens: AtomicU64,
     total_dispatches: AtomicU64,
     total_pack_us: AtomicU64,
     total_stage_us: AtomicU64,
@@ -310,6 +312,7 @@ impl Default for SharedMetrics {
     fn default() -> Self {
         Self {
             total_leaves: AtomicU64::new(0),
+            total_tokens: AtomicU64::new(0),
             total_dispatches: AtomicU64::new(0),
             total_pack_us: AtomicU64::new(0),
             total_stage_us: AtomicU64::new(0),
@@ -591,6 +594,7 @@ impl GpuEvalServer {
     pub fn stats(&self) -> GpuEvalStats {
         GpuEvalStats {
             total_leaves: self.metrics.total_leaves.load(Ordering::Relaxed),
+            total_tokens: self.metrics.total_tokens.load(Ordering::Relaxed),
             total_dispatches: self.metrics.total_dispatches.load(Ordering::Relaxed),
             total_pack_us: self.metrics.total_pack_us.load(Ordering::Relaxed),
             total_stage_us: self.metrics.total_stage_us.load(Ordering::Relaxed),
@@ -609,6 +613,7 @@ impl GpuEvalServer {
 
     pub fn reset_stats(&self) {
         self.metrics.total_leaves.store(0, Ordering::Relaxed);
+        self.metrics.total_tokens.store(0, Ordering::Relaxed);
         self.metrics.total_dispatches.store(0, Ordering::Relaxed);
         self.metrics.total_pack_us.store(0, Ordering::Relaxed);
         self.metrics.total_stage_us.store(0, Ordering::Relaxed);
@@ -1222,9 +1227,9 @@ const METAL_DISPATCH_MAX_B: usize = 2048;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const METAL_DISPATCH_MAX_T: usize = 65_536;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_IMMEDIATE_B: usize = 1280;
+const METAL_IMMEDIATE_B: usize = 1024;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_OVERLAP_MIN_B: usize = 768;
+const METAL_OVERLAP_MIN_B: usize = 384;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const METAL_COALESCE_US: u64 = 650;
 
@@ -1482,6 +1487,9 @@ fn finish_metal_batch(
     let gpu_us = t_wait.elapsed().as_micros() as u64;
     let b_len = pending.b_len as u64;
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
+    metrics
+        .total_tokens
+        .fetch_add(flat.logits_flat.len() as u64, Ordering::Relaxed);
     metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
     metrics.total_gpu_us.fetch_add(gpu_us, Ordering::Relaxed);
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);

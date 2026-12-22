@@ -872,7 +872,12 @@ pub struct BayesWorkerEngine {
     crn_decks: HashMap<(usize, usize), Arc<[CardDef]>>,
     in_flight_cells: std::collections::HashSet<String>,
     last_leaves_snapshot: u64,
+    last_tokens_snapshot: u64,
     last_dispatches_snapshot: u64,
+    last_gpu_us_snapshot: u64,
+    last_wait_us_snapshot: u64,
+    last_pack_us_snapshot: u64,
+    last_telemetry_at: Instant,
     rate_tracker: RollingRateTracker,
 }
 
@@ -977,7 +982,12 @@ impl BayesWorkerEngine {
             crn_decks: HashMap::new(),
             in_flight_cells: std::collections::HashSet::new(),
             last_leaves_snapshot: 0,
+            last_tokens_snapshot: 0,
             last_dispatches_snapshot: 0,
+            last_gpu_us_snapshot: 0,
+            last_wait_us_snapshot: 0,
+            last_pack_us_snapshot: 0,
+            last_telemetry_at: Instant::now(),
             rate_tracker: RollingRateTracker::default(),
         }
     }
@@ -1429,11 +1439,32 @@ impl BayesWorkerEngine {
         let now = Instant::now();
         let gs_now = self.server.stats();
         let leaves_delta = gs_now.total_leaves.saturating_sub(self.last_leaves_snapshot);
+        let tokens_delta = gs_now.total_tokens.saturating_sub(self.last_tokens_snapshot);
         let dispatches_delta = gs_now
             .total_dispatches
             .saturating_sub(self.last_dispatches_snapshot);
+        let gpu_us_delta = gs_now.total_gpu_us.saturating_sub(self.last_gpu_us_snapshot);
+        let wait_us_delta = gs_now
+            .total_wait_us
+            .saturating_sub(self.last_wait_us_snapshot);
+        let pack_us_delta = gs_now
+            .total_pack_us
+            .saturating_sub(self.last_pack_us_snapshot);
+        let dt_us = now
+            .saturating_duration_since(self.last_telemetry_at)
+            .as_micros()
+            .max(1) as f64;
         self.last_leaves_snapshot = gs_now.total_leaves;
+        self.last_tokens_snapshot = gs_now.total_tokens;
         self.last_dispatches_snapshot = gs_now.total_dispatches;
+        self.last_gpu_us_snapshot = gs_now.total_gpu_us;
+        self.last_wait_us_snapshot = gs_now.total_wait_us;
+        self.last_pack_us_snapshot = gs_now.total_pack_us;
+        self.last_telemetry_at = now;
+        let gpu_pct = 100.0 * (gpu_us_delta as f64) / dt_us;
+        let wait_pct = 100.0 * (wait_us_delta as f64) / dt_us;
+        let pack_pct = 100.0 * (pack_us_delta as f64) / dt_us;
+        let avg_k = (tokens_delta as f64) / (leaves_delta.max(1) as f64);
 
         let _ = (leaves_before, dispatches_before);
         let leaves_run = leaves_delta;
@@ -1471,7 +1502,7 @@ impl BayesWorkerEngine {
         }
 
         eprintln!(
-            "[bayes-worker] batch #{batch_id}: +{games_run} games in {wall_sec:.1}s | rolling({win_dt:.1}s): {games_per_sec:.1} g/s | {evals_per_sec:.0} evals/s | avg B={avg_batch_size:.1}",
+            "[bayes-worker] batch #{batch_id}: +{games_run} games in {wall_sec:.1}s | rolling({win_dt:.1}s): {games_per_sec:.1} g/s | {evals_per_sec:.0} evals/s | avg B={avg_batch_size:.1} avgK={avg_k:.1} (gpu={gpu_pct:.0}% wait={wait_pct:.0}% pack={pack_pct:.0}%)",
         );
 
         let out_cells: Vec<CellOutput> = touched_keys
