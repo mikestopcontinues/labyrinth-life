@@ -266,13 +266,21 @@ export interface LandscapeIndex {
   readonly byAxisRest: ReadonlyMap<EditableAxisKey, ReadonlyMap<string, readonly JointRecord[]>>;
 }
 
-export function buildLandscapeIndex(records: readonly JointRecord[]): LandscapeIndex {
+export function buildLandscapeIndex(
+  records: readonly JointRecord[],
+  extraDomains?: Partial<Record<EditableAxisKey, readonly string[]>>,
+): LandscapeIndex {
   const byKey = new Map<string, JointRecord>();
   const domainSets = new Map<EditableAxisKey, Set<string>>();
   const byAxisRest = new Map<EditableAxisKey, Map<string, JointRecord[]>>();
 
   for (const axis of EDITABLE_AXES) {
-    domainSets.set(axis.key, new Set(CANONICAL_AXIS_VALUES[axis.key]));
+    const initial = new Set<string>(CANONICAL_AXIS_VALUES[axis.key]);
+    const extra = extraDomains?.[axis.key];
+    if (extra) {
+      for (const val of extra) initial.add(val);
+    }
+    domainSets.set(axis.key, initial);
     byAxisRest.set(axis.key, new Map());
   }
 

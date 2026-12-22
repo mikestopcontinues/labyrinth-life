@@ -38,7 +38,9 @@ import {
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import type { DatasetEpoch } from '~/lib/domain/schemas';
+import type { EditableAxisKey } from '~/lib/domain/ruleset';
+import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
+import { fetchTunerNeighborhood } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './TunerPage.module.css';
 
@@ -97,27 +99,6 @@ export default function TunerPage() {
     return typeof k === 'string' && k.length > 0 ? k : null;
   });
 
-  const index = createMemo(() => buildLandscapeIndex(data().records));
-  const peaks = createMemo(() => findEbPeaks(data().records, index(), 14));
-
-  const defaultKey = createMemo(() => {
-    const ik = initialKey();
-    const idx = index();
-    if (ik && idx.byKey.has(ik)) return ik;
-    const topBayesKey = data().bayesianRun?.topConfigKey;
-    if (topBayesKey && idx.byKey.has(topBayesKey)) return topBayesKey;
-    const records = data().records;
-    const w3 = records.find(
-      (r) =>
-        r.coherent &&
-        r.okAll &&
-        r.tags.includes('W3') &&
-        r.axes.board === 'open' &&
-        r.axes.hazards === 'physical-only',
-    );
-    return w3?.key ?? peaks()[0]?.record.key ?? records[0]?.key ?? '';
-  });
-
   const [selectedKey, setSelectedKey] = createSignal(untrack(() => searchParams.key ?? ''));
   const [baselineKey, setBaselineKey] = createSignal<string | null>(
     untrack(() => searchParams.base ?? null),
@@ -132,26 +113,98 @@ export default function TunerPage() {
   const [aiMode, setAiMode] = createSignal<AiMetricMode>(untrack(() => searchParams.ai ?? 'eb246'));
   const [filter, setFilter] = createSignal<EligibilityFilter>({ ...DEFAULT_ELIGIBILITY });
   const [hydrated, setHydrated] = createSignal(false);
+  const [neighborhoodRecords, setNeighborhoodRecords] = createSignal<readonly JointRecord[]>([]);
+  const [neighborhoodDetails, setNeighborhoodDetails] = createSignal<
+    Record<string, JointConfigDetail>
+  >({});
+
+  const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
+    const cfg = data().activeSweepConfig;
+    if (!cfg) return {};
+    const ladderMap = new Map(cfg.targetLadders.map((l) => [l.id, l]));
+    const targetVals: string[] = [];
+    for (const lid of cfg.axes.target_ladders) {
+      const ladder = ladderMap.get(lid);
+      if (!ladder) continue;
+      targetVals.push(
+        ladder.mode === 'fixed' ? ladder.id : String(Math.round(ladder.autoOffset ?? 0)),
+      );
+    }
+    return {
+      board: cfg.axes.board,
+      turn_order: cfg.axes.turn_order,
+      hazards: cfg.axes.hazards,
+      void_rule: cfg.axes.void_rule,
+      hazard_move: cfg.axes.hazard_move,
+      luck: cfg.axes.luck,
+      sanctuary_slot: cfg.axes.sanctuary_slot,
+      sanctuary_mode: cfg.axes.sanctuary_mode,
+      know_how_override: cfg.axes.know_how_override,
+      command: cfg.axes.command,
+      deck_exhaustion: cfg.axes.deck_exhaustion,
+      target_offset: targetVals,
+    };
+  });
+
+  const mergedRecords = createMemo<readonly JointRecord[]>(() => {
+    const base = data().records;
+    const extra = neighborhoodRecords();
+    if (extra.length === 0) return base;
+    const byKey = new Map<string, JointRecord>();
+    for (const r of base) byKey.set(r.key, r);
+    for (const r of extra) {
+      const existing = byKey.get(r.key);
+      // Prefer freshly loaded neighborhood record when missing or when both are same source/newer
+      if (!existing || existing.bayes?.source === 'surrogate' || r.bayes?.source === 'measured') {
+        byKey.set(r.key, r);
+      }
+    }
+    return [...byKey.values()];
+  });
+
+  const index = createMemo(() => buildLandscapeIndex(mergedRecords(), sweepExtraDomains()));
+  const peaks = createMemo(() => findEbPeaks(data().records, index(), 14));
+
+  const defaultKey = createMemo(() => {
+    const ik = initialKey();
+    const idx = index();
+    if (ik && (idx.byKey.has(ik) || data().sourceFile === 'v9-sweep.sqlite')) return ik;
+    const topBayesKey = data().bayesianRun?.topConfigKey;
+    if (topBayesKey && idx.byKey.has(topBayesKey)) return topBayesKey;
+    const records = data().records;
+    const w3 = records.find(
+      (r) =>
+        r.coherent &&
+        r.okAll &&
+        r.tags.includes('W3') &&
+        r.axes.board === 'open' &&
+        r.axes.hazards === 'physical-only',
+    );
+    return w3?.key ?? peaks()[0]?.record.key ?? records[0]?.key ?? '';
+  });
 
   onSettled(() => {
     const idx = index();
+    const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
+    const isResolvableKey = (k: string) =>
+      idx.byKey.has(k) || (isSqliteV9 && k.split('|').length === 12);
     const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
     if (saved) {
-      if (!initialKey() && saved.selectedKey && idx.byKey.has(saved.selectedKey)) {
+      if (!initialKey() && saved.selectedKey && isResolvableKey(saved.selectedKey)) {
         setSelectedKey(saved.selectedKey);
       }
-      if (saved.baselineKey && idx.byKey.has(saved.baselineKey)) {
+      if (saved.baselineKey && isResolvableKey(saved.baselineKey)) {
         setBaselineKey(saved.baselineKey);
       }
       if (saved.history) {
-        setHistory(saved.history.filter((k) => idx.byKey.has(k)));
+        setHistory(saved.history.filter((k) => isResolvableKey(k)));
       }
       if (saved.deltaMetric) setDeltaMetric(saved.deltaMetric);
       if (saved.audienceLens) setAudienceLens(saved.audienceLens);
       if (saved.aiMode) setAiMode(saved.aiMode);
       if (saved.filter) setFilter({ ...DEFAULT_ELIGIBILITY, ...saved.filter });
     }
-    if (searchParams.key && idx.byKey.has(searchParams.key)) {
+    if (searchParams.key && isResolvableKey(searchParams.key)) {
       setSelectedKey(searchParams.key);
       const linked = idx.byKey.get(searchParams.key);
       if (linked) {
@@ -173,7 +226,7 @@ export default function TunerPage() {
         }));
       }
     }
-    if (searchParams.base && idx.byKey.has(searchParams.base)) {
+    if (searchParams.base && isResolvableKey(searchParams.base)) {
       setBaselineKey(searchParams.base);
     }
     if (searchParams.lens) setAudienceLens(searchParams.lens);
@@ -200,8 +253,42 @@ export default function TunerPage() {
     return bk ? (index().byKey.get(bk) ?? null) : null;
   });
 
+  // Lazily fetch materialized + on-demand ridge-scored 1-edit neighbors for SQLite v9
+  // (refreshes cleanly when data().generatedAt bumps on liveSync without teleporting selection).
+  let neighborhoodSeq = 0;
+  createEffect(
+    () => ({
+      ready: data().ready,
+      sourceFile: data().sourceFile,
+      epoch: data().epoch,
+      genAt: data().generatedAt,
+      ak: activeKey(),
+      bk: baselineKey(),
+    }),
+    ({ ready, sourceFile, epoch, ak, bk }) => {
+      if (typeof window === 'undefined' || !ready || sourceFile !== 'v9-sweep.sqlite') return;
+      const focus = [ak, bk].filter((k): k is string => Boolean(k && k.length > 0));
+      if (focus.length === 0) return;
+      const seq = ++neighborhoodSeq;
+      void fetchTunerNeighborhood(focus, epoch)
+        .then((res) => {
+          if (seq !== neighborhoodSeq) return;
+          if (res.records.length > 0) setNeighborhoodRecords(res.records);
+          if (Object.keys(res.details).length > 0) {
+            setNeighborhoodDetails((prev) => ({ ...prev, ...res.details }));
+          }
+        })
+        .catch(() => {});
+    },
+  );
+
+  const combinedInitialDetails = createMemo(() => ({
+    ...data().initialDetails,
+    ...neighborhoodDetails(),
+  }));
+
   const detailFor = useConfigDetails(
-    () => data().initialDetails,
+    combinedInitialDetails,
     () => [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
   );
@@ -210,6 +297,8 @@ export default function TunerPage() {
     setSelectedKey('');
     setBaselineKey(null);
     setHistory([]);
+    setNeighborhoodRecords([]);
+    setNeighborhoodDetails({});
     setSearchParams(
       { epoch: nextEpoch, key: undefined, base: undefined },
       { replace: true, scroll: false },
@@ -294,7 +383,9 @@ export default function TunerPage() {
 
   function selectKey(next: string) {
     const cur = activeKey();
-    if (!next || next === cur || !index().byKey.has(next)) return;
+    const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
+    const valid = index().byKey.has(next) || (isSqliteV9 && next.split('|').length === 12);
+    if (!next || next === cur || !valid) return;
     setHistory((prev) => [...prev.slice(-30), cur]);
     setSelectedKey(next);
   }

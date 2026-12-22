@@ -13,7 +13,12 @@ import {
   loadSimsBundle,
 } from '~/lib/server/audienceLoader';
 import { formatBytes, getAudienceWorktreeDir, getDataDir } from '~/lib/server/dataRoot';
-import { extractConfigDetail, loadJointDataset } from '~/lib/server/jointLoader';
+import {
+  extractConfigDetail,
+  loadConfigDetailsForEpoch,
+  loadJointDataset,
+  loadTunerNeighborhoodForEpoch,
+} from '~/lib/server/jointLoader';
 import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
 import { loadSweepData, writeSweepConfig } from '~/lib/server/sweepLoader';
@@ -53,10 +58,17 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
   for (const p of peaks.slice(0, 5)) seedKeys.add(p.record.key);
   const w3 = records.find((r) => r.tags.includes('W3') && r.axes.board === 'open');
   if (w3) seedKeys.add(w3.key);
+  if (joint.dataset.bayesianRun?.topConfigKey) {
+    seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
+  }
   if (records[0]) seedKeys.add(records[0].key);
-  for (const k of seedKeys) {
-    const full = joint.byKey.get(k);
-    if (full) initialDetails[k] = extractConfigDetail(full);
+  if (joint.isSqlite) {
+    Object.assign(initialDetails, await loadConfigDetailsForEpoch([...seedKeys], joint.epoch));
+  } else {
+    for (const k of seedKeys) {
+      const full = joint.byKey.get(k);
+      if (full) initialDetails[k] = extractConfigDetail(full);
+    }
   }
 
   const coherentCount = records.filter((r) => r.coherent).length;
@@ -148,6 +160,7 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
       sourceFile: null,
       records: [],
       initialDetails: {} as Record<string, JointConfigDetail>,
+      activeSweepConfig: null,
       generatedAt: null,
     };
   }
@@ -170,9 +183,13 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
   for (const r of records) {
     if (r.jointParetoStd) seedKeys.add(r.key);
   }
-  for (const k of seedKeys) {
-    const full = joint.byKey.get(k);
-    if (full) initialDetails[k] = extractConfigDetail(full);
+  if (joint.isSqlite) {
+    Object.assign(initialDetails, await loadConfigDetailsForEpoch([...seedKeys], joint.epoch));
+  } else {
+    for (const k of seedKeys) {
+      const full = joint.byKey.get(k);
+      if (full) initialDetails[k] = extractConfigDetail(full);
+    }
   }
   return {
     ready: true as const,
@@ -183,6 +200,7 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
     sourceFile: joint.sourceFile,
     records,
     initialDetails,
+    activeSweepConfig: joint.activeSweepConfig ?? null,
     generatedAt: joint.dataset.generatedAt,
   };
 }
@@ -191,14 +209,14 @@ export async function fetchConfigDetails(
   keys: readonly string[],
   epoch: DatasetEpoch | null = null,
 ): Promise<Record<string, JointConfigDetail>> {
-  const joint = await loadJointDataset(epoch ?? undefined);
-  if (!joint) return {};
-  const out: Record<string, JointConfigDetail> = {};
-  for (const k of keys.slice(0, 24)) {
-    const full = joint.byKey.get(k);
-    if (full) out[k] = extractConfigDetail(full);
-  }
-  return out;
+  return loadConfigDetailsForEpoch(keys, epoch ?? undefined);
+}
+
+export async function fetchTunerNeighborhood(
+  focusKeys: readonly string[],
+  epoch: DatasetEpoch | null = null,
+) {
+  return loadTunerNeighborhoodForEpoch(focusKeys, epoch ?? undefined);
 }
 
 export async function fetchLoopsData() {

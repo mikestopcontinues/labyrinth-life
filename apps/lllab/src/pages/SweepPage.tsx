@@ -30,7 +30,6 @@ import {
   DEFAULT_SWEEP_CONFIG,
   estimateCoverageTimeline,
   makeCustomLadder,
-  MAX_SWEEP_CONFIGS,
   SWEEP_AXIS_META,
   SWEEP_PRESETS,
   sweepConfigDraftEqual,
@@ -534,8 +533,8 @@ export default function SweepPage() {
           <div
             class={cx(
               styles.alertStrip,
-              stats().guardrail === 'blocked'
-                ? styles.isBlocked
+              stats().guardrail === 'massive'
+                ? styles.isSaved
                 : stats().guardrail === 'heavy'
                   ? styles.isHeavy
                   : styles.isCaution,
@@ -543,8 +542,8 @@ export default function SweepPage() {
           >
             <AlertTriangle size={14} strokeWidth={2} />
             <span>
-              {stats().guardrail === 'blocked'
-                ? `Exceeds the ${MAX_SWEEP_CONFIGS.toLocaleString()}-ruleset safety limit. Uncheck 1–2 options to bring the grid under ${MAX_SWEEP_CONFIGS.toLocaleString()}.`
+              {stats().guardrail === 'massive'
+                ? `Lazy Bayesian Surrogate mode active — explores ${stats().totalConfigs.toLocaleString()} permutations in O(1) memory without full-grid enumeration. GPU timeline shows full-coverage estimates; frontier sampling focuses on top contenders first.`
                 : stats().guardrail === 'heavy'
                   ? `Large grid (>15,000 rulesets): full uniform coverage will take longer; frontier-weighted sampling will still prioritize promising rulesets first.`
                   : `Broad grid (>5,000 rulesets): expect rough map coverage in ~${timeline().roughMap}.`}

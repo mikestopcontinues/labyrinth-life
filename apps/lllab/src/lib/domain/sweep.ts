@@ -46,7 +46,7 @@ export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set([
 
 export const WARN_YELLOW_CONFIGS = 5_000;
 export const WARN_ORANGE_CONFIGS = 15_000;
-export const MAX_SWEEP_CONFIGS = 30_000;
+export const LAZY_SURROGATE_THRESHOLD = 30_000;
 export const DEFAULT_GAMES_PER_SEC = 5.5;
 
 const TargetPointSchema = v.pipe(v.number(), v.integer(), v.minValue(7), v.maxValue(36));
@@ -457,7 +457,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   },
 ];
 
-export type GuardrailLevel = 'ok' | 'caution' | 'heavy' | 'blocked';
+export type GuardrailLevel = 'ok' | 'caution' | 'heavy' | 'massive';
 
 export interface SweepStats {
   readonly totalConfigs: number;
@@ -546,11 +546,8 @@ export function computeSweepStats(config: SweepConfig): SweepStats {
   const totalCells = totalConfigs * 5;
 
   let guardrail: GuardrailLevel = 'ok';
-  if (totalConfigs > MAX_SWEEP_CONFIGS) {
-    guardrail = 'blocked';
-    errors.push(
-      `Grid size (${totalConfigs.toLocaleString()}) exceeds the ${MAX_SWEEP_CONFIGS.toLocaleString()}-config safety cap. Trim 1–2 axes before saving.`,
-    );
+  if (totalConfigs > LAZY_SURROGATE_THRESHOLD) {
+    guardrail = 'massive';
   } else if (totalConfigs > WARN_ORANGE_CONFIGS) {
     guardrail = 'heavy';
   } else if (totalConfigs > WARN_YELLOW_CONFIGS) {

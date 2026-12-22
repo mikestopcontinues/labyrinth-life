@@ -8,7 +8,14 @@ import {
   type JointDataset,
   type JointRecord,
 } from '~/lib/domain/schemas';
+import type { SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, readCachedJson, safeResolve } from './dataRoot';
+import {
+  fetchV9SqliteConfigDetails,
+  fetchV9SqliteTunerNeighborhood,
+  loadV9SqliteSnapshot,
+  V9_SQLITE_FILENAME,
+} from './v9SqliteLoader';
 
 export const V9_JOINT_FILENAME = 'v9-joint-rules-audience.json';
 export const V7_JOINT_FILENAME = 'v7-joint-rules-audience.json';
@@ -23,6 +30,8 @@ export interface LoadedJointDataset {
   readonly mtimeIso: string;
   readonly size: number;
   readonly sourceFile: string;
+  readonly isSqlite?: boolean;
+  readonly activeSweepConfig?: SweepConfig | null;
 }
 
 export function stripRecordDetail(rec: JointRecord): JointRecord {
@@ -79,12 +88,13 @@ async function fileExists(fullPath: string | null): Promise<boolean> {
 
 export async function listAvailableEpochs(): Promise<DatasetEpoch[]> {
   const dir = getDataDir();
-  const [hasV9, hasV7] = await Promise.all([
+  const [hasV9Sqlite, hasV9Json, hasV7] = await Promise.all([
+    fileExists(safeResolve(dir, V9_SQLITE_FILENAME)),
     fileExists(safeResolve(dir, V9_JOINT_FILENAME)),
     fileExists(safeResolve(dir, V7_JOINT_FILENAME)),
   ]);
   const epochs: DatasetEpoch[] = [];
-  if (hasV9) epochs.push('v9');
+  if (hasV9Sqlite || hasV9Json) epochs.push('v9');
   if (hasV7) epochs.push('v7');
   return epochs;
 }
@@ -99,6 +109,25 @@ export async function loadJointDataset(
     preferredEpoch && availableEpochs.includes(preferredEpoch)
       ? preferredEpoch
       : availableEpochs[0]!;
+
+  if (epoch === 'v9') {
+    const sqliteSnap = loadV9SqliteSnapshot();
+    if (sqliteSnap) {
+      return {
+        dataset: sqliteSnap.dataset,
+        summaryRecords: sqliteSnap.summaryRecords,
+        byKey: sqliteSnap.byKey,
+        epoch: 'v9',
+        availableEpochs,
+        mtimeIso: sqliteSnap.mtimeIso,
+        size: sqliteSnap.size,
+        sourceFile: V9_SQLITE_FILENAME,
+        isSqlite: true,
+        activeSweepConfig: sqliteSnap.activeSweepConfig,
+      };
+    }
+  }
+
   const filename = epoch === 'v9' ? V9_JOINT_FILENAME : V7_JOINT_FILENAME;
   const full = safeResolve(getDataDir(), filename);
   if (!full) return null;
@@ -117,5 +146,38 @@ export async function loadJointDataset(
     mtimeIso: loaded.mtimeIso,
     size: loaded.size,
     sourceFile: filename,
+    isSqlite: false,
+    activeSweepConfig: null,
   };
+}
+
+export async function loadConfigDetailsForEpoch(
+  keys: readonly string[],
+  epoch?: DatasetEpoch,
+): Promise<Record<string, JointConfigDetail>> {
+  const joint = await loadJointDataset(epoch);
+  if (!joint) return {};
+  if (joint.isSqlite) {
+    return fetchV9SqliteConfigDetails(keys);
+  }
+  const out: Record<string, JointConfigDetail> = {};
+  for (const k of keys.slice(0, 24)) {
+    const full = joint.byKey.get(k);
+    if (full) out[k] = extractConfigDetail(full);
+  }
+  return out;
+}
+
+export async function loadTunerNeighborhoodForEpoch(
+  focusKeys: readonly string[],
+  epoch?: DatasetEpoch,
+): Promise<{
+  readonly records: JointRecord[];
+  readonly details: Record<string, JointConfigDetail>;
+}> {
+  const joint = await loadJointDataset(epoch);
+  if (!joint || !joint.isSqlite) {
+    return { records: [], details: {} };
+  }
+  return fetchV9SqliteTunerNeighborhood(focusKeys);
 }

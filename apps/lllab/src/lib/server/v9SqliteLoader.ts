@@ -1,0 +1,540 @@
+import 'server-only';
+import { statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import * as v from 'valibot';
+import {
+  AiMetricsSchema,
+  AudienceMetricsSchema,
+  AxesSchema,
+  BayesRecordSchema,
+  BayesianRunSchema,
+  CohortScoreSchema,
+  PlayerCellSchema,
+  PollEntrySchema,
+  type JointConfigDetail,
+  type JointDataset,
+  type JointRecord,
+} from '~/lib/domain/schemas';
+import { SweepConfigSchema, type SweepConfig } from '~/lib/domain/sweep';
+import { getDataDir, safeResolve } from './dataRoot';
+import {
+  enumerateActiveOneEditKeys,
+  modelMapKey,
+  scoreConfigOnDemand,
+  unpackFloat32Blob,
+  type BggGradMetric,
+  type FeaturePlanSpec,
+  type SurrogateContext,
+  type SurrogateModelEntry,
+} from './onDemandSurrogate';
+
+export const V9_SQLITE_FILENAME = 'v9-sweep.sqlite';
+export const MAX_UI_SUMMARY_RECORDS = 8_000;
+
+const MetaRowSchema = v.object({
+  key: v.string(),
+  value: v.string(),
+});
+
+const SeqRowSchema = v.object({
+  value: v.string(),
+});
+
+const RawSummaryRowSchema = v.object({
+  key: v.string(),
+  id: v.string(),
+  label: v.string(),
+  coherent: v.number(),
+  ok_all: v.number(),
+  joint_pareto_std: v.number(),
+  joint_score: v.number(),
+  joint_score_5p: v.number(),
+  tags_json: v.string(),
+  axes_json: v.string(),
+  ai_json: v.string(),
+  audience_summary_json: v.string(),
+  bayes_json: v.string(),
+  detail_json: v.optional(v.string()),
+});
+
+type RawSummaryRow = v.InferOutput<typeof RawSummaryRowSchema>;
+
+const RawSurrogateRowSchema = v.object({
+  players: v.number(),
+  metric: v.string(),
+  dim: v.number(),
+  n_obs: v.number(),
+  tau2: v.number(),
+  grand_mean: v.number(),
+  beta_f32: v.instance(Uint8Array),
+  cov_upper_f32: v.nullable(v.instance(Uint8Array)),
+});
+
+type RawSurrogateRow = v.InferOutput<typeof RawSurrogateRowSchema>;
+
+const DetailRowSchema = v.object({
+  key: v.string(),
+  detail_json: v.string(),
+});
+
+const AudienceSummaryPayloadSchema = v.omit(AudienceMetricsSchema, [
+  'frictions',
+  'cohorts',
+  'poll',
+]);
+
+const ConfigDetailPayloadSchema = v.object({
+  cells: v.array(PlayerCellSchema),
+  cohorts: v.array(CohortScoreSchema),
+  poll: v.array(PollEntrySchema),
+  frictions: v.array(v.string()),
+});
+
+const FeatureInteractionSchema = v.object({
+  aAxis: v.string(),
+  aVal: v.string(),
+  bAxis: v.string(),
+  bVal: v.string(),
+});
+
+const FeaturePlanSchema = v.object({
+  version: v.literal(1),
+  dim: v.number(),
+  mainEnd: v.number(),
+  boards: v.array(v.string()),
+  turns: v.array(v.string()),
+  hazards: v.array(v.string()),
+  voids: v.array(v.string()),
+  hmoves: v.array(v.string()),
+  lucks: v.array(v.string()),
+  sks: v.array(v.string()),
+  cmds: v.array(v.string()),
+  decks: v.array(v.string()),
+  ladders: v.array(v.string()),
+  useContTarget: v.boolean(),
+  contTargetCenter: v.number(),
+  contTargetScale: v.number(),
+  interactions: v.array(FeatureInteractionSchema),
+});
+
+const BggGradEntrySchema = v.object({
+  turns: v.optional(v.number(), 0),
+  sd_plus_draw: v.optional(v.number(), 0),
+  unclamp_loss: v.optional(v.number(), 0),
+  void_live: v.optional(v.number(), 0),
+  ded: v.optional(v.number(), 0),
+  max_fizzle: v.optional(v.number(), 0),
+  dead_ends: v.optional(v.number(), 0),
+  voids: v.optional(v.number(), 0),
+  skill_lift: v.optional(v.number(), 0),
+});
+
+const BggGradByPJsonSchema = v.record(v.string(), BggGradEntrySchema);
+
+export interface LoadedV9SqliteSnapshot {
+  readonly publishSeq: string;
+  readonly dbPath: string;
+  readonly dbIno: number;
+  readonly dataset: JointDataset;
+  readonly summaryRecords: readonly JointRecord[];
+  readonly byKey: ReadonlyMap<string, JointRecord>;
+  readonly surrogateCtx: SurrogateContext | null;
+  readonly activeSweepConfig: SweepConfig | null;
+  readonly mtimeIso: string;
+  readonly size: number;
+}
+
+let cachedDb: { path: string; ino: number; db: DatabaseSync } | null = null;
+let cachedSnapshot: LoadedV9SqliteSnapshot | null = null;
+
+function openReaderDb(dbPath: string): { db: DatabaseSync; ino: number } | null {
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(dbPath);
+  } catch {
+    return null;
+  }
+
+  if (cachedDb && cachedDb.path === dbPath && cachedDb.ino === st.ino) {
+    return { db: cachedDb.db, ino: st.ino };
+  }
+
+  if (cachedDb) {
+    try {
+      cachedDb.db.close();
+    } catch {
+      // ignore close errors on rotated db
+    }
+    cachedDb = null;
+    cachedSnapshot = null;
+  }
+
+  // CRITICAL WAL Safety: never pass { readOnly: true } (locks out WAL writers on -shm)
+  // and never pass { timeout } (not in @types/node@22). Use PRAGMAs immediately instead.
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;');
+  cachedDb = { path: dbPath, ino: st.ino, db };
+  return { db, ino: st.ino };
+}
+
+function getDbSizeAndMtime(dbPath: string): { size: number; mtimeIso: string } {
+  let size = 0;
+  let maxMtimeMs = 0;
+  for (const p of [dbPath, `${dbPath}-wal`]) {
+    try {
+      const st = statSync(p);
+      size += st.size;
+      if (st.mtimeMs > maxMtimeMs) maxMtimeMs = st.mtimeMs;
+    } catch {
+      // -wal may not exist right after TRUNCATE checkpoint
+    }
+  }
+  return {
+    size,
+    mtimeIso: new Date(maxMtimeMs || Date.now()).toISOString(),
+  };
+}
+
+function parseSummaryRow(row: RawSummaryRow): JointRecord {
+  const tagsRaw: unknown = JSON.parse(row.tags_json);
+  const tags = Array.isArray(tagsRaw) ? tagsRaw.map(String) : [];
+  const axes = v.parse(AxesSchema, JSON.parse(row.axes_json));
+  const ai = v.parse(AiMetricsSchema, JSON.parse(row.ai_json));
+  const audienceSummary = v.parse(
+    AudienceSummaryPayloadSchema,
+    JSON.parse(row.audience_summary_json),
+  );
+  const bayes = row.bayes_json ? v.parse(BayesRecordSchema, JSON.parse(row.bayes_json)) : undefined;
+
+  return {
+    key: row.key,
+    id: row.id,
+    label: row.label,
+    tags,
+    axes,
+    coherent: row.coherent !== 0,
+    okAll: row.ok_all !== 0,
+    ai,
+    cellCount: 5,
+    cells: [],
+    audience: {
+      ...audienceSummary,
+      frictions: [],
+      cohorts: [],
+      poll: [],
+    },
+    jointScore: row.joint_score,
+    jointScore5p: row.joint_score_5p,
+    jointParetoStd: row.joint_pareto_std !== 0,
+    bayes,
+  };
+}
+
+function parseDetailJson(key: string, detailJson: string): JointConfigDetail | null {
+  try {
+    const parsed = v.safeParse(ConfigDetailPayloadSchema, JSON.parse(detailJson));
+    if (!parsed.success) return null;
+    return {
+      key,
+      cells: parsed.output.cells,
+      cohorts: parsed.output.cohorts,
+      poll: parsed.output.poll,
+      frictions: parsed.output.frictions,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getV9SqlitePath(): string | null {
+  return safeResolve(getDataDir(), V9_SQLITE_FILENAME);
+}
+
+export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSnapshot | null {
+  const dbPath = dbPathOverride ?? getV9SqlitePath();
+  if (!dbPath) return null;
+
+  const opened = openReaderDb(dbPath);
+  if (!opened) return null;
+  const { db, ino } = opened;
+
+  // Ultra-fast PK check (< 0.03 ms) against publishSeq instead of mtimeMs (WAL writes to -wal).
+  let publishSeq = '0';
+  try {
+    const rawSeq = db.prepare(`SELECT value FROM meta WHERE key = 'publishSeq'`).get();
+    const parsedSeq = v.safeParse(SeqRowSchema, rawSeq);
+    publishSeq = parsedSeq.success ? parsedSeq.output.value : '0';
+  } catch {
+    return null;
+  }
+
+  if (
+    cachedSnapshot &&
+    cachedSnapshot.dbPath === dbPath &&
+    cachedSnapshot.dbIno === ino &&
+    cachedSnapshot.publishSeq === publishSeq
+  ) {
+    return cachedSnapshot;
+  }
+
+  // Atomic MVCC read snapshot across meta + configs + surrogate_models
+  db.exec('BEGIN DEFERRED');
+  let metaRows: v.InferOutput<typeof MetaRowSchema>[] = [];
+  let summaryRows: RawSummaryRow[] = [];
+  let surrogateRows: RawSurrogateRow[] = [];
+  try {
+    metaRows = v.parse(v.array(MetaRowSchema), db.prepare(`SELECT key, value FROM meta`).all());
+
+    // Select capped UI summary records (WITHOUT detail_json!):
+    // 1) All joint_pareto_std = 1
+    // 2) Measured rows ordered by joint_score_5p DESC
+    // 3) Top surrogate rows ordered by joint_score_5p DESC up to MAX_UI_SUMMARY_RECORDS
+    summaryRows = v.parse(
+      v.array(RawSummaryRowSchema),
+      db
+        .prepare(
+          `
+          SELECT
+            key, id, label, coherent, ok_all, joint_pareto_std,
+            joint_score, joint_score_5p,
+            tags_json, axes_json, ai_json, audience_summary_json, bayes_json
+          FROM configs
+          ORDER BY
+            joint_pareto_std DESC,
+            CASE WHEN source = 'measured' THEN 1 ELSE 0 END DESC,
+            joint_score_5p DESC
+          LIMIT ?
+          `,
+        )
+        .all(MAX_UI_SUMMARY_RECORDS),
+    );
+
+    surrogateRows = v.parse(
+      v.array(RawSurrogateRowSchema),
+      db
+        .prepare(
+          `
+          SELECT players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32
+          FROM surrogate_models
+          `,
+        )
+        .all(),
+    );
+
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  const meta = new Map(metaRows.map((r) => [r.key, r.value]));
+  const summaryRecords = summaryRows.map(parseSummaryRow);
+  const byKey = new Map(summaryRecords.map((r) => [r.key, r]));
+
+  const bayesianRunRaw = meta.get('bayesianRunJson');
+  const bayesianRun = bayesianRunRaw
+    ? v.parse(BayesianRunSchema, JSON.parse(bayesianRunRaw))
+    : undefined;
+
+  const activeSweepRaw = meta.get('activeSweepConfigJson');
+  let activeSweepConfig: SweepConfig | null = null;
+  if (activeSweepRaw) {
+    const parsedSweep = v.safeParse(SweepConfigSchema, JSON.parse(activeSweepRaw));
+    if (parsedSweep.success) activeSweepConfig = parsedSweep.output;
+  }
+
+  let surrogateCtx: SurrogateContext | null = null;
+  const featurePlanRaw = meta.get('featurePlanJson');
+  if (featurePlanRaw && surrogateRows.length > 0) {
+    try {
+      const featurePlan: FeaturePlanSpec = v.parse(FeaturePlanSchema, JSON.parse(featurePlanRaw));
+      const bggGradRaw = meta.get('bggGradByPJson');
+      const bggGradByP: Record<number, Record<BggGradMetric, number>> = {};
+      if (bggGradRaw) {
+        const parsedGrad = v.safeParse(BggGradByPJsonSchema, JSON.parse(bggGradRaw));
+        if (parsedGrad.success) {
+          for (const [k, val] of Object.entries(parsedGrad.output)) {
+            const pNum = Number(k);
+            if (Number.isFinite(pNum)) bggGradByP[pNum] = val;
+          }
+        }
+      }
+      const cohortIdsRaw = meta.get('cohortIdsJson');
+      const cohortIds = cohortIdsRaw ? v.parse(v.array(v.string()), JSON.parse(cohortIdsRaw)) : [];
+
+      const models = new Map<string, SurrogateModelEntry>();
+      for (const s of surrogateRows) {
+        models.set(modelMapKey(s.players, s.metric), {
+          players: s.players,
+          metric: s.metric,
+          dim: s.dim,
+          nObs: s.n_obs,
+          tau2: s.tau2,
+          grandMean: s.grand_mean,
+          beta: unpackFloat32Blob(s.beta_f32),
+          covUpper: s.cov_upper_f32 ? unpackFloat32Blob(s.cov_upper_f32) : null,
+        });
+      }
+      surrogateCtx = {
+        featurePlan,
+        models,
+        bggGradByP,
+        cohortIds,
+        activeSweepConfig,
+      };
+    } catch {
+      surrogateCtx = null;
+    }
+  }
+
+  const totalCartesian = Number(meta.get('totalCartesianConfigs') ?? summaryRecords.length);
+  const stdPassing = Number(meta.get('standardPlayCoherentPassing') ?? 0);
+  const { size, mtimeIso } = getDbSizeAndMtime(dbPath);
+
+  const dataset: JointDataset = {
+    schemaVersion: Number(meta.get('schemaVersion') ?? 3),
+    epoch: meta.get('epoch') ?? 'v9-bayesian',
+    model: meta.get('model') ?? 'alphazero-generalist-v9.laz',
+    generatedAt: meta.get('generatedAt') ?? mtimeIso,
+    totalConfigs: Number.isFinite(totalCartesian) ? totalCartesian : summaryRecords.length,
+    standardPlayCoherentPassing: Number.isFinite(stdPassing) ? stdPassing : 0,
+    bayesianRun,
+    records: summaryRecords,
+  };
+
+  cachedSnapshot = {
+    publishSeq,
+    dbPath,
+    dbIno: ino,
+    dataset,
+    summaryRecords,
+    byKey,
+    surrogateCtx,
+    activeSweepConfig,
+    mtimeIso,
+    size,
+  };
+  return cachedSnapshot;
+}
+
+function queryRowsByKeys(
+  db: DatabaseSync,
+  keys: readonly string[],
+  includeDetail: boolean,
+): RawSummaryRow[] {
+  if (keys.length === 0) return [];
+  const placeholders = keys.map(() => '?').join(',');
+  const detailCol = includeDetail ? ', detail_json' : '';
+  const sql = `
+    SELECT
+      key, id, label, coherent, ok_all, joint_pareto_std,
+      joint_score, joint_score_5p,
+      tags_json, axes_json, ai_json, audience_summary_json, bayes_json${detailCol}
+    FROM configs
+    WHERE key IN (${placeholders})
+  `;
+  return v.parse(v.array(RawSummaryRowSchema), db.prepare(sql).all(...keys));
+}
+
+/**
+ * Reads `detail_json` for materialized keys from SQLite, and synthesizes any
+ * unmaterialized key on demand via the persisted ridge surrogate models.
+ */
+export function fetchV9SqliteConfigDetails(
+  keys: readonly string[],
+  dbPathOverride?: string,
+): Record<string, JointConfigDetail> {
+  const snap = loadV9SqliteSnapshot(dbPathOverride);
+  if (!snap || keys.length === 0) return {};
+  const opened = openReaderDb(snap.dbPath);
+  if (!opened) return {};
+
+  const uniqueKeys = [...new Set(keys.filter((k) => k.length > 0))].slice(0, 32);
+  if (uniqueKeys.length === 0) return {};
+
+  const out: Record<string, JointConfigDetail> = {};
+  const placeholders = uniqueKeys.map(() => '?').join(',');
+  const rows = v.parse(
+    v.array(DetailRowSchema),
+    opened.db
+      .prepare(`SELECT key, detail_json FROM configs WHERE key IN (${placeholders})`)
+      .all(...uniqueKeys),
+  );
+
+  for (const r of rows) {
+    const parsed = parseDetailJson(r.key, r.detail_json);
+    if (parsed) out[r.key] = parsed;
+  }
+
+  if (snap.surrogateCtx) {
+    for (const k of uniqueKeys) {
+      if (out[k]) continue;
+      const scored = scoreConfigOnDemand(k, snap.surrogateCtx);
+      if (scored) out[k] = scored.detail;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Fetches focus keys + all active-sweep 1-edit neighbors from SQLite (`configs`),
+ * synthesizing any unmaterialized neighbors on demand via `onDemandSurrogate` in `< 3 ms`.
+ */
+export function fetchV9SqliteTunerNeighborhood(
+  focusKeys: readonly string[],
+  dbPathOverride?: string,
+): {
+  readonly records: JointRecord[];
+  readonly details: Record<string, JointConfigDetail>;
+} {
+  const snap = loadV9SqliteSnapshot(dbPathOverride);
+  if (!snap) return { records: [], details: {} };
+  const opened = openReaderDb(snap.dbPath);
+  if (!opened) return { records: [], details: {} };
+
+  const cleanFocus = [...new Set(focusKeys.filter((k) => k.length > 0))].slice(0, 4);
+  if (cleanFocus.length === 0) return { records: [], details: {} };
+
+  const wantedSet = new Set<string>();
+  for (const fk of cleanFocus) {
+    wantedSet.add(fk);
+    for (const nk of enumerateActiveOneEditKeys(fk, snap.activeSweepConfig)) {
+      wantedSet.add(nk);
+    }
+  }
+  const wantedKeys = [...wantedSet].slice(0, 160);
+  const focusSet = new Set(cleanFocus);
+
+  const rows = queryRowsByKeys(opened.db, wantedKeys, true);
+  const records: JointRecord[] = [];
+  const details: Record<string, JointConfigDetail> = {};
+  const foundKeys = new Set<string>();
+
+  for (const row of rows) {
+    foundKeys.add(row.key);
+    records.push(parseSummaryRow(row));
+    if (focusSet.has(row.key) && row.detail_json) {
+      const det = parseDetailJson(row.key, row.detail_json);
+      if (det) details[row.key] = det;
+    }
+  }
+
+  if (snap.surrogateCtx) {
+    for (const k of wantedKeys) {
+      if (foundKeys.has(k)) continue;
+      const scored = scoreConfigOnDemand(k, snap.surrogateCtx);
+      if (!scored) continue;
+      records.push(scored.record);
+      if (focusSet.has(k)) {
+        details[k] = scored.detail;
+      }
+    }
+  }
+
+  return { records, details };
+}

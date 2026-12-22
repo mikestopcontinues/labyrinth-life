@@ -1,4 +1,5 @@
 import 'server-only';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import * as v from 'valibot';
 import {
@@ -9,6 +10,7 @@ import {
   type ManifestPage,
 } from '~/lib/domain/schemas';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
+import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
 const IGNORED_AUDIENCE_FILES = new Set(['user-role-selections-live.json']);
 
@@ -36,6 +38,31 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const pageFiles = (await listJsonFiles(path.join(dir, 'pages'))).filter(
     (f) => !f.name.endsWith('.metadata.json'),
   );
+
+  // Explicitly stat v9-sweep.sqlite + -wal so liveSync detects every WAL commit immediately!
+  let sqliteFileStat: { size: number; mtimeMs: number; mtimeIso: string } | null = null;
+  const sqlitePath = safeResolve(dir, V9_SQLITE_FILENAME);
+  if (sqlitePath) {
+    try {
+      const dbSt = await stat(sqlitePath);
+      let size = dbSt.size;
+      let mtimeMs = dbSt.mtimeMs;
+      try {
+        const walSt = await stat(`${sqlitePath}-wal`);
+        size += walSt.size;
+        if (walSt.mtimeMs > mtimeMs) mtimeMs = walSt.mtimeMs;
+      } catch {
+        // -wal may be absent right after TRUNCATE checkpoint
+      }
+      sqliteFileStat = {
+        size,
+        mtimeMs,
+        mtimeIso: new Date(mtimeMs).toISOString(),
+      };
+    } catch {
+      sqliteFileStat = null;
+    }
+  }
 
   const manifestPath = safeResolve(dir, 'manifest.json');
   const manifestRes = manifestPath
@@ -83,6 +110,19 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
+  if (sqliteFileStat && !datasetsMap.has(V9_SQLITE_FILENAME)) {
+    datasetsMap.set(V9_SQLITE_FILENAME, {
+      id: 'v9-sweep-sqlite',
+      file: V9_SQLITE_FILENAME,
+      title: 'v9 Live Bayesian SQLite Store (WAL)',
+      owner: 'rules',
+      kind: 'joint-matrix',
+      description: 'Live WAL SQLite store with measured configs, top surrogates, and ridge models.',
+      size: sqliteFileStat.size,
+      mtimeIso: sqliteFileStat.mtimeIso,
+    });
+  }
+
   const pagesMap = new Map<string, ManifestPage>();
   for (const p of manifestRes?.data.pages ?? []) {
     pagesMap.set(p.slug, p);
@@ -107,7 +147,12 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
-  const rulesParts = rootFiles.map((f) => `${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
+  const rulesParts = [
+    ...rootFiles.map((f) => `${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`),
+    ...(sqliteFileStat
+      ? [`${V9_SQLITE_FILENAME}:${sqliteFileStat.size}:${Math.floor(sqliteFileStat.mtimeMs)}`]
+      : []),
+  ];
   const audienceParts = audienceFiles.map((f) => `a/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
   const pageParts = pageFiles.map((f) => `p/${f.name}:${f.size}:${Math.floor(f.mtimeMs)}`);
   const rulesFingerprint = rulesParts.join('|') || 'empty';
@@ -116,8 +161,12 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const fingerprint = [...rulesParts, ...audienceParts, ...pageParts].join('|') || 'empty';
 
   const latestMtime =
-    [...rootFiles, ...audienceFiles, ...pageFiles]
-      .map((f) => f.mtimeIso)
+    [
+      ...rootFiles.map((f) => f.mtimeIso),
+      ...(sqliteFileStat ? [sqliteFileStat.mtimeIso] : []),
+      ...audienceFiles.map((f) => f.mtimeIso),
+      ...pageFiles.map((f) => f.mtimeIso),
+    ]
       .toSorted()
       .at(-1) ?? null;
 

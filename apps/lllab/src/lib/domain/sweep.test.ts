@@ -5,8 +5,8 @@ import {
   computeSweepStats,
   DEFAULT_SWEEP_CONFIG,
   estimateCoverageTimeline,
+  LAZY_SURROGATE_THRESHOLD,
   makeCustomLadder,
-  MAX_SWEEP_CONFIGS,
   SWEEP_HAZARD_VALUES,
   SWEEP_PRESETS,
   SweepConfigSchema,
@@ -50,7 +50,7 @@ describe('sweep domain math & schemas', () => {
     expect(relaxedStats.hazardVoidPairs).toBe(16);
   });
 
-  it('enforces the 30,000-config safety cap and flags validation errors cleanly', () => {
+  it('allows uncapped massive grids in Lazy Bayesian Surrogate mode without blocking', () => {
     const huge = {
       ...DEFAULT_SWEEP_CONFIG,
       axes: {
@@ -80,9 +80,9 @@ describe('sweep domain math & schemas', () => {
         deck_exhaustion: [...huge.axes.deck_exhaustion],
       },
     });
-    expect(stats.totalConfigs).toBeGreaterThan(MAX_SWEEP_CONFIGS);
-    expect(stats.guardrail).toBe('blocked');
-    expect(stats.validationErrors.length).toBeGreaterThan(0);
+    expect(stats.totalConfigs).toBeGreaterThan(LAZY_SURROGATE_THRESHOLD);
+    expect(stats.guardrail).toBe('massive');
+    expect(stats.validationErrors).toEqual([]);
   });
 
   it('clamps custom target ladders to 7..36 and formats canonical IDs', () => {
@@ -106,12 +106,12 @@ describe('sweep domain math & schemas', () => {
     expect(timeline.solidConf).toBe('10.8h');
   });
 
-  it('keeps all quick presets valid and under the 30,000-config safety ceiling', () => {
+  it('keeps all quick presets valid with zero validation errors', () => {
     for (const preset of SWEEP_PRESETS) {
       const cfg = preset.apply(DEFAULT_SWEEP_CONFIG);
       const stats = computeSweepStats(cfg);
       expect(stats.validationErrors).toEqual([]);
-      expect(stats.totalConfigs).toBeLessThanOrEqual(MAX_SWEEP_CONFIGS);
+      expect(stats.totalConfigs).toBeGreaterThan(0);
     }
   });
 
