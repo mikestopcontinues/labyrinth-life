@@ -80,7 +80,7 @@ export function formatTargetShift(
  */
 export function stripTrailingTargetsFromLabel(label: string): string {
   return label
-    .replace(/\s*·\s*T\*\s*\d+(?:\/\d+){4}\s*$/i, '')
+    .replace(/\s*·\s*T\*:?\s*\d+(?:\/\d+){4}\s*$/i, '')
     .replace(/\s*\[2p\d+-3p\d+-4p\d+-5p\d+-6p\d+\]\s*$/i, '')
     .trim();
 }

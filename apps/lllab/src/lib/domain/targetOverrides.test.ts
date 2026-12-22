@@ -60,6 +60,9 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(stripTrailingTargetsFromLabel('open · choice · physical-only · T* 24/20/18/16/15')).toBe(
       'open · choice · physical-only',
     );
+    expect(stripTrailingTargetsFromLabel('Open · choice · physical-only · T*:26/20/17/17/17')).toBe(
+      'Open · choice · physical-only',
+    );
     expect(stripTrailingTargetsFromLabel('open · choice [2p24-3p20-4p18-5p16-6p15]')).toBe(
       'open · choice',
     );
