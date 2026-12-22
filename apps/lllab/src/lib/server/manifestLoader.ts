@@ -12,7 +12,11 @@ import {
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
 import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
-const IGNORED_AUDIENCE_FILES = new Set(['user-role-selections-live.json']);
+const IGNORED_AUDIENCE_FILES = new Set([
+  'user-role-selections-live.json',
+  'queued-role-gen-request.json',
+  'queued-role-gen-status.json',
+]);
 
 export interface ResolvedManifest {
   readonly dataDir: string;

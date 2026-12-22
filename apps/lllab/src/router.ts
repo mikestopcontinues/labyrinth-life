@@ -12,6 +12,7 @@ import {
   getSweepQuery,
   getTunerQuery,
 } from '~/lib/client/queries';
+import { RoleDimensionKeySchema } from '~/lib/domain/roleHealth';
 
 const AUDIENCE_LENS_VALUES = [
   'coalition',
@@ -79,6 +80,9 @@ const RoleSearchSchema = v.object({
       'top_classic',
     ]),
   ),
+  dim: v.optional(RoleDimensionKeySchema),
+  bucket: v.optional(v.string()),
+  stem: v.optional(v.string()),
   sort: v.optional(
     v.picklist(['weakest', 'strongest', 'grok_low', 'fable_low', 'punch_low', 'id']),
   ),

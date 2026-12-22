@@ -38,8 +38,23 @@ import {
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import { parseRecordArray, parseRecordObject } from '~/lib/domain/narrow';
+import {
+  computeLiveDimensionDistributions,
+  computeLiveRepeatedStems,
+  humanCategory,
+  humanDimension,
+  RoleDimensionKeySchema,
+  type RoleDimensionKey,
+} from '~/lib/domain/roleHealth';
 import { POWER_HUES } from '~/lib/domain/ruleset';
-import { evaluateAndAddCustomRole, saveRoleExplorerBrowserState } from '~/lib/server/rpc';
+import {
+  cancelQueuedRoleIdeaGeneration,
+  evaluateAndAddCustomRole,
+  getQueuedRoleGenerationStatus,
+  saveRoleExplorerBrowserState,
+  startGenerateQueuedRoleIdeas,
+  type QueuedGenStatus,
+} from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './RolesPage.module.css';
 
@@ -208,6 +223,9 @@ const SortKeySchema = v.picklist([
 
 const RoleStorageSchema = v.object({
   filter: v.optional(FilterKeySchema),
+  dim: v.optional(RoleDimensionKeySchema),
+  bucket: v.optional(v.string()),
+  stem: v.optional(v.string()),
   sort: v.optional(SortKeySchema),
   query: v.optional(v.string()),
   viewMode: v.optional(v.picklist(['grid', 'table', 'gradient'])),
@@ -279,14 +297,31 @@ export default function RolesPage() {
   );
 
   const [filter, setFilter] = createSignal<FilterKey>(untrack(() => searchParams.filter ?? 'all'));
+  const [dimFilter, setDimFilter] = createSignal<{ dim: RoleDimensionKey; bucket: string } | null>(
+    untrack(() =>
+      searchParams.dim && searchParams.bucket
+        ? { dim: searchParams.dim, bucket: searchParams.bucket }
+        : null,
+    ),
+  );
+  const [stemFilter, setStemFilter] = createSignal<string | null>(
+    untrack(() => searchParams.stem?.trim() || null),
+  );
   const [sort, setSort] = createSignal<SortKey>(untrack(() => searchParams.sort ?? 'weakest'));
   const [query, setQuery] = createSignal(untrack(() => searchParams.focus ?? ''));
   const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>(
     untrack(() => searchParams.view ?? 'grid'),
   );
+  const [lastListView, setLastListView] = createSignal<'grid' | 'table'>(
+    untrack(() => (searchParams.view === 'table' ? 'table' : 'grid')),
+  );
   const [guideOpen, setGuideOpen] = createSignal(false);
   const [exportOpen, setExportOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
+  const [genStatus, setGenStatus] = createSignal<QueuedGenStatus | null>(null);
+  const [genActionBusy, setGenActionBusy] = createSignal(false);
+  const [genError, setGenError] = createSignal<string | null>(null);
+  const [genNotice, setGenNotice] = createSignal<string | null>(null);
 
   const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
   const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
@@ -306,6 +341,10 @@ export default function RolesPage() {
     const parsed = readStorage(STORAGE_KEY, v.nullable(RoleStorageSchema), null);
     if (parsed) {
       if (parsed.filter) setFilter(parsed.filter);
+      if (parsed.dim && parsed.bucket) {
+        setDimFilter({ dim: parsed.dim, bucket: parsed.bucket });
+      }
+      if (parsed.stem) setStemFilter(parsed.stem);
       if (parsed.sort) setSort(parsed.sort);
       if (typeof parsed.query === 'string') setQuery(parsed.query);
       if (parsed.queuedMap) setQueuedMap(parsed.queuedMap);
@@ -315,31 +354,107 @@ export default function RolesPage() {
     }
 
     const hasFocusParam = Boolean(searchParams.focus && searchParams.focus.length > 0);
+    const hasDimParam = Boolean(searchParams.dim && searchParams.bucket);
+    const hasStemParam = Boolean(searchParams.stem && searchParams.stem.length > 0);
+
+    if (hasDimParam) {
+      setDimFilter({ dim: searchParams.dim!, bucket: searchParams.bucket! });
+      setStemFilter(null);
+      if (!searchParams.filter) setFilter('all');
+    } else if (hasStemParam) {
+      setStemFilter(searchParams.stem!.trim());
+      setDimFilter(null);
+      if (!searchParams.filter) setFilter('all');
+    }
+
     if (searchParams.filter) {
       setFilter(searchParams.filter);
+      if (!hasDimParam) setDimFilter(null);
+      if (!hasStemParam) setStemFilter(null);
     } else if (hasFocusParam) {
       // Explicit ?focus=... link from another page should never be hidden by a stale localStorage filter.
       setFilter('all');
+      setDimFilter(null);
+      setStemFilter(null);
     }
     if (searchParams.sort) setSort(searchParams.sort);
     const resolvedView =
       searchParams.view ??
-      (hasFocusParam
+      (hasFocusParam || hasDimParam || hasStemParam
         ? 'grid'
         : parsed?.viewMode === 'gradient' && searchParams.filter
           ? 'grid'
           : parsed?.viewMode);
-    if (resolvedView) setViewMode(resolvedView);
+    if (resolvedView) {
+      setViewMode(resolvedView);
+      if (resolvedView === 'grid' || resolvedView === 'table') {
+        setLastListView(resolvedView);
+      }
+    }
     if (hasFocusParam) {
       setQuery(searchParams.focus!);
     }
     setHydratedStorage(true);
+
+    void getQueuedRoleGenerationStatus()
+      .then((st) => {
+        if (st) setGenStatus(st);
+      })
+      .catch(() => {});
   });
+
+  // Track last non-health list view so jumps from Deck Health return to Cards or Table naturally.
+  createEffect(
+    () => viewMode(),
+    (mode) => {
+      if (mode === 'grid' || mode === 'table') setLastListView(mode);
+    },
+  );
+
+  // Poll background idea-generation status every 2s while a job is running.
+  createEffect(
+    () => genStatus()?.state === 'running',
+    (running) => {
+      if (!running) return;
+      let active = true;
+      const poll = async () => {
+        try {
+          const next = await getQueuedRoleGenerationStatus();
+          if (!active || !next) return;
+          setGenStatus(next);
+          if (next.state === 'succeeded') {
+            revalidate(getRoleStudioQuery.key);
+            await getRoleStudioQuery();
+            const added = next.ideasAddedTotal ?? 0;
+            const updated = next.cardsUpdated ?? next.cardIds.length;
+            setGenNotice(
+              `Added ${added} new idea${added === 1 ? '' : 's'} across ${updated} queued card${updated === 1 ? '' : 's'}.`,
+            );
+            setGenError(null);
+          } else if (next.state === 'failed') {
+            setGenError(next.error ?? next.phaseLabel);
+          }
+        } catch {
+          // ignore transient poll hiccups
+        }
+      };
+      const timer = setInterval(() => {
+        void poll();
+      }, 2000);
+      onCleanup(() => {
+        active = false;
+        clearInterval(timer);
+      });
+    },
+  );
 
   createEffect(
     () => ({
       h: hydratedStorage(),
       filter: filter(),
+      dim: dimFilter()?.dim,
+      bucket: dimFilter()?.bucket,
+      stem: stemFilter() ?? undefined,
       sort: sort(),
       query: query(),
       viewMode: viewMode(),
@@ -352,23 +467,40 @@ export default function RolesPage() {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
       const nextFilter = state.filter === 'all' ? undefined : state.filter;
+      const nextDim = state.dim;
+      const nextBucket = state.bucket;
+      const nextStem = state.stem;
       const nextSort = state.sort === 'weakest' ? undefined : state.sort;
       const nextView = state.viewMode === 'grid' ? undefined : state.viewMode;
       const nextFocus = state.query.trim() || undefined;
       const cur = untrack(() => ({
         filter: searchParams.filter,
+        dim: searchParams.dim,
+        bucket: searchParams.bucket,
+        stem: searchParams.stem,
         sort: searchParams.sort,
         view: searchParams.view,
         focus: searchParams.focus,
       }));
       if (
         cur.filter !== nextFilter ||
+        cur.dim !== nextDim ||
+        cur.bucket !== nextBucket ||
+        cur.stem !== nextStem ||
         cur.sort !== nextSort ||
         cur.view !== nextView ||
         cur.focus !== nextFocus
       ) {
         setSearchParams(
-          { filter: nextFilter, sort: nextSort, view: nextView, focus: nextFocus },
+          {
+            filter: nextFilter,
+            dim: nextDim,
+            bucket: nextBucket,
+            stem: nextStem,
+            sort: nextSort,
+            view: nextView,
+            focus: nextFocus,
+          },
           { replace: true, scroll: false },
         );
       }
@@ -456,7 +588,9 @@ export default function RolesPage() {
   function handleFilterChange(next: FilterKey) {
     refreshBaselineSortSnapshot();
     setFilter(next);
-    if (viewMode() === 'gradient') setViewMode('grid');
+    setDimFilter(null);
+    setStemFilter(null);
+    if (viewMode() === 'gradient') setViewMode(lastListView());
   }
 
   function handleSortChange(next: SortKey) {
@@ -571,8 +705,28 @@ export default function RolesPage() {
 
   function inspectCardFromFrontier(cardId: string) {
     setFilter('all');
+    setDimFilter(null);
+    setStemFilter(null);
     setQuery(cardId);
     setViewMode('grid');
+  }
+
+  function filterDimensionFromHealth(dim: RoleDimensionKey, bucket: string) {
+    refreshBaselineSortSnapshot();
+    setFilter('all');
+    setQuery('');
+    setStemFilter(null);
+    setDimFilter({ dim, bucket });
+    setViewMode(lastListView());
+  }
+
+  function filterStemFromHealth(stem: string) {
+    refreshBaselineSortSnapshot();
+    setFilter('all');
+    setQuery('');
+    setDimFilter(null);
+    setStemFilter(stem);
+    setViewMode(lastListView());
   }
 
   function updateCustomText(roleId: string, val: string) {
@@ -629,19 +783,98 @@ export default function RolesPage() {
     setQueuedMap((prev) => ({ ...prev, [role.id]: !isQueued(role) }));
   }
 
+  function activeDimensionValue(r: RoleItem, dim: RoleDimensionKey): string | undefined {
+    const opt = activeOption(r);
+    return opt?.[dim] ?? r[dim];
+  }
+
+  const liveDistributions = createMemo(() =>
+    computeLiveDimensionDistributions(
+      roles().map((r) => ({
+        ontology: activeDimensionValue(r, 'ontology'),
+        worldLayer: activeDimensionValue(r, 'worldLayer'),
+        register: activeDimensionValue(r, 'register'),
+        comedicDevice: activeDimensionValue(r, 'comedicDevice'),
+        humanDomain: activeDimensionValue(r, 'humanDomain'),
+      })),
+    ),
+  );
+
+  const liveRepeatedStems = createMemo(() =>
+    computeLiveRepeatedStems(
+      roles().map((r) => ({
+        id: r.id,
+        activeText: activeText(r),
+      })),
+    ),
+  );
+
+  const isGenerating = createMemo(() => genStatus()?.state === 'running');
+
+  async function handleStartGenerateIdeas() {
+    if (isGenerating() || genActionBusy()) return;
+    const queuedRoles = roles()
+      .filter((r) => isQueued(r))
+      .toSorted((a, b) => liveScorePoint(a).comp - liveScorePoint(b).comp);
+    if (queuedRoles.length === 0) return;
+
+    const activeFlatNamesByCard: Record<string, string> = {};
+    for (const r of roles()) {
+      activeFlatNamesByCard[r.id] = activeText(r)
+        .replace(/-\s*\n\s*/g, '-')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    }
+
+    setGenActionBusy(true);
+    setGenError(null);
+    setGenNotice(null);
+    try {
+      const next = await startGenerateQueuedRoleIdeas({
+        cardIds: queuedRoles.map((r) => r.id),
+        ideasPerCard: 6,
+        activeFlatNamesByCard,
+      });
+      setGenStatus(next);
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGenActionBusy(false);
+    }
+  }
+
+  async function handleCancelGenerateIdeas() {
+    if (genActionBusy()) return;
+    setGenActionBusy(true);
+    try {
+      const next = await cancelQueuedRoleIdeaGeneration();
+      if (next) setGenStatus(next);
+      setGenNotice('Idea generation cancelled.');
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGenActionBusy(false);
+    }
+  }
+
   const counts = createMemo<Record<FilterKey, number>>(() => {
     const list = roles();
     const wrMap = writersRoomMap();
+    const priorMap = priorClinicMap();
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
     const b15 = bottom15Ids();
     return {
       all: list.length,
-      writers_room: list.filter((r) => wrMap.has(r.id)).length,
+      writers_room: list.filter((r) => wrMap.has(r.id) || priorMap.has(r.id)).length,
       queued: list.filter((r) => isQueued(r)).length,
       bottom15: b15.size,
-      mythic_nonhuman: list.filter((r) => isNonHumanOntology(r.ontology)).length,
-      pop_mythic: list.filter((r) => r.worldLayer === 'diegetic_labyrinth_lore').length,
+      mythic_nonhuman: list.filter((r) => isNonHumanOntology(activeDimensionValue(r, 'ontology')))
+        .length,
+      pop_mythic: list.filter(
+        (r) => activeDimensionValue(r, 'worldLayer') === 'diegetic_labyrinth_lore',
+      ).length,
       votes4: list.filter((r) => r.iterateVotesOutOf4 === 4).length,
       votes3: list.filter((r) => r.iterateVotesOutOf4 === 3).length,
       newly_surfaced: list.filter((r) => ns.has(r.id)).length,
@@ -653,28 +886,35 @@ export default function RolesPage() {
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const f = filter();
+    const df = dimFilter();
+    const sf = stemFilter();
     const s = sort();
     const wrMap = writersRoomMap();
+    const priorMap = priorClinicMap();
     const ns = newlySurfacedIds();
     const vi = vindicatedIds();
     const b15 = bottom15Ids();
     const qSnap = queuedSnapshot();
+    const stemIds = sf ? new Set(liveRepeatedStems().cardIdsByStem.get(sf) ?? []) : null;
 
     const list = roles().filter((r) => {
-      if (f === 'writers_room' && !wrMap.has(r.id)) return false;
+      if (f === 'writers_room' && !wrMap.has(r.id) && !priorMap.has(r.id)) return false;
       if (f === 'queued' && !(qSnap ? qSnap.has(r.id) : untrack(() => isQueued(r)))) return false;
       if (f === 'bottom15' && !b15.has(r.id)) return false;
-      if (f === 'mythic_nonhuman' && !isNonHumanOntology(r.ontology)) return false;
-      if (f === 'pop_mythic' && r.worldLayer !== 'diegetic_labyrinth_lore') return false;
+      if (f === 'mythic_nonhuman' && !isNonHumanOntology(activeDimensionValue(r, 'ontology')))
+        return false;
+      if (f === 'pop_mythic' && activeDimensionValue(r, 'worldLayer') !== 'diegetic_labyrinth_lore')
+        return false;
       if (f === 'votes4' && r.iterateVotesOutOf4 !== 4) return false;
       if (f === 'votes3' && r.iterateVotesOutOf4 !== 3) return false;
       if (f === 'newly_surfaced' && !ns.has(r.id)) return false;
       if (f === 'vindicated' && !vi.has(r.id)) return false;
       if (f === 'top_classic' && r.tier !== 'top_classic') return false;
+      if (df && activeDimensionValue(r, df.dim) !== df.bucket) return false;
+      if (stemIds && !stemIds.has(r.id)) return false;
       if (q) {
-        const currentCopy = untrack(() => activeText(r));
-        const hay =
-          `${r.id} ${r.flatName} ${r.powers.join(' ')} ${r.printName} ${currentCopy} ${r.ontology ?? ''} ${r.worldLayer ?? ''}`.toLowerCase();
+        const currentCopy = untrack(() => activeText(r)).replace(/\s+/g, ' ');
+        const hay = `${r.id} ${currentCopy} ${r.powers.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -705,6 +945,36 @@ export default function RolesPage() {
     });
     return sorted;
   });
+
+  const allVisibleQueued = createMemo(() => {
+    const visible = filtered();
+    return visible.length > 0 && visible.every((r) => isQueued(r));
+  });
+
+  function toggleQueueVisible() {
+    const visible = filtered();
+    if (visible.length === 0) return;
+    const nextQueued = !allVisibleQueued();
+    setQueuedMap((prev) => {
+      const next = { ...prev };
+      for (const r of visible) {
+        next[r.id] = nextQueued;
+      }
+      return next;
+    });
+  }
+
+  function clearQueue() {
+    const all = roles();
+    if (all.length === 0) return;
+    setQueuedMap(() => {
+      const next: Record<string, boolean> = {};
+      for (const r of all) {
+        next[r.id] = false;
+      }
+      return next;
+    });
+  }
 
   // Stable primitive string IDs so <For> preserves card DOM nodes, textarea focus, open folds, and scroll across data refreshes.
   const filteredIds = createMemo(() => filtered().map((r) => r.id));
@@ -898,6 +1168,139 @@ export default function RolesPage() {
               {filtered().length} / {roles().length} shown
             </span>
           </div>
+
+          <Show when={dimFilter() || stemFilter()}>
+            <div class={styles.activeSliceBar}>
+              <Show when={dimFilter()}>
+                {(df) => (
+                  <span class={styles.activeSlicePill}>
+                    <span>
+                      {humanDimension(df().dim)}: <strong>{humanCategory(df().bucket)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      class={styles.activeSliceClear}
+                      onClick={() => setDimFilter(null)}
+                      aria-label={`Clear ${humanCategory(df().bucket)} filter`}
+                    >
+                      <X size={12} strokeWidth={2} />
+                    </button>
+                  </span>
+                )}
+              </Show>
+              <Show when={stemFilter()}>
+                {(sf) => (
+                  <span class={styles.activeSlicePill}>
+                    <span>
+                      Repeated word: <strong class="mono">&ldquo;{sf()}&rdquo;</strong>
+                    </span>
+                    <button
+                      type="button"
+                      class={styles.activeSliceClear}
+                      onClick={() => setStemFilter(null)}
+                      aria-label={`Clear repeated word "${sf()}" filter`}
+                    >
+                      <X size={12} strokeWidth={2} />
+                    </button>
+                  </span>
+                )}
+              </Show>
+              <Show when={viewMode() !== 'gradient' && (setGradient() || workingBaselineAudit())}>
+                <button type="button" class="btn btn-quiet" onClick={() => setViewMode('gradient')}>
+                  ← Deck Health
+                </button>
+              </Show>
+            </div>
+          </Show>
+
+          <Show when={viewMode() !== 'gradient'}>
+            <div class={styles.queueActionsRow}>
+              <button
+                type="button"
+                class="btn"
+                disabled={filtered().length === 0}
+                onClick={toggleQueueVisible}
+              >
+                {allVisibleQueued()
+                  ? `Dequeue visible (${filtered().length})`
+                  : `Queue visible (${filtered().length})`}
+              </button>
+
+              <Show when={counts().queued > 0 && !isGenerating()}>
+                <button type="button" class="btn btn-quiet" onClick={clearQueue}>
+                  Clear queue
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                class={cx('btn', counts().queued > 0 && !isGenerating() && 'btn-active')}
+                disabled={counts().queued === 0 || isGenerating() || genActionBusy()}
+                onClick={() => void handleStartGenerateIdeas()}
+              >
+                <Show when={isGenerating()} fallback={<Sparkles size={13} strokeWidth={1.8} />}>
+                  <LoaderCircle size={13} strokeWidth={1.8} class={styles.spinIcon} />
+                </Show>
+                <span>
+                  {isGenerating()
+                    ? 'Generating Ideas…'
+                    : `Generate Ideas (${counts().queued} queued)`}
+                </span>
+              </button>
+
+              <Show when={isGenerating() && genStatus()}>
+                {(st) => (
+                  <div class={styles.genStatusBanner}>
+                    <span class="mono">
+                      {st().completedUnits}/{st().totalUnits}
+                    </span>
+                    <span>{st().phaseLabel}</span>
+                    <button
+                      type="button"
+                      class="btn btn-quiet"
+                      disabled={genActionBusy()}
+                      onClick={() => void handleCancelGenerateIdeas()}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </Show>
+
+              <Show when={!isGenerating() && genNotice()}>
+                {(msg) => (
+                  <div class={cx(styles.genStatusBanner, styles.genStatusSuccess)}>
+                    <Check size={13} strokeWidth={2} />
+                    <span>{msg()}</span>
+                    <button
+                      type="button"
+                      class={styles.activeSliceClear}
+                      onClick={() => setGenNotice(null)}
+                      aria-label="Dismiss status message"
+                    >
+                      <X size={12} strokeWidth={2} />
+                    </button>
+                  </div>
+                )}
+              </Show>
+
+              <Show when={!isGenerating() && genError()}>
+                {(err) => (
+                  <div class={cx(styles.genStatusBanner, styles.genStatusError)}>
+                    <span>{err()}</span>
+                    <button
+                      type="button"
+                      class={styles.activeSliceClear}
+                      onClick={() => setGenError(null)}
+                      aria-label="Dismiss error message"
+                    >
+                      <X size={12} strokeWidth={2} />
+                    </button>
+                  </div>
+                )}
+              </Show>
+            </div>
+          </Show>
         </section>
 
         <Switch>
@@ -914,12 +1317,11 @@ export default function RolesPage() {
                 priors={bundle().sg?.priors}
                 fallbackBefore={bundle().sg?.initialBreakdown}
                 fallbackAfter={bundle().sg?.optimizedBreakdown}
+                liveRepeatedStems={liveRepeatedStems().duplicateStems}
+                liveDistributions={liveDistributions()}
                 onInspectCard={inspectCardFromFrontier}
-                onSearchStem={(stem) => {
-                  setFilter('all');
-                  setQuery(stem);
-                  setViewMode('grid');
-                }}
+                onSearchStem={filterStemFromHealth}
+                onFilterDimension={filterDimensionFromHealth}
               />
             )}
           </Match>
@@ -929,6 +1331,7 @@ export default function RolesPage() {
               <table class="ledger">
                 <thead>
                   <tr>
+                    <th class={styles.tblQueueCol}>Queue</th>
                     <th class="num">#</th>
                     <th>ID</th>
                     <th>Active Card Text</th>
@@ -961,6 +1364,18 @@ export default function RolesPage() {
                           onClick={() => inspectCardFromFrontier(r.id)}
                           title={`Click to open ${r.flatName} in Cards view`}
                         >
+                          <td class={styles.tblQueueCell} onClick={(e) => e.stopPropagation()}>
+                            <label class={styles.tblQueueLabel}>
+                              <input
+                                type="checkbox"
+                                id={`tbl-queue-${r.id}`}
+                                name={`tbl-queue-${r.id}`}
+                                checked={isQueued(r)}
+                                onChange={() => toggleQueue(r)}
+                                aria-label={`Queue ${r.id}`}
+                              />
+                            </label>
+                          </td>
                           <td class="num mono">{baselineRankMap().get(r.id) ?? r.deckRank}</td>
                           <td class="mono">{r.id}</td>
                           <td>

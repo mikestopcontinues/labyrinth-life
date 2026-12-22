@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeLiveDimensionDistributions,
+  computeLiveRepeatedStems,
+  extractRoleContentStems,
+} from './roleHealth';
+
+describe('roleHealth', () => {
+  it('extracts whole-word content stems without false substring or contraction collisions', () => {
+    expect(extractRoleContentStems('jeff, the hedonist')).not.toContain('don');
+    expect(extractRoleContentStems("don't blink, the watchful")).not.toContain('don');
+    expect(extractRoleContentStems('don wannabe, the not-so-chaste')).toContain('don');
+
+    expect(extractRoleContentStems('a frustratingly convincing friend')).not.toContain('rat');
+    expect(extractRoleContentStems('the dowager duchess of scratch-offs')).not.toContain('rat');
+    expect(extractRoleContentStems('a soulmate with an hourly rate')).not.toContain('rat');
+    expect(extractRoleContentStems('one lonely lab rat')).toEqual(
+      expect.arrayContaining(['lab', 'rat']),
+    );
+
+    expect(extractRoleContentStems('the pasty webmaster of nodebone.org')).not.toContain('master');
+    expect(extractRoleContentStems('an old-school puppet master')).toContain('master');
+
+    expect(extractRoleContentStems('the creator of labyrinth life')).not.toContain('lab');
+    expect(extractRoleContentStems('robin hood, plus parts and labor')).not.toContain('lab');
+  });
+
+  it('tracks exact card IDs for repeated stems and drops repeats once edited away', () => {
+    const cards = [
+      { id: 'base-012', activeText: 'the original screenwriter of "three men and a lab rat"' },
+      { id: 'base-023', activeText: 'one lonely lab rat' },
+      { id: 'base-086', activeText: 'a frustratingly convincing friend' },
+      { id: 'base-018', activeText: 'jeff, the hedonist' },
+      { id: 'base-087', activeText: 'don wannabe, the not-so-chaste' },
+      { id: 'base-101', activeText: 'the "numbers game" casanova' },
+      { id: 'base-097', activeText: 'rocko, bouncer with a dream' },
+      { id: 'base-032', activeText: 'the dreaming child' },
+    ];
+
+    const res = computeLiveRepeatedStems(cards);
+    const stems = res.duplicateStems.map((d) => d.stem);
+    expect(stems).toContain('lab');
+    expect(stems).toContain('rat');
+    expect(stems).toContain('dream');
+    expect(stems).not.toContain('don');
+
+    // Exact card IDs for "rat" include ONLY the 2 true "rat" cards, never "frustratingly"
+    expect(res.cardIdsByStem.get('rat')).toEqual(['base-012', 'base-023']);
+    expect(res.cardIdsByStem.get('dream')).toEqual(['base-097', 'base-032']);
+  });
+
+  it('computes exact live counts and shares across all 5 variety dimensions', () => {
+    const res = computeLiveDimensionDistributions([
+      {
+        ontology: 'human_vocational_aspirational',
+        worldLayer: 'universal_human_mosaic',
+        register: 'wry_institutional_civic_satire',
+        comedicDevice: 'deflating_qualifier',
+        humanDomain: 'arts_media_performance',
+      },
+      {
+        ontology: 'sentient_mythic_or_anthropomorphic_agent',
+        worldLayer: 'diegetic_labyrinth_lore',
+        register: 'wry_institutional_civic_satire',
+        comedicDevice: 'lexical_blend_idiom_twist',
+        humanDomain: 'surreal_mythic_exception',
+      },
+    ]);
+
+    expect(res.counts.register.wry_institutional_civic_satire).toBe(2);
+    expect(res.shares.register.wry_institutional_civic_satire).toBe(1);
+    expect(res.counts.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(1);
+    expect(res.shares.ontology.sentient_mythic_or_anthropomorphic_agent).toBe(0.5);
+  });
+});

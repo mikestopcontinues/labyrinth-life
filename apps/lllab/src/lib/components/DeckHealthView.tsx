@@ -1,5 +1,13 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
+import {
+  DIMENSION_META,
+  humanCategory,
+  ROLE_DIMENSIONS,
+  type LiveDimensionDistributions,
+  type RepeatedStemEntry,
+  type RoleDimensionKey,
+} from '~/lib/domain/roleHealth';
 import { POWER_HUES } from '~/lib/domain/ruleset';
 import styles from './DeckHealthView.module.css';
 
@@ -48,8 +56,11 @@ export interface DeckHealthViewProps {
   priors?: Record<string, Record<string, number>>;
   fallbackBefore?: DeckHealthBreakdown;
   fallbackAfter?: DeckHealthBreakdown;
+  liveRepeatedStems?: readonly RepeatedStemEntry[];
+  liveDistributions?: LiveDimensionDistributions;
   onInspectCard: (cardId: string) => void;
   onSearchStem: (stem: string) => void;
+  onFilterDimension: (dim: RoleDimensionKey, category: string) => void;
 }
 
 const CHARACTER_TYPE_LABEL: Record<
@@ -62,88 +73,6 @@ const CHARACTER_TYPE_LABEL: Record<
   human_vocational_aspirational: { label: 'Jobs & Ambitions', tone: 'plain' },
   human_relational_persona: { label: 'Relationships', tone: 'plain' },
 };
-
-const DIMENSION_META: Record<
-  string,
-  { title: string; subtitle: string; order: number; maxShown: number }
-> = {
-  ontology: {
-    title: 'Who You Play',
-    subtitle: 'Balance of everyday people vs. mythic characters, animals, and objects',
-    order: 1,
-    maxShown: 5,
-  },
-  worldLayer: {
-    title: 'World & Setting',
-    subtitle: 'Mix of everyday human life, Labyrinth lore, and life-journey metaphors',
-    order: 2,
-    maxShown: 4,
-  },
-  register: {
-    title: 'Comedy Tone',
-    subtitle: 'Spread across dry wit, institutional satire, warmth, and absurdity',
-    order: 3,
-    maxShown: 6,
-  },
-  comedicDevice: {
-    title: 'Joke Style',
-    subtitle: 'Variety of punchline shapes so cards do not repeat the same formula',
-    order: 4,
-    maxShown: 7,
-  },
-  humanDomain: {
-    title: 'Walk of Life',
-    subtitle: 'All 12 domains represented across the 120 roles (arts, commerce, trades, etc.)',
-    order: 5,
-    maxShown: 12,
-  },
-};
-
-const CATEGORY_LABELS: Record<string, string> = {
-  // Who You Play
-  human_vocational_aspirational: 'Jobs & ambitions',
-  human_relational_persona: 'Relationships & social',
-  sentient_mythic_or_anthropomorphic_agent: 'Mythic / sentient',
-  low_agency_creature: 'Animals & creatures',
-  inanimate_object_or_abstract: 'Inanimate objects',
-  nonhuman_creature_entity: 'Non-human creatures',
-  // World & Setting
-  universal_human_mosaic: 'Everyday human world',
-  diegetic_labyrinth_lore: 'Labyrinth lore',
-  life_navigation_metaphor: 'Life-as-journey metaphor',
-  // Comedy Tone
-  highbrow_intellectual_wit: 'Clever / bookish wit',
-  wry_institutional_civic_satire: 'Institutional satire',
-  transgressive_adult_boundary: 'Cheeky / edgy',
-  deadpan_meta_restraint: 'Deadpan / meta',
-  aspirational_human_warmth: 'Warm / aspirational',
-  absurdist_mythic_play: 'Absurd / mythic',
-  // Joke Style
-  lexical_blend_idiom_twist: 'Wordplay / idiom twist',
-  deflating_qualifier: 'Deflating punchline',
-  high_low_vocational_collision: 'High / low contrast',
-  diegetic_institution_satire: 'Labyrinth bureaucracy',
-  self_detonating_oxymoron: 'Self-undercutting twist',
-  deadpan_relational_restraint: 'Dry understatement',
-  named_character_pathos: 'Named character story',
-  // Walk of Life
-  arts_media_performance: 'Arts & media',
-  commerce_hustle: 'Commerce & hustle',
-  faith_seekers: 'Faith & seekers',
-  skilled_trades_labor: 'Trades & craft',
-  academia_letters: 'Academia & letters',
-  civic_politics_law: 'Civic & law',
-  science_medicine_tech: 'Science & tech',
-  kinship_everyday: 'Family & everyday',
-  athletics_exploration: 'Sports & exploration',
-  romance_subculture: 'Romance & subculture',
-  espionage_margins: 'Espionage & margins',
-  surreal_mythic_exception: 'Mythic exceptions',
-};
-
-function humanCategory(slug: string): string {
-  return CATEGORY_LABELS[slug] ?? slug.replaceAll('_', ' ');
-}
 
 function balanceStatus(beforeKl: number, afterKl: number): { label: string; good: boolean } {
   if (afterKl <= 0.04) return { label: 'Well balanced', good: true };
@@ -167,7 +96,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
 
   const modifiedCount = createMemo(() => props.audit?.modifiedCards?.length ?? 0);
   const stemsBefore = createMemo(() => before()?.duplicateStems?.length ?? 0);
-  const stemsAfter = createMemo(() => after()?.duplicateStems ?? []);
+  const stemsAfter = createMemo(() => props.liveRepeatedStems ?? after()?.duplicateStems ?? []);
   const bottom15 = createMemo(() => props.audit?.bottom15Overall ?? []);
   const nonHumans = createMemo(() => props.audit?.sentientMythicAndNonHumanRolesInBaseline ?? []);
 
@@ -177,11 +106,12 @@ export function DeckHealthView(props: DeckHealthViewProps) {
     return b > 0 ? Math.round(((b - a) / b) * 100) : 0;
   });
 
-  const dimensions = createMemo(() => {
-    const dists = after()?.empiricalDistributions ?? {};
-    return Object.keys(dists)
-      .filter((k) => Boolean(DIMENSION_META[k]))
-      .toSorted((a, b) => (DIMENSION_META[a]?.order ?? 99) - (DIMENSION_META[b]?.order ?? 99));
+  const dimensions = createMemo<readonly RoleDimensionKey[]>(() => {
+    const dists = props.liveDistributions?.shares ?? after()?.empiricalDistributions ?? {};
+    return ROLE_DIMENSIONS.filter((k) => {
+      const d = dists[k];
+      return d !== undefined && Object.keys(d).length > 0;
+    }).toSorted((a, b) => DIMENSION_META[a].order - DIMENSION_META[b].order);
   });
 
   return (
@@ -356,7 +286,8 @@ export function DeckHealthView(props: DeckHealthViewProps) {
             <div class={styles.secHeadText}>
               <h2 class={styles.secTitle}>#02 · Deck Variety Mix Across 5 Dimensions</h2>
               <p class={styles.secSub}>
-                How your 120 roles are distributed compared with the target deck balance
+                How your 120 roles are distributed compared with the target deck balance · click any
+                category to view those roles
               </p>
             </div>
             <div class={styles.mixLegend}>
@@ -372,15 +303,23 @@ export function DeckHealthView(props: DeckHealthViewProps) {
           <div class={styles.mixGrid}>
             <For each={dimensions()}>
               {(dim) => {
-                const meta = DIMENSION_META[dim]!;
-                const dist = () => after()?.empiricalDistributions?.[dim] ?? {};
+                const meta = DIMENSION_META[dim];
+                const dist = () =>
+                  props.liveDistributions?.shares[dim] ??
+                  after()?.empiricalDistributions?.[dim] ??
+                  {};
+                const liveCounts = () => props.liveDistributions?.counts[dim];
                 const prior = () => props.priors?.[dim] ?? {};
                 const status = () =>
                   balanceStatus(before()?.klByAxis[dim] ?? 0, after()?.klByAxis[dim] ?? 0);
-                const rows = () =>
-                  Object.entries(dist())
-                    .toSorted((a, b) => b[1] - a[1])
+                const rows = () => {
+                  const current = dist();
+                  const keys = new Set([...Object.keys(current), ...Object.keys(prior())]);
+                  return [...keys]
+                    .map((cat) => [cat, current[cat] ?? 0] as const)
+                    .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
                     .slice(0, meta.maxShown);
+                };
                 const maxShare = () => {
                   let m = 0.25;
                   for (const [cat, share] of rows()) {
@@ -417,14 +356,19 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                             target !== undefined && target > 0
                               ? Math.min(100, (target / scale) * 100)
                               : null;
-                          const approxCards = Math.round(share * 120);
+                          const cardCount = liveCounts()?.[cat] ?? Math.round(share * 120);
                           return (
-                            <div
+                            <button
+                              type="button"
                               class={styles.barRow}
+                              disabled={cardCount === 0}
+                              onClick={() => props.onFilterDimension(dim, cat)}
                               title={
-                                target !== undefined
-                                  ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (~${approxCards} cards) vs ${(target * 100).toFixed(0)}% target`
-                                  : `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (~${approxCards} cards)`
+                                cardCount === 0
+                                  ? `${humanCategory(cat)}: 0 cards in current deck`
+                                  : target !== undefined
+                                    ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
+                                    : `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`
                               }
                             >
                               <span class={styles.barName}>{humanCategory(cat)}</span>
@@ -438,9 +382,9 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                                 </Show>
                               </div>
                               <span class={`mono ${styles.barMeta}`}>
-                                <strong>{Math.round(share * 100)}%</strong> · {approxCards}c
+                                <strong>{Math.round(share * 100)}%</strong> · {cardCount}c
                               </span>
-                            </div>
+                            </button>
                           );
                         }}
                       </For>
