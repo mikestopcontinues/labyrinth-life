@@ -62,27 +62,8 @@
   color: var(--ink-muted);
 }
 
-.upperSplit {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 14px;
-}
-
-.midSplit {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-
 .empty {
   padding: 28px;
-}
-
-@media (max-width: 1100px) {
-  .midSplit {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 640px) {

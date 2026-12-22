@@ -17,7 +17,6 @@ import { getTunerQuery } from '~/lib/client/queries';
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
-import { LedgerTable } from '~/lib/components/LedgerTable';
 import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
@@ -562,127 +561,108 @@ export default function TunerPage() {
             onJumpTopPeak={jumpTopPeak}
           />
 
-          <div class={styles.upperSplit}>
-            <section class="plate">
-              <PlateHeader
-                number="#01"
-                title="Every dot is a tested single-rule swap — click to step there"
-                caption="Center line = current ruleset · solid dot = confident · red ⊙ = low confidence · ringed = best swap"
-                controls={
-                  <For each={DELTA_OPTIONS}>
-                    {(opt) => (
-                      <button
-                        type="button"
-                        class={cx('btn', deltaMetric() === opt.key && 'btn-active')}
-                        onClick={() => setDeltaMetric(opt.key)}
-                      >
-                        {opt.label}
-                      </button>
-                    )}
-                  </For>
-                }
-              />
-              <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
-            </section>
-
-            <ConfigDossier
-              record={rec()}
-              baseline={baselineRecord()}
-              detail={detailFor(rec().key)}
-              baselineDetail={detailFor(baselineRecord()?.key)}
-              onPin={togglePin}
-              wide
-            />
-          </div>
-
-          <div class={styles.midSplit}>
-            <section class="plate">
-              <PlateHeader
-                number="#02"
-                title="AI playability vs. player appeal (filtered rulesets dimmed)"
-                caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
-                controls={
-                  <>
-                    <select
-                      id="tuner-audience-lens"
-                      name="audienceLens"
-                      class={styles.sel}
-                      aria-label="Player metric for Y-axis"
-                      value={audienceLens()}
-                      onChange={(e) => {
-                        const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
-                        if (parsed.success) setAudienceLens(parsed.output);
-                      }}
+          <section class="plate">
+            <PlateHeader
+              number="#01"
+              title="Every dot is a tested single-rule swap — click to step there"
+              caption="Center line = current ruleset · solid dot = confident · red ⊙ = low confidence · ringed = best swap"
+              controls={
+                <For each={DELTA_OPTIONS}>
+                  {(opt) => (
+                    <button
+                      type="button"
+                      class={cx('btn', deltaMetric() === opt.key && 'btn-active')}
+                      onClick={() => setDeltaMetric(opt.key)}
                     >
-                      <For each={AUDIENCE_LENSES}>
-                        {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}
-                      </For>
-                    </select>
-                    <div class={styles.segToggle} role="group" aria-label="AI score mode">
-                      <button
-                        type="button"
-                        class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
-                        onClick={() => setAiMode('eb246')}
-                        title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
-                      >
-                        2·4·6P
-                      </button>
-                      <button
-                        type="button"
-                        class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
-                        onClick={() => setAiMode('eb5')}
-                        title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
-                      >
-                        2–6P
-                      </button>
-                      <button
-                        type="button"
-                        class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
-                        onClick={() => setAiMode('raw')}
-                        title="Unadjusted average AI score"
-                      >
-                        Raw
-                      </button>
-                    </div>
-                  </>
-                }
-              />
-              <ParetoScatter
-                records={data().records}
-                frontier={frontier()}
-                selectedKey={rec().key}
-                baselineKey={baselineRecord()?.key ?? null}
-                filter={filter()}
-                aiMode={aiMode()}
-                audienceLens={audienceLens()}
-                height="360px"
-                onSelect={selectKey}
-              />
-            </section>
+                      {opt.label}
+                    </button>
+                  )}
+                </For>
+              }
+            />
+            <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
+          </section>
 
-            <section class="plate">
-              <PlateHeader
-                number="#03"
-                title={`${neighbors().length} tested single-rule swaps`}
-                caption="Click any row to step · press Backspace to go back"
-              />
-              <NeighborhoodTable edges={neighbors()} onSelect={selectKey} />
-            </section>
-          </div>
+          <ConfigDossier
+            record={rec()}
+            baseline={baselineRecord()}
+            detail={detailFor(rec().key)}
+            baselineDetail={detailFor(baselineRecord()?.key)}
+            onPin={togglePin}
+            wide
+          />
 
           <section class="plate">
             <PlateHeader
-              number="#04"
-              title={`Search and sort all ${eligibleRecords().length.toLocaleString()} passing rulesets`}
-              caption={`Sorted by ${aiMode() === 'eb5' ? 'AI (2–6P)' : 'AI (2·4·6P)'} · unadjusted score shown beside games tested`}
+              number="#02"
+              title="AI playability vs. player appeal (filtered rulesets dimmed)"
+              caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
+              controls={
+                <>
+                  <select
+                    id="tuner-audience-lens"
+                    name="audienceLens"
+                    class={styles.sel}
+                    aria-label="Player metric for Y-axis"
+                    value={audienceLens()}
+                    onChange={(e) => {
+                      const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
+                      if (parsed.success) setAudienceLens(parsed.output);
+                    }}
+                  >
+                    <For each={AUDIENCE_LENSES}>
+                      {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}
+                    </For>
+                  </select>
+                  <div class={styles.segToggle} role="group" aria-label="AI score mode">
+                    <button
+                      type="button"
+                      class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
+                      onClick={() => setAiMode('eb246')}
+                      title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
+                    >
+                      2·4·6P
+                    </button>
+                    <button
+                      type="button"
+                      class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
+                      onClick={() => setAiMode('eb5')}
+                      title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
+                    >
+                      2–6P
+                    </button>
+                    <button
+                      type="button"
+                      class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
+                      onClick={() => setAiMode('raw')}
+                      title="Unadjusted average AI score"
+                    >
+                      Raw
+                    </button>
+                  </div>
+                </>
+              }
             />
-            <LedgerTable
-              records={eligibleRecords()}
+            <ParetoScatter
+              records={data().records}
+              frontier={frontier()}
               selectedKey={rec().key}
               baselineKey={baselineRecord()?.key ?? null}
+              filter={filter()}
               aiMode={aiMode()}
+              audienceLens={audienceLens()}
+              height="420px"
               onSelect={selectKey}
             />
+          </section>
+
+          <section class="plate">
+            <PlateHeader
+              number="#03"
+              title={`${neighbors().length} tested single-rule swaps`}
+              caption="Click any row to step · press Backspace to go back"
+            />
+            <NeighborhoodTable edges={neighbors()} onSelect={selectKey} />
           </section>
         </div>
       )}
