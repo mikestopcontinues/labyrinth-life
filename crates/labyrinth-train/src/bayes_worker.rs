@@ -798,7 +798,8 @@ impl BayesWorkerEngine {
             },
         );
         eprintln!(
-            "[bayes-worker] Metal F32 GpuEvalServer + persistent streaming pool ready in {warm_sec:.2}s (workers={workers}, fibers/worker={})",
+            "[bayes-worker] {} GpuEvalServer + persistent streaming pool ready in {warm_sec:.2}s (workers={workers}, fibers/worker={})",
+            server.backend_label(),
             (2 * fibers_per_bank).max(16)
         );
         Self {

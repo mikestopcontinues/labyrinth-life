@@ -6,7 +6,8 @@ use crate::heuristic::{
 use labyrinth_deck::TileType;
 use labyrinth_rules::engine::{
     active_goal_power_mask, apply_action, get_acting_player_index, get_legal_actions,
-    is_coord_perimeter_shielded, is_player_sabotage_protected, shares_power_with_goal,
+    has_any_placement_for_hand, is_coord_perimeter_shielded, is_player_sabotage_protected,
+    is_player_warded, shares_power_with_goal,
 };
 use labyrinth_rules::graph::{
     BoardOverlay2, BoardOverlayEntry, HexFootprint, StepOutcome, step_explorer,
@@ -14,10 +15,10 @@ use labyrinth_rules::graph::{
 use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
 use labyrinth_rules::types::{
     AvatarAbility, CommandController, CommandMode, ConnectivityMode, DeadlockMode,
-    DeckExhaustionMode, DevianceMode, Facing, GameAction, GamePhase, GameState, HazardMoveMode,
-    HexCoord, KnowHowMode, LuckMode, PlacementOverflowMode, PlayerId, PlaymatRimMode, Power,
-    PowerChainMode, RulesetConfig, SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
-    VoidBehavior, VoidOnEmptyDeck,
+    DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing, GameAction,
+    GamePhase, GameState, HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode,
+    PlacementOverflowMode, PlayerId, PlaymatRimMode, Power, PowerChainMode, RulesetConfig,
+    SanctuaryMode, StealthScoring, TurnOrderChoice, TurnOrderMode, VoidBehavior, VoidOnEmptyDeck,
 };
 
 pub const RULE_DIM: usize = 64;
@@ -1406,10 +1407,45 @@ fn encode_actions_with_ctx(
             .any(|p| p.ward_until_turn == state.turn + 1);
         let can_overlay_playcard_stack = !state.sudden_death
             && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
+        // Structural fix (Carbon Audit #6): `DeadlockTie` after `finish_after_power` can ONLY fire
+        // when `deadlock_mode == DrawTie && turn_order_mode != MoveThenPlay && state.turn_moved`.
+        // Previously gating on `deadlock_mode != DrawTie` disabled all overlay fast paths 100% of
+        // the time on canonical rulesets!
+        let turn_end_deadlock_impossible = rs.deadlock_mode != DeadlockMode::DrawTie
+            || rs.turn_order_mode == TurnOrderMode::MoveThenPlay
+            || !state.turn_moved;
         let can_overlay_board_power = !state.sudden_death
             && state.draw_pile.len() >= 2
             && !any_ward_expiring
-            && rs.deadlock_mode != DeadlockMode::DrawTie;
+            && turn_end_deadlock_impossible;
+        // For non-board-mutating end-turn actions, even when `turn_moved` is true under `DrawTie`,
+        // `next.board == state.board` so a single lazy `has_any_placement_for_hand` check for the
+        // next player proves `DeadlockTie` cannot occur (>99.9% hit rate on canonical games!).
+        let mut non_board_end_turn_safe_cache: Option<bool> = None;
+        let mut can_overlay_non_board_end_turn = || -> bool {
+            if let Some(cached) = non_board_end_turn_safe_cache {
+                return cached;
+            }
+            let ok = if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+                false
+            } else if turn_end_deadlock_impossible {
+                true
+            } else {
+                let next_idx = (state.active_player_index as usize + 1) % state.players.len();
+                let next_hand = &state.players[next_idx].hand;
+                next_hand.is_empty() || has_any_placement_for_hand(state, next_hand)
+            };
+            non_board_end_turn_safe_cache = Some(ok);
+            ok
+        };
+        // Carbon Audit #3: choosing/chaining `Power::Luck` calls `ensure_draw_pile_for_luck`, which
+        // can flip `OverdriveMode::BonusMatchPoint` on the first reshuffle (changing outlook values).
+        let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
+            && state.telemetry.reshuffles == 0
+            && rs.luck_mode != LuckMode::DiscardAndDraw
+            && state.draw_pile.len() < 3
+            && !state.discard_pile.is_empty()
+            && !state.sudden_death;
 
         let fast_handled = match action {
             GameAction::PlayCard {
@@ -1945,6 +1981,217 @@ fn encode_actions_with_ctx(
                 }
                 a[62] = (w_out_d * inv_opp_w).clamp(-1.5, 1.5);
                 a[63] = (w_rw_d * inv_opp_w).clamp(-1.0, 1.0);
+                true
+            }
+            // Zero-delta phase transitions (strictly phase- & legality-guarded for public API parity!)
+            GameAction::ChooseTurnOrder { .. }
+                if matches!(state.phase, GamePhase::ChooseTurnOrder) =>
+            {
+                true
+            }
+            GameAction::ChoosePower { power }
+                if matches!(state.phase, GamePhase::ChoosePower { played_card_id, .. }
+                    if state.card(played_card_id).has_power(power) && !rs.is_power_disabled(power))
+                    && !(power == Power::Luck && luck_may_flip_overdrive) =>
+            {
+                true
+            }
+            GameAction::PowerGusto
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Gusto && !rs.is_power_disabled(Power::Gusto))
+                    && state.players[actor_id as usize].explorer.is_some() =>
+            {
+                true
+            }
+            // Carbon Audit #2: under `CommandMode::PositionalOnly`, entering `Move(Command)` flips
+            // `in_command_move` -> `true` in `OutlookCtx::new`, clamping negative penalties to 0!
+            GameAction::PowerCommand { target_player_id }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Command && !rs.is_power_disabled(Power::Command))
+                    && (target_player_id as usize) < state.players.len()
+                    && target_player_id != actor_id
+                    && state.players[target_player_id as usize].explorer.is_some()
+                    && !is_player_sabotage_protected(state, target_player_id)
+                    && (rs.command_mode == CommandMode::Canonical
+                        || is_player_warded(state, target_player_id)
+                        || (rs.mismatch_points >= 0
+                            && rs.dead_end_penalty >= 0
+                            && rs.void_points >= 0)) =>
+            {
+                true
+            }
+            GameAction::PowerFaith { power }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Faith && !rs.is_power_disabled(Power::Faith))
+                    && !(power == Power::Luck && luck_may_flip_overdrive)
+                    && state.players[actor_id as usize].goal_card_id.is_some()
+                    && (active_goal_power_mask(state, &state.players[actor_id as usize])
+                        & power.bit())
+                        != 0 =>
+            {
+                true
+            }
+            GameAction::PowerWit { power }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Wit && !rs.is_power_disabled(Power::Wit))
+                    && !(power == Power::Luck && luck_may_flip_overdrive)
+                    && state.players[actor_id as usize]
+                        .explorer
+                        .and_then(|ex| state.board.get(&ex.pos.coord))
+                        .is_some_and(|pc| state.card(pc.card_id).has_power(power)) =>
+            {
+                true
+            }
+            GameAction::PowerLust {
+                hand_card_id,
+                power,
+            } if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                if pending.power == Power::Lust && !rs.is_power_disabled(Power::Lust))
+                && !(power == Power::Luck && luck_may_flip_overdrive)
+                && state.players[actor_id as usize].hand.contains(&hand_card_id)
+                && state.card(hand_card_id).has_power(power) =>
+            {
+                true
+            }
+            GameAction::PowerSanctuary { protect_perimeter }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if ((pending.power == Power::Deviance
+                        && rs.deviance_mode == DevianceMode::Sanctuary)
+                        || (pending.power == Power::KnowHow
+                            && rs.know_how_mode == KnowHowMode::Sanctuary))
+                        && !rs.is_power_disabled(pending.power))
+                    && matches!(
+                        (rs.sanctuary_mode, protect_perimeter),
+                        (SanctuaryMode::SelfOrPerimeter, _)
+                            | (SanctuaryMode::SelfOnly, false)
+                            | (
+                                SanctuaryMode::PerimeterOnly
+                                    | SanctuaryMode::SelfAndPerimeter
+                                    | SanctuaryMode::PerimeterAndInhabitants,
+                                true
+                            )
+                    )
+                    && (!protect_perimeter
+                        || state.players[actor_id as usize].explorer.is_some())
+                    && can_overlay_non_board_end_turn() =>
+            {
+                true
+            }
+            GameAction::DiscardHandCard { card_id }
+                if matches!(
+                    state.phase,
+                    GamePhase::TrimHand { max_hand, resume }
+                        if state.players[actor_id as usize].hand.contains(&card_id)
+                            && (state.players[actor_id as usize].hand.len().saturating_sub(1)
+                                > max_hand as usize
+                                || (matches!(
+                                    resume,
+                                    ExhaustionResume::EndTurn | ExhaustionResume::AfterPlayMove
+                                ) && can_overlay_non_board_end_turn()))
+                ) =>
+            {
+                // Only removes `card_id` from actor's hand; zero board/score/explorer/goal deltas.
+                let hand = &state.players[actor_id as usize].hand;
+                let rem_len = hand.len().saturating_sub(1);
+                if rem_len > 0 {
+                    let mut skipped = false;
+                    let mut hm = 0.0f32;
+                    let mut pmask = 0u16;
+                    let mut hexits = 0.0f32;
+                    let me_ref = &state.players[actor_id as usize];
+                    for &cid in hand {
+                        if !skipped && cid == card_id {
+                            skipped = true;
+                            continue;
+                        }
+                        if shares_power_with_goal(state, me_ref, cid) {
+                            hm += 1.0;
+                        }
+                        let c = state.card(cid);
+                        pmask |= c.power_mask();
+                        for t in c.tiles {
+                            if t.has_outer_portal() {
+                                hexits += 1.0;
+                            }
+                        }
+                    }
+                    let hlen = rem_len as f32;
+                    a[91] = (hm / hlen).clamp(0.0, 1.0);
+                    a[92] = (pmask.count_ones() as f32 / (hlen * 2.0)).clamp(0.0, 1.0);
+                    a[93] = (hexits / (hlen * 6.0)).clamp(0.0, 1.0);
+                }
+                true
+            }
+            // Single-player facing flip: fused 1-pass outlook+runway (zero clone, zero opp walks!)
+            GameAction::PowerCuriosity { facing }
+                if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                    if pending.power == Power::Curiosity && !rs.is_power_disabled(Power::Curiosity))
+                    && state.players[actor_id as usize]
+                        .explorer
+                        .is_some_and(|ex| !rs.reorient_must_flip || facing != ex.facing)
+                    && can_overlay_non_board_end_turn() =>
+            {
+                let ai = actor_id as usize;
+                if let Some(ex) = state.players[ai].explorer {
+                    let new_ex = ExplorerState { pos: ex.pos, facing };
+                    let (my_out_after, my_rw_after_u8) =
+                        evaluate_move_outlook_and_runway_with_overlay2(
+                            state,
+                            actor_id,
+                            new_ex,
+                            steps,
+                            true,
+                            2,
+                            BoardOverlay2::None,
+                            Some(matches_before_u32[ai]),
+                            None,
+                        );
+                    a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
+                    a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
+                }
+                true
+            }
+            // Single-opponent facing flip: fused 1-pass outlook+runway on target seat only!
+            GameAction::PowerCharm {
+                target_player_id,
+                facing,
+            } if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
+                if pending.power == Power::Charm && !rs.is_power_disabled(Power::Charm))
+                && (target_player_id as usize) < state.players.len()
+                && target_player_id != actor_id
+                && !is_player_sabotage_protected(state, target_player_id)
+                && state.players[target_player_id as usize]
+                    .explorer
+                    .is_some_and(|ex| !rs.reorient_must_flip || facing != ex.facing)
+                && can_overlay_non_board_end_turn() =>
+            {
+                let ti = target_player_id as usize;
+                if let Some(ex) = state.players[ti].explorer {
+                    let new_ex = ExplorerState { pos: ex.pos, facing };
+                    let (out_after, rw_after_u8) = evaluate_move_outlook_and_runway_with_overlay2(
+                        state,
+                        target_player_id,
+                        new_ex,
+                        steps,
+                        true,
+                        2,
+                        BoardOverlay2::None,
+                        Some(matches_before_u32[ti]),
+                        None,
+                    );
+                    let od = ((out_after - outlook_before[ti]) / 5.0).clamp(-1.5, 1.5);
+                    let rd = ((rw_after_u8 as f32 - runway_before[ti]) / 5.0).clamp(-1.0, 1.0);
+                    let w = opp_weights[ti];
+                    if Some(target_player_id) == t1_opt {
+                        a[54] = od;
+                        a[55] = rd;
+                    } else if Some(target_player_id) == t2_opt {
+                        a[58] = od;
+                        a[59] = rd;
+                    }
+                    a[62] = (w * od * inv_opp_w).clamp(-1.5, 1.5);
+                    a[63] = (w * rd * inv_opp_w).clamp(-1.0, 1.0);
+                }
                 true
             }
             GameAction::SetupGoal { .. }

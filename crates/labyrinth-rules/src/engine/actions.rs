@@ -438,7 +438,7 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
     }
 }
 
-pub(super) fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
+pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
     if hand.is_empty() {
         return false;
     }
