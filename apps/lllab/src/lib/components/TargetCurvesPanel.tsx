@@ -4,6 +4,10 @@ import { cx } from '~/lib/client/cx';
 import { formatSigned } from '~/lib/domain/landscape';
 import type { JointConfigDetail, JointRecord, TargetCurvePoint } from '~/lib/domain/schemas';
 import {
+  computeAllPlayerTargetPosteriors,
+  type PlayerTargetPosterior,
+} from '~/lib/domain/targetConfidence';
+import {
   monotonicDirectionLabel,
   semanticPriorityCellKey,
   type TargetOverrideMap,
@@ -15,17 +19,18 @@ import styles from './TargetCurvesPanel.module.css';
 export interface TargetCurvesPanelProps {
   record: JointRecord;
   detail: JointConfigDetail | null | undefined;
-  overrides: TargetOverrideMap;
-  onChangeTarget: (players: number, target: number) => void;
-  onApplyMonotonic: () => void;
-  onResetOverrides: () => void;
+  overrides?: TargetOverrideMap;
+  onChangeTarget?: (players: number, target: number) => void;
+  onApplyMonotonic?: () => void;
+  onResetOverrides?: () => void;
   pendingPriorityKeys?: ReadonlySet<string>;
   requestingCellKey?: string | null;
   onRequestGpuTest?: (players: number, target: number) => void;
   plateNumber?: string;
 }
 
-type CurveMetricKey = 'jointP' | 'pm' | 'turns' | 'sdPct';
+type CurveMetricKey = 'confidence' | 'jointP' | 'pm' | 'turns' | 'sdPct';
+type BellLayoutMode = 'overlaid' | 'ridgeline';
 
 const PLAYERS = [2, 3, 4, 5, 6] as const;
 
@@ -41,24 +46,18 @@ const METRIC_OPTIONS: readonly {
   readonly key: CurveMetricKey;
   readonly label: string;
   readonly axisLabel: string;
-  readonly unit: string;
-  readonly decimals: number;
-  readonly lowerIsBetter?: boolean;
 }[] = [
-  { key: 'jointP', label: 'Joint Score', axisLabel: 'Joint Score (0–100)', unit: '', decimals: 2 },
-  { key: 'pm', label: 'AI Score', axisLabel: 'AI Balance Score (0–100)', unit: '', decimals: 1 },
-  { key: 'turns', label: 'Turns', axisLabel: 'Average Turns', unit: 't', decimals: 1 },
-  {
-    key: 'sdPct',
-    label: 'Tiebreak %',
-    axisLabel: 'Sudden Death / Draw %',
-    unit: '%',
-    decimals: 1,
-    lowerIsBetter: true,
-  },
+  { key: 'confidence', label: 'Confidence (Bell)', axisLabel: 'Optimal Target Confidence (%)' },
+  { key: 'jointP', label: 'Joint Score', axisLabel: 'Joint Score (0–100)' },
+  { key: 'pm', label: 'AI Score', axisLabel: 'AI Balance Score (0–100)' },
+  { key: 'turns', label: 'Turns', axisLabel: 'Average Turns' },
+  { key: 'sdPct', label: 'Tiebreak %', axisLabel: 'Sudden Death / Draw %' },
 ];
 
-function readCurveMetric(pt: TargetCurvePoint, metric: CurveMetricKey): number {
+function readCurveMetric(
+  pt: TargetCurvePoint,
+  metric: Exclude<CurveMetricKey, 'confidence'>,
+): number {
   switch (metric) {
     case 'jointP':
       return pt.jointP;
@@ -76,12 +75,14 @@ function readCurveMetric(pt: TargetCurvePoint, metric: CurveMetricKey): number {
 }
 
 export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
-  const [metric, setMetric] = createSignal<CurveMetricKey>('jointP');
+  const [metric, setMetric] = createSignal<CurveMetricKey>('confidence');
+  const [bellLayout, setBellLayout] = createSignal<BellLayoutMode>('overlaid');
 
   const curves = createMemo(() => props.detail?.targetCurves ?? []);
   const targetOpt = createMemo(
     () => props.detail?.targetOpt ?? props.record.bayes?.targetOpt ?? null,
   );
+  const activeOverrides = createMemo<TargetOverrideMap>(() => props.overrides ?? {});
 
   const byPlayer = createMemo(() => {
     const map = new Map<number, TargetCurvePoint[]>();
@@ -95,6 +96,10 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     }
     return map;
   });
+
+  const posteriors = createMemo<ReadonlyMap<number, PlayerTargetPosterior>>(() =>
+    computeAllPlayerTargetPosteriors(curves(), props.record.key),
+  );
 
   const optPointByPlayer = createMemo(() => {
     const map = new Map<number, TargetCurvePoint>();
@@ -113,7 +118,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   const inspectedTargetByPlayer = createMemo(() => {
-    const ov = props.overrides;
+    const ov = activeOverrides();
     const out = new Map<number, number>();
     for (const p of PLAYERS) {
       const custom = ov[p];
@@ -128,7 +133,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   const hasAnyOverride = createMemo(() => {
-    const ov = props.overrides;
+    const ov = activeOverrides();
     for (const p of PLAYERS) {
       const custom = ov[p];
       const optPt = optPointByPlayer().get(p);
@@ -198,6 +203,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   function stepPlayerTarget(p: number, delta: number) {
+    if (!props.onChangeTarget) return;
     const pts = byPlayer().get(p) ?? [];
     if (pts.length === 0) return;
     const curT = inspectedTargetByPlayer().get(p);
@@ -217,6 +223,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     const map = byPlayer();
     const inspected = inspectedTargetByPlayer();
     const optPts = optPointByPlayer();
+    const postMap = posteriors();
 
     let minT = Infinity;
     let maxT = -Infinity;
@@ -232,6 +239,158 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     const pointLookup = new Map<string, TargetCurvePoint>();
     for (const pt of curves()) {
       pointLookup.set(`${pt.players}:${pt.target}`, pt);
+    }
+
+    if (mKey === 'confidence') {
+      const isRidgeline = bellLayout() === 'ridgeline';
+      let globalPeak = 10;
+      for (const post of postMap.values()) {
+        if (post.maxDensityPct > globalPeak) globalPeak = post.maxDensityPct;
+      }
+      const laneStep = isRidgeline ? Math.max(18, Math.ceil((globalPeak * 0.78) / 5) * 5) : 0;
+
+      const bellSeries = PLAYERS.map((p, idx) => {
+        const post = postMap.get(p);
+        const color = CURVE_COLORS[p] ?? '#333';
+        const baselineY = isRidgeline ? (4 - idx) * laneStep : 0;
+        const curT = inspected.get(p);
+        const optT = optPts.get(p)?.target;
+        const isOverridden = curT !== undefined && optT !== undefined && curT !== optT;
+
+        const curvePoints = (post?.bellCurve ?? []).map((bp) => {
+          const nearestInt = Math.round(bp.target);
+          const isExactInt = Math.abs(bp.target - nearestInt) < 1e-6;
+          const isMode = isExactInt && nearestInt === post?.modeTarget;
+          const isSel = isExactInt && isOverridden && nearestInt === curT;
+          return {
+            value: [bp.target, baselineY + bp.densityPct, p, nearestInt, bp.densityPct],
+            symbol: isSel ? 'diamond' : 'circle',
+            symbolSize: isSel ? 10 : isMode ? 8 : 0,
+            itemStyle: {
+              color: isSel ? '#ffffff' : color,
+              borderColor: isSel ? '#8a4f1f' : '#ffffff',
+              borderWidth: isSel ? 2.2 : 1.5,
+            },
+            label: isMode
+              ? {
+                  show: true,
+                  position: 'top',
+                  distance: 5,
+                  formatter: `${p}P: ${nearestInt}`,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  color,
+                }
+              : undefined,
+          };
+        });
+
+        return {
+          name: `${p}P`,
+          type: 'line',
+          smooth: 0.25,
+          showSymbol: true,
+          symbolSize: 0,
+          lineStyle: { color, width: 2.2 },
+          itemStyle: { color },
+          areaStyle: {
+            color,
+            opacity: isRidgeline ? 0.22 : 0.14,
+            origin: isRidgeline ? baselineY : 'auto',
+          },
+          emphasis: { focus: 'series' },
+          data: curvePoints,
+        };
+      });
+
+      return {
+        animation: false,
+        grid: { left: isRidgeline ? 44 : 52, right: 24, top: 24, bottom: 38 },
+        tooltip: {
+          trigger: 'item',
+          backgroundColor: '#ffffff',
+          borderColor: '#d0d5d8',
+          borderWidth: 1,
+          textStyle: { color: '#141a1d', fontSize: 12 },
+          formatter: (params: unknown) => {
+            if (typeof params !== 'object' || params === null || !('data' in params)) return '';
+            const rawData = params.data;
+            if (typeof rawData !== 'object' || rawData === null || !('value' in rawData)) {
+              return '';
+            }
+            const d = rawData.value;
+            if (!Array.isArray(d) || d.length < 4) return '';
+            const p = Number(d[2]);
+            const t = Number(d[3]);
+            const post = postMap.get(p);
+            const pt = pointLookup.get(`${p}:${t}`);
+            if (!post) return '';
+            const probPct = ((post.probByTarget.get(t) ?? 0) * 100).toFixed(1);
+            const within1Pct = (post.withinOneProb * 100).toFixed(0);
+            const badge = t === post.modeTarget ? ' · <strong>Peak T*</strong>' : '';
+            const extra = pt
+              ? `<div>Joint <strong>${pt.jointP.toFixed(2)}</strong> · AI ${pt.pm.toFixed(1)} ±${pt.se.toFixed(1)} · ${pt.turns.toFixed(1)} turns</div><div style="color:#555;margin-top:2px">${pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction'}</div>`
+              : '';
+            return [
+              `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${t} pts${badge}</div>`,
+              `<div>Optimal probability: <strong>${probPct}%</strong> <span style="color:#555">(${within1Pct}% within ±1 pt of ${post.modeTarget})</span></div>`,
+              `<div>90% credible range: <strong>${post.ci90[0]}–${post.ci90[1]} pts</strong> (mean ${post.meanTarget.toFixed(1)}, SD ${post.sdTarget.toFixed(1)})</div>`,
+              extra,
+            ].join('');
+          },
+        },
+        xAxis: {
+          type: 'value',
+          name: 'Point target',
+          nameLocation: 'middle',
+          nameGap: 24,
+          min: minT,
+          max: maxT,
+          minInterval: 1,
+          axisLine: { lineStyle: { color: '#cbd2d6' } },
+          splitLine: { lineStyle: { color: '#eef1f2' } },
+          axisLabel: { color: '#556066', fontSize: 11 },
+        },
+        yAxis: isRidgeline
+          ? {
+              type: 'value',
+              min: 0,
+              max: 4 * laneStep + globalPeak * 1.15,
+              interval: laneStep,
+              axisLine: { show: false },
+              axisTick: { show: false },
+              splitLine: { lineStyle: { color: '#e2e6e8' } },
+              axisLabel: {
+                color: '#20262a',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 11,
+                fontWeight: 600,
+                formatter: (val: number) => {
+                  const laneIdx = Math.round(val / laneStep);
+                  const p = 6 - laneIdx;
+                  return p >= 2 && p <= 6 && Math.abs(val - laneIdx * laneStep) < 0.5
+                    ? `${p}P`
+                    : '';
+                },
+              },
+            }
+          : {
+              type: 'value',
+              name: meta.axisLabel,
+              nameTextStyle: { color: '#556066', fontSize: 11, align: 'left' },
+              min: 0,
+              max: Math.ceil((globalPeak * 1.18) / 5) * 5,
+              axisLine: { show: false },
+              splitLine: { lineStyle: { color: '#eef1f2' } },
+              axisLabel: {
+                color: '#556066',
+                fontSize: 11,
+                formatter: (val: number) => `${Math.round(val)}%`,
+              },
+            },
+        series: bellSeries,
+      };
     }
 
     const series = PLAYERS.map((p) => {
@@ -325,6 +484,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   });
 
   function handlePointClick(params: ECElementEvent) {
+    if (!props.onChangeTarget) return;
     const d = params.data;
     if (typeof d !== 'object' || d === null || !('value' in d)) return;
     const val = d.value;
@@ -341,12 +501,20 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       <section
         id="tuner-target-curves"
         class="plate"
-        aria-label="Per-player-count point target curves"
+        aria-label="Per-player-count point target confidence and response curves"
       >
         <PlateHeader
-          number={props.plateNumber ?? '#01'}
-          title="Point target response curves by player count (2P–6P)"
-          caption="Solid markers = measured games · hollow = predicted · large dot = optimal T* · stepping any player count updates the dossier above live"
+          number={props.plateNumber ?? '#02'}
+          title={
+            metric() === 'confidence'
+              ? 'Optimal point-target confidence by player count (2P–6P)'
+              : 'Point target response curves by player count (2P–6P)'
+          }
+          caption={
+            metric() === 'confidence'
+              ? 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain (click Test on GPU below)'
+              : 'Solid markers = measured games · hollow = predicted · large dot = optimal T* · stepping any player count updates the dossier live'
+          }
           controls={
             <For each={METRIC_OPTIONS}>
               {(opt) => (
@@ -382,11 +550,11 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     <span class={`mono ${styles.vecVal}`}>
                       {monotonicDiffers() ? opt().monotonic.join(' / ') : 'Matches optimal'}
                     </span>
-                    <Show when={monotonicDiffers()}>
+                    <Show when={monotonicDiffers() && props.onApplyMonotonic}>
                       <button
                         type="button"
                         class="btn"
-                        onClick={() => props.onApplyMonotonic()}
+                        onClick={() => props.onApplyMonotonic?.()}
                         title="Apply the highest-scoring monotonic rulebook target schedule (either non-increasing or non-decreasing)"
                       >
                         Apply monotonic
@@ -410,7 +578,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
               </span>
             </Show>
 
-            <Show when={hasAnyOverride()}>
+            <Show when={hasAnyOverride() && props.onResetOverrides}>
               <div class={styles.overrideBanner}>
                 <span class="mono">
                   Override active
@@ -423,7 +591,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     )
                   </Show>
                 </span>
-                <button type="button" class="btn" onClick={() => props.onResetOverrides()}>
+                <button type="button" class="btn" onClick={() => props.onResetOverrides?.()}>
                   Reset to T*
                 </button>
               </div>
@@ -431,20 +599,54 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
           </div>
 
           <div class={styles.chartWrap}>
-            <div class={styles.legendRow} aria-label="Player count line legend">
-              <For each={PLAYERS}>
-                {(p) => (
-                  <span class={styles.legendItem}>
-                    <i class={styles.legendLine} style={{ background: CURVE_COLORS[p] }} />
-                    <span class="mono">{p}P</span>
-                  </span>
-                )}
-              </For>
+            <div class={styles.legendBar}>
+              <div class={styles.legendRow} aria-label="Player count line legend">
+                <For each={PLAYERS}>
+                  {(p) => {
+                    const post = () => posteriors().get(p);
+                    return (
+                      <span class={styles.legendItem}>
+                        <i class={styles.legendLine} style={{ background: CURVE_COLORS[p] }} />
+                        <span class="mono">
+                          <strong>{p}P</strong>
+                          <Show when={post()}>
+                            {(po) => (
+                              <span class={styles.legendCi}>
+                                {' '}
+                                ({po().ci90[0]}–{po().ci90[1]})
+                              </span>
+                            )}
+                          </Show>
+                        </span>
+                      </span>
+                    );
+                  }}
+                </For>
+              </div>
+
+              <Show when={metric() === 'confidence'}>
+                <div class={styles.layoutToggle} role="group" aria-label="Bell curve layout">
+                  <button
+                    type="button"
+                    class={cx(styles.layoutBtn, bellLayout() === 'overlaid' && styles.layoutBtnOn)}
+                    onClick={() => setBellLayout('overlaid')}
+                  >
+                    Overlaid
+                  </button>
+                  <button
+                    type="button"
+                    class={cx(styles.layoutBtn, bellLayout() === 'ridgeline' && styles.layoutBtnOn)}
+                    onClick={() => setBellLayout('ridgeline')}
+                  >
+                    Stacked lanes
+                  </button>
+                </div>
+              </Show>
             </div>
             <EChart
               option={chartOption()}
-              height="300px"
-              ariaLabel="Point target response curves across 2 to 6 players"
+              height={metric() === 'confidence' && bellLayout() === 'ridgeline' ? '360px' : '300px'}
+              ariaLabel="Point target confidence bell curves and response curves across 2 to 6 players"
               onPointClick={handlePointClick}
             />
           </div>
@@ -454,6 +656,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
               {(p, pIdx) => {
                 const pts = () => byPlayer().get(p) ?? [];
                 const optPt = () => optPointByPlayer().get(p) ?? null;
+                const post = () => posteriors().get(p) ?? null;
                 const curT = () => inspectedTargetByPlayer().get(p) ?? optPt()?.target ?? 18;
                 const curPt = () => pts().find((pt) => pt.target === curT()) ?? optPt();
                 const isAtMin = () => {
@@ -498,27 +701,32 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                       </div>
                     </div>
 
-                    <div class={styles.stepper}>
-                      <button
-                        type="button"
-                        class={styles.stepBtn}
-                        disabled={isAtMin()}
-                        onClick={() => stepPlayerTarget(p, -1)}
-                        aria-label={`Decrease ${p}P target`}
-                      >
-                        −
-                      </button>
-                      <span class={`mono ${styles.stepVal}`}>{curT()} pts</span>
-                      <button
-                        type="button"
-                        class={styles.stepBtn}
-                        disabled={isAtMax()}
-                        onClick={() => stepPlayerTarget(p, 1)}
-                        aria-label={`Increase ${p}P target`}
-                      >
-                        +
-                      </button>
-                    </div>
+                    <Show
+                      when={props.onChangeTarget}
+                      fallback={<div class={`mono ${styles.staticVal}`}>{curT()} pts</div>}
+                    >
+                      <div class={styles.stepper}>
+                        <button
+                          type="button"
+                          class={styles.stepBtn}
+                          disabled={isAtMin()}
+                          onClick={() => stepPlayerTarget(p, -1)}
+                          aria-label={`Decrease ${p}P target`}
+                        >
+                          −
+                        </button>
+                        <span class={`mono ${styles.stepVal}`}>{curT()} pts</span>
+                        <button
+                          type="button"
+                          class={styles.stepBtn}
+                          disabled={isAtMax()}
+                          onClick={() => stepPlayerTarget(p, 1)}
+                          aria-label={`Increase ${p}P target`}
+                        >
+                          +
+                        </button>
+                      </div>
+                    </Show>
 
                     <Show when={curPt()}>
                       {(pt) => {
@@ -528,6 +736,32 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                         return (
                           <>
                             <dl class={styles.statList}>
+                              <Show when={post()}>
+                                {(po) => (
+                                  <div class={styles.statRow}>
+                                    <dt title="90% credible range for the optimal point target and probability within ±1 pt">
+                                      90% Target
+                                    </dt>
+                                    <dd class="mono">
+                                      <Show when={po().confidenceLevel === 'low'}>
+                                        <span
+                                          class="low-conf-mark"
+                                          title="Wide target posterior — low confidence in exact point total"
+                                          aria-label="Low confidence"
+                                        >
+                                          ◌
+                                        </span>{' '}
+                                      </Show>
+                                      <strong>
+                                        {po().ci90[0]}–{po().ci90[1]}
+                                      </strong>{' '}
+                                      <span class={styles.rangeHint}>
+                                        ({(po().withinOneProb * 100).toFixed(0)}% ±1)
+                                      </span>
+                                    </dd>
+                                  </div>
+                                )}
+                              </Show>
                               <div class={styles.statRow}>
                                 <dt>Joint</dt>
                                 <dd class="mono">
@@ -560,12 +794,6 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                     {' '}
                                     <span class="delta-flat">{formatSigned(dTurns(), 1)}</span>
                                   </Show>
-                                </dd>
-                              </div>
-                              <div class={styles.statRow}>
-                                <dt>SD / Pass</dt>
-                                <dd class="mono">
-                                  {pt().sdPct.toFixed(1)}% · {(pt().pOk * 100).toFixed(0)}%
                                 </dd>
                               </div>
                               <div class={styles.statRow}>

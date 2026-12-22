@@ -47,12 +47,48 @@
   gap: 6px;
 }
 
+.legendBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .legendRow {
   display: flex;
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
   padding-inline: 6px;
+}
+
+.legendCi {
+  color: var(--ink-subtle);
+  font-size: 10.5px;
+}
+
+.layoutToggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface-soft);
+}
+
+.layoutBtn {
+  border: 0;
+  background: transparent;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.layoutBtnOn {
+  background: var(--accent-select);
+  color: #ffffff;
+  font-weight: 600;
 }
 
 .legendItem {
@@ -151,6 +187,16 @@
   font-size: 12px;
   font-weight: 600;
   padding: 0 4px;
+}
+
+.staticVal {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 6px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
 }
 
 .statList {

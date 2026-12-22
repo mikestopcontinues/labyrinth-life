@@ -20,6 +20,7 @@ import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
+import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,
@@ -410,21 +411,32 @@ export default function FrontierPage() {
 
               <Show when={selectedRecord()}>
                 {(rec) => (
-                  <ConfigDossier
-                    record={rec()}
-                    baseline={baselineRecord()}
-                    detail={detailFor(rec().key)}
-                    baselineDetail={detailFor(baselineRecord()?.key)}
-                    exploreHref={paths.tuner({ key: rec().key, epoch: d().epoch })}
-                    wide
-                  />
+                  <>
+                    <ConfigDossier
+                      record={rec()}
+                      baseline={baselineRecord()}
+                      detail={detailFor(rec().key)}
+                      baselineDetail={detailFor(baselineRecord()?.key)}
+                      exploreHref={paths.tuner({ key: rec().key, epoch: d().epoch })}
+                      wide
+                    />
+                    <TargetCurvesPanel
+                      record={rec()}
+                      detail={detailFor(rec().key)}
+                      plateNumber="#02"
+                    />
+                  </>
                 )}
               </Show>
             </div>
 
             <section class="plate">
               <PlateHeader
-                number="#02"
+                number={
+                  selectedRecord() && detailFor(selectedRecord()!.key)?.targetCurves?.length
+                    ? '#03'
+                    : '#02'
+                }
                 title={`The ${activeFrontier().length} top trade-off rulesets (${boardLabel()})`}
                 caption="Best balance of AI playability and player appeal · click any row to inspect details"
               />
@@ -549,7 +561,11 @@ export default function FrontierPage() {
 
             <section class="plate">
               <PlateHeader
-                number="#03"
+                number={
+                  selectedRecord() && detailFor(selectedRecord()!.key)?.targetCurves?.length
+                    ? '#04'
+                    : '#03'
+                }
                 title="Sample-size adjustment separates sturdy 180-game winners from lucky spikes"
                 caption="Top local peaks (beating every tested single-rule swap on adjusted AI score)"
               />
