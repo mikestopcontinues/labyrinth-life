@@ -3345,13 +3345,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         };
 
-        // 2. Double-buffer pipelining: keep at least 1 pipelined batch running behind `curr_batch`
-        let can_pipeline_next = !stop_flag.load(Ordering::SeqCst)
+        // 2. Deep streaming ring pipelining: keep up to 3 pipelined batches (~3,000 games) queued
+        // behind `curr_batch` (~4,000 games total > 2,048 active fiber slots) so `StreamingQueue`
+        // NEVER runs dry and workers NEVER hit a tail-drain collapse (`2000 -> 1` fibers)!
+        let max_pipelined_ahead: usize = 3;
+        while !stop_flag.load(Ordering::SeqCst)
             && next_submit_id < cfg.max_iterations
             && (unlimited_games || total_games < cfg.max_games)
             && (plan.has_any_eligible
-                || has_pending_priority_requests(&priority_requests_path, &measured));
-        if can_pipeline_next && in_flight.is_empty() {
+                || has_pending_priority_requests(&priority_requests_path, &measured))
+            && in_flight.len() < max_pipelined_ahead
+        {
             let candidate_id = next_submit_id + 1;
             let priority_reqs = load_priority_requests(&priority_requests_path);
             let active_keys = collect_in_flight_keys(&in_flight, Some(&curr_batch.sem_keys));
@@ -3365,24 +3369,26 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &active_keys,
                 &priority_reqs,
             );
-            if !built_next.tasks.is_empty() {
-                next_submit_id = candidate_id;
-                eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
-                match eng.submit_batch(next_submit_id, &built_next.tasks) {
-                    Ok(pending_next) => {
-                        in_flight.push_back(InFlightBatch {
-                            batch_id: next_submit_id,
-                            summary: built_next.summary,
-                            sem_keys: built_next.sem_keys,
-                            pending: pending_next,
-                        });
-                    }
-                    Err(resp) => {
-                        eprintln!(
-                            "[rust-bayes-explore] Warning: pipelined batch #{next_submit_id} skipped: {}",
-                            resp.error.unwrap_or_default()
-                        );
-                    }
+            if built_next.tasks.is_empty() {
+                break;
+            }
+            next_submit_id = candidate_id;
+            eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
+            match eng.submit_batch(next_submit_id, &built_next.tasks) {
+                Ok(pending_next) => {
+                    in_flight.push_back(InFlightBatch {
+                        batch_id: next_submit_id,
+                        summary: built_next.summary,
+                        sem_keys: built_next.sem_keys,
+                        pending: pending_next,
+                    });
+                }
+                Err(resp) => {
+                    eprintln!(
+                        "[rust-bayes-explore] Warning: pipelined batch #{next_submit_id} skipped: {}",
+                        resp.error.unwrap_or_default()
+                    );
+                    break;
                 }
             }
         }

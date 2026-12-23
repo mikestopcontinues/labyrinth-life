@@ -1229,7 +1229,7 @@ const METAL_DISPATCH_MAX_T: usize = 65_536;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const METAL_IMMEDIATE_B: usize = 1024;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const METAL_OVERLAP_MIN_B: usize = 384;
+const METAL_OVERLAP_MIN_B: usize = 768;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const METAL_COALESCE_US: u64 = 650;
 

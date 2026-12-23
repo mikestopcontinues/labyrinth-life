@@ -904,7 +904,7 @@ kernel void gemm_f16_to_f32(
     }
 }
 
-// 1-simdgroup (32-thread) register-resident LayerNorm on dim=128 (ZERO TG memory, ZERO barriers, 1 global load!)
+// 4-simdgroup (128-thread, 4 rows/TG) register-resident LayerNorm on dim=128 (ZERO TG memory, ZERO barriers!)
 kernel void layernorm_128_f16_plain(
     device const half* x [[buffer(0)]],
     device const float* gamma [[buffer(1)]],
@@ -912,10 +912,13 @@ kernel void layernorm_128_f16_plain(
     device half* out [[buffer(3)]],
     constant LnParams& p [[buffer(4)]],
     uint tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
 ) {
-    if (tgid >= p.rows) return;
-    uint base4 = tgid * 32u + lane;
+    uint row = tgid * 4u + sg_id;
+    if (row >= p.rows) return;
+    uint lane = tid & 31u;
+    uint base4 = row * 32u + lane;
     float4 v = float4(((device const half4*)x)[base4]);
     float mean = simd_sum(v.x + v.y + v.z + v.w) * (1.0f / 128.0f);
     float4 d = v - mean;
@@ -925,7 +928,7 @@ kernel void layernorm_128_f16_plain(
     ((device half4*)out)[base4] = to_half4_sat(d * inv_std * g + b);
 }
 
-// 1-simdgroup (32-thread) register-resident LayerNorm on dim=512 (4x float4/lane, ZERO TG memory, 1 global load!)
+// 4-simdgroup (128-thread, 4 rows/TG) register-resident LayerNorm on dim=512 (4x float4/lane, ZERO TG memory!)
 kernel void layernorm_512_f16_plain(
     device const half* x [[buffer(0)]],
     device const float* gamma [[buffer(1)]],
@@ -933,11 +936,14 @@ kernel void layernorm_512_f16_plain(
     device half* out [[buffer(3)]],
     constant LnParams& p [[buffer(4)]],
     uint tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
 ) {
-    if (tgid >= p.rows) return;
-    device const half4* x4 = (device const half4*)(x + tgid * 512u);
-    device half4* o4 = (device half4*)(out + tgid * 512u);
+    uint row = tgid * 4u + sg_id;
+    if (row >= p.rows) return;
+    uint lane = tid & 31u;
+    device const half4* x4 = (device const half4*)(x + row * 512u);
+    device half4* o4 = (device half4*)(out + row * 512u);
     device const float4* g4 = (device const float4*)gamma;
     device const float4* b4 = (device const float4*)beta;
 
@@ -967,11 +973,14 @@ kernel void layernorm_512_f16_gelu(
     device half* out [[buffer(3)]],
     constant LnParams& p [[buffer(4)]],
     uint tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
 ) {
-    if (tgid >= p.rows) return;
-    device const half4* x4 = (device const half4*)(x + tgid * 512u);
-    device half4* o4 = (device half4*)(out + tgid * 512u);
+    uint row = tgid * 4u + sg_id;
+    if (row >= p.rows) return;
+    uint lane = tid & 31u;
+    device const half4* x4 = (device const half4*)(x + row * 512u);
+    device half4* o4 = (device half4*)(out + row * 512u);
     device const float4* g4 = (device const float4*)gamma;
     device const float4* b4 = (device const float4*)beta;
 
@@ -994,8 +1003,8 @@ kernel void layernorm_512_f16_gelu(
     o4[lane + 96u] = to_half4_sat(fast_gelu4(d3 * inv_std * g4[lane + 96u] + b4[lane + 96u]));
 }
 
-// 1-simdgroup fused ResBlock ln2 + FiLM(1 + gamma, beta) + GELU in-place on [B, 512]
-// Reads deduplicated `all_film` [U, 6144] at `rule_owner[tgid] * 6144 + blk_idx * 1024` (L1/L2 cached!).
+// 4-simdgroup fused ResBlock ln2 + FiLM(1 + gamma, beta) + GELU in-place on [B, 512]
+// Reads deduplicated `all_film` [U, 6144] at `rule_owner[row] * 6144 + blk_idx * 1024` (L1/L2 cached!).
 kernel void layernorm_512_film_gelu_f16(
     device half* s2 [[buffer(0)]],
     device const float* gamma [[buffer(1)]],
@@ -1004,11 +1013,14 @@ kernel void layernorm_512_film_gelu_f16(
     device const uint* rule_owner [[buffer(4)]],
     constant LnParams& p [[buffer(5)]],
     uint tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
 ) {
-    if (tgid >= p.rows) return;
-    device half4* s4 = (device half4*)(s2 + tgid * 512u);
-    uint fbase = rule_owner[tgid] * 6144u + p.blk_idx * 1024u;
+    uint row = tgid * 4u + sg_id;
+    if (row >= p.rows) return;
+    uint lane = tid & 31u;
+    device half4* s4 = (device half4*)(s2 + row * 512u);
+    uint fbase = rule_owner[row] * 6144u + p.blk_idx * 1024u;
     device const half4* fg4 = (device const half4*)(all_film + fbase);
     device const half4* fb4 = (device const half4*)(all_film + fbase + 512u);
     device const float4* g4 = (device const float4*)gamma;
@@ -1038,7 +1050,7 @@ kernel void layernorm_512_film_gelu_f16(
     s4[lane + 96u] = to_half4_sat(fast_gelu4(y3 * (1.0f + float4(fg4[lane + 96u])) + float4(fb4[lane + 96u])));
 }
 
-// 1-simdgroup 2-in-1 fused kernel on packed tokens [T, 128]:
+// 4-simdgroup (128-thread, 4 rows/TG) 2-in-1 fused kernel on packed tokens [T, 128]:
 //   1. tokens[t]    = GELU(act_ln1(tokens[t]) + s_proj[owner[t]])
 //   2. ln_tokens[t] = attn_ln(tokens[t])   (directly from FP32 registers, skipping a full [T,128] read + launch!)
 kernel void act_ln1_add_state_gelu_and_attn_ln_f16(
@@ -1052,16 +1064,19 @@ kernel void act_ln1_add_state_gelu_and_attn_ln_f16(
     device const uint* tok_owner [[buffer(7)]],
     constant FusedActLnParams& p [[buffer(8)]],
     uint tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg_id [[simdgroup_index_in_threadgroup]]
 ) {
-    if (tgid >= p.rows) return;
-    uint base4 = tgid * 32u + lane;
+    uint row = tgid * 4u + sg_id;
+    if (row >= p.rows) return;
+    uint lane = tid & 31u;
+    uint base4 = row * 32u + lane;
     float4 v = float4(((device const half4*)tokens)[base4]);
     float mean1 = simd_sum(v.x + v.y + v.z + v.w) * (1.0f / 128.0f);
     float4 d1 = v - mean1;
     float inv_std1 = rsqrt(simd_sum(dot(d1, d1)) * (1.0f / 128.0f) + p.eps1);
 
-    uint owner = tok_owner[tgid];
+    uint owner = tok_owner[row];
     float4 sp = float4(((device const half4*)s_proj)[owner * 32u + lane]);
     float4 y1 = d1 * inv_std1 * ((device const float4*)g1)[lane] + ((device const float4*)b1)[lane];
     float4 tok = fast_gelu4(y1 + sp);
@@ -1413,7 +1428,10 @@ fn alloc_shared_buf(
 ) -> Retained<ProtocolObject<dyn MTLBuffer>> {
     let aligned = bytes.max(64);
     device
-        .newBufferWithLength_options(aligned, MTLResourceOptions::StorageModeShared)
+        .newBufferWithLength_options(
+            aligned,
+            MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked,
+        )
         .expect("allocate Metal shared buffer")
 }
 
@@ -1423,7 +1441,10 @@ fn alloc_private_buf(
 ) -> Retained<ProtocolObject<dyn MTLBuffer>> {
     let aligned = bytes.max(64);
     device
-        .newBufferWithLength_options(aligned, MTLResourceOptions::StorageModePrivate)
+        .newBufferWithLength_options(
+            aligned,
+            MTLResourceOptions::StorageModePrivate | MTLResourceOptions::HazardTrackingModeUntracked,
+        )
         .expect("allocate Metal private buffer")
 }
 
@@ -1645,7 +1666,7 @@ pub struct MetalFastNetEngine {
 }
 
 const SMALL_M_GEMM_THRESH: usize = 256;
-const LARGE_M_GEMM_THRESH: usize = 896;
+const LARGE_M_GEMM_THRESH: usize = 512;
 
 #[inline]
 fn hash_rule_f16(rule: &[u16]) -> u64 {
@@ -2187,12 +2208,12 @@ impl MetalFastNetEngine {
         };
         set_params(enc, &params, 4);
         let tg = MTLSize {
-            width: rows,
+            width: rows.div_ceil(4),
             height: 1,
             depth: 1,
         };
         let tptg = MTLSize {
-            width: 32,
+            width: 128,
             height: 1,
             depth: 1,
         };
@@ -2511,12 +2532,12 @@ impl MetalFastNetEngine {
                     );
                     enc.dispatchThreadgroups_threadsPerThreadgroup(
                         MTLSize {
-                            width: b,
+                            width: b.div_ceil(4),
                             height: 1,
                             depth: 1,
                         },
                         MTLSize {
-                            width: 32,
+                            width: 128,
                             height: 1,
                             depth: 1,
                         },
@@ -2590,12 +2611,12 @@ impl MetalFastNetEngine {
                 );
                 enc.dispatchThreadgroups_threadsPerThreadgroup(
                     MTLSize {
-                        width: t_total,
+                        width: t_total.div_ceil(4),
                         height: 1,
                         depth: 1,
                     },
                     MTLSize {
-                        width: 32,
+                        width: 128,
                         height: 1,
                         depth: 1,
                     },
