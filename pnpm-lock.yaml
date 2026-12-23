@@ -157,6 +157,9 @@ importers:
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@5.0.4)
+      '@kobalte/core':
+        specifier: ^2.1.1
+        version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
       '@labyrinth-life/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -166,6 +169,9 @@ importers:
       '@libsql/client':
         specifier: 0.15.0
         version: 0.15.0
+      '@lucide/solid':
+        specifier: ^1.94.0
+        version: 1.94.0(solid-js@2.0.6)
       '@solidjs/router':
         specifier: 2.0.1
         version: 2.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
@@ -178,6 +184,9 @@ importers:
       solid-js:
         specifier: 2.0.6
         version: 2.0.6
+      tsx:
+        specifier: 4.19.3
+        version: 4.19.3
       valibot:
         specifier: 1.6.0
         version: 1.6.0(typescript@7.1.2)
@@ -188,9 +197,6 @@ importers:
       '@types/node':
         specifier: 22.13.10
         version: 22.13.10
-      tsx:
-        specifier: 4.19.3
-        version: 4.19.3
       typescript:
         specifier: 7.1.2
         version: 7.1.2

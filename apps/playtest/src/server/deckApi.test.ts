@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { describe, expect, test } from 'vitest';
 import { createDeckApiApp } from './deckApi';
@@ -6,11 +9,15 @@ import { createSqlitePlaytestDeckRepository } from './deckStore';
 describe('playtest Hono deck API', () => {
   test('generates, persists, recalls, and lists canonical decks via SQLite', async () => {
     const repo = createSqlitePlaytestDeckRepository(':memory:');
-    const app = createDeckApiApp(repo);
+    const app = createDeckApiApp(repo, { version: '1.0.0', commit: 'abc1234' });
 
     const healthRes = await app.request('/api/health');
     expect(healthRes.status).toBe(200);
-    await expect(healthRes.json()).resolves.toEqual({ ok: true });
+    await expect(healthRes.json()).resolves.toEqual({
+      ok: true,
+      version: '1.0.0',
+      commit: 'abc1234',
+    });
 
     const initialListRes = await app.request('/api/decks');
     expect(initialListRes.status).toBe(200);
@@ -71,5 +78,42 @@ describe('playtest Hono deck API', () => {
     const body = (await res.json()) as { seed: string; cards: unknown[] };
     expect(body.seed).toBe('rebuilt-seed');
     expect(body.cards).toHaveLength(120);
+  });
+
+  test('serves built SPA static files, immutable asset headers, and SPA route fallbacks when staticDir is configured', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lablife-static-'));
+    try {
+      mkdirSync(path.join(dir, 'assets'), { recursive: true });
+      mkdirSync(path.join(dir, 'models'), { recursive: true });
+      writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html><body>SPA</body></html>');
+      writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log("ok");');
+      writeFileSync(path.join(dir, 'models', 'test.laz'), 'laz');
+
+      const repo = createSqlitePlaytestDeckRepository(':memory:');
+      const app = createDeckApiApp(repo, { staticDir: dir, version: '2.0.0', commit: 'deadbeef' });
+
+      const rootRes = await app.request('/');
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers.get('cache-control')).toBe('no-cache');
+      await expect(rootRes.text()).resolves.toContain('SPA');
+
+      const spaRouteRes = await app.request('/settings?players=4');
+      expect(spaRouteRes.status).toBe(200);
+      expect(spaRouteRes.headers.get('cache-control')).toBe('no-cache');
+      await expect(spaRouteRes.text()).resolves.toContain('SPA');
+
+      const assetRes = await app.request('/assets/app.js');
+      expect(assetRes.status).toBe(200);
+      expect(assetRes.headers.get('cache-control')).toContain('immutable');
+
+      const modelRes = await app.request('/models/test.laz');
+      expect(modelRes.status).toBe(200);
+      expect(modelRes.headers.get('cache-control')).toContain('immutable');
+
+      const missingApiRes = await app.request('/api/does-not-exist');
+      expect(missingApiRes.status).toBe(404);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

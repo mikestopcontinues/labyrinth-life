@@ -105,6 +105,11 @@ export const createSqlitePlaytestDeckRepository = (
     });
     const activeClient = client;
     readyPromise ??= (async () => {
+      if (typeof dbUrlOrClient === 'string' && dbUrlOrClient.startsWith('file:')) {
+        await activeClient.execute(`PRAGMA journal_mode = WAL`);
+        await activeClient.execute(`PRAGMA synchronous = NORMAL`);
+        await activeClient.execute(`PRAGMA busy_timeout = 5000`);
+      }
       const info = await activeClient.execute(`PRAGMA table_info(engine_deck)`);
       if (info.rows.length > 0) {
         const cols = new Set(info.rows.map((row) => v.parse(pragmaColumnSchema, row).name));
