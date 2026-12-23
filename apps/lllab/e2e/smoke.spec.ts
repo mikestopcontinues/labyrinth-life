@@ -286,6 +286,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(page.getByRole('button', { name: /Rounded corners/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Balanced line weight/i })).toHaveCount(0);
   await expect(page.getByText(/Color-Vision & Silhouette Orthogonality/)).toHaveCount(0);
+  await expect(page.locator('button[aria-label*="option #"][aria-pressed="true"]')).toHaveCount(1);
 
   // Top-level Reports dropdown includes Rules & Audience reports (hiding superseded drafts)
   await visitHop('/reports');

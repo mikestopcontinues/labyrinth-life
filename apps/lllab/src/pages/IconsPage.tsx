@@ -226,8 +226,15 @@ export default function IconsPage() {
     setSelectedByPower((prev) => ({ ...prev, [cand.power]: cand.id }));
   }
 
+  const productionDefaultIds = createMemo<Record<string, string>>(() => ({
+    ...mikeWorking(),
+    deviance: 'deviance__carbon_baseline__00',
+  }));
+
   const activeCandidates = createMemo(() => candidatesByPower().get(activePower()) ?? []);
-  const activeSelectedId = createMemo(() => selectedByPower()[activePower()] ?? null);
+  const activeSelectedId = createMemo(
+    () => selectedByPower()[activePower()] ?? productionDefaultIds()[activePower()] ?? null,
+  );
   const activeMeta = createMemo(() => CANONICAL_POWER_META[activePower()]);
 
   const exportPayload = createMemo(() => {
@@ -380,7 +387,8 @@ export default function IconsPage() {
                   <button
                     type="button"
                     class={cx(styles.candCard, isSel() && styles.isSel)}
-                    aria-label={`${cand.power} option #${cand.rankWithinPower}, score ${cand.totalScore100.toFixed(1)}`}
+                    aria-pressed={isSel() ? 'true' : 'false'}
+                    aria-label={`${cand.power} option #${cand.rankWithinPower}, score ${cand.totalScore100.toFixed(1)}${isSel() ? ', selected' : ''}`}
                     onClick={() => pickCandidate(cand)}
                   >
                     <div class={`${styles.candTop} mono`}>
