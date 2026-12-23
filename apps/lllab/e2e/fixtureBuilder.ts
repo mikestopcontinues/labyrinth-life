@@ -1,0 +1,852 @@
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_SWEEP_CONFIG } from '../src/lib/domain/sweep';
+
+const e2eDir = path.dirname(fileURLToPath(import.meta.url));
+export const E2E_APP_DIR = path.resolve(e2eDir, '..');
+export const E2E_DATA_DIR = path.join(E2E_APP_DIR, '.e2e-data');
+
+const REAL_AUDIENCE_DIR = path.join(
+  os.homedir(),
+  '.gemini',
+  'antigravity',
+  'brain',
+  '6d3e3685-3aa0-4c5d-b96a-86835ff47971',
+  'lllab-data',
+  'audience',
+);
+
+const MUTABLE_USER_FILES = new Set([
+  'human-role-ratings.json',
+  'human-role-ratings.bak.json',
+  'user-role-selections-live.json',
+  'user-role-selections-live.bak.json',
+  'lllab-jobs.sqlite',
+  'lllab-jobs.sqlite-wal',
+  'lllab-jobs.sqlite-shm',
+]);
+
+interface FixtureConfigSpec {
+  readonly key: string;
+  readonly id: string;
+  readonly label: string;
+  readonly tags: readonly string[];
+  readonly board: string;
+  readonly turnOrder: string;
+  readonly hazards: string;
+  readonly voidRule: string;
+  readonly hazardMove: string;
+  readonly luck: string;
+  readonly sanctuarySlot: string;
+  readonly sanctuaryMode: string;
+  readonly command: string;
+  readonly knowHowOverride: string;
+  readonly deckExhaustion: string;
+  readonly moveSteps: string;
+  readonly powerUse: string;
+  readonly freshHex: string;
+  readonly goalSwap: string;
+  readonly rulesWeight: number;
+  readonly eb246: number;
+  readonly eb5: number;
+  readonly rawAi: number;
+  readonly coalition: number;
+  readonly jointScore: number;
+  readonly jointScore5p: number;
+  readonly avgN: number;
+  readonly pareto: boolean;
+  readonly optimalTargets: readonly [number, number, number, number, number];
+}
+
+export const FIXTURE_KEYS = {
+  globalBest:
+    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+  bestAi:
+    'pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|7|optional|once-per-turn|blind-top|opt',
+  bestBgg:
+    'pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|mandatory|off|draw2-pick1|opt',
+  neighborMoveFirst:
+    'open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+  neighborMoveSteps7:
+    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||7|optional|once-per-turn|crossroads3|opt',
+  neighborStopHit:
+    'open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+  pm0Config:
+    'pm0|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|opt',
+  highSampleOpen:
+    'open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+  unmeasuredV10:
+    'pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack4||reshuffle|5|optional|exclude-turn-start|crossroads3|opt',
+} as const;
+
+const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
+  {
+    key: FIXTURE_KEYS.globalBest,
+    id: 'e2e-open-best',
+    label: 'Open · choice · physical-only · optional-swap · hijack3 · T* 34/28/24/21/19',
+    tags: ['v9', 'W3'],
+    board: 'open',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'ricochet',
+    luck: 'draw3-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '6',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'crossroads3',
+    rulesWeight: 6,
+    eb246: 88.4,
+    eb5: 89.2,
+    rawAi: 89.5,
+    coalition: 7.72,
+    jointScore: 91.1,
+    jointScore5p: 91.75,
+    avgN: 8,
+    pareto: true,
+    optimalTargets: [34, 28, 24, 21, 19],
+  },
+  {
+    key: FIXTURE_KEYS.bestAi,
+    id: 'e2e-pm18-ai',
+    label: 'PM18 · play-then-move · physical-only · auto-replace · canon3 · T* 32/26/22/20/18',
+    tags: ['v9'],
+    board: 'pm18',
+    turnOrder: 'play-then-move',
+    hazards: 'physical-only',
+    voidRule: 'auto-replace',
+    hazardMove: 'stop',
+    luck: 'top-deck-power',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'canon3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: 'no-reshuffle-sd',
+    moveSteps: '7',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'blind-top',
+    rulesWeight: 5,
+    eb246: 90.4,
+    eb5: 90.1,
+    rawAi: 90.8,
+    coalition: 7.56,
+    jointScore: 90.7,
+    jointScore5p: 90.6,
+    avgN: 24,
+    pareto: true,
+    optimalTargets: [32, 26, 22, 20, 18],
+  },
+  {
+    key: FIXTURE_KEYS.bestBgg,
+    id: 'e2e-pm9-bgg',
+    label: 'PM9 · choice · physical-only · optional-swap · canon3 · T* 28/24/21/18/16',
+    tags: ['v9'],
+    board: 'pm9',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'stop',
+    luck: 'draw2-keep3',
+    sanctuarySlot: 'know-how',
+    sanctuaryMode: 'self-and-perim',
+    command: 'canon3',
+    knowHowOverride: '',
+    deckExhaustion: 'reshuffle',
+    moveSteps: '5',
+    powerUse: 'mandatory',
+    freshHex: 'off',
+    goalSwap: 'draw2-pick1',
+    rulesWeight: 4,
+    eb246: 83.2,
+    eb5: 84.1,
+    rawAi: 84.0,
+    coalition: 7.82,
+    jointScore: 88.9,
+    jointScore5p: 89.6,
+    avgN: 36,
+    pareto: true,
+    optimalTargets: [28, 24, 21, 18, 16],
+  },
+  {
+    key: FIXTURE_KEYS.neighborMoveFirst,
+    id: 'e2e-open-mf',
+    label: 'Open · move-first · physical-only · optional-swap · hijack3 · T* 32/26/22/20/18',
+    tags: ['v9'],
+    board: 'open',
+    turnOrder: 'move-first',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'ricochet',
+    luck: 'draw3-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '6',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'crossroads3',
+    rulesWeight: 5,
+    eb246: 85.1,
+    eb5: 85.6,
+    rawAi: 86.0,
+    coalition: 7.64,
+    jointScore: 88.6,
+    jointScore5p: 89.0,
+    avgN: 12,
+    pareto: false,
+    optimalTargets: [32, 26, 22, 20, 18],
+  },
+  {
+    key: FIXTURE_KEYS.neighborMoveSteps7,
+    id: 'e2e-open-ms7',
+    label: 'Open · choice · physical-only · optional-swap · 7 steps · T* 36/30/25/22/20',
+    tags: ['v9'],
+    board: 'open',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'ricochet',
+    luck: 'draw3-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '7',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'crossroads3',
+    rulesWeight: 6,
+    eb246: 87.2,
+    eb5: 87.8,
+    rawAi: 88.1,
+    coalition: 7.68,
+    jointScore: 90.1,
+    jointScore5p: 90.5,
+    avgN: 12,
+    pareto: false,
+    optimalTargets: [36, 30, 25, 22, 20],
+  },
+  {
+    key: FIXTURE_KEYS.neighborStopHit,
+    id: 'e2e-open-stop',
+    label: 'Open · choice · physical-only · optional-swap · stop · T* 33/27/23/20/18',
+    tags: ['v9'],
+    board: 'open',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'stop',
+    luck: 'draw3-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '6',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'crossroads3',
+    rulesWeight: 5,
+    eb246: 86.4,
+    eb5: 86.9,
+    rawAi: 87.0,
+    coalition: 7.75,
+    jointScore: 90.3,
+    jointScore5p: 90.7,
+    avgN: 24,
+    pareto: true,
+    optimalTargets: [33, 27, 23, 20, 18],
+  },
+  {
+    key: FIXTURE_KEYS.pm0Config,
+    id: 'e2e-pm0-base',
+    label: 'PM0 · choice · physical-only · optional-swap · hijack3 · T* 26/22/19/17/15',
+    tags: ['v9'],
+    board: 'pm0',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'ricochet',
+    luck: 'draw3-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '5',
+    powerUse: 'mandatory',
+    freshHex: 'off',
+    goalSwap: 'blind-top',
+    rulesWeight: 4,
+    eb246: 82.0,
+    eb5: 82.4,
+    rawAi: 82.8,
+    coalition: 7.51,
+    jointScore: 85.7,
+    jointScore5p: 86.0,
+    avgN: 20,
+    pareto: true,
+    optimalTargets: [26, 22, 19, 17, 15],
+  },
+  {
+    key: FIXTURE_KEYS.highSampleOpen,
+    id: 'e2e-open-d2k3',
+    label: 'Open · choice · physical-only · optional-swap · draw2-keep3 · T* 34/28/24/21/19',
+    tags: ['v9'],
+    board: 'open',
+    turnOrder: 'choice',
+    hazards: 'physical-only',
+    voidRule: 'optional-swap',
+    hazardMove: 'ricochet',
+    luck: 'draw2-keep3',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    command: 'hijack3',
+    knowHowOverride: 'remove-only',
+    deckExhaustion: '',
+    moveSteps: '6',
+    powerUse: 'optional',
+    freshHex: 'once-per-turn',
+    goalSwap: 'crossroads3',
+    rulesWeight: 6,
+    eb246: 87.8,
+    eb5: 88.2,
+    rawAi: 88.4,
+    coalition: 7.69,
+    jointScore: 90.4,
+    jointScore5p: 90.8,
+    avgN: 48,
+    pareto: true,
+    optimalTargets: [34, 28, 24, 21, 19],
+  },
+];
+
+const SURROGATE_METRICS: readonly { metric: string; grandMean: number; tau2: number }[] = [
+  { metric: 'exp_minus_clb', grandMean: 0.24, tau2: 0.004 },
+  { metric: 'clb_minus_pol', grandMean: 0.21, tau2: 0.004 },
+  { metric: 'kl', grandMean: 0.35, tau2: 0.01 },
+  { metric: 'q_spread', grandMean: 0.19, tau2: 0.005 },
+  { metric: 'turns', grandMean: 39.5, tau2: 12.0 },
+  { metric: 'p95', grandMean: 52.0, tau2: 18.0 },
+  { metric: 'cv', grandMean: 0.16, tau2: 0.003 },
+  { metric: 'sd_plus_draw', grandMean: 0.012, tau2: 0.0004 },
+  { metric: 'late_lc', grandMean: 0.26, tau2: 0.004 },
+  { metric: 'close_2nd', grandMean: 0.58, tau2: 0.01 },
+  { metric: 'mid_lift', grandMean: 0.15, tau2: 0.004 },
+  { metric: 'ru_margin', grandMean: 2.1, tau2: 0.4 },
+  { metric: 'unclamp_loss', grandMean: 0.11, tau2: 0.002 },
+  { metric: 'scoring_rate', grandMean: 0.42, tau2: 0.005 },
+  { metric: 'seat_skew_excess', grandMean: 0.025, tau2: 0.0005 },
+  { metric: 'min_hp', grandMean: 0.08, tau2: 0.001 },
+  { metric: 'max_fizzle', grandMean: 0.04, tau2: 0.001 },
+  { metric: 'bt_spread', grandMean: 0.55, tau2: 0.01 },
+  { metric: 'void_live', grandMean: 0.18, tau2: 0.004 },
+  { metric: 'ded', grandMean: 0.04, tau2: 0.001 },
+  { metric: 'dead_ends', grandMean: 1.4, tau2: 0.2 },
+  { metric: 'voids', grandMean: 1.8, tau2: 0.2 },
+];
+
+function packF32(values: readonly number[]): Uint8Array {
+  const f32 = new Float32Array(values);
+  return new Uint8Array(f32.buffer.slice(0));
+}
+
+function buildFixtureSqlite(dbPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    CREATE TABLE configs (
+      key TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      board TEXT NOT NULL,
+      turn_order TEXT NOT NULL,
+      hazards TEXT NOT NULL,
+      void_rule TEXT NOT NULL,
+      hazard_move TEXT NOT NULL,
+      luck TEXT NOT NULL,
+      sanctuary_slot TEXT NOT NULL,
+      sanctuary_mode TEXT NOT NULL,
+      know_how_override TEXT NOT NULL,
+      command TEXT NOT NULL,
+      deck_exhaustion TEXT NOT NULL,
+      target_seg TEXT NOT NULL,
+      source TEXT NOT NULL,
+      coherent INTEGER NOT NULL,
+      ok_all INTEGER NOT NULL,
+      joint_pareto_std INTEGER NOT NULL,
+      avg_n INTEGER NOT NULL,
+      eb246 REAL NOT NULL,
+      eb5 REAL NOT NULL,
+      raw_ai REAL NOT NULL,
+      coalition REAL NOT NULL,
+      joint_score REAL NOT NULL,
+      joint_score_5p REAL NOT NULL,
+      loss_pct REAL NOT NULL,
+      ded REAL NOT NULL,
+      teach_min REAL NOT NULL,
+      acq_score REAL NOT NULL,
+      batch_seq INTEGER NOT NULL,
+      tags_json TEXT NOT NULL,
+      axes_json TEXT NOT NULL,
+      ai_json TEXT NOT NULL,
+      audience_summary_json TEXT NOT NULL,
+      bayes_json TEXT NOT NULL,
+      detail_json TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE target_curves (
+      config_key TEXT NOT NULL,
+      players    INTEGER NOT NULL,
+      target     INTEGER NOT NULL,
+      n          INTEGER NOT NULL,
+      is_opt     INTEGER NOT NULL,
+      pm         REAL NOT NULL,
+      se         REAL NOT NULL,
+      ci90_lo    REAL NOT NULL,
+      ci90_hi    REAL NOT NULL,
+      turns      REAL NOT NULL,
+      p95        REAL NOT NULL,
+      sd_pct     REAL NOT NULL,
+      skill      REAL NOT NULL,
+      pacing     REAL NOT NULL,
+      arc        REAL NOT NULL,
+      fairness   REAL NOT NULL,
+      loss_pct   REAL NOT NULL,
+      p_ok       REAL NOT NULL,
+      bgg_delta  REAL NOT NULL,
+      joint_p    REAL NOT NULL,
+      PRIMARY KEY (config_key, players, target)
+    ) WITHOUT ROWID, STRICT;
+    CREATE TABLE surrogate_models (
+      players INTEGER NOT NULL,
+      metric TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      n_obs INTEGER NOT NULL,
+      tau2 REAL NOT NULL,
+      grand_mean REAL NOT NULL,
+      beta_f32 BLOB NOT NULL,
+      cov_upper_f32 BLOB,
+      PRIMARY KEY (players, metric)
+    ) STRICT;
+  `);
+
+  const nowIso = '2026-12-23T08:00:00.000Z';
+  const featurePlan = {
+    version: 2,
+    dim: 5,
+    mainEnd: 5,
+    boards: ['pm18', 'pm9', 'pm0'],
+    turns: [],
+    hazards: [],
+    voids: [],
+    hmoves: [],
+    lucks: [],
+    sks: [],
+    cmds: [],
+    decks: [],
+    ladders: [],
+    moveSteps: [],
+    powerUses: [],
+    freshHexes: [],
+    goalSwaps: [],
+    useContTarget: true,
+    contTargetCenter: 22.0,
+    contTargetScale: 6.0,
+    targetMin: 10,
+    targetMax: 40,
+    interactions: [],
+    targetSlopeInteractions: [],
+  };
+
+  const bayesianRun = {
+    status: 'running',
+    iteration: 42,
+    activeGridSize: 3965760,
+    measuredConfigs: FIXTURE_CONFIGS.length,
+    totalGames: 48200,
+    totalLeaves: 92000000,
+    throughputEvalsPerSec: 84200,
+    paretoHypervolume: 512.4,
+    paretoFrontierCount: 6,
+    topJoint5: 91.75,
+    topJoint5Ci90: [90.2, 92.8],
+    topConfigKey: FIXTURE_KEYS.globalBest,
+    acquisitionMix: { lucbFrac: 0.75, coverageFrac: 0.25 },
+    updatedAt: nowIso,
+  };
+
+  const insertMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
+  insertMeta.run('publishSeq', '42');
+  insertMeta.run('schemaVersion', '4');
+  insertMeta.run('epoch', 'v9-bayesian');
+  insertMeta.run('model', 'alphazero-generalist-v10.laz');
+  insertMeta.run('generatedAt', nowIso);
+  insertMeta.run('totalCartesianConfigs', '3965760');
+  insertMeta.run('standardPlayCoherentPassing', String(FIXTURE_CONFIGS.length));
+  insertMeta.run('bayesianRunJson', JSON.stringify(bayesianRun));
+  insertMeta.run('activeSweepConfigJson', JSON.stringify(DEFAULT_SWEEP_CONFIG));
+  insertMeta.run('featurePlanJson', JSON.stringify(featurePlan));
+  insertMeta.run('cohortIdsJson', JSON.stringify(['C1', 'C2', 'C3', 'C4', 'C5', 'C6']));
+  insertMeta.run('bggGradByPJson', JSON.stringify({}));
+
+  const insertConfig = db.prepare(`
+    INSERT INTO configs (
+      key, id, label, board, turn_order, hazards, void_rule, hazard_move, luck,
+      sanctuary_slot, sanctuary_mode, know_how_override, command, deck_exhaustion,
+      target_seg, source, coherent, ok_all, joint_pareto_std, avg_n,
+      eb246, eb5, raw_ai, coalition, joint_score, joint_score_5p,
+      loss_pct, ded, teach_min, acq_score, batch_seq,
+      tags_json, axes_json, ai_json, audience_summary_json, bayes_json, detail_json
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?
+    )
+  `);
+
+  const insertCurve = db.prepare(`
+    INSERT INTO target_curves (
+      config_key, players, target, n, is_opt, pm, se, ci90_lo, ci90_hi,
+      turns, p95, sd_pct, skill, pacing, arc, fairness, loss_pct, p_ok, bgg_delta, joint_p
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const cfg of FIXTURE_CONFIGS) {
+    const axes = {
+      board: cfg.board,
+      turn_order: cfg.turnOrder,
+      hazards: cfg.hazards,
+      void_rule: cfg.voidRule,
+      hazard_move: cfg.hazardMove,
+      luck: cfg.luck,
+      sanctuary_slot: cfg.sanctuarySlot,
+      sanctuary_mode: cfg.sanctuaryMode,
+      command: cfg.command,
+      rules_weight: cfg.rulesWeight,
+      ...(cfg.knowHowOverride ? { know_how_override: cfg.knowHowOverride } : {}),
+      ...(cfg.deckExhaustion ? { deck_exhaustion: cfg.deckExhaustion } : {}),
+      move_steps: cfg.moveSteps,
+      power_use: cfg.powerUse,
+      fresh_hex: cfg.freshHex,
+      goal_swap: cfg.goalSwap,
+    };
+
+    const targetOpt = {
+      optimal: [...cfg.optimalTargets],
+      monotonic: [...cfg.optimalTargets],
+      atBounds: [false, false, false, false, false],
+      range: [10, 40],
+    };
+
+    const ai = {
+      raw: cfg.rawAi,
+      raw246: cfg.eb246,
+      eb246: cfg.eb246,
+      eb5: cfg.eb5,
+      se: 1.4,
+      ci90Lo: cfg.eb5 - 2.2,
+      ci90Hi: cfg.eb5 + 2.2,
+      pGatePass: 0.96,
+      avgN: cfg.avgN,
+      skill: 78.4,
+      pacing: 91.2,
+      arc: 83.5,
+      fairness: 86.1,
+      turns: 38.4,
+      p95: 50,
+      sdPct: 0.8,
+      lossPct: 9.4,
+      ded: 0.04,
+      vl: 0.15,
+    };
+
+    const audienceSummary = {
+      coalition: cfg.coalition,
+      bggNorm100: Number(((cfg.coalition - 3.0) * 20).toFixed(2)),
+      coreBgg: Number((cfg.coalition + 0.14).toFixed(3)),
+      addrBgg: Number((cfg.coalition - 0.05).toFixed(3)),
+      buyerBgg: Number((cfg.coalition - 0.12).toFixed(3)),
+      churnPct: 1.4,
+      strategy24p: Number((cfg.coalition - 0.1).toFixed(3)),
+      social46p: Number((cfg.coalition - 0.18).toFixed(3)),
+      lossAversion: 0.06,
+      teachMin: 5.4,
+      weight: 2.15,
+      playTimeMin: 34,
+      sweetMaxP: 5,
+      bestAt: 'Best: 3P/4P',
+      paretoAudience: cfg.pareto,
+    };
+
+    const bayes = {
+      source: 'measured',
+      joint5Mean: cfg.jointScore5p,
+      joint5Sd: 0.72,
+      joint5Ci90: [cfg.jointScore5p - 1.2, cfg.jointScore5p + 1.2],
+      joint5Ci95: [cfg.jointScore5p - 1.4, cfg.jointScore5p + 1.4],
+      bggCi90: [cfg.coalition - 0.09, cfg.coalition + 0.09],
+      pGatePass: 0.96,
+      pPareto: cfg.pareto ? 0.72 : 0.18,
+      pTopK: cfg.pareto ? 0.64 : 0.11,
+      acquisitionScore: 0.85,
+      acquisitionBucket: cfg.pareto ? 'lucb' : 'coverage',
+      nextTargetP: 2,
+      minCellN: cfg.avgN,
+      maxCellN: cfg.avgN,
+      totalGames: cfg.avgN * 5,
+      targetOpt,
+    };
+
+    const players = [2, 3, 4, 5, 6] as const;
+    const cells = players.map((p, idx) => ({
+      p,
+      t: cfg.optimalTargets[idx] ?? 20,
+      n: cfg.avgN,
+      pm: Number((cfg.eb5 - idx * 0.4).toFixed(2)),
+      sk: 78.4,
+      pc: 91.2,
+      ar: 83.5,
+      fr: 86.1,
+      tr: Number((34 + idx * 3.1).toFixed(1)),
+      p95: 44 + idx * 4,
+      sd: 0.8,
+      ls: 9.4,
+      vl: 0.15,
+      de: 0.04,
+      ok: true,
+    }));
+
+    const detail = {
+      cells,
+      cohorts: [
+        { id: 'C1', bgg: Number((cfg.coalition + 0.18).toFixed(2)), churn: 1.0 },
+        { id: 'C2', bgg: Number((cfg.coalition + 0.06).toFixed(2)), churn: 1.2 },
+        { id: 'C3', bgg: Number((cfg.coalition - 0.04).toFixed(2)), churn: 1.5 },
+        { id: 'C4', bgg: Number((cfg.coalition - 0.09).toFixed(2)), churn: 1.6 },
+        { id: 'C5', bgg: Number((cfg.coalition - 0.16).toFixed(2)), churn: 1.9 },
+        { id: 'C6', bgg: Number((cfg.coalition - 0.28).toFixed(2)), churn: 2.3 },
+      ],
+      poll: players.map((p, idx) => ({
+        p,
+        min: 28 + idx * 4,
+        waitSec: 25 + idx * 18,
+        best: p === 3 || p === 4 ? 46 : 30,
+        rec: 45,
+        notRec: 10,
+        verdict: p === 3 || p === 4 ? 'best' : 'recommended',
+      })),
+      frictions: [],
+      targetOpt,
+    };
+
+    insertConfig.run(
+      cfg.key,
+      cfg.id,
+      cfg.label,
+      cfg.board,
+      cfg.turnOrder,
+      cfg.hazards,
+      cfg.voidRule,
+      cfg.hazardMove,
+      cfg.luck,
+      cfg.sanctuarySlot,
+      cfg.sanctuaryMode,
+      cfg.knowHowOverride,
+      cfg.command,
+      cfg.deckExhaustion,
+      'opt',
+      'measured',
+      1,
+      1,
+      cfg.pareto ? 1 : 0,
+      cfg.avgN,
+      cfg.eb246,
+      cfg.eb5,
+      cfg.rawAi,
+      cfg.coalition,
+      cfg.jointScore,
+      cfg.jointScore5p,
+      9.4,
+      0.04,
+      5.4,
+      0.85,
+      42,
+      JSON.stringify(cfg.tags),
+      JSON.stringify(axes),
+      JSON.stringify(ai),
+      JSON.stringify(audienceSummary),
+      JSON.stringify(bayes),
+      JSON.stringify(detail),
+    );
+
+    for (let pIdx = 0; pIdx < players.length; pIdx++) {
+      const p = players[pIdx] ?? 2;
+      const tOpt = cfg.optimalTargets[pIdx] ?? 20;
+      for (let dt = -4; dt <= 4; dt += 2) {
+        const t = tOpt + dt;
+        const isOpt = dt === 0 ? 1 : 0;
+        const pm = Number((cfg.eb5 - Math.abs(dt) * 0.9 - pIdx * 0.3).toFixed(2));
+        const n = isOpt ? cfg.avgN : 0;
+        const se = isOpt ? 1.8 : 4.2;
+        const bggDelta = Number((-Math.abs(dt) * 0.012).toFixed(4));
+        const jointP = Number(
+          (0.55 * pm + 0.45 * ((cfg.coalition + bggDelta - 3.0) * 20)).toFixed(2),
+        );
+        insertCurve.run(
+          cfg.key,
+          p,
+          t,
+          n,
+          isOpt,
+          pm,
+          se,
+          Number((pm - 1.645 * se).toFixed(2)),
+          Number((pm + 1.645 * se).toFixed(2)),
+          Number((34 + pIdx * 3 + dt * 1.1).toFixed(1)),
+          46 + pIdx * 4 + dt,
+          0.9,
+          78.4,
+          91.2,
+          83.5,
+          86.1,
+          9.4,
+          0.95,
+          bggDelta,
+          jointP,
+        );
+      }
+    }
+  }
+
+  const insertSurrogate = db.prepare(`
+    INSERT INTO surrogate_models (players, metric, dim, n_obs, tau2, grand_mean, beta_f32, cov_upper_f32)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const dim = featurePlan.dim;
+  const zeroBeta = packF32(Array.from({ length: dim }, () => 0));
+  const upperLen = (dim * (dim + 1)) / 2;
+  const diagCov: number[] = [];
+  for (let r = 0; r < dim; r++) {
+    for (let c = r; c < dim; c++) {
+      diagCov.push(r === c ? 0.05 : 0);
+    }
+  }
+  const covBlob = packF32(diagCov.slice(0, upperLen));
+  for (const p of [2, 3, 4, 5, 6]) {
+    for (const m of SURROGATE_METRICS) {
+      insertSurrogate.run(p, m.metric, dim, 120, m.tau2, m.grandMean, zeroBeta, covBlob);
+    }
+  }
+
+  db.close();
+}
+
+function linkAudienceReadOnlyFixtures(targetAudienceDir: string): void {
+  mkdirSync(targetAudienceDir, { recursive: true });
+  if (existsSync(REAL_AUDIENCE_DIR)) {
+    for (const entry of readdirSync(REAL_AUDIENCE_DIR, { withFileTypes: true })) {
+      if (MUTABLE_USER_FILES.has(entry.name)) continue;
+      if (entry.name.startsWith('priority-') || entry.name.endsWith('.tmp')) continue;
+      const src = path.join(REAL_AUDIENCE_DIR, entry.name);
+      const dst = path.join(targetAudienceDir, entry.name);
+      if (!existsSync(dst)) {
+        symlinkSync(src, dst);
+      }
+    }
+  }
+
+  // Always write an isolated empty human-role-ratings.json inside .e2e-data/audience/
+  writeFileSync(
+    path.join(targetAudienceDir, 'human-role-ratings.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        updatedAt: '2026-12-23T08:00:00.000Z',
+        raters: {},
+        ratings: [],
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+}
+
+export function buildE2eFixture(dataDir = E2E_DATA_DIR): string {
+  rmSync(dataDir, { recursive: true, force: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  buildFixtureSqlite(path.join(dataDir, 'v9-sweep.sqlite'));
+
+  writeFileSync(
+    path.join(dataDir, 'sweep-config.json'),
+    `${JSON.stringify(DEFAULT_SWEEP_CONFIG, null, 2)}\n`,
+    'utf8',
+  );
+
+  writeFileSync(
+    path.join(dataDir, 'sweep-status.json'),
+    `${JSON.stringify(
+      {
+        status: 'running',
+        iteration: 42,
+        activeGridSize: 3965760,
+        measuredConfigs: FIXTURE_CONFIGS.length,
+        measuredCells: FIXTURE_CONFIGS.length * 5,
+        totalCells: 19828800,
+        totalGames: 48200,
+        evalsPerSec: 84200,
+        gamesPerSec: 52.4,
+        lastBatchSummary: 'Batch #42: 64 cells (e2e fixture)',
+        configUpdatedAt: DEFAULT_SWEEP_CONFIG.updatedAt,
+        updatedAt: '2026-12-23T08:00:00.000Z',
+        warning: null,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+
+  writeFileSync(
+    path.join(dataDir, 'loops.json'),
+    `${JSON.stringify(
+      {
+        generatedAt: '2026-12-23T08:00:00.000Z',
+        loops: [
+          {
+            loop: 1,
+            name: 'E2E Baseline Loop',
+            date: '2026-12-23',
+            cumulativeGames: 48200,
+            totalConfigs: FIXTURE_CONFIGS.length,
+            headline: 'Isolated deterministic fixture loop for Playwright verification',
+            keyDiscoveries: ['Open table choice leads 2P–6P combined score (91.75)'],
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+
+  linkAudienceReadOnlyFixtures(path.join(dataDir, 'audience'));
+  return dataDir;
+}

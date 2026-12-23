@@ -5,19 +5,18 @@ import { defineConfig } from 'vitest/config';
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const envModulePath = path.resolve(appDir, 'env.ts');
 
-export default defineConfig({
-  plugins: [
-    {
-      name: 'lllab-vitest-virtual-boundaries',
-      resolveId(id) {
-        if (id === 'server-only') return '\0server-only';
-        if (id === 'virtual:solid-env/server') return '\0virtual:solid-env/server';
-        return null;
-      },
-      load(id) {
-        if (id === '\0server-only') return 'export {};';
-        if (id === '\0virtual:solid-env/server') {
-          return `
+function createVirtualBoundariesPlugin() {
+  return {
+    name: 'lllab-vitest-virtual-boundaries',
+    resolveId(id: string) {
+      if (id === 'server-only') return '\0server-only';
+      if (id === 'virtual:solid-env/server') return '\0virtual:solid-env/server';
+      return null;
+    },
+    load(id: string) {
+      if (id === '\0server-only') return 'export {};';
+      if (id === '\0virtual:solid-env/server') {
+        return `
 import * as v from 'valibot';
 import schema from ${JSON.stringify(envModulePath)};
 const out = {};
@@ -26,18 +25,43 @@ for (const [k, validator] of Object.entries(schema.server)) {
 }
 export const env = out;
 `;
-        }
-        return null;
-      },
+      }
+      return null;
     },
-  ],
-  resolve: {
-    alias: {
-      '~': path.resolve(appDir, 'src'),
-    },
-  },
+  };
+}
+
+const sharedAlias = {
+  '~': path.resolve(appDir, 'src'),
+};
+
+export default defineConfig({
   test: {
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
+    projects: [
+      {
+        plugins: [createVirtualBoundariesPlugin()],
+        resolve: { alias: sharedAlias },
+        test: {
+          name: 'server-domain',
+          environment: 'node',
+          include: ['src/lib/domain/**/*.test.ts', 'src/lib/server/**/*.test.ts'],
+        },
+      },
+      {
+        plugins: [createVirtualBoundariesPlugin()],
+        resolve: {
+          alias: {
+            ...sharedAlias,
+            'solid-js': path.resolve(appDir, 'node_modules/solid-js/dist/solid.dev.js'),
+          },
+          conditions: ['browser', 'development'],
+        },
+        test: {
+          name: 'client-hooks',
+          environment: 'node',
+          include: ['src/lib/client/**/*.test.ts'],
+        },
+      },
+    ],
   },
 });

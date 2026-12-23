@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { ConfigAxes, PriorityRequest } from '~/lib/domain/schemas';
 import {
   canonicalizeAxesForPriorityQueue,
@@ -70,11 +70,11 @@ export function usePriorityGpuQueue(
   createEffect(
     () => priorityRequests().length > 0,
     (hasPending) => {
-      if (!hasPending || typeof window === 'undefined') return;
+      if (!hasPending || typeof window === 'undefined') return undefined;
       const timer = window.setInterval(() => {
         if (!document.hidden) syncFromServer();
       }, PENDING_POLL_INTERVAL_MS);
-      onCleanup(() => window.clearInterval(timer));
+      return () => window.clearInterval(timer);
     },
   );
 

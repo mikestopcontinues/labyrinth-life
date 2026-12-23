@@ -5,14 +5,14 @@ export default defineConfig({
   timeout: 45_000,
   retries: 0,
   use: {
-    baseURL: 'http://localhost:4174',
+    baseURL: 'http://localhost:4175',
     headless: true,
   },
   webServer: {
-    command: 'pnpm --filter @labyrinth-life/lllab dev',
+    command: 'pnpm exec tsx apps/lllab/e2e/startFixtureServer.ts',
     cwd: '../..',
-    url: 'http://localhost:4174/api/manifest',
-    reuseExistingServer: !process.env.CI,
-    timeout: 30_000,
+    url: 'http://localhost:4175/api/manifest',
+    reuseExistingServer: false,
+    timeout: 45_000,
   },
 });

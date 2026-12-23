@@ -39,7 +39,7 @@ export default defineConfig({
 
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'import', 'vitest'],
-    jsPlugins: ['./lint/labyrinth-plugin.js', './lint/boundaries.js'],
+    jsPlugins: ['./lint/labyrinth-plugin.js', './lint/boundaries.js', './lint/solid2-plugin.js'],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -86,6 +86,18 @@ export default defineConfig({
     },
     overrides: [
       {
+        files: ['apps/lllab/src/**/*.ts', 'apps/lllab/src/**/*.tsx'],
+        rules: {
+          'solid2/no-module-scope-signal': 'error',
+          'solid2/no-removed-v1-api': 'error',
+          'solid2/split-create-effect': 'error',
+          'solid2/no-undefined-server-arg': 'error',
+          'solid2/no-lowercase-jsx-events': 'error',
+          'solid2/no-props-destructure': 'error',
+          'solid2/no-oncleanup-in-effect-apply': 'error',
+        },
+      },
+      {
         files: ['**/*.test.ts', '**/*.test.tsx', '**/*.mock.ts'],
         rules: {
           'oxc/approx-constant': 'off',
@@ -93,6 +105,7 @@ export default defineConfig({
           'vitest/require-mock-type-parameters': 'off',
           'vitest/no-conditional-expect': 'off',
           'typescript/no-unsafe-type-assertion': 'off',
+          'solid2/no-module-scope-signal': 'off',
         },
       },
       {

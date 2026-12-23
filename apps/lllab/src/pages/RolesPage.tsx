@@ -19,7 +19,6 @@ import {
   createSignal,
   For,
   Match,
-  onCleanup,
   onSettled,
   Show,
   Switch,
@@ -554,7 +553,7 @@ export default function RolesPage() {
   createEffect(
     () => activeJobs().length > 0,
     (hasActive) => {
-      if (!hasActive) return;
+      if (!hasActive) return undefined;
       let alive = true;
       const timer = setInterval(() => {
         if (!alive || document.hidden) return;
@@ -564,11 +563,11 @@ export default function RolesPage() {
         if (alive && !document.hidden) void refreshJobs(false);
       };
       document.addEventListener('visibilitychange', onVis);
-      onCleanup(() => {
+      return () => {
         alive = false;
         clearInterval(timer);
         document.removeEventListener('visibilitychange', onVis);
-      });
+      };
     },
   );
 
@@ -648,15 +647,15 @@ export default function RolesPage() {
       queuedMap: queuedMap(),
     }),
     ({ h, chosenOption: co, chosenFlatName: cf, customPrint: cp, queuedMap: qm }) => {
-      if (!h) return;
+      if (!h) return undefined;
       // Never mirror ephemeral headless/automated browser sessions (e.g. Playwright E2E) over live user selections.
-      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return undefined;
       const total =
         Object.keys(co).length +
         Object.keys(cf).length +
         Object.keys(cp).length +
         Object.keys(qm).length;
-      if (total === 0) return;
+      if (total === 0) return undefined;
       const payload = {
         filter: untrack(() => filter()),
         sort: untrack(() => sort()),
@@ -670,7 +669,7 @@ export default function RolesPage() {
       const timer = setTimeout(() => {
         void saveRoleExplorerBrowserState(payload).catch(() => {});
       }, 400);
-      onCleanup(() => clearTimeout(timer));
+      return () => clearTimeout(timer);
     },
   );
 
