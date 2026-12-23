@@ -185,16 +185,6 @@ fn compute_power_bt_spread(pair_wins: &[[u32; 16]; 16]) -> f32 {
     (max_l - min_l) as f32
 }
 
-fn band(v: f32, lo: f32, hi: f32, slack: f32) -> f32 {
-    if v >= lo && v <= hi {
-        1.0
-    } else if v < lo {
-        (1.0 - (lo - v) / slack).clamp(0.0, 1.0)
-    } else {
-        (1.0 - (v - hi) / slack).clamp(0.0, 1.0)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_v7_lab_row(
     wave: u8,
@@ -340,61 +330,36 @@ pub(crate) fn build_v7_lab_row(
     let rpp = r_sym.avg_turns / (players as f32);
     let sd_plus_draw = (r_sym.sd_rate + r_sym.draw_rate).min(1.0);
 
-    // 4-Pillar Pareto Scores (each 0..100, transparent and un-conflated!)
-    // Pillar 1: Skill & Tactical Discovery (player-count tapered saturating ramps so 4P–6P never drift toward chess!)
-    let (ec_span, cp_span) = match players {
-        2 => (0.42f32, 0.48f32),
-        3 => (0.38, 0.44),
-        4 => (0.32, 0.38),
-        5 => (0.28, 0.34),
-        _ => (0.24, 0.30),
-    };
-    let s_ec = ((exp_minus_clb - 0.08) / ec_span).clamp(0.0, 1.0);
-    let s_cp = ((clb_minus_pol - 0.12) / cp_span).clamp(0.0, 1.0);
-    let s_kl = band(r_sym.avg_kl_policy_prior, 0.08, 0.55, 0.15);
-    let norm_qs = r_sym.avg_q_spread * (players as f32) * 0.5;
-    let s_qs = band(norm_qs, 0.025, 0.25, 0.025);
-    let pillar_skill = (s_ec * 35.0 + s_cp * 25.0 + s_kl * 20.0 + s_qs * 20.0).clamp(0.0, 100.0);
-
-    // Pillar 2: Duration, Rounds/Player & Tail Stability
-    let (rpp_lo, rpp_hi) = match players {
-        2 => (14.0, 24.0),
-        3 => (11.0, 18.0),
-        4 => (9.0, 15.0),
-        5 => (7.5, 13.0),
-        _ => (6.5, 11.0),
-    };
-    let s_tot_t = band(r_sym.avg_turns, 34.0, 58.0, 24.0);
-    let s_rpp = band(rpp, rpp_lo, rpp_hi, 6.0);
-    let p95_knee = 72.0 + 5.0 * (players.saturating_sub(4) as f32);
-    let s_p95 = (1.0 - (r_sym.p95_turns - p95_knee).max(0.0) / 40.0).clamp(0.0, 1.0);
-    let s_cv = (1.0 - (r_sym.turns_cv - 0.32).max(0.0) / 0.30).clamp(0.0, 1.0);
-    let s_clean = (1.0 - (sd_plus_draw - 0.05).max(0.0) / 0.25).clamp(0.0, 1.0);
-    let pillar_pacing =
-        (s_tot_t * 24.0 + s_rpp * 20.0 + s_p95 * 16.0 + s_cv * 12.0 + s_clean * 28.0)
-            .clamp(0.0, 100.0);
-
-    // Pillar 3: Arc, Climax, Low-Futility Flow & Coherent Trade-Offs
-    let s_late_lc = band(r_sym.avg_late_lead_changes, 1.2, 5.5, 2.0);
-    let s_close = band(r_sym.second_half_close_tension, 0.30, 0.85, 0.25);
-    let s_mid = band(r_sym.midpoint_leader_conversion_lift, 1.30, 2.30, 0.70);
-    let s_ru = (1.0 - (r_sym.avg_runner_up_margin - 0.22).max(0.0) / 0.30).clamp(0.0, 1.0);
-    let s_loss = (1.0 - (r_sym.unclamped_punished_turn_rate - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
-    let s_score_rate = ((r_sym.scoring_turn_rate - 0.35) / 0.30).clamp(0.0, 1.0);
-    let pillar_arc = (s_late_lc * 22.0
-        + s_close * 20.0
-        + s_mid * 18.0
-        + s_ru * 15.0
-        + s_loss * 15.0
-        + s_score_rate * 10.0)
-        .clamp(0.0, 100.0);
-
-    // Pillar 4: Seat & 16-Power Fairness (calibrated to Greed-as-Lust-battery hand-play floor & true involuntary fizzles!)
-    let s_seat = (1.0 - (shrunk_seat_skew - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
-    let s_hp = ((min_hand_play_ratio - 0.18) / 0.18).clamp(0.0, 1.0);
-    let s_fz = (1.0 - (max_fizzle - 0.02).max(0.0) / 0.10).clamp(0.0, 1.0);
-    let s_bt = (1.0 - (power_bt_spread - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
-    let pillar_fairness = (s_seat * 30.0 + s_hp * 25.0 + s_fz * 25.0 + s_bt * 20.0).clamp(0.0, 100.0);
+    // Single source of truth: delegate 4-pillar scoring to `bayes_surrogate::score_cell_ai`
+    let m_arr = [
+        f64::from(exp_minus_clb),
+        f64::from(clb_minus_pol),
+        f64::from(r_sym.avg_kl_policy_prior),
+        f64::from(r_sym.avg_q_spread),
+        f64::from(r_sym.avg_turns),
+        f64::from(r_sym.p95_turns),
+        f64::from(r_sym.turns_cv),
+        f64::from(sd_plus_draw),
+        f64::from(r_sym.avg_late_lead_changes),
+        f64::from(r_sym.second_half_close_tension),
+        f64::from(r_sym.midpoint_leader_conversion_lift),
+        f64::from(r_sym.avg_runner_up_margin),
+        f64::from(r_sym.unclamped_punished_turn_rate),
+        f64::from(r_sym.scoring_turn_rate),
+        f64::from(shrunk_seat_skew),
+        f64::from(min_hand_play_ratio),
+        f64::from(max_fizzle),
+        f64::from(power_bt_spread),
+        f64::from(r_sym.void_rate_when_goal_live),
+        f64::from(r_sym.dead_end_dodge_rate),
+        f64::from(r_sym.avg_dead_ends),
+        f64::from(r_sym.avg_voids),
+    ];
+    let ai_sc = crate::bayes_surrogate::score_cell_ai(&m_arr, players);
+    let pillar_skill = ai_sc.sk as f32;
+    let pillar_pacing = ai_sc.pc as f32;
+    let pillar_arc = ai_sc.ar as f32;
+    let pillar_fairness = ai_sc.fr as f32;
 
     // Hard Disqualification Gates (Carbon-audited!)
     let mut gate_failures = Vec::new();

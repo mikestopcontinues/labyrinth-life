@@ -34,6 +34,10 @@ use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
     load_persisted_cells_readonly,
 };
+use crate::cqr_v3::{
+    BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrTelemetryInput,
+    CqrUncertaintyOptions, evaluate_cqr_ruleset, load_cqr_model_v3,
+};
 use crate::trainer::load_fast_net_from_checkpoint;
 use anyhow::{Context, Result, anyhow};
 use rayon::prelude::*;
@@ -388,7 +392,8 @@ fn to_telemetry_slice(p: usize, raw_m: &[f64; NUM_METRICS]) -> PlayerCountTeleme
         voids_per_game: m[MetricId::Voids],
         sudden_death_rate: m[MetricId::SdPlusDraw] * 0.9,
         deadlock_or_timeout_rate: m[MetricId::SdPlusDraw] * 0.1,
-        mean_power_fizzle_rate: m[MetricId::MaxFizzle],
+        // `MaxFizzle` is the worst single power out of 16 (~3x the mean power fizzle rate).
+        mean_power_fizzle_rate: m[MetricId::MaxFizzle] * 0.35,
         skill_win_rate: Some(skill_wr),
         negative_sting_turn_rate: Some(m[MetricId::UnclampLoss]),
         dead_end_dodge_rate_per_100_turns: Some(m[MetricId::Ded]),
@@ -650,13 +655,111 @@ fn load_sweep_config_with_mtime(path: &Path) -> Result<(SweepConfig, Option<Syst
     Ok((cfg, mtime))
 }
 
+fn discover_and_load_cqr_model(cohorts_path: &Path) -> Result<Option<Arc<BggCqrModelV3>>> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = cohorts_path.parent() {
+        candidates.push(parent.join("bgg-cqr-runtime-model.json"));
+    }
+    candidates.push(PathBuf::from("data/audience/bgg-cqr-runtime-model.json"));
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/audience/bgg-cqr-runtime-model.json"),
+    );
+    for path in candidates {
+        if path.exists() {
+            let model = load_cqr_model_v3(&path)?;
+            eprintln!(
+                "[rust-bayes-explore] Loaded BGG CQR v3 runtime model from {} (v{}, hash={})",
+                path.display(),
+                model.version,
+                model.feature_spec_hash
+            );
+            return Ok(Some(Arc::new(model)));
+        }
+    }
+    Ok(None)
+}
+
+fn eval_bgg_from_anchor_metrics(
+    cfg: &GridConfig,
+    metrics_5: &[[f64; NUM_METRICS]; 5],
+    deck: &AvatarCohortDeck,
+    cqr_model: Option<&BggCqrModelV3>,
+) -> f64 {
+    let slices: Vec<PlayerCountTelemetrySlice> = PLAYERS
+        .iter()
+        .enumerate()
+        .map(|(pi, &p)| to_telemetry_slice(p, &metrics_5[pi]))
+        .collect();
+    let aud = evaluate_single_permutation(
+        &AudienceInput {
+            permutation_id: "anchor",
+            label: "anchor",
+            ruleset: &cfg.ruleset,
+            slices: &slices,
+        },
+        deck,
+    );
+    if let Some(model) = cqr_model {
+        let mut sk_s = 0.0;
+        let mut pc_s = 0.0;
+        let mut ar_s = 0.0;
+        let mut fr_s = 0.0;
+        let mut tr_s = 0.0;
+        let mut p95_m = 0.0f64;
+        let mut sd_s = 0.0;
+        let mut ls_s = 0.0;
+        let mut de_s = 0.0;
+        let mut vl_s = 0.0;
+        let mut sr_s = 0.0;
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            let m = &metrics_5[pi];
+            let sc = score_cell_ai(m, p);
+            sk_s += sc.sk;
+            pc_s += sc.pc;
+            ar_s += sc.ar;
+            fr_s += sc.fr;
+            tr_s += m[MetricId::Turns.index()];
+            p95_m = p95_m.max(m[MetricId::P95.index()]);
+            sd_s += m[MetricId::SdPlusDraw.index()];
+            ls_s += m[MetricId::UnclampLoss.index()];
+            de_s += m[MetricId::Ded.index()];
+            vl_s += m[MetricId::VoidLive.index()];
+            sr_s += m[MetricId::ScoringRate.index()];
+        }
+        let ai_in = CqrTelemetryInput {
+            skill: sk_s / 5.0,
+            pacing: pc_s / 5.0,
+            arc: ar_s / 5.0,
+            fairness: fr_s / 5.0,
+            turns: tr_s / 5.0,
+            p95: p95_m,
+            sd_pct: (sd_s / 5.0) * 100.0,
+            loss_pct: (ls_s / 5.0) * 100.0,
+            ded: de_s / 5.0,
+            vl: vl_s / 5.0,
+            avg_n: 36.0,
+            scoring_rate: Some(sr_s / 5.0),
+        };
+        let aud_in = CqrAudienceSummaryInput {
+            loss_aversion: aud.loss_aversion,
+            teach_min: Some(aud.teach_min),
+            play_time_min: Some(f64::from(aud.play_time_min)),
+        };
+        if let Ok(res) = evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None) {
+            return res.cqr_bgg;
+        }
+    }
+    aud.coalition
+}
+
 fn compute_bgg_gradients(
     space: &CartesianSpace,
     deck: &AvatarCohortDeck,
+    cqr_model: Option<&BggCqrModelV3>,
 ) -> HashMap<usize, BggGradVec> {
     // Average central-difference BGG gradients over up to 5 evenly-spaced representative configs
-    // using an identical neutral label `"anchor"` on every call (fixing the `"a0"` vs `"p"` SSR
-    // tokenization asymmetry and single-index arbitrary `decode_index(0)` step-cliff sensitivity!).
+    // directly on the active CQR v3 objective (falling back to legacy coalition only if absent).
     let n_anchors = space.per_board_total.clamp(1, 5);
     let anchors: Vec<GridConfig> = (0..n_anchors)
         .map(|k| {
@@ -668,60 +771,53 @@ fn compute_bgg_gradients(
             space.decode_index(space.boards[0], idx)
         })
         .collect();
-    let anchor_slices: Vec<PlayerCountTelemetrySlice> = PLAYERS
-        .iter()
-        .map(|&p| PlayerCountTelemetrySlice {
-            player_count: p,
-            avg_turns: match p {
-                2 => 40.0,
-                3 => 42.0,
-                4 => 44.0,
-                5 => 46.0,
-                _ => 48.0,
-            },
-            dead_ends_per_game: 1.6,
-            voids_per_game: 2.2,
-            sudden_death_rate: 0.04,
-            deadlock_or_timeout_rate: 0.005,
-            mean_power_fizzle_rate: 0.03,
-            skill_win_rate: Some(1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * 0.65),
-            negative_sting_turn_rate: Some(0.09),
-            dead_end_dodge_rate_per_100_turns: Some(0.20),
-            void_rate_when_goal_live_per_100_turns: Some(0.75),
-            scoring_turn_rate: Some(0.45),
-        })
-        .collect();
+    let anchor_metrics: [[f64; NUM_METRICS]; 5] = std::array::from_fn(|pi| {
+        let p = PLAYERS[pi];
+        let turns = match p {
+            2 => 40.0,
+            3 => 42.0,
+            4 => 44.0,
+            5 => 46.0,
+            _ => 48.0,
+        };
+        let mut m = [0.0f64; NUM_METRICS];
+        m[MetricId::ExpMinusClb.index()] = 0.50;
+        m[MetricId::ClbMinusPol.index()] = 0.55;
+        m[MetricId::Kl.index()] = 0.25;
+        m[MetricId::QSpread.index()] = 0.08;
+        m[MetricId::Turns.index()] = turns;
+        m[MetricId::P95.index()] = turns + 18.0;
+        m[MetricId::Cv.index()] = 0.22;
+        m[MetricId::SdPlusDraw.index()] = 0.045;
+        m[MetricId::LateLc.index()] = 2.6;
+        m[MetricId::Close2nd.index()] = 0.55;
+        m[MetricId::MidLift.index()] = 1.0 + 0.45 * ((p - 1) as f64);
+        m[MetricId::RuMargin.index()] = 0.16;
+        m[MetricId::UnclampLoss.index()] = 0.09;
+        m[MetricId::ScoringRate.index()] = 0.45;
+        m[MetricId::SeatSkewExcess.index()] = 0.02;
+        m[MetricId::MinHp.index()] = 0.35;
+        m[MetricId::MaxFizzle.index()] = 0.03;
+        m[MetricId::BtSpread.index()] = 1.4;
+        m[MetricId::VoidLive.index()] = 0.75;
+        m[MetricId::Ded.index()] = 0.20;
+        m[MetricId::DeadEnds.index()] = 1.6;
+        m[MetricId::Voids.index()] = 2.2;
+        m
+    });
 
     let mut out = HashMap::new();
     let inv_n = 1.0 / (anchors.len() as f64);
     for (pi, &p) in PLAYERS.iter().enumerate() {
-        let eval_central = |delta: f64, mut_fn: fn(&mut PlayerCountTelemetrySlice, f64)| -> f64 {
-            let mut pert_hi = anchor_slices.clone();
+        let eval_central = |delta: f64, mut_fn: fn(&mut [f64; NUM_METRICS], f64)| -> f64 {
+            let mut pert_hi = anchor_metrics;
             mut_fn(&mut pert_hi[pi], delta);
-            let mut pert_lo = anchor_slices.clone();
+            let mut pert_lo = anchor_metrics;
             mut_fn(&mut pert_lo[pi], -delta);
             let mut sum = 0.0;
             for cfg in &anchors {
-                let s_hi = evaluate_single_permutation(
-                    &AudienceInput {
-                        permutation_id: "anchor",
-                        label: "anchor",
-                        ruleset: &cfg.ruleset,
-                        slices: &pert_hi,
-                    },
-                    deck,
-                )
-                .coalition;
-                let s_lo = evaluate_single_permutation(
-                    &AudienceInput {
-                        permutation_id: "anchor",
-                        label: "anchor",
-                        ruleset: &cfg.ruleset,
-                        slices: &pert_lo,
-                    },
-                    deck,
-                )
-                .coalition;
+                let s_hi = eval_bgg_from_anchor_metrics(cfg, &pert_hi, deck, cqr_model);
+                let s_lo = eval_bgg_from_anchor_metrics(cfg, &pert_lo, deck, cqr_model);
                 sum += (s_hi - s_lo) / (2.0 * delta);
             }
             sum * inv_n
@@ -730,42 +826,43 @@ fn compute_bgg_gradients(
         out.insert(
             p,
             BggGradVec {
-                turns: eval_central(4.0, |s, d| s.avg_turns = (s.avg_turns + d).max(12.0)),
-                sd_plus_draw: eval_central(0.03, |s, d| {
-                    s.sudden_death_rate = (s.sudden_death_rate + d * 0.9).clamp(0.0, 1.0);
-                    s.deadlock_or_timeout_rate =
-                        (s.deadlock_or_timeout_rate + d * 0.1).clamp(0.0, 1.0);
+                turns: eval_central(4.0, |m, d| {
+                    m[MetricId::Turns.index()] = (m[MetricId::Turns.index()] + d).max(12.0);
+                    m[MetricId::P95.index()] = (m[MetricId::P95.index()] + d * 1.2).max(18.0);
                 }),
-                unclamp_loss: eval_central(0.03, |s, d| {
-                    s.negative_sting_turn_rate =
-                        Some((s.negative_sting_turn_rate.unwrap_or(0.0) + d).clamp(0.0, 1.0));
+                sd_plus_draw: eval_central(0.03, |m, d| {
+                    m[MetricId::SdPlusDraw.index()] =
+                        (m[MetricId::SdPlusDraw.index()] + d).clamp(0.0, 1.0);
                 }),
-                void_live: eval_central(0.30, |s, d| {
-                    s.void_rate_when_goal_live_per_100_turns = Some(
-                        (s.void_rate_when_goal_live_per_100_turns.unwrap_or(0.0) + d).max(0.0),
-                    );
+                unclamp_loss: eval_central(0.03, |m, d| {
+                    m[MetricId::UnclampLoss.index()] =
+                        (m[MetricId::UnclampLoss.index()] + d).clamp(0.0, 1.0);
                 }),
-                ded: eval_central(0.15, |s, d| {
-                    s.dead_end_dodge_rate_per_100_turns =
-                        Some((s.dead_end_dodge_rate_per_100_turns.unwrap_or(0.0) + d).max(0.0));
+                void_live: eval_central(0.30, |m, d| {
+                    m[MetricId::VoidLive.index()] = (m[MetricId::VoidLive.index()] + d).max(0.0);
                 }),
-                max_fizzle: eval_central(0.02, |s, d| {
-                    s.mean_power_fizzle_rate = (s.mean_power_fizzle_rate + d).clamp(0.0, 1.0);
+                ded: eval_central(0.15, |m, d| {
+                    m[MetricId::Ded.index()] = (m[MetricId::Ded.index()] + d).max(0.0);
                 }),
-                dead_ends: eval_central(0.5, |s, d| {
-                    s.dead_ends_per_game = (s.dead_ends_per_game + d).max(0.0);
+                max_fizzle: eval_central(0.02, |m, d| {
+                    m[MetricId::MaxFizzle.index()] =
+                        (m[MetricId::MaxFizzle.index()] + d).clamp(0.0, 1.0);
                 }),
-                voids: eval_central(0.5, |s, d| {
-                    s.voids_per_game = (s.voids_per_game + d).max(0.0);
+                dead_ends: eval_central(0.5, |m, d| {
+                    m[MetricId::DeadEnds.index()] = (m[MetricId::DeadEnds.index()] + d).max(0.0);
                 }),
-                skill_lift: eval_central(0.06, |s, d| {
-                    let cur = s.skill_win_rate.unwrap_or(0.5);
-                    let lift_scale = 1.0 - 1.0 / (s.player_count as f64);
-                    s.skill_win_rate = Some((cur + lift_scale * d).clamp(0.0, 1.0));
+                voids: eval_central(0.5, |m, d| {
+                    m[MetricId::Voids.index()] = (m[MetricId::Voids.index()] + d).max(0.0);
                 }),
-                scoring_rate: eval_central(0.06, |s, d| {
-                    s.scoring_turn_rate =
-                        Some((s.scoring_turn_rate.unwrap_or(0.45) + d).clamp(0.0, 1.0));
+                skill_lift: eval_central(0.06, |m, d| {
+                    m[MetricId::ExpMinusClb.index()] =
+                        (m[MetricId::ExpMinusClb.index()] + d).clamp(-0.5, 1.0);
+                    m[MetricId::ClbMinusPol.index()] =
+                        (m[MetricId::ClbMinusPol.index()] + d).clamp(-0.5, 1.0);
+                }),
+                scoring_rate: eval_central(0.06, |m, d| {
+                    m[MetricId::ScoringRate.index()] =
+                        (m[MetricId::ScoringRate.index()] + d).clamp(0.0, 1.0);
                 }),
             },
         );
@@ -944,7 +1041,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         engine = Some(eng);
     }
 
-    let bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck);
+    let cqr_model = discover_and_load_cqr_model(&cfg.cohorts_path)?;
+    let bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref());
 
     let maybe_reload = |sweep_cfg: &mut SweepConfig,
                         sweep_mtime: &mut Option<SystemTime>,
@@ -1014,6 +1112,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         carry_over_by_board: &mut HashMap<BoardId, Vec<String>>,
         cohort_deck: &AvatarCohortDeck,
         cohort_ids: &[String],
+        cqr_model: Option<&BggCqrModelV3>,
         bgg_grad_by_p: &HashMap<usize, BggGradVec>,
         sqlite_writer: &mut SweepSqliteWriter,
         raw_other_loops: &[serde_json::Value],
@@ -1848,6 +1947,83 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
 
+        // Compute exact unified BGG CQR v3 evaluations in parallel across the entire Active Pool!
+        let cqr_by_ci: Vec<Option<CqrEvaluationOutput>> = if let Some(model) = cqr_model {
+            pool.par_iter()
+                .enumerate()
+                .map(|(ci, c)| {
+                    let cells = &post_and_slices[ci].0;
+                    let aud = &aud_by_key[&c.key];
+                    let mut sk_s = 0.0;
+                    let mut pc_s = 0.0;
+                    let mut ar_s = 0.0;
+                    let mut fr_s = 0.0;
+                    let mut tr_s = 0.0;
+                    let mut p95_m = 0.0f64;
+                    let mut sd_s = 0.0;
+                    let mut ls_s = 0.0;
+                    let mut de_s = 0.0;
+                    let mut vl_s = 0.0;
+                    let mut sr_s = 0.0;
+                    let mut n_sum = 0usize;
+                    for pc in cells {
+                        sk_s += pc.point_ai.sk;
+                        pc_s += pc.point_ai.pc;
+                        ar_s += pc.point_ai.ar;
+                        fr_s += pc.point_ai.fr;
+                        tr_s += pc.post_mean[MetricId::Turns.index()];
+                        p95_m = p95_m.max(pc.post_mean[MetricId::P95.index()]);
+                        sd_s += pc.post_mean[MetricId::SdPlusDraw.index()];
+                        ls_s += pc.post_mean[MetricId::UnclampLoss.index()];
+                        de_s += pc.post_mean[MetricId::Ded.index()];
+                        vl_s += pc.post_mean[MetricId::VoidLive.index()];
+                        sr_s += pc.post_mean[MetricId::ScoringRate.index()];
+                        n_sum += pc.n;
+                    }
+                    let avg_n = ((n_sum as f64) / 5.0).round();
+                    let ai_in = CqrTelemetryInput {
+                        skill: round_n(sk_s / 5.0, 10.0),
+                        pacing: round_n(pc_s / 5.0, 10.0),
+                        arc: round_n(ar_s / 5.0, 10.0),
+                        fairness: round_n(fr_s / 5.0, 10.0),
+                        turns: round_n(tr_s / 5.0, 10.0),
+                        p95: p95_m.round(),
+                        sd_pct: round_n((sd_s / 5.0) * 100.0, 10.0),
+                        loss_pct: round_n((ls_s / 5.0) * 100.0, 10.0),
+                        ded: round_n(de_s / 5.0, 100.0),
+                        vl: round_n(vl_s / 5.0, 100.0),
+                        avg_n,
+                        scoring_rate: Some(sr_s / 5.0),
+                    };
+                    let aud_in = CqrAudienceSummaryInput {
+                        loss_aversion: round_n(aud.loss_aversion, 1000.0),
+                        teach_min: Some(round_n(aud.teach_min, 100.0)),
+                        play_time_min: Some(f64::from(aud.play_time_min)),
+                    };
+                    evaluate_cqr_ruleset(
+                        model,
+                        &c.axes,
+                        &ai_in,
+                        &aud_in,
+                        Some(CqrUncertaintyOptions {
+                            is_surrogate: avg_n == 0.0,
+                            avg_n: Some(avg_n),
+                            surrogate_bgg_ci90: None,
+                            include_bridge_epistemic_sd: true,
+                        }),
+                    )
+                    .ok()
+                })
+                .collect()
+        } else {
+            vec![None; pool.len()]
+        };
+        let primary_bgg_by_ci: Vec<f64> = (0..pool.len())
+            .map(|ci| {
+                cqr_by_ci[ci].map_or_else(|| aud_by_key[&pool[ci].key].coalition, |c| c.cqr_bgg)
+            })
+            .collect();
+
         // Fit players=0 Audience ridge surrogates on entire Active Evaluation Pool (Rayon-parallel!)
         let aud_sparse_refs: Vec<&crate::bayes_surrogate::SparseRow> =
             pool.iter().map(|c| &c.sparse).collect();
@@ -1855,7 +2031,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let aud_ses = vec![0.015f64; pool.len()];
 
         let mut aud_specs: Vec<(String, f64, Vec<f64>)> =
-            Vec::with_capacity(11 + cohort_ids.len() * 2);
+            Vec::with_capacity(12 + cohort_ids.len() * 2);
+        if cqr_model.is_some() {
+            aud_specs.push(("aud:cqrBgg".to_owned(), 0.6, primary_bgg_by_ci.clone()));
+        }
         let push_aud = |specs: &mut Vec<(String, f64, Vec<f64>)>,
                         name: String,
                         sd: f64,
@@ -1944,11 +2123,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let t4_ms = t_stage4.elapsed().as_secs_f64() * 1000.0;
 
         // Reconcile each player count's 1D target curve smoothly with Stage 3's cross-`p` Co-Kriged
-        // `PosteriorCell` and Stage 4's exact `aud.coalition` so `TargetCurvesPanel` and
-        // `PlayerCountStrip` agree at `t == opt_t` WITHOUT punching a 1-point crater/spike into the curve!
+        // `PosteriorCell` and Stage 4's exact primary BGG (`cqrBgg`, fallback `coalition`)!
         for (ci, topt) in target_opts.iter_mut().enumerate() {
             let cells = &post_and_slices[ci].0;
-            let exact_base_bgg = aud_by_key[&pool[ci].key].coalition;
+            let exact_base_bgg = primary_bgg_by_ci[ci];
             for (pi, &p) in PLAYERS.iter().enumerate() {
                 reconcile_target_curve_with_opt(
                     &mut topt.curves[pi],
@@ -1964,7 +2142,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             .into_par_iter()
             .map(|ci| {
                 let cells = &post_and_slices[ci].0;
-                let base_bgg = aud_by_key[&pool[ci].key].coalition;
+                let base_bgg = primary_bgg_by_ci[ci];
                 let mut ai5d = vec![0.0f32; s_draws];
                 let mut bggd = vec![0.0f32; s_draws];
                 let mut j5d = vec![0.0f32; s_draws];
@@ -2363,16 +2541,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 .filter(|s| pool[s.ci].board == bd && pool[s.ci].coherent && s.p_gate_pass >= 0.5)
                 .collect();
             bd_passing.sort_by(|a, b| {
-                b.ai_mean.total_cmp(&a.ai_mean).then_with(|| {
-                    aud_by_key[&pool[b.ci].key]
-                        .coalition
-                        .total_cmp(&aud_by_key[&pool[a.ci].key].coalition)
-                })
+                b.ai_mean
+                    .total_cmp(&a.ai_mean)
+                    .then_with(|| primary_bgg_by_ci[b.ci].total_cmp(&primary_bgg_by_ci[a.ci]))
             });
             let mut hv_points: Vec<(f64, f64)> = Vec::new();
             let mut max_bgg = f64::NEG_INFINITY;
             for pt in &bd_passing {
-                let bgg = aud_by_key[&pool[pt.ci].key].coalition;
+                let bgg = primary_bgg_by_ci[pt.ci];
                 if bgg > max_bgg {
                     pareto_set.insert(pt.ci);
                     max_bgg = bgg;
@@ -2547,7 +2723,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 }
 
                 let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
-                let bgg_norm = ((aud.coalition - 3.0) * 20.0).clamp(0.0, 100.0);
+                let primary_bgg = primary_bgg_by_ci[s.ci];
+                let cqr_opt = cqr_by_ci[s.ci];
+                let bgg_norm = cqr_opt.map_or_else(
+                    || ((primary_bgg - 3.0) * 20.0).clamp(0.0, 100.0),
+                    |cq| cq.bgg_norm_100,
+                );
                 let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
                 let avg_n = ((n_sum as f64) / 5.0).round() as i32;
                 let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
@@ -2579,7 +2760,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     "vl": round_n(vl_sum / 5.0, 100.0),
                 });
 
-                let audience_summary_json = serde_json::json!({
+                let mut audience_summary_json = serde_json::json!({
                     "coalition": round_n(aud.coalition, 10000.0),
                     "bggNorm100": round_n(bgg_norm, 100.0),
                     "coreBgg": round_n(aud.core_bgg, 1000.0),
@@ -2596,6 +2777,23 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     "bestAt": aud.best_at,
                     "paretoAudience": aud.pareto_audience,
                 });
+                if let Some(cq) = cqr_opt
+                    && let Some(obj) = audience_summary_json.as_object_mut()
+                {
+                    obj.insert("cqrBgg".to_owned(), serde_json::json!(cq.cqr_bgg));
+                    obj.insert(
+                        "cqrCatalogBgg".to_owned(),
+                        serde_json::json!(cq.cqr_catalog_bgg),
+                    );
+                    obj.insert(
+                        "cqrExecDelta".to_owned(),
+                        serde_json::json!(cq.cqr_exec_delta),
+                    );
+                    obj.insert("cqr80".to_owned(), serde_json::json!(cq.cqr80));
+                    obj.insert("cqr90".to_owned(), serde_json::json!(cq.cqr90));
+                    obj.insert("probBgg750".to_owned(), serde_json::json!(cq.prob_bgg750));
+                    obj.insert("probBgg785".to_owned(), serde_json::json!(cq.prob_bgg785));
+                }
 
                 let cohorts_json: Vec<serde_json::Value> = aud
                     .cohorts
@@ -3051,6 +3249,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &mut carry_over_by_board,
             &cohort_deck,
             &cohort_ids,
+            cqr_model.as_deref(),
             &bgg_grad_by_p,
             &mut sqlite_writer,
             &raw_other_loops,
@@ -3148,6 +3347,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                 &mut carry_over_by_board,
                                 &cohort_deck,
                                 &cohort_ids,
+                                cqr_model.as_deref(),
                                 &bgg_grad_by_p,
                                 &mut sqlite_writer,
                                 &raw_other_loops,

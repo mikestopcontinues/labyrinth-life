@@ -918,16 +918,22 @@ function scoreCellAi(
     players === 2
       ? [0.42, 0.48]
       : players === 3
-        ? [0.38, 0.44]
+        ? [0.48, 0.54]
         : players === 4
-          ? [0.32, 0.38]
+          ? [0.44, 0.5]
           : players === 5
-            ? [0.28, 0.34]
-            : [0.24, 0.3];
+            ? [0.48, 0.52]
+            : [0.42, 0.46];
   const sEc = clamp((m.exp_minus_clb - 0.08) / ecSpan, 0, 1);
   const sCp = clamp((m.clb_minus_pol - 0.12) / cpSpan, 0, 1);
   const sKl = band(m.kl, 0.08, 0.55, 0.15);
-  const sQs = band(m.q_spread * players * 0.5, 0.025, 0.25, 0.025);
+  const qsScaled = m.q_spread * players * 0.5;
+  const sQs =
+    qsScaled < 0.025
+      ? clamp(qsScaled / 0.025, 0, 1)
+      : qsScaled <= 0.35
+        ? 1.0
+        : clamp(1 - (qsScaled - 0.35) / 0.3, 0, 1);
   const sk = clamp(sEc * 35 + sCp * 25 + sKl * 20 + sQs * 20, 0, 100);
 
   const rpp = m.turns / players;
@@ -951,7 +957,8 @@ function scoreCellAi(
 
   const sLate = band(m.late_lc, 1.2, 5.5, 2.0);
   const sClose = band(m.close_2nd, 0.3, 0.85, 0.25);
-  const sMid = band(m.mid_lift, 1.3, 2.3, 0.7);
+  const normMid = (m.mid_lift - 1.0) / Math.max(1, players - 1);
+  const sMid = band(normMid, 0.25, 0.65, 0.3);
   const sRu = clamp(1 - Math.max(0, m.ru_margin - 0.22) / 0.3, 0, 1);
   const sLoss = clamp(1 - Math.max(0, m.unclamp_loss - 0.32) / 0.35, 0, 1);
   const sScoreRate = clamp((m.scoring_rate - 0.35) / 0.3, 0, 1);
@@ -1030,10 +1037,7 @@ function predictPoll(
 ): { poll: PollEntry[]; bestAt: string; sweetMaxP: number } {
   const isChoiceTurn = ax.turn_order === 'choice';
   const isPlaymat = ax.board !== 'open';
-  const isActiveCmd =
-    ax.command.startsWith('canon') ||
-    ax.command.startsWith('pos') ||
-    ax.command.startsWith('hijack');
+  const isActiveCmd = ax.command.startsWith('canon') || ax.command.startsWith('hijack');
   const baseSecPerTurn = (isChoiceTurn ? 31 : 26) + (isPlaymat ? -1.5 : 0);
 
   const poll: PollEntry[] = PLAYERS.map((pCount) => {
@@ -1044,7 +1048,7 @@ function predictPoll(
     const skillLift = clamp(0.5 * m.exp_minus_clb + 0.5 * m.clb_minus_pol, 0, 1);
 
     const downtimePenalty = clamp((waitSec - 125) / 110, 0, 1);
-    const durationPenalty = clamp((min - 45) / 40, 0, 1);
+    const durationPenalty = clamp((min - 35) / 45, 0, 1);
     const sdDeadlockPenalty = clamp(1.92 * m.sd_plus_draw, 0, 1);
     const twoPlayerSolitaireTax = pCount === 2 ? 0.11 : 0;
     const crowdChaosTax = pCount >= 5 ? 0.12 * (pCount - 4) * (isActiveCmd ? 1.25 : 0.85) : 0;
@@ -1282,7 +1286,12 @@ export function synthesizeTargetCurvesAndOpt(
   const canonTargetsByP: Record<number, number> = { 2: 24, 3: 20, 4: 18, 5: 16, 6: 15 };
   const baseAudRow = evalFeatureSparseAvg(ctx.featurePlan, ax, canonTargetsByP);
   const baseCoalition = clamp(
-    predictModelMean(ctx.models.get(modelMapKey(0, 'aud:coalition')), baseAudRow, 7.5),
+    predictModelMean(
+      ctx.models.get(modelMapKey(0, 'aud:cqrBgg')) ??
+        ctx.models.get(modelMapKey(0, 'aud:coalition')),
+      baseAudRow,
+      7.5,
+    ),
     3.0,
     9.5,
   );

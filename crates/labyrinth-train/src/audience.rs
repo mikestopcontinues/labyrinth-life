@@ -9,10 +9,7 @@ use labyrinth_rules::types::{
     VoidBehavior,
 };
 use rayon::prelude::*;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,223 +158,6 @@ fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
 }
 
 const ORDINAL_BGG_CENTERS: [f64; 5] = [3.6, 5.3, 6.6, 7.6, 8.7];
-
-const SSR_ANCHOR_SETS: [[&str; 5]; 3] = [
-    [
-        "Hard pass and avoid: frustrating chaotic or boring experience that I have zero desire to play again and would trade away immediately.",
-        "Disappointing and flawed: clunky friction, drag, or weak decisions mean I lean against playing or buying this.",
-        "Mixed and conditional: playable with some clever ideas, though caveats and table friction keep me on the fence.",
-        "Solid keeper that I recommend: engaging tactical choices, brisk flow, and clean design that fits our game night well.",
-        "Enthusiastic favorite and instant buy: brilliant replayable tension, table presence, and memorable turns I want to play dozens of times.",
-    ],
-    [
-        "It is very unlikely I would keep or play this game; major dealbreakers ruin the session.",
-        "I probably would not bring this to the table given better alternatives in the same slot.",
-        "I am undecided; it works in the right mood with the right group, yet has noticeable drawbacks.",
-        "I would gladly buy and table this regularly; the mechanisms and presentation click together.",
-        "I would buy this immediately and evangelize it; top-tier design craft and endlessly replayable agency.",
-    ],
-    [
-        "Complete bounce: feels arbitrary, tedious, soulless, or overwhelming, heading straight to the trade pile.",
-        "Lukewarm miss: the gimmick wears thin fast and friction outweighs the fun after one play.",
-        "Decent situational filler: some fun moments, even if certain turns or visual choices hold it back.",
-        "Strong recommendation: sharp interactive decisions, readable board state, and satisfying momentum.",
-        "Absolute standout hit: hits every mark for smart combos, spatial drama, and effortless table legibility.",
-    ],
-];
-
-struct SsrRegexes {
-    negation_prefix: Regex,
-    level1: Regex,
-    level2: Regex,
-    level3: Regex,
-    level4: Regex,
-    level5: Regex,
-    stopwords: HashSet<&'static str>,
-}
-
-static SSR_RE: LazyLock<SsrRegexes> = LazyLock::new(|| {
-    let mk = |pat: &str| match Regex::new(pat) {
-        Ok(r) => r,
-        Err(_) => unreachable!("static regex pattern is valid"),
-    };
-    SsrRegexes {
-        negation_prefix: mk(
-            r"\b(?:no|not|zero|without|never|avoid|avoids|avoiding|dodge|dodges|eliminat\w*|free of|kills any)\s+(?:\S+\s+){0,3}$",
-        ),
-        level1: mk(
-            r"\b(hard pass|avoid|trade pile|trade away|pointless|bounce|ruin|cash-grab|soulless|misleading|tricked|steer clear|headache|disqualifier|non-starter|donate)\b",
-        ),
-        level2: mk(
-            r"\b(flawed|lukewarm|slight|wears off|squint\w*|clunky|drag|lean against|disappoint\w*|overwhelm\w*|brain freeze|fiddly)\b",
-        ),
-        level3: mk(r"\b(mixed|conditional|situational|caveat|on the fence|undecided|decent)\b"),
-        level4: mk(
-            r"\b(solid|recommend|keeper|gladly|clicks|sharp interactive|brisk flow|fits our|plays cleanly|moving briskly|quick rematches|legitimate multi-use|delivered exactly)\b",
-        ),
-        level5: mk(
-            r"\b(enthusiastic|standout|brilliant|instant buy|dozens of times|top-tier|endlessly replayable|agonizingly good)\b",
-        ),
-        stopwords: HashSet::from([
-            "the", "and", "for", "that", "this", "with", "from", "have", "are", "was", "but",
-            "not", "you", "our", "its", "into", "when", "than",
-        ]),
-    }
-});
-
-struct SparseTextVec {
-    weights: HashMap<String, f64>,
-    norm: f64,
-}
-
-static ANCHOR_EMBEDDINGS: LazyLock<Vec<[SparseTextVec; 5]>> = LazyLock::new(|| {
-    SSR_ANCHOR_SETS
-        .iter()
-        .map(|set| {
-            [
-                embed_text(set[0]),
-                embed_text(set[1]),
-                embed_text(set[2]),
-                embed_text(set[3]),
-                embed_text(set[4]),
-            ]
-        })
-        .collect()
-});
-
-fn has_unnegated_match(norm_text: &str, pattern: &Regex) -> bool {
-    let re = &*SSR_RE;
-    for m in pattern.find_iter(norm_text) {
-        let idx = m.start();
-        let mut start = idx.saturating_sub(48);
-        while start > 0 && !norm_text.is_char_boundary(start) {
-            start -= 1;
-        }
-        let prefix = &norm_text[start..idx];
-        if !re.negation_prefix.is_match(prefix) {
-            return true;
-        }
-    }
-    false
-}
-
-fn embed_text(text: &str) -> SparseTextVec {
-    let re = &*SSR_RE;
-    let mut cleaned = String::with_capacity(text.len());
-    let mut prev_space = true;
-    for ch in text.chars() {
-        let lc = ch.to_ascii_lowercase();
-        if lc.is_ascii_alphanumeric() || lc == '-' {
-            cleaned.push(lc);
-            prev_space = false;
-        } else if !prev_space {
-            cleaned.push(' ');
-            prev_space = true;
-        }
-    }
-    let norm = cleaned.trim();
-    let tokens: Vec<&str> = norm
-        .split(' ')
-        .filter(|tok| tok.len() >= 2 && !re.stopwords.contains(*tok))
-        .collect();
-
-    let mut vec: HashMap<String, f64> = HashMap::with_capacity(tokens.len() * 5);
-    let mut add = |key: String, w: f64| {
-        *vec.entry(key).or_insert(0.0) += w;
-    };
-
-    for (i, tok) in tokens.iter().enumerate() {
-        add(format!("w:{tok}"), 1.2);
-        if tok.len() >= 4 {
-            add(format!("s:{}", &tok[..4]), 0.7);
-        }
-        if let Some(next_tok) = tokens.get(i + 1) {
-            add(format!("b:{tok}_{next_tok}"), 1.4);
-        }
-        let bytes = tok.as_bytes();
-        if bytes.len() >= 3 {
-            for c in 0..=(bytes.len() - 3) {
-                if let Ok(sub) = std::str::from_utf8(&bytes[c..c + 3]) {
-                    add(format!("c:{sub}"), 0.2);
-                }
-            }
-        }
-    }
-
-    if has_unnegated_match(norm, &re.level1) {
-        add("concept:level1_bounce".to_owned(), 3.2);
-    }
-    if has_unnegated_match(norm, &re.level2) {
-        add("concept:level2_skeptical".to_owned(), 2.8);
-    }
-    if re.level3.is_match(norm) {
-        add("concept:level3_mixed".to_owned(), 2.8);
-    }
-    if re.level4.is_match(norm) {
-        add("concept:level4_keeper".to_owned(), 2.8);
-    }
-    if re.level5.is_match(norm) {
-        add("concept:level5_evangelist".to_owned(), 3.2);
-    }
-
-    let norm_sq: f64 = vec.values().map(|v| v * v).sum();
-    SparseTextVec {
-        weights: vec,
-        norm: norm_sq.sqrt(),
-    }
-}
-
-fn cosine_sim(a: &SparseTextVec, b: &SparseTextVec) -> f64 {
-    if a.norm <= 0.0 || b.norm <= 0.0 {
-        return 0.0;
-    }
-    let mut dot = 0.0;
-    for (k, va) in &a.weights {
-        if let Some(vb) = b.weights.get(k) {
-            dot += va * vb;
-        }
-    }
-    dot / (a.norm * b.norm)
-}
-
-fn compute_ssr_pmf(response_text: &str) -> [f64; 5] {
-    let response_vec = embed_text(response_text);
-    let mut accum = [0.0f64; 5];
-    let eps = 0.015;
-
-    for anchor_set in &*ANCHOR_EMBEDDINGS {
-        let mut sims = [0.0f64; 5];
-        for r in 0..5 {
-            sims[r] = cosine_sim(&response_vec, &anchor_set[r]);
-        }
-        let mut min_sim = sims[0];
-        let mut arg_min = 0usize;
-        for (r, &s) in sims.iter().enumerate().skip(1) {
-            if s < min_sim {
-                min_sim = s;
-                arg_min = r;
-            }
-        }
-        let mut weights = [0.0f64; 5];
-        let mut z = 0.0;
-        for r in 0..5 {
-            let shifted = (sims[r] - min_sim).max(0.0) + if r == arg_min { eps } else { 0.0 };
-            weights[r] = shifted;
-            z += shifted;
-        }
-        for r in 0..5 {
-            accum[r] += if z > 0.0 { weights[r] / z } else { 0.2 };
-        }
-    }
-
-    let m = ANCHOR_EMBEDDINGS.len() as f64;
-    let p0 = round4(accum[0] / m);
-    let p1 = round4(accum[1] / m);
-    let p2 = round4(accum[2] / m);
-    let p3 = round4(accum[3] / m);
-    let p4 = round4(1.0 - (p0 + p1 + p2 + p3));
-    [p0, p1, p2, p3, p4]
-}
 
 fn compute_playmat_profile(ruleset: &RulesetConfig) -> &'static str {
     if !ruleset.infinite_playmat {
@@ -613,12 +393,14 @@ pub fn predict_bgg_player_count_poll(
 
             let downtime_penalty = clamp_f64((f64::from(mean_wait_sec) - 125.0) / 110.0, 0.0, 1.0);
             let duration_penalty =
-                clamp_f64((f64::from(estimated_minutes) - 45.0) / 40.0, 0.0, 1.0);
+                clamp_f64((f64::from(estimated_minutes) - 35.0) / 45.0, 0.0, 1.0);
             let sd_deadlock_penalty = clamp_f64(1.8 * sd_rate + 3.0 * dl_rate, 0.0, 1.0);
             let two_player_solitaire_tax = if p_count == 2 { 0.11 } else { 0.0 };
             let crowd_chaos_tax = if p_count >= 5 {
                 0.12 * ((p_count - 4) as f64)
-                    * if ruleset.command_controller == CommandController::ActivePlayer {
+                    * if ruleset.command_controller == CommandController::ActivePlayer
+                        && ruleset.command_mode != CommandMode::PositionalOnly
+                    {
                         1.25
                     } else {
                         0.85
@@ -740,8 +522,27 @@ pub fn translate_telemetry_to_design_profile(
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
     let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 }
         + if ruleset.infinite_playmat { -2.0 } else { 0.0 };
+    // Weighted playtime across all 5 player counts (2P..6P) instead of 4P-only blind spot!
+    let mut w_turns_sum = 0.0;
+    let mut w_sum = 0.0;
+    for s in slice_ref {
+        let wp = match s.player_count {
+            2 => 0.15,
+            3 => 0.25,
+            4 => 0.30,
+            5 => 0.18,
+            _ => 0.12,
+        };
+        w_turns_sum += wp * s.avg_turns;
+        w_sum += wp;
+    }
+    let weighted_turns = if w_sum > 0.0 {
+        w_turns_sum / w_sum
+    } else {
+        slice_4p.avg_turns
+    };
     let play_time_minutes =
-        clamp_f64((slice_4p.avg_turns * seconds_per_turn) / 60.0, 12.0, 120.0).round() as i32;
+        clamp_f64((weighted_turns * seconds_per_turn) / 60.0, 12.0, 120.0).round() as i32;
     let brisk_pacing = clamp_f64(
         1.0 - (f64::from(play_time_minutes) - 24.0).max(0.0) / 65.0 - 0.22 * dead_turn_excess,
         0.0,
@@ -855,10 +656,18 @@ pub fn translate_telemetry_to_design_profile(
         0.98,
     );
 
+    // Smooth continuous sweet-spot ceiling so crossing 68% approval never jumps stall risk discontinuously!
     let mut sweet_max = 2usize;
+    let mut sweet_max_cont = 2.0f64;
     for row in poll {
         if row.verdict == "best" || row.verdict == "recommended" {
             sweet_max = sweet_max.max(row.p);
+        }
+        let app = row.best + row.rec;
+        let frac = clamp_f64((app - 58.0) / 10.0, 0.0, 1.0);
+        if frac > 0.0 {
+            let eff_p = 2.0 + ((row.p.saturating_sub(2)) as f64) * frac;
+            sweet_max_cont = sweet_max_cont.max(eff_p);
         }
     }
 
@@ -900,7 +709,7 @@ pub fn translate_telemetry_to_design_profile(
             + 0.05
                 * f64::from((diag.deduction_magnitude_sum - 1).max(0))
                 * clamp_f64(mean_hazards / 6.0, 0.0, 1.0)
-            + 0.07 * (5usize.saturating_sub(sweet_max) as f64)
+            + 0.07 * (5.0 - sweet_max_cont).max(0.0)
             + 0.14 * excess_live_void_ratio
             + 0.15 * dead_turn_excess
             + goal_swap_ap_tax
@@ -1202,13 +1011,17 @@ fn score_cohort_system1(
                 + 0.22 * p.agency_control
                 - 0.62 * p.direct_conflict_teeth
                 - 0.38 * p.living_spatial_map;
-            if p.character_satire_warmth > 0.45
-                && (p.arbitrary_chaos_risk > 0.2 || p.direct_conflict_teeth > 0.35)
-            {
-                u -= 1.8 * p.character_satire_warmth;
-                triggered.push(TriggeredBounceGate {
-                    reason: "Rejects satirical take-that and uncontrollable map mutation",
-                });
+            // Smooth linear ramp replacing the binary -1.512 discontinuity at direct_conflict_teeth == 0.35!
+            let teeth_trig = clamp_f64((p.direct_conflict_teeth - 0.28) / 0.20, 0.0, 1.0);
+            let chaos_trig = clamp_f64((p.arbitrary_chaos_risk - 0.16) / 0.15, 0.0, 1.0);
+            let trig = teeth_trig.max(chaos_trig);
+            if p.character_satire_warmth > 0.45 && trig > 0.0 {
+                u -= 1.8 * p.character_satire_warmth * trig;
+                if trig >= 0.35 {
+                    triggered.push(TriggeredBounceGate {
+                        reason: "Rejects satirical take-that and uncontrollable map mutation",
+                    });
+                }
             }
             if p.fomo_withheld_risk > 0.15 {
                 u -= 1.05;
@@ -1272,50 +1085,6 @@ fn score_cohort_system1(
         round4(clamp_f64(top_pull, 0.03, 0.95)),
         round4(self_select_out),
     )
-}
-
-fn build_critique_response(
-    profile: &GameDesignProfile,
-    structural_rating: f64,
-    primary_gate: Option<&TriggeredBounceGate>,
-) -> String {
-    if structural_rating >= 7.75 {
-        format!(
-            "Enthusiastic standout hit and instant buy: {} nails sharp interactive decisions, clean design craft, and endlessly replayable agency in {} minutes—something our group will gladly play dozens of times.",
-            profile.name, profile.play_time_minutes
-        )
-    } else if structural_rating >= 7.05 {
-        if let Some(g) = primary_gate {
-            format!(
-                "Solid keeper that I recommend: {} clicks together with brisk flow and engaging tactical choices, even if {} requires a quick table adjustment.",
-                profile.name,
-                g.reason.to_lowercase()
-            )
-        } else {
-            format!(
-                "Strong recommendation and solid keeper: {} delivers sharp interactive decisions, readable board state, and satisfying momentum that fits our game night well.",
-                profile.name
-            )
-        }
-    } else if structural_rating >= 6.2 {
-        let suffix =
-            primary_gate.map_or_else(String::new, |g| format!(" ({})", g.reason.to_lowercase()));
-        format!(
-            "Mixed and conditional situational filler: {} has some clever ideas, though caveats and table friction{} keep me on the fence.",
-            profile.name, suffix
-        )
-    } else if structural_rating >= 5.25 {
-        let reason = primary_gate.map_or("clunky friction and weak decisions", |g| g.reason);
-        format!(
-            "Disappointing lukewarm miss: {} mean the gimmick wears off fast, and I lean against bringing {} back given better alternatives.",
-            reason, profile.name
-        )
-    } else {
-        let reason = primary_gate.map_or("major dealbreakers ruin the session", |g| g.reason);
-        format!(
-            "Complete bounce and hard pass: {reason}—feels arbitrary, tedious, or soulless for our group, heading straight to the trade pile."
-        )
-    }
 }
 
 fn aggregate_metrics(
@@ -1399,13 +1168,18 @@ pub fn evaluate_single_permutation(
     let cohort_results: Vec<CohortEvalSummary> = s1_rows
         .into_iter()
         .map(|(card, sr, gates, pull, buyer_w)| {
-            let critique = build_critique_response(&profile, sr, gates.first());
-            let ssr_pmf = compute_ssr_pmf(&critique);
-            let ssr_expected: f64 = ORDINAL_BGG_CENTERS
-                .iter()
-                .zip(ssr_pmf.iter())
-                .map(|(c, p)| c * p)
-                .sum();
+            // Smooth, 100% label-invariant continuous Gaussian kernel over ORDINAL_BGG_CENTERS:
+            // eliminates profile.name label leakage, removes all 4 discontinuous SSR template step cliffs,
+            // and cuts Stage 4 audience compute time by ~100x (zero Regex / 3-gram allocations!).
+            let mut w_sum = 0.0;
+            let mut ssr_num = 0.0;
+            for &center in &ORDINAL_BGG_CENTERS {
+                let d = (sr - center) / 0.85;
+                let w = (-0.5 * d * d).exp();
+                w_sum += w;
+                ssr_num += w * center;
+            }
+            let ssr_expected = if w_sum > 0.0 { ssr_num / w_sum } else { sr };
             let expected_bgg = round4(clamp_f64(0.92 * sr + 0.08 * ssr_expected, 2.0, 9.2));
             let pct_bounce = round4(clamp_f64(
                 (1.0 / (1.0 + (1.45 * (expected_bgg - 5.55)).exp())) * 100.0,
@@ -1752,6 +1526,32 @@ mod tests {
             "optional_power should lower teach time: {} vs {}",
             r_opt.teach_min,
             r_base_low.teach_min
+        );
+
+        // 5. Wave 3: 100% label invariance (display label / permutation_id never leak into scores!)
+        let r_short = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "a",
+                label: "a",
+                ruleset: &base,
+                slices: &sl_high,
+            },
+            &deck,
+        );
+        let r_long = evaluate_single_permutation(
+            &AudienceInput {
+                permutation_id: "very-long-descriptive-id-with-keywords-clunky-brilliant-chaos",
+                label: "Enthusiastic Standout Hit vs Terrible Clunky Bounce 999",
+                ruleset: &base,
+                slices: &sl_high,
+            },
+            &deck,
+        );
+        assert!(
+            (r_short.coalition - r_long.coalition).abs() < 1e-12,
+            "audience scoring must be 100% label-invariant: {} vs {}",
+            r_short.coalition,
+            r_long.coalition
         );
     }
 }

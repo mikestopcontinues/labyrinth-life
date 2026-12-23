@@ -3,6 +3,7 @@ pub mod bayes_explorer;
 pub mod bayes_sqlite;
 pub mod bayes_surrogate;
 pub mod bayes_worker;
+pub mod cqr_v3;
 pub mod eval;
 pub mod gpu_eval;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -3140,17 +3140,28 @@ pub struct AiCellScore {
 #[must_use]
 pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
     let m = MetricVec(*raw_m);
+    // Calibrated Mix/2P spans accounting for 3P-6P cross-tier rank amplification `(1 + c_p/2)`
+    // so 5P/6P skill separation retains real dynamic range instead of prematurely saturating at 1.0.
     let (ec_span, cp_span) = match players {
         2 => (0.42f64, 0.48f64),
-        3 => (0.38, 0.44),
-        4 => (0.32, 0.38),
-        5 => (0.28, 0.34),
-        _ => (0.24, 0.30),
+        3 => (0.48, 0.54),
+        4 => (0.44, 0.50),
+        5 => (0.48, 0.52),
+        _ => (0.42, 0.46),
     };
     let s_ec = ((m[MetricId::ExpMinusClb] - 0.08) / ec_span).clamp(0.0, 1.0);
     let s_cp = ((m[MetricId::ClbMinusPol] - 0.12) / cp_span).clamp(0.0, 1.0);
     let s_kl = band(m[MetricId::Kl], 0.08, 0.55, 0.15);
-    let s_qs = band(m[MetricId::QSpread] * (players as f64) * 0.5, 0.025, 0.25, 0.025);
+    // Avoid punishing strong tactical Q-spread with a narrow upper cliff: full score over [0.025, 0.35],
+    // gentle falloff only for pathological runaway Q-spread (> 0.35).
+    let qs_scaled = m[MetricId::QSpread] * (players as f64) * 0.5;
+    let s_qs = if qs_scaled < 0.025 {
+        (qs_scaled / 0.025).clamp(0.0, 1.0)
+    } else if qs_scaled <= 0.35 {
+        1.0
+    } else {
+        (1.0 - (qs_scaled - 0.35) / 0.30).clamp(0.0, 1.0)
+    };
     let sk = (s_ec * 35.0 + s_cp * 25.0 + s_kl * 20.0 + s_qs * 20.0).clamp(0.0, 100.0);
 
     let rpp = m[MetricId::Turns] / (players as f64);
@@ -3172,7 +3183,10 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
 
     let s_late = band(m[MetricId::LateLc], 1.2, 5.5, 2.0);
     let s_close = band(m[MetricId::Close2nd], 0.3, 0.85, 0.25);
-    let s_mid = band(m[MetricId::MidLift], 1.3, 2.3, 0.7);
+    // Player-count-normalized midpoint lift in [0, 1] (`0` = coinflip, `1` = 100% snowball):
+    // rewards healthy mid-game progress (`0.25..0.65`) while penalizing both coinflips and runaway snowballs!
+    let norm_mid = (m[MetricId::MidLift] - 1.0) / ((players as f64) - 1.0).max(1.0);
+    let s_mid = band(norm_mid, 0.25, 0.65, 0.30);
     let s_ru = (1.0 - (m[MetricId::RuMargin] - 0.22).max(0.0) / 0.3).clamp(0.0, 1.0);
     let s_loss = (1.0 - (m[MetricId::UnclampLoss] - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
     let s_score_rate = ((m[MetricId::ScoringRate] - 0.35) / 0.30).clamp(0.0, 1.0);
