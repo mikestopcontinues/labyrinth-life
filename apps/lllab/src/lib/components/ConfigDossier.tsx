@@ -73,6 +73,15 @@ function cqrWidthPct(lo: number, hi: number): string {
 
 export function ConfigDossier(props: ConfigDossierProps) {
   const isBaseline = createMemo(() => props.baseline?.key === props.record.key);
+  // Retain the last loaded detail while the newly selected config's detail fetches so the
+  // 2P-6P breakdown and cohort sections never collapse the page height mid-click.
+  const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
+    if (props.detail) return props.detail;
+    return prev ?? null;
+  });
+  const isDetailPending = createMemo(
+    () => Boolean(displayDetail()) && props.detail?.key !== props.record.key,
+  );
   const has5p = createMemo(() => hasFull5PlayerCounts(props.record));
   const baseHas5p = createMemo(() =>
     Boolean(props.baseline && hasFull5PlayerCounts(props.baseline)),
@@ -99,7 +108,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
   });
 
   const orderedCohorts = createMemo(() => {
-    const cohorts = props.detail?.cohorts ?? props.record.audience.cohorts;
+    const cohorts = displayDetail()?.cohorts ?? props.record.audience.cohorts;
     const baseCohorts = props.baselineDetail?.cohorts ?? props.baseline?.audience.cohorts ?? [];
     const map = new Map(cohorts.map((c) => [c.id, c]));
     const baseMap = new Map(baseCohorts.map((c) => [c.id, c]));
@@ -118,7 +127,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
   const orderedCohortIds = createMemo(() => orderedCohorts().map((c) => c.id));
   const confidence = createMemo(() => classifyConfidence(props.record));
   const isLowConf = createMemo(() => confidence() !== 'confident');
-  const frictions = createMemo(() => props.detail?.frictions ?? props.record.audience.frictions);
+  const frictions = createMemo(() => displayDetail()?.frictions ?? props.record.audience.frictions);
 
   const actionControls = () => (
     <div class={styles.dosActions}>
@@ -653,7 +662,10 @@ export function ConfigDossier(props: ConfigDossierProps) {
             </section>
           </Show>
 
-          <section class={styles.dosSection}>
+          <section
+            class={cx(styles.dosSection, isDetailPending() && styles.isPendingSection)}
+            aria-busy={isDetailPending() ? 'true' : undefined}
+          >
             <div class={styles.secHead}>
               <span class="eyebrow">Player Count Breakdown (2P–6P)</span>
               <span class={`mono ${styles.secSub}`}>{props.record.audience.bestAt}</span>
@@ -661,14 +673,17 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <PlayerCountStrip
               record={props.record}
               baseline={props.baseline}
-              detail={props.detail}
+              detail={displayDetail()}
               baselineDetail={props.baselineDetail}
               targetOverrides={props.targetOverrides}
             />
           </section>
 
           <Show when={!props.compact}>
-            <section class={styles.dosSection}>
+            <section
+              class={cx(styles.dosSection, isDetailPending() && styles.isPendingSection)}
+              aria-busy={isDetailPending() ? 'true' : undefined}
+            >
               <div class={styles.secHead}>
                 <span class="eyebrow">Rating by Player Group</span>
                 <span class={`mono ${styles.secSub}`}>

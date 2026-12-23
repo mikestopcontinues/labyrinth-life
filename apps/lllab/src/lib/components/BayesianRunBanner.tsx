@@ -8,6 +8,7 @@ export interface BayesianRunBannerProps {
   availableEpochs: readonly DatasetEpoch[];
   bayesianRun: BayesianRun | null;
   model?: string | null;
+  selectedKey?: string | null;
   onSelectEpoch: (epoch: DatasetEpoch) => void;
   onSelectTopKey?: (key: string) => void;
 }
@@ -103,10 +104,16 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
               <Show when={props.onSelectTopKey && run().topConfigKey}>
                 <button
                   type="button"
-                  class="btn"
+                  class={cx('btn', props.selectedKey === run().topConfigKey && 'btn-active')}
+                  aria-pressed={props.selectedKey === run().topConfigKey ? 'true' : 'false'}
+                  title={
+                    props.selectedKey === run().topConfigKey
+                      ? 'Already viewing the #1 global combined (2P–6P) ruleset'
+                      : 'Jump to the #1 global combined (2P–6P) ruleset across all boards'
+                  }
                   onClick={() => props.onSelectTopKey?.(run().topConfigKey)}
                 >
-                  Inspect Best
+                  {props.selectedKey === run().topConfigKey ? 'Viewing Best' : 'Inspect Best'}
                 </button>
               </Show>
             </div>

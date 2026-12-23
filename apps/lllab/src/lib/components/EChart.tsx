@@ -1,4 +1,4 @@
-import { createEffect, createSignal, untrack } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import type * as EChartsCore from 'echarts/core';
 import type { ECElementEvent, EChartsCoreOption, EChartsType } from 'echarts/core';
 import styles from './EChart.module.css';
@@ -44,8 +44,7 @@ export function EChart(props: EChartProps) {
         instance.on('mouseover', (params: ECElementEvent) => {
           props.onPointHover?.(params);
         });
-        const initialOpt = untrack(() => props.option);
-        instance.setOption(initialOpt, { notMerge: true, lazyUpdate: false });
+        // Setting the chart signal triggers the option effect below exactly once for initial render.
         setChart(instance);
 
         ro = new ResizeObserver(() => {
@@ -72,7 +71,8 @@ export function EChart(props: EChartProps) {
     () => ({ c: chart(), opt: props.option }),
     ({ c, opt }) => {
       if (!c) return;
-      c.setOption(opt, { notMerge: true, lazyUpdate: false });
+      // Replace series cleanly without synchronously tearing down axes/grid/tooltip state on every update.
+      c.setOption(opt, { replaceMerge: ['series'], lazyUpdate: true });
     },
   );
 

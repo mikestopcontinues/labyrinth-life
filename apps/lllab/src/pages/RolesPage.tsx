@@ -1563,10 +1563,10 @@ export default function RolesPage() {
                       <option value="all" selected={val() === 'all'}>
                         {meta.title}: All
                       </option>
-                      <For each={dimensionDropdownOptions()[dim]}>
+                      <For each={dimensionDropdownOptions()[dim]} keyed={(opt) => opt.value}>
                         {(opt) => (
-                          <option value={opt.value} selected={val() === opt.value}>
-                            {opt.label} ({opt.count})
+                          <option value={opt().value} selected={val() === opt().value}>
+                            {opt().label} ({opt().count})
                           </option>
                         )}
                       </For>

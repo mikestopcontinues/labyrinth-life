@@ -82,9 +82,22 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   const [metric, setMetric] = createSignal<CurveMetricKey>('confidence');
   const [bellLayout, setBellLayout] = createSignal<BellLayoutMode>('overlaid');
 
-  const curves = createMemo(() => props.detail?.targetCurves ?? []);
+  // Keep the previous target curves mounted while a newly selected config's curves load
+  // so ECharts is never torn down and page height never collapses mid-click.
+  const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
+    if (props.detail?.targetCurves?.length) return props.detail;
+    return prev ?? null;
+  });
+  const isCurvesPending = createMemo(
+    () => Boolean(displayDetail()) && props.detail?.key !== props.record.key,
+  );
+  const curves = createMemo(() => displayDetail()?.targetCurves ?? []);
   const targetOpt = createMemo(
-    () => props.detail?.targetOpt ?? props.record.bayes?.targetOpt ?? null,
+    () =>
+      props.detail?.targetOpt ??
+      props.record.bayes?.targetOpt ??
+      displayDetail()?.targetOpt ??
+      null,
   );
   const activeOverrides = createMemo<TargetOverrideMap>(() => props.overrides ?? {});
 
@@ -560,7 +573,10 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
           }
         />
 
-        <div class={styles.body}>
+        <div
+          class={cx(styles.body, isCurvesPending() && styles.isPendingBody)}
+          aria-busy={isCurvesPending() ? 'true' : undefined}
+        >
           <div class={styles.summaryBar}>
             <Show when={targetOpt()}>
               {(opt) => (

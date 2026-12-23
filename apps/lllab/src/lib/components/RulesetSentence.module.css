@@ -157,6 +157,11 @@
   flex-wrap: wrap;
 }
 
+.cmdScore {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
 .popHead {
   display: grid;
   gap: 3px;

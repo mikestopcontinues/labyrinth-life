@@ -11,7 +11,7 @@ import {
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import * as v from 'valibot';
-import { liveSync } from '~/lib/client/liveSync';
+import { createLiveSyncController, LiveSyncContext } from '~/lib/client/liveSync';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getManifestQuery } from '~/lib/client/queries';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
@@ -59,6 +59,7 @@ function AppShell(props: { children?: JSX.Element }) {
   const manifest = createDeferred(() => getManifestQuery());
   const location = useLocation();
   const navigate = useNavigate();
+  const liveSync = createLiveSyncController();
 
   const [guideOpen, setGuideOpen] = createSignal(false);
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(false);
@@ -116,7 +117,7 @@ function AppShell(props: { children?: JSX.Element }) {
   }
 
   return (
-    <>
+    <LiveSyncContext value={liveSync}>
       <div class={styles.shell}>
         <Sidebar
           pages={manifest().pages}
@@ -151,7 +152,7 @@ function AppShell(props: { children?: JSX.Element }) {
       </div>
 
       <MetricGuideSheet open={guideOpen()} onOpenChange={setGuideOpen} />
-    </>
+    </LiveSyncContext>
   );
 }
 

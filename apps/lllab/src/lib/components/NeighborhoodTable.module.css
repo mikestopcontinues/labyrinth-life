@@ -17,6 +17,19 @@
   cursor: pointer;
 }
 
+.rowLink {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: inherit;
+  text-decoration: none;
+}
+
+.rowLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .axName {
   color: var(--ink-muted);
   margin-right: 6px;

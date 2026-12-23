@@ -1,5 +1,5 @@
 import * as Popover from '@kobalte/core/popover';
-import { ChevronDown, Compass, GitCommitHorizontal, Pin, PinOff, Star, Undo2 } from '@lucide/solid';
+import { ChevronDown, GitCommitHorizontal, Heart, Pin, PinOff, Star, Undo2 } from '@lucide/solid';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import {
@@ -28,6 +28,13 @@ import styles from './RulesetSentence.module.css';
 
 const PLAYERS = [2, 3, 4, 5, 6] as const;
 
+export interface JumpTargetMeta {
+  readonly key: string | null;
+  readonly scoreText: string | null;
+  readonly label?: string;
+  readonly title?: string;
+}
+
 export interface RulesetSentenceProps {
   record: JointRecord;
   baseline: JointRecord | null;
@@ -45,9 +52,12 @@ export interface RulesetSentenceProps {
   onSelect: (key: string) => void;
   onBack: () => void;
   onTogglePin: () => void;
+  bestAiTarget?: JumpTargetMeta;
+  bestAudienceTarget?: JumpTargetMeta;
+  bestTradeoffTarget?: JumpTargetMeta;
   onJumpGlobalBest: () => void;
+  onJumpBestAudience: () => void;
   onJumpPareto: () => void;
-  onJumpTopPeak: () => void;
 }
 
 export function RulesetSentence(props: RulesetSentenceProps) {
@@ -392,17 +402,61 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
       <div class={styles.commandRow}>
         <div class={styles.cmdGroup}>
-          <button type="button" class="btn" onClick={props.onJumpGlobalBest}>
+          <button
+            type="button"
+            class={cx('btn', props.bestAiTarget?.key === props.record.key && 'btn-active')}
+            disabled={!props.bestAiTarget?.key}
+            aria-pressed={props.bestAiTarget?.key === props.record.key ? 'true' : 'false'}
+            title={
+              props.bestAiTarget?.key === props.record.key
+                ? 'Already viewing the top AI score in active filters'
+                : (props.bestAiTarget?.title ?? 'Jump to highest AI score in active filters')
+            }
+            onClick={props.onJumpGlobalBest}
+          >
             <Star size={12} strokeWidth={1.8} />
-            <span>Best AI score</span>
+            <span>{props.bestAiTarget?.label ?? 'Best AI score'}</span>
+            <Show when={props.bestAiTarget?.scoreText}>
+              {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
+            </Show>
           </button>
-          <button type="button" class="btn" onClick={props.onJumpTopPeak}>
-            <Compass size={12} strokeWidth={1.8} />
-            <span>Top peak</span>
+          <button
+            type="button"
+            class={cx('btn', props.bestAudienceTarget?.key === props.record.key && 'btn-active')}
+            disabled={!props.bestAudienceTarget?.key}
+            aria-pressed={props.bestAudienceTarget?.key === props.record.key ? 'true' : 'false'}
+            title={
+              props.bestAudienceTarget?.key === props.record.key
+                ? 'Already viewing the top player appeal ruleset in active filters'
+                : (props.bestAudienceTarget?.title ??
+                  'Jump to highest player appeal ruleset in active filters')
+            }
+            onClick={props.onJumpBestAudience}
+          >
+            <Heart size={12} strokeWidth={1.8} />
+            <span>{props.bestAudienceTarget?.label ?? 'Best player appeal'}</span>
+            <Show when={props.bestAudienceTarget?.scoreText}>
+              {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
+            </Show>
           </button>
-          <button type="button" class="btn" onClick={props.onJumpPareto}>
+          <button
+            type="button"
+            class={cx('btn', props.bestTradeoffTarget?.key === props.record.key && 'btn-active')}
+            disabled={!props.bestTradeoffTarget?.key}
+            aria-pressed={props.bestTradeoffTarget?.key === props.record.key ? 'true' : 'false'}
+            title={
+              props.bestTradeoffTarget?.key === props.record.key
+                ? 'Already viewing the best combined (2P–6P) trade-off in active filters'
+                : (props.bestTradeoffTarget?.title ??
+                  'Jump to best combined (2P–6P) AI + player appeal trade-off in active filters')
+            }
+            onClick={props.onJumpPareto}
+          >
             <GitCommitHorizontal size={12} strokeWidth={1.8} />
-            <span>Best overall trade-off</span>
+            <span>{props.bestTradeoffTarget?.label ?? 'Best overall trade-off'}</span>
+            <Show when={props.bestTradeoffTarget?.scoreText}>
+              {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
+            </Show>
           </button>
         </div>
 

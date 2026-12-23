@@ -16,7 +16,7 @@ import {
 } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import { liveSync } from '~/lib/client/liveSync';
+import { useLiveSync } from '~/lib/client/liveSync';
 import type { ManifestPage } from '~/lib/domain/schemas';
 import { paths } from '../../router';
 import styles from './Sidebar.module.css';
@@ -32,6 +32,7 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps) {
   const location = useLocation();
+  const liveSync = useLiveSync();
   const pathname = () => location.pathname;
   const showLabels = () => !props.collapsed || props.mobileOpen;
 

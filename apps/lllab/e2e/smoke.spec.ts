@@ -470,3 +470,49 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('Rule Tuner Best buttons jump to distinct rulesets with active states, browser Back/Forward works, and curves stay mounted without layout collapse', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+
+  await page.goto('/tuner');
+  await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
+  await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
+
+  const bestAiBtn = page.getByRole('button', { name: /Best AI score/ });
+  const bestPlayerBtn = page.getByRole('button', { name: /Best BGG Rating/ });
+  const bestTradeoffBtn = page.getByRole('button', { name: /Best overall trade-off/ });
+
+  // Jump to Best AI score -> active state highlights and URL updates
+  await bestAiBtn.click();
+  await expect(bestAiBtn).toHaveAttribute('aria-pressed', 'true');
+  const aiUrl = page.url();
+
+  // Jump to Best BGG Rating -> distinct config & active state shifts
+  await bestPlayerBtn.click();
+  await expect(bestPlayerBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(bestAiBtn).toHaveAttribute('aria-pressed', 'false');
+  const bggUrl = page.url();
+  expect(bggUrl).not.toBe(aiUrl);
+
+  // Jump to Best overall trade-off -> distinct 2P-6P combined leader
+  await bestTradeoffBtn.click();
+  await expect(bestTradeoffBtn).toHaveAttribute('aria-pressed', 'true');
+  const tradeoffUrl = page.url();
+  expect(tradeoffUrl).not.toBe(bggUrl);
+
+  // Browser Back restores Best BGG Rating natively (no shadow-signal overwrite!)
+  await page.goBack();
+  await expect(page).toHaveURL(bggUrl);
+  await expect(bestPlayerBtn).toHaveAttribute('aria-pressed', 'true');
+
+  // Target curves panel stays mounted (no unmount/collapse jank) when stepping via a neighbor link
+  const firstNeighborLink = page.locator('table.ledger tbody tr a').first();
+  await expect(firstNeighborLink).toBeVisible();
+  await firstNeighborLink.click();
+  await expect(page.locator('#tuner-target-curves')).toHaveCount(1);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

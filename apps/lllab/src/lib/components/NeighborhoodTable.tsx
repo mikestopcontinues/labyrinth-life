@@ -12,6 +12,7 @@ import styles from './NeighborhoodTable.module.css';
 export interface NeighborhoodTableProps {
   edges: readonly NeighborEdge[];
   originRecord?: JointRecord | null;
+  hrefForKey?: (key: string) => string;
   onSelect: (key: string) => void;
   onHover?: (key: string | null) => void;
 }
@@ -147,28 +148,59 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           </tr>
         </thead>
         <tbody>
-          <For each={sortedEdges()}>
+          <For each={sortedEdges()} keyed={(e) => `${e.axis}:${e.toValue}`}>
             {(e) => {
-              const ghost = !e.target.coherent || !e.target.okAll;
-              const edgeOpt = () => e.target.bayes?.targetOpt ?? null;
+              const ghost = () => !e().target.coherent || !e().target.okAll;
+              const edgeOpt = () => e().target.bayes?.targetOpt ?? null;
               const shift = () => {
                 const base = originOptTargets();
                 const cand = edgeOpt()?.optimal;
                 return base && cand ? formatTargetShift(base, cand) : null;
               };
+              const href = () => props.hrefForKey?.(e().target.key) ?? null;
+              const handleRowClick = (ev: MouseEvent) => {
+                if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                if (ev.target instanceof Element && ev.target.closest('a, button')) return;
+                props.onSelect(e().target.key);
+              };
               return (
                 <tr
-                  class={cx(ghost && 'is-ghost')}
-                  onClick={() => props.onSelect(e.target.key)}
-                  onMouseEnter={() => props.onHover?.(e.target.key)}
+                  class={cx(ghost() && 'is-ghost')}
+                  onClick={handleRowClick}
+                  onMouseEnter={() => props.onHover?.(e().target.key)}
                   onMouseLeave={() => props.onHover?.(null)}
                 >
                   <td>
-                    <span class={styles.axName}>{e.axisLabel}</span>
-                    <span class={`mono ${styles.axSwap}`}>
-                      {formatCompactAxisValue(e.axis, e.fromValue)} →{' '}
-                      <strong>{formatCompactAxisValue(e.axis, e.toValue)}</strong>
-                    </span>
+                    <Show
+                      when={href()}
+                      fallback={
+                        <>
+                          <span class={styles.axName}>{e().axisLabel}</span>
+                          <span class={`mono ${styles.axSwap}`}>
+                            {formatCompactAxisValue(e().axis, e().fromValue)} →{' '}
+                            <strong>{formatCompactAxisValue(e().axis, e().toValue)}</strong>
+                          </span>
+                        </>
+                      }
+                    >
+                      {(linkHref) => (
+                        <a
+                          href={linkHref()}
+                          class={styles.rowLink}
+                          onClick={(ev) => {
+                            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                            ev.preventDefault();
+                            props.onSelect(e().target.key);
+                          }}
+                        >
+                          <span class={styles.axName}>{e().axisLabel}</span>
+                          <span class={`mono ${styles.axSwap}`}>
+                            {formatCompactAxisValue(e().axis, e().fromValue)} →{' '}
+                            <strong>{formatCompactAxisValue(e().axis, e().toValue)}</strong>
+                          </span>
+                        </a>
+                      )}
+                    </Show>
                   </td>
                   <Show when={showTargetsCol()}>
                     <td class="num mono">
@@ -199,53 +231,53 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                       </Show>
                     </td>
                   </Show>
-                  <td class={`num ${dClass(e.dEb)}`}>{formatSigned(e.dEb, 2)}</td>
-                  <td class={`num ${dClass(e.dBgg)}`}>{formatSigned(e.dBgg, 3)}</td>
-                  <td class={`num ${dClass(e.dCqrBgg)}`}>{formatSigned(e.dCqrBgg, 3)}</td>
+                  <td class={`num ${dClass(e().dEb)}`}>{formatSigned(e().dEb, 2)}</td>
+                  <td class={`num ${dClass(e().dBgg)}`}>{formatSigned(e().dBgg, 3)}</td>
+                  <td class={`num ${dClass(e().dCqrBgg)}`}>{formatSigned(e().dCqrBgg, 3)}</td>
                   <td
                     class="num mono"
                     title={
-                      e.target.audience.cqr90
-                        ? `Target CQR ${e.target.audience.cqrBgg?.toFixed(3)} · 90% [${e.target.audience.cqr90[0].toFixed(2)}, ${e.target.audience.cqr90[1].toFixed(2)}]`
+                      e().target.audience.cqr90
+                        ? `Target CQR ${e().target.audience.cqrBgg?.toFixed(3)} · 90% [${e().target.audience.cqr90![0].toFixed(2)}, ${e().target.audience.cqr90![1].toFixed(2)}]`
                         : undefined
                     }
                   >
-                    {e.target.audience.cqr80 && e.target.audience.probBgg750 !== undefined
-                      ? `[${e.target.audience.cqr80[0].toFixed(2)}, ${e.target.audience.cqr80[1].toFixed(2)}] · ${(e.target.audience.probBgg750 * 100).toFixed(0)}%`
+                    {e().target.audience.cqr80 && e().target.audience.probBgg750 !== undefined
+                      ? `[${e().target.audience.cqr80![0].toFixed(2)}, ${e().target.audience.cqr80![1].toFixed(2)}] · ${(e().target.audience.probBgg750! * 100).toFixed(0)}%`
                       : '—'}
                   </td>
-                  <td class={`num ${dClass(e.dLoss, true)}`}>{formatSigned(e.dLoss, 1)}</td>
-                  <td class={`num ${dClass(e.dTeach, true)}`}>{formatSigned(e.dTeach, 2)}m</td>
+                  <td class={`num ${dClass(e().dLoss, true)}`}>{formatSigned(e().dLoss, 1)}</td>
+                  <td class={`num ${dClass(e().dTeach, true)}`}>{formatSigned(e().dTeach, 2)}m</td>
                   <td class="num">
                     <Show
-                      when={classifyConfidence(e.target) !== 'confident'}
-                      fallback={e.target.ai.avgN}
+                      when={classifyConfidence(e().target) !== 'confident'}
+                      fallback={e().target.ai.avgN}
                     >
                       <span
                         class="low-conf-mark"
                         title={
-                          classifyConfidence(e.target) === 'estimated'
+                          classifyConfidence(e().target) === 'estimated'
                             ? 'Low confidence (predicted, 0 games tested)'
-                            : `Low confidence (${e.target.ai.avgN} games tested)`
+                            : `Low confidence (${e().target.ai.avgN} games tested)`
                         }
                         aria-label="Low confidence"
                       >
                         ◌
                       </span>{' '}
-                      {e.target.ai.avgN}
+                      {e().target.ai.avgN}
                     </Show>
                   </td>
                   <td>
                     <Show
-                      when={e.target.coherent}
+                      when={e().target.coherent}
                       fallback={<span class="mark-tag mark-tag-caution">invalid</span>}
                     >
                       <Show
-                        when={e.target.okAll}
+                        when={e().target.okAll}
                         fallback={<span class="mark-tag mark-tag-caution">failed</span>}
                       >
                         <Show
-                          when={e.target.jointParetoStd}
+                          when={e().target.jointParetoStd}
                           fallback={<span class={`${styles.okTxt} mono`}>pass</span>}
                         >
                           <span class="mark-tag mark-tag-select">Top</span>

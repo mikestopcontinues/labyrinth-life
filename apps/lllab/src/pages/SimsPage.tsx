@@ -1,16 +1,7 @@
 import * as Tabs from '@kobalte/core/tabs';
 import { useSearchParams } from '@solidjs/router';
 import type { EChartsCoreOption } from 'echarts/core';
-import {
-  createDeferred,
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onSettled,
-  Show,
-  untrack,
-} from 'solid-js';
+import { createDeferred, createMemo, For, onSettled, Show } from 'solid-js';
 import * as v from 'valibot';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
@@ -184,40 +175,50 @@ export default function SimsPage() {
     }>(data().bundle.legibilityAudit?.cvdAudits),
   );
 
-  const [activeTab, setActiveTab] = createSignal('cohorts');
-  const [roleFilter, setRoleFilter] = createSignal('all');
-  const [hydrated, setHydrated] = createSignal(false);
+  const activeTab = createMemo<v.InferOutput<typeof SimsTabSchema>>(
+    () => searchParams.tab ?? 'cohorts',
+  );
+  const roleFilter = createMemo<v.InferOutput<typeof SimsRoleFilterSchema>>(
+    () => searchParams.roleFilter ?? 'all',
+  );
+
+  function setActiveTab(next: string) {
+    const parsed = v.safeParse(SimsTabSchema, next);
+    const val = parsed.success ? parsed.output : 'cohorts';
+    writeStorage(STORAGE_KEY, { activeTab: val, roleFilter: roleFilter() });
+    setSearchParams(
+      { tab: val === 'cohorts' ? undefined : val },
+      { replace: false, scroll: false },
+    );
+  }
+
+  function setRoleFilter(next: string) {
+    const parsed = v.safeParse(SimsRoleFilterSchema, next);
+    const val = parsed.success ? parsed.output : 'all';
+    writeStorage(STORAGE_KEY, { activeTab: activeTab(), roleFilter: val });
+    setSearchParams(
+      { roleFilter: val === 'all' ? undefined : val },
+      { replace: true, scroll: false },
+    );
+  }
 
   onSettled(() => {
     const saved = readStorage(STORAGE_KEY, v.nullable(SimsStorageSchema), null);
-    if (saved) {
-      if (saved.activeTab) setActiveTab(saved.activeTab);
-      if (saved.roleFilter) setRoleFilter(saved.roleFilter);
+    if (!saved) return;
+    const patch: {
+      tab?: v.InferOutput<typeof SimsTabSchema>;
+      roleFilter?: v.InferOutput<typeof SimsRoleFilterSchema>;
+    } = {};
+    if (!searchParams.tab && saved.activeTab && saved.activeTab !== 'cohorts') {
+      patch.tab = saved.activeTab;
     }
-    if (searchParams.tab) setActiveTab(searchParams.tab);
-    if (searchParams.roleFilter) setRoleFilter(searchParams.roleFilter);
-    setHydrated(true);
+    if (!searchParams.roleFilter && saved.roleFilter && saved.roleFilter !== 'all') {
+      patch.roleFilter = saved.roleFilter;
+    }
+    if (patch.tab !== undefined || patch.roleFilter !== undefined) {
+      setSearchParams(patch, { replace: true, scroll: false });
+    }
   });
-
-  createEffect(
-    () => ({ h: hydrated(), activeTab: activeTab(), roleFilter: roleFilter() }),
-    ({ h, activeTab: tab, roleFilter: rf }) => {
-      if (!h) return;
-      writeStorage(STORAGE_KEY, { activeTab: tab, roleFilter: rf });
-      const parsedTab = v.safeParse(SimsTabSchema, tab);
-      const nextTab =
-        parsedTab.success && parsedTab.output !== 'cohorts' ? parsedTab.output : undefined;
-      const parsedRf = v.safeParse(SimsRoleFilterSchema, rf);
-      const nextRf = parsedRf.success && parsedRf.output !== 'all' ? parsedRf.output : undefined;
-      const cur = untrack(() => ({
-        tab: searchParams.tab,
-        roleFilter: searchParams.roleFilter,
-      }));
-      if (cur.tab !== nextTab || cur.roleFilter !== nextRf) {
-        setSearchParams({ tab: nextTab, roleFilter: nextRf }, { replace: true, scroll: false });
-      }
-    },
-  );
 
   const filteredRoles = createMemo(() => {
     const rf = roleFilter();

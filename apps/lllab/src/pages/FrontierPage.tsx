@@ -8,7 +8,6 @@ import {
   For,
   onSettled,
   Show,
-  untrack,
 } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
@@ -69,32 +68,65 @@ export default function FrontierPage() {
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
-  const [boardFilter, setBoardFilter] = createSignal<BoardFilterValue>(
-    untrack(() => searchParams.board ?? 'open'),
-  );
-  const [aiMode, setAiMode] = createSignal<AiMetricMode>(untrack(() => searchParams.ai ?? 'eb246'));
-  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>(
-    untrack(() => searchParams.lens ?? 'coalition'),
-  );
-  const [selectedKey, setSelectedKey] = createSignal(untrack(() => searchParams.key ?? ''));
+  // URL searchParams are the single source of truth so browser Back/Forward works natively.
+  const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'open');
+  const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
+  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'coalition');
+  const urlSelectedKey = createMemo(() => searchParams.key ?? '');
   const [hydrated, setHydrated] = createSignal(false);
+
+  function setBoardFilter(next: BoardFilterValue) {
+    setSearchParams(
+      { board: next === 'open' ? undefined : next },
+      { replace: true, scroll: false },
+    );
+  }
+
+  function setAiMode(next: AiMetricMode) {
+    setSearchParams({ ai: next === 'eb246' ? undefined : next }, { replace: true, scroll: false });
+  }
+
+  function setAudienceLens(next: AudienceLensKey) {
+    setSearchParams(
+      { lens: next === 'coalition' ? undefined : next },
+      { replace: true, scroll: false },
+    );
+  }
+
+  function setSelectedKey(next: string) {
+    setSearchParams({ key: next || undefined }, { replace: false, scroll: false });
+  }
 
   onSettled(() => {
     const d = data();
     const saved = readStorage(STORAGE_KEY, v.nullable(FrontierStorageSchema), null);
     if (saved) {
-      if (saved.boardFilter) setBoardFilter(saved.boardFilter);
-      if (saved.aiMode) setAiMode(saved.aiMode);
-      if (saved.audienceLens) setAudienceLens(saved.audienceLens);
-      if (saved.selectedKey && d.ready && d.records.some((r) => r.key === saved.selectedKey)) {
-        setSelectedKey(saved.selectedKey);
+      const patch: Partial<Record<keyof typeof searchParams, string | undefined>> = {};
+      let hasPatch = false;
+      if (!searchParams.board && saved.boardFilter && saved.boardFilter !== 'open') {
+        patch.board = saved.boardFilter;
+        hasPatch = true;
       }
-    }
-    if (searchParams.board) setBoardFilter(searchParams.board);
-    if (searchParams.ai) setAiMode(searchParams.ai);
-    if (searchParams.lens) setAudienceLens(searchParams.lens);
-    if (searchParams.key && d.ready && d.records.some((r) => r.key === searchParams.key)) {
-      setSelectedKey(searchParams.key);
+      if (!searchParams.ai && saved.aiMode && saved.aiMode !== 'eb246') {
+        patch.ai = saved.aiMode;
+        hasPatch = true;
+      }
+      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'coalition') {
+        patch.lens = saved.audienceLens;
+        hasPatch = true;
+      }
+      if (
+        !searchParams.key &&
+        saved.selectedKey &&
+        d.ready &&
+        d.records.some((r) => r.key === saved.selectedKey)
+      ) {
+        patch.key = saved.selectedKey;
+        hasPatch = true;
+      }
+      if (hasPatch) {
+        setSearchParams(patch, { replace: true, scroll: false });
+      }
     }
     setHydrated(true);
   });
@@ -105,32 +137,11 @@ export default function FrontierPage() {
       boardFilter: boardFilter(),
       aiMode: aiMode(),
       audienceLens: audienceLens(),
-      selectedKey: selectedKey(),
+      selectedKey: urlSelectedKey(),
     }),
     ({ h, ...state }) => {
       if (!h) return;
       writeStorage(STORAGE_KEY, state);
-      const nextBoard = state.boardFilter === 'open' ? undefined : state.boardFilter;
-      const nextLens = state.audienceLens === 'coalition' ? undefined : state.audienceLens;
-      const nextAi = state.aiMode === 'eb246' ? undefined : state.aiMode;
-      const nextKey = state.selectedKey || undefined;
-      const cur = untrack(() => ({
-        board: searchParams.board,
-        lens: searchParams.lens,
-        ai: searchParams.ai,
-        key: searchParams.key,
-      }));
-      if (
-        cur.board !== nextBoard ||
-        cur.lens !== nextLens ||
-        cur.ai !== nextAi ||
-        cur.key !== nextKey
-      ) {
-        setSearchParams(
-          { board: nextBoard, lens: nextLens, ai: nextAi, key: nextKey },
-          { replace: true, scroll: false },
-        );
-      }
     },
   );
 
@@ -145,7 +156,7 @@ export default function FrontierPage() {
     return d.frontier.at(-2)?.key ?? d.frontier[0]?.key ?? d.records[0]?.key ?? '';
   });
 
-  const activeKey = createMemo(() => selectedKey() || initialKey());
+  const activeKey = createMemo(() => urlSelectedKey() || initialKey());
 
   const filter = createMemo(() => ({
     ...DEFAULT_ELIGIBILITY,
@@ -213,8 +224,7 @@ export default function FrontierPage() {
   });
 
   function handleSelectEpoch(nextEpoch: DatasetEpoch) {
-    setSelectedKey('');
-    setSearchParams({ epoch: nextEpoch, key: undefined }, { replace: true, scroll: false });
+    setSearchParams({ epoch: nextEpoch, key: undefined }, { replace: false, scroll: false });
   }
 
   return (
@@ -264,8 +274,18 @@ export default function FrontierPage() {
               availableEpochs={d().availableEpochs}
               bayesianRun={d().bayesianRun}
               model={d().model}
+              selectedKey={selectedRecord()?.key}
               onSelectEpoch={handleSelectEpoch}
-              onSelectTopKey={setSelectedKey}
+              onSelectTopKey={(key) => {
+                const topRec = d().records.find((r) => r.key === key);
+                const patch: Partial<Record<keyof typeof searchParams, string | undefined>> = {
+                  key,
+                };
+                if (topRec && boardFilter() !== 'all' && boardFilter() !== topRec.axes.board) {
+                  patch.board = 'all';
+                }
+                setSearchParams(patch, { replace: false, scroll: false });
+              }}
             />
 
             <div class={styles.heroGrid}>
@@ -507,69 +527,100 @@ export default function FrontierPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={activeFrontier()}>
-                      {(r, i) => (
-                        <tr
-                          class={cx(r.key === selectedRecord()?.key && 'is-selected')}
-                          onClick={() => setSelectedKey(r.key)}
-                        >
-                          <td class="mono">{i() + 1}</td>
-                          <td>
-                            {hasDecoupledTargets()
-                              ? stripTrailingTargetsFromLabel(r.label)
-                              : r.label}
-                          </td>
-                          <Show when={hasDecoupledTargets()}>
-                            <td class="num mono">
-                              <Show when={r.bayes?.targetOpt} fallback="—">
-                                {(opt) => (
-                                  <span
-                                    title={`Optimal: ${formatTargetVector(opt().optimal)} · Monotonic (${monotonicDirectionLabel(opt().monotonic)}): ${formatTargetVector(opt().monotonic)} · Range ${opt().range[0]}–${opt().range[1]}`}
-                                  >
-                                    {formatTargetVector(opt().optimal)}
-                                    <Show when={opt().atBounds.some(Boolean)}>
-                                      {' '}
-                                      <span class="mark-tag mark-tag-caution">bound</span>
-                                    </Show>
-                                  </span>
-                                )}
+                    <For each={activeFrontier()} keyed={(r) => r.key}>
+                      {(r, i) => {
+                        const rowHref = () =>
+                          paths({
+                            key: r().key,
+                            epoch: searchParams.epoch,
+                            board: searchParams.board,
+                            lens: searchParams.lens,
+                            ai: searchParams.ai,
+                          });
+                        return (
+                          <tr
+                            class={cx(r().key === selectedRecord()?.key && 'is-selected')}
+                            onClick={(ev) => {
+                              if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                              if (ev.target instanceof Element && ev.target.closest('a, button')) {
+                                return;
+                              }
+                              setSelectedKey(r().key);
+                            }}
+                          >
+                            <td class="mono">{i() + 1}</td>
+                            <td>
+                              <a
+                                href={rowHref()}
+                                class={styles.rowLink}
+                                onClick={(ev) => {
+                                  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                                  ev.preventDefault();
+                                  setSelectedKey(r().key);
+                                }}
+                              >
+                                {hasDecoupledTargets()
+                                  ? stripTrailingTargetsFromLabel(r().label)
+                                  : r().label}
+                              </a>
+                            </td>
+                            <Show when={hasDecoupledTargets()}>
+                              <td class="num mono">
+                                <Show when={r().bayes?.targetOpt} fallback="—">
+                                  {(opt) => (
+                                    <span
+                                      title={`Optimal: ${formatTargetVector(opt().optimal)} · Monotonic (${monotonicDirectionLabel(opt().monotonic)}): ${formatTargetVector(opt().monotonic)} · Range ${opt().range[0]}–${opt().range[1]}`}
+                                    >
+                                      {formatTargetVector(opt().optimal)}
+                                      <Show when={opt().atBounds.some(Boolean)}>
+                                        {' '}
+                                        <span class="mark-tag mark-tag-caution">bound</span>
+                                      </Show>
+                                    </span>
+                                  )}
+                                </Show>
+                              </td>
+                            </Show>
+                            <td class="num">
+                              <strong>{aiMetricValue(r(), aiMode()).toFixed(2)}</strong>
+                            </td>
+                            <td class="num">
+                              <Show
+                                when={classifyConfidence(r()) !== 'confident'}
+                                fallback={r().ai.avgN}
+                              >
+                                <span
+                                  class="low-conf-mark"
+                                  title={
+                                    classifyConfidence(r()) === 'estimated'
+                                      ? 'Low confidence (predicted, 0 games tested)'
+                                      : `Low confidence (${r().ai.avgN} games tested)`
+                                  }
+                                  aria-label="Low confidence"
+                                >
+                                  ◌
+                                </span>{' '}
+                                {r().ai.avgN}
                               </Show>
                             </td>
-                          </Show>
-                          <td class="num">
-                            <strong>{aiMetricValue(r, aiMode()).toFixed(2)}</strong>
-                          </td>
-                          <td class="num">
-                            <Show when={classifyConfidence(r) !== 'confident'} fallback={r.ai.avgN}>
-                              <span
-                                class="low-conf-mark"
-                                title={
-                                  classifyConfidence(r) === 'estimated'
-                                    ? 'Low confidence (predicted, 0 games tested)'
-                                    : `Low confidence (${r.ai.avgN} games tested)`
-                                }
-                                aria-label="Low confidence"
-                              >
-                                ◌
-                              </span>{' '}
-                              {r.ai.avgN}
-                            </Show>
-                          </td>
-                          <td class="num">{r.audience.coalition.toFixed(3)}</td>
-                          <td class="num">
-                            <strong>
-                              {r.audience.cqrBgg !== undefined ? r.audience.cqrBgg.toFixed(3) : '—'}
-                            </strong>
-                          </td>
-                          <td class="num">
-                            {r.audience.probBgg750 !== undefined
-                              ? `${(r.audience.probBgg750 * 100).toFixed(0)}%`
-                              : '—'}
-                          </td>
-                          <td class="num">{r.ai.lossPct.toFixed(1)}%</td>
-                          <td class="num">{r.audience.teachMin.toFixed(1)}m</td>
-                        </tr>
-                      )}
+                            <td class="num">{r().audience.coalition.toFixed(3)}</td>
+                            <td class="num">
+                              <strong>
+                                {r().audience.cqrBgg !== undefined
+                                  ? r().audience.cqrBgg!.toFixed(3)
+                                  : '—'}
+                              </strong>
+                            </td>
+                            <td class="num">
+                              {r().audience.probBgg750 !== undefined
+                                ? `${(r().audience.probBgg750! * 100).toFixed(0)}%`
+                                : '—'}
+                            </td>
+                            <td class="num">{r().ai.lossPct.toFixed(1)}%</td>
+                            <td class="num">{r().audience.teachMin.toFixed(1)}m</td>
+                          </tr>
+                        );
+                      }}
                     </For>
                   </tbody>
                 </table>

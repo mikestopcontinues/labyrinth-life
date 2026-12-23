@@ -53,6 +53,11 @@
   min-width: 0;
 }
 
+.isPendingSection {
+  opacity: 0.62;
+  transition: opacity 140ms ease;
+}
+
 .dosBodyWide {
   display: grid;
   grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr);

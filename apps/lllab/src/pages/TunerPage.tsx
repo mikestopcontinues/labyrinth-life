@@ -7,7 +7,6 @@ import {
   For,
   onSettled,
   Show,
-  untrack,
 } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
@@ -21,30 +20,31 @@ import { DialLadder } from '~/lib/components/DialLadder';
 import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
-import { RulesetSentence } from '~/lib/components/RulesetSentence';
+import { RulesetSentence, type JumpTargetMeta } from '~/lib/components/RulesetSentence';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
   aiMetricValue,
   AUDIENCE_LENSES,
+  audienceLensValue,
   buildDialLadder,
   buildLandscapeIndex,
   classifyEligibility,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   getOneEditNeighbors,
-  jointScoreForMode,
   type AiMetricMode,
   type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import type { EditableAxisKey } from '~/lib/domain/ruleset';
+import { formatAxisValue, type EditableAxisKey } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   applyTargetOverrides,
   getRecordTargetOpt,
   parseTargetsParam,
   serializeTargetsParam,
+  stripTrailingTargetsFromLabel,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
 import { fetchTunerNeighborhood } from '~/lib/server/rpc';
@@ -64,13 +64,18 @@ const AudienceLensSchema = v.picklist([
   'negChurn',
 ]);
 
-const BoardSearchSchema = v.picklist(['open', 'pm18', 'pm9', 'pm0']);
-const TurnSearchSchema = v.picklist(['choice', 'play-move-power', 'play-then-move', 'move-first']);
+const BoardSearchSchema = v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0']);
+const TurnSearchSchema = v.picklist([
+  'all',
+  'choice',
+  'play-move-power',
+  'play-then-move',
+  'move-first',
+]);
 
 const TunerStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
   baselineKey: v.optional(v.nullable(v.string())),
-  history: v.optional(v.array(v.string())),
   deltaMetric: v.optional(
     v.picklist(['eb246', 'eb5', 'raw', 'coalition', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore']),
   ),
@@ -100,10 +105,28 @@ const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
 
 function scrollToTargetCurves() {
   if (typeof document === 'undefined') return;
+  const reducedMotion =
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   document.getElementById('tuner-target-curves')?.scrollIntoView({
-    behavior: 'smooth',
-    block: 'start',
+    behavior: reducedMotion ? 'auto' : 'smooth',
+    block: 'nearest',
   });
+}
+
+function formatLensScore(val: number, lens: AudienceLensKey): string {
+  if (lens === 'probBgg750') return `${val.toFixed(0)}%`;
+  if (lens === 'negChurn') return `${Math.abs(val).toFixed(1)}%`;
+  return val.toFixed(3);
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
 }
 
 export default function TunerPage() {
@@ -111,32 +134,43 @@ export default function TunerPage() {
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getTunerQuery(requestedEpoch()));
 
-  const initialKey = createMemo(() => {
+  // URL searchParams are the single source of truth for all shareable/navigable state,
+  // so browser Back/Forward and direct links work natively without shadow-signal drift.
+  const urlKey = createMemo(() => {
     const k = searchParams.key;
-    return typeof k === 'string' && k.length > 0 ? k : null;
+    return typeof k === 'string' && k.length > 0 ? k : '';
   });
+  const baselineKey = createMemo<string | null>(() => {
+    const b = searchParams.base;
+    return typeof b === 'string' && b.length > 0 ? b : null;
+  });
+  const deltaMetric = createMemo<DeltaMetricKey>(() => searchParams.delta ?? 'eb246');
+  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'coalition');
+  const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
+  const targetOverrides = createMemo<TargetOverrideMap>(() =>
+    parseTargetsParam(searchParams.targets),
+  );
 
-  const [selectedKey, setSelectedKey] = createSignal(untrack(() => searchParams.key ?? ''));
-  const [baselineKey, setBaselineKey] = createSignal<string | null>(
-    untrack(() => searchParams.base ?? null),
-  );
-  const [history, setHistory] = createSignal<string[]>([]);
-  const [deltaMetric, setDeltaMetric] = createSignal<DeltaMetricKey>(
-    untrack(() => searchParams.delta ?? 'eb246'),
-  );
-  const [audienceLens, setAudienceLens] = createSignal<AudienceLensKey>(
-    untrack(() => searchParams.lens ?? 'coalition'),
-  );
-  const [aiMode, setAiMode] = createSignal<AiMetricMode>(untrack(() => searchParams.ai ?? 'eb246'));
-  const [filter, setFilter] = createSignal<EligibilityFilter>({ ...DEFAULT_ELIGIBILITY });
+  const [requireCoherent, setRequireCoherent] = createSignal(DEFAULT_ELIGIBILITY.requireCoherent);
+  const [requireGatePass, setRequireGatePass] = createSignal(DEFAULT_ELIGIBILITY.requireGatePass);
   const [hydrated, setHydrated] = createSignal(false);
+  const [stepBackDepth, setStepBackDepth] = createSignal(0);
   const [neighborhoodRecords, setNeighborhoodRecords] = createSignal<readonly JointRecord[]>([]);
   const [neighborhoodDetails, setNeighborhoodDetails] = createSignal<
     Record<string, JointConfigDetail>
   >({});
-  const [targetOverrides, setTargetOverrides] = createSignal<TargetOverrideMap>(
-    untrack(() => parseTargetsParam(searchParams.targets)),
-  );
+
+  const filter = createMemo<EligibilityFilter>(() => {
+    const parsedMinN = searchParams.minN ? Number(searchParams.minN) : 0;
+    return {
+      requireCoherent: requireCoherent(),
+      requireGatePass: requireGatePass(),
+      maxDeadEndDodge: null,
+      boardFilter: searchParams.board ?? 'all',
+      turnOrderFilter: searchParams.turn ?? 'all',
+      minAvgN: Number.isFinite(parsedMinN) && parsedMinN > 0 ? parsedMinN : 0,
+    };
+  });
 
   const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
     const cfg = data().activeSweepConfig;
@@ -184,7 +218,6 @@ export default function TunerPage() {
     for (const r of base) byKey.set(r.key, r);
     for (const r of extra) {
       const existing = byKey.get(r.key);
-      // Prefer freshly loaded neighborhood record when missing or when both are same source/newer
       if (!existing || existing.bayes?.source === 'surrogate' || r.bayes?.source === 'measured') {
         byKey.set(r.key, r);
       }
@@ -195,10 +228,8 @@ export default function TunerPage() {
   const index = createMemo(() => buildLandscapeIndex(mergedRecords(), sweepExtraDomains()));
 
   const defaultKey = createMemo(() => {
-    const ik = initialKey();
-    const idx = index();
-    if (ik && (idx.byKey.has(ik) || data().sourceFile === 'v9-sweep.sqlite')) return ik;
     const topBayesKey = data().bayesianRun?.topConfigKey;
+    const idx = index();
     if (topBayesKey && idx.byKey.has(topBayesKey)) return topBayesKey;
     const records = data().records;
     const w3 = records.find(
@@ -212,70 +243,110 @@ export default function TunerPage() {
     return w3?.key ?? data().topPeakKey ?? records[0]?.key ?? '';
   });
 
-  onSettled(() => {
-    const idx = index();
+  function isResolvableKey(k: string): boolean {
+    if (!k) return false;
     const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
-    const isResolvableKey = (k: string) => {
-      const segs = k.split('|').length;
-      return idx.byKey.has(k) || (isSqliteV9 && (segs === 12 || segs === 16));
-    };
+    const segs = k.split('|').length;
+    return index().byKey.has(k) || (isSqliteV9 && (segs === 12 || segs === 16));
+  }
+
+  function onPopState() {
+    setStepBackDepth((d) => Math.max(0, d - 1));
+  }
+
+  function onKeyDown(ev: KeyboardEvent) {
+    if (
+      ev.key === 'Backspace' &&
+      !ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
+      !isEditableTarget(ev.target)
+    ) {
+      if (stepBackDepth() > 0) {
+        ev.preventDefault();
+        stepBack();
+      }
+    }
+  }
+
+  // Restore saved localStorage preferences once on mount ONLY for params absent from the URL,
+  // and register guarded browser keyboard/history listeners.
+  onSettled(() => {
     const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
     if (saved) {
-      if (!initialKey() && saved.selectedKey && isResolvableKey(saved.selectedKey)) {
-        setSelectedKey(saved.selectedKey);
+      if (saved.filter?.requireCoherent !== undefined) {
+        setRequireCoherent(saved.filter.requireCoherent);
       }
-      if (saved.baselineKey && isResolvableKey(saved.baselineKey)) {
-        setBaselineKey(saved.baselineKey);
+      if (saved.filter?.requireGatePass !== undefined) {
+        setRequireGatePass(saved.filter.requireGatePass);
       }
-      if (saved.history) {
-        setHistory(saved.history.filter((k) => isResolvableKey(k)));
+
+      const patch: Parameters<typeof setSearchParams>[0] = {};
+      let hasPatch = false;
+
+      if (!searchParams.key && saved.selectedKey && isResolvableKey(saved.selectedKey)) {
+        patch.key = saved.selectedKey;
+        hasPatch = true;
       }
-      if (saved.deltaMetric) setDeltaMetric(saved.deltaMetric);
-      if (saved.audienceLens) setAudienceLens(saved.audienceLens);
-      if (saved.aiMode) setAiMode(saved.aiMode);
-      if (saved.filter) setFilter({ ...DEFAULT_ELIGIBILITY, ...saved.filter });
-    }
-    if (searchParams.key && isResolvableKey(searchParams.key)) {
-      setSelectedKey(searchParams.key);
-      const linked = idx.byKey.get(searchParams.key);
-      if (linked) {
-        setFilter((prev) => ({
-          ...prev,
-          boardFilter:
-            !searchParams.board &&
-            prev.boardFilter !== 'all' &&
-            prev.boardFilter !== linked.axes.board
-              ? 'all'
-              : prev.boardFilter,
-          turnOrderFilter:
-            !searchParams.turn &&
-            prev.turnOrderFilter !== 'all' &&
-            prev.turnOrderFilter !== linked.axes.turn_order
-              ? 'all'
-              : prev.turnOrderFilter,
-          minAvgN: !searchParams.minN && prev.minAvgN > linked.ai.avgN ? 0 : prev.minAvgN,
-        }));
+      if (!searchParams.base && saved.baselineKey && isResolvableKey(saved.baselineKey)) {
+        patch.base = saved.baselineKey;
+        hasPatch = true;
       }
-    }
-    if (searchParams.base && isResolvableKey(searchParams.base)) {
-      setBaselineKey(searchParams.base);
-    }
-    if (searchParams.lens) setAudienceLens(searchParams.lens);
-    if (searchParams.ai) setAiMode(searchParams.ai);
-    if (searchParams.delta) setDeltaMetric(searchParams.delta);
-    if (searchParams.board || searchParams.turn || searchParams.minN) {
-      const parsedMinN = searchParams.minN ? Number(searchParams.minN) : Number.NaN;
-      setFilter((prev) => ({
-        ...prev,
-        boardFilter: searchParams.board ?? prev.boardFilter,
-        turnOrderFilter: searchParams.turn ?? prev.turnOrderFilter,
-        minAvgN: Number.isFinite(parsedMinN) && parsedMinN >= 0 ? parsedMinN : prev.minAvgN,
-      }));
+      if (!searchParams.delta && saved.deltaMetric && saved.deltaMetric !== 'eb246') {
+        patch.delta = saved.deltaMetric;
+        hasPatch = true;
+      }
+      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'coalition') {
+        patch.lens = saved.audienceLens;
+        hasPatch = true;
+      }
+      if (!searchParams.ai && saved.aiMode && saved.aiMode !== 'eb246') {
+        patch.ai = saved.aiMode;
+        hasPatch = true;
+      }
+      if (!searchParams.board && saved.filter?.boardFilter && saved.filter.boardFilter !== 'all') {
+        const parsedBoard = v.safeParse(BoardSearchSchema, saved.filter.boardFilter);
+        if (parsedBoard.success && parsedBoard.output !== 'all') {
+          patch.board = parsedBoard.output;
+          hasPatch = true;
+        }
+      }
+      if (
+        !searchParams.turn &&
+        saved.filter?.turnOrderFilter &&
+        saved.filter.turnOrderFilter !== 'all'
+      ) {
+        const parsedTurn = v.safeParse(TurnSearchSchema, saved.filter.turnOrderFilter);
+        if (parsedTurn.success && parsedTurn.output !== 'all') {
+          patch.turn = parsedTurn.output;
+          hasPatch = true;
+        }
+      }
+      if (!searchParams.minN && saved.filter?.minAvgN && saved.filter.minAvgN > 0) {
+        patch.minN = String(saved.filter.minAvgN);
+        hasPatch = true;
+      }
+
+      if (hasPatch) {
+        setSearchParams(patch, { replace: true, scroll: false });
+      }
     }
     setHydrated(true);
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   });
 
-  const activeKey = createMemo(() => selectedKey() || defaultKey());
+  const activeKey = createMemo(() => {
+    const k = urlKey();
+    if (k && isResolvableKey(k)) return k;
+    return defaultKey();
+  });
+
   const selectedRecord = createMemo(
     () => index().byKey.get(activeKey()) ?? data().records[0] ?? null,
   );
@@ -284,8 +355,24 @@ export default function TunerPage() {
     return bk ? (index().byKey.get(bk) ?? null) : null;
   });
 
-  // Lazily fetch materialized + on-demand ridge-scored 1-edit neighbors for SQLite v9
-  // (refreshes cleanly when data().generatedAt bumps on liveSync without teleporting selection).
+  // Persist current preferences to localStorage (read-only mirror; never writes back to URL).
+  createEffect(
+    () => ({
+      h: hydrated(),
+      selectedKey: activeKey(),
+      baselineKey: baselineKey(),
+      deltaMetric: deltaMetric(),
+      audienceLens: audienceLens(),
+      aiMode: aiMode(),
+      filter: filter(),
+    }),
+    ({ h, ...state }) => {
+      if (!h) return;
+      writeStorage(STORAGE_KEY, state);
+    },
+  );
+
+  // Lazily fetch materialized + on-demand ridge-scored 1-edit neighbors AND details for SQLite v9.
   let neighborhoodSeq = 0;
   createEffect(
     () => ({
@@ -318,9 +405,12 @@ export default function TunerPage() {
     ...neighborhoodDetails(),
   }));
 
+  // On SQLite v9, `fetchTunerNeighborhood` already returns details for `[activeKey, baselineKey]`.
+  // Skipping duplicate `fetchConfigDetails` RPCs cuts click traffic in half while keeping v7 archive support intact.
   const detailFor = useConfigDetails(
     combinedInitialDetails,
-    () => [selectedRecord()?.key, baselineRecord()?.key],
+    () =>
+      data().sourceFile === 'v9-sweep.sqlite' ? [] : [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
     () => data().generatedAt,
   );
@@ -336,20 +426,25 @@ export default function TunerPage() {
     return applyTargetOverrides(rec, detailFor(rec.key), targetOverrides());
   });
 
+  function updateTargetOverrides(next: TargetOverrideMap) {
+    const rec = selectedRecord();
+    const opt = getRecordTargetOpt(rec, rec ? detailFor(rec.key) : null);
+    const serialized = serializeTargetsParam(next, opt?.optimal);
+    setSearchParams({ targets: serialized }, { replace: true, scroll: false });
+  }
+
   function handleChangeTarget(players: number, target: number) {
     const rec = selectedRecord();
     const opt = getRecordTargetOpt(rec, rec ? detailFor(rec.key) : null);
     const pIdx = players - 2;
     const optTarget = opt?.optimal[pIdx];
-    setTargetOverrides((prev) => {
-      const next = { ...prev };
-      if (optTarget !== undefined && optTarget === target) {
-        delete next[players];
-      } else {
-        next[players] = target;
-      }
-      return next;
-    });
+    const next: TargetOverrideMap = { ...targetOverrides() };
+    if (optTarget !== undefined && optTarget === target) {
+      delete next[players];
+    } else {
+      next[players] = target;
+    }
+    updateTargetOverrides(next);
   }
 
   function handleApplyMonotonic() {
@@ -362,11 +457,11 @@ export default function TunerPage() {
       const monoT = opt.monotonic[i]!;
       if (monoT !== opt.optimal[i]) next[p] = monoT;
     }
-    setTargetOverrides(next);
+    updateTargetOverrides(next);
   }
 
   function handleResetTargets() {
-    setTargetOverrides({});
+    setSearchParams({ targets: undefined }, { replace: true, scroll: false });
   }
 
   async function handleRequestGpuTest(players: number, target: number) {
@@ -384,87 +479,14 @@ export default function TunerPage() {
   }
 
   function handleSelectEpoch(nextEpoch: DatasetEpoch) {
-    setSelectedKey('');
-    setBaselineKey(null);
-    setHistory([]);
-    setTargetOverrides({});
+    setStepBackDepth(0);
     setNeighborhoodRecords([]);
     setNeighborhoodDetails({});
     setSearchParams(
       { epoch: nextEpoch, key: undefined, base: undefined, targets: undefined },
-      { replace: true, scroll: false },
+      { replace: false, scroll: false },
     );
   }
-
-  createEffect(
-    () => ({
-      h: hydrated(),
-      selectedKey: activeKey(),
-      baselineKey: baselineKey(),
-      history: history(),
-      deltaMetric: deltaMetric(),
-      audienceLens: audienceLens(),
-      aiMode: aiMode(),
-      filter: filter(),
-      overrides: targetOverrides(),
-      optTargets: getRecordTargetOpt(
-        selectedRecord(),
-        selectedRecord() ? detailFor(selectedRecord()!.key) : null,
-      )?.optimal,
-    }),
-    ({ h, overrides, optTargets, ...state }) => {
-      if (!h) return;
-      writeStorage(STORAGE_KEY, state);
-      const nextKey = state.selectedKey || undefined;
-      const nextBase = state.baselineKey || undefined;
-      const nextLens = state.audienceLens === 'coalition' ? undefined : state.audienceLens;
-      const nextAi = state.aiMode === 'eb246' ? undefined : state.aiMode;
-      const nextDelta = state.deltaMetric === 'eb246' ? undefined : state.deltaMetric;
-      const parsedBoard = v.safeParse(BoardSearchSchema, state.filter.boardFilter);
-      const nextBoard = parsedBoard.success ? parsedBoard.output : undefined;
-      const parsedTurn = v.safeParse(TurnSearchSchema, state.filter.turnOrderFilter);
-      const nextTurn = parsedTurn.success ? parsedTurn.output : undefined;
-      const nextMinN = state.filter.minAvgN > 0 ? String(state.filter.minAvgN) : undefined;
-      const nextTargets = serializeTargetsParam(overrides, optTargets);
-      const cur = untrack(() => ({
-        key: searchParams.key,
-        base: searchParams.base,
-        lens: searchParams.lens,
-        ai: searchParams.ai,
-        delta: searchParams.delta,
-        board: searchParams.board,
-        turn: searchParams.turn,
-        minN: searchParams.minN,
-        targets: searchParams.targets,
-      }));
-      if (
-        cur.key !== nextKey ||
-        cur.base !== nextBase ||
-        cur.lens !== nextLens ||
-        cur.ai !== nextAi ||
-        cur.delta !== nextDelta ||
-        cur.board !== nextBoard ||
-        cur.turn !== nextTurn ||
-        cur.minN !== nextMinN ||
-        cur.targets !== nextTargets
-      ) {
-        setSearchParams(
-          {
-            key: nextKey,
-            base: nextBase,
-            lens: nextLens,
-            ai: nextAi,
-            delta: nextDelta,
-            board: nextBoard,
-            turn: nextTurn,
-            minN: nextMinN,
-            targets: nextTargets,
-          },
-          { replace: true, scroll: false },
-        );
-      }
-    },
-  );
 
   const eligibleRecords = createMemo(() =>
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
@@ -481,72 +503,133 @@ export default function TunerPage() {
     return rec ? buildDialLadder(index(), rec, deltaMetric()) : [];
   });
 
+  const activeLensMeta = createMemo(
+    () => AUDIENCE_LENSES.find((l) => l.key === audienceLens()) ?? AUDIENCE_LENSES[0]!,
+  );
+
+  // Three genuinely orthogonal, filter-aware jump targets with live scores and tooltips.
+  const bestAiTarget = createMemo<JumpTargetMeta>(() => {
+    const mode = aiMode();
+    const best = eligibleRecords().toSorted(
+      (a, b) => aiMetricValue(b, mode) - aiMetricValue(a, mode),
+    )[0];
+    if (!best) return { key: null, scoreText: null, label: 'Best AI score' };
+    return {
+      key: best.key,
+      label: 'Best AI score',
+      scoreText: aiMetricValue(best, mode).toFixed(1),
+      title: `Highest AI playability (${aiMetricValue(best, mode).toFixed(2)}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
+    };
+  });
+
+  const bestAudienceTarget = createMemo<JumpTargetMeta>(() => {
+    const lens = audienceLens();
+    const meta = activeLensMeta();
+    const best = eligibleRecords().toSorted((a, b) => {
+      const diff = audienceLensValue(b, lens) - audienceLensValue(a, lens);
+      if (Math.abs(diff) > 1e-6) return diff;
+      return (b.jointScore5p ?? b.jointScore) - (a.jointScore5p ?? a.jointScore);
+    })[0];
+    const label = `Best ${meta.shortLabel}`;
+    if (!best) return { key: null, scoreText: null, label };
+    const score = formatLensScore(audienceLensValue(best, lens), lens);
+    return {
+      key: best.key,
+      label,
+      scoreText: score,
+      title: `Highest ${meta.shortLabel} (${score}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
+    };
+  });
+
+  const bestTradeoffTarget = createMemo<JumpTargetMeta>(() => {
+    const pool = frontier().length > 0 ? frontier() : eligibleRecords();
+    const best = pool.toSorted(
+      (a, b) => (b.jointScore5p ?? b.jointScore) - (a.jointScore5p ?? a.jointScore),
+    )[0];
+    if (!best) return { key: null, scoreText: null, label: 'Best overall trade-off' };
+    const score = (best.jointScore5p ?? best.jointScore).toFixed(2);
+    return {
+      key: best.key,
+      label: 'Best overall trade-off',
+      scoreText: score,
+      title: `Highest 2P–6P combined score (${score}) on the active Pareto frontier: ${stripTrailingTargetsFromLabel(best.label)}`,
+    };
+  });
+
   function selectKey(next: string) {
     const cur = activeKey();
-    const isSqliteV9 = data().sourceFile === 'v9-sweep.sqlite';
-    const segs = next.split('|').length;
-    const valid = index().byKey.has(next) || (isSqliteV9 && (segs === 12 || segs === 16));
-    if (!next || next === cur || !valid) return;
-    setHistory((prev) => [...prev.slice(-30), cur]);
-    setTargetOverrides({});
-    setSelectedKey(next);
+    if (!next || next === cur || !isResolvableKey(next)) return;
+    setStepBackDepth((d) => d + 1);
+    setSearchParams({ key: next, targets: undefined }, { replace: false, scroll: false });
+  }
+
+  function handleInspectGlobalBest(topKey: string) {
+    if (!topKey || !isResolvableKey(topKey)) return;
+    const rec = index().byKey.get(topKey);
+    const patch: Parameters<typeof setSearchParams>[0] = {
+      key: topKey,
+      targets: undefined,
+    };
+    if (rec) {
+      const f = filter();
+      if (f.boardFilter !== 'all' && f.boardFilter !== rec.axes.board) {
+        patch.board = undefined;
+      }
+      if (f.turnOrderFilter !== 'all' && f.turnOrderFilter !== rec.axes.turn_order) {
+        patch.turn = undefined;
+      }
+      if (f.minAvgN > 0 && rec.ai.avgN < f.minAvgN) {
+        patch.minN = undefined;
+      }
+    }
+    if (topKey !== activeKey()) {
+      setStepBackDepth((d) => d + 1);
+      setSearchParams(patch, { replace: false, scroll: false });
+    } else if (Object.keys(patch).length > 2) {
+      setSearchParams(patch, { replace: true, scroll: false });
+    }
   }
 
   function stepBack() {
-    const h = history();
-    if (h.length === 0) return;
-    const prev = h.at(-1)!;
-    setHistory(h.slice(0, -1));
-    setTargetOverrides({});
-    setSelectedKey(prev);
+    if (stepBackDepth() <= 0 || typeof window === 'undefined') return;
+    window.history.back();
   }
 
   function togglePin() {
     const rec = selectedRecord();
     if (!rec) return;
-    setBaselineKey(baselineKey() === rec.key ? null : rec.key);
+    const nextBase = baselineKey() === rec.key ? undefined : rec.key;
+    setSearchParams({ base: nextBase }, { replace: true, scroll: false });
   }
 
   function jumpGlobalBest() {
-    const mode = aiMode();
-    const best = eligibleRecords().toSorted(
-      (a, b) => aiMetricValue(b, mode) - aiMetricValue(a, mode),
-    )[0];
-    if (best) selectKey(best.key);
+    const key = bestAiTarget().key;
+    if (key) selectKey(key);
   }
 
-  function jumpTopPeak() {
-    const topKey = data().topPeakKey;
-    if (topKey) selectKey(topKey);
+  function jumpBestAudience() {
+    const key = bestAudienceTarget().key;
+    if (key) selectKey(key);
   }
 
   function jumpBestPareto() {
-    const mode = aiMode();
-    const best = frontier().toSorted(
-      (a, b) => jointScoreForMode(b, mode) - jointScoreForMode(a, mode),
-    )[0];
-    if (best) selectKey(best.key);
+    const key = bestTradeoffTarget().key;
+    if (key) selectKey(key);
   }
 
-  function handleKeydown(ev: KeyboardEvent) {
-    if (
-      ev.key === 'Backspace' &&
-      !(ev.target instanceof HTMLInputElement) &&
-      !(ev.target instanceof HTMLTextAreaElement)
-    ) {
-      ev.preventDefault();
-      stepBack();
-    }
+  function hrefForNeighborKey(nextKey: string): string {
+    return paths.tuner({
+      key: nextKey,
+      base: searchParams.base,
+      epoch: searchParams.epoch,
+      lens: searchParams.lens,
+      ai: searchParams.ai,
+      delta: searchParams.delta,
+      board: searchParams.board,
+      turn: searchParams.turn,
+      minN: searchParams.minN,
+    });
   }
-
-  createEffect(
-    () => true,
-    () => {
-      if (typeof window === 'undefined') return undefined;
-      window.addEventListener('keydown', handleKeydown);
-      return () => window.removeEventListener('keydown', handleKeydown);
-    },
-  );
 
   return (
     <Show
@@ -572,15 +655,17 @@ export default function TunerPage() {
               availableEpochs={data().availableEpochs}
               bayesianRun={data().bayesianRun}
               model={data().model}
+              selectedKey={rec().key}
               onSelectEpoch={handleSelectEpoch}
-              onSelectTopKey={selectKey}
+              onSelectTopKey={handleInspectGlobalBest}
             />
 
             <div class={styles.filterStrip} aria-label="Ruleset filters">
               <button
                 type="button"
                 class={cx('btn', filter().requireCoherent && 'btn-active')}
-                onClick={() => setFilter((f) => ({ ...f, requireCoherent: !f.requireCoherent }))}
+                aria-pressed={filter().requireCoherent ? 'true' : 'false'}
+                onClick={() => setRequireCoherent((prev) => !prev)}
                 title="Hide rule combinations that contradict each other"
               >
                 Valid rules
@@ -588,7 +673,8 @@ export default function TunerPage() {
               <button
                 type="button"
                 class={cx('btn', filter().requireGatePass && 'btn-active')}
-                onClick={() => setFilter((f) => ({ ...f, requireGatePass: !f.requireGatePass }))}
+                aria-pressed={filter().requireGatePass ? 'true' : 'false'}
+                onClick={() => setRequireGatePass((prev) => !prev)}
                 title="Hide rulesets that failed minimum balance or pacing checks"
               >
                 Passes checks
@@ -600,15 +686,20 @@ export default function TunerPage() {
                 aria-label="Filter by board"
                 value={filter().boardFilter}
                 onChange={(e) => {
-                  const val = e.currentTarget.value;
-                  setFilter((f) => ({ ...f, boardFilter: val }));
+                  const parsed = v.safeParse(BoardSearchSchema, e.currentTarget.value);
+                  if (parsed.success) {
+                    setSearchParams(
+                      { board: parsed.output === 'all' ? undefined : parsed.output },
+                      { replace: true, scroll: false },
+                    );
+                  }
                 }}
               >
                 <option value="all">All boards</option>
-                <option value="open">Open table</option>
-                <option value="pm18">Play Mat · 18 loops</option>
-                <option value="pm9">Play Mat · 9 loops</option>
-                <option value="pm0">Play Mat · 0 loops</option>
+                <option value="open">{formatAxisValue('board', 'open')}</option>
+                <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
+                <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
+                <option value="pm0">{formatAxisValue('board', 'pm0')}</option>
               </select>
               <select
                 id="tuner-turn-order-filter"
@@ -617,8 +708,13 @@ export default function TunerPage() {
                 aria-label="Filter by turn order"
                 value={filter().turnOrderFilter}
                 onChange={(e) => {
-                  const val = e.currentTarget.value;
-                  setFilter((f) => ({ ...f, turnOrderFilter: val }));
+                  const parsed = v.safeParse(TurnSearchSchema, e.currentTarget.value);
+                  if (parsed.success) {
+                    setSearchParams(
+                      { turn: parsed.output === 'all' ? undefined : parsed.output },
+                      { replace: true, scroll: false },
+                    );
+                  }
                 }}
               >
                 <option value="all">All turn orders</option>
@@ -635,7 +731,10 @@ export default function TunerPage() {
                 value={String(filter().minAvgN)}
                 onChange={(e) => {
                   const val = Number(e.currentTarget.value);
-                  setFilter((f) => ({ ...f, minAvgN: val }));
+                  setSearchParams(
+                    { minN: Number.isFinite(val) && val > 0 ? String(val) : undefined },
+                    { replace: true, scroll: false },
+                  );
                 }}
               >
                 <option value="0">Any sample</option>
@@ -659,7 +758,7 @@ export default function TunerPage() {
             index={index()}
             metric={deltaMetric()}
             epoch={data().epoch}
-            canGoBack={history().length > 0}
+            canGoBack={stepBackDepth() > 0}
             targetOverrides={targetOverrides()}
             onChangeTarget={handleChangeTarget}
             onApplyMonotonic={handleApplyMonotonic}
@@ -670,9 +769,12 @@ export default function TunerPage() {
             onSelect={selectKey}
             onBack={stepBack}
             onTogglePin={togglePin}
+            bestAiTarget={bestAiTarget()}
+            bestAudienceTarget={bestAudienceTarget()}
+            bestTradeoffTarget={bestTradeoffTarget()}
             onJumpGlobalBest={jumpGlobalBest}
+            onJumpBestAudience={jumpBestAudience}
             onJumpPareto={jumpBestPareto}
-            onJumpTopPeak={jumpTopPeak}
           />
 
           <section class="plate">
@@ -690,7 +792,12 @@ export default function TunerPage() {
                     <button
                       type="button"
                       class={cx('btn', deltaMetric() === opt.key && 'btn-active')}
-                      onClick={() => setDeltaMetric(opt.key)}
+                      onClick={() =>
+                        setSearchParams(
+                          { delta: opt.key === 'eb246' ? undefined : opt.key },
+                          { replace: true, scroll: false },
+                        )
+                      }
                     >
                       {opt.label}
                     </button>
@@ -743,7 +850,12 @@ export default function TunerPage() {
                     value={audienceLens()}
                     onChange={(e) => {
                       const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
-                      if (parsed.success) setAudienceLens(parsed.output);
+                      if (parsed.success) {
+                        setSearchParams(
+                          { lens: parsed.output === 'coalition' ? undefined : parsed.output },
+                          { replace: true, scroll: false },
+                        );
+                      }
                     }}
                   >
                     <For each={AUDIENCE_LENSES}>
@@ -754,7 +866,9 @@ export default function TunerPage() {
                     <button
                       type="button"
                       class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
-                      onClick={() => setAiMode('eb246')}
+                      onClick={() =>
+                        setSearchParams({ ai: undefined }, { replace: true, scroll: false })
+                      }
                       title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
                     >
                       2·4·6P
@@ -762,7 +876,9 @@ export default function TunerPage() {
                     <button
                       type="button"
                       class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
-                      onClick={() => setAiMode('eb5')}
+                      onClick={() =>
+                        setSearchParams({ ai: 'eb5' }, { replace: true, scroll: false })
+                      }
                       title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
                     >
                       2–6P
@@ -770,7 +886,9 @@ export default function TunerPage() {
                     <button
                       type="button"
                       class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
-                      onClick={() => setAiMode('raw')}
+                      onClick={() =>
+                        setSearchParams({ ai: 'raw' }, { replace: true, scroll: false })
+                      }
                       title="Unadjusted average AI score"
                     >
                       Raw
@@ -796,9 +914,14 @@ export default function TunerPage() {
             <PlateHeader
               number={detailFor(rec().key)?.targetCurves?.length ? '#04' : '#03'}
               title={`${neighbors().length} tested single-rule swaps`}
-              caption="Click any row to step · press Backspace to go back"
+              caption="Click any row to step · press Backspace or Browser Back to go back"
             />
-            <NeighborhoodTable edges={neighbors()} originRecord={rec()} onSelect={selectKey} />
+            <NeighborhoodTable
+              edges={neighbors()}
+              originRecord={rec()}
+              hrefForKey={hrefForNeighborKey}
+              onSelect={selectKey}
+            />
           </section>
         </div>
       )}
