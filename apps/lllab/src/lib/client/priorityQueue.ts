@@ -52,7 +52,9 @@ export function usePriorityGpuQueue(
   const syncFromServer = () => {
     if (typeof window === 'undefined') return;
     void fetchPriorityRequests()
-      .then((reqs) => setPriorityRequests(reqs))
+      .then((reqs) => {
+        if (Array.isArray(reqs)) setPriorityRequests(reqs);
+      })
       .catch(() => {});
   };
 

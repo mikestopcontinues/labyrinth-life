@@ -365,7 +365,7 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
   const sentSinglePayloads: Record<string, unknown>[] = [];
   const sentBatchPayloads: Record<string, unknown>[][] = [];
   const mockQueuedRequests: Record<string, unknown>[] = [];
-  const solidJsonHeaders = { 'X-Server-Function-Format': 'json' };
+  const solidJsonHeaders = { 'X-Server-Function-Format': '8' };
 
   await page.route('**/_server/**', async (route) => {
     const url = route.request().url();
