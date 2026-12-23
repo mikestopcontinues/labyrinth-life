@@ -28,7 +28,7 @@
 
 .powerGrid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   padding: 14px;
   background: var(--board-bg);
@@ -58,12 +58,6 @@
 
 .spreadCard {
   background: transparent;
-}
-
-@media (max-width: 960px) {
-  .powerGrid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 640px) {
