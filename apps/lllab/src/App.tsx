@@ -83,7 +83,12 @@ function AppShell(props: { children?: JSX.Element }) {
         : undefined;
     const saved = readStorage(LAST_ROUTE_KEY, v.nullable(v.string()), null);
     const isValidSavedRoute =
-      typeof saved === 'string' && (saved.startsWith('/rules/') || saved.startsWith('/audience/'));
+      typeof saved === 'string' &&
+      (saved.startsWith('/rules/') ||
+        saved.startsWith('/roles/') ||
+        saved.startsWith('/style/') ||
+        saved === '/reports' ||
+        saved.startsWith('/reports/'));
     if (navType === 'reload' && current === '/' && isValidSavedRoute) {
       navigate(saved, { replace: true });
     }

@@ -1,7 +1,10 @@
 import { useLocation } from '@solidjs/router';
 import {
+  Activity,
+  BarChart3,
   BookOpen,
   Compass,
+  Eye,
   FileText,
   FolderOpen,
   GitBranch,
@@ -12,12 +15,13 @@ import {
   RefreshCw,
   Shapes,
   SlidersHorizontal,
+  Star,
   X,
 } from '@lucide/solid';
 import { createMemo, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { useLiveSync } from '~/lib/client/liveSync';
-import { resolveReportSection, type ManifestPage } from '~/lib/domain/schemas';
+import type { ManifestPage } from '~/lib/domain/schemas';
 import { paths } from '../../router';
 import styles from './Sidebar.module.css';
 
@@ -35,13 +39,6 @@ export function Sidebar(props: SidebarProps) {
   const liveSync = useLiveSync();
   const pathname = () => location.pathname;
   const showLabels = () => !props.collapsed || props.mobileOpen;
-
-  const rulesReportCount = createMemo(
-    () => props.pages.filter((p) => resolveReportSection(p) === 'rules').length,
-  );
-  const audienceReportCount = createMemo(
-    () => props.pages.filter((p) => resolveReportSection(p) === 'audience').length,
-  );
 
   const syncLabel = createMemo(() => {
     if (liveSync.status === 'checking') return 'Checking…';
@@ -112,7 +109,7 @@ export function Sidebar(props: SidebarProps) {
               href={paths()}
               class={cx(styles.navItem, isActive('/', true) && styles.isActive)}
               aria-current={isActive('/', true) ? 'page' : undefined}
-              title="Overview — active configuration across Rules & Audience"
+              title="Overview — active configuration across Rules, Roles, and Style"
               onClick={handleNavClick}
             >
               <LayoutDashboard size={15} strokeWidth={1.75} />
@@ -190,79 +187,129 @@ export function Sidebar(props: SidebarProps) {
                 <span>Sweep</span>
               </Show>
             </a>
+          </div>
+
+          <div class={styles.navGroup}>
+            <Show when={showLabels()}>
+              <div class={styles.groupLabel}>Roles</div>
+            </Show>
             <a
-              href={paths.rules.reports()}
+              href={paths.roles.cards()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/rules/reports') && styles.isActive,
+                isActive('/roles/cards') && styles.isActive,
               )}
-              aria-current={isActive('/rules/reports') ? 'page' : undefined}
-              title="Rules Reports"
+              aria-current={isActive('/roles/cards') ? 'page' : undefined}
+              title="Role Cards & Table (120)"
               onClick={handleNavClick}
             >
-              <FolderOpen size={15} strokeWidth={1.75} />
+              <FileText size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Reports</span>
-                <Show when={rulesReportCount() > 0}>
-                  <span class={`${styles.navCount} mono`}>{rulesReportCount()}</span>
-                </Show>
+                <span>Cards (120)</span>
+              </Show>
+            </a>
+            <a
+              href={paths.roles.health()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/roles/health') && styles.isActive,
+              )}
+              aria-current={isActive('/roles/health') ? 'page' : undefined}
+              title="Deck Health & Calibration Studies"
+              onClick={handleNavClick}
+            >
+              <Activity size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Deck Health</span>
+              </Show>
+            </a>
+            <a
+              href={paths.roles.rater()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/roles/rater') && styles.isActive,
+              )}
+              aria-current={isActive('/roles/rater') ? 'page' : undefined}
+              title="Human Role Rater (1–5)"
+              onClick={handleNavClick}
+            >
+              <Star size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Role Rater</span>
+              </Show>
+            </a>
+            <a
+              href={paths.roles.insights()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/roles/insights') && styles.isActive,
+              )}
+              aria-current={isActive('/roles/insights') ? 'page' : undefined}
+              title="Human Rater Insights & Roster"
+              onClick={handleNavClick}
+            >
+              <BarChart3 size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Rater Insights</span>
               </Show>
             </a>
           </div>
 
           <div class={styles.navGroup}>
             <Show when={showLabels()}>
-              <div class={styles.groupLabel}>Audience</div>
+              <div class={styles.groupLabel}>Style</div>
             </Show>
             <a
-              href={paths.audience.roles()}
+              href={paths.style.overview()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/audience/roles') && styles.isActive,
+                isActive('/style/overview') && styles.isActive,
               )}
-              aria-current={isActive('/audience/roles') ? 'page' : undefined}
-              title="Role Explorer (120)"
+              aria-current={isActive('/style/overview') ? 'page' : undefined}
+              title="Style Overview — 16 powers, 8 cards, and table ergonomics"
               onClick={handleNavClick}
             >
-              <FileText size={15} strokeWidth={1.75} />
+              <Eye size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Roles (120)</span>
+                <span>Overview</span>
               </Show>
             </a>
             <a
-              href={paths.audience.icons()}
+              href={paths.style.icons()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/audience/icons') && styles.isActive,
+                isActive('/style/icons') && styles.isActive,
               )}
-              aria-current={isActive('/audience/icons') ? 'page' : undefined}
-              title="Icons & Cards"
+              aria-current={isActive('/style/icons') ? 'page' : undefined}
+              title="Icon Config — presets and per-power glyph selector"
               onClick={handleNavClick}
             >
               <Shapes size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Icons &amp; Cards</span>
+                <span>Icon Config</span>
               </Show>
             </a>
+          </div>
+
+          <div class={styles.navGroup}>
             <a
-              href={paths.audience.reports()}
-              class={cx(
-                styles.navItem,
-                showLabels() && styles.isChild,
-                isActive('/audience/reports') && styles.isActive,
-              )}
-              aria-current={isActive('/audience/reports') ? 'page' : undefined}
-              title="Audience Reports"
+              href={paths.reports()}
+              class={cx(styles.navItem, isActive('/reports') && styles.isActive)}
+              aria-current={isActive('/reports') ? 'page' : undefined}
+              title="Reports"
               onClick={handleNavClick}
             >
               <FolderOpen size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Reports</span>
-                <Show when={audienceReportCount() > 0}>
-                  <span class={`${styles.navCount} mono`}>{audienceReportCount()}</span>
+                <Show when={props.pages.length > 0}>
+                  <span class={`${styles.navCount} mono`}>{props.pages.length}</span>
                 </Show>
               </Show>
             </a>

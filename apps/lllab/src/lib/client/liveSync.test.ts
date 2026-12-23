@@ -87,11 +87,11 @@ describe('createLiveSyncController', () => {
       expect(revalidateMock).toHaveBeenCalledTimes(1);
       expect(revalidateMock).toHaveBeenCalledWith(['lllab:tuner']);
 
-      ctrl.onNavigate('/audience/roles');
+      ctrl.onNavigate('/roles/cards');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
       expect(revalidateMock).toHaveBeenLastCalledWith(['lllab:roles']);
 
-      ctrl.onNavigate('/audience/roles');
+      ctrl.onNavigate('/roles/cards');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
 
       vi.advanceTimersByTime(2600);

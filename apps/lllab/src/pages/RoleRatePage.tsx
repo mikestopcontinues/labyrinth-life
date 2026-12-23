@@ -1,14 +1,6 @@
 import { useSearchParams } from '@solidjs/router';
-import {
-  ArrowLeft,
-  ArrowRight,
-  BarChart3,
-  Check,
-  Keyboard,
-  Sparkles,
-  UserPlus,
-} from '@lucide/solid';
-import { CardSvg, PowerPill } from '@labyrinth-life/ui';
+import { ArrowLeft, ArrowRight, BarChart3, Check, Sparkles, UserPlus } from '@lucide/solid';
+import { CardSvg } from '@labyrinth-life/ui';
 import {
   createDeferred,
   createEffect,
@@ -25,18 +17,13 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getHumanRoleRaterQuery } from '~/lib/client/queries';
 import {
   computeHumanPpiCalibrationSummary,
-  humanRaterCategory,
-  humanSyntacticFrame,
   normalizeRaterSlug,
   RATING_SCALE_OPTIONS,
   selectSessionDeckForRater,
   type CalibrationPoolRole,
-  type CategoryPpiShift,
   type HumanRoleRatingEntry,
   type HumanRoleRatingsStore,
-  type RoleDisagreementItem,
 } from '~/lib/domain/humanRoleRater';
-import { humanCategory } from '~/lib/domain/roleHealth';
 import { recordHumanRoleRating } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './RoleRatePage.module.css';
@@ -45,29 +32,12 @@ const STORAGE_KEY = 'lllab-role-rater-state-v1';
 
 const RaterStorageSchema = v.object({
   raterName: v.optional(v.string()),
-  tab: v.optional(v.picklist(['rate', 'insights'])),
 });
 
 interface LocalSessionState {
   readonly raterSlug: string;
   readonly roles: readonly CalibrationPoolRole[];
   readonly sessionNumber: number;
-}
-
-function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  const now = Date.now();
-  const diffMin = Math.round((now - d.getTime()) / 60_000);
-  if (diffMin < 1) return 'Just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-function formatSigned(val: number, digits = 2): string {
-  return `${val >= 0 ? '+' : ''}${val.toFixed(digits)}`;
 }
 
 function isEditableElement(el: Element | null): boolean {
@@ -77,120 +47,11 @@ function isEditableElement(el: Element | null): boolean {
   return el instanceof HTMLElement && el.isContentEditable;
 }
 
-function renderPpiTable(
-  title: string,
-  subtitle: string,
-  rows: readonly CategoryPpiShift[],
-  labelFn: (cat: string) => string,
-) {
-  return (
-    <section class={`plate ${styles.insightCard}`}>
-      <div class={styles.insightCardHead}>
-        <h3>{title}</h3>
-        <p class="prose-muted">{subtitle}</p>
-      </div>
-      <Show
-        when={rows.length > 0}
-        fallback={
-          <p class={`prose-muted ${styles.emptyNote}`}>No human ratings in this breakdown yet.</p>
-        }
-      >
-        <div class={styles.tableWrap}>
-          <table class="ledger">
-            <thead>
-              <tr>
-                <th>Category</th>
-                <th class="num">n</th>
-                <th class="num">Human</th>
-                <th class="num">Model</th>
-                <th class="num">Shift (Δ ± 95% CI)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={rows}>
-                {(row) => {
-                  const deltaTone =
-                    row.ppiResidualHumanMinusModel >= 0.2
-                      ? styles.deltaPos
-                      : row.ppiResidualHumanMinusModel <= -0.2
-                        ? styles.deltaNeg
-                        : styles.deltaNeutral;
-                  return (
-                    <tr>
-                      <td>{labelFn(row.category)}</td>
-                      <td class="num mono">{row.humanSampleCount}</td>
-                      <td class="num mono">{row.meanNormalizedHuman1To5.toFixed(2)}</td>
-                      <td class="num mono">{row.meanModelImplied1To5.toFixed(2)}</td>
-                      <td class={cx('num mono', deltaTone)}>
-                        {formatSigned(row.ppiResidualHumanMinusModel)} ±{' '}
-                        {row.halfWidth95.toFixed(2)}
-                      </td>
-                    </tr>
-                  );
-                }}
-              </For>
-            </tbody>
-          </table>
-        </div>
-      </Show>
-    </section>
-  );
-}
-
-function renderDisagreementList(
-  title: string,
-  subtitle: string,
-  items: readonly RoleDisagreementItem[],
-  emptyText: string,
-  tone: 'pos' | 'neg',
-) {
-  return (
-    <section class={`plate ${styles.insightCard}`}>
-      <div class={styles.insightCardHead}>
-        <h3>{title}</h3>
-        <p class="prose-muted">{subtitle}</p>
-      </div>
-      <Show
-        when={items.length > 0}
-        fallback={<p class={`prose-muted ${styles.emptyNote}`}>{emptyText}</p>}
-      >
-        <ul class={styles.disagreeList}>
-          <For each={items}>
-            {(item) => (
-              <li class={styles.disagreeItem}>
-                <div class={styles.disagreeMain}>
-                  <span class={styles.disagreeName}>{item.flatName}</span>
-                  <div class={styles.disagreeMeta}>
-                    <span class="mono">{item.cardId}</span>
-                    <PowerPill power={item.powers[0]} size="sm" />
-                    <PowerPill power={item.powers[1]} size="sm" />
-                  </div>
-                </div>
-                <div class={styles.disagreeScores}>
-                  <span class={cx('mono', tone === 'pos' ? styles.deltaPos : styles.deltaNeg)}>
-                    Human {item.humanMean1To5.toFixed(2)}/5
-                  </span>
-                  <span class={`mono ${styles.modelMuted}`}>
-                    Model {item.modelComposite100.toFixed(1)} · n={item.raterCount}
-                  </span>
-                </div>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </section>
-  );
-}
-
 export default function RoleRatePage() {
   const data = createDeferred(() => getHumanRoleRaterQuery());
-  const [searchParams, setSearchParams] = useSearchParams(paths.audience.roles.rate);
+  const [searchParams, setSearchParams] = useSearchParams(paths.roles.rater);
 
   const [raterName, setRaterName] = createSignal(untrack(() => searchParams.rater?.trim() ?? ''));
-  const [tab, setTab] = createSignal<'rate' | 'insights'>(
-    untrack(() => searchParams.tab ?? 'rate'),
-  );
   const [hydrated, setHydrated] = createSignal(false);
 
   // Optimistic overlay keyed by `${raterSlug}::${roleKey}` so rapid keyboard ratings
@@ -290,7 +151,6 @@ export default function RoleRatePage() {
   function handleGlobalKeyDown(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isEditableElement(document.activeElement)) return;
-    if (untrack(tab) !== 'rate') return;
 
     if (e.key >= '1' && e.key <= '5') {
       e.preventDefault();
@@ -309,9 +169,6 @@ export default function RoleRatePage() {
     if (!searchParams.rater && saved?.raterName) {
       setRaterName(saved.raterName);
     }
-    if (!searchParams.tab && saved?.tab) {
-      setTab(saved.tab);
-    }
     setHydrated(true);
 
     window.addEventListener('keydown', handleGlobalKeyDown);
@@ -321,17 +178,16 @@ export default function RoleRatePage() {
     };
   });
 
-  // Sync rater name & tab to localStorage + URL search params
+  // Sync rater name to localStorage + URL search params
   createEffect(
-    () => ({ h: hydrated(), name: raterName().trim(), t: tab() }),
-    ({ h, name, t }) => {
+    () => ({ h: hydrated(), name: raterName().trim() }),
+    ({ h, name }) => {
       if (!h) return;
-      writeStorage(STORAGE_KEY, { raterName: name, tab: t });
+      writeStorage(STORAGE_KEY, { raterName: name });
       const nextRater = name || undefined;
-      const nextTab = t === 'rate' ? undefined : t;
-      const cur = untrack(() => ({ rater: searchParams.rater, tab: searchParams.tab }));
-      if (cur.rater !== nextRater || cur.tab !== nextTab) {
-        setSearchParams({ rater: nextRater, tab: nextTab }, { replace: true, scroll: false });
+      const cur = untrack(() => searchParams.rater);
+      if (cur !== nextRater) {
+        setSearchParams({ rater: nextRater }, { replace: true, scroll: false });
       }
     },
   );
@@ -492,7 +348,6 @@ export default function RoleRatePage() {
   function handleSelectExistingRater(name: string) {
     setNameAlert(false);
     setRaterName(name);
-    setTab('rate');
     dealAllRemainingForRater(name, 1);
     stageEl?.focus();
   }
@@ -500,7 +355,6 @@ export default function RoleRatePage() {
   function handleNewPerson() {
     setNameAlert(false);
     setRaterName('');
-    setTab('rate');
     dealAllRemainingForRater('', 1);
     queueMicrotask(() => {
       nameInputEl?.focus();
@@ -528,190 +382,21 @@ export default function RoleRatePage() {
     }
   }
 
-  function renderInsightsSection() {
-    const s = summary();
-    return (
-      <div class={styles.insightsWrap} id="human-role-insights">
-        <div class={styles.kpiGrid}>
-          <div class={`plate ${styles.kpiCard}`}>
-            <span class="eyebrow">Human ratings</span>
-            <strong class="mono">{s.totalRatingsCount}</strong>
-            <span class={styles.kpiSub}>
-              across {s.distinctRolesRatedCount}/{poolRoles().length} roles
-            </span>
-          </div>
-          <div class={`plate ${styles.kpiCard}`}>
-            <span class="eyebrow">People asked</span>
-            <strong class="mono">{s.distinctRatersCount}</strong>
-            <span class={styles.kpiSub}>tracked in roster</span>
-          </div>
-          <div class={`plate ${styles.kpiCard}`}>
-            <span class="eyebrow">Human–Model agreement</span>
-            <strong class="mono">
-              {s.overallHumanModelPairwiseConcordancePct !== null
-                ? `${s.overallHumanModelPairwiseConcordancePct.toFixed(1)}%`
-                : '—'}
-            </strong>
-            <span class={styles.kpiSub}>pairwise rank concordance</span>
-          </div>
-          <div class={`plate ${styles.kpiCard}`}>
-            <span class="eyebrow">Inter-rater anchors</span>
-            <strong class="mono">
-              {s.sharedAnchorInterRaterCorrelation !== null
-                ? `r = ${s.sharedAnchorInterRaterCorrelation.toFixed(2)}`
-                : '—'}
-            </strong>
-            <span class={styles.kpiSub}>needs ≥ 2 raters on shared anchors</span>
-          </div>
-        </div>
-
-        <section class={`plate ${styles.insightCard}`}>
-          <div class={styles.insightCardHead}>
-            <h3>Who&apos;s Been Asked (Roster)</h3>
-            <p class="prose-muted">
-              Click any person to view or resume their unrated roles in the 120-role pool. Scale
-              offset measures generous (+) vs. strict (−) scoring on the 8 shared anchor cards.
-            </p>
-          </div>
-          <Show
-            when={s.raters.length > 0}
-            fallback={
-              <p class={`prose-muted ${styles.emptyNote}`}>
-                Nobody has completed a rating yet. Enter a name above and press 1–5 on the first
-                card to start the roster.
-              </p>
-            }
-          >
-            <div class={styles.tableWrap}>
-              <table class="ledger">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th class="num">Rated</th>
-                    <th class="num">Avg (1–5)</th>
-                    <th class="num">Scale Offset</th>
-                    <th class="num">Model Agree</th>
-                    <th>Top Comedy Tone</th>
-                    <th>Last Active</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={s.raters}>
-                    {(r) => (
-                      <tr
-                        class={cx(
-                          styles.rosterRow,
-                          r.raterSlug === activeSlug() && styles.rosterRowActive,
-                        )}
-                        onClick={() => handleSelectExistingRater(r.raterName)}
-                      >
-                        <td>
-                          <strong>{r.raterName}</strong>
-                        </td>
-                        <td class="num mono">
-                          {r.ratingsCount}/{poolRoles().length}
-                        </td>
-                        <td class="num mono">{r.meanRating1To5.toFixed(2)}</td>
-                        <td class="num mono">{formatSigned(r.anchorOffsetVsGroup)}</td>
-                        <td class="num mono">{r.modelPairwiseAgreementPct.toFixed(1)}%</td>
-                        <td>{r.favoriteTone ? humanCategory(r.favoriteTone) : '—'}</td>
-                        <td class="mono">{formatShortTime(r.lastRatedAt)}</td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </div>
-          </Show>
-        </section>
-
-        <div class={styles.twoCol}>
-          {renderPpiTable(
-            'Comedy Tone Shifts (PPI++)',
-            'Positive Δ means humans love this tone more than the AI jury predicted.',
-            s.ppiByRegister,
-            humanRaterCategory,
-          )}
-          {renderPpiTable(
-            'Syntactic Shape Shifts (PPI++)',
-            'Tests whether concise titles beat wordier action clauses with real players.',
-            s.ppiBySyntacticFrame,
-            humanSyntacticFrame,
-          )}
-        </div>
-
-        <div class={styles.twoCol}>
-          {renderPpiTable(
-            'Who You Play (Ontology Shifts)',
-            'Everyday vocations & relationships vs. mythic oddities.',
-            s.ppiByOntology,
-            humanRaterCategory,
-          )}
-          {renderPpiTable(
-            'World & Setting Shifts',
-            'Universal humanity vs. Labyrinth lore vs. life metaphor.',
-            s.ppiByWorldLayer,
-            humanRaterCategory,
-          )}
-        </div>
-
-        <div class={styles.twoCol}>
-          {renderDisagreementList(
-            'Human-Loved Sleepers',
-            'Roles scoring ≥ 3.9/5 with humans despite lower AI jury scores.',
-            s.humanLovedSleepers,
-            'No sleepers detected yet — rate more cards to surface hidden gems.',
-            'pos',
-          )}
-          {renderDisagreementList(
-            'Model-Overrated False Positives',
-            'Roles scoring ≤ 2.6/5 with humans despite high AI jury enthusiasm.',
-            s.modelOverratedFalsePositives,
-            'No false positives detected yet — rate more cards to catch LLM blind spots.',
-            'neg',
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div class={styles.page}>
       <header class={styles.pageHead}>
         <div class={styles.headLeft}>
-          <a href={paths.audience.roles()} class={`btn ${styles.backLink}`}>
-            <ArrowLeft size={13} strokeWidth={1.8} />
-            <span>Back to Role Explorer</span>
-          </a>
-          <h1 class={styles.pageTitle}>Human Role Rater</h1>
+          <h1 class={styles.pageTitle}>Role Rater</h1>
         </div>
 
         <div class={styles.headRight}>
           <Show when={pendingWrites() > 0}>
             <span class={`mono ${styles.saveBadge}`}>Saving…</span>
           </Show>
-          <div class="seg" role="tablist" aria-label="Role rater view">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab() === 'rate' ? 'true' : 'false'}
-              class={cx('seg-btn', tab() === 'rate' && 'is-active')}
-              onClick={() => setTab('rate')}
-            >
-              <Keyboard size={13} strokeWidth={1.8} />
-              <span>Rate</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab() === 'insights' ? 'true' : 'false'}
-              class={cx('seg-btn', tab() === 'insights' && 'is-active')}
-              onClick={() => setTab('insights')}
-            >
-              <BarChart3 size={13} strokeWidth={1.8} />
-              <span>Insights &amp; Roster ({summary().distinctRatersCount})</span>
-            </button>
-          </div>
+          <a href={paths.roles.insights()} class="btn">
+            <BarChart3 size={13} strokeWidth={1.8} />
+            <span>Rater Insights ({summary().distinctRatersCount})</span>
+          </a>
         </div>
       </header>
 
@@ -790,183 +475,182 @@ export default function RoleRatePage() {
           </section>
         }
       >
-        <Show when={tab() === 'rate'} fallback={renderInsightsSection()}>
-          <Show
-            when={!isSessionComplete() && currentRole()}
-            fallback={
-              <div class={styles.completeStack}>
-                <section class={`plate ${styles.completeCard}`}>
-                  <div class={styles.completeBadge}>
-                    <Check size={16} strokeWidth={2.2} />
-                    <span>
-                      {remainingUnratedForActive() === 0
-                        ? 'Full 120-role pool complete!'
-                        : `Session complete${raterName().trim() ? ` for ${raterName().trim()}` : ''}`}
-                    </span>
-                  </div>
-                  <h2 class={styles.completeTitle}>
-                    <Show
-                      when={sessionStats().count > 0}
-                      fallback={
-                        <>
-                          {raterName().trim() || 'This rater'} has rated{' '}
-                          {ratingsByActiveRater().size} of {poolRoles().length} roles.
-                        </>
-                      }
-                    >
-                      Rated {sessionStats().count} role{sessionStats().count === 1 ? '' : 's'} · avg{' '}
-                      {sessionStats().avg.toFixed(2)} / 5
-                      <Show when={sessionStats().medianMs !== null}>
-                        {' '}
-                        · median {(sessionStats().medianMs! / 1000).toFixed(1)}s/card
-                      </Show>
+        <Show
+          when={!isSessionComplete() && currentRole()}
+          fallback={
+            <div class={styles.completeStack}>
+              <section class={`plate ${styles.completeCard}`}>
+                <div class={styles.completeBadge}>
+                  <Check size={16} strokeWidth={2.2} />
+                  <span>
+                    {remainingUnratedForActive() === 0
+                      ? 'Full 120-role pool complete!'
+                      : `Session complete${raterName().trim() ? ` for ${raterName().trim()}` : ''}`}
+                  </span>
+                </div>
+                <h2 class={styles.completeTitle}>
+                  <Show
+                    when={sessionStats().count > 0}
+                    fallback={
+                      <>
+                        {raterName().trim() || 'This rater'} has rated {ratingsByActiveRater().size}{' '}
+                        of {poolRoles().length} roles.
+                      </>
+                    }
+                  >
+                    Rated {sessionStats().count} role{sessionStats().count === 1 ? '' : 's'} · avg{' '}
+                    {sessionStats().avg.toFixed(2)} / 5
+                    <Show when={sessionStats().medianMs !== null}>
+                      {' '}
+                      · median {(sessionStats().medianMs! / 1000).toFixed(1)}s/card
                     </Show>
-                  </h2>
-                  <p class="prose-muted">
-                    {remainingUnratedForActive() > 0
-                      ? `${remainingUnratedForActive()} skipped or unrated role${remainingUnratedForActive() === 1 ? '' : 's'} remain in the ${poolRoles().length}-role calibration pool.`
-                      : `Every role in the ${poolRoles().length}-role calibration pool has been rated by this person.`}
-                  </p>
-                  <div class={styles.completeActions}>
-                    <Show when={remainingUnratedForActive() > 0}>
-                      <button type="button" class="btn btn-active" onClick={handleDealSkippedRoles}>
-                        <ArrowRight size={14} strokeWidth={2} />
-                        <span>
-                          Rate {remainingUnratedForActive()} skipped role
-                          {remainingUnratedForActive() === 1 ? '' : 's'}
-                        </span>
-                      </button>
-                    </Show>
-                    <button type="button" class="btn" onClick={handleNewPerson}>
-                      <UserPlus size={14} strokeWidth={1.9} />
-                      <span>Hand off to next person</span>
-                    </button>
-                    <Show when={(session()?.roles.length ?? 0) > 0 && cursor() > 0}>
-                      <button type="button" class="btn" onClick={stepBack}>
-                        <ArrowLeft size={14} strokeWidth={1.9} />
-                        <span>Review last card</span>
-                      </button>
-                    </Show>
-                  </div>
-                </section>
-
-                {renderInsightsSection()}
-              </div>
-            }
-          >
-            {(role) => (
-              <section
-                ref={(el) => {
-                  stageEl = el;
-                }}
-                tabindex={-1}
-                class={`plate ${styles.stage}`}
-                aria-label="Blind role rating stage"
-              >
-                <div class={styles.stageTop}>
-                  <div class={styles.progressMeta}>
-                    <span class={`mono ${styles.progressCount}`}>
-                      Card {cardIndex()} of {totalInBurst()}
-                    </span>
-                    <span class={styles.blindPill}>
-                      <Sparkles size={11} strokeWidth={2} />
-                      <span>Blind rating</span>
-                    </span>
-                  </div>
-                  <span class={`mono ${styles.poolMeta}`}>
-                    <Show
-                      when={raterName().trim()}
-                      fallback={<span>Enter name to save ratings</span>}
-                    >
+                  </Show>
+                </h2>
+                <p class="prose-muted">
+                  {remainingUnratedForActive() > 0
+                    ? `${remainingUnratedForActive()} skipped or unrated role${remainingUnratedForActive() === 1 ? '' : 's'} remain in the ${poolRoles().length}-role calibration pool.`
+                    : `Every role in the ${poolRoles().length}-role calibration pool has been rated by this person.`}
+                </p>
+                <div class={styles.completeActions}>
+                  <Show when={remainingUnratedForActive() > 0}>
+                    <button type="button" class="btn btn-active" onClick={handleDealSkippedRoles}>
+                      <ArrowRight size={14} strokeWidth={2} />
                       <span>
-                        {raterName().trim()}: {ratingsByActiveRater().size}/{poolRoles().length}{' '}
-                        pool
+                        Rate {remainingUnratedForActive()} skipped role
+                        {remainingUnratedForActive() === 1 ? '' : 's'}
                       </span>
-                    </Show>
+                    </button>
+                  </Show>
+                  <button type="button" class="btn" onClick={handleNewPerson}>
+                    <UserPlus size={14} strokeWidth={1.9} />
+                    <span>Hand off to next person</span>
+                  </button>
+                  <a href={paths.roles.insights()} class="btn">
+                    <BarChart3 size={14} strokeWidth={1.9} />
+                    <span>View Rater Insights</span>
+                  </a>
+                  <Show when={(session()?.roles.length ?? 0) > 0 && cursor() > 0}>
+                    <button type="button" class="btn" onClick={stepBack}>
+                      <ArrowLeft size={14} strokeWidth={1.9} />
+                      <span>Review last card</span>
+                    </button>
+                  </Show>
+                </div>
+              </section>
+            </div>
+          }
+        >
+          {(role) => (
+            <section
+              ref={(el) => {
+                stageEl = el;
+              }}
+              tabindex={-1}
+              class={`plate ${styles.stage}`}
+              aria-label="Blind role rating stage"
+            >
+              <div class={styles.stageTop}>
+                <div class={styles.progressMeta}>
+                  <span class={`mono ${styles.progressCount}`}>
+                    Card {cardIndex()} of {totalInBurst()}
+                  </span>
+                  <span class={styles.blindPill}>
+                    <Sparkles size={11} strokeWidth={2} />
+                    <span>Blind rating</span>
+                  </span>
+                </div>
+                <span class={`mono ${styles.poolMeta}`}>
+                  <Show
+                    when={raterName().trim()}
+                    fallback={<span>Enter name to save ratings</span>}
+                  >
+                    <span>
+                      {raterName().trim()}: {ratingsByActiveRater().size}/{poolRoles().length} pool
+                    </span>
+                  </Show>
+                </span>
+              </div>
+
+              <div class={styles.progressTrack} aria-hidden="true">
+                <div class={styles.progressFill} style={{ width: `${progressPct()}%` }} />
+              </div>
+
+              <div class={styles.cardStage}>
+                <CardSvg
+                  roleText={role().printName}
+                  powers={role().powers}
+                  clipId={`rate-${role().cardId}-${cursor()}`}
+                  class={styles.cardSvg}
+                  ariaLabel={`Role card: ${role().flatName}`}
+                />
+              </div>
+
+              <div class={styles.ratingRow} role="group" aria-label="Rate this role from 1 to 5">
+                <For each={RATING_SCALE_OPTIONS}>
+                  {(opt) => {
+                    const isSelected = () => currentExistingRating() === opt.value;
+                    const isFlashed = () => flashedRating() === opt.value;
+                    return (
+                      <button
+                        type="button"
+                        class={cx(
+                          styles.rateBtn,
+                          styles[`rate${opt.value}` as keyof typeof styles],
+                          isSelected() && styles.rateBtnSelected,
+                          isFlashed() && styles.rateBtnFlash,
+                        )}
+                        aria-pressed={isSelected() ? 'true' : 'false'}
+                        onClick={() => submitRating(opt.value)}
+                      >
+                        <kbd class={styles.keycap}>{opt.keycap}</kbd>
+                        <span class={styles.rateLabel}>{opt.label}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+
+              <div class={styles.stageFoot}>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={cursor() === 0}
+                  onClick={stepBack}
+                  title="Step back and revise (Backspace or Left Arrow)"
+                >
+                  <ArrowLeft size={13} strokeWidth={1.8} />
+                  <span>Back</span>
+                  <kbd class={styles.miniKbd}>←</kbd>
+                </button>
+
+                <div class={styles.shortcutsHint}>
+                  <span>
+                    <kbd class={styles.miniKbd}>1</kbd>–<kbd class={styles.miniKbd}>5</kbd> rate
+                    &amp; advance
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <kbd class={styles.miniKbd}>Backspace</kbd> revise
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <kbd class={styles.miniKbd}>0</kbd> / <kbd class={styles.miniKbd}>→</kbd> skip
                   </span>
                 </div>
 
-                <div class={styles.progressTrack} aria-hidden="true">
-                  <div class={styles.progressFill} style={{ width: `${progressPct()}%` }} />
-                </div>
-
-                <div class={styles.cardStage}>
-                  <CardSvg
-                    roleText={role().printName}
-                    powers={role().powers}
-                    clipId={`rate-${role().cardId}-${cursor()}`}
-                    class={styles.cardSvg}
-                    ariaLabel={`Role card: ${role().flatName}`}
-                  />
-                </div>
-
-                <div class={styles.ratingRow} role="group" aria-label="Rate this role from 1 to 5">
-                  <For each={RATING_SCALE_OPTIONS}>
-                    {(opt) => {
-                      const isSelected = () => currentExistingRating() === opt.value;
-                      const isFlashed = () => flashedRating() === opt.value;
-                      return (
-                        <button
-                          type="button"
-                          class={cx(
-                            styles.rateBtn,
-                            styles[`rate${opt.value}` as keyof typeof styles],
-                            isSelected() && styles.rateBtnSelected,
-                            isFlashed() && styles.rateBtnFlash,
-                          )}
-                          aria-pressed={isSelected() ? 'true' : 'false'}
-                          onClick={() => submitRating(opt.value)}
-                        >
-                          <kbd class={styles.keycap}>{opt.keycap}</kbd>
-                          <span class={styles.rateLabel}>{opt.label}</span>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
-
-                <div class={styles.stageFoot}>
-                  <button
-                    type="button"
-                    class="btn"
-                    disabled={cursor() === 0}
-                    onClick={stepBack}
-                    title="Step back and revise (Backspace or Left Arrow)"
-                  >
-                    <ArrowLeft size={13} strokeWidth={1.8} />
-                    <span>Back</span>
-                    <kbd class={styles.miniKbd}>←</kbd>
-                  </button>
-
-                  <div class={styles.shortcutsHint}>
-                    <span>
-                      <kbd class={styles.miniKbd}>1</kbd>–<kbd class={styles.miniKbd}>5</kbd> rate
-                      &amp; advance
-                    </span>
-                    <span>·</span>
-                    <span>
-                      <kbd class={styles.miniKbd}>Backspace</kbd> revise
-                    </span>
-                    <span>·</span>
-                    <span>
-                      <kbd class={styles.miniKbd}>0</kbd> / <kbd class={styles.miniKbd}>→</kbd> skip
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={stepSkip}
-                    title="Skip without rating (0 or Right Arrow)"
-                  >
-                    <span>Skip</span>
-                    <kbd class={styles.miniKbd}>→</kbd>
-                    <ArrowRight size={13} strokeWidth={1.8} />
-                  </button>
-                </div>
-              </section>
-            )}
-          </Show>
+                <button
+                  type="button"
+                  class="btn"
+                  onClick={stepSkip}
+                  title="Skip without rating (0 or Right Arrow)"
+                >
+                  <span>Skip</span>
+                  <kbd class={styles.miniKbd}>→</kbd>
+                  <ArrowRight size={13} strokeWidth={1.8} />
+                </button>
+              </div>
+            </section>
+          )}
         </Show>
       </Show>
     </div>

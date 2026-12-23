@@ -185,7 +185,7 @@ export default function OverviewPage() {
         <div>
           <h1>Overview</h1>
           <p class="prose-muted">
-            Currently selected configuration across Rules, Sweep, Roles, and Icons.
+            Currently selected configuration across Rules, Sweep, Roles, and Style.
           </p>
         </div>
         <div class={styles.headActions}>
@@ -418,11 +418,14 @@ export default function OverviewPage() {
               <h2>Roles (120)</h2>
             </div>
             <div class={styles.cardLinks}>
-              <a href={paths.audience.roles.rate()} class="btn btn-quiet">
-                Human Rater
+              <a href={paths.roles.health()} class="btn btn-quiet">
+                Deck Health
               </a>
-              <a href={paths.audience.roles()} class="btn">
-                Open Explorer <ArrowRight size={12} strokeWidth={1.8} />
+              <a href={paths.roles.rater()} class="btn btn-quiet">
+                Role Rater
+              </a>
+              <a href={paths.roles.cards()} class="btn">
+                Cards <ArrowRight size={12} strokeWidth={1.8} />
               </a>
             </div>
           </div>
@@ -491,8 +494,11 @@ export default function OverviewPage() {
               </h2>
             </div>
             <div class={styles.cardLinks}>
-              <a href={paths.audience.icons()} class="btn">
-                Customize Icons <ArrowRight size={12} strokeWidth={1.8} />
+              <a href={paths.style.overview()} class="btn btn-quiet">
+                Style Overview
+              </a>
+              <a href={paths.style.icons()} class="btn">
+                Icon Config <ArrowRight size={12} strokeWidth={1.8} />
               </a>
             </div>
           </div>

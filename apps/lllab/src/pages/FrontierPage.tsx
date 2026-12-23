@@ -247,7 +247,7 @@ export default function FrontierPage() {
           </h1>
           <p class="prose-muted">
             Waiting for the latest ruleset sweep from Labyrinth Life Rules. Check{' '}
-            <a href={paths.rules.reports()} class={styles.inlineLink}>
+            <a href={paths.reports()} class={styles.inlineLink}>
               Reports
             </a>{' '}
             for available files.

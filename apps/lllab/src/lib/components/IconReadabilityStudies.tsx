@@ -19,6 +19,7 @@ interface RotationalPairRow {
 }
 
 export interface IconReadabilityStudiesProps {
+  readonly plateNumber?: string;
   readonly iconAudit: Record<string, unknown> | null;
   readonly legibilityAudit: Record<string, unknown> | null;
 }
@@ -62,7 +63,7 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
     <Show when={props.iconAudit || props.legibilityAudit}>
       <section class="plate">
         <PlateHeader
-          number="#04"
+          number={props.plateNumber ?? '#03'}
           title="Table Ergonomics, Color-Vision & Silhouette Orthogonality"
           caption="Physical legibility on 88.9mm hex cards and shape separation for color-blind players"
         />

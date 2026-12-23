@@ -207,16 +207,16 @@ export function DeckHealthView(props: DeckHealthViewProps) {
           <Show when={stemsAfter().length > 0}>
             <div class={styles.stemStrip}>
               <span class={styles.stemLabel}>Still repeated across cards (click to find):</span>
-              <For each={stemsAfter()}>
+              <For each={stemsAfter()} keyed={(item) => item.stem}>
                 {(item) => (
                   <button
                     type="button"
                     class={styles.stemChip}
-                    onClick={() => props.onSearchStem(item.stem)}
-                    title={`Search all cards containing "${item.stem}"`}
+                    onClick={() => props.onSearchStem(item().stem)}
+                    title={`Search all cards containing "${item().stem}"`}
                   >
-                    <span>{item.stem}</span>
-                    <span class={styles.stemCount}>{item.count}×</span>
+                    <span>{item().stem}</span>
+                    <span class={styles.stemCount}>{item().count}×</span>
                   </button>
                 )}
               </For>
@@ -315,74 +315,94 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                     </div>
 
                     <div class={cx(styles.barList, isWide && styles.barListWide)}>
-                      <For each={rows()}>
-                        {([cat, share]) => {
-                          const target = prior()[cat];
-                          const band = bands()[cat];
-                          const scale = maxShare();
-                          const fillPct = Math.min(100, (share / scale) * 100);
-                          const targetVal = band?.target ?? target;
-                          const targetPct =
-                            targetVal !== undefined && targetVal > 0
-                              ? Math.min(100, (targetVal / scale) * 100)
+                      <For each={rows()} keyed={(entry) => entry[0]}>
+                        {(entry) => {
+                          const cat = () => entry()[0];
+                          const share = () => entry()[1];
+                          const barMetrics = createMemo(() => {
+                            const c = cat();
+                            const sh = share();
+                            const target = prior()[c];
+                            const band = bands()[c];
+                            const scale = maxShare();
+                            const fillPct = Math.min(100, (sh / scale) * 100);
+                            const targetVal = band?.target ?? target;
+                            const targetPct =
+                              targetVal !== undefined && targetVal > 0
+                                ? Math.min(100, (targetVal / scale) * 100)
+                                : null;
+                            const bandLeftPct = band
+                              ? Math.max(0, Math.min(100, (band.low95 / scale) * 100))
                               : null;
-                          const bandLeftPct = band
-                            ? Math.max(0, Math.min(100, (band.low95 / scale) * 100))
-                            : null;
-                          const bandWidthPct =
-                            band && bandLeftPct !== null
-                              ? Math.max(
-                                  0,
-                                  Math.min(
-                                    100 - bandLeftPct,
-                                    ((band.high95 - band.low95) / scale) * 100,
-                                  ),
-                                )
-                              : null;
-                          const cardCount = liveCounts()?.[cat] ?? Math.round(share * 120);
+                            const bandWidthPct =
+                              band && bandLeftPct !== null
+                                ? Math.max(
+                                    0,
+                                    Math.min(
+                                      100 - bandLeftPct,
+                                      ((band.high95 - band.low95) / scale) * 100,
+                                    ),
+                                  )
+                                : null;
+                            const cardCount = liveCounts()?.[c] ?? Math.round(sh * 120);
+                            const title =
+                              cardCount === 0
+                                ? `${humanCategory(c)}: 0 cards in current deck`
+                                : band
+                                  ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) · Target ${(band.target * 100).toFixed(0)}% (95% band ${(band.low95 * 100).toFixed(0)}%–${(band.high95 * 100).toFixed(0)}%) — click to view roles`
+                                  : target !== undefined
+                                    ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
+                                    : `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`;
+                            return {
+                              c,
+                              sh,
+                              fillPct,
+                              targetPct,
+                              bandLeftPct,
+                              bandWidthPct,
+                              cardCount,
+                              title,
+                            };
+                          });
                           return (
                             <button
                               type="button"
                               class={styles.barRow}
-                              disabled={cardCount === 0}
-                              onClick={() => props.onFilterDimension(dim, cat)}
-                              title={
-                                cardCount === 0
-                                  ? `${humanCategory(cat)}: 0 cards in current deck`
-                                  : band
-                                    ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) · Target ${(band.target * 100).toFixed(0)}% (95% band ${(band.low95 * 100).toFixed(0)}%–${(band.high95 * 100).toFixed(0)}%) — click to view roles`
-                                    : target !== undefined
-                                      ? `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
-                                      : `${humanCategory(cat)}: ${(share * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`
-                              }
+                              disabled={barMetrics().cardCount === 0}
+                              onClick={() => props.onFilterDimension(dim, barMetrics().c)}
+                              title={barMetrics().title}
                             >
-                              <span class={styles.barName}>{humanCategory(cat)}</span>
+                              <span class={styles.barName}>{humanCategory(barMetrics().c)}</span>
                               <div class={styles.barTrack}>
-                                <span class={styles.barFill} style={{ width: `${fillPct}%` }} />
+                                <span
+                                  class={styles.barFill}
+                                  style={{ width: `${barMetrics().fillPct}%` }}
+                                />
                                 <Show
                                   when={
-                                    bandLeftPct !== null &&
-                                    bandWidthPct !== null &&
-                                    bandWidthPct > 0
+                                    barMetrics().bandLeftPct !== null &&
+                                    barMetrics().bandWidthPct !== null &&
+                                    barMetrics().bandWidthPct! > 0
                                   }
                                 >
                                   <span
                                     class={styles.barBand}
                                     style={{
-                                      left: `${bandLeftPct!}%`,
-                                      width: `${bandWidthPct!}%`,
+                                      left: `${barMetrics().bandLeftPct!}%`,
+                                      width: `${barMetrics().bandWidthPct!}%`,
                                     }}
                                   />
                                 </Show>
-                                <Show when={targetPct !== null}>
+                                <Show when={barMetrics().targetPct !== null}>
                                   <span
                                     class={styles.barTarget}
-                                    style={{ left: `${targetPct!}%` }}
+                                    style={{ left: `${barMetrics().targetPct!}%` }}
                                   />
                                 </Show>
                               </div>
                               <span class={`mono ${styles.barMeta}`}>
-                                <strong>{Math.round(share * 100)}%</strong> · {cardCount}c
+                                <strong>{Math.round(barMetrics().sh * 100)}%</strong> ·{' '}
+                                {barMetrics().cardCount}c
                               </span>
                             </button>
                           );
@@ -421,22 +441,22 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                 </tr>
               </thead>
               <tbody>
-                <For each={bottom15()}>
+                <For each={bottom15()} keyed={(row) => row.cardId}>
                   {(row) => {
-                    const topIdea = row.topIdeas?.[0];
-                    const extraIdeas = Math.max(0, (row.topIdeas?.length ?? 0) - 1);
+                    const topIdea = () => row().topIdeas?.[0];
+                    const extraIdeas = () => Math.max(0, (row().topIdeas?.length ?? 0) - 1);
                     return (
-                      <tr class={styles.rowLink} onClick={() => props.onInspectCard(row.cardId)}>
-                        <td class="num mono">{row.weakestRank}</td>
+                      <tr class={styles.rowLink} onClick={() => props.onInspectCard(row().cardId)}>
+                        <td class="num mono">{row().weakestRank}</td>
                         <td>
                           <div class={styles.roleCell}>
-                            <span class={styles.roleName}>{row.flatName}</span>
-                            <span class={`mono ${styles.cardId}`}>{row.cardId}</span>
+                            <span class={styles.roleName}>{row().flatName}</span>
+                            <span class={`mono ${styles.cardId}`}>{row().cardId}</span>
                           </div>
                         </td>
                         <td>
                           <span class={styles.powsInline}>
-                            <For each={row.powers}>
+                            <For each={row().powers}>
                               {(p) => (
                                 <span class={styles.powCell}>
                                   <i
@@ -450,11 +470,11 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                           </span>
                         </td>
                         <td class="num mono">
-                          <strong>{row.setFit100.toFixed(1)}</strong>
+                          <strong>{row().setFit100.toFixed(1)}</strong>
                         </td>
                         <td>
                           <Show
-                            when={topIdea}
+                            when={topIdea()}
                             fallback={<span class={styles.ideaMore}>Open card to brainstorm</span>}
                           >
                             {(idea) => (
@@ -463,8 +483,8 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                                 <span class={`mono ${styles.ideaScore}`}>
                                   {idea().score.toFixed(1)}
                                 </span>
-                                <Show when={extraIdeas > 0}>
-                                  <span class={styles.ideaMore}>+{extraIdeas} more</span>
+                                <Show when={extraIdeas() > 0}>
+                                  <span class={styles.ideaMore}>+{extraIdeas()} more</span>
                                 </Show>
                               </div>
                             )}
@@ -509,18 +529,18 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                 </tr>
               </thead>
               <tbody>
-                <For each={nonHumans()}>
+                <For each={nonHumans()} keyed={(nh) => nh.cardId}>
                   {(nh) => (
-                    <tr class={styles.rowLink} onClick={() => props.onInspectCard(nh.cardId)}>
+                    <tr class={styles.rowLink} onClick={() => props.onInspectCard(nh().cardId)}>
                       <td>
                         <div class={styles.roleCell}>
-                          <span class={styles.roleName}>{nh.flatName}</span>
-                          <span class={`mono ${styles.cardId}`}>{nh.cardId}</span>
+                          <span class={styles.roleName}>{nh().flatName}</span>
+                          <span class={`mono ${styles.cardId}`}>{nh().cardId}</span>
                         </div>
                       </td>
                       <td>
                         <span class={styles.powsInline}>
-                          <For each={nh.powers}>
+                          <For each={nh().powers}>
                             {(p) => (
                               <span class={styles.powCell}>
                                 <i
@@ -533,11 +553,11 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                           </For>
                         </span>
                       </td>
-                      <td class="num mono">{nh.agency10.toFixed(1)}/10</td>
+                      <td class="num mono">{nh().agency10.toFixed(1)}/10</td>
                       <td class="num mono">
-                        <strong>{nh.workingSetFit100.toFixed(1)}</strong>
+                        <strong>{nh().workingSetFit100.toFixed(1)}</strong>
                       </td>
-                      <td class="num mono">#{121 - nh.workingWeakestRank}</td>
+                      <td class="num mono">#{121 - nh().workingWeakestRank}</td>
                     </tr>
                   )}
                 </For>

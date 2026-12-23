@@ -231,7 +231,7 @@ test('Sweep Designer (/rules/sweep) is decluttered, expands #05 by default, and 
   inv.assertClean();
 });
 
-test('Icons & Cards (/audience/icons), Section Reports dropdowns, and all aligned sidebar routes render cleanly', async ({
+test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cleanly with zero collapsed views', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
@@ -254,46 +254,52 @@ test('Icons & Cards (/audience/icons), Section Reports dropdowns, and all aligne
   await visitHop('/rules/progress');
   await visitHop('/rules/sweep');
 
-  // Rules Reports dropdown switches between Rules reports only (newest first)
-  await visitHop('/rules/reports');
-  const rulesSelect = page.locator('#section-report-select');
-  await expect(rulesSelect).toBeVisible();
-  const rulesOpts = await rulesSelect.locator('option').allTextContents();
-  expect(rulesOpts).toEqual(['Decoupled Target Curve Audit', 'v10 Self-Play Calibration Summary']);
-  await rulesSelect.selectOption('rules-v10-calibration');
-  await expect(page).toHaveURL(/\/rules\/reports\/rules-v10-calibration$/);
-  await expect(page.getByText('Rules report body A.')).toBeVisible();
+  // Roles -> Cards (120): no Deck Health tab, no calibration studies
+  await visitHop('/roles/cards');
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Deck Health', exact: true })).toHaveCount(0);
+  await expect(page.getByText(/External Deck Backtest & 5-Game Replay Studies/)).toHaveCount(0);
 
-  // Roles + Human Role Rater + migrated Role Calibration Studies
-  await visitHop('/audience/roles');
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  // Roles -> Deck Health: Deck Health + Role Calibration Studies live ONLY here
+  await visitHop('/roles/health');
+  await expect(page.getByRole('heading', { level: 1, name: 'Deck Health' })).toBeVisible();
   await expect(page.getByText(/External Deck Backtest & 5-Game Replay Studies/)).toBeVisible();
-  const cardSvgCount = await page.locator('svg[viewBox="-106 -94 212 188"]').count();
-  if (cardSvgCount > 0) {
-    const rateLink = page.getByRole('link', { name: 'Rate Roles (1–5)' });
-    await expect(rateLink).toBeVisible();
-    await rateLink.click();
-    await expect(page).toHaveURL(/\/audience\/roles\/rate/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Human Role Rater' })).toBeVisible();
-    await page.getByRole('link', { name: 'Back to Role Explorer' }).click();
-    await expect(page).toHaveURL(/\/audience\/roles(?:\?|$)/);
-  }
 
-  // Icons & Cards streamlined controls + migrated legibility studies
-  await visitHop('/audience/icons');
-  await expect(page.getByRole('button', { name: /Rounded corners/i })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /Balanced line weight/i })).toHaveCount(0);
-  await expect(page.locator('header button', { hasText: /Production default/i })).toHaveCount(0);
+  // Roles -> Role Rater: dedicated rating stage without collapsed Insights tab
+  await visitHop('/roles/rater');
+  await expect(page.getByRole('heading', { level: 1, name: 'Role Rater' })).toBeVisible();
+  await expect(page.locator('[role="tablist"]')).toHaveCount(0);
+
+  // Roles -> Rater Insights: dedicated standalone page
+  await visitHop('/roles/insights');
+  await expect(page.getByRole('heading', { level: 1, name: 'Rater Insights' })).toBeVisible();
+  await expect(page.locator('#human-role-insights')).toBeVisible();
+
+  // Style -> Overview: 16 powers (no metadata text), 8 cards, Table Ergonomics
+  await visitHop('/style/overview');
+  await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
   await expect(page.getByText(/Color-Vision & Silhouette Orthogonality/)).toBeVisible();
 
-  // Audience Reports dropdown filters out superseded drafts and switches reports (newest first)
-  await visitHop('/audience/reports');
-  const audSelect = page.locator('#section-report-select');
-  await expect(audSelect).toBeVisible();
-  const audOpts = await audSelect.locator('option').allTextContents();
-  expect(audOpts).toEqual(['5-Game Replay Fatigue Notes', 'CQR v2 Market Backtest Notes']);
-  await audSelect.selectOption('audience-cqr-v2');
-  await expect(page).toHaveURL(/\/audience\/reports\/audience-cqr-v2$/);
+  // Style -> Icon Config: presets, 16-power grid, 4-per-row icon selector (no ergonomics or toggles)
+  await visitHop('/style/icons');
+  await expect(page.getByRole('heading', { level: 1, name: 'Icon Config' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Rounded corners/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Balanced line weight/i })).toHaveCount(0);
+  await expect(page.getByText(/Color-Vision & Silhouette Orthogonality/)).toHaveCount(0);
+
+  // Top-level Reports dropdown includes Rules & Audience reports (hiding superseded drafts)
+  await visitHop('/reports');
+  const reportsSelect = page.locator('#reports-select');
+  await expect(reportsSelect).toBeVisible();
+  const reportOpts = await reportsSelect.locator('option').allTextContents();
+  expect(reportOpts).toEqual([
+    'Decoupled Target Curve Audit',
+    'v10 Self-Play Calibration Summary',
+    '5-Game Replay Fatigue Notes',
+    'CQR v2 Market Backtest Notes',
+  ]);
+  await reportsSelect.selectOption('audience-cqr-v2');
+  await expect(page).toHaveURL(/\/reports\/audience-cqr-v2$/);
   await expect(page.getByText('Audience report body A.')).toBeVisible();
 
   await visitHop('/');

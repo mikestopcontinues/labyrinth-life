@@ -1,6 +1,6 @@
 import * as Dialog from '@kobalte/core/dialog';
 import { useSearchParams } from '@solidjs/router';
-import { Check, Copy, Download, X } from '@lucide/solid';
+import { Check, Copy, Download, Eye, X } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -12,18 +12,11 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
-import {
-  CANONICAL_POWER_META,
-  CARD_N_CORRIDOR_COLOR,
-  CardSvg,
-  EIGHT_SHOWCASE_PAIRS,
-  HUE_PAIRED_ORDER,
-} from '@labyrinth-life/ui';
+import { CANONICAL_POWER_META, HUE_PAIRED_ORDER } from '@labyrinth-life/ui';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
-import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
@@ -60,7 +53,7 @@ const IconStorageSchema = v.object({
 });
 
 export default function IconsPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths.audience.icons);
+  const [searchParams, setSearchParams] = useSearchParams(paths.style.icons);
   const initialPowerParam = untrack(() =>
     searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power) ? searchParams.power : null,
   );
@@ -278,8 +271,12 @@ export default function IconsPage() {
       <div class={styles.iconStudio}>
         <header class={styles.pageHead}>
           <div class={styles.headTop}>
-            <h1 class={styles.pageTitle}>Icons &amp; Cards</h1>
+            <h1 class={styles.pageTitle}>Icon Config</h1>
             <div class={styles.headActions}>
+              <a href={paths.style.overview()} class="btn">
+                <Eye size={13} strokeWidth={1.8} />
+                <span>Style Overview</span>
+              </a>
               <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
                 <Download size={13} />
                 <span>Export JSON</span>
@@ -340,37 +337,27 @@ export default function IconsPage() {
         <section class="plate">
           <PlateHeader
             number="#01"
-            title="All 16 corner icons paired by color family"
-            caption="Click any corner to inspect and swap icon options"
+            title="Select a power to customize"
+            caption="Click any power below to swap its icon"
           />
           <div class={styles.pentGrid}>
             <For each={HUE_PAIRED_ORDER}>
               {(power) => {
-                const meta = CANONICAL_POWER_META[power];
                 const isActive = () => activePower() === power;
-                const swapped = () => selectedByPower()[power];
                 return (
                   <button
                     type="button"
                     class={cx(styles.pentCell, isActive() && styles.isActive)}
+                    aria-pressed={isActive() ? 'true' : 'false'}
+                    aria-label={CANONICAL_POWER_META[power]?.displayName ?? power}
                     onClick={() => setActivePower(power)}
                   >
-                    <div class={styles.pentSvgWrap}>
-                      <CornerPentagon
-                        power={power}
-                        iconPath={iconOverrides()[power]}
-                        microRoundScale={1}
-                        selected={isActive()}
-                      />
-                    </div>
-                    <div class={`${styles.pentMeta} mono`}>
-                      <span>
-                        {meta?.hueDeg}° {meta?.tone}
-                      </span>
-                      <span class={styles.swappedId}>
-                        {swapped() ? swapped()!.split('__').slice(1).join('_') : 'default'}
-                      </span>
-                    </div>
+                    <CornerPentagon
+                      power={power}
+                      iconPath={iconOverrides()[power]}
+                      microRoundScale={1}
+                      selected={isActive()}
+                    />
                   </button>
                 );
               }}
@@ -381,30 +368,6 @@ export default function IconsPage() {
         <section class="plate">
           <PlateHeader
             number="#02"
-            title="All 16 powers previewed on full hex cards"
-            caption="Paired by color family · updates live when you swap icons"
-          />
-          <div class={styles.spreadGrid}>
-            <For each={EIGHT_SHOWCASE_PAIRS}>
-              {(pair, idx) => (
-                <div class={styles.spreadCard}>
-                  <CardSvg
-                    roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
-                    powers={pair}
-                    clipId={`spread-${idx()}`}
-                    microRoundScale={1}
-                    iconOverrides={iconOverrides()}
-                    corridorFill={CARD_N_CORRIDOR_COLOR}
-                  />
-                </div>
-              )}
-            </For>
-          </div>
-        </section>
-
-        <section class="plate">
-          <PlateHeader
-            number="#03"
             title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()}`}
             caption={activeMeta()?.blurb ?? ''}
           />
@@ -439,11 +402,6 @@ export default function IconsPage() {
             </For>
           </div>
         </section>
-
-        <IconReadabilityStudies
-          iconAudit={data().iconStudies.iconAudit}
-          legibilityAudit={data().iconStudies.legibilityAudit}
-        />
       </div>
 
       <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>

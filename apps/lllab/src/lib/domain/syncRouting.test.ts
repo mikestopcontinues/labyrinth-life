@@ -32,37 +32,45 @@ describe('syncRouting', () => {
       screen: 'sweep',
       queryKeys: ['lllab:sweep'],
     });
-    expect(getRouteSyncTarget('/rules/reports')).toEqual({
-      screen: 'manifest',
-      queryKeys: ['lllab:page', 'lllab:manifest'],
-    });
-    expect(getRouteSyncTarget('/rules/reports/v10-audit')).toEqual({
-      screen: 'manifest',
-      queryKeys: ['lllab:page', 'lllab:manifest'],
-    });
-    expect(getRouteSyncTarget('/audience/roles')).toEqual({
+    expect(getRouteSyncTarget('/roles/cards')).toEqual({
       screen: 'roles',
       queryKeys: ['lllab:roles'],
     });
-    expect(getRouteSyncTarget('/audience/roles/')).toEqual({
+    expect(getRouteSyncTarget('/roles/cards/')).toEqual({
       screen: 'roles',
       queryKeys: ['lllab:roles'],
     });
-    expect(getRouteSyncTarget('/audience/roles/rate')).toEqual({
+    expect(getRouteSyncTarget('/roles/health')).toEqual({
+      screen: 'roles',
+      queryKeys: ['lllab:roles'],
+    });
+    expect(getRouteSyncTarget('/roles/rater')).toEqual({
       screen: 'roleRate',
       queryKeys: ['lllab:role-rate'],
     });
-    expect(getRouteSyncTarget('/audience/icons')).toEqual({
+    expect(getRouteSyncTarget('/roles/insights')).toEqual({
+      screen: 'roleRate',
+      queryKeys: ['lllab:role-rate'],
+    });
+    expect(getRouteSyncTarget('/style/overview')).toEqual({
       screen: 'icons',
       queryKeys: ['lllab:icons'],
     });
-    expect(getRouteSyncTarget('/audience/reports/tone-conjoint')).toEqual({
+    expect(getRouteSyncTarget('/style/icons')).toEqual({
+      screen: 'icons',
+      queryKeys: ['lllab:icons'],
+    });
+    expect(getRouteSyncTarget('/reports')).toEqual({
+      screen: 'manifest',
+      queryKeys: ['lllab:page', 'lllab:manifest'],
+    });
+    expect(getRouteSyncTarget('/reports/v10-audit')).toEqual({
       screen: 'manifest',
       queryKeys: ['lllab:page', 'lllab:manifest'],
     });
   });
 
-  it('never revalidates /audience/roles when rules or sweep data changes', () => {
+  it('never revalidates /roles/cards when rules or sweep data changes', () => {
     const next: ScreenFingerprints = {
       ...BASE_FPS,
       overview: 'o2',
@@ -70,7 +78,7 @@ describe('syncRouting', () => {
       tuner: 't2',
       sweep: 'sw2',
     };
-    const diff = diffScreenFingerprints(BASE_FPS, next, '/audience/roles');
+    const diff = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
     expect(diff.revalidateNow).toEqual([]);
     expect(diff.markStaleForLater).toEqual(
       expect.arrayContaining(['lllab:overview', 'lllab:frontier', 'lllab:tuner', 'lllab:sweep']),
@@ -79,13 +87,13 @@ describe('syncRouting', () => {
     expect(diff.markStaleForLater).not.toContain('lllab:manifest');
   });
 
-  it('revalidates only lllab:roles when role files change while viewing /audience/roles', () => {
+  it('revalidates only lllab:roles when role files change while viewing /roles/cards', () => {
     const next: ScreenFingerprints = {
       ...BASE_FPS,
       roles: 'r2',
       frontier: 'f2',
     };
-    const diff = diffScreenFingerprints(BASE_FPS, next, '/audience/roles');
+    const diff = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
     expect(diff.revalidateNow).toEqual(['lllab:roles']);
     expect(diff.markStaleForLater).toEqual(['lllab:frontier']);
   });
@@ -95,22 +103,26 @@ describe('syncRouting', () => {
       ...BASE_FPS,
       manifest: 'm2',
     };
-    const diff = diffScreenFingerprints(BASE_FPS, next, '/audience/roles');
+    const diff = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
     expect(diff.revalidateNow).toEqual(['lllab:manifest']);
     expect(diff.markStaleForLater).toEqual(['lllab:page']);
   });
 
-  it('scopes roleRate updates strictly to /audience/roles/rate', () => {
+  it('scopes roleRate updates strictly to /roles/rater and /roles/insights', () => {
     const next: ScreenFingerprints = {
       ...BASE_FPS,
       roleRate: 'rr2',
     };
-    const onRoles = diffScreenFingerprints(BASE_FPS, next, '/audience/roles');
-    expect(onRoles.revalidateNow).toEqual([]);
-    expect(onRoles.markStaleForLater).toEqual(['lllab:role-rate']);
+    const onCards = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
+    expect(onCards.revalidateNow).toEqual([]);
+    expect(onCards.markStaleForLater).toEqual(['lllab:role-rate']);
 
-    const onRate = diffScreenFingerprints(BASE_FPS, next, '/audience/roles/rate');
-    expect(onRate.revalidateNow).toEqual(['lllab:role-rate']);
-    expect(onRate.markStaleForLater).toEqual([]);
+    const onRater = diffScreenFingerprints(BASE_FPS, next, '/roles/rater');
+    expect(onRater.revalidateNow).toEqual(['lllab:role-rate']);
+    expect(onRater.markStaleForLater).toEqual([]);
+
+    const onInsights = diffScreenFingerprints(BASE_FPS, next, '/roles/insights');
+    expect(onInsights.revalidateNow).toEqual(['lllab:role-rate']);
+    expect(onInsights.markStaleForLater).toEqual([]);
   });
 });

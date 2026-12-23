@@ -91,14 +91,12 @@
 }
 
 .pentCell {
-  display: grid;
-  gap: 4px;
+  display: block;
   padding: 6px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   background: var(--surface);
   cursor: pointer;
-  text-align: left;
 }
 
 .pentCell:hover {
@@ -108,36 +106,6 @@
 .pentCell.isActive {
   border-color: var(--accent-select);
   background: var(--accent-select-soft);
-}
-
-.pentSvgWrap {
-  padding: 2px;
-}
-
-.pentMeta {
-  display: flex;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 9.5px;
-  color: var(--ink-muted);
-}
-
-.swappedId {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.spreadGrid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  padding: 16px;
-  background: var(--board-bg);
-}
-
-.spreadCard {
-  background: transparent;
 }
 
 .candGrid {
@@ -209,15 +177,14 @@
   overflow: auto;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 960px) {
   .pentGrid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 640px) {
   .pentGrid,
-  .spreadGrid,
   .candGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

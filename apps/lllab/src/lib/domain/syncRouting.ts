@@ -51,15 +51,16 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/rules/tuner') return { screen: 'tuner', queryKeys: ['lllab:tuner'] };
   if (clean === '/rules/progress') return { screen: 'loops', queryKeys: ['lllab:loops'] };
   if (clean === '/rules/sweep') return { screen: 'sweep', queryKeys: ['lllab:sweep'] };
-  if (clean === '/rules/reports' || clean.startsWith('/rules/reports/')) {
-    return { screen: 'manifest', queryKeys: ['lllab:page', 'lllab:manifest'] };
+  if (clean === '/roles/cards' || clean === '/roles/health') {
+    return { screen: 'roles', queryKeys: ['lllab:roles'] };
   }
-  if (clean === '/audience/roles') return { screen: 'roles', queryKeys: ['lllab:roles'] };
-  if (clean === '/audience/roles/rate') {
+  if (clean === '/roles/rater' || clean === '/roles/insights') {
     return { screen: 'roleRate', queryKeys: ['lllab:role-rate'] };
   }
-  if (clean === '/audience/icons') return { screen: 'icons', queryKeys: ['lllab:icons'] };
-  if (clean === '/audience/reports' || clean.startsWith('/audience/reports/')) {
+  if (clean === '/style/overview' || clean === '/style/icons') {
+    return { screen: 'icons', queryKeys: ['lllab:icons'] };
+  }
+  if (clean === '/reports' || clean.startsWith('/reports/')) {
     return { screen: 'manifest', queryKeys: ['lllab:page', 'lllab:manifest'] };
   }
   return { screen: 'manifest', queryKeys: ['lllab:manifest'] };
@@ -71,11 +72,6 @@ export interface ScreenDiffResult {
   readonly markStaleForLater: readonly string[];
 }
 
-/**
- * Computes which query keys should revalidate right now (strictly for the active screen,
- * plus sidebar manifest only when custom pages/manifest itself changed) vs. be marked
- * stale for lazy refresh when the user later visits that screen.
- */
 export function diffScreenFingerprints(
   prev: Partial<ScreenFingerprints>,
   next: ScreenFingerprints,

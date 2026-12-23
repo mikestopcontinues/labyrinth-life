@@ -29,16 +29,12 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getRoleStudioQuery } from '~/lib/client/queries';
 import {
-  DeckHealthView,
   type CategoryCredibleBand,
   type DeckHealthAudit,
-  type DeckHealthBottomRow,
   type DeckHealthBreakdown,
-  type DeckHealthNonHumanRow,
 } from '~/lib/components/DeckHealthView';
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
-import { RoleCalibrationStudies } from '~/lib/components/RoleCalibrationStudies';
 import {
   isActiveJobStatus,
   type EvaluateCustomRoleJob,
@@ -238,7 +234,7 @@ const RoleStorageSchema = v.object({
   stem: v.optional(v.string()),
   sort: v.optional(SortKeySchema),
   query: v.optional(v.string()),
-  viewMode: v.optional(v.picklist(['grid', 'table', 'gradient'])),
+  viewMode: v.optional(v.picklist(['grid', 'table'])),
   chosenOption: v.optional(v.record(v.string(), v.number())),
   chosenFlatName: v.optional(v.record(v.string(), v.string())),
   customPrint: v.optional(v.record(v.string(), v.string())),
@@ -266,7 +262,7 @@ const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
 
 export default function RolesPage() {
   const data = createDeferred(() => getRoleStudioQuery());
-  const [searchParams, setSearchParams] = useSearchParams(paths.audience.roles);
+  const [searchParams, setSearchParams] = useSearchParams(paths.roles.cards);
 
   const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
   const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
@@ -303,11 +299,8 @@ export default function RolesPage() {
   );
   const [sort, setSort] = createSignal<SortKey>(untrack(() => searchParams.sort ?? 'weakest'));
   const [query, setQuery] = createSignal(untrack(() => searchParams.focus ?? ''));
-  const [viewMode, setViewMode] = createSignal<'grid' | 'table' | 'gradient'>(
+  const [viewMode, setViewMode] = createSignal<'grid' | 'table'>(
     untrack(() => searchParams.view ?? 'grid'),
-  );
-  const [lastListView, setLastListView] = createSignal<'grid' | 'table'>(
-    untrack(() => (searchParams.view === 'table' ? 'table' : 'grid')),
   );
   const [guideOpen, setGuideOpen] = createSignal(false);
   const [exportOpen, setExportOpen] = createSignal(false);
@@ -397,16 +390,9 @@ export default function RolesPage() {
     if (searchParams.sort) setSort(searchParams.sort);
     const resolvedView =
       searchParams.view ??
-      (hasFocusParam || hasDimParam || hasStemParam
-        ? 'grid'
-        : parsed?.viewMode === 'gradient' && searchParams.filter
-          ? 'grid'
-          : parsed?.viewMode);
-    if (resolvedView) {
+      (hasFocusParam || hasDimParam || hasStemParam ? 'grid' : parsed?.viewMode);
+    if (resolvedView === 'grid' || resolvedView === 'table') {
       setViewMode(resolvedView);
-      if (resolvedView === 'grid' || resolvedView === 'table') {
-        setLastListView(resolvedView);
-      }
     }
     if (hasFocusParam) {
       setQuery(searchParams.focus!);
@@ -541,14 +527,6 @@ export default function RolesPage() {
     }
     return map;
   });
-
-  // Track last non-health list view so jumps from Deck Health return to Cards or Table naturally.
-  createEffect(
-    () => viewMode(),
-    (mode) => {
-      if (mode === 'grid' || mode === 'table') setLastListView(mode);
-    },
-  );
 
   // Poll durable SQLite job queue every 2s while any job is queued or running, and refresh on tab focus.
   createEffect(
@@ -747,7 +725,6 @@ export default function RolesPage() {
   function handleFilterChange(next: FilterKey) {
     refreshBaselineSortSnapshot();
     setFilter(next);
-    if (viewMode() === 'gradient') setViewMode(lastListView());
   }
 
   function handleDimensionFilterChange(dim: RoleDimensionKey, val: string) {
@@ -761,7 +738,6 @@ export default function RolesPage() {
       }
       return next;
     });
-    if (viewMode() === 'gradient') setViewMode(lastListView());
   }
 
   function resetAllFilters() {
@@ -892,32 +868,13 @@ export default function RolesPage() {
     });
   }
 
-  function inspectCardFromFrontier(cardId: string) {
+  function openCardInGrid(cardId: string) {
     refreshBaselineSortSnapshot();
     setFilter('all');
     setDimFilters({});
     setStemFilter(null);
     setQuery(cardId);
     setViewMode('grid');
-  }
-
-  function filterDimensionFromHealth(dim: RoleDimensionKey, bucket: string) {
-    refreshBaselineSortSnapshot();
-    setFilter('all');
-    setQuery('');
-    setStemFilter(null);
-    const normalized = dim === 'ontology' ? (normalizeOntologySlug(bucket) ?? bucket) : bucket;
-    setDimFilters({ [dim]: normalized });
-    setViewMode(lastListView());
-  }
-
-  function filterStemFromHealth(stem: string) {
-    refreshBaselineSortSnapshot();
-    setFilter('all');
-    setQuery('');
-    setDimFilters({});
-    setStemFilter(stem);
-    setViewMode(lastListView());
   }
 
   function updateCustomText(roleId: string, val: string) {
@@ -980,10 +937,10 @@ export default function RolesPage() {
     ),
   );
 
-  // Only compute whole-word content stems when Deck Health or a repeated-stem filter is active,
+  // Only compute whole-word content stems when a repeated-stem filter is active,
   // avoiding 1,800+ regex passes per keystroke while typing custom role copy in Cards/Table view.
   const liveRepeatedStems = createMemo(() => {
-    if (viewMode() !== 'gradient' && stemFilter() === null) {
+    if (stemFilter() === null) {
       return EMPTY_REPEATED_STEMS;
     }
     return computeLiveRepeatedStems(
@@ -1070,7 +1027,7 @@ export default function RolesPage() {
     () => workingBaselineAudit()?.priorBands ?? setGradient()?.priorBands,
   );
 
-  const liveDeckHealth = createMemo(() => {
+  const liveDeckScore = createMemo(() => {
     const list = roles();
     if (list.length === 0) return null;
     const dists = liveDistributions();
@@ -1084,69 +1041,9 @@ export default function RolesPage() {
       priorBands: activePriorBands(),
       repeatedStems: stems.duplicateStems,
     });
-
-    const scored = list.map((r) => {
-      const opt = activeOption(r);
-      const score = opt?.composite100 ?? r.deckComposite100;
-      const flat = activeText(r).replaceAll('\n', ' ').trim();
-      const ontology = activeDimensionValue(r, 'ontology') ?? 'human_vocational_aspirational';
-      const agency10 = opt?.inhabitableAgency10 ?? r.inhabitableAgency10 ?? 7.5;
-      return { r, opt, score, flat, ontology, agency10 };
-    });
-
-    const asc = scored.toSorted((a, b) => a.score - b.score || b.r.deckRank - a.r.deckRank);
-    const weakestRankById = new Map<string, number>();
-    asc.forEach((item, idx) => weakestRankById.set(item.r.id, idx + 1));
-
-    const bottom15Rows: DeckHealthBottomRow[] = asc.slice(0, 15).map((item, idx) => {
-      const entry = cardOptionsEntry(item.r.id);
-      const allOpts = entry ? [...entry.options, ...(entry.priorOptions ?? [])] : [];
-      const topIdeas = allOpts
-        .filter(
-          (o) =>
-            !o.isOriginal &&
-            o.composite100 !== undefined &&
-            normalizeFlatName(o.flatName) !== normalizeFlatName(item.flat),
-        )
-        .toSorted((a, b) => (b.composite100 ?? 0) - (a.composite100 ?? 0))
-        .slice(0, 3)
-        .map((o) => ({ flatName: o.flatName, score: o.composite100! }));
-      return {
-        weakestRank: idx + 1,
-        cardId: item.r.id,
-        powers: item.r.powers,
-        flatName: item.flat,
-        ontology: item.ontology,
-        setFit100: item.score,
-        topIdeas,
-      };
-    });
-
-    const nonHumanRows: DeckHealthNonHumanRow[] = scored
-      .filter((item) => isNonHumanOntology(item.ontology))
-      .toSorted((a, b) => b.score - a.score || a.r.id.localeCompare(b.r.id))
-      .map((item) => ({
-        cardId: item.r.id,
-        powers: item.r.powers,
-        flatName: item.flat,
-        ontology: item.ontology,
-        agency10: item.agency10,
-        workingSetFit100: item.score,
-        workingWeakestRank: weakestRankById.get(item.r.id) ?? 60,
-      }));
-
-    const breakdown: DeckHealthBreakdown = {
-      ...objective,
-      duplicateStems: stems.duplicateStems.map((s) => ({ stem: s.stem, count: s.count })),
-      empiricalDistributions: dists.shares,
-    };
-
     return {
-      objective: breakdown,
+      totalObjective100: objective.totalObjective100,
       modifiedCount: baselineSummary().upgradedCount,
-      bottom15: bottom15Rows,
-      nonHumans: nonHumanRows,
-      repeatedStems: stems.duplicateStems,
     };
   });
 
@@ -1397,9 +1294,9 @@ export default function RolesPage() {
         <header class={styles.pageHead}>
           <div class={styles.headTop}>
             <div class={styles.headTitleWrap}>
-              <h1 class={styles.pageTitle}>Role Explorer (120)</h1>
+              <h1 class={styles.pageTitle}>Role Cards (120)</h1>
               <Show
-                when={workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckHealth()}
+                when={workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckScore()}
                 fallback={
                   <Show when={baselineSummary().upgradedCount > 0}>
                     <span class="mark-tag">
@@ -1412,25 +1309,24 @@ export default function RolesPage() {
                 {(() => {
                   const beforeScore =
                     workingBaselineAudit()!.canonicalObjectiveBefore!.totalObjective100;
-                  const live = liveDeckHealth()!;
-                  const lift = live.objective.totalObjective100 - beforeScore;
+                  const live = liveDeckScore()!;
+                  const lift = live.totalObjective100 - beforeScore;
                   return (
-                    <button
-                      type="button"
+                    <a
+                      href={paths.roles.health()}
                       class="mark-tag mark-tag-select"
-                      onClick={() => setViewMode('gradient')}
-                      title="View full live Deck Health breakdown"
+                      title="Open Deck Health breakdown"
                     >
-                      Deck Score {beforeScore.toFixed(1)} →{' '}
-                      {live.objective.totalObjective100.toFixed(1)} ({lift >= 0 ? '+' : ''}
+                      Deck Score {beforeScore.toFixed(1)} → {live.totalObjective100.toFixed(1)} (
+                      {lift >= 0 ? '+' : ''}
                       {lift.toFixed(1)}) · {live.modifiedCount} edited
-                    </button>
+                    </a>
                   );
                 })()}
               </Show>
             </div>
             <div class={styles.headActions}>
-              <a href={paths.audience.roles.rate()} class="btn">
+              <a href={paths.roles.rater()} class="btn">
                 <Star size={13} strokeWidth={1.8} />
                 <span>Rate Roles (1–5)</span>
               </a>
@@ -1455,12 +1351,7 @@ export default function RolesPage() {
                 name="roleSearch"
                 type="search"
                 value={query()}
-                onInput={(e) => {
-                  setQuery(e.currentTarget.value);
-                  if (viewMode() === 'gradient' && e.currentTarget.value.trim()) {
-                    setViewMode(lastListView());
-                  }
-                }}
+                onInput={(e) => setQuery(e.currentTarget.value)}
                 placeholder="Search id, current or original role, or power…"
               />
             </label>
@@ -1494,7 +1385,7 @@ export default function RolesPage() {
               <span>Re-rank</span>
             </button>
 
-            <div class={styles.segToggle} role="group" aria-label="View mode">
+            <div class={styles.segToggle} role="group" aria-label="Display layout">
               <button
                 type="button"
                 class={cx(styles.segOpt, viewMode() === 'grid' && styles.isOn)}
@@ -1509,15 +1400,6 @@ export default function RolesPage() {
               >
                 Table
               </button>
-              <Show when={setGradient() || workingBaselineAudit()}>
-                <button
-                  type="button"
-                  class={cx(styles.segOpt, viewMode() === 'gradient' && styles.isOn)}
-                  onClick={() => setViewMode('gradient')}
-                >
-                  Deck Health
-                </button>
-              </Show>
             </div>
 
             <span class={`mono ${styles.shownMeta}`}>
@@ -1525,235 +1407,202 @@ export default function RolesPage() {
             </span>
           </div>
 
-          <Show when={viewMode() !== 'gradient'}>
-            <div class={styles.filterDropdownRow}>
-              <select
-                id="role-filter-subset"
-                name="roleSubset"
-                class={cx(styles.sel, filter() !== 'all' && styles.selActive)}
-                aria-label="Filter by subset"
-                value={filter()}
-                onChange={(e) => {
-                  const parsed = v.safeParse(FilterKeySchema, e.currentTarget.value);
-                  if (parsed.success) handleFilterChange(parsed.output);
-                }}
-              >
-                <For each={SUBSET_OPTIONS}>
-                  {(opt) => (
-                    <option value={opt.key} selected={filter() === opt.key}>
-                      {opt.label} ({counts()[opt.key]})
+          <div class={styles.filterDropdownRow}>
+            <select
+              id="role-filter-subset"
+              name="roleSubset"
+              class={cx(styles.sel, filter() !== 'all' && styles.selActive)}
+              aria-label="Filter by subset"
+              value={filter()}
+              onChange={(e) => {
+                const parsed = v.safeParse(FilterKeySchema, e.currentTarget.value);
+                if (parsed.success) handleFilterChange(parsed.output);
+              }}
+            >
+              <For each={SUBSET_OPTIONS}>
+                {(opt) => (
+                  <option value={opt.key} selected={filter() === opt.key}>
+                    {opt.label} ({counts()[opt.key]})
+                  </option>
+                )}
+              </For>
+            </select>
+
+            <For each={ROLE_DIMENSIONS}>
+              {(dim) => {
+                const meta = DIMENSION_META[dim];
+                const val = () => dimFilters()[dim] ?? 'all';
+                return (
+                  <select
+                    id={`role-filter-${dim}`}
+                    name={`roleFilter_${dim}`}
+                    class={cx(styles.sel, val() !== 'all' && styles.selActive)}
+                    aria-label={`Filter by ${meta.title}`}
+                    value={val()}
+                    onChange={(e) => handleDimensionFilterChange(dim, e.currentTarget.value)}
+                  >
+                    <option value="all" selected={val() === 'all'}>
+                      {meta.title}: All
                     </option>
+                    <For each={dimensionDropdownOptions()[dim]} keyed={(opt) => opt.value}>
+                      {(opt) => (
+                        <option value={opt().value} selected={val() === opt().value}>
+                          {opt().label} ({opt().count})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                );
+              }}
+            </For>
+
+            <Show when={stemFilter()}>
+              {(sf) => (
+                <span class={styles.activeSlicePill}>
+                  <span>
+                    Repeated word: <strong class="mono">&ldquo;{sf()}&rdquo;</strong>
+                  </span>
+                  <button
+                    type="button"
+                    class={styles.activeSliceClear}
+                    onClick={() => {
+                      refreshBaselineSortSnapshot();
+                      setStemFilter(null);
+                    }}
+                    aria-label={`Clear repeated word "${sf()}" filter`}
+                  >
+                    <X size={12} strokeWidth={2} />
+                  </button>
+                </span>
+              )}
+            </Show>
+
+            <Show when={hasActiveFilters()}>
+              <button type="button" class="btn btn-quiet" onClick={resetAllFilters}>
+                Reset filters
+              </button>
+            </Show>
+          </div>
+
+          <div class={styles.queueActionsRow}>
+            <button
+              type="button"
+              class="btn"
+              disabled={filtered().length === 0}
+              onClick={toggleQueueVisible}
+            >
+              {allVisibleQueued()
+                ? `Dequeue visible (${filtered().length})`
+                : `Queue visible (${filtered().length})`}
+            </button>
+
+            <Show when={counts().queued > 0 && !isGenerating()}>
+              <button type="button" class="btn btn-quiet" onClick={clearQueue}>
+                Clear queue
+              </button>
+            </Show>
+
+            <button
+              type="button"
+              class={cx('btn', counts().queued > 0 && !isGenerating() && 'btn-active')}
+              disabled={counts().queued === 0 || isGenerating() || genActionBusy()}
+              onClick={() => void handleStartGenerateIdeas()}
+            >
+              <Show when={isGenerating()} fallback={<Sparkles size={13} strokeWidth={1.8} />}>
+                <LoaderCircle size={13} strokeWidth={1.8} class={styles.spinIcon} />
+              </Show>
+              <span>
+                {isGenerating()
+                  ? 'Generating Ideas…'
+                  : `Generate Ideas (${counts().queued} queued)`}
+              </span>
+            </button>
+
+            <Show when={!isGenerating() && genNotice()}>
+              {(msg) => (
+                <div class={cx(styles.genStatusBanner, styles.genStatusSuccess)}>
+                  <Check size={13} strokeWidth={2} />
+                  <span>{msg()}</span>
+                  <button
+                    type="button"
+                    class={styles.activeSliceClear}
+                    onClick={() => setGenNotice(null)}
+                    aria-label="Dismiss status message"
+                  >
+                    <X size={12} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+            </Show>
+
+            <Show when={!isGenerating() && genError()}>
+              {(err) => (
+                <div class={cx(styles.genStatusBanner, styles.genStatusError)}>
+                  <span>{err()}</span>
+                  <button
+                    type="button"
+                    class={styles.activeSliceClear}
+                    onClick={() => setGenError(null)}
+                    aria-label="Dismiss error message"
+                  >
+                    <X size={12} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+            </Show>
+
+            <Show when={activeJobs().length > 0}>
+              <div class={styles.jobQueueList} aria-label="Background worker jobs">
+                <For each={activeJobs()}>
+                  {(job) => (
+                    <div class={styles.jobQueueItem}>
+                      <div class={styles.jobQueueMain}>
+                        <span
+                          class={cx(
+                            styles.jobStatePill,
+                            job.status === 'running' && styles.jobStateRunning,
+                          )}
+                        >
+                          {job.status}
+                        </span>
+                        <Show when={job.status === 'running'}>
+                          <LoaderCircle size={12} strokeWidth={2} class={styles.spinIcon} />
+                        </Show>
+                        <Show
+                          when={
+                            job.kind === 'generate_role_ideas' &&
+                            job.progress &&
+                            job.progress.totalUnits > 1
+                          }
+                        >
+                          <span class="mono">
+                            {job.progress!.completedUnits}/{job.progress!.totalUnits}
+                          </span>
+                        </Show>
+                        <span>
+                          {job.progress?.phaseLabel ??
+                            (job.kind === 'evaluate_custom_role'
+                              ? `Evaluate "${job.payload.customText}" on ${job.payload.cardId}`
+                              : `Generate ideas for ${job.payload.cardIds.length} cards`)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-quiet"
+                        disabled={genActionBusy()}
+                        onClick={() => void handleCancelJob(job.id)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   )}
                 </For>
-              </select>
-
-              <For each={ROLE_DIMENSIONS}>
-                {(dim) => {
-                  const meta = DIMENSION_META[dim];
-                  const val = () => dimFilters()[dim] ?? 'all';
-                  return (
-                    <select
-                      id={`role-filter-${dim}`}
-                      name={`roleFilter_${dim}`}
-                      class={cx(styles.sel, val() !== 'all' && styles.selActive)}
-                      aria-label={`Filter by ${meta.title}`}
-                      value={val()}
-                      onChange={(e) => handleDimensionFilterChange(dim, e.currentTarget.value)}
-                    >
-                      <option value="all" selected={val() === 'all'}>
-                        {meta.title}: All
-                      </option>
-                      <For each={dimensionDropdownOptions()[dim]} keyed={(opt) => opt.value}>
-                        {(opt) => (
-                          <option value={opt().value} selected={val() === opt().value}>
-                            {opt().label} ({opt().count})
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                  );
-                }}
-              </For>
-
-              <Show when={stemFilter()}>
-                {(sf) => (
-                  <span class={styles.activeSlicePill}>
-                    <span>
-                      Repeated word: <strong class="mono">&ldquo;{sf()}&rdquo;</strong>
-                    </span>
-                    <button
-                      type="button"
-                      class={styles.activeSliceClear}
-                      onClick={() => {
-                        refreshBaselineSortSnapshot();
-                        setStemFilter(null);
-                      }}
-                      aria-label={`Clear repeated word "${sf()}" filter`}
-                    >
-                      <X size={12} strokeWidth={2} />
-                    </button>
-                  </span>
-                )}
-              </Show>
-
-              <Show when={hasActiveFilters()}>
-                <button type="button" class="btn btn-quiet" onClick={resetAllFilters}>
-                  Reset filters
-                </button>
-              </Show>
-            </div>
-          </Show>
-
-          <Show when={viewMode() !== 'gradient'}>
-            <div class={styles.queueActionsRow}>
-              <button
-                type="button"
-                class="btn"
-                disabled={filtered().length === 0}
-                onClick={toggleQueueVisible}
-              >
-                {allVisibleQueued()
-                  ? `Dequeue visible (${filtered().length})`
-                  : `Queue visible (${filtered().length})`}
-              </button>
-
-              <Show when={counts().queued > 0 && !isGenerating()}>
-                <button type="button" class="btn btn-quiet" onClick={clearQueue}>
-                  Clear queue
-                </button>
-              </Show>
-
-              <button
-                type="button"
-                class={cx('btn', counts().queued > 0 && !isGenerating() && 'btn-active')}
-                disabled={counts().queued === 0 || isGenerating() || genActionBusy()}
-                onClick={() => void handleStartGenerateIdeas()}
-              >
-                <Show when={isGenerating()} fallback={<Sparkles size={13} strokeWidth={1.8} />}>
-                  <LoaderCircle size={13} strokeWidth={1.8} class={styles.spinIcon} />
-                </Show>
-                <span>
-                  {isGenerating()
-                    ? 'Generating Ideas…'
-                    : `Generate Ideas (${counts().queued} queued)`}
-                </span>
-              </button>
-
-              <Show when={!isGenerating() && genNotice()}>
-                {(msg) => (
-                  <div class={cx(styles.genStatusBanner, styles.genStatusSuccess)}>
-                    <Check size={13} strokeWidth={2} />
-                    <span>{msg()}</span>
-                    <button
-                      type="button"
-                      class={styles.activeSliceClear}
-                      onClick={() => setGenNotice(null)}
-                      aria-label="Dismiss status message"
-                    >
-                      <X size={12} strokeWidth={2} />
-                    </button>
-                  </div>
-                )}
-              </Show>
-
-              <Show when={!isGenerating() && genError()}>
-                {(err) => (
-                  <div class={cx(styles.genStatusBanner, styles.genStatusError)}>
-                    <span>{err()}</span>
-                    <button
-                      type="button"
-                      class={styles.activeSliceClear}
-                      onClick={() => setGenError(null)}
-                      aria-label="Dismiss error message"
-                    >
-                      <X size={12} strokeWidth={2} />
-                    </button>
-                  </div>
-                )}
-              </Show>
-
-              <Show when={activeJobs().length > 0}>
-                <div class={styles.jobQueueList} aria-label="Background worker jobs">
-                  <For each={activeJobs()}>
-                    {(job) => (
-                      <div class={styles.jobQueueItem}>
-                        <div class={styles.jobQueueMain}>
-                          <span
-                            class={cx(
-                              styles.jobStatePill,
-                              job.status === 'running' && styles.jobStateRunning,
-                            )}
-                          >
-                            {job.status}
-                          </span>
-                          <Show when={job.status === 'running'}>
-                            <LoaderCircle size={12} strokeWidth={2} class={styles.spinIcon} />
-                          </Show>
-                          <Show
-                            when={
-                              job.kind === 'generate_role_ideas' &&
-                              job.progress &&
-                              job.progress.totalUnits > 1
-                            }
-                          >
-                            <span class="mono">
-                              {job.progress!.completedUnits}/{job.progress!.totalUnits}
-                            </span>
-                          </Show>
-                          <span>
-                            {job.progress?.phaseLabel ??
-                              (job.kind === 'evaluate_custom_role'
-                                ? `Evaluate "${job.payload.customText}" on ${job.payload.cardId}`
-                                : `Generate ideas for ${job.payload.cardIds.length} cards`)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          class="btn btn-quiet"
-                          disabled={genActionBusy()}
-                          onClick={() => void handleCancelJob(job.id)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
-          </Show>
+              </div>
+            </Show>
+          </div>
         </section>
 
         <Switch>
-          <Match
-            when={
-              viewMode() === 'gradient' && (workingBaselineAudit() || setGradient())
-                ? { audit: workingBaselineAudit(), sg: setGradient() }
-                : false
-            }
-          >
-            {(bundle) => (
-              <DeckHealthView
-                audit={bundle().audit}
-                priors={bundle().audit?.priors ?? bundle().sg?.priors}
-                priorBands={bundle().audit?.priorBands ?? bundle().sg?.priorBands}
-                fallbackBefore={bundle().sg?.initialBreakdown}
-                fallbackAfter={bundle().sg?.optimizedBreakdown}
-                liveObjective={liveDeckHealth()?.objective}
-                liveModifiedCount={liveDeckHealth()?.modifiedCount}
-                liveBottom15={liveDeckHealth()?.bottom15}
-                liveNonHumans={liveDeckHealth()?.nonHumans}
-                liveRepeatedStems={
-                  liveDeckHealth()?.repeatedStems ?? liveRepeatedStems().duplicateStems
-                }
-                liveDistributions={liveDistributions()}
-                onInspectCard={inspectCardFromFrontier}
-                onSearchStem={filterStemFromHealth}
-                onFilterDimension={filterDimensionFromHealth}
-              />
-            )}
-          </Match>
-
           <Match when={viewMode() === 'table'}>
             <section class={`plate ${styles.tblScroll}`}>
               <table class="ledger">
@@ -1793,7 +1642,7 @@ export default function RolesPage() {
                             const currentOpt = () => activeOption(r());
                             return (
                               <tr
-                                onClick={() => inspectCardFromFrontier(roleId)}
+                                onClick={() => openCardInGrid(roleId)}
                                 title={`Click to open ${r().flatName} in Cards view`}
                               >
                                 <td
@@ -2303,8 +2152,6 @@ export default function RolesPage() {
             </Show>
           </Match>
         </Switch>
-
-        <RoleCalibrationStudies roleStudies={data().roleStudies} />
       </div>
 
       <MetricGuideSheet open={guideOpen()} onOpenChange={setGuideOpen} focusGroup="roles" />

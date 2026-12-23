@@ -77,12 +77,11 @@ const RoleSearchSchema = v.object({
   sort: v.optional(
     v.picklist(['weakest', 'strongest', 'grok_low', 'fable_low', 'punch_low', 'id']),
   ),
-  view: v.optional(v.picklist(['grid', 'table', 'gradient'])),
+  view: v.optional(v.picklist(['grid', 'table'])),
 });
 
 const RoleRateSearchSchema = v.object({
   rater: v.optional(v.string()),
-  tab: v.optional(v.picklist(['rate', 'insights'])),
 });
 
 const IconSearchSchema = v.object({
@@ -100,12 +99,7 @@ function parseIconPowerSearch(search: string): string | null {
   return raw && HUE_PAIRED_ORDER.includes(raw) ? raw : null;
 }
 
-const RulesReportsPage = lazy(() =>
-  import('./pages/SectionReportsPage').then((m) => ({ default: m.RulesReportsPage })),
-);
-const AudienceReportsPage = lazy(() =>
-  import('./pages/SectionReportsPage').then((m) => ({ default: m.AudienceReportsPage })),
-);
+const ReportsPage = lazy(() => import('./pages/ReportsPage'));
 
 export const Router = createRouter({
   preload: () => {
@@ -151,22 +145,7 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/SweepPage')),
     },
     {
-      path: '/rules/reports',
-      preload: () => {
-        void getManifestQuery();
-      },
-      component: RulesReportsPage,
-    },
-    {
-      path: '/rules/reports/:slug',
-      preload: ({ params }) => {
-        void getManifestQuery();
-        if (params.slug) void getDynamicPageQuery(params.slug);
-      },
-      component: RulesReportsPage,
-    },
-    {
-      path: '/audience/roles',
+      path: '/roles/cards',
       search: RoleSearchSchema,
       preload: () => {
         void getRoleStudioQuery();
@@ -174,7 +153,14 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/RolesPage')),
     },
     {
-      path: '/audience/roles/rate',
+      path: '/roles/health',
+      preload: () => {
+        void getRoleStudioQuery();
+      },
+      component: lazy(() => import('./pages/RoleHealthPage')),
+    },
+    {
+      path: '/roles/rater',
       search: RoleRateSearchSchema,
       preload: () => {
         void getHumanRoleRaterQuery();
@@ -182,7 +168,21 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/RoleRatePage')),
     },
     {
-      path: '/audience/icons',
+      path: '/roles/insights',
+      preload: () => {
+        void getHumanRoleRaterQuery();
+      },
+      component: lazy(() => import('./pages/RoleInsightsPage')),
+    },
+    {
+      path: '/style/overview',
+      preload: () => {
+        void getIconStudioQuery(null);
+      },
+      component: lazy(() => import('./pages/StyleOverviewPage')),
+    },
+    {
+      path: '/style/icons',
       search: IconSearchSchema,
       preload: ({ location }) => {
         void getIconStudioQuery(parseIconPowerSearch(location.search));
@@ -190,19 +190,19 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/IconsPage')),
     },
     {
-      path: '/audience/reports',
+      path: '/reports',
       preload: () => {
         void getManifestQuery();
       },
-      component: AudienceReportsPage,
+      component: ReportsPage,
     },
     {
-      path: '/audience/reports/:slug',
+      path: '/reports/:slug',
       preload: ({ params }) => {
         void getManifestQuery();
         if (params.slug) void getDynamicPageQuery(params.slug);
       },
-      component: AudienceReportsPage,
+      component: ReportsPage,
     },
   ],
 });
