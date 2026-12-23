@@ -74,4 +74,23 @@ describe('targetConfidence Bayesian bell-curve posterior', () => {
       expect(post.bellCurve.length).toBeGreaterThan(40);
     }
   });
+
+  it('does not create jagged probability spikes on sparsely measured off-peak points', () => {
+    const smooth = makeCurve(2, 29, 2.4, 0, 0.08).map((pt) =>
+      pt.target === 26 || pt.target === 32 ? { ...pt, n: 6, se: 2.1 } : pt,
+    );
+    const post = computePlayerTargetPosterior(2, smooth, 'cfg-no-teeth')!;
+    const pPeak = post.probByTarget.get(29) ?? 0;
+    const pMeasLeft = post.probByTarget.get(26) ?? 0;
+    const pUnmeasLeft = post.probByTarget.get(27) ?? 0;
+    const pMeasRight = post.probByTarget.get(32) ?? 0;
+    const pUnmeasRight = post.probByTarget.get(31) ?? 0;
+    expect(post.modeTarget).toBeGreaterThanOrEqual(28);
+    expect(post.modeTarget).toBeLessThanOrEqual(30);
+    expect(pPeak).toBeGreaterThan(pMeasLeft);
+    expect(pPeak).toBeGreaterThan(pMeasRight);
+    // Off-peak measured points should not spike sharply above closer unmeasured neighbors
+    expect(pMeasLeft).toBeLessThanOrEqual(pUnmeasLeft + 0.03);
+    expect(pMeasRight).toBeLessThanOrEqual(pUnmeasRight + 0.03);
+  });
 });

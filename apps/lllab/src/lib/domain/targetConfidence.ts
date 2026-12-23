@@ -9,8 +9,9 @@ const CANON_TARGET_BY_P: Readonly<Record<number, number>> = {
   6: 15,
 };
 
-const RBF_LENGTH_SCALE = 4.0;
-const MONTE_CARLO_DRAWS = 1000;
+const RBF_LENGTH_SCALE = 4.5;
+const MONTE_CARLO_DRAWS = 2000;
+const GP_SIGNAL_CORR = 0.992;
 
 export type TargetConfidenceLevel = 'high' | 'moderate' | 'low';
 
@@ -138,23 +139,23 @@ export function computePlayerTargetPosterior(
 
   const means = new Float64Array(m);
   const sds = new Float64Array(m);
-  const corrScale = new Float64Array(m);
   for (let i = 0; i < m; i++) {
     const pt = pts[i]!;
     means[i] = curvePointUtility(pt);
     // 0.55 AI weight maps pm SE onto jointP uncertainty; floor avoids degenerate 0-SD collapse
     sds[i] = Math.max(0.22, 0.55 * Math.max(0, pt.se));
-    // Surrogate points share higher smooth RBF correlation; measured points carry independent MC noise
-    corrScale[i] = pt.n > 0 ? Math.sqrt(0.55) : Math.sqrt(0.88);
   }
 
-  // Smooth RBF correlation matrix K_{ij} = corr_i * corr_j * exp(-0.5 * ((t_i - t_j)/l)^2)
+  // Smooth uniform RBF correlation matrix matching the backend 1D GP length scale (4.5 pts).
+  // Measured points already express higher precision via smaller `pt.se` and GP-conditioned
+  // neighbors; injecting independent white-noise nuggets on `pt.n > 0` would artificially spike
+  // measured targets in `argmax` Thompson sampling.
   const corrMat = new Float64Array(m * m);
   for (let i = 0; i < m; i++) {
     corrMat[i * m + i] = 1.0;
     for (let j = 0; j < i; j++) {
       const d = (targets[i]! - targets[j]!) / RBF_LENGTH_SCALE;
-      const k = corrScale[i]! * corrScale[j]! * Math.exp(-0.5 * d * d);
+      const k = GP_SIGNAL_CORR * Math.exp(-0.5 * d * d);
       corrMat[i * m + j] = k;
       corrMat[j * m + i] = k;
     }

@@ -1868,29 +1868,19 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             .collect();
         surrogate_rows.extend(aud_surrogates);
 
-        // Reconcile `t == opt_t` curve point with Stage 3's cross-`p` Co-Kriged `PosteriorCell`
-        // and Stage 4's exact `aud.coalition` so `TargetCurvesPanel` and `PlayerCountStrip` agree!
+        // Reconcile each player count's 1D target curve smoothly with Stage 3's cross-`p` Co-Kriged
+        // `PosteriorCell` and Stage 4's exact `aud.coalition` so `TargetCurvesPanel` and
+        // `PlayerCountStrip` agree at `t == opt_t` WITHOUT punching a 1-point crater/spike into the curve!
         for (ci, topt) in target_opts.iter_mut().enumerate() {
             let cells = &post_and_slices[ci].0;
-            let bgg_norm_opt = ((aud_by_key[&pool[ci].key].coalition - 3.0) * 20.0).clamp(0.0, 100.0);
+            let exact_base_bgg = aud_by_key[&pool[ci].key].coalition;
             for (pi, &p) in PLAYERS.iter().enumerate() {
-                let opt_ti = (topt.optimal[p] - t_min) as usize;
-                if let Some(pt) = topt.curves[pi].get_mut(opt_ti) {
-                    let pc = &cells[pi];
-                    pt.pm = pc.pm_mean;
-                    pt.se = pc.se_pm;
-                    pt.ci90 = pc.ci90_pm;
-                    pt.turns = pc.post_mean[4];
-                    pt.p95 = pc.post_mean[5];
-                    pt.sd_pct = pc.post_mean[7] * 100.0;
-                    pt.skill = pc.point_ai.sk;
-                    pt.pacing = pc.point_ai.pc;
-                    pt.arc = pc.point_ai.ar;
-                    pt.fairness = pc.point_ai.fr;
-                    pt.loss_pct = pc.post_mean[12] * 100.0;
-                    pt.p_ok = pc.p_ok;
-                    pt.joint_p = 0.55 * pc.pm_mean + 0.45 * bgg_norm_opt;
-                }
+                reconcile_target_curve_with_opt(
+                    &mut topt.curves[pi],
+                    topt.optimal[p],
+                    &cells[pi],
+                    exact_base_bgg,
+                );
             }
         }
 
@@ -3759,4 +3749,170 @@ struct InFlightBatch {
     summary: String,
     sem_keys: HashSet<String>,
     pending: PendingBayesBatch,
+}
+
+/// Propagates Stage 3's cross-player-count Co-Kriging shift and Stage 4's exact BGG coalition
+/// baseline smoothly across the entire 1D target curve using the exact GP correlation kernel
+/// `w(dt) = 0.75 + 0.25 * exp(-0.5 * (dt / 4.5)^2)` from `condition_target_curve_1d`.
+///
+/// Guarantees:
+/// - Exact agreement with `PosteriorCell` and `exact_base_bgg` at `t == opt_t` (`w(0) = 1.0`).
+/// - Smooth C-infinity propagation into neighboring targets (no 1-point crater or spike at `opt_t`).
+fn reconcile_target_curve_with_opt(
+    curve: &mut [TargetCurvePoint],
+    opt_t: i16,
+    pc: &PosteriorCell,
+    exact_base_bgg: f64,
+) {
+    let Some(old_opt) = curve.iter().find(|pt| pt.target == opt_t).cloned() else {
+        return;
+    };
+    let d_pm = pc.pm_mean - old_opt.pm;
+    let d_var = pc.se_pm * pc.se_pm - old_opt.se * old_opt.se;
+    let d_turns = pc.post_mean[4] - old_opt.turns;
+    let d_p95 = pc.post_mean[5] - old_opt.p95;
+    let d_sd = pc.post_mean[7] * 100.0 - old_opt.sd_pct;
+    let d_sk = pc.point_ai.sk - old_opt.skill;
+    let d_pc = pc.point_ai.pc - old_opt.pacing;
+    let d_ar = pc.point_ai.ar - old_opt.arc;
+    let d_fr = pc.point_ai.fr - old_opt.fairness;
+    let d_loss = pc.post_mean[12] * 100.0 - old_opt.loss_pct;
+    let d_pok = pc.p_ok - old_opt.p_ok;
+    let opt_bgg_delta = old_opt.bgg_delta;
+    let bgg_norm_opt = ((exact_base_bgg - 3.0) * 20.0).clamp(0.0, 100.0);
+    let inv_2ls2 = 0.5 / (4.5 * 4.5);
+
+    for pt in curve.iter_mut() {
+        if pt.target == opt_t {
+            pt.pm = pc.pm_mean;
+            pt.se = pc.se_pm;
+            pt.ci90 = pc.ci90_pm;
+            pt.turns = pc.post_mean[4];
+            pt.p95 = pc.post_mean[5];
+            pt.sd_pct = pc.post_mean[7] * 100.0;
+            pt.skill = pc.point_ai.sk;
+            pt.pacing = pc.point_ai.pc;
+            pt.arc = pc.point_ai.ar;
+            pt.fairness = pc.point_ai.fr;
+            pt.loss_pct = pc.post_mean[12] * 100.0;
+            pt.p_ok = pc.p_ok;
+            pt.joint_p = 0.55 * pc.pm_mean + 0.45 * bgg_norm_opt;
+        } else {
+            let dt = f64::from(pt.target - opt_t);
+            let w = 0.75 + 0.25 * (-dt * dt * inv_2ls2).exp();
+            let old_pm = pt.pm;
+            let old_se = pt.se.max(1e-6);
+            pt.pm = (pt.pm + w * d_pm).clamp(0.0, 100.0);
+            let new_se = (old_se * old_se + w * w * d_var).max(0.25 * 0.25).sqrt();
+            let se_ratio = new_se / old_se;
+            pt.se = new_se;
+            pt.ci90 = [
+                (pt.pm + (pt.ci90[0] - old_pm) * se_ratio).clamp(0.0, 100.0),
+                (pt.pm + (pt.ci90[1] - old_pm) * se_ratio).clamp(0.0, 100.0),
+            ];
+            pt.turns = (pt.turns + w * d_turns).max(1.0);
+            pt.p95 = (pt.p95 + w * d_p95).max(pt.turns);
+            pt.sd_pct = (pt.sd_pct + w * d_sd).clamp(0.0, 100.0);
+            pt.skill = (pt.skill + w * d_sk).clamp(0.0, 100.0);
+            pt.pacing = (pt.pacing + w * d_pc).clamp(0.0, 100.0);
+            pt.arc = (pt.arc + w * d_ar).clamp(0.0, 100.0);
+            pt.fairness = (pt.fairness + w * d_fr).clamp(0.0, 100.0);
+            pt.loss_pct = (pt.loss_pct + w * d_loss).clamp(0.0, 100.0);
+            pt.p_ok = (pt.p_ok + w * d_pok).clamp(0.0, 1.0);
+            let bgg_local = (exact_base_bgg + (pt.bgg_delta - opt_bgg_delta)).clamp(3.0, 9.5);
+            let bgg_norm = ((bgg_local - 3.0) * 20.0).clamp(0.0, 100.0);
+            pt.joint_p = 0.55 * pt.pm + 0.45 * bgg_norm;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_target_curve_propagates_cokriging_smoothly_without_crater_at_opt() {
+        let mut curve: Vec<TargetCurvePoint> = (24i16..=34i16)
+            .map(|t| {
+                let d = f64::from(t - 29);
+                let pm = 86.4 - 0.08 * d * d;
+                let se = 2.5;
+                let bgg_delta = -0.01 * d;
+                let bgg_norm = ((7.65 + bgg_delta - 3.0) * 20.0).clamp(0.0, 100.0);
+                TargetCurvePoint {
+                    target: t,
+                    n: if t == 29 { 12 } else { 0 },
+                    sym_n: if t == 29 { 12 } else { 0 },
+                    ec_n: 0,
+                    pm,
+                    se,
+                    ci90: [pm - 1.64 * se, pm + 1.64 * se],
+                    turns: 38.0 + 1.2 * d,
+                    p95: 55.0 + 1.4 * d,
+                    sd_pct: 1.0,
+                    skill: 85.0,
+                    pacing: 92.0,
+                    arc: 84.0,
+                    fairness: 83.0,
+                    loss_pct: 9.0,
+                    p_ok: 1.0,
+                    bgg_delta,
+                    joint_p: 0.55 * pm + 0.45 * bgg_norm,
+                }
+            })
+            .collect();
+
+        let mut post_mean = [0.0f64; NUM_METRICS];
+        post_mean[4] = 39.5;
+        post_mean[5] = 56.5;
+        post_mean[7] = 0.012;
+        post_mean[12] = 0.095;
+        let pc = PosteriorCell {
+            n: 12,
+            sym_n: 12,
+            ec_n: 0,
+            post_mean,
+            prior_pm: 86.4,
+            point_ai: AiCellScore {
+                pm: 82.66,
+                sk: 81.0,
+                pc: 91.0,
+                ar: 81.5,
+                fr: 80.5,
+                ok: true,
+            },
+            pm_draws: Vec::new(),
+            bgg_delta_draws: Vec::new(),
+            ok_draws: Vec::new(),
+            pm_mean: 82.66,
+            se_pm: 3.1,
+            ci90_pm: [77.5, 87.8],
+            p_ok: 1.0,
+        };
+
+        reconcile_target_curve_with_opt(&mut curve, 29, &pc, 7.60);
+
+        let pt28 = &curve[4];
+        let pt29 = &curve[5];
+        let pt30 = &curve[6];
+        assert!((pt29.pm - 82.66).abs() < 1e-9);
+        assert!((pt29.joint_p - (0.55 * 82.66 + 0.45 * 92.0)).abs() < 1e-9);
+        // Must remain smooth at opt_t (no 1-point crater relative to immediate neighbors!)
+        let mid_pm = f64::midpoint(pt28.pm, pt30.pm);
+        let mid_j = f64::midpoint(pt28.joint_p, pt30.joint_p);
+        assert!(
+            (pt29.pm - mid_pm).abs() < 0.15,
+            "unexpected discontinuity in pm at opt_t: {} vs neighbors {} / {}",
+            pt29.pm,
+            pt28.pm,
+            pt30.pm
+        );
+        assert!(
+            (pt29.joint_p - mid_j).abs() < 0.15,
+            "unexpected discontinuity in joint_p at opt_t: {} vs neighbors {} / {}",
+            pt29.joint_p,
+            pt28.joint_p,
+            pt30.joint_p
+        );
+    }
 }
