@@ -2638,6 +2638,235 @@ impl CartesianSpace {
 
 pub const NUM_METRICS: usize = 22;
 
+/// Compiler-checked domain enum for all 22 per-cell telemetry metrics, eliminating
+/// raw magic indices (`0..22`) and wildcard catch-alls in SE / scoring code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MetricId {
+    ExpMinusClb = 0,
+    ClbMinusPol = 1,
+    Kl = 2,
+    QSpread = 3,
+    Turns = 4,
+    P95 = 5,
+    Cv = 6,
+    SdPlusDraw = 7,
+    LateLc = 8,
+    Close2nd = 9,
+    MidLift = 10,
+    RuMargin = 11,
+    UnclampLoss = 12,
+    ScoringRate = 13,
+    SeatSkewExcess = 14,
+    MinHp = 15,
+    MaxFizzle = 16,
+    BtSpread = 17,
+    VoidLive = 18,
+    Ded = 19,
+    DeadEnds = 20,
+    Voids = 21,
+}
+
+impl MetricId {
+    pub const ALL: [Self; NUM_METRICS] = [
+        Self::ExpMinusClb,
+        Self::ClbMinusPol,
+        Self::Kl,
+        Self::QSpread,
+        Self::Turns,
+        Self::P95,
+        Self::Cv,
+        Self::SdPlusDraw,
+        Self::LateLc,
+        Self::Close2nd,
+        Self::MidLift,
+        Self::RuMargin,
+        Self::UnclampLoss,
+        Self::ScoringRate,
+        Self::SeatSkewExcess,
+        Self::MinHp,
+        Self::MaxFizzle,
+        Self::BtSpread,
+        Self::VoidLive,
+        Self::Ded,
+        Self::DeadEnds,
+        Self::Voids,
+    ];
+
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        if idx < NUM_METRICS {
+            Some(Self::ALL[idx])
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ExpMinusClb => "exp_minus_clb",
+            Self::ClbMinusPol => "clb_minus_pol",
+            Self::Kl => "kl",
+            Self::QSpread => "q_spread",
+            Self::Turns => "turns",
+            Self::P95 => "p95",
+            Self::Cv => "cv",
+            Self::SdPlusDraw => "sd_plus_draw",
+            Self::LateLc => "late_lc",
+            Self::Close2nd => "close_2nd",
+            Self::MidLift => "mid_lift",
+            Self::RuMargin => "ru_margin",
+            Self::UnclampLoss => "unclamp_loss",
+            Self::ScoringRate => "scoring_rate",
+            Self::SeatSkewExcess => "seat_skew_excess",
+            Self::MinHp => "min_hp",
+            Self::MaxFizzle => "max_fizzle",
+            Self::BtSpread => "bt_spread",
+            Self::VoidLive => "void_live",
+            Self::Ded => "ded",
+            Self::DeadEnds => "dead_ends",
+            Self::Voids => "voids",
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn bounds(self) -> (f64, f64) {
+        METRIC_BOUNDS[self.index()]
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn prior_sd(self) -> f64 {
+        METRIC_BASE_PRIOR_SD[self.index()]
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn default_val(self) -> f64 {
+        METRIC_DEFAULTS[self.index()]
+    }
+}
+
+/// Zero-cost typed fixed-length array indexed by [`MetricId`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MetricVec<T>(pub [T; NUM_METRICS]);
+
+impl<T> std::ops::Index<MetricId> for MetricVec<T> {
+    type Output = T;
+    #[inline]
+    fn index(&self, id: MetricId) -> &Self::Output {
+        &self.0[id.index()]
+    }
+}
+
+impl<T> std::ops::IndexMut<MetricId> for MetricVec<T> {
+    #[inline]
+    fn index_mut(&mut self, id: MetricId) -> &mut Self::Output {
+        &mut self.0[id.index()]
+    }
+}
+
+impl<T> From<[T; NUM_METRICS]> for MetricVec<T> {
+    #[inline]
+    fn from(arr: [T; NUM_METRICS]) -> Self {
+        Self(arr)
+    }
+}
+
+/// Compiler-checked player count (`2P..=6P`) eliminating dead `[0..=1]` slots in `[T; 7]` arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum PlayerCount {
+    P2 = 2,
+    P3 = 3,
+    P4 = 4,
+    P5 = 5,
+    P6 = 6,
+}
+
+impl PlayerCount {
+    pub const ALL: [Self; 5] = [Self::P2, Self::P3, Self::P4, Self::P5, Self::P6];
+
+    #[inline]
+    #[must_use]
+    pub const fn from_usize(p: usize) -> Option<Self> {
+        match p {
+            2 => Some(Self::P2),
+            3 => Some(Self::P3),
+            4 => Some(Self::P4),
+            5 => Some(Self::P5),
+            6 => Some(Self::P6),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn idx(self) -> usize {
+        (self as usize) - 2
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn canon_target(self) -> i16 {
+        match self {
+            Self::P2 => 24,
+            Self::P3 => 20,
+            Self::P4 => 18,
+            Self::P5 => 16,
+            Self::P6 => 15,
+        }
+    }
+
+    /// Extreme-value SE multiplier for `max_seat_skew = max_{s=1..p} |w_s - 1/p|`.
+    #[inline]
+    #[must_use]
+    pub const fn seat_ev_mult(self) -> f64 {
+        match self {
+            Self::P2 => 1.00,
+            Self::P3 => 1.25,
+            Self::P4 => 1.40,
+            Self::P5 => 1.50,
+            Self::P6 => 1.60,
+        }
+    }
+}
+
+/// Zero-cost 5-slot array indexed directly by [`PlayerCount`] (`2P..=6P`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerPlayer<T>(pub [T; 5]);
+
+impl<T> std::ops::Index<PlayerCount> for PerPlayer<T> {
+    type Output = T;
+    #[inline]
+    fn index(&self, p: PlayerCount) -> &Self::Output {
+        &self.0[p.idx()]
+    }
+}
+
+impl<T> std::ops::IndexMut<PlayerCount> for PerPlayer<T> {
+    #[inline]
+    fn index_mut(&mut self, p: PlayerCount) -> &mut Self::Output {
+        &mut self.0[p.idx()]
+    }
+}
+
 pub const METRIC_NAMES: [&str; NUM_METRICS] = [
     "exp_minus_clb",
     "clb_minus_pol",
@@ -2709,13 +2938,8 @@ pub fn cell_to_metrics(r: &V7LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
     } else {
         r.games_per_match
     };
-    let seat_ev_mult = match r.players {
-        2 => 1.00,
-        3 => 1.25,
-        4 => 1.40,
-        5 => 1.50,
-        _ => 1.60,
-    };
+    let seat_ev_mult = PlayerCount::from_usize(r.players)
+        .map_or(1.60, PlayerCount::seat_ev_mult);
     let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt() * seat_ev_mult;
     [
         f64::from(r.exp_minus_clb_rank),
@@ -2778,8 +3002,8 @@ pub fn empirical_bayes_block_se(
 }
 
 #[must_use]
-pub fn sampling_se_for_metric(
-    idx: usize,
+pub fn sampling_se_for_metric_id(
+    metric: MetricId,
     u: &crate::bayes_worker::CellUncertaintySummary,
     players: usize,
 ) -> f64 {
@@ -2813,8 +3037,8 @@ pub fn sampling_se_for_metric(
         ((p_hat * (1.0 - p_hat)).max(0.0) / ((den as f64) + 2.0)).sqrt()
     };
     let sym_blocks = sym_n.max(1);
-    match idx {
-        0 => {
+    match metric {
+        MetricId::ExpMinusClb => {
             if ec_n == 0 {
                 f64::INFINITY
             } else {
@@ -2826,7 +3050,7 @@ pub fn sampling_se_for_metric(
                 empirical_bayes_block_se(u.ec_gap_se, blocks, 0.42, 0.015)
             }
         }
-        1 => {
+        MetricId::ClbMinusPol => {
             if cp_n == 0 {
                 f64::INFINITY
             } else {
@@ -2840,35 +3064,35 @@ pub fn sampling_se_for_metric(
         }
         // Conjugate Empirical-Bayes SE shrinkage (`nu0 = 3`) on all continuous `Sym` metrics so
         // `N = 3` (`df = 2`) micro-scouts never collapse to near-zero sample SE!
-        2 => empirical_bayes_block_se(u.kl_se, sym_blocks, 0.08, 0.004),
-        3 => empirical_bayes_block_se(u.q_spread_se, sym_blocks, 0.035, 0.002),
-        4 => empirical_bayes_block_se(u.turns_se, sym_blocks, 10.0, 0.25),
-        5 => {
+        MetricId::Kl => empirical_bayes_block_se(u.kl_se, sym_blocks, 0.08, 0.004),
+        MetricId::QSpread => empirical_bayes_block_se(u.q_spread_se, sym_blocks, 0.035, 0.002),
+        MetricId::Turns => empirical_bayes_block_se(u.turns_se, sym_blocks, 10.0, 0.25),
+        MetricId::P95 => {
             // At `N < 10`, empirical `p95` is a small-sample order statistic (`max_3` at `N=3`), so
             // widen SE to prevent optimistic small-N p95 scouts from overpowering the surrogate.
             let base = empirical_bayes_block_se(u.turns_se, sym_blocks, 10.0, 0.25) * 2.1;
             if sym_n < 10 { base * 1.6 } else { base }
         }
-        6 => 0.14 / sqrt_n,
-        7 => {
+        MetricId::Cv => 0.14 / sqrt_n,
+        MetricId::SdPlusDraw => {
             let sd_or_draw = u
                 .sd_or_draw_count
                 .unwrap_or_else(|| u.sd_count.saturating_add(u.draw_count));
             beta_se(u64::from(sd_or_draw), sym_n.max(1) as u64)
         }
-        8 => empirical_bayes_block_se(u.late_lc_se, sym_blocks, 2.1, 0.05),
-        9 => empirical_bayes_block_se(u.close_2nd_se, sym_blocks, 0.24, 0.01),
-        10 => 0.65 / sqrt_n,
-        11 => empirical_bayes_block_se(u.ru_margin_se, sym_blocks, 0.14, 0.008),
+        MetricId::LateLc => empirical_bayes_block_se(u.late_lc_se, sym_blocks, 2.1, 0.05),
+        MetricId::Close2nd => empirical_bayes_block_se(u.close_2nd_se, sym_blocks, 0.24, 0.01),
+        MetricId::MidLift => 0.65 / sqrt_n,
+        MetricId::RuMargin => empirical_bayes_block_se(u.ru_margin_se, sym_blocks, 0.14, 0.008),
         // Turn-level proportions have within-game correlation (~1.8x effective design effect).
-        12 => beta_se(u.unclamp_tot, u.pturn_tot.max(1)) * 1.8,
-        13 => beta_se(u.scoring_turn_tot, u.pturn_tot.max(1)) * 1.8,
-        14 => {
+        MetricId::UnclampLoss => beta_se(u.unclamp_tot, u.pturn_tot.max(1)) * 1.8,
+        MetricId::ScoringRate => beta_se(u.scoring_turn_tot, u.pturn_tot.max(1)) * 1.8,
+        MetricId::SeatSkewExcess => {
             let fair = 1.0 / (players as f64);
             ((fair * (1.0 - fair)) / n).sqrt() * 0.85
         }
-        15 => 0.18 / sqrt_n,
-        16 => {
+        MetricId::MinHp => 0.18 / sqrt_n,
+        MetricId::MaxFizzle => {
             if u.max_fizzle_den >= 10 {
                 beta_se(u.max_fizzle_num, u.max_fizzle_den)
             } else {
@@ -2877,12 +3101,21 @@ pub fn sampling_se_for_metric(
                 f64::INFINITY
             }
         }
-        17 => 1.1 / sqrt_n,
-        18 => beta_se(u.vvl_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
-        19 => beta_se(u.ded_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
-        20 => empirical_bayes_block_se(u.dead_ends_se, sym_blocks, 1.5, 0.04),
-        _ => empirical_bayes_block_se(u.voids_se, sym_blocks, 1.6, 0.04),
+        MetricId::BtSpread => 1.1 / sqrt_n,
+        MetricId::VoidLive => beta_se(u.vvl_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
+        MetricId::Ded => beta_se(u.ded_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
+        MetricId::DeadEnds => empirical_bayes_block_se(u.dead_ends_se, sym_blocks, 1.5, 0.04),
+        MetricId::Voids => empirical_bayes_block_se(u.voids_se, sym_blocks, 1.6, 0.04),
     }
+}
+
+#[must_use]
+pub fn sampling_se_for_metric(
+    idx: usize,
+    u: &crate::bayes_worker::CellUncertaintySummary,
+    players: usize,
+) -> f64 {
+    MetricId::from_index(idx).map_or(f64::INFINITY, |m| sampling_se_for_metric_id(m, u, players))
 }
 
 #[inline]
@@ -2905,7 +3138,8 @@ pub struct AiCellScore {
 }
 
 #[must_use]
-pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
+pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
+    let m = MetricVec(*raw_m);
     let (ec_span, cp_span) = match players {
         2 => (0.42f64, 0.48f64),
         3 => (0.38, 0.44),
@@ -2913,13 +3147,13 @@ pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
         5 => (0.28, 0.34),
         _ => (0.24, 0.30),
     };
-    let s_ec = ((m[0] - 0.08) / ec_span).clamp(0.0, 1.0);
-    let s_cp = ((m[1] - 0.12) / cp_span).clamp(0.0, 1.0);
-    let s_kl = band(m[2], 0.08, 0.55, 0.15);
-    let s_qs = band(m[3] * (players as f64) * 0.5, 0.025, 0.25, 0.025);
+    let s_ec = ((m[MetricId::ExpMinusClb] - 0.08) / ec_span).clamp(0.0, 1.0);
+    let s_cp = ((m[MetricId::ClbMinusPol] - 0.12) / cp_span).clamp(0.0, 1.0);
+    let s_kl = band(m[MetricId::Kl], 0.08, 0.55, 0.15);
+    let s_qs = band(m[MetricId::QSpread] * (players as f64) * 0.5, 0.025, 0.25, 0.025);
     let sk = (s_ec * 35.0 + s_cp * 25.0 + s_kl * 20.0 + s_qs * 20.0).clamp(0.0, 100.0);
 
-    let rpp = m[4] / (players as f64);
+    let rpp = m[MetricId::Turns] / (players as f64);
     let (rpp_lo, rpp_hi) = match players {
         2 => (14.0, 24.0),
         3 => (11.0, 18.0),
@@ -2927,21 +3161,21 @@ pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
         5 => (7.5, 13.0),
         _ => (6.5, 11.0),
     };
-    let s_tot_t = band(m[4], 34.0, 58.0, 24.0);
+    let s_tot_t = band(m[MetricId::Turns], 34.0, 58.0, 24.0);
     let s_rpp = band(rpp, rpp_lo, rpp_hi, 6.0);
     let p95_knee = 72.0 + 5.0 * (players.saturating_sub(4) as f64);
-    let s_p95 = (1.0 - (m[5] - p95_knee).max(0.0) / 40.0).clamp(0.0, 1.0);
-    let s_cv = (1.0 - (m[6] - 0.32).max(0.0) / 0.3).clamp(0.0, 1.0);
-    let s_clean = (1.0 - (m[7] - 0.05).max(0.0) / 0.25).clamp(0.0, 1.0);
+    let s_p95 = (1.0 - (m[MetricId::P95] - p95_knee).max(0.0) / 40.0).clamp(0.0, 1.0);
+    let s_cv = (1.0 - (m[MetricId::Cv] - 0.32).max(0.0) / 0.3).clamp(0.0, 1.0);
+    let s_clean = (1.0 - (m[MetricId::SdPlusDraw] - 0.05).max(0.0) / 0.25).clamp(0.0, 1.0);
     let pc = (s_tot_t * 24.0 + s_rpp * 20.0 + s_p95 * 16.0 + s_cv * 12.0 + s_clean * 28.0)
         .clamp(0.0, 100.0);
 
-    let s_late = band(m[8], 1.2, 5.5, 2.0);
-    let s_close = band(m[9], 0.3, 0.85, 0.25);
-    let s_mid = band(m[10], 1.3, 2.3, 0.7);
-    let s_ru = (1.0 - (m[11] - 0.22).max(0.0) / 0.3).clamp(0.0, 1.0);
-    let s_loss = (1.0 - (m[12] - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
-    let s_score_rate = ((m[13] - 0.35) / 0.30).clamp(0.0, 1.0);
+    let s_late = band(m[MetricId::LateLc], 1.2, 5.5, 2.0);
+    let s_close = band(m[MetricId::Close2nd], 0.3, 0.85, 0.25);
+    let s_mid = band(m[MetricId::MidLift], 1.3, 2.3, 0.7);
+    let s_ru = (1.0 - (m[MetricId::RuMargin] - 0.22).max(0.0) / 0.3).clamp(0.0, 1.0);
+    let s_loss = (1.0 - (m[MetricId::UnclampLoss] - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
+    let s_score_rate = ((m[MetricId::ScoringRate] - 0.35) / 0.30).clamp(0.0, 1.0);
     let ar = (s_late * 22.0
         + s_close * 20.0
         + s_mid * 18.0
@@ -2950,10 +3184,10 @@ pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
         + s_score_rate * 10.0)
         .clamp(0.0, 100.0);
 
-    let s_seat = (1.0 - (m[14] - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
-    let s_hp = ((m[15] - 0.18) / 0.18).clamp(0.0, 1.0);
-    let s_fz = (1.0 - (m[16] - 0.02).max(0.0) / 0.1).clamp(0.0, 1.0);
-    let s_bt = (1.0 - (m[17] - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
+    let s_seat = (1.0 - (m[MetricId::SeatSkewExcess] - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
+    let s_hp = ((m[MetricId::MinHp] - 0.18) / 0.18).clamp(0.0, 1.0);
+    let s_fz = (1.0 - (m[MetricId::MaxFizzle] - 0.02).max(0.0) / 0.1).clamp(0.0, 1.0);
+    let s_bt = (1.0 - (m[MetricId::BtSpread] - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
     let fr = (s_seat * 30.0 + s_hp * 25.0 + s_fz * 25.0 + s_bt * 20.0).clamp(0.0, 100.0);
 
     let p95_gate = 108.0 + 4.0 * (players.saturating_sub(4) as f64);
@@ -2964,11 +3198,11 @@ pub fn score_cell_ai(m: &[f64; NUM_METRICS], players: usize) -> AiCellScore {
         5 => 5.5,
         _ => 4.8,
     };
-    let ok = m[7] <= 0.2
-        && m[18] <= 3.5
-        && m[19] <= 5.0
-        && m[16] <= 0.1
-        && m[5] <= p95_gate
+    let ok = m[MetricId::SdPlusDraw] <= 0.2
+        && m[MetricId::VoidLive] <= 3.5
+        && m[MetricId::Ded] <= 5.0
+        && m[MetricId::MaxFizzle] <= 0.1
+        && m[MetricId::P95] <= p95_gate
         && rpp >= rpp_gate;
 
     let pm = 0.3 * sk + 0.3 * pc + 0.25 * ar + 0.15 * fr;
@@ -4544,6 +4778,138 @@ mod tests {
                     ref_v
                 );
             }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn weighted_ridge_is_invariant_to_observation_order(
+            seed in proptest::prelude::any::<u64>(),
+            perm_seed in proptest::prelude::any::<u64>(),
+        ) {
+            let dim = 5usize;
+            let n = 20usize;
+            let mut rng = Mulberry32::new(seed as u32 ^ ((seed >> 32) as u32) ^ 0x517c_c1b7);
+            let mut rows = Vec::with_capacity(n);
+            let mut ys = Vec::with_capacity(n);
+            let mut ses = Vec::with_capacity(n);
+            for _ in 0..n {
+                let mut idx = vec![0u16];
+                let mut val = vec![1.0f64];
+                for col in 1..dim {
+                    if rng.next_f64() < 0.55 {
+                        idx.push(col as u16);
+                        val.push(rng.next_f64() * 2.0 - 1.0);
+                    }
+                }
+                let y = 10.0 + val.iter().sum::<f64>() * 1.5 + (rng.next_f64() - 0.5);
+                let se = 0.15 + rng.next_f64() * 0.6;
+                rows.push(SparseRow { idx, val });
+                ys.push(y);
+                ses.push(se);
+            }
+
+            let mut order: Vec<usize> = (0..n).collect();
+            let mut prng = Mulberry32::new(perm_seed as u32 ^ ((perm_seed >> 32) as u32) ^ 0x9e37);
+            for i in (1..n).rev() {
+                let j = ((prng.next_f64() * ((i + 1) as f64)) as usize).min(i);
+                order.swap(i, j);
+            }
+            let p_rows: Vec<SparseRow> = order.iter().map(|&i| rows[i].clone()).collect();
+            let p_ys: Vec<f64> = order.iter().map(|&i| ys[i]).collect();
+            let p_ses: Vec<f64> = order.iter().map(|&i| ses[i]).collect();
+
+            let row_refs: Vec<&SparseRow> = rows.iter().collect();
+            let p_row_refs: Vec<&SparseRow> = p_rows.iter().collect();
+            let csr1 = pack_csr_matrix(&row_refs, dim);
+            let csr2 = pack_csr_matrix(&p_row_refs, dim);
+            let f1 = fit_weighted_ridge_sparse(&csr1, &ys, &ses, 1.0, dim);
+            let f2 = fit_weighted_ridge_sparse(&csr2, &p_ys, &p_ses, 1.0, dim);
+
+            proptest::prop_assert!((f1.tau2 - f2.tau2).abs() < 1e-8);
+            for c in 0..dim {
+                proptest::prop_assert!((f1.beta[c] - f2.beta[c]).abs() < 1e-8);
+            }
+        }
+
+        #[test]
+        fn gp_1d_conditioning_monotonically_reduces_variance_and_handles_duplicates(
+            obs_t1 in 10i16..=30i16,
+            obs_t2 in 10i16..=30i16,
+            obs_y1 in 15.0f64..80.0f64,
+            obs_y2 in 15.0f64..80.0f64,
+            se1 in 0.2f64..6.0f64,
+            se2 in 0.2f64..6.0f64,
+        ) {
+            let t_min = 10i16;
+            let t_max = 30i16;
+            let n_t = (t_max - t_min + 1) as usize;
+            let prior_m = vec![42.0f64; n_t];
+            let prior_v = vec![16.0f64; n_t];
+            let obs = vec![(obs_t1, obs_y1, se1), (obs_t2, obs_y2, se2)];
+            let (post_m, post_v) = condition_target_curve_1d(
+                t_min,
+                &prior_m,
+                &prior_v,
+                4.0,
+                &obs,
+            );
+            for i in 0..n_t {
+                proptest::prop_assert!(post_m[i].is_finite());
+                proptest::prop_assert!(post_v[i].is_finite() && post_v[i] > 0.0);
+                proptest::prop_assert!(
+                    post_v[i] <= prior_v[i] + 1e-9,
+                    "posterior variance {} exceeded prior variance {}",
+                    post_v[i],
+                    prior_v[i]
+                );
+            }
+        }
+
+        #[test]
+        fn try_cholesky_invert_never_panics_or_emits_nan_on_ill_conditioned_inputs(
+            vals in proptest::collection::vec(-5.0f64..5.0f64, 16..=16),
+            inject_nan in proptest::prelude::any::<bool>(),
+        ) {
+            let n = 4usize;
+            // Construct arbitrary (possibly indefinite or singular) symmetric matrix
+            let mut m = vec![0.0f64; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    m[i * n + j] = f64::midpoint(vals[i * n + j], vals[j * n + i]);
+                }
+            }
+            if inject_nan {
+                m[0] = f64::NAN;
+            }
+            let inv = cholesky_invert(&m, n);
+            proptest::prop_assert_eq!(inv.len(), n * n);
+            for &x in &inv {
+                proptest::prop_assert!(x.is_finite(), "cholesky_invert emitted non-finite {x}");
+            }
+        }
+
+        #[test]
+        fn solve_monotonic_targets_always_produces_global_monotonic_schedule_in_range(
+            utils in proptest::collection::vec(-50.0f64..100.0f64, 50..=50),
+        ) {
+            let curves: [Vec<(i16, f64)>; 5] = std::array::from_fn(|pi| {
+                (0..10usize)
+                    .map(|ti| (12 + ti as i16, utils[pi * 10 + ti]))
+                    .collect()
+            });
+            let sched = solve_monotonic_targets(&curves);
+            for &p in &PLAYERS {
+                proptest::prop_assert!(sched[p] >= 12 && sched[p] <= 21);
+            }
+            let non_inc = (0..4).all(|i| sched[PLAYERS[i]] >= sched[PLAYERS[i + 1]]);
+            let non_dec = (0..4).all(|i| sched[PLAYERS[i]] <= sched[PLAYERS[i + 1]]);
+            proptest::prop_assert!(
+                non_inc || non_dec,
+                "schedule {sched:?} violated global monotonicity"
+            );
         }
     }
 }

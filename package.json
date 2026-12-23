@@ -10,7 +10,7 @@
     "lint:fix": "vp lint --fix",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
-    "test": "vp test run",
+    "test": "vp test run && pnpm --filter @labyrinth-life/lllab test",
     "test:watch": "vp test",
     "check": "vp check && vp test run && pnpm --filter @labyrinth-life/lllab test",
     "wasm:build": "cargo build -p labyrinth-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/engine/dist-wasm target/wasm32-unknown-unknown/release/labyrinth_wasm.wasm",

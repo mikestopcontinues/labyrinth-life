@@ -75,6 +75,12 @@ impl RunningMoments {
         self.sample_variance()
             .map(|v| (v / (self.count as f64)).sqrt())
     }
+
+    pub fn merge_from(&mut self, other: &Self) {
+        self.count += other.count;
+        self.sum += other.sum;
+        self.sum_sq += other.sum_sq;
+    }
 }
 
 /// Per-cell empirical variance & binomial count sufficient statistics so the TypeScript
@@ -294,6 +300,43 @@ impl CellVarStats {
             self.pending_cp_sum = 0.0;
             self.pending_cp_margin_sum = 0.0;
             self.pending_cp_cnt = 0;
+        }
+    }
+
+    pub fn merge_from(&mut self, other: &Self) {
+        self.sym_turns.merge_from(&other.sym_turns);
+        self.sym_late_lc.merge_from(&other.sym_late_lc);
+        self.sym_close_2nd.merge_from(&other.sym_close_2nd);
+        self.sym_ru_margin.merge_from(&other.sym_ru_margin);
+        self.sym_kl.merge_from(&other.sym_kl);
+        self.sym_q_spread.merge_from(&other.sym_q_spread);
+        self.sym_dead_ends.merge_from(&other.sym_dead_ends);
+        self.sym_voids.merge_from(&other.sym_voids);
+        self.ec_gap_blocks.merge_from(&other.ec_gap_blocks);
+        self.cp_gap_blocks.merge_from(&other.cp_gap_blocks);
+        self.ec_margin_blocks.merge_from(&other.ec_margin_blocks);
+        self.cp_margin_blocks.merge_from(&other.cp_margin_blocks);
+        self.ec_gap_margin_sum += other.ec_gap_margin_sum;
+        self.cp_gap_margin_sum += other.cp_gap_margin_sum;
+        self.pol0_turns.merge_from(&other.pol0_turns);
+        self.pol0_sd.merge_from(&other.pol0_sd);
+        self.pol0_dead_ends.merge_from(&other.pol0_dead_ends);
+        self.pol0_voids.merge_from(&other.pol0_voids);
+        if other.sym_by_deal.len() > self.sym_by_deal.len() {
+            self.sym_by_deal.resize(other.sym_by_deal.len(), None);
+        }
+        for (dst, src) in self.sym_by_deal.iter_mut().zip(&other.sym_by_deal) {
+            if dst.is_none() && src.is_some() {
+                *dst = *src;
+            }
+        }
+        if other.pol0_by_deal.len() > self.pol0_by_deal.len() {
+            self.pol0_by_deal.resize(other.pol0_by_deal.len(), None);
+        }
+        for (dst, src) in self.pol0_by_deal.iter_mut().zip(&other.pol0_by_deal) {
+            if dst.is_none() && src.is_some() {
+                *dst = *src;
+            }
         }
     }
 }
@@ -729,6 +772,45 @@ fn truncate_wal(wal_path: &Path) {
     }
 }
 
+/// Typed canonical semantic key (`semantic_cell_key(&axes, players, target)`) used to merge
+/// duplicate legacy WAL cell entries instead of silently overwriting or splitting games.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CanonicalCellKey(String);
+
+impl CanonicalCellKey {
+    fn from_cell(cell: &BayesCellState) -> Self {
+        Self(crate::bayes_surrogate::semantic_cell_key(
+            &cell.axes,
+            cell.acc.players,
+            cell.acc.target,
+        ))
+    }
+}
+
+fn deduplicate_canonical_cells(state: &mut BayesWorkerState) -> usize {
+    let mut by_canonical: HashMap<CanonicalCellKey, String> =
+        HashMap::with_capacity(state.cells.len());
+    let mut merges: Vec<(String, String)> = Vec::new();
+    for (key, cell) in &state.cells {
+        let ck = CanonicalCellKey::from_cell(cell);
+        if let Some(primary) = by_canonical.get(&ck) {
+            merges.push((primary.clone(), key.clone()));
+        } else {
+            by_canonical.insert(ck, key.clone());
+        }
+    }
+    let merged_count = merges.len();
+    for (primary_key, dup_key) in merges {
+        if let Some(dup_cell) = state.cells.remove(&dup_key)
+            && let Some(primary) = state.cells.get_mut(&primary_key)
+        {
+            primary.acc.merge_from(&dup_cell.acc);
+            primary.var.merge_from(&dup_cell.var);
+        }
+    }
+    merged_count
+}
+
 fn load_worker_state(
     sidecar_path: &Path,
     wal_path: &Path,
@@ -797,6 +879,12 @@ fn load_worker_state(
             let _ = f.sync_data();
         }
         if replayed > 0 && compact_replayed_wal {
+            let merged_dups = deduplicate_canonical_cells(&mut state);
+            if merged_dups > 0 {
+                eprintln!(
+                    "[bayes-worker] merged {merged_dups} duplicate legacy cell keys into canonical cells"
+                );
+            }
             eprintln!(
                 "[bayes-worker] replayed {replayed} WAL batches (now at batch_id={}, {} cells)",
                 state.last_batch_id,
@@ -805,7 +893,11 @@ fn load_worker_state(
             if atomic_write_compact_json(sidecar_path, &state) {
                 truncate_wal(wal_path);
             }
+        } else {
+            let _ = deduplicate_canonical_cells(&mut state);
         }
+    } else {
+        let _ = deduplicate_canonical_cells(&mut state);
     }
     state
 }
@@ -1967,5 +2059,165 @@ mod tests {
             m_72[14],
             m_120[14]
         );
+    }
+
+    #[test]
+    fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
+        let dir = std::env::temp_dir().join(format!(
+            "ll-bayes-wal-crash-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sidecar = dir.join("bayes-state.json");
+        let wal = dir.join("bayes-wal.jsonl");
+
+        let axes_a = V7Axes {
+            board: "open".to_owned(),
+            turn_order: "choice".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            sanctuary_slot: "none".to_owned(),
+            sanctuary_mode: "none".to_owned(),
+            command: "canon5".to_owned(),
+            know_how_override: "remove-only".to_owned(),
+            deck_exhaustion: "reshuffle".to_owned(),
+            ..Default::default()
+        };
+        let mut axes_b = axes_a.clone();
+        axes_b.deck_exhaustion = String::new(); // canonically identical to "reshuffle"!
+
+        let mut cell_a = BayesCellState {
+            id: "legacy-a".to_owned(),
+            label: "a".to_owned(),
+            axes: axes_a,
+            acc: RawCellAccumulator::new("legacy-a".to_owned(), 4, 18),
+            var: CellVarStats::default(),
+        };
+        cell_a.acc.sym.games = 8;
+        cell_a.var.sym_turns.push(40.0);
+        cell_a.var.sym_turns.push(44.0);
+
+        let mut cell_b = BayesCellState {
+            id: "legacy-b".to_owned(),
+            label: "b".to_owned(),
+            axes: axes_b,
+            acc: RawCellAccumulator::new("legacy-b".to_owned(), 4, 18),
+            var: CellVarStats::default(),
+        };
+        cell_b.acc.sym.games = 12;
+        cell_b.var.sym_turns.push(42.0);
+
+        let mut init_cells = BTreeMap::new();
+        init_cells.insert("legacy-a|4p|t18".to_owned(), cell_a);
+        let init_state = BayesWorkerState {
+            checkpoint_hash: "test-hash".to_owned(),
+            last_batch_id: 1,
+            total_games_run: 8,
+            total_leaves_run: 800,
+            cells: init_cells,
+        };
+        assert!(atomic_write_compact_json(&sidecar, &init_state));
+        append_wal_entry(
+            &wal,
+            &WalEntry {
+                batch_id: 2,
+                games_run: 12,
+                leaves_run: 1200,
+                updated_cells: vec![("legacy-b|4p|t18".to_owned(), cell_b)],
+            },
+        );
+        // Simulate mid-write power loss: append a truncated trailing JSON line to the WAL!
+        {
+            let mut f = OpenOptions::new().append(true).open(&wal).expect("open wal");
+            f.write_all(b"{\"batch_id\":3,\"games_run\":10,\"leaves_run\":")
+                .expect("write torn tail");
+        }
+
+        let recovered = load_worker_state(&sidecar, &wal, true);
+        assert_eq!(recovered.last_batch_id, 2);
+        assert_eq!(recovered.total_games_run, 20);
+        assert_eq!(
+            recovered.cells.len(),
+            1,
+            "canonically identical legacy keys must merge rather than split/overwrite"
+        );
+        let merged = recovered.cells.values().next().expect("merged cell");
+        assert_eq!(merged.acc.sym.games, 20);
+        assert_eq!(merged.var.sym_turns.count, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_deal_seat_rotation_is_perfectly_balanced_for_2p_through_6p() {
+        for p in 2usize..=6usize {
+            let bsz = block_size_for_players(p);
+            if p == 2 {
+                let mut counts = [[0usize; 2]; 2]; // [tier][seat]
+                for gi in 0..bsz {
+                    for (s, seat_counts) in counts.iter_mut().enumerate() {
+                        let tier = usize::from((gi + s) % 2 == 0);
+                        seat_counts[tier] += 1;
+                    }
+                }
+                assert_eq!(counts[0][0], counts[1][0]);
+                assert_eq!(counts[0][1], counts[1][1]);
+            } else {
+                let mut seat_tier = vec![[0usize; 3]; p]; // [seat][E=0, C=1, P=2]
+                let base_tiers: Vec<usize> = match p {
+                    3 => vec![0, 1, 2],
+                    4 => vec![0, 1, 1, 2],
+                    5 => vec![0, 1, 1, 2, 2],
+                    _ => vec![0, 1, 2, 0, 1, 2],
+                };
+                for gi in 0..bsz {
+                    let shift = gi % p;
+                    for seat in 0..p {
+                        let tier = base_tiers[(seat + p - shift) % p];
+                        seat_tier[seat][tier] += 1;
+                    }
+                }
+                for tier in 0..3 {
+                    let first = seat_tier[0][tier];
+                    for (seat, st) in seat_tier.iter().enumerate() {
+                        assert_eq!(
+                            st[tier], first,
+                            "p={p} seat={seat} tier={tier} imbalanced across block_size={bsz}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn running_moments_merge_matches_sequential_push(
+            xs in proptest::collection::vec(-100.0f64..100.0f64, 1..25),
+            ys in proptest::collection::vec(-100.0f64..100.0f64, 1..25),
+        ) {
+            let mut a = RunningMoments::default();
+            let mut b = RunningMoments::default();
+            let mut seq = RunningMoments::default();
+            for &x in &xs {
+                a.push(x);
+                seq.push(x);
+            }
+            for &y in &ys {
+                b.push(y);
+                seq.push(y);
+            }
+            a.merge_from(&b);
+            proptest::prop_assert_eq!(a.count, seq.count);
+            proptest::prop_assert!((a.sum - seq.sum).abs() < 1e-9);
+            proptest::prop_assert!((a.sum_sq - seq.sum_sq).abs() < 1e-7);
+            if let (Some(va), Some(vs)) = (a.sample_variance(), seq.sample_variance()) {
+                proptest::prop_assert!((va - vs).abs() < 1e-7);
+            }
+        }
     }
 }

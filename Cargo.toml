@@ -26,6 +26,7 @@ jiff = "0.2"
 regex = "1"
 anyhow = "1"
 thiserror = "2"
+proptest = "1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = [
@@ -58,6 +59,7 @@ todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
 wildcard_enum_match_arm = "deny"
+fn_params_excessive_bools = "deny"
 # Justified allows for numeric/hex/NN game-engine code
 cast_lossless = "allow"
 cast_possible_truncation = "allow"

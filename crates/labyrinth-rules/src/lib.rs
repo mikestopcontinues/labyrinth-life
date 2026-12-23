@@ -3,6 +3,8 @@
 pub mod engine;
 pub mod graph;
 pub mod hex;
+#[cfg(test)]
+mod proptest_invariants;
 pub mod types;
 
 pub use labyrinth_deck::{

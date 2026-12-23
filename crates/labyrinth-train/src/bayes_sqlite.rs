@@ -149,6 +149,113 @@ fn hash_curve_row(h: u64, tc: &SqliteTargetCurveRow) -> u64 {
     fnv_mix_u64(h, tc.joint_p.to_bits())
 }
 
+/// Validates that every float bound to SQLite (`configs`, `surrogate_models`, `target_curves`)
+/// is finite (no `NaN` or `±Inf`) BEFORE opening the write transaction.
+fn validate_snapshot_finite(
+    configs: &[SqliteConfigRow],
+    surrogates: &[SqliteSurrogateRow],
+    target_curves: &[SqliteTargetCurveRow],
+) -> Result<()> {
+    for c in configs {
+        let fields = [
+            ("eb246", c.eb246),
+            ("eb5", c.eb5),
+            ("raw_ai", c.raw_ai),
+            ("coalition", c.coalition),
+            ("joint_score", c.joint_score),
+            ("joint_score_5p", c.joint_score_5p),
+            ("loss_pct", c.loss_pct),
+            ("ded", c.ded),
+            ("teach_min", c.teach_min),
+            ("acq_score", c.acq_score),
+        ];
+        for (name, val) in fields {
+            if !val.is_finite() {
+                anyhow::bail!("non-finite {name}={val} in SqliteConfigRow key={}", c.key);
+            }
+        }
+    }
+    for s in surrogates {
+        if !s.tau2.is_finite() || !s.grand_mean.is_finite() {
+            anyhow::bail!(
+                "non-finite surrogate scalar (tau2={}, grand_mean={}) for p={} metric={}",
+                s.tau2,
+                s.grand_mean,
+                s.players,
+                s.metric
+            );
+        }
+        if s.beta_f32.len() % 4 != 0 {
+            anyhow::bail!(
+                "misaligned beta_f32 blob ({} bytes) for p={} metric={}",
+                s.beta_f32.len(),
+                s.players,
+                s.metric
+            );
+        }
+        for (i, chunk) in s.beta_f32.as_chunks::<4>().0.iter().enumerate() {
+            let v = f32::from_le_bytes(*chunk);
+            if !v.is_finite() {
+                anyhow::bail!(
+                    "non-finite beta_f32[{i}]={v} for p={} metric={}",
+                    s.players,
+                    s.metric
+                );
+            }
+        }
+        if let Some(cov) = &s.cov_upper_f32 {
+            if cov.len() % 4 != 0 {
+                anyhow::bail!(
+                    "misaligned cov_upper_f32 blob ({} bytes) for p={} metric={}",
+                    cov.len(),
+                    s.players,
+                    s.metric
+                );
+            }
+            for (i, chunk) in cov.as_chunks::<4>().0.iter().enumerate() {
+                let v = f32::from_le_bytes(*chunk);
+                if !v.is_finite() {
+                    anyhow::bail!(
+                        "non-finite cov_upper_f32[{i}]={v} for p={} metric={}",
+                        s.players,
+                        s.metric
+                    );
+                }
+            }
+        }
+    }
+    for tc in target_curves {
+        let fields = [
+            ("pm", tc.pm),
+            ("se", tc.se),
+            ("ci90_lo", tc.ci90_lo),
+            ("ci90_hi", tc.ci90_hi),
+            ("turns", tc.turns),
+            ("p95", tc.p95),
+            ("sd_pct", tc.sd_pct),
+            ("skill", tc.skill),
+            ("pacing", tc.pacing),
+            ("arc", tc.arc),
+            ("fairness", tc.fairness),
+            ("loss_pct", tc.loss_pct),
+            ("p_ok", tc.p_ok),
+            ("bgg_delta", tc.bgg_delta),
+            ("joint_p", tc.joint_p),
+        ];
+        for (name, val) in fields {
+            if !val.is_finite() {
+                anyhow::bail!(
+                    "non-finite {name}={val} in SqliteTargetCurveRow key={} p={} t={}",
+                    tc.config_key,
+                    tc.players,
+                    tc.target
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct SweepSqliteWriter {
     pool: SqlitePool,
     publish_seq: i64,
@@ -337,6 +444,7 @@ impl SweepSqliteWriter {
         target_curves: &[SqliteTargetCurveRow],
         run_passive_checkpoint: bool,
     ) -> Result<i64> {
+        validate_snapshot_finite(configs, surrogates, target_curves)?;
         self.publish_seq += 1;
         let seq = self.publish_seq;
 
@@ -765,6 +873,301 @@ mod tests {
         );
 
         writer.close(true).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn publish_snapshot_rejects_non_finite_floats_before_writing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ll-bayes-sqlite-nan-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let db_path = dir.join("test.sqlite");
+        let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+
+        let mut bad_cfg = sample_config("bad", 10, f64::NAN);
+        bad_cfg.joint_score = f64::NAN;
+        assert!(
+            writer
+                .publish_snapshot(&[], &[bad_cfg], &[], &[], false)
+                .await
+                .is_err(),
+            "NaN in SqliteConfigRow must be rejected before transaction"
+        );
+
+        let bad_surr = SqliteSurrogateRow {
+            players: 4,
+            metric: "turns".to_string(),
+            dim: 2,
+            n_obs: 10,
+            tau2: 0.1,
+            grand_mean: 40.0,
+            beta_f32: [1.0f32.to_le_bytes(), f32::INFINITY.to_le_bytes()].concat(),
+            cov_upper_f32: None,
+        };
+        assert!(
+            writer
+                .publish_snapshot(&[], &[], &[bad_surr], &[], false)
+                .await
+                .is_err(),
+            "Inf in surrogate beta_f32 blob must be rejected"
+        );
+
+        let mut bad_curve = sample_curve("k1", 18, 82.0);
+        bad_curve.bgg_delta = f64::NEG_INFINITY;
+        assert!(
+            writer
+                .publish_snapshot(&[], &[], &[], &[bad_curve], false)
+                .await
+                .is_err(),
+            "-Inf in target_curves must be rejected"
+        );
+
+        // Publish sequence must remain 0 because no rejected write mutated state.
+        assert_eq!(writer.publish_seq, 0);
+
+        writer.close(true).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real end-to-end Rust -> SQLite -> `LLLab` TypeScript cross-boundary contract test:
+    /// writes a live v2 SQLite DB with all 16 axes + `targetRbfInZSpace=true` + packed f32 BLOBs
+    /// and verifies `v9SqliteLoader` + `onDemandSurrogate` match Rust numerically!
+    #[tokio::test]
+    async fn rust_to_lllab_sqlite_contract_parity() {
+        use crate::bayes_surrogate::{
+            CartesianSpace, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, NUM_METRICS, PLAYERS,
+            RidgeFit, SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig,
+            TargetRangeConfig, eval_feature_sparse_for_cell, full_key, pack_beta_f32,
+            pack_cov_upper_f32, predict_ridge_sparse, score_cell_ai,
+        };
+        use crate::v7_lab::{V7Axes, count_rules_weight};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ll-rust-ts-contract-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("contract.sqlite");
+        let expected_path = dir.join("expected.json");
+
+        let sweep_cfg = SweepConfig {
+            schema_version: 1,
+            updated_at: "2026-12-23T00:00:00Z".to_owned(),
+            updated_by: Some("contract-test".to_owned()),
+            axes: SweepAxesConfig {
+                board: vec!["open".to_owned(), "pm9".to_owned()],
+                turn_order: vec!["choice".to_owned(), "play-then-move".to_owned()],
+                hazards: vec!["physical-only".to_owned(), "canonical".to_owned()],
+                void_rule: vec!["optional-swap".to_owned(), "auto-replace".to_owned()],
+                hazard_move: vec!["ricochet".to_owned(), "stop".to_owned()],
+                luck: vec!["draw2-keep3".to_owned(), "top-deck-power".to_owned()],
+                sanctuary_slot: vec!["none".to_owned(), "deviance".to_owned()],
+                sanctuary_mode: vec!["perim-inhab".to_owned()],
+                know_how_override: vec!["remove-only".to_owned(), "remove-and-draw".to_owned()],
+                command: vec!["canon5".to_owned(), "hijack3".to_owned()],
+                deck_exhaustion: vec!["reshuffle".to_owned(), "no-reshuffle-sd".to_owned()],
+                target_ladders: Vec::new(),
+                move_steps: vec!["5".to_owned(), "6".to_owned()],
+                power_use: vec!["mandatory".to_owned(), "optional".to_owned()],
+                fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
+                goal_swap: vec!["blind-top".to_owned(), "crossroads3".to_owned()],
+            },
+            target_ladders: Vec::new(),
+            target_range: TargetRangeConfig {
+                min: 12,
+                max: 30,
+                coarse_step: 3,
+            },
+            constraints: SweepConstraints {
+                require_coherent: true,
+            },
+            sampler: SweepSamplerConfig {
+                max_cell_n: 60,
+                frontier_alpha: 0.45,
+                open_weight: 0.05,
+                batch_games: 1000,
+            },
+        };
+
+        let space = CartesianSpace::from_sweep_config(sweep_cfg.clone()).expect("space");
+        let fp = space.feature_plan;
+        let dim = fp.dim;
+
+        let mut ax = V7Axes {
+            board: "pm9".to_owned(),
+            turn_order: "play-then-move".to_owned(),
+            hazards: "physical-only".to_owned(),
+            void_rule: "optional-swap".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "top-deck-power".to_owned(),
+            sanctuary_slot: "deviance".to_owned(),
+            sanctuary_mode: "perim-inhab".to_owned(),
+            command: "hijack3".to_owned(),
+            know_how_override: "remove-and-draw".to_owned(),
+            deck_exhaustion: "no-reshuffle-sd".to_owned(),
+            move_steps: "6".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "crossroads3".to_owned(),
+            ..Default::default()
+        };
+        ax.rules_weight = count_rules_weight(&ax);
+        let fixed_ladder = "0-to-2p24-3p20-4p18-5p16-6p15";
+        let config_key = full_key(&ax, fixed_ladder);
+        let targets = [0i16, 0, 24, 20, 18, 16, 15];
+
+        // Build clean deterministic surrogates for all 5 player counts x 22 metrics + aud:coalition
+        let mut cov = vec![0.0f64; dim * dim];
+        for i in 0..dim {
+            cov[i * dim + i] = 1e-6;
+        }
+        let cov_blob = Some(pack_cov_upper_f32(&cov, dim));
+
+        let mut surrogates = Vec::new();
+        let mut fits: Vec<Vec<RidgeFit>> = Vec::new();
+        for &p in &PLAYERS {
+            let mut p_fits = Vec::with_capacity(NUM_METRICS);
+            for mi in 0..NUM_METRICS {
+                let mut beta = vec![0.0f64; dim];
+                beta[0] = METRIC_DEFAULTS[mi];
+                if mi == 4 {
+                    beta[0] = 40.0 + (p as f64) * 1.5;
+                    if dim > 2 {
+                        beta[1] = -2.0;
+                    }
+                }
+                let fit = RidgeFit {
+                    beta: beta.clone(),
+                    cov_beta: cov.clone(),
+                    dim,
+                    n_obs: 64,
+                    tau2: 1e-6,
+                };
+                surrogates.push(SqliteSurrogateRow {
+                    players: p as i32,
+                    metric: METRIC_NAMES[mi].to_owned(),
+                    dim: dim as i32,
+                    n_obs: 64,
+                    tau2: 1e-6,
+                    grand_mean: beta[0],
+                    beta_f32: pack_beta_f32(&beta),
+                    cov_upper_f32: cov_blob.clone(),
+                });
+                p_fits.push(fit);
+            }
+            fits.push(p_fits);
+        }
+        let mut aud_beta = vec![0.0f64; dim];
+        aud_beta[0] = 7.6;
+        surrogates.push(SqliteSurrogateRow {
+            players: 0,
+            metric: "aud:coalition".to_owned(),
+            dim: dim as i32,
+            n_obs: 64,
+            tau2: 1e-6,
+            grand_mean: 7.6,
+            beta_f32: pack_beta_f32(&aud_beta),
+            cov_upper_f32: None,
+        });
+
+        let mut cells_expected = Vec::new();
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            let t = targets[p];
+            let sp = eval_feature_sparse_for_cell(&fp, &ax, p, t);
+            let mut m = [0.0f64; NUM_METRICS];
+            for mi in 0..NUM_METRICS {
+                let (mean, _) = predict_ridge_sparse(&fits[pi][mi], &sp);
+                let (lo, hi) = METRIC_BOUNDS[mi];
+                m[mi] = mean.clamp(lo, hi);
+            }
+            let (turns_mean, turns_var) = predict_ridge_sparse(&fits[pi][4], &sp);
+            let ai = score_cell_ai(&m, p);
+            cells_expected.push(serde_json::json!({
+                "players": p,
+                "target": t,
+                "sparseIdx": sp.idx,
+                "sparseVal": sp.val,
+                "turnsMean": turns_mean,
+                "turnsVar": turns_var,
+                "aiPm": ai.pm,
+                "aiSk": ai.sk,
+                "aiPc": ai.pc,
+                "aiAr": ai.ar,
+                "aiFr": ai.fr,
+                "aiOk": ai.ok,
+            }));
+        }
+
+        let expected_json = serde_json::json!({
+            "configKey": config_key,
+            "expectedRulesWeight": ax.rules_weight,
+            "expectedDim": fp.dim,
+            "expectedMainEnd": fp.main_end,
+            "cells": cells_expected,
+        });
+        std::fs::write(
+            &expected_path,
+            serde_json::to_string_pretty(&expected_json).expect("serialize expected"),
+        )
+        .expect("write expected");
+
+        let mut writer = SweepSqliteWriter::open(&db_path).await.expect("open db");
+        let meta = vec![
+            ("schemaVersion", "3".to_owned()),
+            ("epoch", "v10-contract".to_owned()),
+            ("model", "contract-test.laz".to_owned()),
+            ("generatedAt", "2026-12-23T00:00:00Z".to_owned()),
+            ("totalCartesianConfigs", "100".to_owned()),
+            ("standardPlayCoherentPassing", "10".to_owned()),
+            (
+                "activeSweepConfigJson",
+                serde_json::to_string(&sweep_cfg).expect("sweep json"),
+            ),
+            (
+                "featurePlanJson",
+                serde_json::to_string(&fp).expect("fp json"),
+            ),
+            ("bggGradByPJson", "{}".to_owned()),
+            ("cohortIdsJson", "[]".to_owned()),
+        ];
+        writer
+            .publish_snapshot(&meta, &[], &surrogates, &[], true)
+            .await
+            .expect("publish contract db");
+        writer.close(true).await;
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("repo root");
+        if repo_root.join("node_modules").exists() {
+            let status = std::process::Command::new("pnpm")
+                .args([
+                    "--filter",
+                    "@labyrinth-life/lllab",
+                    "exec",
+                    "vitest",
+                    "run",
+                    "src/lib/server/rustContract.test.ts",
+                ])
+                .current_dir(repo_root)
+                .env("LLLAB_CONTRACT_DB", &db_path)
+                .env("LLLAB_CONTRACT_EXPECTED", &expected_path)
+                .status()
+                .expect("spawn vitest rustContract.test.ts");
+            assert!(
+                status.success(),
+                "Rust -> SQLite -> LLLab cross-boundary contract test failed!"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

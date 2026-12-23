@@ -15,12 +15,13 @@ use crate::bayes_sqlite::{
 };
 use crate::bayes_surrogate::{
     AiCellScore, BoardId, CANON_TARGET_BY_P, CARRY_OVER_PER_BOARD, CartesianSpace,
-    EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig, HierarchicalRidgeResult,
-    MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES,
-    Mulberry32, NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler,
-    PLAYERS, PROBE_TOTAL_BUDGET, PooledObs, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis,
-    adjust_cell_with_crn_cv, bivariate_margin_cokriging, cell_to_metrics, cholesky_5x5,
-    cokriging_update_5p, compute_hypervolume, condition_target_curve_1d, effective_deck_exhaustion,
+    CrnControlVariateStats, EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig,
+    HierarchicalRidgeResult, MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
+    METRIC_NAMES, MetricId, MetricVec, Mulberry32, NEIGHBOR_CAP_PER_BOARD,
+    NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler, PLAYERS, PROBE_TOTAL_BUDGET,
+    PooledObs, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis, adjust_cell_with_crn_cv,
+    bivariate_margin_cokriging, cell_to_metrics, cholesky_5x5, cokriging_update_5p,
+    compute_hypervolume, condition_target_curve_1d, effective_deck_exhaustion,
     effective_fresh_hex, effective_goal_swap, effective_know_how, effective_move_steps,
     effective_power_use, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
     eval_feature_sparse_from_base, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
@@ -376,22 +377,244 @@ fn round_n(x: f64, mult: f64) -> f64 {
     (x * mult).round() / mult
 }
 
-fn to_telemetry_slice(p: usize, m: &[f64; NUM_METRICS]) -> PlayerCountTelemetrySlice {
-    let lift = (0.5 * m[0] + 0.5 * m[1]).clamp(0.0, 1.0);
+fn to_telemetry_slice(p: usize, raw_m: &[f64; NUM_METRICS]) -> PlayerCountTelemetrySlice {
+    let m = MetricVec(*raw_m);
+    let lift = (0.5 * m[MetricId::ExpMinusClb] + 0.5 * m[MetricId::ClbMinusPol]).clamp(0.0, 1.0);
     let skill_wr = 1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * lift;
     PlayerCountTelemetrySlice {
         player_count: p,
-        avg_turns: m[4],
-        dead_ends_per_game: m[20],
-        voids_per_game: m[21],
-        sudden_death_rate: m[7] * 0.9,
-        deadlock_or_timeout_rate: m[7] * 0.1,
-        mean_power_fizzle_rate: m[16],
+        avg_turns: m[MetricId::Turns],
+        dead_ends_per_game: m[MetricId::DeadEnds],
+        voids_per_game: m[MetricId::Voids],
+        sudden_death_rate: m[MetricId::SdPlusDraw] * 0.9,
+        deadlock_or_timeout_rate: m[MetricId::SdPlusDraw] * 0.1,
+        mean_power_fizzle_rate: m[MetricId::MaxFizzle],
         skill_win_rate: Some(skill_wr),
-        negative_sting_turn_rate: Some(m[12]),
-        dead_end_dodge_rate_per_100_turns: Some(m[19]),
-        void_rate_when_goal_live_per_100_turns: Some(m[18]),
-        scoring_turn_rate: Some(m[13]),
+        negative_sting_turn_rate: Some(m[MetricId::UnclampLoss]),
+        dead_end_dodge_rate_per_100_turns: Some(m[MetricId::Ded]),
+        void_rate_when_goal_live_per_100_turns: Some(m[MetricId::VoidLive]),
+        scoring_turn_rate: Some(m[MetricId::ScoringRate]),
+    }
+}
+
+struct SurrogateStageOutput {
+    crn_cv: CrnControlVariateStats,
+    hier_results: Vec<HierarchicalRidgeResult>,
+    ec_margin_aux: HierarchicalRidgeResult,
+    ec_margin_rho: f64,
+    cp_margin_aux: HierarchicalRidgeResult,
+    cp_margin_rho: f64,
+}
+
+/// Pure Stage 2 surrogate fit: fits CRN control variates, all 22 two-regime hierarchical
+/// ridge models across the full WAL, and auxiliary continuous score-margin co-kriging models.
+fn fit_surrogate_stage(
+    measured: &BTreeMap<String, CellOutput>,
+    fp: &FeaturePlanSpec,
+) -> SurrogateStageOutput {
+    let all_wal_cells: Vec<&CellOutput> = measured
+        .values()
+        .filter(|h| h.uncertainty.sym_games > 0 || h.row.games_per_match > 0)
+        .collect();
+    let crn_cv = fit_crn_control_variates(&all_wal_cells);
+
+    let wal_feats: Vec<(String, SparseRow, [f64; NUM_METRICS], [f64; 4])> = all_wal_cells
+        .par_iter()
+        .map(|h| {
+            let p = h.row.players.clamp(2, 6);
+            let ax = &h.row.axes;
+            let cfg_key = rule_only_key(ax);
+            let sp = eval_feature_sparse_for_cell(fp, ax, p, h.row.target);
+            let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
+            let (t_adj, t_sc) =
+                adjust_cell_with_crn_cv(m[MetricId::Turns.index()], &h.uncertainty, &crn_cv, 0);
+            let (sd_adj, sd_sc) =
+                adjust_cell_with_crn_cv(m[MetricId::SdPlusDraw.index()], &h.uncertainty, &crn_cv, 1);
+            let (de_adj, de_sc) =
+                adjust_cell_with_crn_cv(m[MetricId::DeadEnds.index()], &h.uncertainty, &crn_cv, 2);
+            let (vo_adj, vo_sc) =
+                adjust_cell_with_crn_cv(m[MetricId::Voids.index()], &h.uncertainty, &crn_cv, 3);
+            m[MetricId::Turns.index()] = t_adj;
+            m[MetricId::SdPlusDraw.index()] = sd_adj;
+            m[MetricId::DeadEnds.index()] = de_adj;
+            m[MetricId::Voids.index()] = vo_adj;
+            (cfg_key, sp, m, [t_sc, sd_sc, de_sc, vo_sc])
+        })
+        .collect();
+
+    let hier_results: Vec<HierarchicalRidgeResult> = MetricId::ALL
+        .into_par_iter()
+        .map(|metric| {
+            let mi = metric.index();
+            let mut obs: Vec<PooledObs<'_>> = Vec::with_capacity(all_wal_cells.len());
+            for (i, h) in all_wal_cells.iter().enumerate() {
+                let p = h.row.players.clamp(2, 6);
+                let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
+                if !se.is_finite() {
+                    continue;
+                }
+                let cv_ch = match metric {
+                    MetricId::Turns => Some(0),
+                    MetricId::SdPlusDraw => Some(1),
+                    MetricId::DeadEnds => Some(2),
+                    MetricId::Voids => Some(3),
+                    MetricId::ExpMinusClb
+                    | MetricId::ClbMinusPol
+                    | MetricId::Kl
+                    | MetricId::QSpread
+                    | MetricId::P95
+                    | MetricId::Cv
+                    | MetricId::LateLc
+                    | MetricId::Close2nd
+                    | MetricId::MidLift
+                    | MetricId::RuMargin
+                    | MetricId::UnclampLoss
+                    | MetricId::ScoringRate
+                    | MetricId::SeatSkewExcess
+                    | MetricId::MinHp
+                    | MetricId::MaxFizzle
+                    | MetricId::BtSpread
+                    | MetricId::VoidLive
+                    | MetricId::Ded => None,
+                };
+                if let Some(ch) = cv_ch {
+                    se = (se * wal_feats[i].3[ch]).max(1e-4);
+                }
+                obs.push(PooledObs {
+                    config_key: &wal_feats[i].0,
+                    base_row: &wal_feats[i].1,
+                    players: p,
+                    target: h.row.target,
+                    y: wal_feats[i].2[mi],
+                    se,
+                });
+            }
+            fit_hierarchical_ridge_and_project(&obs, fp, metric.prior_sd(), metric.default_val())
+        })
+        .collect();
+
+    let fit_margin_aux = |is_ec: bool| -> (HierarchicalRidgeResult, f64) {
+        let gap_mi = if is_ec {
+            MetricId::ExpMinusClb.index()
+        } else {
+            MetricId::ClbMinusPol.index()
+        };
+        let mut obs: Vec<PooledObs<'_>> = Vec::new();
+        let mut sum_gm = 0.0;
+        let mut sum_gg = 0.0;
+        let mut sum_mm = 0.0;
+        let mut pair_cnt = 0usize;
+        for (i, h) in all_wal_cells.iter().enumerate() {
+            let p = h.row.players.clamp(2, 6);
+            let (m_opt, m_se_opt) = if is_ec {
+                (h.uncertainty.ec_margin_mean, h.uncertainty.ec_margin_se)
+            } else {
+                (h.uncertainty.cp_margin_mean, h.uncertainty.cp_margin_se)
+            };
+            if let Some(mv) = m_opt
+                && mv.is_finite()
+            {
+                let blocks = if is_ec {
+                    h.uncertainty.ec_block_count
+                } else {
+                    h.uncertainty.cp_block_count
+                };
+                let se = crate::bayes_surrogate::empirical_bayes_block_se(
+                    m_se_opt,
+                    blocks.max(1),
+                    0.28,
+                    0.01,
+                );
+                obs.push(PooledObs {
+                    config_key: &wal_feats[i].0,
+                    base_row: &wal_feats[i].1,
+                    players: p,
+                    target: h.row.target,
+                    y: mv,
+                    se,
+                });
+            }
+        }
+        let aux = fit_hierarchical_ridge_and_project(&obs, fp, 0.25, 0.0);
+        if obs.len() >= 12 {
+            let mut obs_gm_sum = 0.0;
+            let mut obs_gg_sum = 0.0;
+            let mut obs_mm_sum = 0.0;
+            for (i, h) in all_wal_cells.iter().enumerate() {
+                let p = h.row.players.clamp(2, 6);
+                let pi = p - 2;
+                let (m_opt, m_se_opt, blocks, emp_corr) = if is_ec {
+                    (
+                        h.uncertainty.ec_margin_mean,
+                        h.uncertainty.ec_margin_se,
+                        h.uncertainty.ec_block_count,
+                        h.uncertainty.ec_gap_margin_corr,
+                    )
+                } else {
+                    (
+                        h.uncertainty.cp_margin_mean,
+                        h.uncertainty.cp_margin_se,
+                        h.uncertainty.cp_block_count,
+                        h.uncertainty.cp_gap_margin_corr,
+                    )
+                };
+                let g_se = sampling_se_for_metric(gap_mi, &h.uncertainty, p);
+                if let Some(mv) = m_opt
+                    && mv.is_finite()
+                    && g_se.is_finite()
+                {
+                    let m_se = crate::bayes_surrogate::empirical_bayes_block_se(
+                        m_se_opt,
+                        blocks.max(1),
+                        0.28,
+                        0.01,
+                    );
+                    let rho_obs = if let Some(r_emp) = emp_corr
+                        && r_emp.is_finite()
+                    {
+                        let b_f = blocks.max(1) as f64;
+                        let shrink = b_f / (b_f + 6.0);
+                        (shrink * r_emp.clamp(0.0, 0.95) + (1.0 - shrink) * 0.82)
+                            .clamp(0.0, 0.95)
+                    } else {
+                        0.82
+                    };
+                    let (pred_g, _) =
+                        predict_ridge_sparse(&hier_results[gap_mi].per_p_fits[pi], &wal_feats[i].1);
+                    let (pred_m, _) = predict_ridge_sparse(&aux.per_p_fits[pi], &wal_feats[i].1);
+                    let rg = wal_feats[i].2[gap_mi] - pred_g;
+                    let rm = mv - pred_m;
+                    sum_gm += rg * rm;
+                    sum_gg += rg * rg;
+                    sum_mm += rm * rm;
+                    obs_gm_sum += rho_obs * g_se * m_se;
+                    obs_gg_sum += g_se * g_se;
+                    obs_mm_sum += m_se * m_se;
+                    pair_cnt += 1;
+                }
+            }
+            sum_gm = (sum_gm - obs_gm_sum).max(0.0);
+            sum_gg = (sum_gg - obs_gg_sum).max(0.0);
+            sum_mm = (sum_mm - obs_mm_sum).max(0.0);
+        }
+        let rho = if pair_cnt >= 12 && sum_gg > 1e-8 && sum_mm > 1e-8 {
+            let raw_r = (sum_gm / (sum_gg * sum_mm).sqrt()).clamp(0.0, 0.92);
+            let shrink = (pair_cnt as f64) / ((pair_cnt as f64) + 16.0);
+            shrink * raw_r
+        } else {
+            0.0
+        };
+        (aux, rho)
+    };
+    let (ec_margin_aux, ec_margin_rho) = fit_margin_aux(true);
+    let (cp_margin_aux, cp_margin_rho) = fit_margin_aux(false);
+    SurrogateStageOutput {
+        crn_cv,
+        hier_results,
+        ec_margin_aux,
+        ec_margin_rho,
+        cp_margin_aux,
+        cp_margin_rho,
     }
 }
 
@@ -1008,186 +1231,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
         // 2. Full-WAL Two-Regime Hierarchical Pooled Ridge (v2 Bounded RBF + Rule×Target Slopes)
         //    + CRN Control Variates + Margin Co-Kriging
-        let all_wal_cells: Vec<&CellOutput> = measured
-            .values()
-            .filter(|h| h.uncertainty.sym_games > 0 || h.row.games_per_match > 0)
-            .collect();
-        let crn_cv = fit_crn_control_variates(&all_wal_cells);
-
-        // Precompute base sparse features (v2 per-cell RBF + linear z_p + Rule×z_p),
-        // unclamped CV-adjusted metrics, and CV SE scales for EVERY WAL cell once!
-        let wal_feats: Vec<(String, SparseRow, [f64; NUM_METRICS], [f64; 4])> = all_wal_cells
-            .par_iter()
-            .map(|h| {
-                let p = h.row.players.clamp(2, 6);
-                let ax = &h.row.axes;
-                let cfg_key = rule_only_key(ax);
-                let sp = eval_feature_sparse_for_cell(fp, ax, p, h.row.target);
-                let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
-                let (t_adj, t_sc) = adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
-                let (sd_adj, sd_sc) = adjust_cell_with_crn_cv(m[7], &h.uncertainty, &crn_cv, 1);
-                let (de_adj, de_sc) = adjust_cell_with_crn_cv(m[20], &h.uncertainty, &crn_cv, 2);
-                let (vo_adj, vo_sc) = adjust_cell_with_crn_cv(m[21], &h.uncertainty, &crn_cv, 3);
-                m[4] = t_adj;
-                m[7] = sd_adj;
-                m[20] = de_adj;
-                m[21] = vo_adj;
-                (cfg_key, sp, m, [t_sc, sd_sc, de_sc, vo_sc])
-            })
-            .collect();
-
-        // Fit Rayon-parallel Two-Regime Hierarchical Ridge across all 22 AI metrics!
-        let hier_results: Vec<HierarchicalRidgeResult> = (0..NUM_METRICS)
-            .into_par_iter()
-            .map(|mi| {
-                let mut obs: Vec<PooledObs<'_>> = Vec::with_capacity(all_wal_cells.len());
-                for (i, h) in all_wal_cells.iter().enumerate() {
-                    let p = h.row.players.clamp(2, 6);
-                    let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
-                    if !se.is_finite() {
-                        continue;
-                    }
-                    if let Some(ch) = match mi {
-                        4 => Some(0),
-                        7 => Some(1),
-                        20 => Some(2),
-                        21 => Some(3),
-                        _ => None,
-                    } {
-                        se = (se * wal_feats[i].3[ch]).max(1e-4);
-                    }
-                    obs.push(PooledObs {
-                        config_key: &wal_feats[i].0,
-                        base_row: &wal_feats[i].1,
-                        players: p,
-                        target: h.row.target,
-                        y: wal_feats[i].2[mi],
-                        se,
-                    });
-                }
-                fit_hierarchical_ridge_and_project(
-                    &obs,
-                    fp,
-                    METRIC_BASE_PRIOR_SD[mi],
-                    METRIC_DEFAULTS[mi],
-                )
-            })
-            .collect();
-
-        // Auxiliary Continuous Score-Margin Hierarchical Models (ec_margin & cp_margin) + empirical residual rho
-        let fit_margin_aux = |is_ec: bool| -> (HierarchicalRidgeResult, f64) {
-            let gap_mi = usize::from(!is_ec);
-            let mut obs: Vec<PooledObs<'_>> = Vec::new();
-            let mut sum_gm = 0.0;
-            let mut sum_gg = 0.0;
-            let mut sum_mm = 0.0;
-            let mut pair_cnt = 0usize;
-            for (i, h) in all_wal_cells.iter().enumerate() {
-                let p = h.row.players.clamp(2, 6);
-                let (m_opt, m_se_opt) = if is_ec {
-                    (h.uncertainty.ec_margin_mean, h.uncertainty.ec_margin_se)
-                } else {
-                    (h.uncertainty.cp_margin_mean, h.uncertainty.cp_margin_se)
-                };
-                if let Some(mv) = m_opt
-                    && mv.is_finite()
-                {
-                    let blocks = if is_ec {
-                        h.uncertainty.ec_block_count
-                    } else {
-                        h.uncertainty.cp_block_count
-                    };
-                    let se = crate::bayes_surrogate::empirical_bayes_block_se(
-                        m_se_opt,
-                        blocks.max(1),
-                        0.28,
-                        0.01,
-                    );
-                    obs.push(PooledObs {
-                        config_key: &wal_feats[i].0,
-                        base_row: &wal_feats[i].1,
-                        players: p,
-                        target: h.row.target,
-                        y: mv,
-                        se,
-                    });
-                }
-            }
-            let aux = fit_hierarchical_ridge_and_project(&obs, fp, 0.25, 0.0);
-            if obs.len() >= 12 {
-                // Subtract within-match sampling covariance `rho_obs * se_g * se_m` and sampling
-                // variances `se_g^2`, `se_m^2` so `rho_prior` estimates true STRUCTURAL correlation!
-                let mut obs_gm_sum = 0.0;
-                let mut obs_gg_sum = 0.0;
-                let mut obs_mm_sum = 0.0;
-                for (i, h) in all_wal_cells.iter().enumerate() {
-                    let p = h.row.players.clamp(2, 6);
-                    let pi = p - 2;
-                    let (m_opt, m_se_opt, blocks, emp_corr) = if is_ec {
-                        (
-                            h.uncertainty.ec_margin_mean,
-                            h.uncertainty.ec_margin_se,
-                            h.uncertainty.ec_block_count,
-                            h.uncertainty.ec_gap_margin_corr,
-                        )
-                    } else {
-                        (
-                            h.uncertainty.cp_margin_mean,
-                            h.uncertainty.cp_margin_se,
-                            h.uncertainty.cp_block_count,
-                            h.uncertainty.cp_gap_margin_corr,
-                        )
-                    };
-                    let g_se = sampling_se_for_metric(gap_mi, &h.uncertainty, p);
-                    if let Some(mv) = m_opt
-                        && mv.is_finite()
-                        && g_se.is_finite()
-                    {
-                        let m_se = crate::bayes_surrogate::empirical_bayes_block_se(
-                            m_se_opt,
-                            blocks.max(1),
-                            0.28,
-                            0.01,
-                        );
-                        let rho_obs = if let Some(r_emp) = emp_corr
-                            && r_emp.is_finite()
-                        {
-                            let b_f = blocks.max(1) as f64;
-                            let shrink = b_f / (b_f + 6.0);
-                            (shrink * r_emp.clamp(0.0, 0.95) + (1.0 - shrink) * 0.82)
-                                .clamp(0.0, 0.95)
-                        } else {
-                            0.82
-                        };
-                        let (pred_g, _) =
-                            predict_ridge_sparse(&hier_results[gap_mi].per_p_fits[pi], &wal_feats[i].1);
-                        let (pred_m, _) = predict_ridge_sparse(&aux.per_p_fits[pi], &wal_feats[i].1);
-                        let rg = wal_feats[i].2[gap_mi] - pred_g;
-                        let rm = mv - pred_m;
-                        sum_gm += rg * rm;
-                        sum_gg += rg * rg;
-                        sum_mm += rm * rm;
-                        obs_gm_sum += rho_obs * g_se * m_se;
-                        obs_gg_sum += g_se * g_se;
-                        obs_mm_sum += m_se * m_se;
-                        pair_cnt += 1;
-                    }
-                }
-                sum_gm = (sum_gm - obs_gm_sum).max(0.0);
-                sum_gg = (sum_gg - obs_gg_sum).max(0.0);
-                sum_mm = (sum_mm - obs_mm_sum).max(0.0);
-            }
-            let rho = if pair_cnt >= 12 && sum_gg > 1e-8 && sum_mm > 1e-8 {
-                let raw_r = (sum_gm / (sum_gg * sum_mm).sqrt()).clamp(0.0, 0.92);
-                let shrink = (pair_cnt as f64) / ((pair_cnt as f64) + 16.0);
-                shrink * raw_r
-            } else {
-                0.0
-            };
-            (aux, rho)
-        };
-        let (ec_margin_aux, ec_margin_rho) = fit_margin_aux(true);
-        let (cp_margin_aux, cp_margin_rho) = fit_margin_aux(false);
+        let SurrogateStageOutput {
+            crn_cv,
+            hier_results,
+            ec_margin_aux,
+            ec_margin_rho,
+            cp_margin_aux,
+            cp_margin_rho,
+        } = fit_surrogate_stage(measured, fp);
         let fit_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
         let t_stage25 = Instant::now();
         let target_basis = TargetCurveBasis::new(fp, t_min, t_max);
@@ -4101,5 +4152,214 @@ mod tests {
             pt28.joint_p,
             pt30.joint_p
         );
+    }
+
+    #[test]
+    fn build_batch_from_plan_respects_block_alignment_non_overlap_and_scout_gate() {
+        use crate::bayes_surrogate::{
+            SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig, TargetRangeConfig,
+        };
+        use crate::bayes_worker::CellUncertaintySummary;
+        use crate::v7_lab::{RawCellAccumulator, build_v7_lab_row};
+
+        let sweep_cfg = SweepConfig {
+            schema_version: 1,
+            updated_at: "2026-12-23T00:00:00Z".to_owned(),
+            updated_by: None,
+            axes: SweepAxesConfig {
+                board: vec!["open".to_owned()],
+                turn_order: vec!["choice".to_owned(), "play-move-power".to_owned()],
+                hazards: vec!["physical-only".to_owned()],
+                void_rule: vec!["optional-swap".to_owned()],
+                hazard_move: vec!["ricochet".to_owned()],
+                luck: vec!["draw2-keep3".to_owned()],
+                sanctuary_slot: vec!["none".to_owned()],
+                sanctuary_mode: Vec::new(),
+                know_how_override: vec!["remove-only".to_owned()],
+                command: vec!["canon5".to_owned()],
+                deck_exhaustion: vec!["reshuffle".to_owned()],
+                target_ladders: Vec::new(),
+                move_steps: vec!["5".to_owned()],
+                power_use: vec!["mandatory".to_owned()],
+                fresh_hex: vec!["off".to_owned()],
+                goal_swap: vec!["blind-top".to_owned()],
+            },
+            target_ladders: Vec::new(),
+            target_range: TargetRangeConfig {
+                min: 12,
+                max: 28,
+                coarse_step: 4,
+            },
+            constraints: SweepConstraints {
+                require_coherent: true,
+            },
+            sampler: SweepSamplerConfig {
+                max_cell_n: 60,
+                frontier_alpha: 0.5,
+                open_weight: 0.5,
+                batch_games: 60,
+            },
+        };
+        let space = CartesianSpace::from_sweep_config(sweep_cfg.clone()).expect("space");
+        let fp = space.feature_plan.clone();
+        let dim = fp.dim;
+        let mut d_opt_cov = vec![0.0f64; dim * dim];
+        for i in 0..dim {
+            d_opt_cov[i * dim + i] = 0.25;
+        }
+
+        let cfgs = space.enumerate_all();
+        assert_eq!(cfgs.len(), 2);
+        let cfg0 = Arc::new(cfgs[0].clone());
+        let cfg1 = Arc::new(cfgs[1].clone());
+        let ax0 = cfg0.axes.clone();
+        let ax1 = cfg1.axes.clone();
+
+        let sk_scouted = semantic_cell_key(&ax0, 4, 18);
+        let sk_inflight = semantic_cell_key(&ax1, 4, 18);
+
+        let dummy_acc = RawCellAccumulator::new("cfg0".to_owned(), 4, 18);
+        let dummy_row = build_v7_lab_row(
+            10,
+            "cfg0",
+            "cfg0",
+            &ax0,
+            4,
+            18,
+            0,
+            dummy_acc.sym.finalize(),
+            None,
+            None,
+            None,
+        );
+        let dummy_unc = CellUncertaintySummary {
+            key: sk_scouted.clone(),
+            players: 4,
+            target: 18,
+            games_per_match: 0,
+            sym_games: 3,
+            ec_games: 0,
+            cp_games: 0,
+            pol0_games: 0,
+            ec_block_count: 0,
+            ec_gap_se: None,
+            cp_block_count: 0,
+            cp_gap_se: None,
+            ec_margin_mean: None,
+            ec_margin_se: None,
+            ec_gap_margin_corr: None,
+            cp_margin_mean: None,
+            cp_margin_se: None,
+            cp_gap_margin_corr: None,
+            pol0_means: None,
+            sym_by_deal: Vec::new(),
+            pol0_by_deal: Vec::new(),
+            turns_se: Some(2.0),
+            late_lc_se: None,
+            close_2nd_se: None,
+            ru_margin_se: None,
+            kl_se: None,
+            q_spread_se: None,
+            dead_ends_se: None,
+            voids_se: None,
+            sd_count: 0,
+            draw_count: 0,
+            sd_or_draw_count: Some(0),
+            vvl_tot: 0,
+            ded_tot: 0,
+            mv_tot: 100,
+            unclamp_tot: 10,
+            scoring_turn_tot: 50,
+            pturn_tot: 100,
+            max_fizzle_num: 0,
+            max_fizzle_den: 0,
+        };
+        let mut measured = BTreeMap::new();
+        measured.insert(
+            sk_scouted.clone(),
+            CellOutput {
+                cell_key: sk_scouted.clone(),
+                row: dummy_row,
+                uncertainty: dummy_unc,
+            },
+        );
+
+        let c0 = WeightedCellCandidate {
+            cfg: Arc::clone(&cfg0),
+            p: 4,
+            target: 18,
+            p_ok: 0.9,
+            w_front: 10.0,
+            w_equal: 5.0,
+        };
+        let c1 = WeightedCellCandidate {
+            cfg: Arc::clone(&cfg1),
+            p: 4,
+            target: 18,
+            p_ok: 0.9,
+            w_front: 10.0,
+            w_equal: 5.0,
+        };
+        let mut frontier_by_board = HashMap::new();
+        frontier_by_board.insert(BoardId::Open, vec![c0.clone(), c1.clone()]);
+        let mut measured_equal_by_board = HashMap::new();
+        measured_equal_by_board.insert(BoardId::Open, vec![c0.clone()]);
+        let mut all_exact_by_board = HashMap::new();
+        all_exact_by_board.insert(BoardId::Open, vec![c0, c1]);
+
+        let plan = SnapshotPlan {
+            is_lazy_mode: false,
+            feature_plan: fp,
+            frontier_by_board,
+            measured_equal_by_board,
+            all_exact_by_board,
+            unmeas_board_count: HashMap::from([(BoardId::Open, 1)]),
+            u_eff_by_board: HashMap::from([(BoardId::Open, 1)]),
+            avg_unmeas_equal_w: HashMap::from([(BoardId::Open, 1.0)]),
+            measured_keys_by_board: HashMap::from([(BoardId::Open, HashSet::new())]),
+            d_opt_cov,
+            d_opt_dim: dim,
+            has_any_eligible: true,
+        };
+
+        let board_weights = HashMap::from([(BoardId::Open, 1.0)]);
+        let in_flight = HashSet::from([sk_inflight.clone()]);
+        let pending_scout_refresh = HashSet::from([sk_scouted.clone()]);
+        let newly_measured_rule_keys = HashSet::new();
+
+        let batch = build_batch_from_plan(
+            1,
+            &plan,
+            &sweep_cfg,
+            &space,
+            &board_weights,
+            &measured,
+            &in_flight,
+            &pending_scout_refresh,
+            &newly_measured_rule_keys,
+            &[],
+        );
+
+        let mut seen = HashSet::new();
+        for t in &batch.tasks {
+            let sk = semantic_cell_key(&t.axes, t.players, t.target);
+            assert!(seen.insert(sk.clone()), "duplicate cell_key in batch: {sk}");
+            assert!(!in_flight.contains(&sk), "batch overlapped in_flight cell {sk}");
+            assert_ne!(
+                sk, sk_scouted,
+                "pending_scout_refresh cell must NOT be promoted to Ec/Cp before surrogate scoring"
+            );
+            let bsz = block_size_for_players(t.players);
+            if let Some(ec) = t.target_n_ec
+                && ec > 0
+            {
+                assert_eq!(ec % bsz, 0, "target_n_ec={ec} not aligned to block_size={bsz}");
+            }
+            if let Some(cp) = t.target_n_cp
+                && cp > 0
+            {
+                assert_eq!(cp % bsz, 0, "target_n_cp={cp} not aligned to block_size={bsz}");
+            }
+        }
     }
 }

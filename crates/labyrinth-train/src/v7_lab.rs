@@ -1900,6 +1900,28 @@ impl RawCellAccumulator {
         }
     }
 
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        self.sym.merge(&other.sym);
+        if let Some(o_ec) = &other.ec {
+            match &mut self.ec {
+                Some(ec) => ec.merge(o_ec),
+                None => self.ec = Some(o_ec.clone()),
+            }
+        }
+        if let Some(o_cp) = &other.cp {
+            match &mut self.cp {
+                Some(cp) => cp.merge(o_cp),
+                None => self.cp = Some(o_cp.clone()),
+            }
+        }
+        if let Some(o_mix) = &other.mix {
+            match &mut self.mix {
+                Some(mix) => mix.merge(o_mix),
+                None => self.mix = Some(o_mix.clone()),
+            }
+        }
+    }
+
     pub(crate) fn effective_games(&self) -> usize {
         self.sym_games()
             .max(self.ec_games())
