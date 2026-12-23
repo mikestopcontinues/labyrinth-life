@@ -8,7 +8,8 @@ use crate::graph::{
     card_outer_portal_mask, compute_neighbor_portal_mask, get_all_board_tiles,
     get_candidate_placement_coords, get_candidate_placement_coords_unsorted, get_stealth_shortcuts,
     get_world_tile_type, has_any_path_connection_at, is_board_connectivity_valid,
-    rotate_portal_mask, step_explorer, StepOutcome,
+    neighbor_outer_portal_mask, neighbor_outer_portal_mask_with_peer, rotate_portal_mask,
+    step_explorer, StepOutcome,
 };
 use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use crate::types::{
@@ -736,20 +737,14 @@ pub(super) fn get_legal_power_actions(
                 let Some(placed) = state.board.get(&coord) else {
                     continue;
                 };
+                let nbr_mask =
+                    compute_neighbor_portal_mask(&state.board, &state.cards, coord, playmat_radius);
+                let local_mask = card_outer_portal_mask(&state.cards, placed.card_id);
                 for rotation in ALL_EDGES {
                     if rotation == placed.rotation {
                         continue;
                     }
-                    let pre_ok = has_any_path_connection_at(
-                        &state.board,
-                        &state.cards,
-                        placed.card_id,
-                        coord,
-                        rotation,
-                        None,
-                        None,
-                        playmat_radius,
-                    );
+                    let pre_ok = (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0;
                     let valid = if !pre_ok {
                         false
                     } else if touched_only {
@@ -795,22 +790,25 @@ pub(super) fn get_legal_power_actions(
                 let (mut coords, is_sky) =
                     get_candidate_placement_coords(&without, &inhabited, effective_radius);
                 sort_coords_by_explorer_proximity(state, &mut coords);
+                let local_mask = card_outer_portal_mask(&state.cards, removed_id);
                 for to in coords {
                     if to == from {
                         continue;
                     }
+                    let nbr_mask = if touched_only && !has_under {
+                        neighbor_outer_portal_mask(
+                            &state.board,
+                            &state.cards,
+                            to,
+                            Some(from),
+                            playmat_radius,
+                        )
+                    } else {
+                        0
+                    };
                     for rotation in ALL_EDGES {
                         let valid = if touched_only && !has_under {
-                            has_any_path_connection_at(
-                                &state.board,
-                                &state.cards,
-                                removed_id,
-                                to,
-                                rotation,
-                                Some(from),
-                                None,
-                                playmat_radius,
-                            )
+                            (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0
                         } else {
                             let mut nb = without.clone();
                             place_card_in_board(
@@ -858,27 +856,48 @@ pub(super) fn get_legal_power_actions(
                         let Some(pb) = state.board.get(&cb) else {
                             continue;
                         };
+                        let (base_a, links_a, len_a) = neighbor_outer_portal_mask_with_peer(
+                            &state.board,
+                            &state.cards,
+                            ca,
+                            cb,
+                            playmat_radius,
+                        );
+                        let (base_b, links_b, len_b) = neighbor_outer_portal_mask_with_peer(
+                            &state.board,
+                            &state.cards,
+                            cb,
+                            ca,
+                            playmat_radius,
+                        );
+                        let local_pb = card_outer_portal_mask(&state.cards, pb.card_id);
+                        let local_pa = card_outer_portal_mask(&state.cards, pa.card_id);
                         for rot_a in ALL_EDGES {
+                            let ma = rotate_portal_mask(local_pb, rot_a);
+                            let a_ok_base = (ma & base_a) != 0;
                             for rot_b in ALL_EDGES {
-                                let pre_ok = has_any_path_connection_at(
-                                    &state.board,
-                                    &state.cards,
-                                    pb.card_id,
-                                    ca,
-                                    rot_a,
-                                    None,
-                                    Some((cb, pa.card_id, rot_b)),
-                                    playmat_radius,
-                                ) && has_any_path_connection_at(
-                                    &state.board,
-                                    &state.cards,
-                                    pa.card_id,
-                                    cb,
-                                    rot_b,
-                                    None,
-                                    Some((ca, pb.card_id, rot_a)),
-                                    playmat_radius,
-                                );
+                                let mb = rotate_portal_mask(local_pa, rot_b);
+                                let a_ok = a_ok_base || {
+                                    let mut ok = false;
+                                    for &(ea, tb) in &links_a[..len_a] {
+                                        if ((ma >> ea) & 1) != 0 && ((mb >> tb) & 1) != 0 {
+                                            ok = true;
+                                            break;
+                                        }
+                                    }
+                                    ok
+                                };
+                                let pre_ok = a_ok
+                                    && ((mb & base_b) != 0 || {
+                                        let mut ok = false;
+                                        for &(eb, ta) in &links_b[..len_b] {
+                                            if ((mb >> eb) & 1) != 0 && ((ma >> ta) & 1) != 0 {
+                                                ok = true;
+                                                break;
+                                            }
+                                        }
+                                        ok
+                                    });
                                 let valid = if !pre_ok {
                                     false
                                 } else if touched_only {
@@ -920,19 +939,17 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Creativity => {
             let uninhabited = get_modifiable_coords(state);
+            let nbr_masks: Vec<u8> = uninhabited
+                .iter()
+                .map(|&target| {
+                    compute_neighbor_portal_mask(&state.board, &state.cards, target, playmat_radius)
+                })
+                .collect();
             'outer_creat: for &hand_card_id in &active.hand {
-                for &target in &uninhabited {
+                let local_mask = card_outer_portal_mask(&state.cards, hand_card_id);
+                for (&target, &nbr_mask) in uninhabited.iter().zip(nbr_masks.iter()) {
                     for rotation in ALL_EDGES {
-                        let pre_ok = has_any_path_connection_at(
-                            &state.board,
-                            &state.cards,
-                            hand_card_id,
-                            target,
-                            rotation,
-                            None,
-                            None,
-                            playmat_radius,
-                        );
+                        let pre_ok = (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0;
                         let valid = if !pre_ok {
                             false
                         } else if touched_only {

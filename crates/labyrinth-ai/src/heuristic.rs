@@ -3,7 +3,7 @@ use labyrinth_rules::engine::{
     apply_action, get_acting_player_index, get_legal_actions, shares_power_with_goal,
 };
 use labyrinth_rules::graph::{
-    BoardOverlay, BoardOverlay2, HexFootprint, StepOutcome, step_explorer_with_overlay2,
+    BoardOverlay, BoardOverlay2, HexFootprint, StepOutcome, step_explorer_with_overlay2_known,
 };
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_rules::types::{
@@ -73,7 +73,15 @@ pub fn measure_safe_runway_with_overlay2(
     footprint: Option<&mut HexFootprint>,
 ) -> u8 {
     let playmat_radius = state.ruleset.effective_playmat_spec();
-    measure_safe_runway_inner(state, explorer, max_steps, playmat_radius, overlay, footprint)
+    measure_safe_runway_inner(
+        state,
+        explorer,
+        max_steps,
+        playmat_radius,
+        overlay,
+        footprint,
+        false,
+    )
 }
 
 fn measure_safe_runway_inner(
@@ -83,17 +91,19 @@ fn measure_safe_runway_inner(
     playmat_radius: Option<PlaymatSpec>,
     overlay: BoardOverlay2,
     mut footprint: Option<&mut HexFootprint>,
+    coord_known_present: bool,
 ) -> u8 {
     if max_steps == 0 {
         return 0;
     }
-    match step_explorer_with_overlay2(
+    match step_explorer_with_overlay2_known(
         &state.board,
         &state.cards,
         explorer,
         playmat_radius,
         overlay,
         footprint.as_deref_mut(),
+        coord_known_present,
     ) {
         StepOutcome::DeadEnd | StepOutcome::Void => 0,
         StepOutcome::Move { next, .. } => {
@@ -104,6 +114,7 @@ fn measure_safe_runway_inner(
                 playmat_radius,
                 overlay,
                 footprint,
+                true,
             )
         }
         StepOutcome::Choice { options } => {
@@ -114,6 +125,7 @@ fn measure_safe_runway_inner(
                 playmat_radius,
                 overlay,
                 footprint.as_deref_mut(),
+                true,
             );
             let b = measure_safe_runway_inner(
                 state,
@@ -122,6 +134,7 @@ fn measure_safe_runway_inner(
                 playmat_radius,
                 overlay,
                 footprint,
+                true,
             );
             1 + a.max(b)
         }
@@ -292,14 +305,18 @@ pub fn evaluate_hijack_command_outlook(
         overlay: BoardOverlay2::None,
         board_goal_matches: None,
     };
+    let mut memo = [(0u64, 0.0f32, 0u8); 64];
     evaluate_outlook_and_runway_inner(
         state,
         &ctx,
         victim_explorer,
         steps,
         false,
-        ctx.initial_scored,
+        &ctx.initial_scored,
+        false,
+        false,
         None,
+        (steps >= 3).then_some(&mut memo),
     )
     .0
 }
@@ -354,6 +371,39 @@ pub fn evaluate_move_outlook_with_overlay(
     .0
 }
 
+/// Bijective 46-bit key packing `(explorer, steps, goal_invalidated, coord_known_present)` so
+/// stack-resident memoization inside `evaluate_outlook_and_runway_inner` has 0% collision risk!
+#[inline]
+const fn pack_outlook_key(
+    explorer: ExplorerState,
+    steps: u8,
+    goal_invalidated: bool,
+    coord_known_present: bool,
+) -> u64 {
+    let q = (explorer.pos.coord.q as u16) as u64;
+    let r = (explorer.pos.coord.r as u16) as u64;
+    let edge = explorer.pos.world_edge as u64;
+    let portal = (explorer.pos.portal as u8) as u64;
+    let facing = (explorer.facing as u8) as u64;
+    let gi = goal_invalidated as u64;
+    let kp = coord_known_present as u64;
+    // Bit 63 always 1 so valid entries never collide with empty slot sentinel `0`.
+    (1u64 << 63)
+        | q
+        | (r << 16)
+        | (edge << 32)
+        | (portal << 35)
+        | (facing << 37)
+        | ((steps as u64) << 38)
+        | (gi << 46)
+        | (kp << 47)
+}
+
+#[inline]
+const fn outlook_memo_slot(key: u64) -> usize {
+    ((key.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 58) as usize
+}
+
 /// Fused single-traversal computation returning `(outlook, safe_runway)` simultaneously with
 /// bit-for-bit parity against separate `evaluate_move_outlook` + `measure_safe_runway` calls.
 #[allow(clippy::too_many_arguments)]
@@ -377,25 +427,34 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
         overlay,
         board_goal_matches,
     );
+    let mut memo = [(0u64, 0.0f32, 0u8); 64];
+    let use_memo = footprint.is_none() && steps >= 3;
     evaluate_outlook_and_runway_inner(
         state,
         &ctx,
         explorer,
         steps,
         false,
-        ctx.initial_scored,
+        &ctx.initial_scored,
+        false,
+        false,
         footprint,
+        use_memo.then_some(&mut memo),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_outlook_and_runway_inner(
     state: &GameState,
     ctx: &OutlookCtx,
     explorer: ExplorerState,
     steps: u8,
     goal_invalidated: bool,
-    scored: HexFootprint,
+    scored: &HexFootprint,
+    scored_dirty: bool,
+    coord_known_present: bool,
     mut footprint: Option<&mut HexFootprint>,
+    mut memo: Option<&mut [(u64, f32, u8); 64]>,
 ) -> (f32, u8) {
     if steps == 0 {
         if ctx.post_move_runway_steps == 0 {
@@ -408,6 +467,7 @@ fn evaluate_outlook_and_runway_inner(
             ctx.playmat_radius,
             ctx.overlay,
             footprint,
+            coord_known_present,
         ) as f32;
         let max_r = ctx.post_move_runway_steps as f32;
         let safety_ratio = runway / max_r;
@@ -421,44 +481,57 @@ fn evaluate_outlook_and_runway_inner(
         return (safety_ratio * 1.15 + hazard_penalty, 0);
     }
 
+    let memo_key = if steps >= 2 && !scored_dirty && memo.is_some() {
+        let k = pack_outlook_key(explorer, steps, goal_invalidated, coord_known_present);
+        if let Some(table) = memo.as_deref() {
+            let entry = table[outlook_memo_slot(k)];
+            if entry.0 == k {
+                return (entry.1, entry.2);
+            }
+        }
+        k
+    } else {
+        0
+    };
+
     let player = &state.players[ctx.player_id as usize];
-    let eval_entered = |c_opt: Option<HexCoord>, cur_scored: &mut HexFootprint| -> f32 {
+    let eval_entered = |c_opt: Option<HexCoord>| -> (f32, Option<HexCoord>) {
         let Some(c) = c_opt else {
-            return 0.0;
+            return (0.0, None);
         };
         let Some((cid, _)) = ctx.overlay.resolve(&state.board, c) else {
-            return 0.0;
+            return (0.0, None);
         };
         if goal_invalidated {
-            if ctx.fresh_hex && cur_scored.contains(c) {
-                0.7647 * ctx.mismatch_pts
+            if ctx.fresh_hex && scored.contains(c) {
+                (0.7647 * ctx.mismatch_pts, None)
             } else {
-                0.2353 * ctx.match_pts + 0.7647 * ctx.mismatch_pts
+                (0.2353 * ctx.match_pts + 0.7647 * ctx.mismatch_pts, None)
             }
         } else if shares_power_with_goal(state, player, cid) {
-            if ctx.fresh_hex && cur_scored.contains(c) {
-                0.0
+            if ctx.fresh_hex && scored.contains(c) {
+                (0.0, None)
+            } else if ctx.fresh_hex {
+                (ctx.match_pts, Some(c))
             } else {
-                if ctx.fresh_hex {
-                    cur_scored.record(c);
-                }
-                ctx.match_pts
+                (ctx.match_pts, None)
             }
         } else {
-            ctx.mismatch_pts
+            (ctx.mismatch_pts, None)
         }
     };
     let flipped = ExplorerState {
         pos: explorer.pos,
         facing: explorer.facing.flip(),
     };
-    match step_explorer_with_overlay2(
+    let res = match step_explorer_with_overlay2_known(
         &state.board,
         &state.cards,
         explorer,
         ctx.playmat_radius,
         ctx.overlay,
         footprint.as_deref_mut(),
+        coord_known_present,
     ) {
         StepOutcome::DeadEnd => {
             let rem = if ctx.ricochet_wall && steps > 1 {
@@ -473,7 +546,10 @@ fn evaluate_outlook_and_runway_inner(
                 rem,
                 goal_invalidated,
                 scored,
+                scored_dirty,
+                true,
                 footprint,
+                memo.as_deref_mut(),
             );
             let tempo_pen = if ctx.ricochet_wall {
                 0.0
@@ -516,7 +592,10 @@ fn evaluate_outlook_and_runway_inner(
                 rem,
                 next_invalid,
                 scored,
+                scored_dirty,
+                coord_known_present,
                 footprint,
+                memo.as_deref_mut(),
             );
             let tempo_pen = if ctx.ricochet_void {
                 0.0
@@ -529,17 +608,36 @@ fn evaluate_outlook_and_runway_inner(
             next,
             entered_coord,
         } => {
-            let mut next_scored = scored;
-            let gain = eval_entered(entered_coord, &mut next_scored);
-            let (sub_out, sub_rw) = evaluate_outlook_and_runway_inner(
-                state,
-                ctx,
-                next,
-                steps - 1,
-                goal_invalidated,
-                next_scored,
-                footprint,
-            );
+            let (gain, newly_scored) = eval_entered(entered_coord);
+            let (sub_out, sub_rw) = if let Some(sc) = newly_scored {
+                let mut next_scored = *scored;
+                next_scored.record(sc);
+                evaluate_outlook_and_runway_inner(
+                    state,
+                    ctx,
+                    next,
+                    steps - 1,
+                    goal_invalidated,
+                    &next_scored,
+                    true,
+                    true,
+                    footprint,
+                    memo.as_deref_mut(),
+                )
+            } else {
+                evaluate_outlook_and_runway_inner(
+                    state,
+                    ctx,
+                    next,
+                    steps - 1,
+                    goal_invalidated,
+                    scored,
+                    scored_dirty,
+                    true,
+                    footprint,
+                    memo.as_deref_mut(),
+                )
+            };
             (gain + sub_out, 1 + sub_rw)
         }
         StepOutcome::Choice { options } => {
@@ -550,17 +648,36 @@ fn evaluate_outlook_and_runway_inner(
             };
             let mut best_rw = 0u8;
             for opt in options {
-                let mut next_scored = scored;
-                let gain = eval_entered(opt.entered_coord, &mut next_scored);
-                let (sub_out, sub_rw) = evaluate_outlook_and_runway_inner(
-                    state,
-                    ctx,
-                    opt.next,
-                    steps - 1,
-                    goal_invalidated,
-                    next_scored,
-                    footprint.as_deref_mut(),
-                );
+                let (gain, newly_scored) = eval_entered(opt.entered_coord);
+                let (sub_out, sub_rw) = if let Some(sc) = newly_scored {
+                    let mut next_scored = *scored;
+                    next_scored.record(sc);
+                    evaluate_outlook_and_runway_inner(
+                        state,
+                        ctx,
+                        opt.next,
+                        steps - 1,
+                        goal_invalidated,
+                        &next_scored,
+                        true,
+                        true,
+                        footprint.as_deref_mut(),
+                        memo.as_deref_mut(),
+                    )
+                } else {
+                    evaluate_outlook_and_runway_inner(
+                        state,
+                        ctx,
+                        opt.next,
+                        steps - 1,
+                        goal_invalidated,
+                        scored,
+                        scored_dirty,
+                        true,
+                        footprint.as_deref_mut(),
+                        memo.as_deref_mut(),
+                    )
+                };
                 let total = gain + sub_out;
                 if (ctx.maximize && total > best_out) || (!ctx.maximize && total < best_out) {
                     best_out = total;
@@ -571,7 +688,13 @@ fn evaluate_outlook_and_runway_inner(
             }
             (best_out, 1 + best_rw)
         }
+    };
+    if memo_key != 0
+        && let Some(table) = memo
+    {
+        table[outlook_memo_slot(memo_key)] = (memo_key, res.0, res.1);
     }
+    res
 }
 
 pub fn count_board_matches_for_card(state: &GameState, goal_card_id: labyrinth_deck::CardId) -> u32 {

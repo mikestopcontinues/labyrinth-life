@@ -257,7 +257,28 @@ pub fn step_explorer_with_overlay2(
     explorer: ExplorerState,
     playmat_radius: Option<PlaymatSpec>,
     overlay: BoardOverlay2,
+    footprint: Option<&mut HexFootprint>,
+) -> StepOutcome {
+    step_explorer_with_overlay2_known(
+        board,
+        cards,
+        explorer,
+        playmat_radius,
+        overlay,
+        footprint,
+        false,
+    )
+}
+
+#[inline]
+pub fn step_explorer_with_overlay2_known(
+    board: &BoardMap,
+    cards: &[CardDef],
+    explorer: ExplorerState,
+    playmat_radius: Option<PlaymatSpec>,
+    overlay: BoardOverlay2,
     mut footprint: Option<&mut HexFootprint>,
+    coord_known_present: bool,
 ) -> StepOutcome {
     let pos = explorer.pos;
     if let Some(fp) = footprint.as_deref_mut() {
@@ -265,8 +286,9 @@ pub fn step_explorer_with_overlay2(
     }
 
     if explorer.facing == Facing::Out {
-        // On Facing::Out, current card's tile_type is never needed — only verify pos.coord exists!
-        if overlay.resolve(board, pos.coord).is_none() {
+        // On Facing::Out, current card's tile_type is never needed — only verify pos.coord exists
+        // when not already guaranteed present by the immediately preceding step!
+        if !coord_known_present && overlay.resolve(board, pos.coord).is_none() {
             return StepOutcome::Void;
         }
         match pos.portal {
@@ -325,55 +347,53 @@ pub fn step_explorer_with_overlay2(
         };
         let tile_type = cards[(card_id as usize) - 1].tiles
             [world_to_local_edge(pos.world_edge, rotation) as usize];
-        let mut others = [Portal::Outer; 2];
-        let mut count = 0usize;
-        for &p in tile_type.portals() {
-            if p != pos.portal {
-                others[count] = p;
-                count += 1;
-            }
-        }
-        match count {
-            1 => StepOutcome::Move {
-                next: ExplorerState {
-                    pos: TilePos {
-                        coord: pos.coord,
-                        world_edge: pos.world_edge,
-                        portal: others[0],
-                    },
-                    facing: Facing::Out,
+        let mk_move = |p: Portal| StepOutcome::Move {
+            next: ExplorerState {
+                pos: TilePos {
+                    coord: pos.coord,
+                    world_edge: pos.world_edge,
+                    portal: p,
                 },
-                entered_coord: None,
+                facing: Facing::Out,
             },
-            2 => StepOutcome::Choice {
-                options: [
-                    StepOption {
-                        branch: others[0],
-                        next: ExplorerState {
-                            pos: TilePos {
-                                coord: pos.coord,
-                                world_edge: pos.world_edge,
-                                portal: others[0],
-                            },
-                            facing: Facing::Out,
+            entered_coord: None,
+        };
+        let mk_choice = |p0: Portal, p1: Portal| StepOutcome::Choice {
+            options: [
+                StepOption {
+                    branch: p0,
+                    next: ExplorerState {
+                        pos: TilePos {
+                            coord: pos.coord,
+                            world_edge: pos.world_edge,
+                            portal: p0,
                         },
-                        entered_coord: None,
+                        facing: Facing::Out,
                     },
-                    StepOption {
-                        branch: others[1],
-                        next: ExplorerState {
-                            pos: TilePos {
-                                coord: pos.coord,
-                                world_edge: pos.world_edge,
-                                portal: others[1],
-                            },
-                            facing: Facing::Out,
+                    entered_coord: None,
+                },
+                StepOption {
+                    branch: p1,
+                    next: ExplorerState {
+                        pos: TilePos {
+                            coord: pos.coord,
+                            world_edge: pos.world_edge,
+                            portal: p1,
                         },
-                        entered_coord: None,
+                        facing: Facing::Out,
                     },
-                ],
-            },
-            _ => StepOutcome::DeadEnd,
+                    entered_coord: None,
+                },
+            ],
+        };
+        match (tile_type, pos.portal) {
+            (TileType::Loop, Portal::Ccw) | (TileType::East, Portal::Outer) => mk_move(Portal::Cw),
+            (TileType::Loop, Portal::Cw) | (TileType::West, Portal::Outer) => mk_move(Portal::Ccw),
+            (TileType::West, Portal::Ccw) | (TileType::East, Portal::Cw) => mk_move(Portal::Outer),
+            (TileType::Fork | TileType::Loop, Portal::Outer) => mk_choice(Portal::Ccw, Portal::Cw),
+            (TileType::Fork | TileType::East, Portal::Ccw) => mk_choice(Portal::Outer, Portal::Cw),
+            (TileType::Fork | TileType::West, Portal::Cw) => mk_choice(Portal::Outer, Portal::Ccw),
+            (TileType::Wall, Portal::Outer | Portal::Ccw | Portal::Cw) => StepOutcome::DeadEnd,
         }
     }
 }
@@ -472,6 +492,69 @@ pub fn card_outer_portal_mask(cards: &[CardDef], card_id: CardId) -> u8 {
 #[inline]
 pub const fn rotate_portal_mask(local_mask: u8, rotation: EdgeIdx) -> u8 {
     ((local_mask << rotation) | (local_mask >> (6 - rotation))) & 0x3F
+}
+
+/// 6-bit world-edge mask of neighbors around `coord` (excluding `excluded`) that expose an outer
+/// portal facing back into `coord`.
+#[inline]
+#[must_use]
+pub fn neighbor_outer_portal_mask(
+    board: &BoardMap,
+    cards: &[CardDef],
+    coord: HexCoord,
+    excluded: Option<HexCoord>,
+    playmat_radius: Option<PlaymatSpec>,
+) -> u8 {
+    let mut mask = 0u8;
+    for edge in ALL_EDGES {
+        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat_radius);
+        if excluded == Some(n_coord) {
+            continue;
+        }
+        let Some(n) = board.get(&n_coord) else {
+            continue;
+        };
+        if cards[(n.card_id as usize) - 1].tiles[world_to_local_edge(target_edge, n.rotation) as usize]
+            .has_outer_portal()
+        {
+            mask |= 1u8 << edge;
+        }
+    }
+    mask
+}
+
+/// Returns `(base_mask_excluding_other, [(world_edge_on_coord, target_edge_on_other); len])` so
+/// `Power::Deviance` can check all 36 `(rot_a, rot_b)` swaps in O(1) bitwise ops without
+/// repeating 432 `board.get` lookups per hex pair!
+#[inline]
+#[must_use]
+pub fn neighbor_outer_portal_mask_with_peer(
+    board: &BoardMap,
+    cards: &[CardDef],
+    coord: HexCoord,
+    peer: HexCoord,
+    playmat_radius: Option<PlaymatSpec>,
+) -> (u8, [(EdgeIdx, EdgeIdx); 6], usize) {
+    let mut base_mask = 0u8;
+    let mut peer_links = [(0u8, 0u8); 6];
+    let mut link_len = 0usize;
+    for edge in ALL_EDGES {
+        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat_radius);
+        if n_coord == peer {
+            peer_links[link_len] = (edge, target_edge);
+            link_len += 1;
+            continue;
+        }
+        let Some(n) = board.get(&n_coord) else {
+            continue;
+        };
+        if cards[(n.card_id as usize) - 1].tiles[world_to_local_edge(target_edge, n.rotation) as usize]
+            .has_outer_portal()
+        {
+            base_mask |= 1u8 << edge;
+        }
+    }
+    (base_mask, peer_links, link_len)
 }
 
 /// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.
