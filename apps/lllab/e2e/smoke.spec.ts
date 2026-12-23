@@ -438,6 +438,9 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
   const key =
     'playmat-18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack4||reshuffle|5|optional|exclude-turn-start|crossroads3|opt';
   await page.goto(`/tuner?key=${encodeURIComponent(key)}`);
+  await expect(page.getByRole('button', { name: /Board playmat-18/ })).toBeVisible({
+    timeout: 15_000,
+  });
 
   const gpuButtons = page.getByRole('button', { name: 'Test on GPU (16g)' });
   await expect(gpuButtons).toHaveCount(5, { timeout: 15_000 });
