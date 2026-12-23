@@ -189,6 +189,10 @@ pub struct BggCqrModelV3 {
     pub residual_gbdt_weight: f64,
     pub cqr_pad80_pts: f64,
     pub cqr_pad90_pts: f64,
+    pub cqr_pad_lo10_pts: f64,
+    pub cqr_pad_hi90_pts: f64,
+    pub cqr_pad_lo05_pts: f64,
+    pub cqr_pad_hi95_pts: f64,
     pub selected_tags: Vec<String>,
     pub voter_arrival_heads: Vec<SerializedRidgeWeights>,
     pub within_game_review_model: WithinGameReviewModel,
@@ -201,6 +205,17 @@ pub struct BggCqrModelV3 {
     pub residual_q95_head: SerializedResidualQuantileHead,
     pub full_stddev_ridge: SerializedRidgeWeights,
     pub full_churn_ridge: SerializedRidgeWeights,
+}
+
+impl BggCqrModelV3 {
+    /// Exact fingerprint matching `computeCqrModelFingerprint` in `apps/lllab/src/lib/server/cqrRuntimeScorer.ts`.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "{}@{}:{}:{}",
+            self.feature_spec_hash, self.generated_at, self.cqr_pad_lo10_pts, self.cqr_pad_hi90_pts
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -353,11 +368,125 @@ pub fn compute_feature_spec_hash(selected_tags: &[String]) -> String {
     format!("{h1:08x}{h2:08x}")
 }
 
+fn walk_gbdt_subtree(
+    ens: &FlatGbdtEnsemble,
+    label: &str,
+    tree_idx: usize,
+    root: usize,
+    idx: usize,
+    end_limit: usize,
+    monotone: Option<&[i8]>,
+) -> Result<(usize, f64, f64)> {
+    if idx < root || idx >= end_limit {
+        bail!("CQR v3 {label} tree {tree_idx} escaped partition at node {idx}");
+    }
+    let f = ens.node_feature[idx];
+    if f == -1 {
+        let v = ens.node_val[idx];
+        return Ok((idx + 1, v, v));
+    }
+    let r_ptr = ens.node_right[idx];
+    if r_ptr <= idx + 1 || r_ptr >= end_limit {
+        bail!(
+            "CQR v3 {label} tree {tree_idx} node {idx} right pointer {r_ptr} violates preorder partition"
+        );
+    }
+    let (left_next, left_min, left_max) =
+        walk_gbdt_subtree(ens, label, tree_idx, root, idx + 1, r_ptr, monotone)?;
+    if left_next != r_ptr {
+        bail!(
+            "CQR v3 {label} tree {tree_idx} left subtree ended at {left_next} != right pointer {r_ptr}"
+        );
+    }
+    let (right_next, right_min, right_max) =
+        walk_gbdt_subtree(ens, label, tree_idx, root, r_ptr, end_limit, monotone)?;
+    if let Some(mc_slice) = monotone {
+        let mc = mc_slice.get(f as usize).copied().unwrap_or(0);
+        if mc == 1 && left_max > right_min + 1e-6 {
+            bail!(
+                "CQR v3 {label} tree {tree_idx} node {idx} violates +1 monotonicity on feature {f} ({left_max} > {right_min})"
+            );
+        }
+        if mc == -1 && left_min < right_max - 1e-6 {
+            bail!(
+                "CQR v3 {label} tree {tree_idx} node {idx} violates -1 monotonicity on feature {f} ({left_min} < {right_max})"
+            );
+        }
+    }
+    Ok((right_next, left_min.min(right_min), left_max.max(right_max)))
+}
+
+fn validate_flat_gbdt_block(
+    ens: &FlatGbdtEnsemble,
+    max_feat: usize,
+    label: &str,
+    monotone_constraints: Option<&[i8]>,
+) -> Result<()> {
+    if !ens.learning_rate.is_finite() || ens.learning_rate < 0.0 {
+        bail!("CQR v3 {label} has invalid learningRate");
+    }
+    let n_bags = ens.base_values.len();
+    if n_bags < 1 {
+        bail!("CQR v3 {label} must have at least 1 bag");
+    }
+    if ens.bag_tree_offsets.len() != n_bags + 1 {
+        bail!("CQR v3 {label} bagTreeOffsets length mismatch");
+    }
+    let n_trees = ens.tree_roots.len();
+    if ens.bag_tree_offsets[0] != 0 || ens.bag_tree_offsets[n_bags] != n_trees {
+        bail!("CQR v3 {label} bagTreeOffsets must span [0, {n_trees}]");
+    }
+    let n_nodes = ens.node_feature.len();
+    if n_nodes < 1 || ens.node_right.len() != n_nodes || ens.node_val.len() != n_nodes {
+        bail!("CQR v3 {label} parallel node arrays are empty or differ in length");
+    }
+    for i in 0..n_nodes {
+        let f = ens.node_feature[i];
+        let val = ens.node_val[i];
+        if !val.is_finite() {
+            bail!("CQR v3 {label} node {i} has non-finite value");
+        }
+        if f < -1 || (f >= 0 && (f as usize) >= max_feat) {
+            bail!("CQR v3 {label} node {i} has out-of-range featureIdx {f}");
+        }
+        if f >= 0 {
+            let r = ens.node_right[i];
+            if i + 1 >= n_nodes || r <= i + 1 || r >= n_nodes {
+                bail!("CQR v3 {label} node {i} has invalid right child {r}");
+            }
+        }
+    }
+
+    for t in 0..n_trees {
+        let root = ens.tree_roots[t];
+        let tree_limit = if t + 1 < n_trees {
+            ens.tree_roots[t + 1]
+        } else {
+            n_nodes
+        };
+        if root >= n_nodes || tree_limit <= root || tree_limit > n_nodes {
+            bail!("CQR v3 {label} tree {t} has invalid root {root} or bound {tree_limit}");
+        }
+        let _ = walk_gbdt_subtree(ens, label, t, root, root, tree_limit, monotone_constraints)?;
+    }
+    Ok(())
+}
+
 pub fn parse_and_validate_cqr_model_v3(raw_json: &str) -> Result<BggCqrModelV3> {
     let model: BggCqrModelV3 =
         serde_json::from_str(raw_json).context("parse BGG CQR v3 runtime model JSON")?;
     if model.version != 3 {
         bail!("expected CQR runtime model version 3, got {}", model.version);
+    }
+    for (pad_name, pad_val) in [
+        ("cqrPadLo10Pts", model.cqr_pad_lo10_pts),
+        ("cqrPadHi90Pts", model.cqr_pad_hi90_pts),
+        ("cqrPadLo05Pts", model.cqr_pad_lo05_pts),
+        ("cqrPadHi95Pts", model.cqr_pad_hi95_pts),
+    ] {
+        if !pad_val.is_finite() {
+            bail!("CQR v3 {pad_name} must be finite");
+        }
     }
     let expected_hash = compute_feature_spec_hash(&model.selected_tags);
     if model.feature_spec_hash != expected_hash {
@@ -399,31 +528,26 @@ pub fn parse_and_validate_cqr_model_v3(raw_json: &str) -> Result<BggCqrModelV3> 
         }
     }
     let tree_dim = 1 + DENSE_FEATURE_SPECS.len() + 6;
-    let ensembles = [
+    let mut main_monotone = Vec::with_capacity(tree_dim);
+    main_monotone.push(1i8);
+    for &(_, sign) in &DENSE_FEATURE_SPECS {
+        main_monotone.push(sign);
+    }
+    main_monotone.extend_from_slice(&[0i8; 6]);
+    validate_flat_gbdt_block(
         &model.full_residual_gbdt,
-        &model.residual_q05_head.gbdt_ensemble,
-        &model.residual_q10_head.gbdt_ensemble,
-        &model.residual_q50_head.gbdt_ensemble,
-        &model.residual_q90_head.gbdt_ensemble,
-        &model.residual_q95_head.gbdt_ensemble,
-    ];
-    for ens in ensembles {
-        let n = ens.node_feature.len();
-        if ens.node_right.len() != n || ens.node_val.len() != n {
-            bail!("CQR v3 FlatGbdtEnsemble parallel node arrays differ in length");
-        }
-        for i in 0..n {
-            let f = ens.node_feature[i];
-            if f < -1 || (f >= 0 && (f as usize) >= tree_dim) {
-                bail!("CQR v3 FlatGbdtEnsemble node {i} has out-of-range featureIdx {f}");
-            }
-            if f >= 0 {
-                let r = ens.node_right[i];
-                if i + 1 >= n || r <= i || r >= n {
-                    bail!("CQR v3 FlatGbdtEnsemble node {i} has invalid right child {r}");
-                }
-            }
-        }
+        1 + DENSE_FEATURE_SPECS.len(),
+        "fullResidualGbdt",
+        Some(&main_monotone),
+    )?;
+    for (ens, label) in [
+        (&model.residual_q05_head.gbdt_ensemble, "residualQ05Head.gbdtEnsemble"),
+        (&model.residual_q10_head.gbdt_ensemble, "residualQ10Head.gbdtEnsemble"),
+        (&model.residual_q50_head.gbdt_ensemble, "residualQ50Head.gbdtEnsemble"),
+        (&model.residual_q90_head.gbdt_ensemble, "residualQ90Head.gbdtEnsemble"),
+        (&model.residual_q95_head.gbdt_ensemble, "residualQ95Head.gbdtEnsemble"),
+    ] {
+        validate_flat_gbdt_block(ens, tree_dim, label, None)?;
     }
     Ok(model)
 }
@@ -735,11 +859,10 @@ fn project_ruleset_internal(
     };
 
     let sec_per_turn_4p: f64 = base_sec_4p + steps_sec + if infinite_playmat { -2.0 } else { 0.0 };
-    let est_turns_4p = match audience.play_time_min {
-        Some(pt) if pt > 0.0 => clamp((pt * 60.0) / sec_per_turn_4p.max(24.0), 10.0, 160.0),
-        _ => ai.turns * 0.93,
-    };
-    let play_time_minutes = clamp((est_turns_4p * sec_per_turn_4p) / 60.0, 10.0, 120.0).round();
+    // Anchor playtime strictly to simulated `ai.turns` (never legacy rounded `audience.playTimeMin`,
+    // which would algebraically cancel `sec_per_turn_4p` and invert `move_steps` turn-drag penalties).
+    let est_turns_4p = clamp(ai.turns * 0.93, 10.0, 160.0);
+    let play_time_minutes = js_round(clamp((est_turns_4p * sec_per_turn_4p) / 60.0, 10.0, 120.0));
     let brisk_pacing = round4(clamp01(
         1.0 - (play_time_minutes - 22.0).max(0.0) / 68.0 - 0.22 * dead_turn_excess,
     ));
@@ -845,12 +968,55 @@ fn project_ruleset_internal(
         0.95,
     );
 
+    // Derive teach time & unprinted exception load purely from all 16 normalized v10 axes
+    // (never masked by legacy `audience.teachMin` edit-distance approximations).
+    let computed_teach_min = (4.64
+        + turn_teach
+        + board_teach
+        + hm_teach
+        + if know_how_mode == "remove-and-draw" {
+            0.28
+        } else {
+            0.0
+        }
+        + match axes.sanctuary_slot.as_str() {
+            "know-how" => 0.18,
+            "deviance" => 0.14,
+            _ => 0.0,
+        }
+        + cmd_teach
+        + luck_teach
+        + power_teach
+        + fresh_teach
+        + swap_teach
+        + deck_teach
+        + 0.16 * (neg_channels - 2.0).max(0.0))
+    .max(2.5);
+    let teach_extra = (computed_teach_min - 4.64).max(0.0);
+
+    let excess_live_void_ratio = clamp(excess_live_void_per_100t / 1.0, 0.0, 1.8);
+    let unprinted_legib_tax = if know_how_mode == "remove-and-draw" {
+        0.032
+    } else {
+        0.0
+    } + hm_legib_tax
+        + fresh_clutter
+        + swap_legib_tax;
+    let unprinted_hesit_tax = if know_how_mode == "remove-and-draw" {
+        0.016
+    } else {
+        0.0
+    } + if neg_channels >= 3.0 { 0.024 } else { 0.0 }
+        + 0.6 * fresh_clutter;
+
     let weight = round4(clamp(
         1.5 + 0.025 * 16.0
-            + if is_choice { 0.13 } else { 0.0 }
-            + if has_sanctuary { 0.04 } else { 0.0 }
-            + 0.03 * neg_channels.min(2.0)
-            + if infinite_playmat { 0.02 } else { 0.0 },
+            + if is_choice { 0.11 } else { 0.0 }
+            + if has_sanctuary { 0.03 } else { 0.0 }
+            + 0.025 * neg_channels.min(2.0)
+            + if infinite_playmat { 0.02 } else { 0.0 }
+            + 0.08 * teach_extra
+            + 0.35 * unprinted_legib_tax,
         1.2,
         3.2,
     ));
@@ -882,49 +1048,6 @@ fn project_ruleset_internal(
         0.08,
         0.98,
     ));
-
-    let computed_teach_min = (4.64
-        + turn_teach
-        + board_teach
-        + hm_teach
-        + if know_how_mode == "remove-and-draw" {
-            0.28
-        } else {
-            0.0
-        }
-        + match axes.sanctuary_slot.as_str() {
-            "know-how" => 0.18,
-            "deviance" => 0.14,
-            _ => 0.0,
-        }
-        + cmd_teach
-        + luck_teach
-        + power_teach
-        + fresh_teach
-        + swap_teach
-        + deck_teach
-        + 0.16 * (neg_channels - 2.0).max(0.0))
-    .max(2.5);
-    let effective_teach_min = match audience.teach_min {
-        Some(tm) if tm > 0.0 => tm.max(computed_teach_min),
-        _ => computed_teach_min,
-    };
-    let teach_extra = (effective_teach_min - 4.64).max(0.0);
-
-    let excess_live_void_ratio = clamp(excess_live_void_per_100t / 1.0, 0.0, 1.8);
-    let unprinted_legib_tax = if know_how_mode == "remove-and-draw" {
-        0.032
-    } else {
-        0.0
-    } + hm_legib_tax
-        + fresh_clutter
-        + swap_legib_tax;
-    let unprinted_hesit_tax = if know_how_mode == "remove-and-draw" {
-        0.016
-    } else {
-        0.0
-    } + if neg_channels >= 3.0 { 0.024 } else { 0.0 }
-        + 0.6 * fresh_clutter;
 
     let stall_ap_lockout_risk = round4(clamp(
         0.04 + 0.55 * mean_dl
@@ -1225,10 +1348,11 @@ pub fn evaluate_cqr_ruleset_with_debug(
     let mean_bgg = catalog_bgg + exec_delta;
     let median_bgg = q50_base + exec_delta;
 
-    let ep_lo80 = catalog_bgg + r10 - model.cqr_pad80_pts + exec_delta;
-    let ep_hi80 = catalog_bgg + r90 + model.cqr_pad80_pts + exec_delta;
-    let ep_lo90 = catalog_bgg + r05 - model.cqr_pad90_pts + exec_delta;
-    let ep_hi90 = catalog_bgg + r95 + model.cqr_pad90_pts + exec_delta;
+    // Per-tail one-sided signed conformal calibration (`P(Y < ep_lo80) ~= 0.10`, `P(Y > ep_hi80) ~= 0.10`)
+    let ep_lo80 = catalog_bgg + r10 - model.cqr_pad_lo10_pts + exec_delta;
+    let ep_hi80 = catalog_bgg + r90 + model.cqr_pad_hi90_pts + exec_delta;
+    let ep_lo90 = catalog_bgg + r05 - model.cqr_pad_lo05_pts + exec_delta;
+    let ep_hi90 = catalog_bgg + r95 + model.cqr_pad_hi95_pts + exec_delta;
 
     let mut extra_var = 0.0;
     if let Some(u) = unc {
@@ -1596,5 +1720,16 @@ mod tests {
             assert!((out.prob_bgg785 - c.expected.prob_bgg785).abs() <= 1e-3);
             assert!((out.bgg_norm_100 - c.expected.bgg_norm100).abs() <= 1e-2);
         }
+        assert_eq!(
+            model.fingerprint(),
+            format!(
+                "{}@{}:{}:{}",
+                model.feature_spec_hash,
+                model.generated_at,
+                model.cqr_pad_lo10_pts,
+                model.cqr_pad_hi90_pts
+            )
+        );
+        assert!(model.fingerprint().contains('@'));
     }
 }

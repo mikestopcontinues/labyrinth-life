@@ -3087,7 +3087,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
         *batches_since_ckpt += 1;
         let canonical_meta_cfg = space.canonical_sweep_config_for_meta();
-        let meta_entries: Vec<(&str, String)> = vec![
+        let mut meta_entries: Vec<(&str, String)> = vec![
             ("schemaVersion", "3".to_owned()),
             ("epoch", "v9-bayesian".to_owned()),
             ("model", cfg.model_label.clone()),
@@ -3109,6 +3109,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             ("bggGradByPJson", serde_json::to_string(bgg_grad_by_p)?),
             ("cohortIdsJson", serde_json::to_string(cohort_ids)?),
         ];
+        if let Some(model) = cqr_model {
+            meta_entries.push(("cqrModelFingerprint", model.fingerprint()));
+        }
 
         // Build `target_curves` SQLite rows for Top-250 configs per active board + Top-400 multi-target configs
         let mut curve_persist_set: HashSet<usize> = HashSet::new();
