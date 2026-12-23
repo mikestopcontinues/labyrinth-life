@@ -257,12 +257,11 @@ fn apply_power_action_inner(
             if state.players[a_idx].explorer.is_none() {
                 return Err(EngineError::IllegalTarget("no explorer"));
             }
-            state.phase = GamePhase::Move(ActiveMoveContext {
-                target_player_id: state.active_player_index,
-                controller_player_id: state.active_player_index,
-                steps_remaining: state.ruleset.gusto_steps,
-                after_move: AfterMove::FinishPower { is_greed_bonus },
-            });
+            super::scoring::start_move_for_active_steps(
+                state,
+                state.ruleset.gusto_steps,
+                AfterMove::FinishPower { is_greed_bonus },
+            );
             Ok(())
         }
         Power::Command => {

@@ -299,7 +299,14 @@ pub(crate) fn build_v7_lab_row(
         .map(|&w| (w - fair).abs())
         .fold(0.0f32, f32::max);
     let sym_n = if r_sym.games > 0 { r_sym.games } else { games };
-    let null_seat_se = (fair * (1.0 - fair) / (sym_n.max(1) as f32)).sqrt();
+    let seat_ev_mult = match players {
+        2 => 1.00f32,
+        3 => 1.25,
+        4 => 1.40,
+        5 => 1.50,
+        _ => 1.60,
+    };
+    let null_seat_se = (fair * (1.0 - fair) / (sym_n.max(1) as f32)).sqrt() * seat_ev_mult;
     let shrunk_seat_skew = (max_seat_skew - null_seat_se).max(0.0);
 
     // 16-Power health metrics
@@ -331,7 +338,7 @@ pub(crate) fn build_v7_lab_row(
     let power_bt_spread = compute_power_bt_spread(&r_sym.power_pair_wins);
 
     let rpp = r_sym.avg_turns / (players as f32);
-    let sd_plus_draw = r_sym.sd_rate + r_sym.draw_rate;
+    let sd_plus_draw = (r_sym.sd_rate + r_sym.draw_rate).min(1.0);
 
     // 4-Pillar Pareto Scores (each 0..100, transparent and un-conflated!)
     // Pillar 1: Skill & Tactical Discovery (player-count tapered saturating ramps so 4P–6P never drift toward chess!)
@@ -954,6 +961,8 @@ pub(crate) fn count_rules_weight(a: &V7Axes) -> u8 {
     }
     if a.command != "canon5" { w += 1; }
     if a.deck_exhaustion == "no-reshuffle-sd" { w += 1; }
+    if !a.move_steps.is_empty() && a.move_steps != "5" { w += 1; }
+    if a.power_use == "optional" { w += 1; }
     if !a.fresh_hex.is_empty() && a.fresh_hex != "off" { w += 1; }
     if a.void_rule == "optional-swap" && !a.goal_swap.is_empty() && a.goal_swap != "blind-top" {
         w += 1;

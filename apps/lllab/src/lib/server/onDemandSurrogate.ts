@@ -67,6 +67,7 @@ export interface FeaturePlanSpec {
   readonly targetMax?: number;
   readonly targetRbfKnots?: readonly number[];
   readonly targetRbfLengthScale?: number;
+  readonly targetRbfInZSpace?: boolean;
   readonly interactions: readonly FeatureInteractionSpec[];
   readonly targetSlopeInteractions?: readonly TargetSlopeInteractionSpec[];
 }
@@ -348,8 +349,9 @@ export function evalFeatureSparseForCell(
   const knots = spec.targetRbfKnots ?? [];
   const lengthScale =
     spec.targetRbfLengthScale && spec.targetRbfLengthScale > 0 ? spec.targetRbfLengthScale : 4.0;
+  const rbfArg = spec.targetRbfInZSpace ? zp : targetP;
   for (let i = 0; i < knots.length; i++) {
-    const d = (targetP - knots[i]!) / lengthScale;
+    const d = (rbfArg - knots[i]!) / lengthScale;
     const rbf = Math.exp(-0.5 * d * d);
     if (rbf > 1e-9) {
       idxArr.push(col + i);
@@ -577,7 +579,7 @@ function hazardPenalties(hazards: string): { mp: number; de: number; vp: number 
     case 'zero-stakes':
       return { mp: 0, de: 0, vp: 0 };
     default:
-      return { mp: 0, de: -1, vp: -1 };
+      return { mp: -1, de: -1, vp: 0 };
   }
 }
 
@@ -723,6 +725,8 @@ export function parseConfigKey(
       : 0) +
     (command !== 'canon5' ? 1 : 0) +
     (deck_exhaustion === 'no-reshuffle-sd' ? 1 : 0) +
+    (move_steps !== '5' ? 1 : 0) +
+    (power_use === 'optional' ? 1 : 0) +
     (fresh_hex !== 'off' ? 1 : 0) +
     (void_rule === 'optional-swap' && goal_swap !== 'blind-top' ? 1 : 0);
 
@@ -1037,17 +1041,11 @@ function predictPoll(
     const secPerTurn = baseSecPerTurn + Math.max(0, pCount - 3) * 1.8;
     const min = Math.round(clamp((m.turns * secPerTurn * 1.25) / 60, 10, 120));
     const waitSec = Math.round((pCount - 1) * secPerTurn);
-    const baselineChance = 1 / pCount;
-    const estWinRate = clamp(
-      baselineChance + 0.5 * (m.exp_minus_clb + m.clb_minus_pol) * 0.55,
-      baselineChance,
-      0.95,
-    );
-    const skillLift = clamp((estWinRate - baselineChance) / (1 - baselineChance), 0, 1);
+    const skillLift = clamp(0.5 * m.exp_minus_clb + 0.5 * m.clb_minus_pol, 0, 1);
 
     const downtimePenalty = clamp((waitSec - 125) / 110, 0, 1);
     const durationPenalty = clamp((min - 45) / 40, 0, 1);
-    const sdDeadlockPenalty = clamp(1.8 * m.sd_plus_draw, 0, 1);
+    const sdDeadlockPenalty = clamp(1.92 * m.sd_plus_draw, 0, 1);
     const twoPlayerSolitaireTax = pCount === 2 ? 0.11 : 0;
     const crowdChaosTax = pCount >= 5 ? 0.12 * (pCount - 4) * (isActiveCmd ? 1.25 : 0.85) : 0;
 
@@ -1099,7 +1097,7 @@ function predictPoll(
   const sweetMaxP =
     poll
       .filter((r) => r.verdict === 'best' || r.verdict === 'recommended')
-      .reduce((mx, r) => Math.max(mx, r.p), 0) || 4;
+      .reduce((mx, r) => Math.max(mx, r.p), 0) || 2;
 
   return { poll, bestAt, sweetMaxP };
 }
@@ -1377,7 +1375,7 @@ export function synthesizeTargetCurvesAndOpt(
           (gP.skill_lift ?? 0) * dLift +
           (gP.scoring_rate ?? 0) * (postMean.scoring_rate - canonMean.scoring_rate);
       }
-      const bggAtT = clamp(baseCoalition + bggDelta, 3.0, 9.5);
+      const bggAtT = clamp(baseCoalition + 5.0 * bggDelta, 3.0, 9.5);
       const bggNorm = clamp((bggAtT - 3.0) * 20, 0, 100);
       const jointP = round2(0.55 * pmMean + 0.45 * bggNorm);
 

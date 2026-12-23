@@ -166,6 +166,7 @@ const FeaturePlanSchema = v.object({
   targetMax: v.optional(v.number()),
   targetRbfKnots: v.optional(v.array(v.number())),
   targetRbfLengthScale: v.optional(v.number()),
+  targetRbfInZSpace: v.optional(v.boolean()),
   interactions: v.array(FeatureInteractionSchema),
   targetSlopeInteractions: v.optional(v.array(TargetSlopeInteractionSchema)),
 });
@@ -567,8 +568,16 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   const activeSweepRaw = meta.get('activeSweepConfigJson');
   let activeSweepConfig: SweepConfig | null = null;
   if (activeSweepRaw) {
-    const parsedSweep = v.safeParse(SweepConfigSchema, JSON.parse(activeSweepRaw));
-    if (parsedSweep.success) activeSweepConfig = parsedSweep.output;
+    try {
+      const parsedSweep = v.safeParse(SweepConfigSchema, JSON.parse(activeSweepRaw));
+      if (parsedSweep.success) {
+        activeSweepConfig = parsedSweep.output;
+      } else {
+        console.warn('[v9SqliteLoader] Failed to parse activeSweepConfigJson:', parsedSweep.issues);
+      }
+    } catch (err) {
+      console.warn('[v9SqliteLoader] Invalid activeSweepConfigJson JSON:', err);
+    }
   }
 
   let surrogateCtx: SurrogateContext | null = null;
@@ -585,6 +594,8 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
             const pNum = Number(k);
             if (Number.isFinite(pNum)) bggGradByP[pNum] = val;
           }
+        } else {
+          console.warn('[v9SqliteLoader] Failed to parse bggGradByPJson:', parsedGrad.issues);
         }
       }
       const cohortIdsRaw = meta.get('cohortIdsJson');
@@ -610,7 +621,8 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
         cohortIds,
         activeSweepConfig,
       };
-    } catch {
+    } catch (err) {
+      console.warn('[v9SqliteLoader] Failed to hydrate surrogate context:', err);
       surrogateCtx = null;
     }
   }

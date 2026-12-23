@@ -252,6 +252,8 @@ pub struct ArenaMatchAccumulator {
     pub turn_sum: f32,
     pub sd_sum: f32,
     pub draw_sum: f32,
+    #[serde(default)]
+    pub sd_or_draw_sum: f32,
     pub spread_sum: f32,
     pub ru_margin_sum: f32,
     pub de_sum: f32,
@@ -307,6 +309,7 @@ impl ArenaMatchAccumulator {
             turn_sum: 0.0,
             sd_sum: 0.0,
             draw_sum: 0.0,
+            sd_or_draw_sum: 0.0,
             spread_sum: 0.0,
             ru_margin_sum: 0.0,
             de_sum: 0.0,
@@ -365,6 +368,9 @@ impl ArenaMatchAccumulator {
         }
         if r.is_draw {
             self.draw_sum += 1.0;
+        }
+        if r.sd || r.is_draw {
+            self.sd_or_draw_sum += 1.0;
         }
         self.spread_sum += r.spread;
         self.ru_margin_sum += r.runner_up_margin;
@@ -429,6 +435,7 @@ impl ArenaMatchAccumulator {
         self.turn_sum += other.turn_sum;
         self.sd_sum += other.sd_sum;
         self.draw_sum += other.draw_sum;
+        self.sd_or_draw_sum += other.sd_or_draw_sum;
         self.spread_sum += other.spread_sum;
         self.ru_margin_sum += other.ru_margin_sum;
         self.de_sum += other.de_sum;
@@ -484,6 +491,11 @@ impl ArenaMatchAccumulator {
         let p95_idx = (((turns_sorted.len() as f32) * 0.95).floor() as usize)
             .min(turns_sorted.len().saturating_sub(1));
         let p95_turns = turns_sorted.get(p95_idx).copied().unwrap_or(0) as f32;
+        let var_denom = if self.games > 1 {
+            (self.games - 1) as f32
+        } else {
+            1.0
+        };
         let var_turns = turns_sorted
             .iter()
             .map(|&t| {
@@ -491,7 +503,7 @@ impl ArenaMatchAccumulator {
                 d * d
             })
             .sum::<f32>()
-            / denom;
+            / var_denom;
         let turns_cv = if avg_turns > 1e-3 {
             var_turns.sqrt() / avg_turns
         } else {

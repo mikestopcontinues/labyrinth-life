@@ -206,6 +206,8 @@ pub struct FeaturePlanSpec {
     pub target_max: i16,
     pub target_rbf_knots: Vec<f64>,
     pub target_rbf_length_scale: f64,
+    #[serde(default)]
+    pub target_rbf_in_z_space: bool,
     pub interactions: Vec<FeatureInteractionSpec>,
     pub target_slope_interactions: Vec<TargetSlopeInteractionSpec>,
 }
@@ -456,6 +458,8 @@ fn read_axis_for_interaction<'a>(ax: &'a V7Axes, axis: &str) -> &'a str {
         "hazard_move" => &ax.hazard_move,
         "luck" => &ax.luck,
         "sanctuary_slot" => &ax.sanctuary_slot,
+        "sanctuary_mode" => &ax.sanctuary_mode,
+        "know_how_override" => effective_know_how(&ax.sanctuary_slot, &ax.know_how_override),
         "command" => &ax.command,
         "deck_exhaustion" => effective_deck_exhaustion(&ax.deck_exhaustion),
         "move_steps" => effective_move_steps(&ax.move_steps),
@@ -638,11 +642,15 @@ pub fn eval_feature_sparse_from_base(
         idx.push(base.z_col);
         val.push(z);
     }
-    let ls = spec.target_rbf_length_scale.max(1.0);
+    let ls = spec.target_rbf_length_scale.max(0.25);
     let inv_2ls2 = 0.5 / (ls * ls);
-    let tf = f64::from(target_p);
+    let rbf_coord = if spec.target_rbf_in_z_space {
+        z
+    } else {
+        f64::from(target_p)
+    };
     for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
-        let d = tf - knot;
+        let d = rbf_coord - knot;
         let bump = (-d * d * inv_2ls2).exp();
         if bump > 1e-9 {
             idx.push(base.rbf_start_col + (k as u16));
@@ -688,14 +696,19 @@ pub fn eval_feature_sparse_avg(
     let base = precompute_rule_base(spec, ax);
     let mut z_sum = 0.0;
     let mut rbf_sums = vec![0.0f64; spec.target_rbf_knots.len()];
-    let ls = spec.target_rbf_length_scale.max(1.0);
+    let ls = spec.target_rbf_length_scale.max(0.25);
     let inv_2ls2 = 0.5 / (ls * ls);
     for &p in &PLAYERS {
         let t = targets_by_p[p];
-        z_sum += standardized_target_z(spec, p, t);
-        let tf = f64::from(t);
+        let z = standardized_target_z(spec, p, t);
+        z_sum += z;
+        let rbf_coord = if spec.target_rbf_in_z_space {
+            z
+        } else {
+            f64::from(t)
+        };
         for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
-            let d = tf - knot;
+            let d = rbf_coord - knot;
             rbf_sums[k] += (-d * d * inv_2ls2).exp();
         }
     }
@@ -748,11 +761,18 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
         return [0, 0, 24, 20, 18, 16, 15];
     }
     let n = curves[0].len();
+    // Tiny deterministic tie-breaker toward `CANON_TARGET_BY_P` so flat/cold-start plateaus never slam
+    // to extreme `[30, 30, 30, 30, 10]` boundaries while never overriding any real >1e-5 utility delta.
+    let tie_score = |pi: usize, j: usize| -> f64 {
+        let ref_t = CANON_TARGET_BY_P[PLAYERS[pi]];
+        let dist = (f64::from(curves[pi][j].0) - ref_t).abs();
+        curves[pi][j].1 - 1e-7 * dist
+    };
     let solve_dir = |non_increasing: bool| -> ([i16; 7], f64) {
         let mut dp = vec![vec![f64::NEG_INFINITY; n]; 5];
         let mut parent = vec![vec![0usize; n]; 5];
-        for j in 0..n {
-            dp[0][j] = curves[0][j].1;
+        for (j, slot) in dp[0].iter_mut().enumerate().take(n) {
+            *slot = tie_score(0, j);
         }
         for pi in 1..5 {
             if non_increasing {
@@ -764,7 +784,7 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
                         best_val = dp[pi - 1][j];
                         best_idx = j;
                     }
-                    dp[pi][j] = best_val + curves[pi][j].1;
+                    dp[pi][j] = best_val + tie_score(pi, j);
                     parent[pi][j] = best_idx;
                 }
             } else {
@@ -776,7 +796,7 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
                         best_val = dp[pi - 1][j];
                         best_idx = j;
                     }
-                    dp[pi][j] = best_val + curves[pi][j].1;
+                    dp[pi][j] = best_val + tie_score(pi, j);
                     parent[pi][j] = best_idx;
                 }
             }
@@ -790,13 +810,15 @@ pub fn solve_monotonic_targets(curves: &[Vec<(i16, f64)>; 5]) -> [i16; 7] {
             }
         }
         let mut out = [0i16; 7];
+        let mut raw_sum = 0.0;
         for pi in (0..5).rev() {
             out[PLAYERS[pi]] = curves[pi][cur_j].0;
+            raw_sum += curves[pi][cur_j].1;
             if pi > 0 {
                 cur_j = parent[pi][cur_j];
             }
         }
-        (out, best_final)
+        (out, raw_sum)
     };
 
     let (dec_sched, dec_score) = solve_dir(true);
@@ -837,23 +859,33 @@ pub fn condition_target_curve_1d(
     let inv_2ls2 = 0.5 / (4.5 * 4.5);
     let cov_fn = |a: usize, b: usize| -> f64 {
         let dt = (a as f64) - (b as f64);
-        let k_res = tau2_eff * (0.75 + 0.25 * (-dt * dt * inv_2ls2).exp());
-        let k_epi = if a == b {
-            epi[a]
-        } else {
-            0.85 * (epi[a] * epi[b]).sqrt()
-        };
+        let rbf = (-dt * dt * inv_2ls2).exp();
+        let k_res = tau2_eff * (0.75 + 0.25 * rbf);
+        // Smooth strictly-SPD epistemic correlation (Schur product of PSD `rbf` & rank-1 `sqrt(epi)`)
+        // avoiding any discontinuous 15% step pothole at `|dt| = 1`!
+        let k_epi = (0.80 + 0.20 * rbf) * (epi[a] * epi[b]).sqrt();
         k_res + k_epi
     };
 
-    // Filter observations inside `[t_min, t_min + n_t)`
-    let mut valid_obs: Vec<(usize, f64, f64)> = Vec::with_capacity(obs.len());
+    // Filter observations inside `[t_min, t_min + n_t)` and merge any duplicate targets via
+    // exact inverse-variance precision addition so `S` can never become singular from duplicate `t`.
+    let mut merged: Vec<Option<(f64, f64)>> = vec![None; n_t];
     for &(t, y, v) in obs {
         if t >= t_min {
             let k = (t - t_min) as usize;
             if k < n_t && y.is_finite() && v.is_finite() && v > 0.0 {
-                valid_obs.push((k, y, v));
+                let prec = 1.0 / v.max(1e-8);
+                match merged[k] {
+                    Some((prec_sum, py_sum)) => merged[k] = Some((prec_sum + prec, py_sum + prec * y)),
+                    None => merged[k] = Some((prec, prec * y)),
+                }
             }
+        }
+    }
+    let mut valid_obs: Vec<(usize, f64, f64)> = Vec::with_capacity(obs.len());
+    for (k, entry) in merged.into_iter().enumerate() {
+        if let Some((prec_sum, py_sum)) = entry {
+            valid_obs.push((k, py_sum / prec_sum, 1.0 / prec_sum));
         }
     }
     let m = valid_obs.len();
@@ -931,44 +963,90 @@ pub fn pack_csr_matrix(rows: &[&SparseRow], dim: usize) -> CsrMatrix {
     }
 }
 
-fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
+/// Strict SPD Cholesky inversion with NaN rejection and adaptive diagonal jitter escalation
+/// (never silently clamps a NaN or zero pivot to `1e-9` and explodes off-diagonals by 31,600x!).
+fn try_cholesky_invert(a_in: &[f64], d: usize) -> Option<Vec<f64>> {
+    if d == 0 || a_in.len() < d * d || a_in[..d * d].iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let max_diag = (0..d)
+        .map(|i| a_in[i * d + i].abs())
+        .fold(0.0f64, f64::max)
+        .max(1.0);
+    let jitters = [0.0, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2];
     let mut l = vec![0.0f64; d * d];
-    for i in 0..d {
-        for j in 0..=i {
-            let mut sum = a_in[i * d + j];
-            for k in 0..j {
-                sum -= l[i * d + k] * l[j * d + k];
+    for &j_rel in &jitters {
+        let jitter = j_rel * max_diag;
+        l.fill(0.0);
+        let mut ok = true;
+        'outer: for i in 0..d {
+            for j in 0..=i {
+                let mut sum = a_in[i * d + j];
+                if i == j {
+                    sum += jitter;
+                }
+                for k in 0..j {
+                    sum -= l[i * d + k] * l[j * d + k];
+                }
+                if i == j {
+                    if !sum.is_finite() || sum <= 1e-12 {
+                        ok = false;
+                        break 'outer;
+                    }
+                    l[i * d + j] = sum.sqrt();
+                } else {
+                    l[i * d + j] = sum / l[j * d + j];
+                }
             }
-            l[i * d + j] = if i == j {
-                sum.max(1e-9).sqrt()
-            } else {
-                sum / l[j * d + j]
-            };
+        }
+        if !ok {
+            continue;
+        }
+        let mut l_inv = vec![0.0f64; d * d];
+        for i in 0..d {
+            l_inv[i * d + i] = 1.0 / l[i * d + i];
+            for j in (i + 1)..d {
+                let mut sum = 0.0;
+                for k in i..j {
+                    sum -= l[j * d + k] * l_inv[k * d + i];
+                }
+                l_inv[j * d + i] = sum / l[j * d + j];
+            }
+        }
+        let mut inv = vec![0.0f64; d * d];
+        for i in 0..d {
+            for j in 0..=i {
+                let mut sum = 0.0;
+                for k in i..d {
+                    sum += l_inv[k * d + i] * l_inv[k * d + j];
+                }
+                inv[i * d + j] = sum;
+                inv[j * d + i] = sum;
+            }
+        }
+        if inv.iter().all(|v| v.is_finite()) {
+            return Some(inv);
         }
     }
-    let mut l_inv = vec![0.0f64; d * d];
-    for i in 0..d {
-        l_inv[i * d + i] = 1.0 / l[i * d + i];
-        for j in (i + 1)..d {
-            let mut sum = 0.0;
-            for k in i..j {
-                sum -= l[j * d + k] * l_inv[k * d + i];
-            }
-            l_inv[j * d + i] = sum / l[j * d + j];
-        }
+    None
+}
+
+fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
+    if let Some(inv) = try_cholesky_invert(a_in, d) {
+        return inv;
     }
-    let mut inv = vec![0.0f64; d * d];
+    // Safe diagonal ridge fallback if input was severely ill-conditioned or contained NaNs
+    let mut diag_inv = vec![0.0f64; d * d];
     for i in 0..d {
-        for j in 0..=i {
-            let mut sum = 0.0;
-            for k in i..d {
-                sum += l_inv[k * d + i] * l_inv[k * d + j];
-            }
-            inv[i * d + j] = sum;
-            inv[j * d + i] = sum;
-        }
+        let diag = a_in.get(i * d + i).copied().unwrap_or(1.0);
+        let safe_d = if diag.is_finite() && diag > 1e-6 {
+            diag
+        } else {
+            1.0
+        };
+        diag_inv[i * d + i] = 1.0 / safe_d;
     }
-    inv
+    diag_inv
 }
 
 #[must_use]
@@ -1090,8 +1168,9 @@ pub fn fit_weighted_ridge_sparse(
                 let se = ses[i];
                 let w = 1.0 / (se * se + tau2);
                 let hii = (w * qf.max(0.0)).min(0.85);
-                let r_loo = r / (1.0 - hii).max(0.15);
-                loo_var_sum += r_loo * r_loo;
+                // Exact Woodbury identity: E[r_i^2] = (1 - h_ii) * (tau^2 + se_i^2),
+                // so `r^2 / (1 - h_ii) - se^2` is unbiased for `tau^2` (NOT `r^2 / (1 - h_ii)^2`!).
+                loo_var_sum += (r * r) / (1.0 - hii).max(0.15);
                 se2_sum += se * se;
             }
             let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
@@ -1128,7 +1207,7 @@ pub struct TargetCurveBasis {
     pub n_t: usize,
     pub n_rbf: usize,
     pub z_by_p: [Vec<f64>; 5],
-    pub rbf: Vec<[f64; MAX_STACK_RBF_KNOTS]>,
+    pub rbf_by_p: [Vec<[f64; MAX_STACK_RBF_KNOTS]>; 5],
 }
 
 impl TargetCurveBasis {
@@ -1136,9 +1215,9 @@ impl TargetCurveBasis {
     pub fn new(spec: &FeaturePlanSpec, t_min: i16, t_max: i16) -> Self {
         let n_t = (t_max - t_min + 1).max(1) as usize;
         let n_rbf = spec.target_rbf_knots.len();
-        let ls = spec.target_rbf_length_scale.max(1.0);
+        let ls = spec.target_rbf_length_scale.max(0.25);
         let inv_2ls2 = 0.5 / (ls * ls);
-        let z_by_p = std::array::from_fn(|pi| {
+        let z_by_p: [Vec<f64>; 5] = std::array::from_fn(|pi| {
             let p = PLAYERS[pi];
             (0..n_t)
                 .map(|ti| {
@@ -1147,23 +1226,30 @@ impl TargetCurveBasis {
                 })
                 .collect()
         });
-        let mut rbf = vec![[0.0f64; MAX_STACK_RBF_KNOTS]; n_t];
-        if n_rbf <= MAX_STACK_RBF_KNOTS {
-            for (ti, slot) in rbf.iter_mut().enumerate() {
-                let tf = f64::from(t_min + (ti as i16));
-                for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
-                    let d = tf - knot;
-                    let bump = (-d * d * inv_2ls2).exp();
-                    slot[k] = if bump > 1e-9 { bump } else { 0.0 };
+        let rbf_by_p = std::array::from_fn(|pi| {
+            let mut rbf = vec![[0.0f64; MAX_STACK_RBF_KNOTS]; n_t];
+            if n_rbf <= MAX_STACK_RBF_KNOTS {
+                for (ti, slot) in rbf.iter_mut().enumerate() {
+                    let coord = if spec.target_rbf_in_z_space {
+                        z_by_p[pi][ti]
+                    } else {
+                        f64::from(t_min + (ti as i16))
+                    };
+                    for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
+                        let d = coord - knot;
+                        let bump = (-d * d * inv_2ls2).exp();
+                        slot[k] = if bump > 1e-9 { bump } else { 0.0 };
+                    }
                 }
             }
-        }
+            rbf
+        });
         Self {
             t_min,
             n_t,
             n_rbf,
             z_by_p,
-            rbf,
+            rbf_by_p,
         }
     }
 }
@@ -1286,10 +1372,11 @@ pub fn predict_ridge_target_curve_exact(
 
     // 3. Evaluate all `n_t` integer targets in pure L1 registers!
     let zs = &basis.z_by_p[pi];
+    let rbfs = &basis.rbf_by_p[pi];
     let tau2 = fit.tau2;
     for ti in 0..n_t {
         let z = zs[ti];
-        let phi = &basis.rbf[ti];
+        let phi = &rbfs[ti];
         let mut mean = m_s + z * m_g;
         let mut qf = v_ss + z * (2.0 * v_sg + z * v_gg);
         for k in 0..n_rbf {
@@ -2622,7 +2709,14 @@ pub fn cell_to_metrics(r: &V7LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
     } else {
         r.games_per_match
     };
-    let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt();
+    let seat_ev_mult = match r.players {
+        2 => 1.00,
+        3 => 1.25,
+        4 => 1.40,
+        5 => 1.50,
+        _ => 1.60,
+    };
+    let null_seat_se = ((fair * (1.0 - fair)) / (sym_n.max(1) as f64)).sqrt() * seat_ev_mult;
     [
         f64::from(r.exp_minus_clb_rank),
         f64::from(r.clb_minus_pol_rank),
@@ -2631,7 +2725,7 @@ pub fn cell_to_metrics(r: &V7LabRow, sym_games: usize) -> [f64; NUM_METRICS] {
         f64::from(r.avg_turns),
         f64::from(r.p95_turns),
         f64::from(r.turns_cv),
-        f64::from(r.sd_rate) + f64::from(r.draw_rate),
+        (f64::from(r.sd_rate) + f64::from(r.draw_rate)).min(1.0),
         f64::from(r.avg_late_lead_changes),
         f64::from(r.second_half_close_tension),
         f64::from(r.midpoint_leader_conversion_lift),
@@ -2711,9 +2805,14 @@ pub fn sampling_se_for_metric(
     let n = (sym_n.max(1)) as f64;
     let sqrt_n = n.sqrt();
     let beta_se = |cnt: u64, den: u64| -> f64 {
-        let p_hat = ((cnt as f64) + 0.5) / ((den as f64) + 1.0);
-        ((p_hat * (1.0 - p_hat)) / ((den as f64) + 2.0)).sqrt()
+        if den == 0 {
+            return f64::INFINITY;
+        }
+        let clamped = cnt.min(den);
+        let p_hat = ((clamped as f64) + 0.5) / ((den as f64) + 1.0);
+        ((p_hat * (1.0 - p_hat)).max(0.0) / ((den as f64) + 2.0)).sqrt()
     };
+    let sym_blocks = sym_n.max(1);
     match idx {
         0 => {
             if ec_n == 0 {
@@ -2739,21 +2838,31 @@ pub fn sampling_se_for_metric(
                 empirical_bayes_block_se(u.cp_gap_se, blocks, 0.36, 0.015)
             }
         }
-        2 => u.kl_se.map_or(0.08 / sqrt_n, |s| s.max(0.004)),
-        3 => u.q_spread_se.map_or(0.035 / sqrt_n, |s| s.max(0.002)),
-        4 => u.turns_se.map_or(10.0 / sqrt_n, |s| s.max(0.25)),
-        5 => u.turns_se.map_or(10.0 / sqrt_n, |s| s.max(0.25)) * 2.1,
+        // Conjugate Empirical-Bayes SE shrinkage (`nu0 = 3`) on all continuous `Sym` metrics so
+        // `N = 3` (`df = 2`) micro-scouts never collapse to near-zero sample SE!
+        2 => empirical_bayes_block_se(u.kl_se, sym_blocks, 0.08, 0.004),
+        3 => empirical_bayes_block_se(u.q_spread_se, sym_blocks, 0.035, 0.002),
+        4 => empirical_bayes_block_se(u.turns_se, sym_blocks, 10.0, 0.25),
+        5 => {
+            // At `N < 10`, empirical `p95` is a small-sample order statistic (`max_3` at `N=3`), so
+            // widen SE to prevent optimistic small-N p95 scouts from overpowering the surrogate.
+            let base = empirical_bayes_block_se(u.turns_se, sym_blocks, 10.0, 0.25) * 2.1;
+            if sym_n < 10 { base * 1.6 } else { base }
+        }
         6 => 0.14 / sqrt_n,
-        7 => beta_se(
-            u64::from(u.sd_count + u.draw_count),
-            sym_n.max(1) as u64,
-        ),
-        8 => u.late_lc_se.map_or(2.1 / sqrt_n, |s| s.max(0.05)),
-        9 => u.close_2nd_se.map_or(0.24 / sqrt_n, |s| s.max(0.01)),
+        7 => {
+            let sd_or_draw = u
+                .sd_or_draw_count
+                .unwrap_or_else(|| u.sd_count.saturating_add(u.draw_count));
+            beta_se(u64::from(sd_or_draw), sym_n.max(1) as u64)
+        }
+        8 => empirical_bayes_block_se(u.late_lc_se, sym_blocks, 2.1, 0.05),
+        9 => empirical_bayes_block_se(u.close_2nd_se, sym_blocks, 0.24, 0.01),
         10 => 0.65 / sqrt_n,
-        11 => u.ru_margin_se.map_or(0.14 / sqrt_n, |s| s.max(0.008)),
-        12 => beta_se(u.unclamp_tot, u.pturn_tot.max(1)),
-        13 => beta_se(u.scoring_turn_tot, u.pturn_tot.max(1)),
+        11 => empirical_bayes_block_se(u.ru_margin_se, sym_blocks, 0.14, 0.008),
+        // Turn-level proportions have within-game correlation (~1.8x effective design effect).
+        12 => beta_se(u.unclamp_tot, u.pturn_tot.max(1)) * 1.8,
+        13 => beta_se(u.scoring_turn_tot, u.pturn_tot.max(1)) * 1.8,
         14 => {
             let fair = 1.0 / (players as f64);
             ((fair * (1.0 - fair)) / n).sqrt() * 0.85
@@ -2763,14 +2872,16 @@ pub fn sampling_se_for_metric(
             if u.max_fizzle_den >= 10 {
                 beta_se(u.max_fizzle_num, u.max_fizzle_den)
             } else {
-                0.02
+                // `max_fizzle` is censored to 0.0 when no power reached 10 activations (e.g. N=3 scouts):
+                // treat as unobserved (`INFINITY`) so synthetic zeroes never poison the fizzle surrogate!
+                f64::INFINITY
             }
         }
         17 => 1.1 / sqrt_n,
-        18 => beta_se(u.vvl_tot, u.mv_tot.max(1)) * 100.0,
-        19 => beta_se(u.ded_tot, u.mv_tot.max(1)) * 100.0,
-        20 => u.dead_ends_se.map_or(1.5 / sqrt_n, |s| s.max(0.04)),
-        _ => u.voids_se.map_or(1.6 / sqrt_n, |s| s.max(0.04)),
+        18 => beta_se(u.vvl_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
+        19 => beta_se(u.ded_tot, u.mv_tot.max(1)) * 100.0 * 1.6,
+        20 => empirical_bayes_block_se(u.dead_ends_se, sym_blocks, 1.5, 0.04),
+        _ => empirical_bayes_block_se(u.voids_se, sym_blocks, 1.6, 0.04),
     }
 }
 
@@ -3223,9 +3334,10 @@ pub fn fit_hierarchical_ridge_and_project(
                 let se = ses[i];
                 let w = 1.0 / (se * se + tau2);
                 let hii = (w * qf.max(0.0)).min(0.85);
-                let r_loo = r / (1.0 - hii).max(0.15);
-                loo_resids[i] = r_loo;
-                loo_var_sum += r_loo * r_loo;
+                let inv_1mh = 1.0 / (1.0 - hii).max(0.15);
+                // Store `r / sqrt(1 - h_ii)` so `r_adj^2 = r^2 / (1 - h_ii)` is unbiased for `tau^2 + se^2`!
+                loo_resids[i] = r * inv_1mh.sqrt();
+                loo_var_sum += (r * r) * inv_1mh;
                 se2_sum += se * se;
             }
             if pass == 0 {
@@ -3390,16 +3502,15 @@ fn estimate_cross_p_residual_cov(
         }
     }
 
-    // Ensure strict SPD by damping off-diagonals if Cholesky ever approaches singularity
-    for attempt in 0..6 {
+    // Ensure strict SPD by damping off-diagonals by 0.75 per step (not 0.75^(attempt+1) cumulatively)
+    for _ in 0..6 {
         if try_cholesky_5x5(&sigma).is_some() {
             return sigma;
         }
-        let damp = 0.75f64.powi(attempt + 1);
         for (a, row) in sigma.iter_mut().enumerate() {
             for (b, val) in row.iter_mut().enumerate() {
                 if a != b {
-                    *val *= damp;
+                    *val *= 0.75;
                 }
             }
         }
@@ -3595,8 +3706,37 @@ pub fn fit_crn_control_variates(
     let mut var_l = [[0.0f64; 4]; 5];
     let mut pair_n = [[0usize; 4]; 5];
 
+    // 1. Unconditional `sym_by_deal[0..12]` deal random effects (free CRN centering when `pol0` is disabled!)
+    let mut sym_deal_sum = [[[0.0f64; 4]; 12]; 5];
+    let mut sym_deal_cnt = [[0usize; 12]; 5];
+
     for c in cells {
         let pi = p_to_idx(c.uncertainty.players);
+        let sym_d = &c.uncertainty.sym_by_deal;
+        if sym_d.len() >= 12 {
+            let mut mean_12 = [0.0f64; 4];
+            let mut cnt_12 = 0usize;
+            for d in sym_d.iter().take(12).flatten() {
+                for ch in 0..4 {
+                    mean_12[ch] += f64::from(d[ch]);
+                }
+                cnt_12 += 1;
+            }
+            if cnt_12 == 12 {
+                let inv = 1.0 / 12.0;
+                for m in &mut mean_12 {
+                    *m *= inv;
+                }
+                for (di, d_opt) in sym_d.iter().enumerate().take(12) {
+                    if let Some(d) = d_opt {
+                        for ch in 0..4 {
+                            sym_deal_sum[pi][di][ch] += f64::from(d[ch]) - mean_12[ch];
+                        }
+                        sym_deal_cnt[pi][di] += 1;
+                    }
+                }
+            }
+        }
         let pol_d = &c.uncertainty.pol0_by_deal;
         if pol_d.len() >= 24 {
             let mut mean_c = [0.0f64; 4];
@@ -3623,7 +3763,6 @@ pub fn fit_crn_control_variates(
             }
         }
 
-        let sym_d = &c.uncertainty.sym_by_deal;
         let shared = sym_d.len().min(pol_d.len());
         if shared >= 4 {
             let mut mh = [0.0f64; 4];
@@ -3671,14 +3810,21 @@ pub fn fit_crn_control_variates(
                 out.mfmc_r2[pi][ch] = r2;
             }
         }
-        // Scale unconditional pol0 deal effects by mfmc_alpha so deal centering is on Sym's exact scale
+        // Scale unconditional pol0 deal effects by mfmc_alpha when available; otherwise use direct
+        // unconditional `sym_by_deal[0..12]` deal random effects (free CRN centering on Sym scouts!).
         for di in 0..24 {
             let n = deal_cnt[pi][di];
-            if n >= 6 {
+            if n >= 6 && (0..4).any(|ch| out.mfmc_alpha[pi][ch] > 0.0) {
                 let shrink = (n as f64) / ((n as f64) + 10.0);
                 for ch in 0..4 {
                     let pol_eff = shrink * (deal_sum[pi][di][ch] / (n as f64));
                     out.deal_effect[pi][di][ch] = out.mfmc_alpha[pi][ch] * pol_eff;
+                }
+            } else if di < 12 && sym_deal_cnt[pi][di] >= 12 {
+                let sn = sym_deal_cnt[pi][di] as f64;
+                let shrink = sn / (sn + 24.0);
+                for ch in 0..4 {
+                    out.deal_effect[pi][di][ch] = shrink * (sym_deal_sum[pi][di][ch] / sn);
                 }
             }
         }
@@ -3751,7 +3897,7 @@ pub fn adjust_cell_with_crn_cv(
                 cnt += 1;
             }
         }
-        if cnt >= 4 && eff_sum.abs() > 1e-9 {
+        if cnt >= 3 && eff_sum.abs() > 1e-9 && !(ch != 0 && raw_val == 0.0 && u.sym_games >= 12) {
             let mean_eff = eff_sum / (u.sym_games.max(cnt) as f64);
             val -= mean_eff;
             var_mult *= 0.94;
@@ -3819,16 +3965,16 @@ fn build_feature_plan_spec(
     slots_s: &[String],
     target_range: TargetRangeConfig,
 ) -> FeaturePlanSpec {
-    let span = f64::from(target_range.max - target_range.min);
-    let target_rbf_knots: Vec<f64> = if target_range.max > target_range.min {
-        (0..5)
-            .map(|k| f64::from(target_range.min) + span * (k as f64) / 4.0)
-            .collect()
+    let use_cont_target = target_range.max > target_range.min;
+    // Center shared target RBF knots in standardized `z_p` space so 2P (T~31) and 6P (T~19)
+    // share aligned curvature peaks instead of blurring raw-T peaks across player counts!
+    let target_rbf_knots: Vec<f64> = if use_cont_target {
+        vec![-2.0, -1.0, 0.0, 1.0, 2.0]
     } else {
         Vec::new()
     };
-    let target_rbf_length_scale = (span / 4.5).max(2.5);
-    let use_cont_target = target_range.max > target_range.min;
+    let target_rbf_length_scale = 1.15;
+    let target_rbf_in_z_space = use_cont_target;
 
     let main_end = 1
         + boards_s.len()
@@ -3936,23 +4082,64 @@ fn build_feature_plan_spec(
         group_b.push(("hazard_move", v.as_str()));
     }
 
-    // Cap total dim <= 140 (well under 255 for TS Uint8Array sparse indices!)
-    let max_inter = 140usize.saturating_sub(main_end + target_slope_interactions.len());
+    // Cap total dim <= 180 (TS uses Uint16Array; keeps 180x180 Cholesky fast while covering key
+    // physical `group_a x group_a` interactions like `turn_order x hazards` and `hazards x void_rule`!).
+    let max_inter = 180usize.saturating_sub(main_end + target_slope_interactions.len());
     let mut interactions = Vec::with_capacity(max_inter);
-    'outer: for &(aa, av) in &group_a {
-        for &(ba, bv) in &group_b {
-            if interactions.len() >= max_inter {
-                break 'outer;
-            }
-            if aa == ba {
-                continue;
-            }
+    let mut seen_inter: HashSet<(&'static str, String, &'static str, String)> = HashSet::new();
+    let mut push_inter = |aa: &'static str, av: &str, ba: &'static str, bv: &str| {
+        if interactions.len() >= max_inter || aa == ba {
+            return;
+        }
+        let key = if aa <= ba {
+            (aa, av.to_owned(), ba, bv.to_owned())
+        } else {
+            (ba, bv.to_owned(), aa, av.to_owned())
+        };
+        if seen_inter.insert(key) {
             interactions.push(FeatureInteractionSpec {
                 a_axis: aa.to_owned(),
                 a_val: av.to_owned(),
                 b_axis: ba.to_owned(),
                 b_val: bv.to_owned(),
             });
+        }
+    };
+    // Priority 1: Core physical pacing/friction interactions within `group_a`
+    for b in boards_s {
+        for ms in ms_s {
+            push_inter("board", b, "move_steps", ms);
+        }
+        for tr in turns_s {
+            push_inter("board", b, "turn_order", tr);
+        }
+    }
+    for tr in turns_s {
+        for hz in hazards_s.iter().take(6) {
+            push_inter("turn_order", tr, "hazards", hz);
+        }
+        for hm in hmoves_s {
+            push_inter("turn_order", tr, "hazard_move", hm);
+        }
+        for vr in voids_s {
+            push_inter("turn_order", tr, "void_rule", vr);
+        }
+    }
+    for hz in hazards_s.iter().take(6) {
+        for vr in voids_s {
+            push_inter("hazards", hz, "void_rule", vr);
+        }
+        for hm in hmoves_s {
+            push_inter("hazards", hz, "hazard_move", hm);
+        }
+    }
+    // Priority 2: Cross-group interactions (including all active commands such as `hijack3`)
+    for &(aa, av) in &group_a {
+        for &(ba, bv) in &group_b {
+            push_inter(aa, av, ba, bv);
+        }
+        for cmd in cmds_s.iter().skip(3) {
+            push_inter(aa, av, "command", cmd);
         }
     }
 
@@ -3981,6 +4168,7 @@ fn build_feature_plan_spec(
         target_max: target_range.max,
         target_rbf_knots,
         target_rbf_length_scale,
+        target_rbf_in_z_space,
         interactions,
         target_slope_interactions,
     }
@@ -4133,6 +4321,7 @@ mod tests {
             target_max: 30,
             target_rbf_knots: vec![10.0, 15.0, 20.0, 25.0, 30.0],
             target_rbf_length_scale: 4.5,
+            target_rbf_in_z_space: false,
             interactions: vec![],
             target_slope_interactions: vec![],
         };

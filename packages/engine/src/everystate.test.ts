@@ -63,11 +63,12 @@ describe('everystate formal TLA+ verification', () => {
     const pdfClassicPreset = RULESET_PRESETS.find((r) => r.id === 'sudden-death-armageddon')!;
 
     const cases = [
-      { seed: 'conform-canonical', ruleset: undefined, targetPoints: 12 },
-      { seed: 'conform-playmat', ruleset: playmatPreset, targetPoints: 12 },
-      { seed: 'conform-classic', ruleset: pdfClassicPreset, targetPoints: 12 },
+      { seed: 'conform-canonical', playerCount: 2, ruleset: undefined, targetPoints: 12 },
+      { seed: 'conform-playmat', playerCount: 2, ruleset: playmatPreset, targetPoints: 12 },
+      { seed: 'conform-classic', playerCount: 2, ruleset: pdfClassicPreset, targetPoints: 12 },
       {
         seed: 'conform-v7-play-move-power',
+        playerCount: 2,
         ruleset: {
           turnOrderMode: 'play-move-power' as const,
           luckMode: 'draw2-keep3' as const,
@@ -77,6 +78,7 @@ describe('everystate formal TLA+ verification', () => {
       },
       {
         seed: 'conform-v10-draw2-pick1',
+        playerCount: 2,
         ruleset: {
           turnOrderMode: 'play-then-move' as const,
           luckMode: 'top-deck-power' as const,
@@ -95,19 +97,76 @@ describe('everystate formal TLA+ verification', () => {
         },
         targetPoints: 24,
       },
+      {
+        seed: 'conform-v10-crossroads3-no-reshuffle',
+        playerCount: 2,
+        ruleset: {
+          turnOrderMode: 'choice-per-turn' as const,
+          luckMode: 'draw3-keep3' as const,
+          knowHowMode: 'sanctuary' as const,
+          sanctuaryMode: 'perimeter-and-inhabitants' as const,
+          deckExhaustionMode: 'sudden-death-only' as const,
+          voidBehavior: 'optional-swap' as const,
+          goalSwapMode: 'crossroads3' as const,
+          freshHexMode: 'exclude-turn-start' as const,
+          hazardMoveMode: 'ricochet-walls-stop-void' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 24,
+      },
+      {
+        seed: 'conform-3p-crossroads3',
+        playerCount: 3,
+        ruleset: {
+          turnOrderMode: 'choice-per-turn' as const,
+          voidBehavior: 'optional-swap' as const,
+          goalSwapMode: 'crossroads3' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 18,
+      },
+      {
+        seed: 'conform-4p-sanctuary-deviance',
+        playerCount: 4,
+        ruleset: {
+          turnOrderMode: 'play-move-power' as const,
+          devianceMode: 'sanctuary' as const,
+          sanctuaryMode: 'self-and-perimeter' as const,
+          knowHowMode: 'remove-and-draw' as const,
+          luckMode: 'draw2-keep3' as const,
+          matchPoints: 3,
+          mismatchPoints: 0,
+          deadEndPenalty: -1,
+          voidPoints: -1,
+        },
+        targetPoints: 16,
+      },
     ];
 
     for (const c of cases) {
       const { observations } = recordGameTrace({
         seed: c.seed,
-        playerCount: 2,
+        playerCount: c.playerCount,
         difficulty: 'medium',
         targetPoints: c.targetPoints,
         ruleset: c.ruleset,
       });
       const jsonl = formatTraceJsonl(observations);
+      const caseSpec =
+        c.playerCount === 2
+          ? spec
+          : {
+              ...spec,
+              config: spec.config.replace('NumPlayers = 2', `NumPlayers = ${c.playerCount}`),
+            };
       const conf = conform({
-        ...spec,
+        ...caseSpec,
         trace: jsonl,
       });
       expect(conf.status).toBe('conforms');

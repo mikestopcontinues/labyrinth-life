@@ -15,6 +15,7 @@ export type SpecObservation = {
     readonly deckCount: number;
     readonly boardCount: number;
     readonly discardCount: number;
+    readonly crossroadsCount: number;
     readonly suddenDeath: boolean;
     readonly handCounts: Record<string, number>;
     readonly goalPresent: Record<string, boolean>;
@@ -53,13 +54,13 @@ const mapPhaseToSpec = (state: GameState): string => {
 export const toSpecObservation = (state: GameState, actionName?: string): SpecObservation => {
   const handCounts: Record<string, number> = {};
   const goalPresent: Record<string, boolean> = {};
-  const inFlightDeckCards =
-    (state.crossroadsCards?.length ?? 0) +
-    (state.phase.kind === 'select-swapped-goal' && state.phase.sourceKind === 'drawn'
+  const crossroadsCount = state.crossroadsCards?.length ?? 0;
+  const inFlightDrawn =
+    state.phase.kind === 'select-swapped-goal' && state.phase.sourceKind === 'drawn'
       ? state.phase.candidateCardIds.length
-      : 0);
-  const deckCount = state.drawPile.length + inFlightDeckCards;
-  let totalCards = deckCount + state.discardPile.length;
+      : 0;
+  const deckCount = state.drawPile.length + inFlightDrawn;
+  let totalCards = deckCount + crossroadsCount + state.discardPile.length;
 
   for (const placed of Object.values(state.board)) {
     totalCards += 1 + placed.underStack.length;
@@ -79,6 +80,7 @@ export const toSpecObservation = (state: GameState, actionName?: string): SpecOb
       deckCount,
       boardCount: Object.values(state.board).reduce((s, c) => s + 1 + c.underStack.length, 0),
       discardCount: state.discardPile.length,
+      crossroadsCount,
       suddenDeath: state.suddenDeath,
       handCounts,
       goalPresent,

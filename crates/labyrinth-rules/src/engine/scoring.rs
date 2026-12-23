@@ -167,12 +167,20 @@ fn best_safe_full_path_delta(
 }
 
 pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove) {
-    let active = state.active_player_index;
     let steps = state
         .ruleset
         .steps_per_move
         .saturating_add(state.bonus_move_steps);
     state.bonus_move_steps = 0;
+    start_move_for_active_steps(state, steps, after_move);
+}
+
+pub(super) fn start_move_for_active_steps(
+    state: &mut GameState,
+    steps: u8,
+    after_move: AfterMove,
+) {
+    let active = state.active_player_index;
     state.telemetry.total_move_turns += 1;
     let mut init_scored = HexFootprint::new();
     if state.ruleset.fresh_hex_mode != FreshHexMode::Off {

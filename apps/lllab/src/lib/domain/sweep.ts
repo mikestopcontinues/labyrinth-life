@@ -151,7 +151,7 @@ export function resolveSweepGoalSwap(axes: Pick<SweepAxes, 'goal_swap'>): readon
 export const SweepSamplerSchema = v.object({
   maxCellN: v.pipe(v.number(), v.integer(), v.minValue(12), v.maxValue(360)),
   frontierAlpha: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
-  openWeight: v.pipe(v.number(), v.minValue(0.1), v.maxValue(0.9)),
+  openWeight: v.pipe(v.number(), v.minValue(0.05), v.maxValue(0.95)),
   batchGames: v.pipe(v.number(), v.integer(), v.minValue(600), v.maxValue(3600)),
 });
 

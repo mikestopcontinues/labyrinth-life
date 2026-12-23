@@ -12,7 +12,7 @@ use labyrinth_rules::types::{CardDef, RulesetConfig, default_canonical_deck};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -153,7 +153,7 @@ impl CellVarStats {
             if self.sym_by_deal.len() <= deal_idx {
                 self.sym_by_deal.resize(deal_idx + 1, None);
             }
-            let sd_draw = f32::from(u8::from(s.sd()) + u8::from(s.is_draw()));
+            let sd_draw = f32::from(u8::from(s.sd() || s.is_draw()));
             self.sym_by_deal[deal_idx] = Some([
                 s.turns() as f32,
                 sd_draw,
@@ -164,7 +164,7 @@ impl CellVarStats {
     }
 
     fn push_pol0(&mut self, deal_idx: usize, s: &SingleGameStats) {
-        let sd_draw = f64::from(u8::from(s.sd()) + u8::from(s.is_draw()));
+        let sd_draw = f64::from(u8::from(s.sd() || s.is_draw()));
         self.pol0_turns.push(f64::from(s.turns()));
         self.pol0_sd.push(sd_draw);
         self.pol0_dead_ends.push(f64::from(s.dead_ends()));
@@ -363,6 +363,8 @@ pub struct CellUncertaintySummary {
     // Exact binomial/Poisson counts for Beta/Gamma conjugate posterior shrinkage
     pub sd_count: u32,
     pub draw_count: u32,
+    #[serde(default)]
+    pub sd_or_draw_count: Option<u32>,
     pub vvl_tot: u64,
     pub ded_tot: u64,
     pub mv_tot: u64,
@@ -443,6 +445,13 @@ impl CellUncertaintySummary {
             voids_se: var.sym_voids.se(),
             sd_count: acc.sym.sd_sum.round() as u32,
             draw_count: acc.sym.draw_sum.round() as u32,
+            sd_or_draw_count: if acc.sym.sd_or_draw_sum > 0.0
+                || (acc.sym.sd_sum == 0.0 && acc.sym.draw_sum == 0.0)
+            {
+                Some(acc.sym.sd_or_draw_sum.round() as u32)
+            } else {
+                None
+            },
             vvl_tot: acc.sym.vvl_tot,
             ded_tot: acc.sym.ded_tot,
             mv_tot: acc.sym.mv_tot,
@@ -734,31 +743,58 @@ fn load_worker_state(
         };
 
     if wal_path.exists() {
-        let file = File::open(wal_path).expect("open bayes wal");
-        let reader = BufReader::new(file);
+        let raw_wal = std::fs::read_to_string(wal_path).expect("read bayes wal");
+        let lines: Vec<&str> = raw_wal.split('\n').collect();
+        let last_non_empty = lines.iter().rposition(|l| !l.trim().is_empty());
         let mut replayed = 0usize;
-        for (line_idx, line) in reader.lines().enumerate() {
-            let line = line.expect("read bayes wal line");
-            let trimmed = line.trim();
+        let mut valid_byte_end = 0usize;
+        let mut cur_offset = 0usize;
+        let mut truncated_tail = false;
+        for (line_idx, raw_line) in lines.iter().enumerate() {
+            let line_bytes = raw_line.len() + usize::from(line_idx + 1 < lines.len());
+            let trimmed = raw_line.trim();
             if trimmed.is_empty() {
+                cur_offset += line_bytes;
+                valid_byte_end = cur_offset;
                 continue;
             }
-            let entry: WalEntry = serde_json::from_str(trimmed).unwrap_or_else(|e| {
-                panic!(
-                    "failed to parse bayes WAL {} line {} (stale v9 schema or corrupt WAL): {e}",
-                    wal_path.display(),
-                    line_idx + 1
-                )
-            });
-            if entry.batch_id > state.last_batch_id {
-                state.last_batch_id = entry.batch_id;
-                state.total_games_run += entry.games_run as u64;
-                state.total_leaves_run += entry.leaves_run;
-                for (k, cell) in entry.updated_cells {
-                    state.cells.insert(k, cell);
+            match serde_json::from_str::<WalEntry>(trimmed) {
+                Ok(entry) => {
+                    if entry.batch_id > state.last_batch_id {
+                        state.last_batch_id = entry.batch_id;
+                        state.total_games_run += entry.games_run as u64;
+                        state.total_leaves_run += entry.leaves_run;
+                        for (k, cell) in entry.updated_cells {
+                            state.cells.insert(k, cell);
+                        }
+                        replayed += 1;
+                    }
+                    cur_offset += line_bytes;
+                    valid_byte_end = cur_offset;
                 }
-                replayed += 1;
+                Err(e) if Some(line_idx) == last_non_empty => {
+                    eprintln!(
+                        "[bayes-worker] WARNING: recovering torn trailing WAL line {} in {} ({e}); truncating to byte {valid_byte_end}",
+                        line_idx + 1,
+                        wal_path.display(),
+                    );
+                    truncated_tail = true;
+                    break;
+                }
+                Err(e) => {
+                    panic!(
+                        "failed to parse bayes WAL {} line {} (stale v9 schema or corrupt mid-file WAL): {e}",
+                        wal_path.display(),
+                        line_idx + 1
+                    );
+                }
             }
+        }
+        if truncated_tail && compact_replayed_wal
+            && let Ok(f) = OpenOptions::new().write(true).open(wal_path)
+        {
+            let _ = f.set_len(valid_byte_end as u64);
+            let _ = f.sync_data();
         }
         if replayed > 0 && compact_replayed_wal {
             eprintln!(
@@ -785,8 +821,14 @@ fn atomic_write_compact_json<T: Serialize>(path: &Path, val: &T) -> bool {
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
     if serde_json::to_writer(&mut writer, val).is_ok()
         && writer.flush().is_ok()
+        && writer.get_ref().sync_all().is_ok()
         && std::fs::rename(&tmp, path).is_ok()
     {
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
         true
     } else {
         let _ = std::fs::remove_file(&tmp);
