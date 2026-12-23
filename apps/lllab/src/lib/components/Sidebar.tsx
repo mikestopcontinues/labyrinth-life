@@ -6,18 +6,18 @@ import {
   FolderOpen,
   GitBranch,
   Layers,
+  LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Shapes,
   SlidersHorizontal,
-  Users,
   X,
 } from '@lucide/solid';
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { useLiveSync } from '~/lib/client/liveSync';
-import type { ManifestPage } from '~/lib/domain/schemas';
+import { resolveReportSection, type ManifestPage } from '~/lib/domain/schemas';
 import { paths } from '../../router';
 import styles from './Sidebar.module.css';
 
@@ -35,6 +35,13 @@ export function Sidebar(props: SidebarProps) {
   const liveSync = useLiveSync();
   const pathname = () => location.pathname;
   const showLabels = () => !props.collapsed || props.mobileOpen;
+
+  const rulesReportCount = createMemo(
+    () => props.pages.filter((p) => resolveReportSection(p) === 'rules').length,
+  );
+  const audienceReportCount = createMemo(
+    () => props.pages.filter((p) => resolveReportSection(p) === 'audience').length,
+  );
 
   const syncLabel = createMemo(() => {
     if (liveSync.status === 'checking') return 'Checking…';
@@ -101,17 +108,32 @@ export function Sidebar(props: SidebarProps) {
 
         <nav class={styles.sbNav}>
           <div class={styles.navGroup}>
+            <a
+              href={paths()}
+              class={cx(styles.navItem, isActive('/', true) && styles.isActive)}
+              aria-current={isActive('/', true) ? 'page' : undefined}
+              title="Overview — active configuration across Rules & Audience"
+              onClick={handleNavClick}
+            >
+              <LayoutDashboard size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Overview</span>
+              </Show>
+            </a>
+          </div>
+
+          <div class={styles.navGroup}>
             <Show when={showLabels()}>
               <div class={styles.groupLabel}>Rules</div>
             </Show>
             <a
-              href={paths()}
+              href={paths.rules.top()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/', true) && styles.isActive,
+                isActive('/rules/top') && styles.isActive,
               )}
-              aria-current={isActive('/', true) ? 'page' : undefined}
+              aria-current={isActive('/rules/top') ? 'page' : undefined}
               title="Top Rulesets"
               onClick={handleNavClick}
             >
@@ -121,13 +143,13 @@ export function Sidebar(props: SidebarProps) {
               </Show>
             </a>
             <a
-              href={paths.tuner()}
+              href={paths.rules.tuner()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/tuner') && styles.isActive,
+                isActive('/rules/tuner') && styles.isActive,
               )}
-              aria-current={isActive('/tuner') ? 'page' : undefined}
+              aria-current={isActive('/rules/tuner') ? 'page' : undefined}
               title="Rule Tuner"
               onClick={handleNavClick}
             >
@@ -137,13 +159,13 @@ export function Sidebar(props: SidebarProps) {
               </Show>
             </a>
             <a
-              href={paths.loops()}
+              href={paths.rules.progress()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/loops') && styles.isActive,
+                isActive('/rules/progress') && styles.isActive,
               )}
-              aria-current={isActive('/loops') ? 'page' : undefined}
+              aria-current={isActive('/rules/progress') ? 'page' : undefined}
               title="Research Progress"
               onClick={handleNavClick}
             >
@@ -153,19 +175,38 @@ export function Sidebar(props: SidebarProps) {
               </Show>
             </a>
             <a
-              href={paths.sweep()}
+              href={paths.rules.sweep()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/sweep') && styles.isActive,
+                isActive('/rules/sweep') && styles.isActive,
               )}
-              aria-current={isActive('/sweep') ? 'page' : undefined}
+              aria-current={isActive('/rules/sweep') ? 'page' : undefined}
               title="Sweep Designer — choose ruleset options for live GPU search"
               onClick={handleNavClick}
             >
               <Layers size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Sweep</span>
+              </Show>
+            </a>
+            <a
+              href={paths.rules.reports()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/rules/reports') && styles.isActive,
+              )}
+              aria-current={isActive('/rules/reports') ? 'page' : undefined}
+              title="Rules Reports"
+              onClick={handleNavClick}
+            >
+              <FolderOpen size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Reports</span>
+                <Show when={rulesReportCount() > 0}>
+                  <span class={`${styles.navCount} mono`}>{rulesReportCount()}</span>
+                </Show>
               </Show>
             </a>
           </div>
@@ -175,29 +216,13 @@ export function Sidebar(props: SidebarProps) {
               <div class={styles.groupLabel}>Audience</div>
             </Show>
             <a
-              href={paths.sims()}
+              href={paths.audience.roles()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/sims', true) && styles.isActive,
+                isActive('/audience/roles') && styles.isActive,
               )}
-              aria-current={isActive('/sims', true) ? 'page' : undefined}
-              title="Player Studies"
-              onClick={handleNavClick}
-            >
-              <Users size={15} strokeWidth={1.75} />
-              <Show when={showLabels()}>
-                <span>Player Studies</span>
-              </Show>
-            </a>
-            <a
-              href={paths.sims.roles()}
-              class={cx(
-                styles.navItem,
-                showLabels() && styles.isChild,
-                isActive('/sims/roles') && styles.isActive,
-              )}
-              aria-current={isActive('/sims/roles') ? 'page' : undefined}
+              aria-current={isActive('/audience/roles') ? 'page' : undefined}
               title="Role Explorer (120)"
               onClick={handleNavClick}
             >
@@ -207,13 +232,13 @@ export function Sidebar(props: SidebarProps) {
               </Show>
             </a>
             <a
-              href={paths.sims.icons()}
+              href={paths.audience.icons()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/sims/icons') && styles.isActive,
+                isActive('/audience/icons') && styles.isActive,
               )}
-              aria-current={isActive('/sims/icons') ? 'page' : undefined}
+              aria-current={isActive('/audience/icons') ? 'page' : undefined}
               title="Icons & Cards"
               onClick={handleNavClick}
             >
@@ -222,46 +247,25 @@ export function Sidebar(props: SidebarProps) {
                 <span>Icons &amp; Cards</span>
               </Show>
             </a>
-          </div>
-
-          <div class={styles.navGroup}>
             <a
-              href={paths.explore()}
-              class={cx(styles.navItem, isActive('/explore', true) && styles.isActive)}
-              aria-current={isActive('/explore', true) ? 'page' : undefined}
-              title="Custom Reports"
+              href={paths.audience.reports()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/audience/reports') && styles.isActive,
+              )}
+              aria-current={isActive('/audience/reports') ? 'page' : undefined}
+              title="Audience Reports"
               onClick={handleNavClick}
             >
               <FolderOpen size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Reports</span>
-                <Show when={props.pages.length > 0}>
-                  <span class={`${styles.navCount} mono`}>{props.pages.length}</span>
+                <Show when={audienceReportCount() > 0}>
+                  <span class={`${styles.navCount} mono`}>{audienceReportCount()}</span>
                 </Show>
               </Show>
             </a>
-
-            <Show when={showLabels() && props.pages.length > 0}>
-              <For each={props.pages}>
-                {(p) => {
-                  const href = paths.explore(p.slug);
-                  return (
-                    <a
-                      href={href}
-                      class={cx(
-                        styles.navItem,
-                        styles.isChild,
-                        isActive(`/explore/${p.slug}`, true) && styles.isActive,
-                      )}
-                      aria-current={isActive(`/explore/${p.slug}`, true) ? 'page' : undefined}
-                      onClick={handleNavClick}
-                    >
-                      <span class={styles.childLabel}>{p.title}</span>
-                    </a>
-                  );
-                }}
-              </For>
-            </Show>
           </div>
         </nav>
 

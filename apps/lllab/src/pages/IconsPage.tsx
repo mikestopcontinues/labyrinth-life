@@ -1,6 +1,6 @@
 import * as Dialog from '@kobalte/core/dialog';
 import { useSearchParams } from '@solidjs/router';
-import { Check, Copy, Download, RotateCcw, X } from '@lucide/solid';
+import { Check, Copy, Download, X } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -23,6 +23,7 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
+import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
 import { PlateHeader } from '~/lib/components/PlateHeader';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
@@ -32,26 +33,11 @@ import styles from './IconsPage.module.css';
 interface IconCandidate {
   id: string;
   power: string;
-  authorModel: string;
-  slot: number;
-  register: string;
-  title: string;
-  metaphor: string;
+  title?: string;
   svgPathD: string;
   balancedSvgPathD?: string;
   totalScore100: number;
   rankWithinPower: number;
-  printPhysics?: { inkCoverageRatio?: number };
-  opticalBalance?: {
-    balancedOpticalMass?: number;
-    p90InkDepth?: number;
-    solidityDiagnosis?: string;
-  };
-  empiricalPlayerModel?: { empiricalPlayerScore100?: number };
-  decisionEval?: { meanTruePowerPosterior?: number; top1Power120?: string };
-  astraJury?: { compositeRaw10?: number };
-  fableJury?: { compositeRaw10?: number };
-  carbonJury?: { compositeRaw10?: number };
 }
 
 interface RankedSet {
@@ -62,10 +48,7 @@ interface RankedSet {
   rank: number;
   iconsByPower: Record<string, string>;
   totalSetScore100?: number;
-  meanIconScore100?: number;
   maxPairwiseRotationalIou?: number;
-  meanEmpiricalPlayerScore100?: number;
-  balancedOpticalMassCv?: number;
 }
 
 const STORAGE_KEY = 'lllab-icon-explorer-state-v1';
@@ -74,12 +57,10 @@ const IconStorageSchema = v.object({
   activePower: v.optional(v.string()),
   activeSetId: v.optional(v.string()),
   selectedByPower: v.optional(v.record(v.string(), v.string())),
-  microRound: v.optional(v.number()),
-  useBalancedPath: v.optional(v.boolean()),
 });
 
 export default function IconsPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths.sims.icons);
+  const [searchParams, setSearchParams] = useSearchParams(paths.audience.icons);
   const initialPowerParam = untrack(() =>
     searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power) ? searchParams.power : null,
   );
@@ -161,8 +142,6 @@ export default function IconsPage() {
     untrack(() => searchParams.set ?? 'LOCKED_CANONICAL'),
   );
   const [selectedByPower, setSelectedByPower] = createSignal<Record<string, string>>({});
-  const [microRound, setMicroRound] = createSignal(1);
-  const [useBalancedPath, setUseBalancedPath] = createSignal(true);
   const [exportOpen, setExportOpen] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
@@ -175,8 +154,6 @@ export default function IconsPage() {
       }
       if (parsed.activeSetId) setActiveSetId(parsed.activeSetId);
       if (parsed.selectedByPower) setSelectedByPower(parsed.selectedByPower);
-      if (parsed.microRound === 0 || parsed.microRound === 1) setMicroRound(parsed.microRound);
-      if (typeof parsed.useBalancedPath === 'boolean') setUseBalancedPath(parsed.useBalancedPath);
     }
     if (searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power)) {
       setActivePower(searchParams.power);
@@ -185,7 +162,6 @@ export default function IconsPage() {
     setInitialized(true);
   });
 
-  // Lazily fetch candidates for the active power (and any custom-selected powers from localStorage)
   createEffect(
     () => ({
       p: activePower(),
@@ -210,8 +186,6 @@ export default function IconsPage() {
       activePower: activePower(),
       activeSetId: activeSetId(),
       selectedByPower: selectedByPower(),
-      microRound: microRound(),
-      useBalancedPath: useBalancedPath(),
     }),
     ({ i, ...state }) => {
       if (!i) return;
@@ -230,7 +204,7 @@ export default function IconsPage() {
     if (cid) {
       const cand = candidateById().get(cid);
       if (cand) {
-        return useBalancedPath() && cand.balancedSvgPathD ? cand.balancedSvgPathD : cand.svgPathD;
+        return cand.balancedSvgPathD ?? cand.svgPathD;
       }
     }
     return CANONICAL_POWER_META[power]?.iconPath ?? '';
@@ -280,8 +254,8 @@ export default function IconsPage() {
       {
         exportedAt: new Date().toISOString(),
         preset: activeSetId(),
-        microRoundScale: microRound(),
-        useBalancedPath: useBalancedPath(),
+        microRoundScale: 1,
+        useBalancedPath: true,
         icons,
       },
       null,
@@ -304,28 +278,8 @@ export default function IconsPage() {
       <div class={styles.iconStudio}>
         <header class={styles.pageHead}>
           <div class={styles.headTop}>
-            <h1 class={styles.pageTitle}>16 Power Icons &amp; Live 8-Card Preview</h1>
+            <h1 class={styles.pageTitle}>Icons &amp; Cards</h1>
             <div class={styles.headActions}>
-              <button
-                type="button"
-                class={cx('btn', microRound() === 1 && 'btn-active')}
-                onClick={() => setMicroRound(microRound() === 1 ? 0 : 1)}
-                title="Toggle soft micro-rounded hex corners vs. sharp corners"
-              >
-                {microRound() === 1 ? 'Rounded corners: ON' : 'Sharp corners'}
-              </button>
-              <button
-                type="button"
-                class={cx('btn', useBalancedPath() && 'btn-active')}
-                onClick={() => setUseBalancedPath(!useBalancedPath())}
-                title="Toggle optically balanced icon strokes vs. original raw vector paths"
-              >
-                {useBalancedPath() ? 'Balanced line weight' : 'Raw shapes'}
-              </button>
-              <button type="button" class="btn" onClick={resetToLockedCanonical}>
-                <RotateCcw size={12} />
-                <span>Production default</span>
-              </button>
               <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
                 <Download size={13} />
                 <span>Export JSON</span>
@@ -336,9 +290,7 @@ export default function IconsPage() {
 
         <section class={`plate ${styles.presetBar}`} aria-label="16-icon set presets">
           <div class={styles.presetHead}>
-            <span class="eyebrow">
-              Icon Set Presets (updates both 4×4 grid &amp; 8-card preview live)
-            </span>
+            <span class="eyebrow">Icon Set Presets</span>
             <span class={`mono ${styles.activeSet}`}>
               Active: <strong>{activeSetId()}</strong>
             </span>
@@ -350,7 +302,7 @@ export default function IconsPage() {
               onClick={resetToLockedCanonical}
             >
               <strong>Production Default</strong>
-              <span class="mono">canonical theme</span>
+              <span class="mono">base theme</span>
             </button>
             <Show when={Object.keys(mikeWorking()).length > 0}>
               <button
@@ -385,125 +337,39 @@ export default function IconsPage() {
           </div>
         </section>
 
-        <div class={styles.mainSplit}>
-          <section class="plate">
-            <PlateHeader
-              number="#01"
-              title="All 16 corner icons paired by color family"
-              caption="Click any corner to inspect and swap icon options"
-            />
-            <div class={styles.pentGrid}>
-              <For each={HUE_PAIRED_ORDER}>
-                {(power) => {
-                  const meta = CANONICAL_POWER_META[power];
-                  const isActive = () => activePower() === power;
-                  const swapped = () => selectedByPower()[power];
-                  return (
-                    <button
-                      type="button"
-                      class={cx(styles.pentCell, isActive() && styles.isActive)}
-                      onClick={() => setActivePower(power)}
-                    >
-                      <div class={styles.pentSvgWrap}>
-                        <CornerPentagon
-                          power={power}
-                          iconPath={iconOverrides()[power]}
-                          microRoundScale={microRound()}
-                          selected={isActive()}
-                        />
-                      </div>
-                      <div class={`${styles.pentMeta} mono`}>
-                        <span>
-                          {meta?.hueDeg}° {meta?.tone}
-                        </span>
-                        <span class={styles.swappedId}>
-                          {swapped() ? swapped()!.split('__').slice(1).join('_') : 'locked'}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </section>
-
-          <section class="plate">
-            <PlateHeader
-              number="#02"
-              title="All 16 powers previewed on full hex cards"
-              caption="Paired by color family · updates live when you swap icons or toggle rounded corners"
-            />
-            <div class={styles.spreadGrid}>
-              <For each={EIGHT_SHOWCASE_PAIRS}>
-                {(pair, idx) => (
-                  <div class={styles.spreadCard}>
-                    <CardSvg
-                      roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
-                      powers={pair}
-                      clipId={`spread-${idx()}`}
-                      microRoundScale={microRound()}
-                      iconOverrides={iconOverrides()}
-                      corridorFill={CARD_N_CORRIDOR_COLOR}
-                    />
-                  </div>
-                )}
-              </For>
-            </div>
-          </section>
-        </div>
-
         <section class="plate">
           <PlateHeader
-            number="#03"
-            title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()} — click to swap live`}
-            caption={`${activeMeta()?.blurb ?? ''} · Ranked by multi-model + player clarity score`}
+            number="#01"
+            title="All 16 corner icons paired by color family"
+            caption="Click any corner to inspect and swap icon options"
           />
-          <div class={styles.candGrid}>
-            <For each={activeCandidates()}>
-              {(cand) => {
-                const isSel = () => activeSelectedId() === cand.id;
-                const dPath = () =>
-                  useBalancedPath() && cand.balancedSvgPathD
-                    ? cand.balancedSvgPathD
-                    : cand.svgPathD;
+          <div class={styles.pentGrid}>
+            <For each={HUE_PAIRED_ORDER}>
+              {(power) => {
+                const meta = CANONICAL_POWER_META[power];
+                const isActive = () => activePower() === power;
+                const swapped = () => selectedByPower()[power];
                 return (
                   <button
                     type="button"
-                    class={cx(styles.candCard, isSel() && styles.isSel)}
-                    onClick={() => pickCandidate(cand)}
+                    class={cx(styles.pentCell, isActive() && styles.isActive)}
+                    onClick={() => setActivePower(power)}
                   >
-                    <div>
+                    <div class={styles.pentSvgWrap}>
                       <CornerPentagon
-                        power={cand.power}
-                        iconPath={dPath()}
-                        microRoundScale={microRound()}
-                        compact
-                        selected={isSel()}
+                        power={power}
+                        iconPath={iconOverrides()[power]}
+                        microRoundScale={1}
+                        selected={isActive()}
                       />
                     </div>
-                    <div class={styles.candInfo}>
-                      <div class={`${styles.candTop} mono`}>
-                        <strong>#{cand.rankWithinPower}</strong>
-                        <span>{cand.totalScore100.toFixed(1)}</span>
-                      </div>
-                      <div class={styles.candTitle}>{cand.title}</div>
-                      <div class={`${styles.candSub} mono`}>
-                        {cand.authorModel}
-                        <Show
-                          when={cand.empiricalPlayerModel?.empiricalPlayerScore100 !== undefined}
-                        >
-                          {` · Player ${cand.empiricalPlayerModel!.empiricalPlayerScore100!.toFixed(0)}`}
-                        </Show>
-                        <Show when={cand.decisionEval?.meanTruePowerPosterior !== undefined}>
-                          {` · Clarity ${(cand.decisionEval!.meanTruePowerPosterior! * 100).toFixed(0)}%`}
-                        </Show>
-                      </div>
-                      <div class={`${styles.candJury} mono`}>
-                        {`Astra ${cand.astraJury?.compositeRaw10?.toFixed(1) ?? '—'} · Fable ${cand.fableJury?.compositeRaw10?.toFixed(1) ?? '—'} · Carbon ${cand.carbonJury?.compositeRaw10?.toFixed(1) ?? '—'}`}
-                        <Show when={cand.opticalBalance?.balancedOpticalMass !== undefined}>
-                          {` · Ink ${cand.opticalBalance!.balancedOpticalMass!.toFixed(2)}`}
-                        </Show>
-                      </div>
+                    <div class={`${styles.pentMeta} mono`}>
+                      <span>
+                        {meta?.hueDeg}° {meta?.tone}
+                      </span>
+                      <span class={styles.swappedId}>
+                        {swapped() ? swapped()!.split('__').slice(1).join('_') : 'default'}
+                      </span>
                     </div>
                   </button>
                 );
@@ -511,6 +377,73 @@ export default function IconsPage() {
             </For>
           </div>
         </section>
+
+        <section class="plate">
+          <PlateHeader
+            number="#02"
+            title="All 16 powers previewed on full hex cards"
+            caption="Paired by color family · updates live when you swap icons"
+          />
+          <div class={styles.spreadGrid}>
+            <For each={EIGHT_SHOWCASE_PAIRS}>
+              {(pair, idx) => (
+                <div class={styles.spreadCard}>
+                  <CardSvg
+                    roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
+                    powers={pair}
+                    clipId={`spread-${idx()}`}
+                    microRoundScale={1}
+                    iconOverrides={iconOverrides()}
+                    corridorFill={CARD_N_CORRIDOR_COLOR}
+                  />
+                </div>
+              )}
+            </For>
+          </div>
+        </section>
+
+        <section class="plate">
+          <PlateHeader
+            number="#03"
+            title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()}`}
+            caption={activeMeta()?.blurb ?? ''}
+          />
+          <div class={styles.candGrid}>
+            <For each={activeCandidates()}>
+              {(cand) => {
+                const isSel = () => activeSelectedId() === cand.id;
+                const dPath = () => cand.balancedSvgPathD ?? cand.svgPathD;
+                return (
+                  <button
+                    type="button"
+                    class={cx(styles.candCard, isSel() && styles.isSel)}
+                    aria-label={`${cand.power} option #${cand.rankWithinPower}, score ${cand.totalScore100.toFixed(1)}`}
+                    onClick={() => pickCandidate(cand)}
+                  >
+                    <div class={`${styles.candTop} mono`}>
+                      <strong>#{cand.rankWithinPower}</strong>
+                      <span>{cand.totalScore100.toFixed(1)}</span>
+                    </div>
+                    <div class={styles.candGraphic}>
+                      <CornerPentagon
+                        power={cand.power}
+                        iconPath={dPath()}
+                        microRoundScale={1}
+                        compact
+                        selected={isSel()}
+                      />
+                    </div>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </section>
+
+        <IconReadabilityStudies
+          iconAudit={data().iconStudies.iconAudit}
+          legibilityAudit={data().iconStudies.legibilityAudit}
+        />
       </div>
 
       <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>

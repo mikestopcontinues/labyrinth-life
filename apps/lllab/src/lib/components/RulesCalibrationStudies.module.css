@@ -1,0 +1,86 @@
+.body {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+
+.kpi strong {
+  font-size: 15px;
+  color: var(--ink-primary);
+}
+
+.modelText {
+  font-size: 12.5px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpiSub {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.betaStrip {
+  display: grid;
+  gap: 6px;
+}
+
+.betaPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.splitGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.subTable {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.tblScroll {
+  overflow-x: auto;
+}
+
+.tblScrollPad {
+  overflow-x: auto;
+  padding: 0 14px 14px;
+}
+
+@media (max-width: 1040px) {
+  .kpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .splitGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .kpiGrid {
+    grid-template-columns: 1fr;
+  }
+}

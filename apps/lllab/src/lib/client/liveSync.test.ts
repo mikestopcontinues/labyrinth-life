@@ -11,11 +11,11 @@ vi.mock('@solidjs/router', () => ({
 import { createLiveSyncController } from './liveSync';
 
 const BASE_SCREENS: ScreenFingerprints = {
+  overview: 'o1',
   frontier: 'f1',
   tuner: 't1',
   loops: 'l1',
   sweep: 's1',
-  sims: 'si1',
   roles: 'r1',
   roleRate: 'rr1',
   icons: 'i1',
@@ -58,7 +58,7 @@ describe('createLiveSyncController', () => {
   });
 
   it('revalidates only active screen keys immediately and defers off-route changes until onNavigate', async () => {
-    stubBrowser('/tuner');
+    stubBrowser('/rules/tuner');
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -87,11 +87,11 @@ describe('createLiveSyncController', () => {
       expect(revalidateMock).toHaveBeenCalledTimes(1);
       expect(revalidateMock).toHaveBeenCalledWith(['lllab:tuner']);
 
-      ctrl.onNavigate('/sims/roles');
+      ctrl.onNavigate('/audience/roles');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
       expect(revalidateMock).toHaveBeenLastCalledWith(['lllab:roles']);
 
-      ctrl.onNavigate('/sims/roles');
+      ctrl.onNavigate('/audience/roles');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
 
       vi.advanceTimersByTime(2600);
@@ -104,7 +104,7 @@ describe('createLiveSyncController', () => {
   });
 
   it('marks offline on fetch failure and recovers to synced on next healthy check', async () => {
-    stubBrowser('/tuner');
+    stubBrowser('/rules/tuner');
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new Error('network down'))

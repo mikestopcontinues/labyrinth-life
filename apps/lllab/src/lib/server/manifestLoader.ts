@@ -5,6 +5,7 @@ import * as v from 'valibot';
 import {
   DynamicPageSpecSchema,
   ManifestSchema,
+  resolveReportSection,
   type DynamicPageSpec,
   type ManifestDataset,
   type ManifestPage,
@@ -26,32 +27,38 @@ const ROLE_STUDIO_FILES = new Set([
   'role-writers-room-32.json',
   'deck-set-gradient-study.json',
   'working-baseline-v1-audit.json',
+  'bgg-external-published-decks-backtest.json',
+  'longitudinal-5game-fatigue-study.json',
+  'role-card-ranking-calibration-study.json',
+  'role-category-calibration-study.json',
 ]);
 
 const ROLE_RATE_FILES = new Set(['human-role-calibration-pool.json', 'human-role-ratings.json']);
 
-const ICON_STUDIO_FILES = new Set(['icon-permutation-study.json']);
-
-const SIMS_BUNDLE_FILES = new Set([
-  'bgg-backtest-report.json',
-  'avatar-cohorts.json',
-  'bgg-cohorts.json',
-  'bgg-top50.json',
+const ICON_STUDIO_FILES = new Set([
+  'icon-permutation-study.json',
   'icon-system-audit.json',
-  'card-micro-rounding-study.json',
-  'all-120-roles-deck-audit.json',
-  'edition-portfolio-study.json',
   'visual-legibility-audit.json',
-  'bgg-confidence-calibration-study.json',
 ]);
 
 const FRONTIER_AUDIENCE_FILES = new Set([
   'bgg-cqr-runtime-model.json',
-  'bgg-backtest-report.json',
   'bgg-confidence-calibration-study.json',
+  'bgg-cohorts.json',
+  'avatar-cohorts.json',
+  'role-category-calibration-study.json',
 ]);
 
 const TUNER_AUDIENCE_FILES = new Set(['bgg-cqr-runtime-model.json']);
+
+const OVERVIEW_AUDIENCE_FILES = new Set([
+  'bgg-cqr-runtime-model.json',
+  'all-120-roles-deck-audit.json',
+  'working-baseline-v1-audit.json',
+  'human-role-calibration-pool.json',
+  'human-role-ratings.json',
+  'icon-permutation-study.json',
+]);
 
 export interface ResolvedManifest {
   readonly dataDir: string;
@@ -80,7 +87,6 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     (f) => !f.name.endsWith('.metadata.json'),
   );
 
-  // Explicitly stat v9-sweep.sqlite + -wal so liveSync detects every WAL commit immediately!
   let sqliteFileStat: { size: number; mtimeMs: number; mtimeIso: string } | null = null;
   const sqlitePath = safeResolve(dir, V9_SQLITE_FILENAME);
   if (sqlitePath) {
@@ -155,10 +161,10 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     datasetsMap.set(V9_SQLITE_FILENAME, {
       id: 'v9-sweep-sqlite',
       file: V9_SQLITE_FILENAME,
-      title: 'v9 Live Bayesian SQLite Store (WAL)',
+      title: 'Live Bayesian SQLite Store (WAL)',
       owner: 'rules',
       kind: 'joint-matrix',
-      description: 'Live WAL SQLite store with measured configs, top surrogates, and ridge models.',
+      description: 'Live WAL SQLite store with measured configs, target curves, and ridge models.',
       size: sqliteFileStat.size,
       mtimeIso: sqliteFileStat.mtimeIso,
     });
@@ -166,7 +172,11 @@ export async function loadManifest(): Promise<ResolvedManifest> {
 
   const pagesMap = new Map<string, ManifestPage>();
   for (const p of manifestRes?.data.pages ?? []) {
-    pagesMap.set(p.slug, p);
+    if (p.supersededBy) continue;
+    pagesMap.set(p.slug, {
+      ...p,
+      section: resolveReportSection(p),
+    });
   }
   const missingPageFiles = pageFiles.filter((pf) => !pagesMap.has(pf.name.replace(/\.json$/, '')));
   const loadedPages = await Promise.all(
@@ -178,12 +188,15 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     }),
   );
   for (const item of loadedPages) {
-    if (!item) continue;
+    if (!item || item.spec.supersededBy) continue;
     pagesMap.set(item.pf.name.replace(/\.json$/, ''), {
       slug: item.spec.slug,
       title: item.spec.title,
+      section: resolveReportSection(item.spec),
+      subsection: item.spec.subsection,
       owner: item.spec.owner,
-      summary: item.spec.lead,
+      summary: item.spec.summary ?? item.spec.lead,
+      generatedAt: item.spec.generatedAt ?? item.spec.updatedAt,
       specFile: `pages/${item.pf.name}`,
     });
   }
@@ -197,6 +210,18 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const pickAudience = (names: ReadonlySet<string>) =>
     audienceFiles.filter((f) => names.has(f.name)).map((f) => statPart('a/', f));
 
+  const overviewParts = [
+    ...(sqlitePart ? [sqlitePart] : []),
+    ...pickRoot(
+      new Set([
+        'v7-joint-rules-audience.json',
+        'sweep-status.json',
+        'sweep-config.json',
+        'priority-requests.json',
+      ]),
+    ),
+    ...pickAudience(OVERVIEW_AUDIENCE_FILES),
+  ];
   const frontierParts = [
     ...(sqlitePart ? [sqlitePart] : []),
     ...pickRoot(new Set(['v7-joint-rules-audience.json', 'sweep-status.json', 'loops.json'])),
@@ -214,7 +239,6 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     ...(sqlitePart ? [sqlitePart] : []),
     ...pickRoot(new Set(['sweep-status.json', 'sweep-config.json'])),
   ];
-  const simsParts = pickAudience(SIMS_BUNDLE_FILES);
   const rolesParts = pickAudience(ROLE_STUDIO_FILES);
   const roleRateParts = pickAudience(ROLE_RATE_FILES);
   const iconsParts = pickAudience(ICON_STUDIO_FILES);
@@ -224,11 +248,11 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   ];
 
   const screens: ScreenFingerprints = {
+    overview: overviewParts.join('|') || 'empty',
     frontier: frontierParts.join('|') || 'empty',
     tuner: tunerParts.join('|') || 'empty',
     loops: loopsParts.join('|') || 'empty',
     sweep: sweepParts.join('|') || 'empty',
-    sims: simsParts.join('|') || 'empty',
     roles: rolesParts.join('|') || 'empty',
     roleRate: roleRateParts.join('|') || 'empty',
     icons: iconsParts.join('|') || 'empty',

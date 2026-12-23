@@ -34,36 +34,12 @@ function projectIconCandidate(raw: unknown): Record<string, unknown> | null {
   const projected: Record<string, unknown> = {
     id: c.id,
     power: c.power,
-    authorModel: c.authorModel,
-    slot: c.slot,
-    register: c.register,
     title: c.title,
-    metaphor: c.metaphor,
     svgPathD: c.svgPathD,
     totalScore100: c.totalScore100,
     rankWithinPower: c.rankWithinPower,
   };
   if (c.balancedSvgPathD !== undefined) projected.balancedSvgPathD = c.balancedSvgPathD;
-  const printPhysics = pickSubRecord(c, 'printPhysics', ['inkCoverageRatio']);
-  if (printPhysics) projected.printPhysics = printPhysics;
-  const opticalBalance = pickSubRecord(c, 'opticalBalance', [
-    'balancedOpticalMass',
-    'p90InkDepth',
-    'solidityDiagnosis',
-  ]);
-  if (opticalBalance) projected.opticalBalance = opticalBalance;
-  const empiricalPlayerModel = pickSubRecord(c, 'empiricalPlayerModel', [
-    'empiricalPlayerScore100',
-  ]);
-  if (empiricalPlayerModel) projected.empiricalPlayerModel = empiricalPlayerModel;
-  const decisionEval = pickSubRecord(c, 'decisionEval', ['meanTruePowerPosterior', 'top1Power120']);
-  if (decisionEval) projected.decisionEval = decisionEval;
-  const astraJury = pickSubRecord(c, 'astraJury', ['compositeRaw10']);
-  if (astraJury) projected.astraJury = astraJury;
-  const fableJury = pickSubRecord(c, 'fableJury', ['compositeRaw10']);
-  if (fableJury) projected.fableJury = fableJury;
-  const carbonJury = pickSubRecord(c, 'carbonJury', ['compositeRaw10']);
-  if (carbonJury) projected.carbonJury = carbonJury;
   return projected;
 }
 
@@ -105,22 +81,6 @@ const ROLE_AUDIT_ITEM_FIELDS = [
   'comedicDevice',
   'inhabitableAgency10',
   'cahShock10',
-] as const;
-
-const SIMS_ROLE_ITEM_FIELDS = [
-  'deckRank',
-  'id',
-  'powers',
-  'flatName',
-  'printName',
-  'tier',
-  'minClearanceMm',
-  'wasInInitial18Clinic',
-  'iterateVotesOutOf4',
-  'deckComposite100',
-  'meanPunch10',
-  'meanAppeal10',
-  'raw10',
 ] as const;
 
 const WRITERS_ROOM_OPTION_FIELDS = [
@@ -171,17 +131,6 @@ function projectRoleAuditForStudio(raw: Record<string, unknown>): Record<string,
     ranked120,
     newlySurfacedOutsideInitial18: projectIdOnlyArray(raw.newlySurfacedOutsideInitial18),
     initial18VindicatedInFullDeck: projectIdOnlyArray(raw.initial18VindicatedInFullDeck),
-  };
-}
-
-function projectRoleAuditForSims(raw: Record<string, unknown>): Record<string, unknown> {
-  const rankedRaw = Array.isArray(raw.ranked120) ? raw.ranked120 : [];
-  const ranked120 = rankedRaw.filter(isRecord).map((r) => pickFields(r, SIMS_ROLE_ITEM_FIELDS));
-  return {
-    generatedAt: raw.generatedAt,
-    summary: raw.summary,
-    tierCounts: raw.tierCounts,
-    ranked120,
   };
 }
 
@@ -268,36 +217,274 @@ async function loadAudienceFile(filename: string): Promise<{
   return null;
 }
 
-export async function loadBacktestSummary(): Promise<{
-  pearsonR: number;
-  gamesEvaluated: number;
-} | null> {
-  const loaded = await loadAudienceFile('bgg-backtest-report.json');
-  const btRaw = loaded?.data.cohortMatrixValidation;
-  if (!isRecord(btRaw)) return null;
+function projectRulesCalibration(
+  confidenceRaw: Record<string, unknown> | null,
+  cohortsRaw: Record<string, unknown> | null,
+  categoryRaw: Record<string, unknown> | null,
+) {
+  const stage1 =
+    confidenceRaw && isRecord(confidenceRaw.stage1Calibration)
+      ? confidenceRaw.stage1Calibration
+      : null;
+  const stage2A =
+    confidenceRaw && isRecord(confidenceRaw.stage2ASensitivity)
+      ? confidenceRaw.stage2ASensitivity
+      : null;
+  const corpusSummary =
+    stage1 && isRecord(stage1.corpusSummary)
+      ? pickFields(stage1.corpusSummary, [
+          'totalCatalogRows',
+          'transferCatalogGames',
+          'calibrationGamesSelected',
+          'targetGamesWithEmpiricalComments',
+          'clusteredLongitudinalUsers',
+          'standaloneCompetitiveGames',
+          'distinctFranchises',
+          'actualMedian',
+          'actualP90',
+          'actualP98',
+          'standaloneInteractiveTop10',
+        ])
+      : null;
+
+  const groupedCvBenchmarks =
+    stage1 && Array.isArray(stage1.groupedCvBenchmarks)
+      ? stage1.groupedCvBenchmarks
+          .filter(isRecord)
+          .map((row) =>
+            pickFields(row, [
+              'modelId',
+              'description',
+              'nGames',
+              'pearsonR',
+              'spearmanRho',
+              'rSquared',
+              'mae',
+              'rmse',
+              'pairwiseAccuracyPct',
+            ]),
+          )
+      : [];
+
+  const conformalCoverageAudit =
+    stage1 && Array.isArray(stage1.conformalCoverageAudit)
+      ? stage1.conformalCoverageAudit
+          .filter(isRecord)
+          .map((row) =>
+            pickFields(row, [
+              'sliceId',
+              'conditioningBasis',
+              'nGames',
+              'target80CoveragePct',
+              'mean80WidthPts',
+              'target90CoveragePct',
+              'mean90WidthPts',
+            ]),
+          )
+      : [];
+
+  const rankStability =
+    stage2A && isRecord(stage2A.rankStability)
+      ? pickFields(stage2A.rankStability, [
+          'legacyVsRecalibratedSpearmanRho',
+          'meanWorldToNominalSpearmanRho',
+          'minWorldToNominalSpearmanRho',
+          'legacyTop15OverlapWithRecalibratedTop15',
+        ])
+      : null;
+
+  const cohorts =
+    cohortsRaw && Array.isArray(cohortsRaw.cohorts)
+      ? cohortsRaw.cohorts
+          .filter(isRecord)
+          .map((c) =>
+            pickFields(c, [
+              'cohortId',
+              'label',
+              'marketRole',
+              'userCount',
+              'populationShare',
+              'meanUserBaseline',
+            ]),
+          )
+      : [];
+
+  const methodology =
+    categoryRaw && isRecord(categoryRaw.methodology) ? categoryRaw.methodology : null;
+  const coalitionWeights =
+    methodology && isRecord(methodology.coalitionWeights)
+      ? pickFields(methodology.coalitionWeights, [
+          'rawPopulationWeights',
+          'realizedBoxBuyerWeights',
+          'live4PlayerTableSeatWeights',
+          'cohortExpectedRatings',
+        ])
+      : null;
+  const bggEmpiricalCorpus =
+    methodology && isRecord(methodology.bggEmpiricalCorpus)
+      ? pickFields(methodology.bggEmpiricalCorpus, [
+          'totalRatingsScanned',
+          'totalSubstantiveCommentsScanned',
+          'longitudinalUsersAssignedToCohorts',
+        ])
+      : null;
+
   return {
-    pearsonR:
-      typeof btRaw.unseenCohortRatingPearsonR === 'number' ? btRaw.unseenCohortRatingPearsonR : 0,
-    gamesEvaluated: typeof btRaw.gamesEvaluated === 'number' ? btRaw.gamesEvaluated : 50,
+    corpusSummary,
+    groupedCvBenchmarks,
+    conformalCoverageAudit,
+    rankStability,
+    cohorts,
+    coalitionWeights,
+    bggEmpiricalCorpus,
   };
 }
 
-export interface SimsBundle {
-  readonly backtest: Record<string, unknown> | null;
-  readonly avatarCohorts: Record<string, unknown> | null;
-  readonly bggCohorts: Record<string, unknown> | null;
-  readonly bggTop50: Record<string, unknown> | null;
-  readonly iconAudit: Record<string, unknown> | null;
-  readonly microRounding: Record<string, unknown> | null;
-  readonly roleDeckAudit: Record<string, unknown> | null;
-  readonly editionPortfolio: Record<string, unknown> | null;
-  readonly legibilityAudit: Record<string, unknown> | null;
-  readonly confidenceStudy: Record<string, unknown> | null;
-  readonly sources: readonly {
-    file: string;
-    source: 'drop' | 'sims-worktree' | 'missing';
-    mtimeIso: string | null;
-  }[];
+export async function loadRulesCalibrationStudies() {
+  const [confidence, cohorts, category] = await Promise.all([
+    loadAudienceFile('bgg-confidence-calibration-study.json'),
+    loadAudienceFile('bgg-cohorts.json'),
+    loadAudienceFile('role-category-calibration-study.json'),
+  ]);
+  return projectRulesCalibration(
+    confidence?.data ?? null,
+    cohorts?.data ?? null,
+    category?.data ?? null,
+  );
+}
+
+function projectRoleStudies(
+  externalRaw: Record<string, unknown> | null,
+  fatigueRaw: Record<string, unknown> | null,
+  rankingRaw: Record<string, unknown> | null,
+  categoryRaw: Record<string, unknown> | null,
+) {
+  const externalBacktest = externalRaw
+    ? {
+        generatedAt: externalRaw.generatedAt,
+        corpusSummary: isRecord(externalRaw.corpusSummary) ? externalRaw.corpusSummary : null,
+        logoAblationComparison: isRecord(externalRaw.logoAblationComparison)
+          ? externalRaw.logoAblationComparison
+          : null,
+        externalConstructValidityTests: isRecord(externalRaw.externalConstructValidityTests)
+          ? externalRaw.externalConstructValidityTests
+          : null,
+        perGameLogoResults: Array.isArray(externalRaw.perGameLogoResults)
+          ? externalRaw.perGameLogoResults
+              .filter(isRecord)
+              .map((g) =>
+                pickFields(g, [
+                  'name',
+                  'usersRated',
+                  'bggWeight',
+                  'actualBayesBgg10',
+                  'mechOnlyLogoPred',
+                  'fullObjLogoPred',
+                  'deckObjective100',
+                  'meanRawWit100',
+                ]),
+              )
+          : [],
+      }
+    : null;
+
+  const longitudinalFatigue = fatigueRaw
+    ? {
+        generatedAt: fatigueRaw.generatedAt,
+        campaignDesign: isRecord(fatigueRaw.campaignDesign) ? fatigueRaw.campaignDesign : null,
+        rankedRegimesByGame5Bgg10: Array.isArray(fatigueRaw.rankedRegimesByGame5Bgg10)
+          ? fatigueRaw.rankedRegimesByGame5Bgg10
+              .filter(isRecord)
+              .map((r) =>
+                pickFields(r, [
+                  'regimeId',
+                  'label',
+                  'tableWeightedGame1Bgg10',
+                  'tableWeightedGame5Bgg10',
+                  'fatigueSlopeGame5MinusGame1',
+                  'tableGame5BounceProb',
+                  'tableGame5EvergreenProb',
+                ]),
+              )
+          : [],
+      }
+    : null;
+
+  const cardRanking = rankingRaw
+    ? {
+        generatedAt: rankingRaw.generatedAt,
+        splitHygieneAudit: isRecord(rankingRaw.splitHygieneAudit)
+          ? rankingRaw.splitHygieneAudit
+          : null,
+        ablationLadderLoco: isRecord(rankingRaw.ablationLadderLoco)
+          ? rankingRaw.ablationLadderLoco
+          : null,
+        perCriticPointwiseVsTournamentPairwisePct: isRecord(
+          rankingRaw.perCriticPointwiseVsTournamentPairwisePct,
+        )
+          ? rankingRaw.perCriticPointwiseVsTournamentPairwisePct
+          : null,
+      }
+    : null;
+
+  const categoryCalibration = categoryRaw
+    ? {
+        generatedAt: categoryRaw.generatedAt,
+        backtestAndSycophancyAudit: isRecord(categoryRaw.backtestAndSycophancyAudit)
+          ? categoryRaw.backtestAndSycophancyAudit
+          : null,
+        reliability: pickSubRecord(categoryRaw, 'fullCorpus1163SevenToneReliability', [
+          'totalUniqueRolesClassified',
+          'fleissKappa',
+          'pairwiseAgreementPct',
+        ]),
+        slyMischievousCrnDoseResponse: Array.isArray(categoryRaw.slyMischievousCrnDoseResponse)
+          ? categoryRaw.slyMischievousCrnDoseResponse.filter(isRecord)
+          : [],
+      }
+    : null;
+
+  return {
+    externalBacktest,
+    longitudinalFatigue,
+    cardRanking,
+    categoryCalibration,
+  };
+}
+
+function projectIconStudies(
+  iconAuditRaw: Record<string, unknown> | null,
+  legibilityRaw: Record<string, unknown> | null,
+) {
+  const iconAudit = iconAuditRaw
+    ? pickFields(iconAuditRaw, [
+        'generatedAt',
+        'visualBaseline',
+        'totalGlyphs',
+        'totalPairsEvaluated',
+        'maxPairwiseRotationalIou',
+        'maxCvdCollisionPairRotationalIou',
+        'pairsAbovePoint60Threshold',
+        'minWcagBlackContrastAcross16Colors',
+        'passedPreAttentiveOrthogonality',
+        'topClosestPairs',
+        'cvdCollisionPairChecks',
+      ])
+    : null;
+
+  const legibilityAudit = legibilityRaw
+    ? pickFields(legibilityRaw, [
+        'generatedAt',
+        'srgbGamutClippedPowers',
+        'cvdAudits',
+        'typographyAudit',
+      ])
+    : null;
+
+  return {
+    iconAudit,
+    legibilityAudit,
+  };
 }
 
 let cachedRoleStudio: {
@@ -309,6 +496,7 @@ let cachedRoleStudio: {
     writersRoomMtime: string | null;
     setGradient: Record<string, unknown> | null;
     workingBaselineAudit: Record<string, unknown> | null;
+    roleStudies: ReturnType<typeof projectRoleStudies>;
   };
 } | null = null;
 
@@ -387,69 +575,25 @@ async function getCachedIconIndex(): Promise<CachedIconIndex | null> {
   return cachedIconIndex;
 }
 
-export async function loadSimsBundle(): Promise<SimsBundle> {
-  const files = [
-    ['backtest', 'bgg-backtest-report.json'],
-    ['avatarCohorts', 'avatar-cohorts.json'],
-    ['bggCohorts', 'bgg-cohorts.json'],
-    ['bggTop50', 'bgg-top50.json'],
-    ['iconAudit', 'icon-system-audit.json'],
-    ['microRounding', 'card-micro-rounding-study.json'],
-    ['roleDeckAudit', 'all-120-roles-deck-audit.json'],
-    ['editionPortfolio', 'edition-portfolio-study.json'],
-    ['legibilityAudit', 'visual-legibility-audit.json'],
-    ['confidenceStudy', 'bgg-confidence-calibration-study.json'],
-  ] as const;
-
-  const entries = await Promise.all(
-    files.map(async ([key, filename]) => ({
-      key,
-      filename,
-      loaded: await loadAudienceFile(filename),
-    })),
-  );
-
-  const map = new Map<string, Record<string, unknown> | null>();
-  const sources: {
-    file: string;
-    source: 'drop' | 'sims-worktree' | 'missing';
-    mtimeIso: string | null;
-  }[] = [];
-
-  for (const e of entries) {
-    const val =
-      e.key === 'roleDeckAudit' && e.loaded
-        ? projectRoleAuditForSims(e.loaded.data)
-        : (e.loaded?.data ?? null);
-    map.set(e.key, val);
-    sources.push({
-      file: e.filename,
-      source: e.loaded?.source ?? 'missing',
-      mtimeIso: e.loaded?.mtimeIso ?? null,
-    });
-  }
-
-  return {
-    backtest: map.get('backtest') ?? null,
-    avatarCohorts: map.get('avatarCohorts') ?? null,
-    bggCohorts: map.get('bggCohorts') ?? null,
-    bggTop50: map.get('bggTop50') ?? null,
-    iconAudit: map.get('iconAudit') ?? null,
-    microRounding: map.get('microRounding') ?? null,
-    roleDeckAudit: map.get('roleDeckAudit') ?? null,
-    editionPortfolio: map.get('editionPortfolio') ?? null,
-    legibilityAudit: map.get('legibilityAudit') ?? null,
-    confidenceStudy: map.get('confidenceStudy') ?? null,
-    sources,
-  };
-}
-
 export async function loadRoleStudioData() {
-  const [audit, writersRoom, setGradient, workingBaselineAudit] = await Promise.all([
+  const [
+    audit,
+    writersRoom,
+    setGradient,
+    workingBaselineAudit,
+    externalBacktest,
+    longitudinalFatigue,
+    cardRanking,
+    categoryCalibration,
+  ] = await Promise.all([
     loadAudienceFile('all-120-roles-deck-audit.json'),
     loadAudienceFile('role-writers-room-32.json'),
     loadAudienceFile('deck-set-gradient-study.json'),
     loadAudienceFile('working-baseline-v1-audit.json'),
+    loadAudienceFile('bgg-external-published-decks-backtest.json'),
+    loadAudienceFile('longitudinal-5game-fatigue-study.json'),
+    loadAudienceFile('role-card-ranking-calibration-study.json'),
+    loadAudienceFile('role-category-calibration-study.json'),
   ]);
 
   const cacheKey = [
@@ -457,6 +601,10 @@ export async function loadRoleStudioData() {
     writersRoom?.mtimeIso ?? 'none',
     setGradient?.mtimeIso ?? 'none',
     workingBaselineAudit?.mtimeIso ?? 'none',
+    externalBacktest?.mtimeIso ?? 'none',
+    longitudinalFatigue?.mtimeIso ?? 'none',
+    cardRanking?.mtimeIso ?? 'none',
+    categoryCalibration?.mtimeIso ?? 'none',
   ].join('|');
 
   if (cachedRoleStudio && cachedRoleStudio.key === cacheKey) {
@@ -470,17 +618,31 @@ export async function loadRoleStudioData() {
     writersRoomMtime: writersRoom?.mtimeIso ?? null,
     setGradient: setGradient?.data ?? null,
     workingBaselineAudit: workingBaselineAudit?.data ?? null,
+    roleStudies: projectRoleStudies(
+      externalBacktest?.data ?? null,
+      longitudinalFatigue?.data ?? null,
+      cardRanking?.data ?? null,
+      categoryCalibration?.data ?? null,
+    ),
   };
   cachedRoleStudio = { key: cacheKey, value };
   return value;
 }
 
 export async function loadIconStudioData(initialPower?: string) {
-  const idx = await getCachedIconIndex();
+  const [idx, iconAudit, legibilityAudit] = await Promise.all([
+    getCachedIconIndex(),
+    loadAudienceFile('icon-system-audit.json'),
+    loadAudienceFile('visual-legibility-audit.json'),
+  ]);
+
+  const iconStudies = projectIconStudies(iconAudit?.data ?? null, legibilityAudit?.data ?? null);
+
   if (!idx) {
     return {
       permutations: null,
       permutationsMtime: null,
+      iconStudies,
     };
   }
   const activePower =
@@ -510,6 +672,7 @@ export async function loadIconStudioData(initialPower?: string) {
       candidates,
     },
     permutationsMtime: idx.mtimeIso,
+    iconStudies,
   };
 }
 
@@ -521,5 +684,74 @@ export async function loadIconCandidatesForPower(power: string): Promise<{
   return {
     power,
     candidates: idx?.byPower.get(power) ?? [],
+  };
+}
+
+export async function loadOverviewAudienceSummary() {
+  const [audit, workingBaseline, userBackup, iconIdx] = await Promise.all([
+    loadAudienceFile('all-120-roles-deck-audit.json'),
+    loadAudienceFile('working-baseline-v1-audit.json'),
+    loadAudienceFile('user-role-selections-live.json'),
+    getCachedIconIndex(),
+  ]);
+
+  const auditData = audit?.data ?? null;
+  const rankedRaw = auditData && Array.isArray(auditData.ranked120) ? auditData.ranked120 : [];
+  const scores = rankedRaw
+    .filter(isRecord)
+    .map((r) => (typeof r.deckComposite100 === 'number' ? r.deckComposite100 : null))
+    .filter((n): n is number => n !== null);
+  const meanScore =
+    scores.length > 0 ? scores.reduce((acc, v) => acc + v, 0) / scores.length : null;
+
+  const backupData = userBackup?.data ?? null;
+  const backupEditedCount =
+    backupData && isRecord(backupData.chosenOption)
+      ? Object.values(backupData.chosenOption).filter((v) => typeof v === 'number' && v > 0).length
+      : 0;
+  const backupQueuedCount =
+    backupData && isRecord(backupData.queuedMap)
+      ? Object.values(backupData.queuedMap).filter((v) => v === true).length
+      : 0;
+  const backupCustomCount =
+    backupData && isRecord(backupData.customPrint) ? Object.keys(backupData.customPrint).length : 0;
+
+  const workingBaselineObjective =
+    workingBaseline?.data &&
+    isRecord(workingBaseline.data.summary) &&
+    typeof workingBaseline.data.summary.totalDeckObjective100 === 'number'
+      ? workingBaseline.data.summary.totalDeckObjective100
+      : null;
+
+  const tierCounts: Record<string, number> | null = (() => {
+    if (!auditData || !isRecord(auditData.tierCounts)) return null;
+    const out: Record<string, number> = {};
+    for (const [k, val] of Object.entries(auditData.tierCounts)) {
+      if (typeof val === 'number' && Number.isFinite(val)) out[k] = val;
+    }
+    return out;
+  })();
+
+  return {
+    roles: {
+      totalCards: rankedRaw.length || 120,
+      meanScore,
+      tierCounts,
+      workingBaselineObjective,
+      backupEditedCount,
+      backupCustomCount,
+      backupQueuedCount,
+      backupSavedAt:
+        backupData && typeof backupData.savedAt === 'string' ? backupData.savedAt : null,
+    },
+    icons: iconIdx
+      ? {
+          totalCandidates:
+            typeof iconIdx.meta.totalCandidates === 'number' ? iconIdx.meta.totalCandidates : null,
+          mikeWorkingSelection: iconIdx.meta.mikeWorkingSelection,
+          rankedSets: iconIdx.meta.rankedSets,
+          setReferenced: iconIdx.setReferenced,
+        }
+      : null,
   };
 }

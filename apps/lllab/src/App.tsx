@@ -82,13 +82,9 @@ function AppShell(props: { children?: JSX.Element }) {
         ? navEntry.type
         : undefined;
     const saved = readStorage(LAST_ROUTE_KEY, v.nullable(v.string()), null);
-    if (
-      navType === 'reload' &&
-      current === '/' &&
-      saved &&
-      saved !== '/' &&
-      saved.startsWith('/')
-    ) {
+    const isValidSavedRoute =
+      typeof saved === 'string' && (saved.startsWith('/rules/') || saved.startsWith('/audience/'));
+    if (navType === 'reload' && current === '/' && isValidSavedRoute) {
       navigate(saved, { replace: true });
     }
 

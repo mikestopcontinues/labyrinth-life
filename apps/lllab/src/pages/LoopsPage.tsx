@@ -218,7 +218,7 @@ export default function LoopsPage() {
                       <Show when={entry.bestConfigKey}>
                         {(bk) => (
                           <a
-                            href={paths.tuner({
+                            href={paths.rules.tuner({
                               key: bk(),
                               epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                             })}
@@ -229,7 +229,7 @@ export default function LoopsPage() {
                         )}
                       </Show>
                       <a
-                        href={paths.tuner({
+                        href={paths.rules.tuner({
                           epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                         })}
                         class="btn"

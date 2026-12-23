@@ -848,5 +848,65 @@ export function buildE2eFixture(dataDir = E2E_DATA_DIR): string {
   );
 
   linkAudienceReadOnlyFixtures(path.join(dataDir, 'audience'));
+
+  const pagesDir = path.join(dataDir, 'pages');
+  mkdirSync(pagesDir, { recursive: true });
+  const sampleReports = [
+    {
+      slug: 'rules-v10-calibration',
+      title: 'v10 Self-Play Calibration Summary',
+      section: 'rules',
+      owner: 'rules',
+      generatedAt: '2026-12-23T08:00:00.000Z',
+      lead: 'Fixture rules report verifying Rules section dropdown.',
+      blocks: [{ type: 'prose', title: 'Overview', body: 'Rules report body A.' }],
+    },
+    {
+      slug: 'rules-target-curves',
+      title: 'Decoupled Target Curve Audit',
+      section: 'rules',
+      owner: 'rules',
+      generatedAt: '2026-12-23T08:05:00.000Z',
+      lead: 'Second rules report for dropdown switching.',
+      blocks: [{ type: 'prose', title: 'Findings', body: 'Rules report body B.' }],
+    },
+    {
+      slug: 'audience-cqr-v2',
+      title: 'CQR v2 Market Backtest Notes',
+      section: 'audience',
+      subsection: 'market',
+      owner: 'sims',
+      generatedAt: '2026-12-23T08:00:00.000Z',
+      lead: 'Fixture audience report verifying Audience section dropdown.',
+      blocks: [{ type: 'prose', title: 'Corpus', body: 'Audience report body A.' }],
+    },
+    {
+      slug: 'audience-fatigue-5g',
+      title: '5-Game Replay Fatigue Notes',
+      section: 'audience',
+      subsection: 'roles',
+      owner: 'sims',
+      generatedAt: '2026-12-23T08:05:00.000Z',
+      lead: 'Second audience report for dropdown switching.',
+      blocks: [{ type: 'prose', title: 'Regimes', body: 'Audience report body B.' }],
+    },
+    {
+      slug: 'audience-old-superseded',
+      title: 'Superseded Draft Report',
+      section: 'audience',
+      owner: 'sims',
+      supersededBy: 'audience-cqr-v2',
+      lead: 'Should stay hidden from dropdown.',
+      blocks: [{ type: 'prose', body: 'Hidden.' }],
+    },
+  ];
+  for (const report of sampleReports) {
+    writeFileSync(
+      path.join(pagesDir, `${report.slug}.json`),
+      `${JSON.stringify(report, null, 2)}\n`,
+      'utf8',
+    );
+  }
+
   return dataDir;
 }

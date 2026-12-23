@@ -1,10 +1,8 @@
-import * as Collapsible from '@kobalte/core/collapsible';
 import { revalidate } from '@solidjs/router';
-import { AlertTriangle, Check, ChevronRight, Cpu, RotateCcw, Save } from '@lucide/solid';
+import { AlertTriangle, Check, Cpu, RotateCcw, Save } from '@lucide/solid';
 import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { getSweepQuery } from '~/lib/client/queries';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
@@ -16,7 +14,6 @@ import {
   resolveSweepPowerUse,
   resolveTargetRange,
   SWEEP_AXIS_META,
-  SWEEP_PRESETS,
   sweepConfigDraftEqual,
   TARGET_RANGE_MAX_BOUND,
   TARGET_RANGE_MIN_BOUND,
@@ -32,35 +29,13 @@ const AXIS_GROUPS: readonly {
   readonly key: SweepAxisMeta['group'];
   readonly num: string;
   readonly title: string;
-  readonly caption: string;
 }[] = [
-  {
-    key: 'structure',
-    num: '#01',
-    title: 'Board & Turn Structure',
-    caption: 'Choose which physical boards and turn-order rules stay in the search grid.',
-  },
-  {
-    key: 'hazards',
-    num: '#02',
-    title: 'Hazards, Voids & Movement',
-    caption: 'Toggle penalty profiles, Void goal rules, and wall/Void bounce behavior.',
-  },
-  {
-    key: 'powers',
-    num: '#03',
-    title: 'Power Variants',
-    caption: 'Select Luck, Sanctuary, Know-How, and Command rules to keep testing.',
-  },
+  { key: 'structure', num: '#01', title: 'Board & Turn Structure' },
+  { key: 'hazards', num: '#02', title: 'Hazards, Voids & Movement' },
+  { key: 'powers', num: '#03', title: 'Power Variants' },
 ];
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
-
-const TARGET_RANGE_PRESETS = [
-  { label: 'Standard (10–30)', min: 10, max: 30, coarseStep: 3 },
-  { label: 'Tight (12–26)', min: 12, max: 26, coarseStep: 2 },
-  { label: 'Wide (8–36)', min: 8, max: 36, coarseStep: 3 },
-] as const;
 
 function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): readonly string[] {
   if (axis === 'move_steps') return resolveSweepMoveSteps(axes);
@@ -77,7 +52,6 @@ export default function SweepPage() {
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
-  const [samplerOpen, setSamplerOpen] = createSignal(false);
 
   const serverConfig = createMemo(() => data().config);
   const status = createMemo(() => data().status);
@@ -191,10 +165,6 @@ export default function SweepPage() {
     });
   }
 
-  function setAxisValues(axis: NonTargetSweepAxisKey, values: readonly string[]) {
-    updateAxes(axis, () => [...values]);
-  }
-
   function updateTargetRange(patch: Partial<{ min: number; max: number; coarseStep: number }>) {
     setSavedBanner(null);
     setSaveError(null);
@@ -217,14 +187,6 @@ export default function SweepPage() {
         },
       };
     });
-  }
-
-  function applyPreset(presetId: string) {
-    const preset = SWEEP_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setSavedBanner(null);
-    setSaveError(null);
-    setDraft((prev) => preset.apply(prev));
   }
 
   function resetDraft() {
@@ -262,48 +224,16 @@ export default function SweepPage() {
     return (
       <article class={cx('plate', styles.axisCard, isDimmed() && styles.isDimmed)}>
         <header class={styles.axisHead}>
-          <div class={styles.axisTitleRow}>
-            <h3>{meta.label}</h3>
-            <span class={`mono ${styles.axisCount}`}>
-              {selected().length} / {meta.options.length}
-            </span>
-          </div>
-          <p class={styles.axisDesc}>{meta.description}</p>
-          <div class={styles.axisQuick}>
-            <button
-              type="button"
-              class={styles.miniBtn}
-              onClick={() =>
-                setAxisValues(
-                  meta.key,
-                  meta.options.map((o) => o.value),
-                )
-              }
-            >
-              All
-            </button>
-            <button
-              type="button"
-              class={styles.miniBtn}
-              onClick={() => setAxisValues(meta.key, meta.coreValues)}
-            >
-              Core
-            </button>
-            <button
-              type="button"
-              class={styles.miniBtn}
-              onClick={() => setAxisValues(meta.key, [selected()[0] ?? meta.options[0]!.value])}
-            >
-              Only 1
-            </button>
-          </div>
+          <h3>{meta.label}</h3>
         </header>
 
         <Show when={isDimmed()}>
           <div class={styles.dimBanner}>
             {meta.key === 'sanctuary_mode'
-              ? 'Inactive while Sanctuary Slot only includes None — applies when Sanctuary replaces Know-How or Deviance.'
-              : 'Inactive while Sanctuary replaces Know-How exclusively — applies when None or Deviance is selected.'}
+              ? 'Applies when Sanctuary replaces Know-How or Deviance.'
+              : meta.key === 'goal_swap'
+                ? 'Applies when Void = Optional goal swap.'
+                : 'Applies when Know-How remains in the deck.'}
           </div>
         </Show>
 
@@ -324,15 +254,13 @@ export default function SweepPage() {
                       <Check size={11} strokeWidth={2.4} />
                     </Show>
                   </span>
-                  <span class={styles.optText}>
-                    <span class={styles.optLabel}>
-                      <Show when={opt.swatch}>
-                        {(sw) => <i class="power-swatch" style={{ background: sw() }} />}
-                      </Show>
-                      <span>{opt.label}</span>
-                    </span>
-                    <span class={`${styles.optHint} mono`}>{opt.hint}</span>
+                  <span class={styles.optLabel}>
+                    <Show when={opt.swatch}>
+                      {(sw) => <i class="power-swatch" style={{ background: sw() }} />}
+                    </Show>
+                    <span>{opt.label}</span>
                   </span>
+                  <span class={`${styles.optHint} mono`}>{opt.hint}</span>
                 </button>
               );
             }}
@@ -390,22 +318,6 @@ export default function SweepPage() {
           >
             {syncBadge().label}
           </span>
-        </div>
-
-        <div class={styles.presetRow}>
-          <span class="eyebrow">Presets</span>
-          <For each={SWEEP_PRESETS}>
-            {(p) => (
-              <button
-                type="button"
-                class="btn"
-                title={p.description}
-                onClick={() => applyPreset(p.id)}
-              >
-                {p.label}
-              </button>
-            )}
-          </For>
         </div>
       </header>
 
@@ -508,10 +420,10 @@ export default function SweepPage() {
             <AlertTriangle size={14} strokeWidth={2} />
             <span>
               {stats().guardrail === 'massive'
-                ? `Lazy Bayesian Surrogate mode active — explores ${stats().totalConfigs.toLocaleString()} permutations in O(1) memory without full-grid enumeration. GPU timeline shows full-coverage estimates; frontier sampling focuses on top contenders first.`
+                ? `Lazy Bayesian Surrogate mode active — ${stats().totalConfigs.toLocaleString()} permutations explored in O(1) memory, prioritizing top contenders first.`
                 : stats().guardrail === 'heavy'
-                  ? `Large grid (>15,000 rulesets): full uniform coverage will take longer; frontier-weighted sampling will still prioritize promising rulesets first.`
-                  : `Broad grid (>5,000 rulesets): expect rough map coverage in ~${timeline().roughMap}.`}
+                  ? `Large grid (>15,000 rulesets): frontier-weighted sampling prioritizes top contenders first.`
+                  : `Broad grid (>5,000 rulesets): estimated rough coverage in ~${timeline().roughMap}.`}
             </span>
           </div>
         </Show>
@@ -540,11 +452,6 @@ export default function SweepPage() {
             </div>
           )}
         </Show>
-
-        <p class={styles.walNote}>
-          Turning options off never deletes already-simulated games — the log keeps every completed
-          cell and reuses it automatically if you re-enable that option later.
-        </p>
       </section>
 
       <For each={AXIS_GROUPS}>
@@ -555,7 +462,6 @@ export default function SweepPage() {
               <div class={styles.groupHead}>
                 <span class={`mono ${styles.groupNum}`}>{group.num}</span>
                 <h2>{group.title}</h2>
-                <span class={styles.groupCap}>{group.caption}</span>
               </div>
               <div class={styles.axisGrid}>
                 <For each={axesInGroup()}>{(meta) => renderAxisCard(meta)}</For>
@@ -568,11 +474,7 @@ export default function SweepPage() {
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
           <span class={`mono ${styles.groupNum}`}>#04</span>
-          <h2>Pacing &amp; Auto-Optimized Point Targets</h2>
-          <span class={styles.groupCap}>
-            Each ruleset independently optimizes its winning point target per player count (2P–6P)
-            within the range below — 1 unique ruleset = 1 row.
-          </span>
+          <h2>Pacing &amp; Point Target Search</h2>
         </div>
 
         <div class={styles.pacingGrid}>
@@ -580,48 +482,14 @@ export default function SweepPage() {
 
           <article class={`plate ${styles.axisCard}`}>
             <header class={styles.axisHead}>
-              <div class={styles.axisTitleRow}>
-                <h3>Point Target Search Range (2P–6P Independent)</h3>
-                <span class={`mono ${styles.axisCount}`}>
-                  {targetRange().min}–{targetRange().max} pts
-                </span>
-              </div>
-              <p class={styles.axisDesc}>
-                Each ruleset finds its own optimal target vector{' '}
-                <code class="mono">T*(R) = [T2*, T3*, T4*, T5*, T6*]</code> independently across
-                player counts instead of locking to fixed ladders.
-              </p>
-              <div class={styles.axisQuick}>
-                <For each={TARGET_RANGE_PRESETS}>
-                  {(preset) => (
-                    <button
-                      type="button"
-                      class={cx(
-                        styles.miniBtn,
-                        targetRange().min === preset.min &&
-                          targetRange().max === preset.max &&
-                          styles.miniBtnActive,
-                      )}
-                      onClick={() =>
-                        updateTargetRange({
-                          min: preset.min,
-                          max: preset.max,
-                          coarseStep: preset.coarseStep,
-                        })
-                      }
-                    >
-                      {preset.label}
-                    </button>
-                  )}
-                </For>
-              </div>
+              <h3>Point Target Search</h3>
             </header>
 
             <div class={styles.targetRangeBody}>
               <div class={styles.targetRangeInputs}>
                 <label class={styles.rangeField}>
                   <span class="mono">
-                    Min target ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
+                    Min ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
                   </span>
                   <input
                     id="sweep-target-min"
@@ -636,7 +504,7 @@ export default function SweepPage() {
 
                 <label class={styles.rangeField}>
                   <span class="mono">
-                    Max target ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
+                    Max ({TARGET_RANGE_MIN_BOUND}–{TARGET_RANGE_MAX_BOUND})
                   </span>
                   <input
                     id="sweep-target-max"
@@ -650,7 +518,7 @@ export default function SweepPage() {
                 </label>
 
                 <label class={styles.rangeField}>
-                  <span class="mono">Coarse step (pts)</span>
+                  <span class="mono">Step</span>
                   <input
                     id="sweep-target-step"
                     name="targetRangeCoarseStep"
@@ -683,187 +551,149 @@ export default function SweepPage() {
                   <span>{TARGET_RANGE_MAX_BOUND}</span>
                 </div>
               </div>
-
-              <p class={styles.rangeNote}>
-                Surrogate models use 5 smooth RBF knots across {targetRange().min}–
-                {targetRange().max} pts with per-rule slope interactions; if any player count&apos;s
-                optimal target hits the boundary, LLLab flags it on the Tuner curve so you can widen
-                this range.
-              </p>
             </div>
           </article>
         </div>
       </section>
 
-      <section class="plate">
-        <Collapsible.Root open={samplerOpen()} onOpenChange={setSamplerOpen}>
-          <Collapsible.Trigger class={styles.samplerTrigger}>
-            <div class={styles.samplerHeadLeft}>
-              <ChevronRight
-                size={14}
-                strokeWidth={2}
-                class={cx(styles.chev, samplerOpen() && styles.isOpen)}
-              />
-              <PlateHeader
-                number="#05"
-                title="Sampler & GPU Budget"
-                caption={`Cap ${draft().sampler.maxCellN} games/count · ${Math.round(draft().sampler.frontierAlpha * 100)}% frontier / ${Math.round((1 - draft().sampler.frontierAlpha) * 100)}% uniform · ${draft().sampler.batchGames.toLocaleString()} games/batch`}
-              />
-            </div>
-          </Collapsible.Trigger>
+      <section class={styles.groupSection}>
+        <div class={styles.groupHead}>
+          <span class={`mono ${styles.groupNum}`}>#05</span>
+          <h2>Sampler &amp; GPU Budget</h2>
+        </div>
 
-          <Collapsible.Content class={styles.samplerBody}>
-            <div class={styles.samplerGrid}>
-              <div class={styles.samplerCard}>
-                <div class={styles.samplerRowHead}>
-                  <span class="eyebrow">Sample Cap per Player Count</span>
-                  <span class="mono">
-                    <strong>{draft().sampler.maxCellN}</strong> games max
-                  </span>
-                </div>
-                <p class={styles.axisDesc}>
-                  Stops sampling a ruleset once every player count hits this cap so GPU time shifts
-                  to untested areas.
-                </p>
-                <div class={styles.capRow}>
-                  <For each={CAP_PRESETS}>
-                    {(cap) => (
-                      <button
-                        type="button"
-                        class={cx('btn', draft().sampler.maxCellN === cap && 'btn-active')}
-                        onClick={() => {
-                          setSavedBanner(null);
-                          setDraft((prev) => ({
-                            ...prev,
-                            sampler: { ...prev.sampler, maxCellN: cap },
-                          }));
-                        }}
-                      >
-                        {cap}g
-                      </button>
-                    )}
-                  </For>
-                  <input
-                    id="sweep-max-cell-n"
-                    type="number"
-                    min={12}
-                    max={360}
-                    step={6}
-                    class={styles.smallNum}
-                    aria-label="Custom sample cap per player count"
-                    value={draft().sampler.maxCellN}
-                    onInput={(e) => {
-                      const val = Math.max(
-                        12,
-                        Math.min(360, Math.round(Number(e.currentTarget.value) || 12)),
-                      );
+        <div class={styles.samplerGrid}>
+          <article class={`plate ${styles.axisCard}`}>
+            <div class={styles.samplerRowHead}>
+              <h3>Sample Cap per Player Count</h3>
+              <span class="mono">
+                <strong>{draft().sampler.maxCellN}</strong> games
+              </span>
+            </div>
+            <div class={styles.capRow}>
+              <For each={CAP_PRESETS}>
+                {(cap) => (
+                  <button
+                    type="button"
+                    class={cx('btn', draft().sampler.maxCellN === cap && 'btn-active')}
+                    onClick={() => {
                       setSavedBanner(null);
                       setDraft((prev) => ({
                         ...prev,
-                        sampler: { ...prev.sampler, maxCellN: val },
+                        sampler: { ...prev.sampler, maxCellN: cap },
                       }));
                     }}
-                  />
-                </div>
-              </div>
-
-              <div class={styles.samplerCard}>
-                <div class={styles.samplerRowHead}>
-                  <span class="eyebrow">Frontier Focus vs. Uniform Coverage</span>
-                  <span class="mono">
-                    <strong>{Math.round(draft().sampler.frontierAlpha * 100)}%</strong> frontier ·{' '}
-                    <strong>{Math.round((1 - draft().sampler.frontierAlpha) * 100)}%</strong>{' '}
-                    uniform
-                  </span>
-                </div>
-                <p class={styles.axisDesc}>
-                  0% spreads games evenly across every ruleset; 100% concentrates on top trade-offs.
-                </p>
-                <input
-                  id="sweep-frontier-alpha"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  class={styles.slider}
-                  value={draft().sampler.frontierAlpha}
-                  onInput={(e) => {
-                    const val = Number(e.currentTarget.value);
-                    setSavedBanner(null);
-                    setDraft((prev) => ({
-                      ...prev,
-                      sampler: { ...prev.sampler, frontierAlpha: Number(val.toFixed(2)) },
-                    }));
-                  }}
-                />
-              </div>
-
-              <div class={styles.samplerCard}>
-                <div class={styles.samplerRowHead}>
-                  <span class="eyebrow">Open Table vs. Play Mats Share</span>
-                  <span class="mono">
-                    {boardWeights()
-                      .map(
-                        (w) => `${formatCompactAxisValue('board', w.board)} ${Math.round(w.pct)}%`,
-                      )
-                      .join(' · ')}
-                  </span>
-                </div>
-                <p class={styles.axisDesc}>
-                  GPU budget share reserved for Open Table when both Open Table and Play Mats are
-                  active (remaining share splits evenly across active Play Mats).
-                </p>
-                <input
-                  id="sweep-open-weight"
-                  type="range"
-                  min={0.1}
-                  max={0.9}
-                  step={0.02}
-                  class={styles.slider}
-                  disabled={!draft().axes.board.includes('open') || draft().axes.board.length <= 1}
-                  value={draft().sampler.openWeight}
-                  onInput={(e) => {
-                    const val = Number(e.currentTarget.value);
-                    setSavedBanner(null);
-                    setDraft((prev) => ({
-                      ...prev,
-                      sampler: { ...prev.sampler, openWeight: Number(val.toFixed(2)) },
-                    }));
-                  }}
-                />
-              </div>
-
-              <div class={styles.samplerCard}>
-                <div class={styles.samplerRowHead}>
-                  <span class="eyebrow">Batch Size</span>
-                  <span class="mono">
-                    <strong>{draft().sampler.batchGames.toLocaleString()}</strong> games / batch
-                  </span>
-                </div>
-                <p class={styles.axisDesc}>
-                  Games simulated before each atomic save &amp; hot-reload check (600–3,600).
-                </p>
-                <input
-                  id="sweep-batch-games"
-                  type="range"
-                  min={600}
-                  max={3600}
-                  step={100}
-                  class={styles.slider}
-                  value={draft().sampler.batchGames}
-                  onInput={(e) => {
-                    const val = Number(e.currentTarget.value);
-                    setSavedBanner(null);
-                    setDraft((prev) => ({
-                      ...prev,
-                      sampler: { ...prev.sampler, batchGames: val },
-                    }));
-                  }}
-                />
-              </div>
+                  >
+                    {cap}g
+                  </button>
+                )}
+              </For>
+              <input
+                id="sweep-max-cell-n"
+                type="number"
+                min={12}
+                max={360}
+                step={6}
+                class={styles.smallNum}
+                aria-label="Custom sample cap per player count"
+                value={draft().sampler.maxCellN}
+                onInput={(e) => {
+                  const val = Math.max(
+                    12,
+                    Math.min(360, Math.round(Number(e.currentTarget.value) || 12)),
+                  );
+                  setSavedBanner(null);
+                  setDraft((prev) => ({
+                    ...prev,
+                    sampler: { ...prev.sampler, maxCellN: val },
+                  }));
+                }}
+              />
             </div>
-          </Collapsible.Content>
-        </Collapsible.Root>
+          </article>
+
+          <article class={`plate ${styles.axisCard}`}>
+            <div class={styles.samplerRowHead}>
+              <h3>Frontier vs. Uniform Coverage</h3>
+              <span class="mono">
+                <strong>{Math.round(draft().sampler.frontierAlpha * 100)}%</strong> frontier ·{' '}
+                <strong>{Math.round((1 - draft().sampler.frontierAlpha) * 100)}%</strong> uniform
+              </span>
+            </div>
+            <input
+              id="sweep-frontier-alpha"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              class={styles.slider}
+              value={draft().sampler.frontierAlpha}
+              onInput={(e) => {
+                const val = Number(e.currentTarget.value);
+                setSavedBanner(null);
+                setDraft((prev) => ({
+                  ...prev,
+                  sampler: { ...prev.sampler, frontierAlpha: Number(val.toFixed(2)) },
+                }));
+              }}
+            />
+          </article>
+
+          <article class={`plate ${styles.axisCard}`}>
+            <div class={styles.samplerRowHead}>
+              <h3>Open Table vs. Play Mats Share</h3>
+              <span class="mono">
+                {boardWeights()
+                  .map((w) => `${formatCompactAxisValue('board', w.board)} ${Math.round(w.pct)}%`)
+                  .join(' · ')}
+              </span>
+            </div>
+            <input
+              id="sweep-open-weight"
+              type="range"
+              min={0.1}
+              max={0.9}
+              step={0.02}
+              class={styles.slider}
+              disabled={!draft().axes.board.includes('open') || draft().axes.board.length <= 1}
+              value={draft().sampler.openWeight}
+              onInput={(e) => {
+                const val = Number(e.currentTarget.value);
+                setSavedBanner(null);
+                setDraft((prev) => ({
+                  ...prev,
+                  sampler: { ...prev.sampler, openWeight: Number(val.toFixed(2)) },
+                }));
+              }}
+            />
+          </article>
+
+          <article class={`plate ${styles.axisCard}`}>
+            <div class={styles.samplerRowHead}>
+              <h3>Batch Size</h3>
+              <span class="mono">
+                <strong>{draft().sampler.batchGames.toLocaleString()}</strong> games / batch
+              </span>
+            </div>
+            <input
+              id="sweep-batch-games"
+              type="range"
+              min={600}
+              max={3600}
+              step={100}
+              class={styles.slider}
+              value={draft().sampler.batchGames}
+              onInput={(e) => {
+                const val = Number(e.currentTarget.value);
+                setSavedBanner(null);
+                setDraft((prev) => ({
+                  ...prev,
+                  sampler: { ...prev.sampler, batchGames: val },
+                }));
+              }}
+            />
+          </article>
+        </div>
       </section>
     </div>
   );

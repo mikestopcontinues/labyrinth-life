@@ -38,6 +38,7 @@ import {
 } from '~/lib/components/DeckHealthView';
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
+import { RoleCalibrationStudies } from '~/lib/components/RoleCalibrationStudies';
 import {
   isActiveJobStatus,
   type EvaluateCustomRoleJob,
@@ -265,7 +266,7 @@ const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
 
 export default function RolesPage() {
   const data = createDeferred(() => getRoleStudioQuery());
-  const [searchParams, setSearchParams] = useSearchParams(paths.sims.roles);
+  const [searchParams, setSearchParams] = useSearchParams(paths.audience.roles);
 
   const roles = createMemo(() => parseRecordArray<RoleItem>(data().audit?.ranked120));
   const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
@@ -1429,7 +1430,7 @@ export default function RolesPage() {
               </Show>
             </div>
             <div class={styles.headActions}>
-              <a href={paths.sims.roles.rate()} class="btn">
+              <a href={paths.audience.roles.rate()} class="btn">
                 <Star size={13} strokeWidth={1.8} />
                 <span>Rate Roles (1–5)</span>
               </a>
@@ -2302,6 +2303,8 @@ export default function RolesPage() {
             </Show>
           </Match>
         </Switch>
+
+        <RoleCalibrationStudies roleStudies={data().roleStudies} />
       </div>
 
       <MetricGuideSheet open={guideOpen()} onOpenChange={setGuideOpen} focusGroup="roles" />

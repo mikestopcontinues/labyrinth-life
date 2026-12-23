@@ -7,13 +7,14 @@ import {
   fetchIconStudioData,
   fetchLoopsData,
   fetchManifest,
+  fetchOverviewData,
   fetchRoleStudioData,
-  fetchSimsData,
   fetchSweepData,
   fetchTunerData,
 } from '~/lib/server/rpc';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
+export const getOverviewQuery = query(() => fetchOverviewData(), 'lllab:overview');
 export const getFrontierQuery = query(
   (epoch: DatasetEpoch | null = null) => fetchFrontierData(epoch),
   'lllab:frontier',
@@ -23,7 +24,6 @@ export const getTunerQuery = query(
   'lllab:tuner',
 );
 export const getLoopsQuery = query(() => fetchLoopsData(), 'lllab:loops');
-export const getSimsQuery = query(() => fetchSimsData(), 'lllab:sims');
 export const getRoleStudioQuery = query(() => fetchRoleStudioData(), 'lllab:roles');
 export const getHumanRoleRaterQuery = query(() => fetchHumanRoleRaterData(), 'lllab:role-rate');
 export const getIconStudioQuery = query(

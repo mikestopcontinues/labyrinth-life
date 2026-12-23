@@ -130,7 +130,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export default function TunerPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths.tuner);
+  const [searchParams, setSearchParams] = useSearchParams(paths.rules.tuner);
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getTunerQuery(requestedEpoch()));
 
@@ -618,7 +618,7 @@ export default function TunerPage() {
   }
 
   function hrefForNeighborKey(nextKey: string): string {
-    return paths.tuner({
+    return paths.rules.tuner({
       key: nextKey,
       base: searchParams.base,
       epoch: searchParams.epoch,

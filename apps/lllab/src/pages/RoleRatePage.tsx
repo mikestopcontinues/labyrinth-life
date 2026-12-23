@@ -185,7 +185,7 @@ function renderDisagreementList(
 
 export default function RoleRatePage() {
   const data = createDeferred(() => getHumanRoleRaterQuery());
-  const [searchParams, setSearchParams] = useSearchParams(paths.sims.roles.rate);
+  const [searchParams, setSearchParams] = useSearchParams(paths.audience.roles.rate);
 
   const [raterName, setRaterName] = createSignal(untrack(() => searchParams.rater?.trim() ?? ''));
   const [tab, setTab] = createSignal<'rate' | 'insights'>(
@@ -679,7 +679,7 @@ export default function RoleRatePage() {
     <div class={styles.page}>
       <header class={styles.pageHead}>
         <div class={styles.headLeft}>
-          <a href={paths.sims.roles()} class={`btn ${styles.backLink}`}>
+          <a href={paths.audience.roles()} class={`btn ${styles.backLink}`}>
             <ArrowLeft size={13} strokeWidth={1.8} />
             <span>Back to Role Explorer</span>
           </a>

@@ -19,6 +19,7 @@ import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { PlateHeader } from '~/lib/components/PlateHeader';
+import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
 import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
@@ -64,7 +65,7 @@ const FrontierStorageSchema = v.object({
 });
 
 export default function FrontierPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths);
+  const [searchParams, setSearchParams] = useSearchParams(paths.rules.top);
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
   const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
@@ -101,7 +102,12 @@ export default function FrontierPage() {
     const d = data();
     const saved = readStorage(STORAGE_KEY, v.nullable(FrontierStorageSchema), null);
     if (saved) {
-      const patch: Partial<Record<keyof typeof searchParams, string | undefined>> = {};
+      const patch: {
+        board?: BoardFilterValue;
+        ai?: AiMetricMode;
+        lens?: AudienceLensKey;
+        key?: string;
+      } = {};
       let hasPatch = false;
       if (!searchParams.board && saved.boardFilter && saved.boardFilter !== 'open') {
         patch.board = saved.boardFilter;
@@ -241,7 +247,7 @@ export default function FrontierPage() {
           </h1>
           <p class="prose-muted">
             Waiting for the latest ruleset sweep from Labyrinth Life Rules. Check{' '}
-            <a href={paths.explore()} class={styles.inlineLink}>
+            <a href={paths.rules.reports()} class={styles.inlineLink}>
               Reports
             </a>{' '}
             for available files.
@@ -262,7 +268,7 @@ export default function FrontierPage() {
               </div>
 
               <div class={styles.leadLinks}>
-                <a href={paths.tuner({ epoch: d().epoch })} class="btn btn-active">
+                <a href={paths.rules.tuner({ epoch: d().epoch })} class="btn btn-active">
                   <span>Open Rule Tuner</span>
                   <ArrowRight size={13} strokeWidth={1.9} />
                 </a>
@@ -278,7 +284,7 @@ export default function FrontierPage() {
               onSelectEpoch={handleSelectEpoch}
               onSelectTopKey={(key) => {
                 const topRec = d().records.find((r) => r.key === key);
-                const patch: Partial<Record<keyof typeof searchParams, string | undefined>> = {
+                const patch: { key: string; board?: BoardFilterValue } = {
                   key,
                 };
                 if (topRec && boardFilter() !== 'all' && boardFilter() !== topRec.axes.board) {
@@ -408,7 +414,7 @@ export default function FrontierPage() {
                           {' '}
                           <strong>{frontierBoundHitCount()}</strong> top trade-off
                           {frontierBoundHitCount() === 1 ? '' : 's'} hit a search range bound —{' '}
-                          <a href={paths.sweep()} class={styles.inlineLink}>
+                          <a href={paths.rules.sweep()} class={styles.inlineLink}>
                             widen range in Sweep Designer
                           </a>
                           .
@@ -447,7 +453,7 @@ export default function FrontierPage() {
                       baseline={baselineRecord()}
                       detail={detailFor(rec().key)}
                       baselineDetail={detailFor(baselineRecord()?.key)}
-                      exploreHref={paths.tuner({ key: rec().key, epoch: d().epoch })}
+                      exploreHref={paths.rules.tuner({ key: rec().key, epoch: d().epoch })}
                       wide
                     />
                     <TargetCurvesPanel
@@ -508,12 +514,15 @@ export default function FrontierPage() {
                             : 'AI (2·4·6P)'}
                       </th>
                       <th class="num">Games</th>
-                      <th class="num" title="Legacy 50-game coalition BGG predictor">
+                      <th
+                        class="num"
+                        title="Recalibrated coalition BGG score across player cohorts"
+                      >
                         BGG
                       </th>
                       <th
                         class="num"
-                        title="Recalibrated standalone 2026 BGG forecast (1,078 catalog games + 120,858 game-demeaned reviews)"
+                        title="CQR v2 standalone BGG forecast (1,078 calibration games + 177k substantive reviews)"
                       >
                         Recal. BGG
                       </th>
@@ -530,7 +539,7 @@ export default function FrontierPage() {
                     <For each={activeFrontier()} keyed={(r) => r.key}>
                       {(r, i) => {
                         const rowHref = () =>
-                          paths({
+                          paths.rules.top({
                             key: r().key,
                             epoch: searchParams.epoch,
                             board: searchParams.board,
@@ -643,6 +652,15 @@ export default function FrontierPage() {
                 onSelect={setSelectedKey}
               />
             </section>
+
+            <RulesCalibrationStudies
+              plateStartNumber={
+                selectedRecord() && detailFor(selectedRecord()!.key)?.targetCurves?.length ? 5 : 4
+              }
+              modelName={d().model}
+              cqrSummary={d().cqrCalibrationSummary}
+              studies={d().rulesCalibration}
+            />
           </div>
         );
       }}

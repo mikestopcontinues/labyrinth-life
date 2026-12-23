@@ -13,11 +13,11 @@ import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/d
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
-  loadBacktestSummary,
   loadIconCandidatesForPower,
   loadIconStudioData,
+  loadOverviewAudienceSummary,
   loadRoleStudioData,
-  loadSimsBundle,
+  loadRulesCalibrationStudies,
 } from '~/lib/server/audienceLoader';
 import { getLoadedCqrRuntimeModel } from '~/lib/server/cqrRuntimeScorer';
 import { formatBytes, getDataDir } from '~/lib/server/dataRoot';
@@ -63,7 +63,7 @@ let cachedFrontierPayload: {
 async function buildFrontierPayload(
   joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>,
   loops: Awaited<ReturnType<typeof loadLoops>>,
-  backtestSummary: Awaited<ReturnType<typeof loadBacktestSummary>>,
+  rulesCalibration: Awaited<ReturnType<typeof loadRulesCalibrationStudies>>,
 ) {
   const records = joint.summaryRecords;
   const index = buildLandscapeIndex(records);
@@ -140,11 +140,25 @@ async function buildFrontierPayload(
   const cqrCalibrationSummary = cqrRuntime
     ? {
         corpusSize: cqrRuntime.corpusSize,
+        transferCatalogSize:
+          'transferCatalogSize' in cqrRuntime ? cqrRuntime.transferCatalogSize : undefined,
+        standaloneCompetitiveCount: cqrRuntime.standaloneCompetitiveCount,
         reviewsCount: cqrRuntime.withinGameReviewModel.totalSubstantiveComments,
+        ratingsDemeaned: cqrRuntime.withinGameReviewModel.totalRatingsDemeaned,
         cvPearsonR: cqrRuntime.cvPearsonR,
         cvRSquared: cqrRuntime.cvRSquared,
         oofCoverage80Pct: cqrRuntime.oofCoverage80Pct,
         oofCoverage90Pct: cqrRuntime.oofCoverage90Pct,
+        reviewBetas: {
+          apDowntime: cqrRuntime.withinGameReviewModel.apDowntimeBeta,
+          chaosRandom: cqrRuntime.withinGameReviewModel.chaosRandomBeta,
+          ruleClutter: cqrRuntime.withinGameReviewModel.ruleClutterBeta,
+          flatToothless: cqrRuntime.withinGameReviewModel.flatToothlessBeta,
+          takeThatMean: cqrRuntime.withinGameReviewModel.takeThatMeanBeta,
+          visualPraise: cqrRuntime.withinGameReviewModel.visualPraiseBeta,
+          agencyCombo: cqrRuntime.withinGameReviewModel.agencyComboBeta,
+          goodChaosFun: cqrRuntime.withinGameReviewModel.goodChaosFunBeta,
+        },
       }
     : null;
 
@@ -156,6 +170,7 @@ async function buildFrontierPayload(
     model: joint.dataset.model ?? null,
     sourceFile: joint.sourceFile,
     cqrCalibrationSummary,
+    rulesCalibration,
     meta: {
       generatedAt: joint.dataset.generatedAt,
       totalConfigs: joint.dataset.totalConfigs,
@@ -172,7 +187,6 @@ async function buildFrontierPayload(
       topJointScore: topJoint?.jointScore ?? null,
       topJointLabel: topJoint?.label ?? null,
     },
-    backtestSummary,
     records: uiRecords,
     frontier: enrichedFrontier,
     peaks: enrichedPeaks,
@@ -183,10 +197,10 @@ async function buildFrontierPayload(
 
 export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
   const resolvedEpoch = epoch ?? undefined;
-  const [joint, loops, backtestSummary] = await Promise.all([
+  const [joint, loops, rulesCalibration] = await Promise.all([
     loadJointDataset(resolvedEpoch),
     loadLoops(),
-    loadBacktestSummary(),
+    loadRulesCalibrationStudies(),
   ]);
 
   if (!joint) {
@@ -196,7 +210,7 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
       availableEpochs: [] as DatasetEpoch[],
       bayesianRun: null,
       loops: loops?.loops ?? null,
-      backtestSummary: null,
+      rulesCalibration,
     };
   }
 
@@ -208,13 +222,14 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
     joint.summaryRecords.length,
     loops?.mtimeIso ?? 'none',
     cqrRuntime?.corpusSize ?? 0,
+    rulesCalibration.cohorts.length,
   ].join('|');
 
   if (cachedFrontierPayload && cachedFrontierPayload.cacheKey === cacheKey) {
     return cachedFrontierPayload.payload;
   }
 
-  const payload = await buildFrontierPayload(joint, loops, backtestSummary);
+  const payload = await buildFrontierPayload(joint, loops, rulesCalibration);
   cachedFrontierPayload = { cacheKey, payload };
   return payload;
 }
@@ -357,9 +372,103 @@ export async function fetchLoopsData() {
   };
 }
 
-export async function fetchSimsData() {
-  const bundle = await loadSimsBundle();
-  return { bundle };
+export async function fetchOverviewData() {
+  const priorityReqs = loadPriorityRequests();
+  const [joint, sweep, audienceSummary, raterBundle, manifest] = await Promise.all([
+    loadJointDataset(),
+    loadSweepData(),
+    loadOverviewAudienceSummary(),
+    loadHumanRoleRaterBundle(),
+    loadManifest(),
+  ]);
+
+  let ruleset: {
+    ready: boolean;
+    epoch: DatasetEpoch;
+    model: string | null;
+    generatedAt: string | null;
+    bayesianRun:
+      | NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>['dataset']['bayesianRun']
+      | null;
+    defaultKey: string | null;
+    candidates: ReturnType<typeof enrichUiRecordsWithCqr>;
+    initialDetails: Record<string, JointConfigDetail>;
+  } = {
+    ready: false,
+    epoch: 'v9',
+    model: null,
+    generatedAt: null,
+    bayesianRun: null,
+    defaultKey: null,
+    candidates: [],
+    initialDetails: {},
+  };
+
+  if (joint) {
+    const records = joint.summaryRecords;
+    const stdEligible = records.filter(
+      (r) =>
+        r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+    );
+    const frontier = computeParetoFrontier(stdEligible);
+    const topJoint =
+      records
+        .filter((r) => r.coherent && r.okAll)
+        .toSorted((a, b) => b.jointScore - a.jointScore)[0] ?? null;
+    const defaultKey =
+      joint.dataset.bayesianRun?.topConfigKey ??
+      topJoint?.key ??
+      frontier.at(-2)?.key ??
+      frontier[0]?.key ??
+      records[0]?.key ??
+      null;
+
+    const pinned = new Set<string>();
+    if (defaultKey) pinned.add(defaultKey);
+    for (const r of frontier.slice(0, 12)) pinned.add(r.key);
+    const candidates = enrichUiRecordsWithCqr(selectUiSummaryRecords(records, pinned, 240));
+
+    const initialDetails: Record<string, JointConfigDetail> = {};
+    if (defaultKey) {
+      if (joint.isSqlite) {
+        Object.assign(initialDetails, await loadConfigDetailsForEpoch([defaultKey], joint.epoch));
+      } else {
+        const full = joint.byKey.get(defaultKey);
+        if (full) initialDetails[defaultKey] = extractConfigDetail(full);
+      }
+    }
+
+    ruleset = {
+      ready: true,
+      epoch: joint.epoch,
+      model: joint.dataset.model ?? null,
+      generatedAt: joint.dataset.generatedAt,
+      bayesianRun: joint.dataset.bayesianRun ?? null,
+      defaultKey,
+      candidates,
+      initialDetails,
+    };
+  }
+
+  return {
+    ruleset,
+    sweep: {
+      config: sweep.config,
+      status: sweep.status,
+      pendingPriorityCount: priorityReqs.length,
+    },
+    audience: audienceSummary,
+    rater: {
+      poolSize: raterBundle.pool?.roles.length ?? 0,
+      totalRatings: raterBundle.store.ratings.length,
+      ratersCount: new Set(raterBundle.store.ratings.map((r) => r.raterSlug)).size,
+      updatedAt: raterBundle.store.updatedAt,
+    },
+    reports: {
+      rulesCount: manifest.pages.filter((p) => p.section === 'rules').length,
+      audienceCount: manifest.pages.filter((p) => p.section === 'audience').length,
+    },
+  };
 }
 
 export async function fetchRoleStudioData() {

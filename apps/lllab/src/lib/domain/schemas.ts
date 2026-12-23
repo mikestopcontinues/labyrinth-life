@@ -331,15 +331,30 @@ export const ManifestDatasetSchema = v.object({
   updatedAt: v.optional(v.string()),
 });
 
+export const ReportSectionSchema = v.picklist(['rules', 'audience']);
+export type ReportSection = v.InferOutput<typeof ReportSectionSchema>;
+
 export const ManifestPageSchema = v.object({
   slug: v.string(),
   title: v.string(),
-  section: v.optional(v.string()),
+  section: v.optional(ReportSectionSchema),
+  subsection: v.optional(v.string()),
   owner: v.optional(v.string()),
   summary: v.optional(v.string()),
+  generatedAt: v.optional(v.string()),
+  supersededBy: v.optional(v.string()),
   specFile: v.optional(v.string()),
   route: v.optional(v.string()),
 });
+
+export function resolveReportSection(page: {
+  readonly section?: string | undefined;
+  readonly owner?: string | undefined;
+}): ReportSection {
+  if (page.section === 'rules' || page.section === 'audience') return page.section;
+  if (page.owner?.toLowerCase().includes('rule')) return 'rules';
+  return 'audience';
+}
 
 export const ManifestSchema = v.object({
   schemaVersion: v.optional(v.number()),
@@ -418,9 +433,14 @@ export const DynamicPageSpecSchema = v.object({
   schemaVersion: v.optional(v.number()),
   slug: v.string(),
   title: v.string(),
+  section: v.optional(ReportSectionSchema),
+  subsection: v.optional(v.string()),
   eyebrow: v.optional(v.string()),
   owner: v.optional(v.string()),
+  summary: v.optional(v.string()),
+  generatedAt: v.optional(v.string()),
   updatedAt: v.optional(v.string()),
+  supersededBy: v.optional(v.string()),
   lead: v.string(),
   blocks: v.array(DynamicBlockSchema),
 });

@@ -10,8 +10,8 @@ import {
   getIconStudioQuery,
   getLoopsQuery,
   getManifestQuery,
+  getOverviewQuery,
   getRoleStudioQuery,
-  getSimsQuery,
   getSweepQuery,
   getTunerQuery,
 } from '~/lib/client/queries';
@@ -63,13 +63,6 @@ const TunerSearchSchema = v.object({
   targets: v.optional(v.string()),
 });
 
-const SimsSearchSchema = v.object({
-  tab: v.optional(v.picklist(['cohorts', 'top50', 'icons', 'roles'])),
-  roleFilter: v.optional(
-    v.picklist(['all', 'top_classic', 'solid_keeper', 'borderline', 'iterate']),
-  ),
-});
-
 const RoleSearchSchema = v.object({
   focus: v.optional(v.string()),
   filter: v.optional(
@@ -107,6 +100,13 @@ function parseIconPowerSearch(search: string): string | null {
   return raw && HUE_PAIRED_ORDER.includes(raw) ? raw : null;
 }
 
+const RulesReportsPage = lazy(() =>
+  import('./pages/SectionReportsPage').then((m) => ({ default: m.RulesReportsPage })),
+);
+const AudienceReportsPage = lazy(() =>
+  import('./pages/SectionReportsPage').then((m) => ({ default: m.AudienceReportsPage })),
+);
+
 export const Router = createRouter({
   preload: () => {
     void getManifestQuery();
@@ -115,6 +115,13 @@ export const Router = createRouter({
   routes: [
     {
       path: '/',
+      preload: () => {
+        void getOverviewQuery();
+      },
+      component: lazy(() => import('./pages/OverviewPage')),
+    },
+    {
+      path: '/rules/top',
       search: FrontierSearchSchema,
       preload: ({ location }) => {
         void getFrontierQuery(parseEpochSearch(location.search));
@@ -122,7 +129,7 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/FrontierPage')),
     },
     {
-      path: '/tuner',
+      path: '/rules/tuner',
       search: TunerSearchSchema,
       preload: ({ location }) => {
         void getTunerQuery(parseEpochSearch(location.search));
@@ -130,29 +137,36 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/TunerPage')),
     },
     {
-      path: '/loops',
+      path: '/rules/progress',
       preload: () => {
         void getLoopsQuery();
       },
       component: lazy(() => import('./pages/LoopsPage')),
     },
     {
-      path: '/sweep',
+      path: '/rules/sweep',
       preload: () => {
         void getSweepQuery();
       },
       component: lazy(() => import('./pages/SweepPage')),
     },
     {
-      path: '/sims',
-      search: SimsSearchSchema,
+      path: '/rules/reports',
       preload: () => {
-        void getSimsQuery();
+        void getManifestQuery();
       },
-      component: lazy(() => import('./pages/SimsPage')),
+      component: RulesReportsPage,
     },
     {
-      path: '/sims/roles',
+      path: '/rules/reports/:slug',
+      preload: ({ params }) => {
+        void getManifestQuery();
+        if (params.slug) void getDynamicPageQuery(params.slug);
+      },
+      component: RulesReportsPage,
+    },
+    {
+      path: '/audience/roles',
       search: RoleSearchSchema,
       preload: () => {
         void getRoleStudioQuery();
@@ -160,7 +174,7 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/RolesPage')),
     },
     {
-      path: '/sims/roles/rate',
+      path: '/audience/roles/rate',
       search: RoleRateSearchSchema,
       preload: () => {
         void getHumanRoleRaterQuery();
@@ -168,7 +182,7 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/RoleRatePage')),
     },
     {
-      path: '/sims/icons',
+      path: '/audience/icons',
       search: IconSearchSchema,
       preload: ({ location }) => {
         void getIconStudioQuery(parseIconPowerSearch(location.search));
@@ -176,18 +190,19 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/IconsPage')),
     },
     {
-      path: '/explore',
+      path: '/audience/reports',
       preload: () => {
         void getManifestQuery();
       },
-      component: lazy(() => import('./pages/ExplorePage')),
+      component: AudienceReportsPage,
     },
     {
-      path: '/explore/:slug',
+      path: '/audience/reports/:slug',
       preload: ({ params }) => {
+        void getManifestQuery();
         if (params.slug) void getDynamicPageQuery(params.slug);
       },
-      component: lazy(() => import('./pages/ExploreSlugPage')),
+      component: AudienceReportsPage,
     },
   ],
 });
