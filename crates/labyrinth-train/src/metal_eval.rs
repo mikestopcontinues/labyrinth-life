@@ -2707,10 +2707,14 @@ impl MetalFastNetEngine {
         })
     }
 
-    /// Waits for `in_flight` and reads zero-fragmentation flat unified-memory outputs (`1` `Vec<f32>`
-    /// bulk copy instead of `B` per-leaf heap allocations on the Metal server thread!).
-    #[must_use]
-    pub fn finish_slot_flat(&self, mut in_flight: MetalInFlight) -> MetalFlatOutputs {
+    /// Waits for `in_flight` and invokes `on_ready(v_probs_f32, logits_f32, tok_lens)` directly on
+    /// Metal unified shared memory before releasing the slot — avoiding intermediate full-batch
+    /// `Vec` allocations and double `memcpy` on the single Metal server thread.
+    pub fn finish_slot_with_slices<R>(
+        &self,
+        mut in_flight: MetalInFlight,
+        on_ready: impl FnOnce(&[f32], &[f32], &[usize]) -> R,
+    ) -> R {
         assert!(
             Arc::ptr_eq(&self.slot_busy, &in_flight.slot_busy),
             "MetalInFlight belongs to a different MetalFastNetEngine instance"
@@ -2729,30 +2733,40 @@ impl MetalFastNetEngine {
             }
 
             let slot = &self.slots[slot_idx];
-            let mut v_probs = Vec::with_capacity(b_count);
-            let logits_flat: Vec<f32>;
-
-            // SAFETY: `waitUntilCompleted` guarantees GPU writes to `v_probs_out_f32` and `logits_out_f32`
-            // are globally visible on CPU unified memory while `slot_busy[slot_idx]` is still held.
-            unsafe {
+            // SAFETY: `waitUntilCompleted` guarantees GPU writes to `v_probs_out_f32` and
+            // `logits_out_f32` are globally visible on CPU unified memory while `slot_busy[slot_idx]`
+            // is still held; `on_ready` only borrows slices before the slot is released below.
+            let res = unsafe {
                 let v_slice = std::slice::from_raw_parts(
                     slot.v_probs_out_f32.contents().as_ptr().cast::<f32>(),
                     b_count * MAX_PLAYERS,
                 );
-                for bi in 0..b_count {
-                    let mut vp = [0.0f32; MAX_PLAYERS];
-                    vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
-                    v_probs.push(vp);
-                }
                 let l_slice = std::slice::from_raw_parts(
                     slot.logits_out_f32.contents().as_ptr().cast::<f32>(),
                     t_count,
                 );
-                logits_flat = l_slice.to_vec();
-            }
-            let tok_lens: Vec<u16> = in_flight.tok_lens.iter().map(|&k| k as u16).collect();
+                on_ready(v_slice, l_slice, &in_flight.tok_lens)
+            };
             in_flight.completed = true;
             self.slot_busy[slot_idx].store(false, Ordering::Release);
+            res
+        })
+    }
+
+    /// Waits for `in_flight` and reads zero-fragmentation flat unified-memory outputs (`1` `Vec<f32>`
+    /// bulk copy instead of `B` per-leaf heap allocations on the Metal server thread!).
+    #[must_use]
+    pub fn finish_slot_flat(&self, in_flight: MetalInFlight) -> MetalFlatOutputs {
+        self.finish_slot_with_slices(in_flight, |v_slice, l_slice, tok_lens_usize| {
+            let b_count = tok_lens_usize.len();
+            let mut v_probs = Vec::with_capacity(b_count);
+            for bi in 0..b_count {
+                let mut vp = [0.0f32; MAX_PLAYERS];
+                vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
+                v_probs.push(vp);
+            }
+            let logits_flat = l_slice.to_vec();
+            let tok_lens: Vec<u16> = tok_lens_usize.iter().map(|&k| k as u16).collect();
             MetalFlatOutputs {
                 v_probs,
                 logits_flat,

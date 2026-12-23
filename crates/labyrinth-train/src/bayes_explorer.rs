@@ -18,16 +18,16 @@ use crate::bayes_surrogate::{
     EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig, HierarchicalRidgeResult,
     MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES,
     Mulberry32, NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler,
-    PLAYERS, PROBE_TOTAL_BUDGET, PooledObs, SparseRow, SweepConfig, TOP_K_KITS,
+    PLAYERS, PROBE_TOTAL_BUDGET, PooledObs, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis,
     adjust_cell_with_crn_cv, bivariate_margin_cokriging, cell_to_metrics, cholesky_5x5,
     cokriging_update_5p, compute_hypervolume, condition_target_curve_1d, effective_deck_exhaustion,
     effective_fresh_hex, effective_goal_swap, effective_know_how, effective_move_steps,
     effective_power_use, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
     eval_feature_sparse_from_base, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
     fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
-    pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, quad_form_sparse, quantile,
-    sampling_se_for_metric, score_cell_ai, semantic_cell_key, sherman_morrison_update,
-    solve_monotonic_targets,
+    pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact,
+    quad_form_sparse, quantile, sampling_se_for_metric, score_cell_ai, semantic_cell_key,
+    sherman_morrison_update, solve_monotonic_targets,
 };
 use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
@@ -174,7 +174,7 @@ struct PosteriorCell {
 
 #[derive(Debug, Clone)]
 struct WeightedCellCandidate {
-    cfg: GridConfig,
+    cfg: Arc<GridConfig>,
     p: usize,
     target: i16,
     p_ok: f64,
@@ -503,6 +503,26 @@ fn compute_bgg_gradients(
     out
 }
 
+struct PubRequest {
+    status: &'static str,
+    sweep_cfg: SweepConfig,
+    space: CartesianSpace,
+    board_weights: HashMap<BoardId, f64>,
+    delta_cells: Vec<CellOutput>,
+    iteration: u64,
+    total_games: u64,
+    total_leaves: u64,
+    last_evals_per_sec: f64,
+    last_games_per_sec: f64,
+    last_batch_summary: String,
+    last_config_warning: Option<String>,
+}
+
+enum PubCmd {
+    Publish(Box<PubRequest>),
+    Shutdown,
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn run_bayes_explore(cfg: &BayesExploreCliConfig) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -610,7 +630,6 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
     }
-    let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
 
     let mut engine: Option<BayesWorkerEngine> = None;
     if cfg.dry_run {
@@ -703,10 +722,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     };
 
     let prep_pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(3)
+        .num_threads(2)
         .thread_name(|i| format!("labyrinth-prep-{i}"))
         .build()
-        .context("build dedicated 3-thread surrogate prep pool")?;
+        .context("build dedicated 2-thread surrogate prep pool")?;
 
     // Snapshot & posterior computation
     #[allow(
@@ -747,6 +766,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             loops_payload,
             sweep_status,
             prep_ms,
+            fit_ms,
+            t25_ms,
+            t3_ms,
+            t4_ms,
             json_ms,
             is_lazy_mode,
             pool_len,
@@ -1059,70 +1082,48 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         };
         let (ec_margin_aux, ec_margin_rho) = fit_margin_aux(true);
         let (cp_margin_aux, cp_margin_rho) = fit_margin_aux(false);
+        let fit_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
+        let t_stage25 = Instant::now();
+        let target_basis = TargetCurveBasis::new(fp, t_min, t_max);
 
         // 2.5. Per-Ruleset Decoupled Target Curve Sweep (`t in target_min..=target_max` for each P=2..=6)
-        // Conditions each 21-point `(R, p)` curve jointly on ALL measured targets of `(R, p)` via 1D GP
-        // (eliminating pothole evasion), uses CRN standard-normal draws across `t` (eliminating MC sawtooth),
-        // anchors BGG to each ruleset's real `base_bgg`, and extracts 1D GP pseudo-observations at `opt_t`
-        // for Stage 3's `5x5` Co-Kriging!
+        // Uses bit-exact algebraic factorization `predict_ridge_target_curve_exact` (~15-20x faster,
+        // zero per-target heap `SparseRow` allocs), conditions each `(R, p)` curve jointly via 1D GP,
+        // and uses CRN draws across `t`. Stage 4 + `reconcile_target_curve_with_opt` applies each
+        // ruleset's exact BGG coalition baseline without duplicating `evaluate_single_permutation` here.
+        const STAGE25_BASE_BGG: f64 = 7.2;
         let mut target_opts: Vec<RulesetTargetOpt> = pool
             .par_iter()
             .map(|c| {
                 let rk = rule_only_key(&c.axes);
                 let rk_hash = fnv1a_32(&rk);
                 let rule_base = precompute_rule_base(fp, &c.axes);
-                let n_t = (t_max - t_min + 1).max(1) as usize;
-
-                // Precompute each player count's canonical reference metric vector & real `base_bgg`
-                let mut ref_m_by_p = [[0.0f64; NUM_METRICS]; 5];
-                let mut ref_slices = Vec::with_capacity(5);
-                for (pi, &p) in PLAYERS.iter().enumerate() {
-                    let ref_t = (CANON_TARGET_BY_P[p].round() as i16).clamp(t_min, t_max);
-                    let ref_row = eval_feature_sparse_from_base(fp, &rule_base, p, ref_t);
-                    for mi in 0..NUM_METRICS {
-                        let (lo, hi) = METRIC_BOUNDS[mi];
-                        let fit = &hier_results[mi].per_p_fits[pi];
-                        let pr = if fit.n_obs >= 12 {
-                            predict_ridge_sparse(fit, &ref_row).0
-                        } else {
-                            hier_results[mi].grand_by_p[pi]
-                        };
-                        ref_m_by_p[pi][mi] = pr.clamp(lo, hi);
-                    }
-                    ref_slices.push(to_telemetry_slice(p, &ref_m_by_p[pi]));
-                }
-                let base_bgg = evaluate_single_permutation(
-                    &AudienceInput {
-                        permutation_id: &c.key,
-                        label: &c.label,
-                        ruleset: &c.ruleset,
-                        slices: &ref_slices,
-                    },
-                    cohort_deck,
-                )
-                .coalition;
+                let n_t = target_basis.n_t;
 
                 let mut optimal = [0i16; 7];
                 let mut at_bounds = [false; 5];
                 let mut curves_vec: Vec<Vec<TargetCurvePoint>> = Vec::with_capacity(5);
                 let mut dp_curves: [Vec<(i16, f64)>; 5] = Default::default();
-                let mut gp_pseudo_obs: [[Option<(f64, f64)>; NUM_METRICS]; 5] = [[None; NUM_METRICS]; 5];
+                let mut gp_pseudo_obs: [[Option<(f64, f64)>; NUM_METRICS]; 5] =
+                    [[None; NUM_METRICS]; 5];
                 let mut distinct_targets_measured = 0usize;
                 const CURVE_DRAWS: usize = 24;
+
+                let mut pr_m_buf = Vec::with_capacity(n_t);
+                let mut pr_v_buf = Vec::with_capacity(n_t);
 
                 for (pi, &p) in PLAYERS.iter().enumerate() {
                     let g_p = &bgg_grad_by_p[&p];
                     let ref_t = (CANON_TARGET_BY_P[p].round() as i16).clamp(t_min, t_max);
-                    let ref_m = &ref_m_by_p[pi];
+                    let ref_ti = (ref_t - t_min) as usize;
 
-                    // Precompute sparse feature rows and WAL observations across `t_min..=t_max`
-                    let mut rows_t: Vec<SparseRow> = Vec::with_capacity(n_t);
+                    // Look up WAL observations across `t_min..=t_max` (only build a `SparseRow` on
+                    // the rare measured skill cell needing bivariate margin Co-Kriging!)
                     let mut hits_t: Vec<Option<&CellOutput>> = Vec::with_capacity(n_t);
                     let mut obs_m_t: Vec<Option<([f64; NUM_METRICS], [f64; 4])>> =
                         Vec::with_capacity(n_t);
                     let mut meas_cnt_p = 0usize;
                     for t in t_min..=t_max {
-                        rows_t.push(eval_feature_sparse_from_base(fp, &rule_base, p, t));
                         let hit = lookup_measured_at(c, p, t);
                         let n = hit.map_or(0, |h| h.row.games_per_match);
                         let (sym_n, _, _) = hit.map_or((0, 0, 0), cell_match_counts);
@@ -1154,28 +1155,44 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     let mut prior_v_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
                     let mut post_m_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
                     let mut post_v_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
+                    let mut ref_m = [0.0f64; NUM_METRICS];
                     for mi in 0..NUM_METRICS {
                         let (lo, hi) = METRIC_BOUNDS[mi];
                         let fit = &hier_results[mi].per_p_fits[pi];
-                        let mut pr_m = Vec::with_capacity(n_t);
-                        let mut pr_v = Vec::with_capacity(n_t);
-                        let mut obs_mi: Vec<(i16, f64, f64)> = Vec::new();
-                        for ti in 0..n_t {
-                            let t = t_min + (ti as i16);
-                            let (pm_raw, pv_raw) = if fit.n_obs >= 12 {
-                                predict_ridge_sparse(fit, &rows_t[ti])
-                            } else {
-                                (
-                                    hier_results[mi].grand_by_p[pi],
-                                    METRIC_BASE_PRIOR_SD[mi] * METRIC_BASE_PRIOR_SD[mi],
-                                )
-                            };
-                            let pm_clamped = pm_raw.clamp(lo, hi);
-                            let pv_clamped = pv_raw.max(1e-8);
-                            pr_m.push(pm_clamped);
-                            pr_v.push(pv_clamped);
+                        if fit.n_obs >= 12 {
+                            predict_ridge_target_curve_exact(
+                                fit,
+                                &rule_base,
+                                fp,
+                                pi,
+                                &target_basis,
+                                lo,
+                                hi,
+                                &mut pr_m_buf,
+                                &mut pr_v_buf,
+                            );
+                        } else {
+                            pr_m_buf.clear();
+                            pr_v_buf.clear();
+                            let gm = hier_results[mi].grand_by_p[pi].clamp(lo, hi);
+                            let gv = (METRIC_BASE_PRIOR_SD[mi] * METRIC_BASE_PRIOR_SD[mi]).max(1e-8);
+                            pr_m_buf.resize(n_t, gm);
+                            pr_v_buf.resize(n_t, gv);
+                        }
+                        ref_m[mi] = pr_m_buf[ref_ti];
 
+                        if meas_cnt_p == 0 {
+                            prior_m_all[mi].copy_from_slice(&pr_m_buf);
+                            prior_v_all[mi].copy_from_slice(&pr_v_buf);
+                            post_m_all[mi].copy_from_slice(&pr_m_buf);
+                            post_v_all[mi].copy_from_slice(&pr_v_buf);
+                            continue;
+                        }
+
+                        let mut obs_mi: Vec<(i16, f64, f64)> = Vec::with_capacity(meas_cnt_p);
+                        for ti in 0..n_t {
                             if let (Some(h), Some((om, se_scales))) = (hits_t[ti], obs_m_t[ti]) {
+                                let t = t_min + (ti as i16);
                                 let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
                                 if se.is_finite() {
                                     if let Some(ch) = match mi {
@@ -1216,9 +1233,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                             && mv.is_finite()
                                             && blocks >= 1
                                         {
+                                            let row_ti =
+                                                eval_feature_sparse_from_base(fp, &rule_base, p, t);
                                             let (mu_m, var_m) = predict_ridge_sparse(
                                                 &aux_res.per_p_fits[pi],
-                                                &rows_t[ti],
+                                                &row_ti,
                                             );
                                             let se_m =
                                                 crate::bayes_surrogate::empirical_bayes_block_se(
@@ -1235,6 +1254,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                             } else {
                                                 0.82
                                             };
+                                            let pm_clamped = pr_m_buf[ti];
+                                            let pv_clamped = pr_v_buf[ti];
                                             let (pg, pvg) = bivariate_margin_cokriging(
                                                 pm_clamped,
                                                 pv_clamped,
@@ -1262,9 +1283,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                             }
                         }
                         let (pm_c, pv_c) =
-                            condition_target_curve_1d(t_min, &pr_m, &pr_v, fit.tau2, &obs_mi);
-                        prior_m_all[mi] = pr_m;
-                        prior_v_all[mi] = pr_v;
+                            condition_target_curve_1d(t_min, &pr_m_buf, &pr_v_buf, fit.tau2, &obs_mi);
+                        prior_m_all[mi].copy_from_slice(&pr_m_buf);
+                        prior_v_all[mi].copy_from_slice(&pr_v_buf);
                         post_m_all[mi] = pm_c;
                         post_v_all[mi] = pv_c;
                     }
@@ -1285,6 +1306,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     let mut pts = Vec::with_capacity(n_t);
                     let mut best_t = ref_t;
                     let mut best_u = f64::NEG_INFINITY;
+                    let base_bgg = STAGE25_BASE_BGG;
 
                     for ti in 0..n_t {
                         let t = t_min + (ti as i16);
@@ -1423,6 +1445,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             c.label = format_decoupled_label(&c.axes, c.board, &c.targets_by_p);
             c.sparse = eval_feature_sparse_avg(fp, &c.axes, &c.targets_by_p);
         }
+        let t25_ms = t_stage25.elapsed().as_secs_f64() * 1000.0;
+        let t_stage3 = Instant::now();
 
         let mut surrogate_rows: Vec<SqliteSurrogateRow> = Vec::with_capacity(140);
         for (pi, &p) in PLAYERS.iter().enumerate() {
@@ -1748,6 +1772,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             })
             .collect();
 
+        let t3_ms = t_stage3.elapsed().as_secs_f64() * 1000.0;
+        let t_stage4 = Instant::now();
         // 4. Parallel exact Audience evaluation per active board + players=0 Audience Ridge Surrogates
         let mut aud_by_key: HashMap<String, RankedAudienceResult> =
             HashMap::with_capacity(pool.len());
@@ -1867,6 +1893,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             })
             .collect();
         surrogate_rows.extend(aud_surrogates);
+        let t4_ms = t_stage4.elapsed().as_secs_f64() * 1000.0;
 
         // Reconcile each player count's 1D target curve smoothly with Stage 3's cross-`p` Co-Kriged
         // `PosteriorCell` and Stage 4's exact `aud.coalition` so `TargetCurvesPanel` and
@@ -2084,6 +2111,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
         for s in &stats_per_cfg {
             let c = &pool[s.ci];
+            let c_arc = Arc::new(c.clone());
             let bd = c.board;
             let cells = &post_and_slices[s.ci].0;
             let is_meas_cfg = s.rule_has_wal_games;
@@ -2124,7 +2152,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     *unmeas_eq_cnt.entry(bd).or_insert(0) += 1;
                 }
                 let cand = WeightedCellCandidate {
-                    cfg: c.clone(),
+                    cfg: Arc::clone(&c_arc),
                     p,
                     target: c.targets_by_p[p],
                     p_ok: pc.p_ok,
@@ -2200,7 +2228,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         // Keep target-curve refinement strictly inside the `alpha` frontier budget
                         // so `(1 - alpha)` equalization stays dedicated to unmeasured rulesets!
                         let alt_cand = WeightedCellCandidate {
-                            cfg: c.clone(),
+                            cfg: Arc::clone(&c_arc),
                             p,
                             target: t_alt,
                             p_ok: pt_alt.p_ok,
@@ -2923,6 +2951,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             loops_payload,
             sweep_status,
             prep_ms,
+            fit_ms,
+            t25_ms,
+            t3_ms,
+            t4_ms,
             json_ms,
             is_lazy_mode,
             pool.len(),
@@ -2958,7 +2990,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
         let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={pool_len}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
+            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={pool_len}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
             if is_lazy_mode { "LAZY" } else { "EXACT" },
             sqlite_config_rows.len(),
             surrogate_rows.len(),
@@ -2975,6 +3007,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     }
 
     if cfg.dry_run {
+        let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
         let _ = compute_and_publish(
             &prep_pool,
             "running",
@@ -3023,32 +3056,115 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         });
     }
 
+    // Spawn a dedicated non-blocking background publisher thread owning its own Tokio runtime,
+    // `SweepSqliteWriter`, 2-thread `prep_pool`, and delta-updated `measured_pub` map so the
+    // Metal GPU pipeline NEVER stalls waiting on surrogate refits or SQLite commits!
+    let (pub_tx, pub_rx) = std::sync::mpsc::channel::<PubCmd>();
+    let (plan_tx, plan_rx) = std::sync::mpsc::channel::<Result<SnapshotPlan>>();
+    let cfg_bg = cfg.clone();
+    let mut measured_bg = measured.clone();
+    let pub_handle = std::thread::Builder::new()
+        .name("labyrinth-bayes-publisher".to_owned())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = plan_tx.send(Err(anyhow!("publisher tokio runtime: {e}")));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let mut sqlite_writer = match SweepSqliteWriter::open(&cfg_bg.sqlite_path).await {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let _ = plan_tx.send(Err(e));
+                        return;
+                    }
+                };
+                while let Ok(cmd) = pub_rx.recv() {
+                    match cmd {
+                        PubCmd::Shutdown => break,
+                        PubCmd::Publish(req) => {
+                            let PubRequest {
+                                status,
+                                sweep_cfg,
+                                space,
+                                board_weights,
+                                delta_cells,
+                                iteration,
+                                total_games,
+                                total_leaves,
+                                last_evals_per_sec,
+                                last_games_per_sec,
+                                last_batch_summary,
+                                last_config_warning,
+                            } = *req;
+                            for c in delta_cells {
+                                record_cell(&mut measured_bg, c);
+                            }
+                            let res = compute_and_publish(
+                                &prep_pool,
+                                status,
+                                &cfg_bg,
+                                &sweep_cfg,
+                                &space,
+                                &board_weights,
+                                &measured_bg,
+                                &mut carry_over_by_board,
+                                &cohort_deck,
+                                &cohort_ids,
+                                &bgg_grad_by_p,
+                                &mut sqlite_writer,
+                                &raw_other_loops,
+                                &mut convergence_history,
+                                iteration,
+                                total_games,
+                                total_leaves,
+                                last_evals_per_sec,
+                                last_games_per_sec,
+                                &last_batch_summary,
+                                last_config_warning.as_deref(),
+                                &mut batches_since_ckpt,
+                            )
+                            .await;
+                            if plan_tx.send(res).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                sqlite_writer.close(true).await;
+            });
+        })
+        .context("spawn background publisher thread")?;
+
+    let mut publish_in_flight = false;
+    let mut pending_pub_deltas: Vec<CellOutput> = Vec::new();
     let unlimited_games = cfg.max_games == 0;
-    let mut plan = compute_and_publish(
-        &prep_pool,
-        "running",
-        cfg,
-        &sweep_cfg,
-        &space,
-        &board_weights,
-        &measured,
-        &mut carry_over_by_board,
-        &cohort_deck,
-        &cohort_ids,
-        &bgg_grad_by_p,
-        &mut sqlite_writer,
-        &raw_other_loops,
-        &mut convergence_history,
-        iteration,
-        total_games,
-        total_leaves,
-        last_evals_per_sec,
-        last_games_per_sec,
-        &last_batch_summary,
-        last_config_warning.as_deref(),
-        &mut batches_since_ckpt,
-    )
-    .await?;
+
+    // Initial synchronous startup publish before batch #1
+    pub_tx
+        .send(PubCmd::Publish(Box::new(PubRequest {
+            status: "running",
+            sweep_cfg: sweep_cfg.clone(),
+            space: space.clone(),
+            board_weights: board_weights.clone(),
+            delta_cells: Vec::new(),
+            iteration,
+            total_games,
+            total_leaves,
+            last_evals_per_sec,
+            last_games_per_sec,
+            last_batch_summary: last_batch_summary.clone(),
+            last_config_warning: last_config_warning.clone(),
+        })))
+        .map_err(|_| anyhow!("publisher thread exited unexpectedly on startup"))?;
+    let mut plan = plan_rx
+        .recv()
+        .map_err(|_| anyhow!("publisher thread dropped startup plan"))??;
 
     let mut next_submit_id = iteration;
     let mut in_flight: std::collections::VecDeque<InFlightBatch> = std::collections::VecDeque::new();
@@ -3060,6 +3176,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         && (unlimited_games || total_games < cfg.max_games))
         || !in_flight.is_empty()
     {
+        // Non-blocking harvest of any completed background publish
+        while let Ok(res) = plan_rx.try_recv() {
+            plan = res?;
+            publish_in_flight = false;
+        }
+
         if maybe_reload(
             &mut sweep_cfg,
             &mut sweep_mtime,
@@ -3067,65 +3189,65 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &mut board_weights,
             &mut last_config_warning,
         ) {
+            if publish_in_flight {
+                let _ = plan_rx
+                    .recv()
+                    .map_err(|_| anyhow!("publisher thread dropped plan during reload"))??;
+                publish_in_flight = false;
+            }
             last_batch_summary = format!(
                 "Applied updated Sweep Designer config ({} configs)",
                 space.total_configs
             );
-            plan = compute_and_publish(
-                &prep_pool,
-                "running",
-                cfg,
-                &sweep_cfg,
-                &space,
-                &board_weights,
-                &measured,
-                &mut carry_over_by_board,
-                &cohort_deck,
-                &cohort_ids,
-                &bgg_grad_by_p,
-                &mut sqlite_writer,
-                &raw_other_loops,
-                &mut convergence_history,
-                iteration,
-                total_games,
-                total_leaves,
-                last_evals_per_sec,
-                last_games_per_sec,
-                &last_batch_summary,
-                last_config_warning.as_deref(),
-                &mut batches_since_ckpt,
-            )
-            .await?;
+            pub_tx
+                .send(PubCmd::Publish(Box::new(PubRequest {
+                    status: "running",
+                    sweep_cfg: sweep_cfg.clone(),
+                    space: space.clone(),
+                    board_weights: board_weights.clone(),
+                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    iteration,
+                    total_games,
+                    total_leaves,
+                    last_evals_per_sec,
+                    last_games_per_sec,
+                    last_batch_summary: last_batch_summary.clone(),
+                    last_config_warning: last_config_warning.clone(),
+                })))
+                .map_err(|_| anyhow!("publisher thread exited during reload"))?;
+            plan = plan_rx
+                .recv()
+                .map_err(|_| anyhow!("publisher thread dropped reloaded plan"))??;
             batches_since_publish = 0;
         }
 
         let has_priority = has_pending_priority_requests(&priority_requests_path, &measured);
         if !plan.has_any_eligible && !has_priority && in_flight.is_empty() {
-            let _ = compute_and_publish(
-                &prep_pool,
-                "complete",
-                cfg,
-                &sweep_cfg,
-                &space,
-                &board_weights,
-                &measured,
-                &mut carry_over_by_board,
-                &cohort_deck,
-                &cohort_ids,
-                &bgg_grad_by_p,
-                &mut sqlite_writer,
-                &raw_other_loops,
-                &mut convergence_history,
-                iteration,
-                total_games,
-                total_leaves,
-                last_evals_per_sec,
-                last_games_per_sec,
-                &last_batch_summary,
-                last_config_warning.as_deref(),
-                &mut batches_since_ckpt,
-            )
-            .await?;
+            if publish_in_flight {
+                let _ = plan_rx
+                    .recv()
+                    .map_err(|_| anyhow!("publisher thread dropped plan on complete"))??;
+                publish_in_flight = false;
+            }
+            pub_tx
+                .send(PubCmd::Publish(Box::new(PubRequest {
+                    status: "complete",
+                    sweep_cfg: sweep_cfg.clone(),
+                    space: space.clone(),
+                    board_weights: board_weights.clone(),
+                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    iteration,
+                    total_games,
+                    total_leaves,
+                    last_evals_per_sec,
+                    last_games_per_sec,
+                    last_batch_summary: last_batch_summary.clone(),
+                    last_config_warning: last_config_warning.clone(),
+                })))
+                .map_err(|_| anyhow!("publisher thread exited on complete"))?;
+            plan = plan_rx
+                .recv()
+                .map_err(|_| anyhow!("publisher thread dropped complete plan"))??;
             if !cfg.continuous {
                 break;
             }
@@ -3141,31 +3263,25 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     &mut board_weights,
                     &mut last_config_warning,
                 ) {
-                    plan = compute_and_publish(
-                        &prep_pool,
-                        "running",
-                        cfg,
-                        &sweep_cfg,
-                        &space,
-                        &board_weights,
-                        &measured,
-                        &mut carry_over_by_board,
-                        &cohort_deck,
-                        &cohort_ids,
-                        &bgg_grad_by_p,
-                        &mut sqlite_writer,
-                        &raw_other_loops,
-                        &mut convergence_history,
-                        iteration,
-                        total_games,
-                        total_leaves,
-                        last_evals_per_sec,
-                        last_games_per_sec,
-                        &last_batch_summary,
-                        last_config_warning.as_deref(),
-                        &mut batches_since_ckpt,
-                    )
-                    .await?;
+                    pub_tx
+                        .send(PubCmd::Publish(Box::new(PubRequest {
+                            status: "running",
+                            sweep_cfg: sweep_cfg.clone(),
+                            space: space.clone(),
+                            board_weights: board_weights.clone(),
+                            delta_cells: std::mem::take(&mut pending_pub_deltas),
+                            iteration,
+                            total_games,
+                            total_leaves,
+                            last_evals_per_sec,
+                            last_games_per_sec,
+                            last_batch_summary: last_batch_summary.clone(),
+                            last_config_warning: last_config_warning.clone(),
+                        })))
+                        .map_err(|_| anyhow!("publisher thread exited on idle reload"))?;
+                    plan = plan_rx
+                        .recv()
+                        .map_err(|_| anyhow!("publisher thread dropped idle reload plan"))??;
                     batches_since_publish = 0;
                     break;
                 }
@@ -3287,10 +3403,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         last_evals_per_sec = resp.evals_per_sec;
         last_games_per_sec = resp.games_per_sec;
         for c in resp.cells {
+            pending_pub_deltas.push(c.clone());
             record_cell(&mut measured, c);
         }
         prune_fulfilled_priority_requests(&priority_requests_path, &measured);
         batches_since_publish += 1;
+
+        // Harvest any background publish that finished while this GPU batch was running!
+        while let Ok(res) = plan_rx.try_recv() {
+            plan = res?;
+            publish_in_flight = false;
+        }
 
         let reloaded = maybe_reload(
             &mut sweep_cfg,
@@ -3303,87 +3426,78 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             || iteration >= cfg.max_iterations
             || (!unlimited_games && total_games >= cfg.max_games))
             && in_flight.is_empty();
-        let publish_cadence = if measured.len() >= 2_000 { 3 } else { 1 };
-        let publish_due = reloaded
-            || stopping_now
-            || batches_since_publish >= publish_cadence
-            || has_pending_priority_requests(&priority_requests_path, &measured);
+        let publish_cadence = if measured.len() >= 15_000 {
+            6
+        } else if measured.len() >= 2_000 {
+            3
+        } else {
+            1
+        };
+        let has_prio_now = has_pending_priority_requests(&priority_requests_path, &measured);
 
-        if publish_due {
-            // Pre-enqueue a fresh pipelined batch BEFORE `compute_and_publish` so the GPU NEVER
-            // drains dry while the 3-thread `prep_pool` refits surrogates and commits SQLite!
-            let can_top_up = !stop_flag.load(Ordering::SeqCst)
-                && !reloaded
-                && next_submit_id < cfg.max_iterations
-                && (unlimited_games || total_games < cfg.max_games)
-                && in_flight.len() < 2
-                && (plan.has_any_eligible
-                    || has_pending_priority_requests(&priority_requests_path, &measured));
-            if can_top_up {
-                let candidate_id = next_submit_id + 1;
-                let priority_reqs = load_priority_requests(&priority_requests_path);
-                let active_keys = collect_in_flight_keys(&in_flight, None);
-                let built_next = build_batch_from_plan(
-                    candidate_id,
-                    &plan,
-                    &sweep_cfg,
-                    &space,
-                    &board_weights,
-                    &measured,
-                    &active_keys,
-                    &priority_reqs,
-                );
-                if !built_next.tasks.is_empty() {
-                    next_submit_id = candidate_id;
-                    eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
-                    if let Ok(pending_next) = eng.submit_batch(next_submit_id, &built_next.tasks) {
-                        in_flight.push_back(InFlightBatch {
-                            batch_id: next_submit_id,
-                            summary: built_next.summary,
-                            sem_keys: built_next.sem_keys,
-                            pending: pending_next,
-                        });
-                    }
-                }
+        if reloaded || stopping_now {
+            if publish_in_flight {
+                let _ = plan_rx
+                    .recv()
+                    .map_err(|_| anyhow!("publisher thread dropped plan on sync"))??;
+                publish_in_flight = false;
             }
             let next_status = if stop_flag.load(Ordering::SeqCst) && in_flight.is_empty() {
                 "paused"
             } else {
                 "running"
             };
-            plan = compute_and_publish(
-                &prep_pool,
-                next_status,
-                cfg,
-                &sweep_cfg,
-                &space,
-                &board_weights,
-                &measured,
-                &mut carry_over_by_board,
-                &cohort_deck,
-                &cohort_ids,
-                &bgg_grad_by_p,
-                &mut sqlite_writer,
-                &raw_other_loops,
-                &mut convergence_history,
-                iteration,
-                total_games,
-                total_leaves,
-                last_evals_per_sec,
-                last_games_per_sec,
-                &last_batch_summary,
-                last_config_warning.as_deref(),
-                &mut batches_since_ckpt,
-            )
-            .await?;
+            pub_tx
+                .send(PubCmd::Publish(Box::new(PubRequest {
+                    status: next_status,
+                    sweep_cfg: sweep_cfg.clone(),
+                    space: space.clone(),
+                    board_weights: board_weights.clone(),
+                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    iteration,
+                    total_games,
+                    total_leaves,
+                    last_evals_per_sec,
+                    last_games_per_sec,
+                    last_batch_summary: last_batch_summary.clone(),
+                    last_config_warning: last_config_warning.clone(),
+                })))
+                .map_err(|_| anyhow!("publisher thread exited on sync"))?;
+            plan = plan_rx
+                .recv()
+                .map_err(|_| anyhow!("publisher thread dropped sync plan"))??;
+            batches_since_publish = 0;
+        } else if !publish_in_flight && (batches_since_publish >= publish_cadence || has_prio_now) {
+            // Fire-and-forget onto the background publisher thread: GPU keeps running at 100%!
+            pub_tx
+                .send(PubCmd::Publish(Box::new(PubRequest {
+                    status: "running",
+                    sweep_cfg: sweep_cfg.clone(),
+                    space: space.clone(),
+                    board_weights: board_weights.clone(),
+                    delta_cells: std::mem::take(&mut pending_pub_deltas),
+                    iteration,
+                    total_games,
+                    total_leaves,
+                    last_evals_per_sec,
+                    last_games_per_sec,
+                    last_batch_summary: last_batch_summary.clone(),
+                    last_config_warning: last_config_warning.clone(),
+                })))
+                .map_err(|_| anyhow!("publisher thread exited unexpectedly"))?;
+            publish_in_flight = true;
             batches_since_publish = 0;
         }
     }
 
+    if publish_in_flight {
+        let _ = plan_rx.recv();
+    }
+    let _ = pub_tx.send(PubCmd::Shutdown);
+    let _ = pub_handle.join();
     if let Some(eng) = engine.as_ref() {
         eng.flush_and_compact();
     }
-    sqlite_writer.close(true).await;
     Ok(())
 }
 

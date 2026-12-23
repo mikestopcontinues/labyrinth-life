@@ -1481,96 +1481,110 @@ fn finish_metal_batch(
     free_ids: &mut Vec<usize>,
     metrics: &SharedMetrics,
 ) {
-    // Measure pure blocking GPU wait (never double-counting overlapped next-slot CPU packing!)
+    // Measure pure blocking GPU wait + direct unified-memory route slicing (zero intermediate Vec copy!)
     let t_wait = Instant::now();
-    let flat = engine.finish_slot_flat(pending.inflight);
-    let gpu_us = t_wait.elapsed().as_micros() as u64;
     let b_len = pending.b_len as u64;
+    let routes = pending.routes;
+    let (gpu_us, total_tokens, kb_counts) =
+        engine.finish_slot_with_slices(pending.inflight, |v_slice, l_slice, tok_lens| {
+            let gpu_us = t_wait.elapsed().as_micros() as u64;
+            let mut kb_counts = [0u64; NUM_K_BUCKETS];
+            let mut b_off = 0usize;
+            let mut t_off = 0usize;
+            for route in routes {
+                let route_b_end = b_off + route.count;
+                let mut route_tokens = 0usize;
+                for &k in &tok_lens[b_off..route_b_end] {
+                    kb_counts[k_bucket_index(k)] += 1;
+                    route_tokens += k;
+                }
+                let route_t_end = t_off + route_tokens;
+
+                let is_whole_submission = {
+                    let slot = subs[route.sub_id].as_ref().expect("active submission");
+                    route.start == 0
+                        && route.count == slot.remaining
+                        && slot.results.len() == route.count
+                };
+
+                if is_whole_submission {
+                    let done = subs[route.sub_id].take().expect("active submission");
+                    free_ids.push(route.sub_id);
+                    if let Some(reply_tx) = done.reply_tx {
+                        let mut v_probs = Vec::with_capacity(route.count);
+                        for bi in b_off..route_b_end {
+                            let mut vp = [0.0f32; MAX_PLAYERS];
+                            vp.copy_from_slice(
+                                &v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS],
+                            );
+                            v_probs.push(vp);
+                        }
+                        let sub_tok_lens: Vec<u16> = tok_lens[b_off..route_b_end]
+                            .iter()
+                            .map(|&k| k as u16)
+                            .collect();
+                        let sub_flat = MetalFlatOutputs {
+                            v_probs,
+                            logits_flat: l_slice[t_off..route_t_end].to_vec(),
+                            tok_lens: sub_tok_lens,
+                        };
+                        let _ = reply_tx.send(WorkerReply {
+                            tag: done.tag,
+                            payload: ReplyPayload::Flat(sub_flat),
+                            recycled_slab: done.recycled_slab,
+                        });
+                    }
+                } else {
+                    let slot = subs[route.sub_id].as_mut().expect("active submission");
+                    let mut cur_t = t_off;
+                    for (local_i, cell) in slot.results[route.start..route.start + route.count]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        let bi = b_off + local_i;
+                        let k = tok_lens[bi];
+                        let mut vp = [0.0f32; MAX_PLAYERS];
+                        vp.copy_from_slice(&v_slice[bi * MAX_PLAYERS..(bi + 1) * MAX_PLAYERS]);
+                        let logits = if k > 0 {
+                            let v = l_slice[cur_t..cur_t + k].to_vec();
+                            cur_t += k;
+                            v
+                        } else {
+                            Vec::new()
+                        };
+                        *cell = Some((vp, logits));
+                    }
+                    debug_assert_eq!(cur_t, route_t_end);
+                    slot.remaining -= route.count;
+                    if slot.remaining == 0 {
+                        let done = subs[route.sub_id].take().expect("active submission");
+                        free_ids.push(route.sub_id);
+                        let done_outputs: Vec<RawEvalOutput> = done
+                            .results
+                            .into_iter()
+                            .map(|r| r.expect("filled result"))
+                            .collect();
+                        if let Some(reply_tx) = done.reply_tx {
+                            let _ = reply_tx.send(WorkerReply {
+                                tag: done.tag,
+                                payload: ReplyPayload::Vec(done_outputs),
+                                recycled_slab: done.recycled_slab,
+                            });
+                        }
+                    }
+                }
+                b_off = route_b_end;
+                t_off = route_t_end;
+            }
+            debug_assert_eq!(b_off, tok_lens.len());
+            debug_assert_eq!(t_off, l_slice.len());
+            (gpu_us, l_slice.len() as u64, kb_counts)
+        });
     metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
-    metrics
-        .total_tokens
-        .fetch_add(flat.logits_flat.len() as u64, Ordering::Relaxed);
+    metrics.total_tokens.fetch_add(total_tokens, Ordering::Relaxed);
     metrics.total_dispatches.fetch_add(1, Ordering::Relaxed);
     metrics.total_gpu_us.fetch_add(gpu_us, Ordering::Relaxed);
     metrics.k_bucket_dispatches[0].fetch_add(1, Ordering::Relaxed);
-
-    let mut kb_counts = [0u64; NUM_K_BUCKETS];
-    let mut b_off = 0usize;
-    let mut t_off = 0usize;
-    for route in pending.routes {
-        let route_b_end = b_off + route.count;
-        let mut route_tokens = 0usize;
-        for &k_u16 in &flat.tok_lens[b_off..route_b_end] {
-            let k = usize::from(k_u16);
-            kb_counts[k_bucket_index(k)] += 1;
-            route_tokens += k;
-        }
-        let route_t_end = t_off + route_tokens;
-
-        let is_whole_submission = {
-            let slot = subs[route.sub_id].as_ref().expect("active submission");
-            route.start == 0 && route.count == slot.remaining && slot.results.len() == route.count
-        };
-
-        if is_whole_submission {
-            // Fast path (~99.5% of submissions): 1 contiguous Vec<f32> slice copy per worker slab
-            // instead of `route.count` per-leaf heap allocations on the single Metal server thread!
-            let done = subs[route.sub_id].take().expect("active submission");
-            free_ids.push(route.sub_id);
-            if let Some(reply_tx) = done.reply_tx {
-                let sub_flat = MetalFlatOutputs {
-                    v_probs: flat.v_probs[b_off..route_b_end].to_vec(),
-                    logits_flat: flat.logits_flat[t_off..route_t_end].to_vec(),
-                    tok_lens: flat.tok_lens[b_off..route_b_end].to_vec(),
-                };
-                let _ = reply_tx.send(WorkerReply {
-                    tag: done.tag,
-                    payload: ReplyPayload::Flat(sub_flat),
-                    recycled_slab: done.recycled_slab,
-                });
-            }
-        } else {
-            let slot = subs[route.sub_id].as_mut().expect("active submission");
-            let mut cur_t = t_off;
-            for (local_i, cell) in slot.results[route.start..route.start + route.count]
-                .iter_mut()
-                .enumerate()
-            {
-                let bi = b_off + local_i;
-                let k = usize::from(flat.tok_lens[bi]);
-                let logits = if k > 0 {
-                    let v = flat.logits_flat[cur_t..cur_t + k].to_vec();
-                    cur_t += k;
-                    v
-                } else {
-                    Vec::new()
-                };
-                *cell = Some((flat.v_probs[bi], logits));
-            }
-            debug_assert_eq!(cur_t, route_t_end);
-            slot.remaining -= route.count;
-            if slot.remaining == 0 {
-                let done = subs[route.sub_id].take().expect("active submission");
-                free_ids.push(route.sub_id);
-                let done_outputs: Vec<RawEvalOutput> = done
-                    .results
-                    .into_iter()
-                    .map(|r| r.expect("filled result"))
-                    .collect();
-                if let Some(reply_tx) = done.reply_tx {
-                    let _ = reply_tx.send(WorkerReply {
-                        tag: done.tag,
-                        payload: ReplyPayload::Vec(done_outputs),
-                        recycled_slab: done.recycled_slab,
-                    });
-                }
-            }
-        }
-        b_off = route_b_end;
-        t_off = route_t_end;
-    }
-    debug_assert_eq!(b_off, flat.v_probs.len());
-    debug_assert_eq!(t_off, flat.logits_flat.len());
     metrics.k_bucket_leaves[0].fetch_add(kb_counts[0], Ordering::Relaxed);
     metrics.k_bucket_leaves[1].fetch_add(kb_counts[1], Ordering::Relaxed);
 }

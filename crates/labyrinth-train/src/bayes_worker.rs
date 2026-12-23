@@ -1318,14 +1318,16 @@ impl BayesWorkerEngine {
             let turn_order_mult = if j.is_move_first { 118 } else { 100 };
             sims_per_turn * (base_turns * turn_order_mult / 100)
         };
+        // Coarse-bucket LPT scheduling grouped by `spec_idx`: starts slowest stragglers first
+        // while keeping same-ruleset games clustered together so Metal FiLM `u_rules` shrinks ~5x!
         let mut order: Vec<usize> = (0..jobs.len()).collect();
         order.sort_by(|&ia, &ib| {
             let a = &jobs[ia];
             let b = &jobs[ib];
-            est_leaves(b)
-                .cmp(&est_leaves(a))
-                .then(b.players.cmp(&a.players))
+            (est_leaves(b) / 512)
+                .cmp(&(est_leaves(a) / 512))
                 .then(a.spec_idx.cmp(&b.spec_idx))
+                .then(b.players.cmp(&a.players))
                 .then(a.game_idx.cmp(&b.game_idx))
         });
         let sorted_jobs: Vec<BayesGameJob> = {
@@ -1513,7 +1515,7 @@ impl BayesWorkerEngine {
                 updated_cells,
             },
         );
-        if batch_id.is_multiple_of(25) || games_run == 0 {
+        if batch_id.is_multiple_of(50) || games_run == 0 {
             self.flush_and_compact();
         }
 

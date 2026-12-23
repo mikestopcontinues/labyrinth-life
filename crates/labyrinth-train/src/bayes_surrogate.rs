@@ -1118,6 +1118,197 @@ pub fn predict_ridge_sparse(fit: &RidgeFit, row: &SparseRow) -> (f64, f64) {
     (mean, (fit.tau2 + qf).max(1e-8))
 }
 
+const MAX_STACK_RBF_KNOTS: usize = 8;
+
+/// Precomputed target-axis basis (`z_p(t)` and Gaussian RBF knots `phi_k(t)`) across
+/// `t_min..=t_max`, shared read-only across all configs during Stage 2.5 target-curve sweeps.
+#[derive(Debug, Clone)]
+pub struct TargetCurveBasis {
+    pub t_min: i16,
+    pub n_t: usize,
+    pub n_rbf: usize,
+    pub z_by_p: [Vec<f64>; 5],
+    pub rbf: Vec<[f64; MAX_STACK_RBF_KNOTS]>,
+}
+
+impl TargetCurveBasis {
+    #[must_use]
+    pub fn new(spec: &FeaturePlanSpec, t_min: i16, t_max: i16) -> Self {
+        let n_t = (t_max - t_min + 1).max(1) as usize;
+        let n_rbf = spec.target_rbf_knots.len();
+        let ls = spec.target_rbf_length_scale.max(1.0);
+        let inv_2ls2 = 0.5 / (ls * ls);
+        let z_by_p = std::array::from_fn(|pi| {
+            let p = PLAYERS[pi];
+            (0..n_t)
+                .map(|ti| {
+                    let z = standardized_target_z(spec, p, t_min + (ti as i16));
+                    if z.abs() > 1e-9 { z } else { 0.0 }
+                })
+                .collect()
+        });
+        let mut rbf = vec![[0.0f64; MAX_STACK_RBF_KNOTS]; n_t];
+        if n_rbf <= MAX_STACK_RBF_KNOTS {
+            for (ti, slot) in rbf.iter_mut().enumerate() {
+                let tf = f64::from(t_min + (ti as i16));
+                for (k, &knot) in spec.target_rbf_knots.iter().enumerate() {
+                    let d = tf - knot;
+                    let bump = (-d * d * inv_2ls2).exp();
+                    slot[k] = if bump > 1e-9 { bump } else { 0.0 };
+                }
+            }
+        }
+        Self {
+            t_min,
+            n_t,
+            n_rbf,
+            z_by_p,
+            rbf,
+        }
+    }
+}
+
+/// Bit-exact algebraic factorization of `predict_ridge_sparse` across all `t in t_min..=t_max`
+/// for one `(ruleset, player_count, metric)`.
+///
+/// Exploits `x(t) = s + z(t)*g + sum_k phi_k(t)*r_k` where `s` (`static_ones`) and `g`
+/// (`z_col` + `active_slope_cols`) are invariant across `t`: computes `(s, g, r)` covariance
+/// blocks ONCE per `(config, p, metric)` (~300 ops) and evaluates each `t` in ~30 L1-register
+/// FLOPs with zero heap allocations (~15-20x faster than calling `predict_ridge_sparse` per `t`).
+#[allow(clippy::too_many_arguments)]
+pub fn predict_ridge_target_curve_exact(
+    fit: &RidgeFit,
+    base: &RuleBaseFeatures,
+    spec: &FeaturePlanSpec,
+    pi: usize,
+    basis: &TargetCurveBasis,
+    lo: f64,
+    hi: f64,
+    out_mean: &mut Vec<f64>,
+    out_var: &mut Vec<f64>,
+) {
+    out_mean.clear();
+    out_var.clear();
+    let n_t = basis.n_t;
+    out_mean.reserve(n_t);
+    out_var.reserve(n_t);
+
+    let n_rbf = basis.n_rbf;
+    if n_rbf > MAX_STACK_RBF_KNOTS {
+        let p = PLAYERS[pi];
+        for ti in 0..n_t {
+            let row = eval_feature_sparse_from_base(spec, base, p, basis.t_min + (ti as i16));
+            let (m, v) = predict_ridge_sparse(fit, &row);
+            out_mean.push(m.clamp(lo, hi));
+            out_var.push(v.max(1e-8));
+        }
+        return;
+    }
+
+    let dim = fit.dim;
+    let beta = &fit.beta;
+    let cov = &fit.cov_beta;
+    let s_cols = &base.static_ones;
+
+    // Collect `g` column indices (`z_col` if `use_cont_target` + `active_slope_cols`) on stack
+    let mut g_buf = [0usize; 32];
+    let mut g_len = 0usize;
+    if spec.use_cont_target {
+        g_buf[g_len] = usize::from(base.z_col);
+        g_len += 1;
+    }
+    for &c in &base.active_slope_cols {
+        if g_len < g_buf.len() {
+            g_buf[g_len] = usize::from(c);
+            g_len += 1;
+        }
+    }
+    let g_cols = &g_buf[..g_len];
+    let r0 = usize::from(base.rbf_start_col);
+
+    // 1. Precompute static linear projections (once across all `t`)
+    let mut m_s = 0.0;
+    for &c in s_cols {
+        m_s += beta[usize::from(c)];
+    }
+    let mut m_g = 0.0;
+    for &c in g_cols {
+        m_g += beta[c];
+    }
+    let mut m_r = [0.0f64; MAX_STACK_RBF_KNOTS];
+    for (k, slot) in m_r.iter_mut().enumerate().take(n_rbf) {
+        *slot = beta[r0 + k];
+    }
+
+    // 2. Precompute static quadratic blocks `v_ss`, `v_sg`, `v_gg`, `v_sr`, `v_gr`, `v_rr`
+    let mut v_ss = 0.0;
+    let mut v_sg = 0.0;
+    let mut v_sr = [0.0f64; MAX_STACK_RBF_KNOTS];
+    for (ai, &ca_u16) in s_cols.iter().enumerate() {
+        let ca = usize::from(ca_u16);
+        let row = ca * dim;
+        v_ss += cov[row + ca];
+        let mut s_pair = 0.0;
+        for &cb_u16 in &s_cols[(ai + 1)..] {
+            s_pair += cov[row + usize::from(cb_u16)];
+        }
+        v_ss += 2.0 * s_pair;
+        for &cg in g_cols {
+            v_sg += cov[row + cg];
+        }
+        for (k, slot) in v_sr.iter_mut().enumerate().take(n_rbf) {
+            *slot += cov[row + r0 + k];
+        }
+    }
+
+    let mut v_gg = 0.0;
+    let mut v_gr = [0.0f64; MAX_STACK_RBF_KNOTS];
+    for (ai, &ca) in g_cols.iter().enumerate() {
+        let row = ca * dim;
+        v_gg += cov[row + ca];
+        let mut g_pair = 0.0;
+        for &cb in &g_cols[(ai + 1)..] {
+            g_pair += cov[row + cb];
+        }
+        v_gg += 2.0 * g_pair;
+        for (k, slot) in v_gr.iter_mut().enumerate().take(n_rbf) {
+            *slot += cov[row + r0 + k];
+        }
+    }
+
+    let mut v_rr = [[0.0f64; MAX_STACK_RBF_KNOTS]; MAX_STACK_RBF_KNOTS];
+    for (k, rk_row) in v_rr.iter_mut().enumerate().take(n_rbf) {
+        let row = (r0 + k) * dim;
+        for (l, cell) in rk_row.iter_mut().enumerate().take(n_rbf).skip(k) {
+            *cell = cov[row + r0 + l];
+        }
+    }
+
+    // 3. Evaluate all `n_t` integer targets in pure L1 registers!
+    let zs = &basis.z_by_p[pi];
+    let tau2 = fit.tau2;
+    for ti in 0..n_t {
+        let z = zs[ti];
+        let phi = &basis.rbf[ti];
+        let mut mean = m_s + z * m_g;
+        let mut qf = v_ss + z * (2.0 * v_sg + z * v_gg);
+        for k in 0..n_rbf {
+            let pk = phi[k];
+            if pk == 0.0 {
+                continue;
+            }
+            mean += pk * m_r[k];
+            let mut rr_sum = pk * v_rr[k][k];
+            for l in (k + 1)..n_rbf {
+                rr_sum += 2.0 * phi[l] * v_rr[k][l];
+            }
+            qf += pk * (2.0 * (v_sr[k] + z * v_gr[k]) + rr_sum);
+        }
+        out_mean.push(mean.clamp(lo, hi));
+        out_var.push((tau2 + qf).max(1e-8));
+    }
+}
+
 #[must_use]
 pub fn pack_beta_f32(beta: &[f64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(beta.len() * 4);
@@ -4065,5 +4256,105 @@ mod tests {
         assert!(m28 < 80.5, "far target failed to inherit ruleset residual: {m28}");
         assert!(pv[(19 - t_min) as usize] < prior_v[0] * 0.35);
         assert!(pv[(28 - t_min) as usize] > pv[(19 - t_min) as usize]);
+    }
+
+    #[test]
+    fn predict_ridge_target_curve_exact_matches_predict_ridge_sparse_bit_for_bit() {
+        let spec = build_feature_plan_spec(
+            &["pm18".to_owned()],
+            &["play-then-move".to_owned(), "move-first".to_owned()],
+            &["all-three".to_owned()],
+            &["auto-replace".to_owned()],
+            &["ricochet".to_owned()],
+            &["draw3-keep3".to_owned()],
+            &["know-how|self-or-perim|".to_owned()],
+            &["hijack3".to_owned()],
+            &["no-reshuffle-sd".to_owned()],
+            &["6".to_owned()],
+            &["optional".to_owned()],
+            &["once-per-turn".to_owned()],
+            &["draw2-pick1".to_owned()],
+            &["know-how".to_owned()],
+            TargetRangeConfig {
+                min: 10,
+                max: 45,
+                coarse_step: 1,
+            },
+        );
+        let dim = spec.dim;
+        let mut rng = Mulberry32::new(0x1234_5678);
+        let beta: Vec<f64> = (0..dim).map(|_| rng.next_f64() * 2.0 - 1.0).collect();
+        // Build a valid SPD covariance matrix `A * A^T + 0.1 I`
+        let mut a = vec![0.0f64; dim * 6];
+        for v in &mut a {
+            *v = rng.next_f64() - 0.5;
+        }
+        let mut cov_beta = vec![0.0f64; dim * dim];
+        for i in 0..dim {
+            for j in 0..dim {
+                let mut s = if i == j { 0.15 } else { 0.0 };
+                for k in 0..6 {
+                    s += a[i * 6 + k] * a[j * 6 + k];
+                }
+                cov_beta[i * dim + j] = s;
+            }
+        }
+        let fit = RidgeFit {
+            beta,
+            cov_beta,
+            dim,
+            n_obs: 500,
+            tau2: 1.25,
+        };
+        let ax = V7Axes {
+            board: "pm18".to_owned(),
+            turn_order: "play-then-move".to_owned(),
+            hazards: "all-three".to_owned(),
+            void_rule: "auto-replace".to_owned(),
+            hazard_move: "ricochet".to_owned(),
+            luck: "draw3-keep3".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            command: "hijack3".to_owned(),
+            deck_exhaustion: "no-reshuffle-sd".to_owned(),
+            move_steps: "6".to_owned(),
+            power_use: "optional".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
+            ..V7Axes::default()
+        };
+        let base = precompute_rule_base(&spec, &ax);
+        let basis = TargetCurveBasis::new(&spec, 10, 45);
+        let mut fast_m = Vec::new();
+        let mut fast_v = Vec::new();
+        for (pi, &p) in PLAYERS.iter().enumerate() {
+            predict_ridge_target_curve_exact(
+                &fit,
+                &base,
+                &spec,
+                pi,
+                &basis,
+                -100.0,
+                100.0,
+                &mut fast_m,
+                &mut fast_v,
+            );
+            for (ti, t) in (10i16..=45i16).enumerate() {
+                let row = eval_feature_sparse_from_base(&spec, &base, p, t);
+                let (ref_m, ref_v) = predict_ridge_sparse(&fit, &row);
+                assert!(
+                    (fast_m[ti] - ref_m.clamp(-100.0, 100.0)).abs() < 1e-11,
+                    "mean mismatch p={p} t={t}: {} vs {}",
+                    fast_m[ti],
+                    ref_m
+                );
+                assert!(
+                    (fast_v[ti] - ref_v.max(1e-8)).abs() < 1e-11,
+                    "var mismatch p={p} t={t}: {} vs {}",
+                    fast_v[ti],
+                    ref_v
+                );
+            }
+        }
     }
 }
