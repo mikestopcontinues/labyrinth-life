@@ -305,7 +305,7 @@ pub fn evaluate_hijack_command_outlook(
         overlay: BoardOverlay2::None,
         board_goal_matches: None,
     };
-    let mut memo = [(0u64, 0.0f32, 0u8); 64];
+    let mut memo = OutlookMemo::new();
     evaluate_outlook_and_runway_inner(
         state,
         &ctx,
@@ -313,7 +313,7 @@ pub fn evaluate_hijack_command_outlook(
         steps,
         false,
         &ctx.initial_scored,
-        false,
+        0,
         false,
         None,
         (steps >= 3).then_some(&mut memo),
@@ -371,7 +371,82 @@ pub fn evaluate_move_outlook_with_overlay(
     .0
 }
 
-/// Bijective 46-bit key packing `(explorer, steps, goal_invalidated, coord_known_present)` so
+/// Generation-stamped 128-slot stack-resident DP memo table reused across all action/player
+/// outlook evaluations in one leaf (`reset()` is a 1-cycle integer increment — zero `memset`!).
+pub struct OutlookMemo {
+    epoch: u32,
+    slots: [(u32, u64, u64, f32, u8); 128],
+}
+
+impl Default for OutlookMemo {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OutlookMemo {
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            epoch: 1,
+            slots: [(0, 0, 0, 0.0, 0); 128],
+        }
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            for s in &mut self.slots {
+                s.0 = 0;
+            }
+            self.epoch = 1;
+        }
+    }
+}
+
+/// Inserts a newly scored hex grid slot (`0..576`) into a sorted 4×10-bit bijective `u64` pack
+/// (returns `u64::MAX` sentinel if out-of-grid or `> 4` distinct fresh matches in one move,
+/// cleanly falling back to unmemoized evaluation with 0% collision probability!).
+#[inline]
+fn pack_fresh_scored_slot(pack: u64, coord: HexCoord) -> u64 {
+    if pack == u64::MAX {
+        return u64::MAX;
+    }
+    let Some(slot_u) = labyrinth_rules::types::board_grid_slot(coord) else {
+        return u64::MAX;
+    };
+    let slot = (slot_u as u64) + 1; // 1..=576 (0 = empty)
+    let mut vals = [
+        pack & 0x3FF,
+        (pack >> 10) & 0x3FF,
+        (pack >> 20) & 0x3FF,
+        (pack >> 30) & 0x3FF,
+    ];
+    let mut len = 0usize;
+    while len < 4 && vals[len] != 0 {
+        if vals[len] == slot {
+            return pack;
+        }
+        len += 1;
+    }
+    if len == 4 {
+        return u64::MAX;
+    }
+    vals[len] = slot;
+    len += 1;
+    // Insertion sort tiny <=4 array so set order is canonical!
+    let mut i = len - 1;
+    while i > 0 && vals[i] < vals[i - 1] {
+        vals.swap(i, i - 1);
+        i -= 1;
+    }
+    vals[0] | (vals[1] << 10) | (vals[2] << 20) | (vals[3] << 30)
+}
+
+/// Bijective 48-bit key packing `(explorer, steps, goal_invalidated, coord_known_present)` so
 /// stack-resident memoization inside `evaluate_outlook_and_runway_inner` has 0% collision risk!
 #[inline]
 const fn pack_outlook_key(
@@ -387,7 +462,6 @@ const fn pack_outlook_key(
     let facing = (explorer.facing as u8) as u64;
     let gi = goal_invalidated as u64;
     let kp = coord_known_present as u64;
-    // Bit 63 always 1 so valid entries never collide with empty slot sentinel `0`.
     (1u64 << 63)
         | q
         | (r << 16)
@@ -400,8 +474,8 @@ const fn pack_outlook_key(
 }
 
 #[inline]
-const fn outlook_memo_slot(key: u64) -> usize {
-    ((key.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 58) as usize
+const fn outlook_memo_slot(key: u64, scored_pack: u64) -> usize {
+    (((key ^ scored_pack.rotate_left(17)).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 57) as usize
 }
 
 /// Fused single-traversal computation returning `(outlook, safe_runway)` simultaneously with
@@ -427,8 +501,62 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
         overlay,
         board_goal_matches,
     );
-    let mut memo = [(0u64, 0.0f32, 0u8); 64];
-    let use_memo = footprint.is_none() && steps >= 3;
+    if footprint.is_none() && steps >= 3 {
+        let mut memo = OutlookMemo::new();
+        evaluate_outlook_and_runway_inner(
+            state,
+            &ctx,
+            explorer,
+            steps,
+            false,
+            &ctx.initial_scored,
+            0,
+            false,
+            None,
+            Some(&mut memo),
+        )
+    } else {
+        evaluate_outlook_and_runway_inner(
+            state,
+            &ctx,
+            explorer,
+            steps,
+            false,
+            &ctx.initial_scored,
+            0,
+            false,
+            footprint,
+            None,
+        )
+    }
+}
+
+/// Zero-memset reusable-memo variant for tight action-encoding loops (`encode_actions_with_ctx`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_move_outlook_and_runway_with_overlay2_memo(
+    state: &GameState,
+    player_id: PlayerId,
+    explorer: ExplorerState,
+    steps: u8,
+    maximize: bool,
+    post_move_runway_steps: u8,
+    overlay: BoardOverlay2,
+    board_goal_matches: Option<u32>,
+    memo: &mut OutlookMemo,
+) -> (f32, u8) {
+    let ctx = OutlookCtx::new(
+        state,
+        player_id,
+        explorer,
+        maximize,
+        post_move_runway_steps,
+        overlay,
+        board_goal_matches,
+    );
+    let use_memo = steps >= 3;
+    if use_memo {
+        memo.reset();
+    }
     evaluate_outlook_and_runway_inner(
         state,
         &ctx,
@@ -436,10 +564,10 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
         steps,
         false,
         &ctx.initial_scored,
+        0,
         false,
-        false,
-        footprint,
-        use_memo.then_some(&mut memo),
+        None,
+        use_memo.then_some(memo),
     )
 }
 
@@ -451,10 +579,10 @@ fn evaluate_outlook_and_runway_inner(
     steps: u8,
     goal_invalidated: bool,
     scored: &HexFootprint,
-    scored_dirty: bool,
+    scored_pack: u64,
     coord_known_present: bool,
     mut footprint: Option<&mut HexFootprint>,
-    mut memo: Option<&mut [(u64, f32, u8); 64]>,
+    mut memo: Option<&mut OutlookMemo>,
 ) -> (f32, u8) {
     if steps == 0 {
         if ctx.post_move_runway_steps == 0 {
@@ -481,12 +609,12 @@ fn evaluate_outlook_and_runway_inner(
         return (safety_ratio * 1.15 + hazard_penalty, 0);
     }
 
-    let memo_key = if steps >= 2 && !scored_dirty && memo.is_some() {
+    let memo_key = if steps >= 2 && scored_pack != u64::MAX && memo.is_some() {
         let k = pack_outlook_key(explorer, steps, goal_invalidated, coord_known_present);
         if let Some(table) = memo.as_deref() {
-            let entry = table[outlook_memo_slot(k)];
-            if entry.0 == k {
-                return (entry.1, entry.2);
+            let entry = table.slots[outlook_memo_slot(k, scored_pack)];
+            if entry.0 == table.epoch && entry.1 == k && entry.2 == scored_pack {
+                return (entry.3, entry.4);
             }
         }
         k
@@ -546,7 +674,7 @@ fn evaluate_outlook_and_runway_inner(
                 rem,
                 goal_invalidated,
                 scored,
-                scored_dirty,
+                scored_pack,
                 true,
                 footprint,
                 memo.as_deref_mut(),
@@ -592,7 +720,7 @@ fn evaluate_outlook_and_runway_inner(
                 rem,
                 next_invalid,
                 scored,
-                scored_dirty,
+                scored_pack,
                 coord_known_present,
                 footprint,
                 memo.as_deref_mut(),
@@ -612,6 +740,7 @@ fn evaluate_outlook_and_runway_inner(
             let (sub_out, sub_rw) = if let Some(sc) = newly_scored {
                 let mut next_scored = *scored;
                 next_scored.record(sc);
+                let next_pack = pack_fresh_scored_slot(scored_pack, sc);
                 evaluate_outlook_and_runway_inner(
                     state,
                     ctx,
@@ -619,7 +748,7 @@ fn evaluate_outlook_and_runway_inner(
                     steps - 1,
                     goal_invalidated,
                     &next_scored,
-                    true,
+                    next_pack,
                     true,
                     footprint,
                     memo.as_deref_mut(),
@@ -632,7 +761,7 @@ fn evaluate_outlook_and_runway_inner(
                     steps - 1,
                     goal_invalidated,
                     scored,
-                    scored_dirty,
+                    scored_pack,
                     true,
                     footprint,
                     memo.as_deref_mut(),
@@ -652,6 +781,7 @@ fn evaluate_outlook_and_runway_inner(
                 let (sub_out, sub_rw) = if let Some(sc) = newly_scored {
                     let mut next_scored = *scored;
                     next_scored.record(sc);
+                    let next_pack = pack_fresh_scored_slot(scored_pack, sc);
                     evaluate_outlook_and_runway_inner(
                         state,
                         ctx,
@@ -659,7 +789,7 @@ fn evaluate_outlook_and_runway_inner(
                         steps - 1,
                         goal_invalidated,
                         &next_scored,
-                        true,
+                        next_pack,
                         true,
                         footprint.as_deref_mut(),
                         memo.as_deref_mut(),
@@ -672,7 +802,7 @@ fn evaluate_outlook_and_runway_inner(
                         steps - 1,
                         goal_invalidated,
                         scored,
-                        scored_dirty,
+                        scored_pack,
                         true,
                         footprint.as_deref_mut(),
                         memo.as_deref_mut(),
@@ -692,7 +822,9 @@ fn evaluate_outlook_and_runway_inner(
     if memo_key != 0
         && let Some(table) = memo
     {
-        table[outlook_memo_slot(memo_key)] = (memo_key, res.0, res.1);
+        let epoch = table.epoch;
+        table.slots[outlook_memo_slot(memo_key, scored_pack)] =
+            (epoch, memo_key, scored_pack, res.0, res.1);
     }
     res
 }

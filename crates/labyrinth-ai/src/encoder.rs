@@ -1,6 +1,8 @@
 use crate::heuristic::{
-    count_board_goal_matches, count_board_matches_for_card, evaluate_hijack_command_outlook,
-    evaluate_move_outlook, evaluate_move_outlook_and_runway_with_overlay2, measure_safe_runway,
+    OutlookMemo, count_board_goal_matches, count_board_matches_for_card,
+    evaluate_hijack_command_outlook, evaluate_move_outlook,
+    evaluate_move_outlook_and_runway_with_overlay2,
+    evaluate_move_outlook_and_runway_with_overlay2_memo, measure_safe_runway,
     opponent_threat_weight, prune_candidate_indices,
 };
 use labyrinth_deck::TileType;
@@ -14,7 +16,9 @@ use labyrinth_rules::graph::{
     BoardOverlay2, BoardOverlayEntry, HexFootprint, StealthDestination, StepOutcome,
     card_outer_portal_mask, get_stealth_shortcuts, step_explorer,
 };
-use labyrinth_rules::hex::{ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord};
+use labyrinth_rules::hex::{
+    ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord, world_to_local_edge,
+};
 use labyrinth_rules::types::{
     AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
     DeadlockMode, DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing,
@@ -1307,6 +1311,10 @@ fn encode_actions_with_ctx(
     let is_inhabited = |c: HexCoord| inh_coords[..inh_len].contains(&c);
     // Lazy 1-time Stealth BFS cache (avoids running 64 identical white-space BFSs per Stealth leaf!)
     let mut stealth_shortcuts_cache: Option<Vec<StealthDestination>> = None;
+    // Reusable zero-memset generation-stamped DP memo for all outlook evaluations in this leaf
+    let mut outlook_memo = OutlookMemo::new();
+    // Bijective per-leaf geometry cache for `PlayCard` (hits across symmetric rotations & matching tiles)
+    let mut play_geo_cache = [(0u64, 0.0f32, 0u8); 64];
     let luck_may_flip_overdrive = rs.overdrive_mode == OverdriveMode::BonusMatchPoint
         && state.telemetry.reshuffles == 0
         && rs.luck_mode != LuckMode::DiscardAndDraw
@@ -1636,6 +1644,58 @@ fn encode_actions_with_ctx(
                 && (!state.board.contains_key(&coord) || can_overlay_playcard_stack) => {
                 let old_card_id = state.board.get(&coord).map(|p| p.card_id);
                 let overlay = BoardOverlay2::single_placed(coord, card_id, rotation);
+                // Pack rotated world tile geometry into 18 bits for bijective symmetric-placement caching
+                let world_tiles_18 = {
+                    let tiles = &state.card(card_id).tiles;
+                    let mut m = 0u64;
+                    for e in ALL_EDGES {
+                        m |= (tiles[world_to_local_edge(e, rotation) as usize] as u64) << (e * 3);
+                    }
+                    m
+                };
+                let coord_slot_opt = labyrinth_rules::types::board_grid_slot(coord);
+                let mut eval_playcard_player =
+                    |pid: PlayerId, ex: ExplorerState, matches_new: bool, matches_after: u32| -> (f32, u8) {
+                        if let Some(cslot) = coord_slot_opt {
+                            let gkey = (1u64 << 63)
+                                | (u64::from(pid))
+                                | ((cslot as u64) << 3)
+                                | (world_tiles_18 << 13)
+                                | (u64::from(matches_new) << 31)
+                                | (u64::from(matches_after.min(7)) << 32);
+                            let idx =
+                                ((gkey.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 58) as usize;
+                            let entry = play_geo_cache[idx];
+                            if entry.0 == gkey {
+                                return (entry.1, entry.2);
+                            }
+                            let res = evaluate_move_outlook_and_runway_with_overlay2_memo(
+                                state,
+                                pid,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_after),
+                                &mut outlook_memo,
+                            );
+                            play_geo_cache[idx] = (gkey, res.0, res.1);
+                            res
+                        } else {
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
+                                state,
+                                pid,
+                                ex,
+                                steps,
+                                true,
+                                2,
+                                overlay,
+                                Some(matches_after),
+                                &mut outlook_memo,
+                            )
+                        }
+                    };
                 let ai = actor_id as usize;
                 let my_matches_new = shares_power_with_goal(state, &state.players[ai], card_id);
                 let my_matches_old = old_card_id
@@ -1648,17 +1708,7 @@ fn encode_actions_with_ctx(
                     let matches_after =
                         (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
-                            state,
-                            actor_id,
-                            ex,
-                            steps,
-                            true,
-                            2,
-                            overlay,
-                            Some(matches_after),
-                            None,
-                        );
+                        eval_playcard_player(actor_id, ex, my_matches_new, matches_after);
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
                 }
@@ -1683,17 +1733,7 @@ fn encode_actions_with_ctx(
                             let matches_after =
                                 (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
                             let (out_after, rw_after_u8) =
-                                evaluate_move_outlook_and_runway_with_overlay2(
-                                    state,
-                                    p.id,
-                                    ex,
-                                    steps,
-                                    true,
-                                    2,
-                                    overlay,
-                                    Some(matches_after),
-                                    None,
-                                );
+                                eval_playcard_player(p.id, ex, opp_matches_new, matches_after);
                             (
                                 ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
                                 ((rw_after_u8 as f32 - runway_before[pi]) / 5.0).clamp(-1.0, 1.0),
@@ -1754,7 +1794,7 @@ fn encode_actions_with_ctx(
                     && footprints[ai].contains(coord)
                 {
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
+                        evaluate_move_outlook_and_runway_with_overlay2_memo(
                             state,
                             actor_id,
                             ex,
@@ -1763,7 +1803,7 @@ fn encode_actions_with_ctx(
                             2,
                             overlay,
                             Some(matches_before_u32[ai]),
-                            None,
+                            &mut outlook_memo,
                         );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -1779,7 +1819,7 @@ fn encode_actions_with_ctx(
                         && footprints[pi].contains(coord)
                     {
                         let (out_after, rw_after_u8) =
-                            evaluate_move_outlook_and_runway_with_overlay2(
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
                                 state,
                                 p.id,
                                 ex,
@@ -1788,7 +1828,7 @@ fn encode_actions_with_ctx(
                                 2,
                                 overlay,
                                 Some(matches_before_u32[pi]),
-                                None,
+                                &mut outlook_memo,
                             );
                         (
                             ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
@@ -1842,7 +1882,7 @@ fn encode_actions_with_ctx(
                     && footprints[ai].contains_any_two(from, to)
                 {
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
+                        evaluate_move_outlook_and_runway_with_overlay2_memo(
                             state,
                             actor_id,
                             ex,
@@ -1851,7 +1891,7 @@ fn encode_actions_with_ctx(
                             2,
                             overlay,
                             Some(matches_before_u32[ai]),
-                            None,
+                            &mut outlook_memo,
                         );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -1867,7 +1907,7 @@ fn encode_actions_with_ctx(
                         && footprints[pi].contains_any_two(from, to)
                     {
                         let (out_after, rw_after_u8) =
-                            evaluate_move_outlook_and_runway_with_overlay2(
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
                                 state,
                                 p.id,
                                 ex,
@@ -1876,7 +1916,7 @@ fn encode_actions_with_ctx(
                                 2,
                                 overlay,
                                 Some(matches_before_u32[pi]),
-                                None,
+                                &mut outlook_memo,
                             );
                         (
                             ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
@@ -1948,7 +1988,7 @@ fn encode_actions_with_ctx(
                     && footprints[ai].contains_any_two(coord_a, coord_b)
                 {
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
+                        evaluate_move_outlook_and_runway_with_overlay2_memo(
                             state,
                             actor_id,
                             ex,
@@ -1957,7 +1997,7 @@ fn encode_actions_with_ctx(
                             2,
                             overlay,
                             Some(matches_before_u32[ai]),
-                            None,
+                            &mut outlook_memo,
                         );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -1973,7 +2013,7 @@ fn encode_actions_with_ctx(
                         && footprints[pi].contains_any_two(coord_a, coord_b)
                     {
                         let (out_after, rw_after_u8) =
-                            evaluate_move_outlook_and_runway_with_overlay2(
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
                                 state,
                                 p.id,
                                 ex,
@@ -1982,7 +2022,7 @@ fn encode_actions_with_ctx(
                                 2,
                                 overlay,
                                 Some(matches_before_u32[pi]),
-                                None,
+                                &mut outlook_memo,
                             );
                         (
                             ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
@@ -2041,7 +2081,7 @@ fn encode_actions_with_ctx(
                     let matches_after =
                         (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
+                        evaluate_move_outlook_and_runway_with_overlay2_memo(
                             state,
                             actor_id,
                             ex,
@@ -2050,7 +2090,7 @@ fn encode_actions_with_ctx(
                             2,
                             overlay,
                             Some(matches_after),
-                            None,
+                            &mut outlook_memo,
                         );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -2073,7 +2113,7 @@ fn encode_actions_with_ctx(
                         let matches_after =
                             (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
                         let (out_after, rw_after_u8) =
-                            evaluate_move_outlook_and_runway_with_overlay2(
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
                                 state,
                                 p.id,
                                 ex,
@@ -2082,7 +2122,7 @@ fn encode_actions_with_ctx(
                                 2,
                                 overlay,
                                 Some(matches_after),
-                                None,
+                                &mut outlook_memo,
                             );
                         (
                             ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),
@@ -2137,7 +2177,7 @@ fn encode_actions_with_ctx(
                     let matches_after =
                         (matches_before_u32[ai] as i32 + my_match_delta).max(0) as u32;
                     let (my_out_after, my_rw_after_u8) =
-                        evaluate_move_outlook_and_runway_with_overlay2(
+                        evaluate_move_outlook_and_runway_with_overlay2_memo(
                             state,
                             actor_id,
                             ex,
@@ -2146,7 +2186,7 @@ fn encode_actions_with_ctx(
                             2,
                             overlay,
                             Some(matches_after),
-                            None,
+                            &mut outlook_memo,
                         );
                     a[50] = ((my_out_after - outlook_before[ai]) / 5.0).clamp(-1.5, 1.5);
                     a[51] = ((my_rw_after_u8 as f32 - runway_before[ai]) / 5.0).clamp(-1.0, 1.0);
@@ -2171,7 +2211,7 @@ fn encode_actions_with_ctx(
                         let matches_after =
                             (matches_before_u32[pi] as i32 + opp_match_delta).max(0) as u32;
                         let (out_after, rw_after_u8) =
-                            evaluate_move_outlook_and_runway_with_overlay2(
+                            evaluate_move_outlook_and_runway_with_overlay2_memo(
                                 state,
                                 p.id,
                                 ex,
@@ -2180,7 +2220,7 @@ fn encode_actions_with_ctx(
                                 2,
                                 overlay,
                                 Some(matches_after),
-                                None,
+                                &mut outlook_memo,
                             );
                         (
                             ((out_after - outlook_before[pi]) / 5.0).clamp(-1.5, 1.5),

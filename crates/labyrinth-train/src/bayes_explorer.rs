@@ -697,6 +697,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         }
     };
 
+    let prep_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(3)
+        .thread_name(|i| format!("labyrinth-prep-{i}"))
+        .build()
+        .context("build dedicated 3-thread surrogate prep pool")?;
+
     // Snapshot & posterior computation
     #[allow(
         clippy::items_after_statements,
@@ -704,6 +710,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         clippy::if_not_else
     )]
     async fn compute_and_publish(
+        prep_pool: &rayon::ThreadPool,
         status: &str,
         cfg: &BayesExploreCliConfig,
         sweep_cfg: &SweepConfig,
@@ -727,6 +734,28 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         batches_since_ckpt: &mut u64,
     ) -> Result<SnapshotPlan> {
         let t_snap = Instant::now();
+        let (
+            meta_entries,
+            sqlite_config_rows,
+            surrogate_rows,
+            sqlite_target_curves,
+            loops_payload,
+            sweep_status,
+            prep_ms,
+            json_ms,
+            is_lazy_mode,
+            pool_len,
+            total_measured_configs,
+            total_cartesian,
+            measured_by_board,
+            headline_board,
+            best_j_mean,
+            best_j_ci90,
+            frontier_width_mean,
+            pareto_hv,
+            best_id,
+            plan_out,
+        ) = prep_pool.install(|| -> Result<_> {
         let total_cartesian = space.total_configs;
         let is_lazy_mode = total_cartesian > EXACT_ENUM_THRESHOLD;
         // Expand FeaturePlanSpec with any extra historical categorical values present in WAL
@@ -2855,41 +2884,6 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
 
-        let t_sql = Instant::now();
-        let seq = sqlite_writer
-            .publish_snapshot(
-                &meta_entries,
-                &sqlite_config_rows,
-                &surrogate_rows,
-                &sqlite_target_curves,
-                (*batches_since_ckpt).is_multiple_of(5),
-            )
-            .await?;
-
-        if !cfg.dry_run {
-            atomic_write_json_value(&cfg.loops_path, &loops_payload)?;
-            atomic_write_json_value(&cfg.sweep_status_path, &sweep_status)?;
-        }
-
-        let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
-        let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
-        eprintln!(
-            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={}",
-            if is_lazy_mode { "LAZY" } else { "EXACT" },
-            pool.len(),
-            sqlite_config_rows.len(),
-            surrogate_rows.len(),
-            measured_by_board[&BoardId::Open],
-            measured_by_board[&BoardId::Pm18],
-            measured_by_board[&BoardId::Pm9],
-            measured_by_board[&BoardId::Pm0],
-            headline_board.label(),
-            best.j_mean,
-            best.j_ci90[0],
-            best.j_ci90[1],
-            pool[best.ci].id,
-        );
-
         let mut lazy_default_targets_by_board: HashMap<BoardId, [i16; 7]> = HashMap::new();
         for &bd in active_boards {
             let top_bd = stats_per_cfg
@@ -2911,7 +2905,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             lazy_default_targets_by_board.insert(bd, top_bd);
         }
 
-        Ok(SnapshotPlan {
+        let plan_out = SnapshotPlan {
             is_lazy_mode,
             feature_plan: fp_owned,
             lazy_default_targets_by_board,
@@ -2925,11 +2919,69 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             d_opt_cov,
             d_opt_dim,
             has_any_eligible,
-        })
+        };
+        Ok((
+            meta_entries,
+            sqlite_config_rows,
+            surrogate_rows,
+            sqlite_target_curves,
+            loops_payload,
+            sweep_status,
+            prep_ms,
+            json_ms,
+            is_lazy_mode,
+            pool.len(),
+            total_measured_configs,
+            total_cartesian,
+            measured_by_board,
+            headline_board,
+            best.j_mean,
+            best.j_ci90,
+            frontier_width_mean,
+            pareto_hv,
+            pool[best.ci].id.clone(),
+            plan_out,
+        ))
+        })?;
+
+        let t_sql = Instant::now();
+        let seq = sqlite_writer
+            .publish_snapshot(
+                &meta_entries,
+                &sqlite_config_rows,
+                &surrogate_rows,
+                &sqlite_target_curves,
+                (*batches_since_ckpt).is_multiple_of(5),
+            )
+            .await?;
+
+        if !cfg.dry_run {
+            atomic_write_json_value(&cfg.loops_path, &loops_payload)?;
+            atomic_write_json_value(&cfg.sweep_status_path, &sweep_status)?;
+        }
+
+        let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
+        let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={pool_len}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
+            if is_lazy_mode { "LAZY" } else { "EXACT" },
+            sqlite_config_rows.len(),
+            surrogate_rows.len(),
+            measured_by_board[&BoardId::Open],
+            measured_by_board[&BoardId::Pm18],
+            measured_by_board[&BoardId::Pm9],
+            measured_by_board[&BoardId::Pm0],
+            headline_board.label(),
+            best_j_ci90[0],
+            best_j_ci90[1],
+        );
+
+        Ok(plan_out)
     }
 
     if cfg.dry_run {
         let _ = compute_and_publish(
+            &prep_pool,
             "running",
             cfg,
             &sweep_cfg,
@@ -2978,6 +3030,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
     let unlimited_games = cfg.max_games == 0;
     let mut plan = compute_and_publish(
+        &prep_pool,
         "running",
         cfg,
         &sweep_cfg,
@@ -3003,14 +3056,14 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     .await?;
 
     let mut next_submit_id = iteration;
-    let mut in_flight: Option<InFlightBatch> = None;
-    let empty_keys: HashSet<String> = HashSet::new();
+    let mut in_flight: std::collections::VecDeque<InFlightBatch> = std::collections::VecDeque::new();
+    let mut batches_since_publish: u64 = 0;
     let priority_requests_path = cfg.sweep_config_path.with_file_name("priority-requests.json");
 
     while (!stop_flag.load(Ordering::SeqCst)
         && iteration < cfg.max_iterations
         && (unlimited_games || total_games < cfg.max_games))
-        || in_flight.is_some()
+        || !in_flight.is_empty()
     {
         if maybe_reload(
             &mut sweep_cfg,
@@ -3024,6 +3077,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 space.total_configs
             );
             plan = compute_and_publish(
+                &prep_pool,
                 "running",
                 cfg,
                 &sweep_cfg,
@@ -3047,11 +3101,13 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &mut batches_since_ckpt,
             )
             .await?;
+            batches_since_publish = 0;
         }
 
         let has_priority = has_pending_priority_requests(&priority_requests_path, &measured);
-        if !plan.has_any_eligible && !has_priority && in_flight.is_none() {
+        if !plan.has_any_eligible && !has_priority && in_flight.is_empty() {
             let _ = compute_and_publish(
+                &prep_pool,
                 "complete",
                 cfg,
                 &sweep_cfg,
@@ -3091,6 +3147,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     &mut last_config_warning,
                 ) {
                     plan = compute_and_publish(
+                        &prep_pool,
                         "running",
                         cfg,
                         &sweep_cfg,
@@ -3114,6 +3171,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         &mut batches_since_ckpt,
                     )
                     .await?;
+                    batches_since_publish = 0;
                     break;
                 }
             }
@@ -3124,12 +3182,26 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             return Err(anyhow!("engine missing in non-dry-run mode"));
         };
 
+        let collect_in_flight_keys = |q: &std::collections::VecDeque<InFlightBatch>,
+                                      extra: Option<&HashSet<String>>|
+         -> HashSet<String> {
+            let mut out = HashSet::new();
+            for b in q {
+                out.extend(b.sem_keys.iter().cloned());
+            }
+            if let Some(ex) = extra {
+                out.extend(ex.iter().cloned());
+            }
+            out
+        };
+
         // 1. Ensure we have an active batch running in the persistent GPU fiber pool
-        let curr_batch = if let Some(b) = in_flight.take() {
+        let curr_batch = if let Some(b) = in_flight.pop_front() {
             b
         } else {
             next_submit_id += 1;
             let priority_reqs = load_priority_requests(&priority_requests_path);
+            let active_keys = collect_in_flight_keys(&in_flight, None);
             let built = build_batch_from_plan(
                 next_submit_id,
                 &plan,
@@ -3137,7 +3209,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &space,
                 &board_weights,
                 &measured,
-                &empty_keys,
+                &active_keys,
                 &priority_reqs,
             );
             if built.tasks.is_empty() {
@@ -3162,17 +3234,16 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         };
 
-        // 2. Double-buffer pipelining: enqueue the NEXT batch BEFORE waiting on `curr_batch`,
-        //    so `curr_batch`'s tail stragglers ride inside full GPU batches alongside `next_batch`
-        //    and the GPU stays 100% saturated during our ~0.6s ridge + SQLite publish!
+        // 2. Double-buffer pipelining: keep at least 1 pipelined batch running behind `curr_batch`
         let can_pipeline_next = !stop_flag.load(Ordering::SeqCst)
             && next_submit_id < cfg.max_iterations
             && (unlimited_games || total_games < cfg.max_games)
             && (plan.has_any_eligible
                 || has_pending_priority_requests(&priority_requests_path, &measured));
-        if can_pipeline_next {
+        if can_pipeline_next && in_flight.is_empty() {
             let candidate_id = next_submit_id + 1;
             let priority_reqs = load_priority_requests(&priority_requests_path);
+            let active_keys = collect_in_flight_keys(&in_flight, Some(&curr_batch.sem_keys));
             let built_next = build_batch_from_plan(
                 candidate_id,
                 &plan,
@@ -3180,7 +3251,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 &space,
                 &board_weights,
                 &measured,
-                &curr_batch.sem_keys,
+                &active_keys,
                 &priority_reqs,
             );
             if !built_next.tasks.is_empty() {
@@ -3188,7 +3259,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
                 match eng.submit_batch(next_submit_id, &built_next.tasks) {
                     Ok(pending_next) => {
-                        in_flight = Some(InFlightBatch {
+                        in_flight.push_back(InFlightBatch {
                             batch_id: next_submit_id,
                             summary: built_next.summary,
                             sem_keys: built_next.sem_keys,
@@ -3205,7 +3276,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
 
-        // 3. Finish `curr_batch` (non-blocking for `in_flight`!) and publish updated posterior
+        // 3. Finish `curr_batch` (non-blocking for `in_flight`!)
         let resp = eng.finish_batch(curr_batch.pending);
         if !resp.ok {
             return Err(anyhow!(
@@ -3224,43 +3295,94 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             record_cell(&mut measured, c);
         }
         prune_fulfilled_priority_requests(&priority_requests_path, &measured);
+        batches_since_publish += 1;
 
-        let _ = maybe_reload(
+        let reloaded = maybe_reload(
             &mut sweep_cfg,
             &mut sweep_mtime,
             &mut space,
             &mut board_weights,
             &mut last_config_warning,
         );
-        let next_status = if stop_flag.load(Ordering::SeqCst) && in_flight.is_none() {
-            "paused"
-        } else {
-            "running"
-        };
-        plan = compute_and_publish(
-            next_status,
-            cfg,
-            &sweep_cfg,
-            &space,
-            &board_weights,
-            &measured,
-            &mut carry_over_by_board,
-            &cohort_deck,
-            &cohort_ids,
-            &bgg_grad_by_p,
-            &mut sqlite_writer,
-            &raw_other_loops,
-            &mut convergence_history,
-            iteration,
-            total_games,
-            total_leaves,
-            last_evals_per_sec,
-            last_games_per_sec,
-            &last_batch_summary,
-            last_config_warning.as_deref(),
-            &mut batches_since_ckpt,
-        )
-        .await?;
+        let stopping_now = (stop_flag.load(Ordering::SeqCst)
+            || iteration >= cfg.max_iterations
+            || (!unlimited_games && total_games >= cfg.max_games))
+            && in_flight.is_empty();
+        let publish_cadence = if measured.len() >= 2_000 { 3 } else { 1 };
+        let publish_due = reloaded
+            || stopping_now
+            || batches_since_publish >= publish_cadence
+            || has_pending_priority_requests(&priority_requests_path, &measured);
+
+        if publish_due {
+            // Pre-enqueue a fresh pipelined batch BEFORE `compute_and_publish` so the GPU NEVER
+            // drains dry while the 3-thread `prep_pool` refits surrogates and commits SQLite!
+            let can_top_up = !stop_flag.load(Ordering::SeqCst)
+                && !reloaded
+                && next_submit_id < cfg.max_iterations
+                && (unlimited_games || total_games < cfg.max_games)
+                && in_flight.len() < 2
+                && (plan.has_any_eligible
+                    || has_pending_priority_requests(&priority_requests_path, &measured));
+            if can_top_up {
+                let candidate_id = next_submit_id + 1;
+                let priority_reqs = load_priority_requests(&priority_requests_path);
+                let active_keys = collect_in_flight_keys(&in_flight, None);
+                let built_next = build_batch_from_plan(
+                    candidate_id,
+                    &plan,
+                    &sweep_cfg,
+                    &space,
+                    &board_weights,
+                    &measured,
+                    &active_keys,
+                    &priority_reqs,
+                );
+                if !built_next.tasks.is_empty() {
+                    next_submit_id = candidate_id;
+                    eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
+                    if let Ok(pending_next) = eng.submit_batch(next_submit_id, &built_next.tasks) {
+                        in_flight.push_back(InFlightBatch {
+                            batch_id: next_submit_id,
+                            summary: built_next.summary,
+                            sem_keys: built_next.sem_keys,
+                            pending: pending_next,
+                        });
+                    }
+                }
+            }
+            let next_status = if stop_flag.load(Ordering::SeqCst) && in_flight.is_empty() {
+                "paused"
+            } else {
+                "running"
+            };
+            plan = compute_and_publish(
+                &prep_pool,
+                next_status,
+                cfg,
+                &sweep_cfg,
+                &space,
+                &board_weights,
+                &measured,
+                &mut carry_over_by_board,
+                &cohort_deck,
+                &cohort_ids,
+                &bgg_grad_by_p,
+                &mut sqlite_writer,
+                &raw_other_loops,
+                &mut convergence_history,
+                iteration,
+                total_games,
+                total_leaves,
+                last_evals_per_sec,
+                last_games_per_sec,
+                &last_batch_summary,
+                last_config_warning.as_deref(),
+                &mut batches_since_ckpt,
+            )
+            .await?;
+            batches_since_publish = 0;
+        }
     }
 
     if let Some(eng) = engine.as_ref() {
