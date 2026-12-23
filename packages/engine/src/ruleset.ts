@@ -154,18 +154,20 @@ const V8_BASE_KIT: RulesetConfig = {
   commandController: 'target-player',
 };
 
+export const CANONICAL_ONLINE_RULESET: RulesetConfig = {
+  ...V8_BASE_KIT,
+  id: 'v8-kit1-double-crown',
+  name: 'Canonical (Kit 1 · Double-Crown)',
+  description:
+    'Present canonical Labyrinth Life rules: Choice-per-Turn, +3 match / 0 mismatch / −1 dead-end / −1 void, Optional Void Swap, Stop on Hazard, Luck Draw 3 Keep 3, Deviance → Sanctuary (7-card ring + inhabitants), Know-How Remove-Only, Command target picks forks, targets 24/20/18/16/15.',
+  devianceMode: 'sanctuary',
+  knowHowMode: 'remove-only',
+  sanctuaryMode: 'perimeter-and-inhabitants',
+  luckMode: 'draw3-keep3',
+};
+
 export const RULESET_PRESETS: readonly RulesetConfig[] = [
-  {
-    ...V8_BASE_KIT,
-    id: 'v8-kit1-double-crown',
-    name: '★ Kit 1 · Double-Crown Champion (Choice · Physical 0/−1/−1 · Stop · D3K3)',
-    description:
-      'v8 Undisputed #1 Open (Joint5 90.71 · AI 5P 87.43 · min 85.16 · BGG 7.806) & #1 PM9 Play Mat (Joint 89.56 · 0.0% SD): Choice-Per-Turn (24/20/18/16/15), Physical-Only hazards (+3/0/−1/−1), Optional Void Swap, Stop on Hazard, Luck Draw 3 Keep 3 (3-card cap), Deviance→Sanctuary (Perimeter+Inhabitants), printed Know-How Remove-Only, Command Target Picks Forks.',
-    devianceMode: 'sanctuary',
-    knowHowMode: 'remove-only',
-    sanctuaryMode: 'perimeter-and-inhabitants',
-    luckMode: 'draw3-keep3',
-  },
+  CANONICAL_ONLINE_RULESET,
   {
     ...V8_BASE_KIT,
     id: 'v8-kit2-simpler-ring',

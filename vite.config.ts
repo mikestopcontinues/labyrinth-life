@@ -116,6 +116,7 @@ export default defineConfig({
           'packages/audience/src/features.ts',
           'packages/audience/src/model.ts',
           'packages/engine/src/result.ts',
+          'packages/engine/src/rulesetCatalog.ts',
           'packages/ui/src/cardGeometry.ts',
           'packages/ui/src/cardTheme.ts',
           'apps/playtest/src/search.ts',

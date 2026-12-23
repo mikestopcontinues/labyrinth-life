@@ -3,6 +3,7 @@ export * from './result';
 export * from './types';
 export * from './theme';
 export * from './ruleset';
+export * from './rulesetCatalog';
 export * from './hex';
 export * from './deck';
 export * from './graph';
