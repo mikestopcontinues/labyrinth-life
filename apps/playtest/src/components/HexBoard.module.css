@@ -4,7 +4,12 @@
     inline-size: 100%;
     block-size: 100%;
     overflow: hidden;
-    background: radial-gradient(circle at 50% 45%, var(--gray-50) 0%, var(--bg-board) 100%);
+    background: radial-gradient(
+      circle at 50% 42%,
+      var(--bg-table-center) 0%,
+      var(--bg-table) 58%,
+      var(--bg-table-edge) 100%
+    );
   }
 
   .boardSvg {
@@ -20,9 +25,9 @@
   }
 
   .bgHexCell {
-    fill: oklch(1 0 0 / 42%);
-    stroke: oklch(0.65 0.005 180 / 48%);
-    stroke-width: 1.5;
+    fill: oklch(1 0 0 / 28%);
+    stroke: oklch(0.56 0.005 180 / 30%);
+    stroke-width: 1.2;
   }
 
   .playmatHexCell {
@@ -33,11 +38,19 @@
 
   .playmatCenterDot {
     fill: var(--gray-800);
-    opacity: 0.72;
+    opacity: 0.65;
   }
 
   .playmatRimLoop {
     opacity: 1;
+  }
+
+  .placedCardsLayer {
+    filter: drop-shadow(0 3px 6px oklch(0.11 0.005 180 / 12%));
+  }
+
+  .previewCardsLayer {
+    filter: drop-shadow(0 8px 18px oklch(0.11 0.005 180 / 22%));
   }
 
   .inspectableCard {
@@ -45,7 +58,7 @@
   }
 
   .sanctuaryHexRing {
-    filter: drop-shadow(0 0 3px rgb(255 255 255 / 70%));
+    filter: drop-shadow(0 0 3px rgb(255 255 255 / 72%));
   }
 
   .sanctuaryAnchorBadge {
@@ -56,25 +69,25 @@
     cursor: pointer;
 
     & .snapSlotHex {
-      fill: oklch(0.11 0.005 180 / 6%);
-      stroke: oklch(0.24 0.005 180 / 55%);
-      stroke-width: 2.2;
+      fill: oklch(0.11 0.005 180 / 4%);
+      stroke: oklch(0.24 0.005 180 / 48%);
+      stroke-width: 2.1;
       stroke-dasharray: 8 5;
       transition:
-        fill 120ms ease,
-        stroke 120ms ease;
+        fill 140ms var(--ease-out),
+        stroke 140ms var(--ease-out);
     }
 
     & .snapSlotLabel {
-      fill: oklch(0.24 0.005 180 / 72%);
-      font-size: 32px;
-      font-weight: 700;
+      fill: oklch(0.24 0.005 180 / 62%);
+      font-size: 30px;
+      font-weight: 600;
       pointer-events: none;
     }
 
     &:hover .snapSlotHex,
     &.isSelected .snapSlotHex {
-      fill: oklch(0.11 0.005 180 / 14%);
+      fill: oklch(0.11 0.005 180 / 12%);
       stroke: var(--ink-primary);
       stroke-dasharray: none;
     }
@@ -100,19 +113,19 @@
 
     &.targetBranch .tileTargetRing,
     &.targetNextStep .tileTargetRing {
-      fill: oklch(0.11 0.005 180 / 78%);
+      fill: oklch(0.11 0.005 180 / 82%);
       stroke: var(--gray-0);
       stroke-width: 2.8;
     }
 
     &.targetDeadEnd .tileTargetRing {
-      fill: oklch(0.42 0.005 180 / 72%);
+      fill: oklch(0.42 0.005 180 / 74%);
       stroke: var(--ink-primary);
       stroke-dasharray: 3 2;
     }
 
     &.targetVoid .tileTargetRing {
-      fill: oklch(0.95 0.004 180 / 92%);
+      fill: oklch(0.95 0.004 180 / 94%);
       stroke: var(--ink-primary);
       stroke-width: 3;
     }
@@ -123,7 +136,7 @@
 
     &.isSelected .tileTargetRing,
     &:hover .tileTargetRing {
-      fill: oklch(0.11 0.005 180 / 88%);
+      fill: oklch(0.11 0.005 180 / 90%);
       stroke: var(--gray-0);
     }
 
@@ -135,41 +148,120 @@
     }
   }
 
+  .onBoardActionPill {
+    position: absolute;
+    z-index: 25;
+    transform: translate(-50%, 6px);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-float-strong);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(10px);
+  }
+
+  .onBoardIconBtn,
+  .onBoardTextBtn,
+  .onBoardConfirmBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: var(--radius-pill);
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      transform 120ms ease;
+  }
+
+  .onBoardIconBtn {
+    inline-size: 32px;
+    block-size: 32px;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+
+    &:hover {
+      border-color: var(--ink-primary);
+      background: var(--gray-50);
+    }
+  }
+
+  .onBoardTextBtn {
+    block-size: 32px;
+    padding-inline: 11px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+
+    &:hover {
+      border-color: var(--ink-primary);
+      background: var(--gray-50);
+    }
+  }
+
+  .onBoardConfirmBtn {
+    block-size: 32px;
+    padding-inline: 13px;
+    border: 1px solid var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+
+    &:hover {
+      filter: brightness(1.12);
+    }
+  }
+
   .boardZoomHud {
     position: absolute;
     inset-block-end: 14px;
     inset-inline-end: 14px;
+    z-index: 15;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
     padding: 4px;
-    border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 92%);
+    border-radius: var(--radius-pill);
+    background: var(--bg-float);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-sm);
-    backdrop-filter: blur(6px);
+    backdrop-filter: blur(8px);
   }
 
   .hudIconBtn,
   .hudFitBtn {
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: var(--radius-pill);
     padding-block: 4px;
     padding-inline: 9px;
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--ink-primary);
 
     &:hover {
-      border-color: var(--ink-primary);
+      background: var(--gray-100);
     }
   }
 
   .zoomReadout {
     font-family: var(--font-mono);
-    font-size: 0.72rem;
-    min-inline-size: 42px;
+    font-size: 0.7rem;
+    min-inline-size: 38px;
     text-align: center;
     color: var(--ink-muted);
+  }
+
+  @media (max-width: 720px) {
+    .boardZoomHud {
+      display: none;
+    }
   }
 }

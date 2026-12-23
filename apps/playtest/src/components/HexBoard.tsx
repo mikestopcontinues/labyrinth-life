@@ -21,6 +21,7 @@ import {
   type TilePos,
 } from '@labyrinth-life/engine';
 import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@labyrinth-life/ui';
+import { Check, FlipHorizontal2, RotateCcw, RotateCw, X } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
@@ -38,6 +39,35 @@ export type TileHighlight = {
   readonly onSelect: () => void;
 };
 
+export type StagedHexOverlay =
+  | {
+      readonly kind: 'card';
+      readonly coord: HexCoord;
+      readonly confirmLabel: string;
+      readonly canRotate: boolean;
+      readonly onRotateLeft?: () => void;
+      readonly onRotateRight?: () => void;
+      readonly onConfirm: () => void;
+      readonly onCancel: () => void;
+    }
+  | {
+      readonly kind: 'deviance';
+      readonly coord: HexCoord;
+      readonly onRotateA: () => void;
+      readonly onRotateB: () => void;
+      readonly onConfirm: () => void;
+      readonly onCancel: () => void;
+    }
+  | {
+      readonly kind: 'tile';
+      readonly pos: TilePos;
+      readonly facing: Facing;
+      readonly confirmLabel: string;
+      readonly onFlip: () => void;
+      readonly onConfirm: () => void;
+      readonly onCancel: () => void;
+    };
+
 export type HexBoardProps = {
   readonly state: GameState;
   readonly placementSlots: readonly HexCoord[];
@@ -50,12 +80,12 @@ export type HexBoardProps = {
   readonly onInspectBoardCard?: (cardId: number, coord: HexCoord) => void;
   readonly tileHighlights: readonly TileHighlight[];
   readonly selectedExplorerStart: { readonly pos: TilePos; readonly facing: Facing } | null;
+  readonly stagedOverlay?: StagedHexOverlay | null;
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
   readonly cardTitleOverrides?: Readonly<Record<string, string>>;
   readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
 };
 
-// Adjacent cards sit flush along their outer borders (center-to-center distance = OUTER_R * sqrt(3))
 const HEX_GRID_R = CARD_OUTER_R;
 
 const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
@@ -104,8 +134,8 @@ export function HexBoard(props: HexBoardProps) {
   const [svgEl, setSvgEl] = createSignal<SVGSVGElement | null>(null);
 
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
-  const [zoom, setZoom] = createSignal(0.85);
-  const [viewport, setViewport] = createSignal({ w: 960, h: 640 });
+  const [zoom, setZoom] = createSignal(0.88);
+  const [viewport, setViewport] = createSignal({ w: 1200, h: 800 });
   const [isDragging, setIsDragging] = createSignal(false);
 
   createEffect(
@@ -160,7 +190,7 @@ export function HexBoard(props: HexBoardProps) {
       ],
   );
 
-  const fitBoard = (maxZoom = 1.5) => {
+  const fitBoard = (maxZoom = 1.4) => {
     const el = svgEl();
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -172,7 +202,7 @@ export function HexBoard(props: HexBoardProps) {
           ? [...placedCards().map((c) => c.coord), ...props.placementSlots]
           : getCoordsWithinRadius(1);
     if (coords.length === 0) {
-      setPan({ x: 0, y: 0 });
+      setPan({ x: 0, y: -24 });
       setZoom(0.95);
       return;
     }
@@ -181,7 +211,7 @@ export function HexBoard(props: HexBoardProps) {
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    const margin = pmRadius !== null ? 1.5 : 1.15;
+    const margin = pmRadius !== null ? 1.5 : 1.2;
     for (const c of coords) {
       const [px, py] = hexToPixel(c, HEX_GRID_R);
       minX = Math.min(minX, px - HEX_GRID_R * margin);
@@ -190,17 +220,19 @@ export function HexBoard(props: HexBoardProps) {
       maxY = Math.max(maxY, py + HEX_GRID_R * margin);
     }
 
-    const worldW = Math.max(260, maxX - minX);
-    const worldH = Math.max(240, maxY - minY);
-    const pad = 0.88;
+    const worldW = Math.max(280, maxX - minX);
+    const worldH = Math.max(260, maxY - minY);
+    // Reserve modest vertical breathing room for top pill & bottom peeking hand fan
+    const usableH = Math.max(240, rect.height - 150);
+    const pad = 0.84;
     const nextZoom = Math.min(
       maxZoom,
-      Math.max(0.22, Math.min((rect.width * pad) / worldW, (rect.height * pad) / worldH)),
+      Math.max(0.22, Math.min((rect.width * pad) / worldW, (usableH * pad) / worldH)),
     );
     const midX = (minX + maxX) / 2;
     const midY = (minY + maxY) / 2;
     setZoom(nextZoom);
-    setPan({ x: -midX * nextZoom, y: -midY * nextZoom });
+    setPan({ x: -midX * nextZoom, y: -midY * nextZoom - 22 });
   };
 
   let lastCardCount = -1;
@@ -218,7 +250,7 @@ export function HexBoard(props: HexBoardProps) {
       const finishedSetupPlace =
         lastPhaseKind === 'setup-place' && phaseKind !== 'setup-place' && pm === null;
       if (switchedMode || enteredFirstCard || finishedSetupPlace) {
-        queueMicrotask(() => fitBoard(pm !== null ? 1.0 : 1.22));
+        queueMicrotask(() => fitBoard(pm !== null ? 1.0 : 1.18));
       }
       lastCardCount = count;
       lastPhaseKind = phaseKind;
@@ -245,6 +277,12 @@ export function HexBoard(props: HexBoardProps) {
 
   const handleWheel = (e: WheelEvent) => {
     e.preventDefault();
+    const overlay = props.stagedOverlay;
+    if (overlay?.kind === 'card' && overlay.canRotate && e.shiftKey) {
+      if (e.deltaY > 0) overlay.onRotateRight?.();
+      else overlay.onRotateLeft?.();
+      return;
+    }
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     zoomAtClientPoint(e.clientX, e.clientY, factor);
   };
@@ -441,6 +479,48 @@ export function HexBoard(props: HexBoardProps) {
     return { x: cx + a.x, y: cy + a.y, angleDeg: a.angleDeg };
   };
 
+  const worldToScreen = (wx: number, wy: number): { readonly x: number; readonly y: number } => {
+    const vp = viewport();
+    const p = pan();
+    const z = zoom();
+    return {
+      x: vp.w / 2 + p.x + wx * z,
+      y: vp.h / 2 + p.y + wy * z,
+    };
+  };
+
+  const stagedCardOverlay = createMemo(() =>
+    props.stagedOverlay?.kind === 'card' ? props.stagedOverlay : null,
+  );
+  const stagedDevianceOverlay = createMemo(() =>
+    props.stagedOverlay?.kind === 'deviance' ? props.stagedOverlay : null,
+  );
+  const stagedTileOverlay = createMemo(() =>
+    props.stagedOverlay?.kind === 'tile' ? props.stagedOverlay : null,
+  );
+
+  const stagedOverlayAnchor = createMemo(() => {
+    const overlay = props.stagedOverlay;
+    if (!overlay) return null;
+    const vp = viewport();
+    let sx: number;
+    let sy: number;
+    if (overlay.kind === 'tile') {
+      const pt = getTileWorldPos(overlay.pos, overlay.facing);
+      const s = worldToScreen(pt.x, pt.y + 30);
+      sx = s.x;
+      sy = s.y;
+    } else {
+      const [wx, wy] = hexToPixel(overlay.coord, HEX_GRID_R);
+      const s = worldToScreen(wx, wy + HEX_GRID_R * 0.98);
+      sx = s.x;
+      sy = s.y;
+    }
+    const clampedX = Math.max(120, Math.min(vp.w - 120, sx));
+    const clampedY = Math.max(84, Math.min(vp.h - 175, sy));
+    return { x: clampedX, y: clampedY };
+  });
+
   const cardHighlightFor = (placed: PlacedCard): 'selected' | 'target' | 'goal-match' | null => {
     const key = coordKey(placed.coord);
     if (props.selectedCardKeys.has(key)) return 'selected';
@@ -508,7 +588,7 @@ export function HexBoard(props: HexBoardProps) {
             )}
           </Show>
 
-          {/* Background hex grid */}
+          {/* Subtle table hex grid */}
           <g pointer-events="none">
             <For each={bgGridKeys()}>
               {(key) => {
@@ -520,7 +600,7 @@ export function HexBoard(props: HexBoardProps) {
                       class={playmatRadius() !== null ? styles.playmatHexCell : styles.bgHexCell}
                     />
                     <Show when={playmatRadius() !== null}>
-                      <circle r="5" class={styles.playmatCenterDot} />
+                      <circle r="4.5" class={styles.playmatCenterDot} />
                     </Show>
                   </g>
                 );
@@ -566,8 +646,8 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Placed cards */}
-          <g>
+          {/* Placed cards with tactile tabletop elevation */}
+          <g class={styles.placedCardsLayer}>
             <For each={boardKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -642,7 +722,7 @@ export function HexBoard(props: HexBoardProps) {
                           <path
                             d={OUTER_HEX_PATH}
                             fill={sh().primaryColor}
-                            fill-opacity={sh().isAnchor ? '0.13' : '0.075'}
+                            fill-opacity={sh().isAnchor ? '0.13' : '0.07'}
                             stroke={sh().primaryColor}
                             stroke-width={sh().isAnchor ? '4.5' : '3.2'}
                             stroke-dasharray={sh().isAnchor ? undefined : '10 6'}
@@ -673,7 +753,7 @@ export function HexBoard(props: HexBoardProps) {
           </g>
 
           {/* Live snapped card preview(s) */}
-          <g pointer-events="none">
+          <g pointer-events="none" class={styles.previewCardsLayer}>
             <For each={Array.from({ length: props.previews.length }, (_, i) => i)}>
               {(idx) => {
                 const prev = () => props.previews[idx];
@@ -726,7 +806,7 @@ export function HexBoard(props: HexBoardProps) {
                     }}
                   >
                     <circle
-                      r={hl.kind === 'explorer-start' ? 9.5 : 13}
+                      r={hl.kind === 'explorer-start' ? 10 : 13.5}
                       class={styles.tileTargetRing}
                     />
                     <Show when={hl.label}>
@@ -756,12 +836,12 @@ export function HexBoard(props: HexBoardProps) {
                   pointer-events="none"
                 >
                   <polygon
-                    points="15,0 -9,-9 -5,0 -9,9"
+                    points="16,0 -9.5,-9.5 -5,0 -9.5,9.5"
                     fill={explorerPreviewPlayer()?.color ?? '#18181b'}
                     stroke="#ffffff"
-                    stroke-width="2.5"
+                    stroke-width="2.6"
                     stroke-linejoin="round"
-                    opacity="0.92"
+                    opacity="0.94"
                   />
                 </g>
               );
@@ -805,7 +885,7 @@ export function HexBoard(props: HexBoardProps) {
                         </Show>
                         <g transform={`rotate(${g().angleDeg})`}>
                           <polygon
-                            points="14,0 -10,-9.5 -5.5,0 -10,9.5"
+                            points="14.5,0 -10,-9.5 -5.5,0 -10,9.5"
                             fill={g().color}
                             stroke="#ffffff"
                             stroke-width="2.4"
@@ -822,12 +902,140 @@ export function HexBoard(props: HexBoardProps) {
         </g>
       </svg>
 
-      {/* Google Maps-style floating zoom controls */}
-      <div class={styles.boardZoomHud}>
+      {/* Anchored on-board direct manipulation controls */}
+      <Show when={stagedOverlayAnchor()}>
+        {(anchor) => (
+          <div
+            class={styles.onBoardActionPill}
+            style={{
+              left: `${anchor().x.toFixed(1)}px`,
+              top: `${anchor().y.toFixed(1)}px`,
+            }}
+            role="toolbar"
+            aria-label="Staged action controls"
+          >
+            <Show when={stagedCardOverlay()}>
+              {(cardOv) => (
+                <>
+                  <Show when={cardOv().canRotate}>
+                    <button
+                      type="button"
+                      class={styles.onBoardIconBtn}
+                      title="Rotate counter-clockwise (Q)"
+                      aria-label="Rotate counter-clockwise"
+                      onClick={() => cardOv().onRotateLeft?.()}
+                    >
+                      <RotateCcw size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      class={styles.onBoardIconBtn}
+                      title="Rotate clockwise (E)"
+                      aria-label="Rotate clockwise"
+                      onClick={() => cardOv().onRotateRight?.()}
+                    >
+                      <RotateCw size={15} />
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class={styles.onBoardConfirmBtn}
+                    onClick={() => cardOv().onConfirm()}
+                  >
+                    <Check size={15} />
+                    <span>{cardOv().confirmLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardIconBtn}
+                    title="Cancel (Esc)"
+                    aria-label="Cancel staged action"
+                    onClick={() => cardOv().onCancel()}
+                  >
+                    <X size={15} />
+                  </button>
+                </>
+              )}
+            </Show>
+
+            <Show when={stagedDevianceOverlay()}>
+              {(devOv) => (
+                <>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => devOv().onRotateA()}
+                  >
+                    ↻ A
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => devOv().onRotateB()}
+                  >
+                    ↻ B
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardConfirmBtn}
+                    onClick={() => devOv().onConfirm()}
+                  >
+                    <Check size={15} />
+                    <span>Confirm Swap</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardIconBtn}
+                    aria-label="Cancel swap"
+                    onClick={() => devOv().onCancel()}
+                  >
+                    <X size={15} />
+                  </button>
+                </>
+              )}
+            </Show>
+
+            <Show when={stagedTileOverlay()}>
+              {(tileOv) => (
+                <>
+                  <button
+                    type="button"
+                    class={styles.onBoardTextBtn}
+                    onClick={() => tileOv().onFlip()}
+                  >
+                    <FlipHorizontal2 size={14} />
+                    <span>Flip ({tileOv().facing})</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardConfirmBtn}
+                    onClick={() => tileOv().onConfirm()}
+                  >
+                    <Check size={15} />
+                    <span>{tileOv().confirmLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.onBoardIconBtn}
+                    aria-label="Cancel explorer placement"
+                    onClick={() => tileOv().onCancel()}
+                  >
+                    <X size={15} />
+                  </button>
+                </>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      {/* Quiet floating zoom controls */}
+      <div class={styles.boardZoomHud} aria-label="Board camera controls">
         <button
           type="button"
           class={styles.hudIconBtn}
           title="Zoom in"
+          aria-label="Zoom in"
           onClick={() => {
             const el = svgEl();
             if (!el) return;
@@ -842,6 +1050,7 @@ export function HexBoard(props: HexBoardProps) {
           type="button"
           class={styles.hudIconBtn}
           title="Zoom out"
+          aria-label="Zoom out"
           onClick={() => {
             const el = svgEl();
             if (!el) return;
@@ -855,7 +1064,7 @@ export function HexBoard(props: HexBoardProps) {
           type="button"
           class={styles.hudFitBtn}
           title="Fit board in view"
-          onClick={() => fitBoard(1.5)}
+          onClick={() => fitBoard(1.4)}
         >
           Fit
         </button>

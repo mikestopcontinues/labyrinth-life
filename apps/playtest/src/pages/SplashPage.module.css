@@ -1,0 +1,316 @@
+@layer layout {
+  .splashShell {
+    position: relative;
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: hidden;
+    background: radial-gradient(
+      circle at 60% 45%,
+      var(--bg-table-center) 0%,
+      var(--bg-table) 55%,
+      var(--bg-table-edge) 100%
+    );
+  }
+
+  .backdropSvg {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    pointer-events: none;
+  }
+
+  .backdropCards {
+    filter: drop-shadow(0 6px 14px oklch(0.11 0.005 180 / 13%));
+  }
+
+  .ghostHex {
+    fill: oklch(1 0 0 / 22%);
+    stroke: oklch(0.24 0.005 180 / 28%);
+    stroke-width: 1.6;
+    stroke-dasharray: 7 5;
+  }
+
+  .vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      100deg,
+      oklch(0.945 0.004 180 / 88%) 0%,
+      oklch(0.945 0.004 180 / 68%) 42%,
+      oklch(0.945 0.004 180 / 12%) 78%,
+      oklch(0.945 0.004 180 / 0%) 100%
+    );
+  }
+
+  .topNav {
+    position: fixed;
+    inset-block-start: 16px;
+    inset-inline-end: 16px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .centerStage {
+    position: relative;
+    z-index: 10;
+    inline-size: 100%;
+    block-size: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: clamp(20px, 5vw, 72px);
+    overflow-y: auto;
+  }
+}
+
+@layer components {
+  .quietBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-float);
+    box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(10px);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--ink-primary);
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+
+    &:hover {
+      background: var(--bg-float-strong);
+      border-color: var(--border-strong);
+    }
+  }
+
+  .startCard {
+    inline-size: min(432px, 100%);
+    padding: 28px 26px 22px;
+    border-radius: 22px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .wordmarkBlock {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .wordmark {
+    margin: 0;
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+  }
+
+  .tagline {
+    margin: 0;
+    font-size: 0.86rem;
+    line-height: 1.45;
+    color: var(--ink-muted);
+  }
+
+  .controlStack {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+  }
+
+  .controlGroup {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .labelRow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-muted);
+  }
+
+  .valueHint {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ink-subtle);
+  }
+
+  .segmented5 {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+  }
+
+  .segmented2 {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  .opponentGrid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    & > .segBtn {
+      flex: 1 1 auto;
+      padding-inline: 10px;
+    }
+  }
+
+  .segBtn {
+    padding: 8px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-soft);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+    transition:
+      background-color 130ms ease,
+      border-color 130ms ease,
+      color 130ms ease;
+
+    &:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+      background: var(--bg-surface);
+    }
+
+    &.isSelected {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: var(--accent-ink);
+    }
+  }
+
+  .helperText {
+    margin: 0;
+    font-size: 0.74rem;
+    color: var(--ink-muted);
+    min-block-size: 1.3em;
+  }
+
+  .ctaStack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .playBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    inline-size: 100%;
+    padding: 13px 18px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+    font-size: 0.96rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    box-shadow: var(--shadow-sm);
+    transition:
+      transform 140ms var(--ease-out),
+      filter 140ms ease;
+
+    &:hover {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+
+    &:active {
+      transform: translateY(0);
+    }
+  }
+
+  .resumeLink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-soft);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--ink-primary);
+
+    &:hover {
+      border-color: var(--ink-primary);
+      background: var(--bg-surface);
+    }
+  }
+
+  .cardFooter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-block-start: 14px;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .canonicalNote {
+    font-size: 0.74rem;
+    color: var(--ink-subtle);
+  }
+
+  .advancedLink {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--ink-primary);
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+
+    &:hover {
+      background: var(--gray-100);
+    }
+  }
+
+  @media (max-width: 720px) {
+    .centerStage {
+      justify-content: center;
+      padding: 64px 14px 20px;
+    }
+
+    .vignette {
+      background: oklch(0.945 0.004 180 / 74%);
+    }
+
+    .startCard {
+      padding: 22px 18px 18px;
+    }
+  }
+}

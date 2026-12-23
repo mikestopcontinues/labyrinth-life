@@ -1,30 +1,46 @@
-import { getDefaultTargetPoints, RULESET_PRESETS } from '@labyrinth-life/engine';
+import {
+  CANONICAL_ONLINE_RULESET,
+  createRuleset,
+  INFINITE_PLAYMAT_RADIUS,
+  RULESET_PRESETS,
+} from '@labyrinth-life/engine';
 import * as v from 'valibot';
 import { describe, expect, test } from 'vitest';
 import {
+  buildPlayersForOpponentMode,
   buildPlayersFromSearch,
+  DEFAULT_RULESET,
+  getPlayConfigKey,
+  inferUniformAiTier,
   labSearchSchema,
-  playtestSearchSchema,
-  resolveRulesetPreset,
-  serializePlaytestSearch,
+  parseAiDifficulty,
+  parseAiSpeed,
+  parsePlayerControl,
+  playSearchSchema,
+  resolveRulesetFromSearch,
+  serializePlaySearch,
   toEdgeIdx,
 } from './search';
 
-describe('playtest URL search schemas and helpers', () => {
-  test('parses valid playtest search params via StandardSchemaV1 / Valibot', () => {
-    const parsed = v.parse(playtestSearchSchema, {
+describe('playtest URL search schemas & helpers', () => {
+  test('parses valid /play URL params and falls back gracefully on invalid ones', () => {
+    const valid = v.parse(playSearchSchema, {
       seed: '  deck-42  ',
-      kit: 'v8-kit2-simpler-ring',
+      kit: 'v8-kit3-max-bgg-open',
+      rules: 'optionalPower:true,stepsPerMove:6',
+      playmat: '1',
       players: '4',
       ai: 'az-club',
       target: '18',
       speed: 'fast',
-      goals: 'false',
+      goals: '0',
     });
 
-    expect(parsed).toEqual({
+    expect(valid).toEqual({
       seed: 'deck-42',
-      kit: 'v8-kit2-simpler-ring',
+      kit: 'v8-kit3-max-bgg-open',
+      rules: 'optionalPower:true,stepsPerMove:6',
+      playmat: true,
       players: 4,
       ai: 'az-club',
       seats: undefined,
@@ -33,109 +49,158 @@ describe('playtest URL search schemas and helpers', () => {
       goals: false,
     });
 
-    const players = buildPlayersFromSearch(parsed);
-    expect(players).toHaveLength(4);
-    expect(players[0]?.control).toBe('human');
-    expect(players.slice(1).every((p) => p.control === 'az-club')).toBe(true);
-    expect(resolveRulesetPreset(parsed.kit).id).toBe('v8-kit2-simpler-ring');
-  });
-
-  test('falls back cleanly per field when individual search params are malformed', () => {
-    const parsed = v.parse(playtestSearchSchema, {
-      seed: 'valid-seed',
-      players: '999',
-      ai: 'not-a-tier',
-      target: 'abc',
+    const invalid = v.parse(playSearchSchema, {
+      seed: '   ',
+      players: '99',
+      ai: 'nonexistent',
+      target: '1',
       speed: 'ludicrous',
+      goals: 'maybe',
     });
 
-    expect(parsed.seed).toBe('valid-seed');
-    expect(parsed.players).toBeUndefined();
-    expect(parsed.ai).toBeUndefined();
-    expect(parsed.target).toBeUndefined();
-    expect(parsed.speed).toBeUndefined();
-  });
-
-  test('serializes uniform AI games concisely and custom lineups via seats', () => {
-    const kit = RULESET_PRESETS[0]!;
-    const uniformPlayers = buildPlayersFromSearch({
-      seed: 's1',
-      kit: kit.id,
-      players: 3,
-      ai: 'az-novice',
+    expect(invalid).toEqual({
+      seed: undefined,
+      kit: undefined,
+      rules: undefined,
+      playmat: undefined,
+      players: undefined,
+      ai: undefined,
       seats: undefined,
       target: undefined,
       speed: undefined,
       goals: undefined,
     });
+  });
 
-    const compact = serializePlaytestSearch({
-      seed: 's1',
-      ruleset: kit,
-      players: uniformPlayers,
-      targetPoints: getDefaultTargetPoints(3, kit),
+  test('defaults to CANONICAL_ONLINE_RULESET and encodes clean Play Mat / custom rule URLs', () => {
+    expect(DEFAULT_RULESET.id).toBe(CANONICAL_ONLINE_RULESET.id);
+
+    const players = buildPlayersForOpponentMode(3, 'standard');
+    expect(players.map((p) => p.control)).toEqual(['human', 'az-casual', 'az-casual']);
+
+    const canonicalQuery = serializePlaySearch({
+      seed: 'seed-1',
+      ruleset: DEFAULT_RULESET,
+      players,
+      targetPoints: 20,
       speed: 'normal',
       goals: true,
     });
-    expect(compact).toEqual({
-      seed: 's1',
-      kit: kit.id,
-      players: 3,
-      ai: 'az-novice',
+    expect(canonicalQuery).toEqual({
+      seed: 'seed-1',
+      kit: undefined,
+      playmat: undefined,
+      rules: undefined,
+      players: undefined,
+      ai: undefined,
       seats: undefined,
       target: undefined,
       speed: undefined,
       goals: undefined,
     });
 
-    const mixedPlayers = buildPlayersFromSearch({
-      seed: 's2',
-      kit: kit.id,
-      players: undefined,
-      ai: undefined,
-      seats: 'human,medium,az-expert',
-      target: undefined,
-      speed: undefined,
-      goals: undefined,
+    const pmRuleset = createRuleset({
+      ...DEFAULT_RULESET,
+      infinitePlaymat: true,
+      playmatRimMode: 'half9-loops',
+      boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
+      placementOverflowMode: 'replace-to-discard',
     });
-    const mixed = serializePlaytestSearch({
-      seed: 's2',
-      ruleset: kit,
-      players: mixedPlayers,
-      targetPoints: 25,
-      speed: 'paused',
-      goals: false,
+    const pmQuery = serializePlaySearch({
+      seed: 'seed-pm',
+      ruleset: pmRuleset,
+      basePreset: DEFAULT_RULESET,
+      players,
+      targetPoints: 20,
     });
-    expect(mixed).toEqual({
-      seed: 's2',
-      kit: kit.id,
-      players: 3,
-      ai: undefined,
-      seats: 'human,medium,az-expert',
-      target: 25,
-      speed: 'paused',
-      goals: false,
+    expect(pmQuery.playmat).toBe(true);
+    expect(pmQuery.rules).toBeUndefined();
+
+    const resolvedPm = resolveRulesetFromSearch(v.parse(playSearchSchema, pmQuery));
+    expect(resolvedPm.ruleset.infinitePlaymat).toBe(true);
+    expect(resolvedPm.ruleset.playmatRimMode).toBe('half9-loops');
+    expect(resolvedPm.policyValidation.ok).toBe(true);
+  });
+
+  test('flags gated-off online variations explicitly when decoded from a shared URL', () => {
+    const parsed = v.parse(playSearchSchema, {
+      seed: 'gated-url',
+      rules: 'sabotageCooldownTurns:2,placementOverflowMode:stack',
+    });
+    const resolved = resolveRulesetFromSearch(parsed);
+    expect(resolved.policyValidation.ok).toBe(false);
+    if (!resolved.policyValidation.ok) {
+      expect(resolved.policyValidation.violations.map((x) => x.key).toSorted()).toEqual([
+        'placementOverflowMode',
+        'sabotageCooldownTurns',
+      ]);
+    }
+  });
+
+  test('round-trips mixed seat configurations and generates distinct config keys', () => {
+    const parsed = v.parse(playSearchSchema, {
+      seed: 'mix-1',
+      players: '3',
+      seats: 'human,az-club,human',
+    });
+    const players = buildPlayersFromSearch(parsed);
+    expect(players.map((p) => p.control)).toEqual(['human', 'az-club', 'human']);
+
+    const kit3 = RULESET_PRESETS.find((r) => r.id === 'v8-kit3-max-bgg-open')!;
+    const key1 = getPlayConfigKey({
+      seed: 'mix-1',
+      ruleset: DEFAULT_RULESET,
+      players,
+      targetPoints: 20,
+    });
+    const key2 = getPlayConfigKey({
+      seed: 'mix-1',
+      ruleset: kit3,
+      players,
+      targetPoints: 20,
+    });
+    expect(key1).not.toBe(key2);
+  });
+
+  test('parses /lab search params cleanly', () => {
+    const parsed = v.parse(labSearchSchema, {
+      games: '12',
+      players: '2',
+      ai: 'az-novice',
+      a: 'v8-kit1-double-crown',
+      b: 'v8-kit2-simpler-ring',
+    });
+    expect(parsed).toEqual({
+      games: 12,
+      players: 2,
+      ai: 'az-novice',
+      a: 'v8-kit1-double-crown',
+      b: 'v8-kit2-simpler-ring',
     });
   });
 
-  test('parses Balance Lab search params and normalizes edge indices', () => {
-    const lab = v.parse(labSearchSchema, {
-      games: '16',
-      players: '2',
-      ai: 'az-casual',
-      a: 'v8-kit1-double-crown',
-      b: 'v8-kit1-playmat-pm9',
-    });
-    expect(lab).toEqual({
-      games: 16,
-      players: 2,
-      ai: 'az-casual',
-      a: 'v8-kit1-double-crown',
-      b: 'v8-kit1-playmat-pm9',
-    });
+  test('normalizes edge indices, AI/speed/control parsers, and pass-and-play serialization', () => {
+    expect([0, 1, 2, 3, 4, 5, -1, 7].map(toEdgeIdx)).toEqual([0, 1, 2, 3, 4, 5, 5, 1]);
+    expect(parseAiSpeed('fast')).toBe('fast');
+    expect(parseAiSpeed('invalid', 'slow')).toBe('slow');
+    expect(parseAiDifficulty('az-club')).toBe('az-club');
+    expect(parseAiDifficulty('bogus', 'hard')).toBe('hard');
+    expect(parsePlayerControl('human')).toBe('human');
+    expect(parsePlayerControl('bogus', 'az-novice')).toBe('az-novice');
 
-    expect(toEdgeIdx(-1)).toBe(5);
-    expect(toEdgeIdx(6)).toBe(0);
-    expect(toEdgeIdx(8)).toBe(2);
+    const humanSeats = buildPlayersForOpponentMode(2, 'pass-and-play');
+    expect(inferUniformAiTier(humanSeats)).toBeUndefined();
+    const serialized = serializePlaySearch({
+      seed: 'pnp-1',
+      ruleset: DEFAULT_RULESET,
+      players: humanSeats,
+      targetPoints: 20,
+      speed: 'paused',
+      goals: false,
+    });
+    expect(serialized.seats).toBe('human,human');
+    expect(serialized.speed).toBe('paused');
+    expect(serialized.goals).toBe(false);
+    expect(serialized.target).toBe(20);
   });
 });

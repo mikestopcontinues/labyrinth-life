@@ -1,13 +1,20 @@
 import {
-  CANONICAL_RULESET,
+  CANONICAL_ONLINE_RULESET,
+  createRuleset,
+  decodeRulesetOverridesParam,
+  encodeRulesetOverridesParam,
   getDefaultTargetPoints,
+  INFINITE_PLAYMAT_RADIUS,
+  ONLINE_RULESET_POLICY,
   PLAYER_COLORS,
   RULESET_PRESETS,
+  validateOnlineRuleset,
   type AiDifficulty,
   type EdgeIdx,
+  type OnlineRulesetPolicy,
+  type OnlineRulesetValidation,
   type PlayerConfig,
   type PlayerControl,
-  type PlaymatRimMode,
   type RulesetConfig,
 } from '@labyrinth-life/engine';
 import * as v from 'valibot';
@@ -29,23 +36,49 @@ export const PLAYER_CONTROLS = ['human', ...AI_TIERS] as const satisfies readonl
 export const AI_SPEEDS = ['paused', 'slow', 'normal', 'fast'] as const;
 export type AiSpeed = (typeof AI_SPEEDS)[number];
 
+export const OPPONENT_MODES = ['relaxed', 'standard', 'sharp', 'master', 'pass-and-play'] as const;
+export type OpponentMode = (typeof OPPONENT_MODES)[number];
+
+export const OPPONENT_MODE_META: Readonly<
+  Record<
+    OpponentMode,
+    {
+      readonly label: string;
+      readonly hint: string;
+      readonly control: PlayerControl;
+    }
+  >
+> = {
+  relaxed: {
+    label: 'Relaxed',
+    hint: 'Light AlphaZero opponent — ideal for learning the maze.',
+    control: 'az-novice',
+  },
+  standard: {
+    label: 'Standard',
+    hint: 'Balanced AlphaZero opponent — crisp pace, rewarding tactics.',
+    control: 'az-casual',
+  },
+  sharp: {
+    label: 'Sharp',
+    hint: 'Club-strength AlphaZero with 48-sim lookahead.',
+    control: 'az-club',
+  },
+  master: {
+    label: 'Master',
+    hint: 'Deep AlphaZero search — tough, deliberate play.',
+    control: 'az-master',
+  },
+  'pass-and-play': {
+    label: 'Pass & Play',
+    hint: 'All human seats on one shared device.',
+    control: 'human',
+  },
+};
+
 const aiTierSchema = v.picklist(AI_TIERS);
 const playerControlSchema = v.picklist(PLAYER_CONTROLS);
 const aiSpeedSchema = v.picklist(AI_SPEEDS);
-
-const deckExhaustionSchema = v.picklist([
-  'reshuffle-then-sudden-death',
-  'reshuffle-discard',
-  'no-reshuffle-draw',
-  'sudden-death-only',
-  'armageddon-only',
-  'sudden-death-or-armageddon',
-]);
-
-const connectivitySchema = v.picklist(['touched-only', 'all-cards', 'single-component']);
-const powerChainSchema = v.picklist(['no-repeat-source', 'no-repeat-power', 'max-depth']);
-const overflowSchema = v.picklist(['replace-to-discard', 'stack']);
-const playmatRimSchema = v.picklist(['full18-loops', 'half9-loops', 'six-loops', 'no-loops']);
 
 const optionalIntInRange = (min: number, max: number) =>
   v.fallback(
@@ -83,9 +116,11 @@ const optionalTrimmedString = (maxLength: number) =>
     undefined,
   );
 
-export const playtestSearchSchema = v.object({
+export const playSearchSchema = v.object({
   seed: optionalTrimmedString(128),
   kit: optionalTrimmedString(64),
+  rules: optionalTrimmedString(1024),
+  playmat: optionalBool,
   players: optionalIntInRange(2, 6),
   ai: v.fallback(v.optional(aiTierSchema), undefined),
   seats: optionalTrimmedString(256),
@@ -94,8 +129,8 @@ export const playtestSearchSchema = v.object({
   goals: optionalBool,
 });
 
-export type PlaytestSearchInput = v.InferInput<typeof playtestSearchSchema>;
-export type PlaytestSearch = v.InferOutput<typeof playtestSearchSchema>;
+export type PlaySearchInput = v.InferInput<typeof playSearchSchema>;
+export type PlaySearch = v.InferOutput<typeof playSearchSchema>;
 
 export const labSearchSchema = v.object({
   games: optionalIntInRange(2, 100),
@@ -108,18 +143,18 @@ export const labSearchSchema = v.object({
 export type LabSearchInput = v.InferInput<typeof labSearchSchema>;
 export type LabSearch = v.InferOutput<typeof labSearchSchema>;
 
-export const DEFAULT_RULESET: RulesetConfig = RULESET_PRESETS[0] ?? CANONICAL_RULESET;
+export const DEFAULT_RULESET: RulesetConfig = CANONICAL_ONLINE_RULESET;
 
 export const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
   easy: 'Easy',
   medium: 'Med',
   hard: 'Hard',
-  'az-novice': 'AZ Novice',
-  'az-casual': 'AZ Casual',
-  'az-club': 'AZ Club',
-  'az-expert': 'AZ Expert',
-  'az-master': 'AZ Master',
-  'az-oracle': 'AZ Oracle',
+  'az-novice': 'Relaxed',
+  'az-casual': 'Standard',
+  'az-club': 'Sharp',
+  'az-expert': 'Expert',
+  'az-master': 'Master',
+  'az-oracle': 'Oracle',
 };
 
 const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
@@ -127,6 +162,41 @@ const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
 export const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
   if (!kitId) return DEFAULT_RULESET;
   return RULESET_PRESETS.find((r) => r.id === kitId) ?? DEFAULT_RULESET;
+};
+
+export type ResolvedSearchRuleset = {
+  readonly basePreset: RulesetConfig;
+  readonly ruleset: RulesetConfig;
+  readonly invalidTokens: readonly string[];
+  readonly policyValidation: OnlineRulesetValidation;
+};
+
+export const resolveRulesetFromSearch = (
+  search: Pick<PlaySearch, 'kit' | 'rules' | 'playmat'>,
+  policy: OnlineRulesetPolicy = ONLINE_RULESET_POLICY,
+): ResolvedSearchRuleset => {
+  const basePreset = resolveRulesetPreset(search.kit);
+  let effectiveBase = basePreset;
+
+  if (search.playmat !== undefined && search.playmat !== basePreset.infinitePlaymat) {
+    effectiveBase = createRuleset({
+      ...basePreset,
+      infinitePlaymat: search.playmat,
+      playmatRimMode: search.playmat ? (basePreset.playmatRimMode ?? 'half9-loops') : undefined,
+      boardRadiusLimit: search.playmat ? INFINITE_PLAYMAT_RADIUS : null,
+      placementOverflowMode: 'replace-to-discard',
+    });
+  }
+
+  const decoded = decodeRulesetOverridesParam(search.rules, effectiveBase);
+  const policyValidation = validateOnlineRuleset(decoded.ruleset, policy, DEFAULT_RULESET);
+
+  return {
+    basePreset,
+    ruleset: decoded.ruleset,
+    invalidTokens: decoded.invalidTokens,
+    policyValidation,
+  };
 };
 
 export const parseSeatsParam = (raw?: string): readonly PlayerControl[] | null => {
@@ -145,16 +215,31 @@ export const parseSeatsParam = (raw?: string): readonly PlayerControl[] | null =
   return controls;
 };
 
-const defaultNameForSeat = (idx: number, control: PlayerControl): string => {
+export const defaultNameForSeat = (idx: number, control: PlayerControl): string => {
   if (control === 'human') {
     return idx === 0 ? 'You' : `Player ${idx + 1}`;
   }
   const baseName =
     DEFAULT_AI_NAMES[(idx - 1 + DEFAULT_AI_NAMES.length) % DEFAULT_AI_NAMES.length] ?? `AI ${idx}`;
-  return `${baseName} (${AI_TIER_SHORT_LABELS[control]})`;
+  return `${baseName} · ${AI_TIER_SHORT_LABELS[control]}`;
 };
 
-export const buildPlayersFromSearch = (search: PlaytestSearch): readonly PlayerConfig[] => {
+export const buildPlayersForOpponentMode = (
+  count: number,
+  mode: OpponentMode,
+): readonly PlayerConfig[] => {
+  const control = OPPONENT_MODE_META[mode].control;
+  return Array.from({ length: count }, (_, idx) => {
+    const seatControl: PlayerControl = idx === 0 ? 'human' : control;
+    return {
+      name: defaultNameForSeat(idx, seatControl),
+      control: seatControl,
+      color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
+    };
+  });
+};
+
+export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfig[] => {
   const parsedSeats = parseSeatsParam(search.seats);
   const count = search.players ?? parsedSeats?.length ?? 3;
 
@@ -166,28 +251,9 @@ export const buildPlayersFromSearch = (search: PlaytestSearch): readonly PlayerC
     }));
   }
 
-  if (search.ai) {
-    const aiTier = search.ai;
-    return Array.from({ length: count }, (_, idx) => {
-      const control: PlayerControl = idx === 0 ? 'human' : aiTier;
-      return {
-        name: defaultNameForSeat(idx, control),
-        control,
-        color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
-      };
-    });
-  }
-
-  const defaultControls: readonly PlayerControl[] = [
-    'human',
-    'medium',
-    'hard',
-    'medium',
-    'hard',
-    'medium',
-  ];
+  const aiTier: AiDifficulty = search.ai ?? 'az-casual';
   return Array.from({ length: count }, (_, idx) => {
-    const control = defaultControls[idx] ?? 'medium';
+    const control: PlayerControl = idx === 0 ? 'human' : aiTier;
     return {
       name: defaultNameForSeat(idx, control),
       control,
@@ -205,14 +271,16 @@ export const inferUniformAiTier = (players: readonly PlayerConfig[]): AiDifficul
   return aiSeats.every((p) => p.control === first) ? first : undefined;
 };
 
-export const serializePlaytestSearch = (params: {
-  readonly seed: string;
+export const serializePlaySearch = (params: {
+  readonly seed?: string;
   readonly ruleset: RulesetConfig;
+  readonly basePreset?: RulesetConfig;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
-  readonly speed: AiSpeed;
-  readonly goals: boolean;
-}): PlaytestSearchInput => {
+  readonly speed?: AiSpeed;
+  readonly goals?: boolean;
+}): PlaySearchInput => {
+  const basePreset = params.basePreset ?? resolveRulesetPreset(params.ruleset.id);
   const uniformAi = inferUniformAiTier(params.players);
   const isStandardHumanPlusUniformAi =
     uniformAi !== undefined &&
@@ -220,29 +288,56 @@ export const serializePlaytestSearch = (params: {
     params.players.slice(1).every((p) => p.control === uniformAi);
   const defaultTarget = getDefaultTargetPoints(params.players.length, params.ruleset);
 
+  const onlyPlaymatDiffers =
+    basePreset.id === DEFAULT_RULESET.id &&
+    !basePreset.infinitePlaymat &&
+    params.ruleset.infinitePlaymat &&
+    params.ruleset.playmatRimMode === 'half9-loops' &&
+    params.ruleset.boardRadiusLimit === INFINITE_PLAYMAT_RADIUS &&
+    encodeRulesetOverridesParam(
+      params.ruleset,
+      createRuleset({
+        ...basePreset,
+        infinitePlaymat: true,
+        playmatRimMode: 'half9-loops',
+        boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
+        placementOverflowMode: 'replace-to-discard',
+      }),
+    ) === undefined;
+
+  const encodedRules = onlyPlaymatDiffers
+    ? undefined
+    : encodeRulesetOverridesParam(params.ruleset, basePreset);
+
   return {
     seed: params.seed,
-    kit: params.ruleset.id,
-    players: params.players.length,
-    ai: isStandardHumanPlusUniformAi ? uniformAi : undefined,
+    kit: basePreset.id !== DEFAULT_RULESET.id ? basePreset.id : undefined,
+    playmat: onlyPlaymatDiffers ? true : undefined,
+    rules: encodedRules,
+    players:
+      params.players.length !== 3 || !isStandardHumanPlusUniformAi
+        ? params.players.length
+        : undefined,
+    ai: isStandardHumanPlusUniformAi && uniformAi !== 'az-casual' ? uniformAi : undefined,
     seats: isStandardHumanPlusUniformAi
       ? undefined
       : params.players.map((p) => p.control).join(','),
     target: params.targetPoints !== defaultTarget ? params.targetPoints : undefined,
-    speed: params.speed !== 'normal' ? params.speed : undefined,
-    goals: params.goals ? undefined : false,
+    speed: params.speed && params.speed !== 'normal' ? params.speed : undefined,
+    goals: params.goals === false ? false : undefined,
   };
 };
 
-export const getPlaytestConfigKey = (params: {
+export const getPlayConfigKey = (params: {
   readonly seed: string;
-  readonly kit: string;
+  readonly ruleset: RulesetConfig;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
 }): string =>
   [
     params.seed,
-    params.kit,
+    params.ruleset.id,
+    encodeRulesetOverridesParam(params.ruleset, DEFAULT_RULESET) ?? 'canonical',
     String(params.targetPoints),
     params.players.map((p) => p.control).join(','),
   ].join('|');
@@ -272,7 +367,7 @@ export const parseAiSpeed = (value: string, fallback: AiSpeed = 'normal'): AiSpe
 
 export const parseAiDifficulty = (
   value: string,
-  fallback: AiDifficulty = 'medium',
+  fallback: AiDifficulty = 'az-casual',
 ): AiDifficulty => {
   const res = v.safeParse(aiTierSchema, value);
   return res.success ? res.output : fallback;
@@ -280,45 +375,8 @@ export const parseAiDifficulty = (
 
 export const parsePlayerControl = (
   value: string,
-  fallback: PlayerControl = 'medium',
+  fallback: PlayerControl = 'az-casual',
 ): PlayerControl => {
   const res = v.safeParse(playerControlSchema, value);
-  return res.success ? res.output : fallback;
-};
-
-export const parseDeckExhaustionMode = (
-  value: string,
-  fallback: RulesetConfig['deckExhaustionMode'],
-): RulesetConfig['deckExhaustionMode'] => {
-  const res = v.safeParse(deckExhaustionSchema, value);
-  return res.success ? res.output : fallback;
-};
-
-export const parseConnectivityMode = (
-  value: string,
-  fallback: RulesetConfig['connectivityMode'],
-): RulesetConfig['connectivityMode'] => {
-  const res = v.safeParse(connectivitySchema, value);
-  return res.success ? res.output : fallback;
-};
-
-export const parsePowerChainMode = (
-  value: string,
-  fallback: RulesetConfig['powerChainMode'],
-): RulesetConfig['powerChainMode'] => {
-  const res = v.safeParse(powerChainSchema, value);
-  return res.success ? res.output : fallback;
-};
-
-export const parseOverflowMode = (
-  value: string,
-  fallback: RulesetConfig['placementOverflowMode'],
-): RulesetConfig['placementOverflowMode'] => {
-  const res = v.safeParse(overflowSchema, value);
-  return res.success ? res.output : fallback;
-};
-
-export const parsePlaymatRimMode = (value: string, fallback: PlaymatRimMode): PlaymatRimMode => {
-  const res = v.safeParse(playmatRimSchema, value);
   return res.success ? res.output : fallback;
 };

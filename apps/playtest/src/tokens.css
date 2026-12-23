@@ -2,25 +2,34 @@
 
 @layer base {
   :root {
-    --bg-app: var(--gray-100);
+    --bg-app: oklch(0.945 0.004 180);
+    --bg-table: oklch(0.945 0.004 180);
+    --bg-table-center: oklch(0.968 0.003 180);
+    --bg-table-edge: oklch(0.916 0.005 180);
     --bg-surface: var(--gray-0);
     --bg-surface-soft: var(--gray-50);
-    --bg-board: var(--gray-150);
-    --border-subtle: var(--gray-200);
-    --border-strong: var(--gray-300);
+    --bg-float: oklch(1 0 0 / 92%);
+    --bg-float-strong: oklch(1 0 0 / 97%);
+    --bg-board: var(--bg-table);
+    --border-subtle: oklch(0.11 0.005 180 / 11%);
+    --border-strong: oklch(0.11 0.005 180 / 24%);
     --ink-primary: var(--gray-950);
     --ink-muted: var(--gray-600);
+    --ink-subtle: var(--gray-500);
     --accent: var(--gray-950);
     --accent-soft: var(--gray-100);
     --accent-ink: var(--gray-0);
     --warning: var(--gray-950);
     --warning-bg: var(--gray-200);
-    --danger: var(--gray-950);
-    --radius-sm: 6px;
-    --radius-md: 10px;
-    --radius-lg: 14px;
-    --shadow-sm: 0 1px 3px oklch(0.11 0.005 180 / 8%);
-    --shadow-md: 0 8px 24px oklch(0.11 0.005 180 / 14%);
+    --danger: oklch(0.52 0.17 25);
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 18px;
+    --radius-pill: 999px;
+    --shadow-sm: 0 2px 8px oklch(0.11 0.005 180 / 7%);
+    --shadow-md: 0 10px 30px oklch(0.11 0.005 180 / 12%);
+    --shadow-lg: 0 18px 48px oklch(0.11 0.005 180 / 18%);
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   *,
@@ -62,5 +71,15 @@
   svg text {
     font-family: var(--font-sans);
     user-select: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }

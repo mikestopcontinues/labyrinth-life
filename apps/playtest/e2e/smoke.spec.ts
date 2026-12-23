@@ -1,21 +1,24 @@
 import { expect, test } from '@playwright/test';
 
-test('loads deck via URL params, places card via snap slot, runs AlphaZero AI turn, and navigates Balance Lab', async ({
+test('splash screen -> play tabletop flow, on-board staging, card inspect, and history replay', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
 
   page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
-    }
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
   });
 
-  // 1. Verify Hono /api/decks endpoint directly before interacting
+  // 1. Verify Hono /api/health and /api/decks endpoints directly
+  const healthRes = await page.request.get('/api/health');
+  expect(healthRes.status()).toBe(200);
+  const health: unknown = await healthRes.json();
+  expect(health).toMatchObject({ ok: true });
+
   const apiRes = await page.request.get('/api/decks/smoke-az-1');
   expect(apiRes.status()).toBe(200);
   const apiDeck: unknown = await apiRes.json();
@@ -28,49 +31,62 @@ test('loads deck via URL params, places card via snap slot, runs AlphaZero AI tu
       apiDeck.cards.length,
   ).toBe(120);
 
-  // 2. Navigate with shareable URL search params (seed, Kit 1, 2P, AlphaZero Novice, fast AI)
-  await page.goto('/?seed=smoke-az-1&kit=v8-kit1-double-crown&players=2&ai=az-novice&speed=fast');
-
+  // 2. Enter via default Splash Screen (/)
+  await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
-  await expect(page.getByText('Setup 1/3 · Choose Goal', { exact: true })).toBeVisible();
-  await expect(page.getByText('Target 24', { exact: true })).toBeVisible();
-  await expect(page.getByText('az-novice', { exact: true })).toBeVisible();
+  await expect(page.getByText('Canonical rules')).toBeVisible();
 
-  // 3. Human chooses a Goal card from the bottom hand dock
-  const handButtons = page.locator('section button').filter({ has: page.locator('svg') });
+  // Select 2 Players + Relaxed opponents + toggle Play Mat preview on and back to Open Table
+  await page
+    .getByRole('group', { name: 'Player count' })
+    .getByRole('button', { name: '2' })
+    .click();
+  await page
+    .getByRole('group', { name: 'Opponent difficulty' })
+    .getByRole('button', { name: 'Relaxed' })
+    .click();
+  await page.getByRole('button', { name: '37-Hex Play Mat' }).click();
+  await expect(page.getByText('37-hex bounded mat')).toBeVisible();
+  await page.getByRole('button', { name: 'Open Table' }).click();
+  await expect(page.getByText('Unbounded maze')).toBeVisible();
+
+  // Click Play Now -> enters /play with clean canonical URL
+  await page.getByRole('button', { name: 'Play Now' }).click();
+  await expect(page).toHaveURL(/\/play\?.*seed=/);
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  // 3. Human picks a Goal card from the peeking bottom hand fan
+  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
+    has: page.locator('svg'),
+  });
   await expect(handButtons.first()).toBeVisible();
   await handButtons.first().click();
 
-  // 4. AlphaZero Novice AI automatically picks its goal, returning turn to human for Setup 2/3
-  await expect(page.getByText('Setup 2/3 · Place Starting Card')).toBeVisible({ timeout: 20_000 });
+  // 4. AlphaZero Novice picks its goal -> returns to human for Place starting card
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 
-  // 5. Click a snapping '+' hex slot and confirm card placement
+  // 5. Click a snapping '+' hex slot and confirm via anchored on-board toolbar
   const firstSlot = page.locator('g[role="button"][aria-label^="Place card at"]').first();
   await expect(firstSlot).toBeVisible();
   await firstSlot.click();
 
-  const confirmBtn = page.getByRole('button', { name: 'Confirm Placement' });
-  await expect(confirmBtn).toBeVisible();
-  await confirmBtn.click();
+  const onBoardToolbar = page.getByRole('toolbar', { name: 'Staged action controls' });
+  await expect(onBoardToolbar).toBeVisible();
+  await onBoardToolbar.getByRole('button', { name: 'Place Card' }).click();
 
-  // 6. AlphaZero Novice AI places its starting card cleanly, advancing to Setup 3/3 (Explorer)
-  await expect(page.getByText('Setup 3/3 · Place Explorer')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText(/Board 2/)).toBeVisible();
+  // 6. AI places its starting card -> Place your explorer
+  await expect(page.getByText('Place your explorer')).toBeVisible({ timeout: 20_000 });
 
-  // 7. Human places explorer on first highlighted tile, then AZ Novice places its explorer -> Turn 1
+  // 7. Place explorer via tile tap + anchored Place Explorer confirmation
   const firstTile = page.locator('g[role="button"][aria-label^="Tile "]').first();
   await expect(firstTile).toBeVisible();
   await firstTile.click();
+  await onBoardToolbar.getByRole('button', { name: 'Place Explorer' }).click();
 
-  const placeExplorerBtn = page.getByRole('button', { name: 'Place Explorer' });
-  await expect(placeExplorerBtn).toBeVisible();
-  await placeExplorerBtn.click();
+  // 8. AlphaZero finishes setup -> Turn 1 begins
+  await expect(page.getByText('Your turn')).toBeVisible({ timeout: 20_000 });
 
-  // 8. Verify AlphaZero Novice finishes setup and game enters Turn 1 cleanly
-  await expect(page.getByText(/Turn 1 ·/)).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator('ol li').first()).toBeVisible();
-
-  // 8b. Click an idle board card to inspect it up close with active ruleset descriptions
+  // 9. Inspect an idle board card up close
   const inspectBoardCard = page
     .locator('g[role="button"][aria-label^="Inspect board card at"]')
     .first();
@@ -81,66 +97,88 @@ test('loads deck via URL params, places card via snap slot, runs AlphaZero AI tu
   await page.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
 
-  // 8c. Scrub turn history back to step 0 and return to live cleanly
+  // 10. Open History drawer with 'H', scrub back to step 0, return to live, close with Esc
+  await page.keyboard.press('h');
+  await expect(page.getByRole('heading', { name: 'Turn Log' })).toBeVisible();
   await page.getByRole('button', { name: 'First recorded step' }).click();
-  await expect(page.getByText(/Replay Mode:/)).toBeVisible();
-  await expect(page.getByText(/Board 0/)).toBeVisible();
+  await expect(page.getByText(/Replay · Step 1 \//)).toBeVisible();
   await page.getByRole('button', { name: 'Return to Live' }).click();
-  await expect(page.getByText(/Replay Mode:/)).toBeHidden();
-  await expect(page.getByText(/Board 2/)).toBeVisible();
-  await expect(page.getByText(/Turn 1 ·/)).toBeVisible();
-
-  // 9. Navigate to Balance Lab via real <a href> link, run a 4-game Worker batch, and return
-  const labLink = page.getByRole('link', { name: 'Balance Lab' });
-  await expect(labLink).toHaveAttribute('href', /\/lab\?/);
-  await labLink.click();
-
-  await expect(page).toHaveURL(/\/lab\?/);
-  await expect(page.getByRole('heading', { name: 'Headless Balance Lab' })).toBeVisible();
-
-  // Run a fast 4-game batch in the dedicated Web Worker and verify both A & B summaries render
-  const gamesInput = page.getByLabel('Games');
-  await gamesInput.fill('4');
-  await page.getByRole('button', { name: 'Run Batch' }).click();
-  await expect(page.getByText(/4\/4 \(\d+ms\)/)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole('columnheader', { name: 'Win % (B)' })).toBeVisible();
-
-  const closeLabLink = page.getByRole('link', { name: 'Close Balance Lab' });
-  await closeLabLink.click();
-
-  await expect(page).toHaveURL(/seed=smoke-az-1/);
-  await expect(page.getByText(/Board 2/)).toBeVisible();
-  await expect(page.getByText(/Turn 1 ·/)).toBeVisible();
+  await expect(page.getByText('Your turn')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Turn Log' })).toBeHidden();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
 
-test('executes full AlphaZero v8 FiLM MCTS gameplay turns via seats URL param with zero errors', async ({
+test('advanced settings page syncs engine variations, shows online policy gate, and launches custom game', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
 
   page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
-    }
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', (err) => {
     pageErrors.push(err.message);
   });
 
-  await page.goto(
-    '/?seed=smoke-az-turn&kit=v8-kit1-double-crown&players=2&seats=az-novice,az-novice&speed=fast',
-  );
+  await page.goto('/');
+  await page.getByRole('link', { name: /Advanced Settings/ }).click();
+  await expect(page).toHaveURL(/\/settings/);
+  await expect(
+    page.getByRole('heading', { name: 'Advanced Settings & Rules Variations' }),
+  ).toBeVisible();
 
-  // Watch two AlphaZero Novice agents complete setup and play through Turn 1 into Turn 2+
-  await expect(page.getByText(/Turn [2-9]\b/)).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText(/Board [3-9]/)).toBeVisible();
+  // Expand collapsed "Unavailable online" section and verify retired engine rules are shown transparently
+  const unavailableSummary = page.locator('summary', { hasText: 'Unavailable online' });
+  await expect(unavailableSummary).toBeVisible();
+  await unavailableSummary.click();
+  await expect(page.getByText('Sabotage cooldown')).toBeVisible();
 
-  // Verify v8 Kit 1 card-face overrides are active right inside rendered Card_N SVGs
-  // (Deviance -> SANCTUARY, Luck -> draw 3, keep 3, Command -> other picks forks)
+  // Toggle an enabled variation (Optional power activation) -> Modified pill + change counter
+  await page.getByRole('checkbox', { name: 'Optional power activation' }).check();
+  await expect(page.getByText('1 change from Canonical')).toBeVisible();
+
+  // Launch custom game directly from Settings
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page).toHaveURL(/\/play\?.*rules=optionalPower%3Atrue/);
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('enforces online policy on gated shared URLs and runs AlphaZero v10 + Balance Lab with zero errors', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  // 1. Direct navigation to a gated variation URL alerts clearly and recovers via 1-click button
+  await page.goto('/play?seed=gated-check&rules=sabotageCooldownTurns:2');
+  const alert = page.getByRole('alert');
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('Sabotage cooldown');
+  await alert.getByRole('button', { name: 'Use Canonical Rules' }).click();
+  await expect(page.getByRole('alert')).toBeHidden();
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  // 2. Two AlphaZero v10 Novice agents complete setup & Turn 1+ with Kit 1 card-face overrides
+  await page.goto('/play?seed=smoke-az-turn&players=2&seats=az-novice,az-novice&speed=fast');
+  await page.getByRole('button', { name: 'Toggle history drawer' }).click();
+  await expect(page.locator('ol li', { hasText: /^T[2-9]/ }).first()).toBeVisible({
+    timeout: 30_000,
+  });
+
   const svgTexts = await page.locator('svg text').allTextContents();
   expect(svgTexts).not.toContain('DEVIANCE');
   expect(svgTexts).not.toContain('swap cards');
@@ -151,39 +189,23 @@ test('executes full AlphaZero v8 FiLM MCTS gameplay turns via seats URL param wi
     svgTexts.includes('other picks forks');
   expect(hasKit1Override).toBe(true);
 
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
-});
-
-test('runs AlphaZero Club (48 Gumbel sims) inside Web Worker without blocking UI or errors', async ({
-  page,
-}) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
-    }
+  // 3. AlphaZero v10 Club (48 Gumbel sims) executes in Web Worker without blocking UI
+  await page.goto(
+    '/play?seed=smoke-az-club&kit=v8-kit3-max-bgg-open&players=2&ai=az-club&speed=fast',
+  );
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
+    has: page.locator('svg'),
   });
-  page.on('pageerror', (err) => {
-    pageErrors.push(err.message);
-  });
-
-  await page.goto('/?seed=smoke-az-club&kit=v8-kit3-max-bgg-open&players=2&ai=az-club&speed=fast');
-
-  await expect(page.getByText('Setup 1/3 · Choose Goal', { exact: true })).toBeVisible();
-
-  // Verify Kit 3 (Know-How -> SANCTUARY) never renders printed KNOW-HOW on Card_N SVG faces
-  const kit3SvgTexts = await page.locator('svg text').allTextContents();
-  expect(kit3SvgTexts).not.toContain('KNOW-HOW');
-
-  // Human picks Goal card, triggering AlphaZero Club AI turn off-thread in the Web Worker
-  const handButtons = page.locator('section button').filter({ has: page.locator('svg') });
   await handButtons.first().click();
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 30_000 });
 
-  // AlphaZero Club finishes its goal selection and hands control back for Setup 2/3
-  await expect(page.getByText('Setup 2/3 · Place Starting Card')).toBeVisible({ timeout: 30_000 });
+  // 4. Balance Lab (/lab) runs a 4-game Web Worker batch cleanly
+  await page.goto('/lab?games=4&players=2&ai=medium');
+  await expect(page.getByRole('heading', { name: 'Headless Balance Lab' })).toBeVisible();
+  await page.getByRole('button', { name: 'Run Batch' }).click();
+  await expect(page.getByText(/4\/4 \(\d+ms\)/)).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByRole('columnheader', { name: 'Win % (B)' })).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

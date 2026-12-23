@@ -1,0 +1,204 @@
+@layer components {
+  .dockAnchor {
+    position: fixed;
+    inset-block-end: 0;
+    inset-inline: 0;
+    z-index: 26;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 14px;
+    padding-inline: 16px;
+    pointer-events: none;
+  }
+
+  .goalMiniCard {
+    pointer-events: auto;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    inline-size: 98px;
+    padding: 5px 5px 8px;
+    margin-block-end: 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float);
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(8px);
+    transform: translateY(10px);
+    transition:
+      transform 180ms var(--ease-out),
+      border-color 140ms ease,
+      box-shadow 180ms var(--ease-out);
+
+    &:hover,
+    &:focus-visible {
+      transform: translateY(-6px);
+      border-color: var(--ink-primary);
+      box-shadow: var(--shadow-lg);
+    }
+  }
+
+  .goalLabel {
+    font-size: 0.64rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-muted);
+  }
+
+  .goalSvg {
+    inline-size: 86px;
+    display: block;
+  }
+
+  .handFan {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-inline: 14px;
+    padding-block-start: 28px;
+    max-inline-size: calc(100vw - 140px);
+    overflow-x: auto;
+    overflow-y: visible;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .cardSlot {
+    position: relative;
+    flex: 0 0 auto;
+    margin-inline: -8px;
+    transform: translateY(44px) rotate(var(--fan-deg, 0deg));
+    transform-origin: bottom center;
+    transition:
+      transform 200ms var(--ease-out),
+      margin 180ms var(--ease-out),
+      z-index 0ms;
+
+    &:hover,
+    &:focus-within {
+      z-index: 12;
+      margin-inline: 6px;
+      transform: translateY(-10px) rotate(0deg) scale(1.06);
+    }
+
+    &.isSelected {
+      z-index: 10;
+      margin-inline: 4px;
+      transform: translateY(-6px) rotate(0deg);
+    }
+  }
+
+  .dockAnchor.isElevated .cardSlot {
+    margin-inline: 2px;
+    transform: translateY(-2px) rotate(calc(var(--fan-deg, 0deg) * 0.45));
+
+    &:hover,
+    &:focus-within {
+      transform: translateY(-18px) rotate(0deg) scale(1.07);
+    }
+
+    &.isSelected {
+      transform: translateY(-14px) rotate(0deg) scale(1.05);
+    }
+  }
+
+  .handCardBtn {
+    display: block;
+    padding: 4px;
+    border-radius: 16px;
+    border: 2px solid transparent;
+    background: transparent;
+    filter: drop-shadow(0 6px 14px oklch(0.11 0.005 180 / 16%));
+    transition:
+      border-color 140ms ease,
+      filter 180ms ease;
+
+    &:focus-visible {
+      outline: none;
+      border-color: var(--ink-primary);
+    }
+  }
+
+  .cardSlot.isSelected .handCardBtn {
+    border-color: var(--ink-primary);
+    background: oklch(1 0 0 / 70%);
+    filter: drop-shadow(0 10px 22px oklch(0.11 0.005 180 / 24%));
+  }
+
+  .handSvg {
+    inline-size: 132px;
+    display: block;
+  }
+
+  .inspectBadge {
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float-strong);
+    color: var(--ink-primary);
+    opacity: 0;
+    transition: opacity 140ms ease;
+
+    &:hover {
+      background: var(--ink-primary);
+      color: var(--accent-ink);
+    }
+  }
+
+  .cardSlot:hover .inspectBadge,
+  .cardSlot:focus-within .inspectBadge,
+  .cardSlot.isSelected .inspectBadge {
+    opacity: 1;
+  }
+
+  @media (max-width: 720px) {
+    .dockAnchor {
+      gap: 6px;
+      padding-inline: 6px;
+    }
+
+    .goalMiniCard {
+      inline-size: 68px;
+      padding: 4px 4px 6px;
+    }
+
+    .goalSvg {
+      inline-size: 58px;
+    }
+
+    .handFan {
+      max-inline-size: calc(100vw - 12px);
+      padding-inline: 8px;
+      padding-block-start: 20px;
+    }
+
+    .handSvg {
+      inline-size: 86px;
+    }
+
+    .cardSlot {
+      margin-inline: -10px;
+      transform: translateY(28px) rotate(var(--fan-deg, 0deg));
+    }
+
+    .dockAnchor.isElevated .cardSlot {
+      margin-inline: -6px;
+      transform: translateY(-2px) rotate(calc(var(--fan-deg, 0deg) * 0.35));
+    }
+  }
+}

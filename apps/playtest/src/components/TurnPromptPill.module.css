@@ -1,0 +1,223 @@
+@layer components {
+  .promptStack {
+    position: fixed;
+    inset-block-end: 172px;
+    inset-inline: 16px;
+    z-index: 28;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .pill,
+  .errorToast,
+  .policyAlert,
+  .cardChoicePanel {
+    pointer-events: auto;
+    max-inline-size: min(760px, calc(100vw - 32px));
+  }
+
+  .pill {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-md);
+    backdrop-filter: blur(12px);
+    font-size: 0.82rem;
+
+    & code {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--gray-100);
+    }
+
+    &.isVictory {
+      padding: 10px 18px;
+      border-color: var(--ink-primary);
+    }
+
+    &.isReplay {
+      border-color: var(--ink-primary);
+    }
+  }
+
+  .btnRow {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pillBtn,
+  .pillPrimaryBtn {
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    font-size: 0.78rem;
+    font-weight: 600;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .pillBtn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+
+    &:hover {
+      border-color: var(--ink-primary);
+      background: var(--gray-50);
+    }
+  }
+
+  .pillPrimaryBtn {
+    border: 1px solid var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+
+    &:hover {
+      filter: brightness(1.12);
+    }
+  }
+
+  .powerBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    border: 1.5px solid #0e0e11;
+    color: #0e0e11;
+    font-size: 0.78rem;
+
+    & span {
+      opacity: 0.82;
+    }
+
+    &:hover {
+      filter: brightness(0.95);
+    }
+  }
+
+  .thinkingDot {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: var(--ink-primary);
+    animation: ll-pulse 1s ease-in-out infinite;
+  }
+
+  @keyframes ll-pulse {
+    0%,
+    100% {
+      opacity: 0.3;
+      transform: scale(0.82);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.15);
+    }
+  }
+
+  .errorToast {
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--ink-primary);
+    color: var(--accent-ink);
+    font-size: 0.78rem;
+    font-weight: 600;
+    box-shadow: var(--shadow-md);
+  }
+
+  .policyAlert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 8px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--ink-primary);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-md);
+    font-size: 0.78rem;
+  }
+
+  .cardChoicePanel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 18px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-float-strong);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(14px);
+  }
+
+  .cardChoiceHeader {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+
+    & strong {
+      font-size: 0.9rem;
+    }
+
+    & span {
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+    }
+  }
+
+  .cardChoiceGrid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .cardChoiceBtn {
+    padding: 4px;
+    border-radius: 14px;
+    border: 2px solid transparent;
+    background: transparent;
+    transition:
+      transform 140ms var(--ease-out),
+      border-color 140ms ease;
+
+    &:hover {
+      transform: translateY(-4px);
+      border-color: var(--ink-primary);
+    }
+  }
+
+  .cardChoiceSvg {
+    inline-size: 136px;
+    display: block;
+  }
+
+  @media (max-width: 720px) {
+    .promptStack {
+      inset-block-end: 126px;
+    }
+
+    .pill {
+      border-radius: var(--radius-md);
+      font-size: 0.76rem;
+      padding: 6px 10px;
+    }
+  }
+}

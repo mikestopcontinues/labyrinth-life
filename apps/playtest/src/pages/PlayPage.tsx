@@ -1,7 +1,9 @@
 import {
   applyAction,
+  CANONICAL_ONLINE_RULESET,
   coordKey,
   createGame,
+  diffRulesetFromBase,
   flipFacing,
   getActingPlayerIndex,
   getAllBoardTiles,
@@ -10,6 +12,7 @@ import {
   getEffectivePlaymatRimMode,
   getLegalActions,
   getStealthShortcuts,
+  ONLINE_RULESET_POLICY,
   POWER_NAMES,
   RULESET_PRESETS,
   stepExplorer,
@@ -22,36 +25,43 @@ import {
   type GameAction,
   type GameState,
   type HexCoord,
+  type OnlinePolicyViolation,
   type PlayerConfig,
+  type Portal,
   type PowerName,
   type RulesetConfig,
   type TilePos,
 } from '@labyrinth-life/engine';
-import { useLocation, useNavigate, useSearchParams } from '@solidjs/router';
-import type { JSX } from '@solidjs/web';
+import { useNavigate, useSearchParams } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import * as v from 'valibot';
-import styles from './App.module.css';
-import { ActionBar } from './components/ActionBar';
-import { HandDock } from './components/HandDock';
-import { HexBoard, type PlacementPreview, type TileHighlight } from './components/HexBoard';
-import { InspectCardModal } from './components/InspectCardModal';
-import { ScorekeeperSidebar } from './components/ScorekeeperSidebar';
-import { SetupModal, type SetupResult } from './components/SetupModal';
-import ui from './components/ui.module.css';
-import { BoardReturnHrefContext, paths } from './router';
-import { getCardFacePowerOverrides } from './rulesetCardCopy';
+import { FloatingHandDock } from '../components/FloatingHandDock';
+import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
+import {
+  HexBoard,
+  type PlacementPreview,
+  type StagedHexOverlay,
+  type TileHighlight,
+} from '../components/HexBoard';
+import { HistoryDrawer } from '../components/HistoryDrawer';
+import { HowToPlayModal } from '../components/HowToPlayModal';
+import { InspectCardModal } from '../components/InspectCardModal';
+import { TableMenuBar } from '../components/TableMenuBar';
+import { TurnPromptPill } from '../components/TurnPromptPill';
+import { clearResumeSummary, writeResumeSummary } from '../prefs';
+import { paths } from '../router';
+import { getCardFacePowerOverrides } from '../rulesetCardCopy';
 import {
   buildPlayersFromSearch,
-  getPlaytestConfigKey,
+  getPlayConfigKey,
   inferUniformAiTier,
-  parseAiSpeed,
-  resolveRulesetPreset,
-  serializePlaytestSearch,
+  resolveRulesetFromSearch,
+  serializePlaySearch,
   toEdgeIdx,
   type AiSpeed,
-} from './search';
-import { getAiWorkerClient, isAbortError } from './worker/aiWorkerClient';
+} from '../search';
+import { getAiWorkerClient, isAbortError } from '../worker/aiWorkerClient';
+import styles from './PlayPage.module.css';
 
 const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
   slow: 650,
@@ -62,7 +72,7 @@ const SPEED_MS: Record<Exclude<AiSpeed, 'paused'>, number> = {
 const MAX_HISTORY_STEPS = 160;
 const EMPTY_COORD_KEYS: ReadonlySet<CoordKey> = new Set();
 
-const rollRandomSeed = (): string => `seed-${Math.floor(100_000 + Math.random() * 900_000)}`;
+const rollRandomSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
 
 const deckResponseSchema = v.object({
   cards: v.pipe(
@@ -109,75 +119,27 @@ const cycleRotation = (valid: readonly EdgeIdx[], current: EdgeIdx, delta: 1 | -
   return toEdgeIdx(current + delta);
 };
 
-const formatPhaseBadge = (s: GameState): string => {
-  switch (s.phase.kind) {
-    case 'setup-goal':
-      return 'Setup 1/3 · Choose Goal';
-    case 'setup-place':
-      return 'Setup 2/3 · Place Starting Card';
-    case 'setup-explorer':
-      return 'Setup 3/3 · Place Explorer';
-    case 'choose-turn-order':
-      return `Turn ${s.turn} · Choose Turn Order`;
-    case 'move': {
-      const m = s.phase.move;
-      const targetName = s.players[m.targetPlayerId]!.name;
-      return `Turn ${s.turn} · Move ${targetName} (${m.stepsRemaining} left)`;
-    }
-    case 'choose-void-goal':
-      return `Turn ${s.turn} · Void Hit — Keep or Swap Goal?`;
-    case 'select-swapped-goal':
-      return `Turn ${s.turn} · Choose New Goal`;
-    case 'play-card':
-      return `Turn ${s.turn} · ${s.phase.isGreedBonus ? 'GREED Bonus Play' : 'Play a Card'}`;
-    case 'choose-power':
-      return `Turn ${s.turn} · Choose Power`;
-    case 'resolve-power':
-      return `Turn ${s.turn} · Resolve ${s.phase.pending.power.toUpperCase()}`;
-    case 'trim-hand':
-      return `Turn ${s.turn} · Trim Hand to ${s.phase.maxHand} Cards`;
-    case 'draw-exhausted':
-      return `Turn ${s.turn} · Deck Empty!`;
-    case 'game-over':
-      return 'Game Over';
-    default: {
-      const exhaustive: never = s.phase;
-      return String(exhaustive);
-    }
-  }
-};
-
-export function App(props: { readonly children?: JSX.Element }) {
-  const [search, setSearch] = useSearchParams(paths);
-  const location = useLocation();
+export function PlayPage() {
+  const [search, setSearch] = useSearchParams(paths.play);
   const navigate = useNavigate();
 
   const initialConfig = untrack(() => {
-    const isBoardRoute = location.pathname === '/';
-    const initialSeed = (isBoardRoute ? search.seed : undefined) ?? rollRandomSeed();
-    const initialRuleset = resolveRulesetPreset(isBoardRoute ? search.kit : undefined);
-    const initialPlayers = buildPlayersFromSearch(
-      isBoardRoute
-        ? search
-        : {
-            seed: undefined,
-            kit: undefined,
-            players: undefined,
-            ai: undefined,
-            seats: undefined,
-            target: undefined,
-            speed: undefined,
-            goals: undefined,
-          },
-    );
+    const initialSeed = search.seed ?? rollRandomSeed();
+    const resolved = resolveRulesetFromSearch(search, ONLINE_RULESET_POLICY);
+    const initialPlayers = buildPlayersFromSearch(search);
     const initialTarget =
-      (isBoardRoute ? search.target : undefined) ??
-      getDefaultTargetPoints(initialPlayers.length, initialRuleset);
-    const initialSpeed: AiSpeed = (isBoardRoute ? search.speed : undefined) ?? 'normal';
-    const initialGoals = (isBoardRoute ? search.goals : undefined) ?? true;
+      search.target ?? getDefaultTargetPoints(initialPlayers.length, resolved.ruleset);
+    const initialSpeed: AiSpeed = search.speed ?? 'normal';
+    const initialGoals = search.goals ?? true;
+    const violations: readonly OnlinePolicyViolation[] = resolved.policyValidation.ok
+      ? []
+      : resolved.policyValidation.violations;
+
     return {
       seed: initialSeed,
-      ruleset: initialRuleset,
+      basePreset: resolved.basePreset,
+      ruleset: resolved.ruleset,
+      policyViolations: violations,
       players: initialPlayers,
       targetPoints: initialTarget,
       speed: initialSpeed,
@@ -186,10 +148,14 @@ export function App(props: { readonly children?: JSX.Element }) {
   });
 
   const [seed, setSeed] = createSignal(initialConfig.seed);
+  const [basePreset, setBasePreset] = createSignal<RulesetConfig>(initialConfig.basePreset);
   const [playerConfigs, setPlayerConfigs] = createSignal<readonly PlayerConfig[]>(
     initialConfig.players,
   );
   const [ruleset, setRuleset] = createSignal<RulesetConfig>(initialConfig.ruleset);
+  const [policyViolations, setPolicyViolations] = createSignal<readonly OnlinePolicyViolation[]>(
+    initialConfig.policyViolations,
+  );
   const [state, setState] = createSignal<GameState>(
     createGame({
       seed: initialConfig.seed,
@@ -199,83 +165,28 @@ export function App(props: { readonly children?: JSX.Element }) {
     }),
   );
   const [activeConfigKey, setActiveConfigKey] = createSignal(
-    getPlaytestConfigKey({
+    getPlayConfigKey({
       seed: initialConfig.seed,
-      kit: initialConfig.ruleset.id,
+      ruleset: initialConfig.ruleset,
       players: initialConfig.players,
       targetPoints: initialConfig.targetPoints,
     }),
   );
+
   const [history, setHistory] = createSignal<GameState[]>([]);
   const [replayIndex, setReplayIndex] = createSignal<number | null>(null);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [aiSpeed, setAiSpeed] = createSignal<AiSpeed>(initialConfig.speed);
   const [aiThinking, setAiThinking] = createSignal(false);
-  const [showSetup, setShowSetup] = createSignal(false);
-  const [setupDraftSeed, setSetupDraftSeed] = createSignal(initialConfig.seed);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [showHowToPlay, setShowHowToPlay] = createSignal(false);
   const [inspectedCard, setInspectedCard] = createSignal<{
     readonly cardId: number;
     readonly subtitle?: string;
   } | null>(null);
 
-  const isLabOpen = createMemo(() => location.pathname === '/lab');
-  const isReplayMode = createMemo(() => replayIndex() !== null);
-  const displayedState = createMemo<GameState>(() => {
-    const idx = replayIndex();
-    if (idx === null) return state();
-    return history()[idx] ?? state();
-  });
-
-  const boardHref = createMemo(() =>
-    paths(
-      serializePlaytestSearch({
-        seed: seed(),
-        ruleset: ruleset(),
-        players: playerConfigs(),
-        targetPoints: state().targetPoints,
-        speed: aiSpeed(),
-        goals: highlightGoalMatches(),
-      }),
-    ),
-  );
-
-  const labHref = createMemo(() => {
-    const activeKit = ruleset().id;
-    const altKit = RULESET_PRESETS.find((r) => r.id !== activeKit)?.id ?? RULESET_PRESETS[0]!.id;
-    return paths.lab({
-      games: 20,
-      players: playerConfigs().length,
-      ai: inferUniformAiTier(playerConfigs()) ?? 'medium',
-      a: activeKit,
-      b: altKit,
-    });
-  });
-
-  // Persist initial seed into SQLite deck store in dev mode
-  void fetchOrStoreDeck(initialConfig.seed);
-
-  // Write canonical shareable URL on initial board load when no seed query param was supplied
-  createEffect(
-    () => location.pathname,
-    (pathname) => {
-      if (pathname === '/' && !search.seed) {
-        setSearch(
-          serializePlaytestSearch({
-            seed: seed(),
-            ruleset: ruleset(),
-            players: playerConfigs(),
-            targetPoints: state().targetPoints,
-            speed: aiSpeed(),
-            goals: highlightGoalMatches(),
-          }),
-          { replace: true },
-        );
-      }
-    },
-  );
-
-  // Interactive staging state for multi-click human actions
+  // Interactive staging state for direct tabletop manipulation
   const [rawSelectedHandCardId, setSelectedHandCardId] = createSignal<number | null>(null);
   const [selectedSlot, setSelectedSlot] = createSignal<HexCoord | null>(null);
   const [selectedRotation, setSelectedRotation] = createSignal<EdgeIdx>(0);
@@ -313,6 +224,61 @@ export function App(props: { readonly children?: JSX.Element }) {
     abortInFlightAi();
   });
 
+  const isReplayMode = createMemo(() => replayIndex() !== null);
+  const displayedState = createMemo<GameState>(() => {
+    const idx = replayIndex();
+    if (idx === null) return state();
+    return history()[idx] ?? state();
+  });
+
+  const currentPlayHref = createMemo(() =>
+    paths.play(
+      serializePlaySearch({
+        seed: seed(),
+        ruleset: ruleset(),
+        basePreset: basePreset(),
+        players: playerConfigs(),
+        targetPoints: state().targetPoints,
+        speed: aiSpeed(),
+        goals: highlightGoalMatches(),
+      }),
+    ),
+  );
+
+  const settingsHref = createMemo(() =>
+    paths.settings(
+      serializePlaySearch({
+        seed: seed(),
+        ruleset: ruleset(),
+        basePreset: basePreset(),
+        players: playerConfigs(),
+        targetPoints: state().targetPoints,
+      }),
+    ),
+  );
+
+  const labHref = createMemo(() => {
+    const activeKit = ruleset().id;
+    const altKit = RULESET_PRESETS.find((r) => r.id !== activeKit)?.id ?? RULESET_PRESETS[0]!.id;
+    return paths.lab({
+      games: 20,
+      players: playerConfigs().length,
+      ai: inferUniformAiTier(playerConfigs()) ?? 'az-casual',
+      a: activeKit,
+      b: altKit,
+    });
+  });
+
+  const activeRulesSummary = createMemo(() => {
+    const rs = ruleset();
+    const diffsFromCanonical = diffRulesetFromBase(rs, CANONICAL_ONLINE_RULESET);
+    if (diffsFromCanonical.length === 0) return 'Canonical rules';
+    const bp = basePreset();
+    const diffsFromBase = diffRulesetFromBase(rs, bp);
+    if (diffsFromBase.length === 0) return bp.name;
+    return `${bp.name} · ${diffsFromCanonical.length} custom`;
+  });
+
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
   const clearDrafts = () => {
@@ -326,20 +292,56 @@ export function App(props: { readonly children?: JSX.Element }) {
     setErrorMsg(null);
   };
 
-  const applyGameConfig = async (cfg: SetupResult, syncUrl: boolean) => {
+  // Persist initial seed in SQLite deck store
+  void fetchOrStoreDeck(initialConfig.seed);
+
+  // Ensure URL always carries the active seed when navigated directly to /play without ?seed=
+  createEffect(
+    () => search.seed,
+    (urlSeed) => {
+      if (!urlSeed) {
+        setSearch(
+          serializePlaySearch({
+            seed: seed(),
+            ruleset: ruleset(),
+            basePreset: basePreset(),
+            players: playerConfigs(),
+            targetPoints: state().targetPoints,
+            speed: aiSpeed(),
+            goals: highlightGoalMatches(),
+          }),
+          { replace: true },
+        );
+      }
+    },
+  );
+
+  // Sync URL navigation (shared links, browser back/forward, settings launch) into active game
+  const applyUrlConfig = async (cfg: {
+    readonly seed: string;
+    readonly basePreset: RulesetConfig;
+    readonly ruleset: RulesetConfig;
+    readonly policyViolations: readonly OnlinePolicyViolation[];
+    readonly players: readonly PlayerConfig[];
+    readonly targetPoints: number;
+  }) => {
     cancelInFlightAi();
     setReplayIndex(null);
     const deck = await fetchOrStoreDeck(cfg.seed);
-    const nextKey = getPlaytestConfigKey({
+    if (disposed) return;
+
+    const nextKey = getPlayConfigKey({
       seed: cfg.seed,
-      kit: cfg.ruleset.id,
+      ruleset: cfg.ruleset,
       players: cfg.players,
       targetPoints: cfg.targetPoints,
     });
     setActiveConfigKey(nextKey);
     setSeed(cfg.seed);
+    setBasePreset(cfg.basePreset);
     setPlayerConfigs(cfg.players);
     setRuleset(cfg.ruleset);
+    setPolicyViolations(cfg.policyViolations);
     aiTurnSeq = 0;
     setHistory([]);
     setState(
@@ -353,28 +355,14 @@ export function App(props: { readonly children?: JSX.Element }) {
     );
     setSelectedHandCardId(null);
     clearDrafts();
-    setShowSetup(false);
-
-    if (syncUrl) {
-      setSearch(
-        serializePlaytestSearch({
-          seed: cfg.seed,
-          ruleset: cfg.ruleset,
-          players: cfg.players,
-          targetPoints: cfg.targetPoints,
-          speed: aiSpeed(),
-          goals: highlightGoalMatches(),
-        }),
-      );
-    }
   };
 
-  // Sync URL navigation (shared links, browser back/forward) back into active game state
   createEffect(
     () => ({
-      pathname: location.pathname,
       urlSeed: search.seed,
       urlKit: search.kit,
+      urlRules: search.rules,
+      urlPlaymat: search.playmat,
       urlPlayers: search.players,
       urlAi: search.ai,
       urlSeats: search.seats,
@@ -382,8 +370,18 @@ export function App(props: { readonly children?: JSX.Element }) {
       urlSpeed: search.speed,
       urlGoals: search.goals,
     }),
-    ({ pathname, urlSeed, urlKit, urlPlayers, urlAi, urlSeats, urlTarget, urlSpeed, urlGoals }) => {
-      if (pathname !== '/') return;
+    ({
+      urlSeed,
+      urlKit,
+      urlRules,
+      urlPlaymat,
+      urlPlayers,
+      urlAi,
+      urlSeats,
+      urlTarget,
+      urlSpeed,
+      urlGoals,
+    }) => {
       if (urlSpeed && urlSpeed !== aiSpeed()) {
         setAiSpeed(urlSpeed);
       }
@@ -392,10 +390,15 @@ export function App(props: { readonly children?: JSX.Element }) {
       }
       if (!urlSeed) return;
 
-      const resolvedRuleset = resolveRulesetPreset(urlKit);
+      const resolved = resolveRulesetFromSearch(
+        { kit: urlKit, rules: urlRules, playmat: urlPlaymat },
+        ONLINE_RULESET_POLICY,
+      );
       const resolvedPlayers = buildPlayersFromSearch({
         seed: urlSeed,
         kit: urlKit,
+        rules: urlRules,
+        playmat: urlPlaymat,
         players: urlPlayers,
         ai: urlAi,
         seats: urlSeats,
@@ -404,24 +407,47 @@ export function App(props: { readonly children?: JSX.Element }) {
         goals: urlGoals,
       });
       const resolvedTarget =
-        urlTarget ?? getDefaultTargetPoints(resolvedPlayers.length, resolvedRuleset);
-      const urlKey = getPlaytestConfigKey({
+        urlTarget ?? getDefaultTargetPoints(resolvedPlayers.length, resolved.ruleset);
+      const urlKey = getPlayConfigKey({
         seed: urlSeed,
-        kit: resolvedRuleset.id,
+        ruleset: resolved.ruleset,
         players: resolvedPlayers,
         targetPoints: resolvedTarget,
       });
 
       if (urlKey !== untrack(activeConfigKey)) {
-        void applyGameConfig(
-          {
-            seed: urlSeed,
-            players: resolvedPlayers,
-            targetPoints: resolvedTarget,
-            ruleset: resolvedRuleset,
-          },
-          false,
-        );
+        void applyUrlConfig({
+          seed: urlSeed,
+          basePreset: resolved.basePreset,
+          ruleset: resolved.ruleset,
+          policyViolations: resolved.policyValidation.ok
+            ? []
+            : resolved.policyValidation.violations,
+          players: resolvedPlayers,
+          targetPoints: resolvedTarget,
+        });
+      }
+    },
+  );
+
+  // Track resumable game metadata for the Splash Screen
+  createEffect(
+    () => ({ s: state(), href: currentPlayHref(), gated: policyViolations().length > 0 }),
+    ({ s, href, gated }) => {
+      if (gated || s.phase.kind === 'game-over') {
+        clearResumeSummary();
+        return;
+      }
+      const boardCount = Object.keys(s.board).length;
+      if (s.turn > 0 || boardCount > 0) {
+        writeResumeSummary({
+          href,
+          turn: s.turn,
+          playerCount: s.players.length,
+          boardCount,
+          rulesetName: s.ruleset.name,
+          updatedAt: Date.now(),
+        });
       }
     },
   );
@@ -435,7 +461,14 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const legalActions = createMemo(() => {
     const s = state();
-    if (isReplayMode() || s.phase.kind === 'game-over' || !isHumanTurn()) return [];
+    if (
+      isReplayMode() ||
+      policyViolations().length > 0 ||
+      s.phase.kind === 'game-over' ||
+      !isHumanTurn()
+    ) {
+      return [];
+    }
     return getLegalActions(s);
   });
 
@@ -448,6 +481,7 @@ export function App(props: { readonly children?: JSX.Element }) {
     if (
       s.phase.kind === 'setup-place' ||
       s.phase.kind === 'play-card' ||
+      s.phase.kind === 'choose-turn-order' ||
       (s.phase.kind === 'resolve-power' &&
         (s.phase.pending.power === 'creativity' || s.phase.pending.power === 'lust'))
     ) {
@@ -456,17 +490,37 @@ export function App(props: { readonly children?: JSX.Element }) {
     return null;
   });
 
-  const dispatch = (action: GameAction) => {
+  const dispatch = (action: GameAction): GameState | null => {
     const curr = state();
     const res = applyAction(curr, action);
     if (!res.ok) {
       setErrorMsg(res.error.message);
-      return;
+      return null;
     }
     setReplayIndex(null);
     setHistory((h) => [...h.slice(-(MAX_HISTORY_STEPS - 1)), curr]);
     setState(res.value);
     clearDrafts();
+    return res.value;
+  };
+
+  const dispatchSequence = (actions: readonly GameAction[]): GameState | null => {
+    let curr = state();
+    const snapshots: GameState[] = [];
+    for (const act of actions) {
+      const res = applyAction(curr, act);
+      if (!res.ok) {
+        setErrorMsg(res.error.message);
+        return null;
+      }
+      snapshots.push(curr);
+      curr = res.value;
+    }
+    setReplayIndex(null);
+    setHistory((h) => [...h, ...snapshots].slice(-MAX_HISTORY_STEPS));
+    setState(curr);
+    clearDrafts();
+    return curr;
   };
 
   const handleUndo = () => {
@@ -523,13 +577,42 @@ export function App(props: { readonly children?: JSX.Element }) {
     }
   };
 
-  const openNewGameSetup = () => {
-    setSetupDraftSeed(rollRandomSeed());
-    setShowSetup(true);
+  const handlePlayAgain = () => {
+    clearResumeSummary();
+    navigate(
+      paths.play(
+        serializePlaySearch({
+          seed: rollRandomSeed(),
+          ruleset: ruleset(),
+          basePreset: basePreset(),
+          players: playerConfigs(),
+          targetPoints: state().targetPoints,
+          speed: aiSpeed(),
+          goals: highlightGoalMatches(),
+        }),
+      ),
+    );
+  };
+
+  const handleResetToCanonical = () => {
+    navigate(
+      paths.play(
+        serializePlaySearch({
+          seed: seed(),
+          ruleset: CANONICAL_ONLINE_RULESET,
+          basePreset: CANONICAL_ONLINE_RULESET,
+          players: playerConfigs(),
+          targetPoints: getDefaultTargetPoints(playerConfigs().length, CANONICAL_ONLINE_RULESET),
+          speed: aiSpeed(),
+          goals: highlightGoalMatches(),
+        }),
+      ),
+      { replace: true },
+    );
   };
 
   const stepAiOnce = async () => {
-    if (aiThinking() || isReplayMode()) return;
+    if (aiThinking() || isReplayMode() || policyViolations().length > 0) return;
     const curr = state();
     const actor = actingPlayer();
     if (!actor || actor.control === 'human' || curr.phase.kind === 'game-over') return;
@@ -569,30 +652,30 @@ export function App(props: { readonly children?: JSX.Element }) {
   const handleCancelAndPauseAi = () => {
     cancelInFlightAi();
     setAiSpeed('paused');
-    if (location.pathname === '/') {
-      setSearch({ speed: 'paused' }, { replace: true });
-    }
+    setSearch({ speed: 'paused' }, { replace: true });
   };
 
-  // Automatic AI loop when it's an AI player's turn, not paused, not in replay, and no modal is open
+  // Automatic AI loop when it's an AI player's turn
   createEffect(
     () => ({
       curr: state(),
       speed: aiSpeed(),
       actor: actingPlayer(),
-      modalOpen: showSetup() || isLabOpen(),
       replaying: isReplayMode(),
+      gated: policyViolations().length > 0,
+      howToOpen: showHowToPlay(),
     }),
-    ({ curr, speed, actor, modalOpen, replaying }) => {
+    ({ curr, speed, actor, replaying, gated, howToOpen }) => {
       if (
-        modalOpen ||
+        gated ||
+        howToOpen ||
         replaying ||
         curr.phase.kind === 'game-over' ||
         !actor ||
         actor.control === 'human' ||
         speed === 'paused'
       ) {
-        if (modalOpen || replaying || speed === 'paused') {
+        if (gated || howToOpen || replaying || speed === 'paused') {
           abortInFlightAi();
         }
         return undefined;
@@ -605,6 +688,25 @@ export function App(props: { readonly children?: JSX.Element }) {
       };
     },
   );
+
+  // Gesture-as-mode projections during choose-turn-order
+  const turnOrderPreview = createMemo(() => {
+    const s = state();
+    if (
+      isReplayMode() ||
+      policyViolations().length > 0 ||
+      !isHumanTurn() ||
+      s.phase.kind !== 'choose-turn-order'
+    ) {
+      return null;
+    }
+    const moveRes = applyAction(s, { type: 'choose-turn-order', order: 'move-first' });
+    const playRes = applyAction(s, { type: 'choose-turn-order', order: 'play-first' });
+    return {
+      moveState: moveRes.ok ? moveRes.value : null,
+      playState: playRes.ok ? playRes.value : null,
+    };
+  });
 
   const currentMoveStep = createMemo(() => {
     const s = state();
@@ -625,8 +727,35 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const placementInfo = createMemo(() => {
     const s = state();
-    if (isReplayMode() || !isHumanTurn())
+    if (isReplayMode() || policyViolations().length > 0 || !isHumanTurn()) {
       return { coords: [] as HexCoord[], validRotationsFor: () => [] as EdgeIdx[] };
+    }
+
+    // Direct gesture-as-mode: allow clicking any legal + slot during choose-turn-order
+    if (s.phase.kind === 'choose-turn-order') {
+      const cardId = selectedHandCardId();
+      const simPlay = turnOrderPreview()?.playState;
+      if (cardId === null || !simPlay) {
+        return { coords: [] as HexCoord[], validRotationsFor: () => [] as EdgeIdx[] };
+      }
+      const matching = getLegalActions(simPlay).filter(
+        (a): a is Extract<GameAction, { type: 'play-card' }> =>
+          a.type === 'play-card' && a.cardId === cardId,
+      );
+      const coordMap = new Map<CoordKey, HexCoord>();
+      const rotMap = new Map<CoordKey, EdgeIdx[]>();
+      for (const a of matching) {
+        const k = coordKey(a.coord);
+        coordMap.set(k, a.coord);
+        const list = rotMap.get(k) ?? [];
+        if (!list.includes(a.rotation)) list.push(a.rotation);
+        rotMap.set(k, list);
+      }
+      return {
+        coords: Array.from(coordMap.values()),
+        validRotationsFor: (c: HexCoord) => rotMap.get(coordKey(c)) ?? [],
+      };
+    }
 
     if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
       const cardId = selectedHandCardId();
@@ -734,8 +863,7 @@ export function App(props: { readonly children?: JSX.Element }) {
     const s = state();
     const keys = new Set<CoordKey>();
     if (isReplayMode() || !isHumanTurn() || s.phase.kind !== 'resolve-power') return keys;
-    const acts = legalActions();
-    for (const a of acts) {
+    for (const a of legalActions()) {
       if (a.type === 'power-logic') keys.add(a.cardKey);
       else if (a.type === 'power-brawn') keys.add(a.fromKey);
       else if (a.type === 'power-deviance') {
@@ -776,7 +904,7 @@ export function App(props: { readonly children?: JSX.Element }) {
 
   const tileHighlights = createMemo<TileHighlight[]>(() => {
     const s = state();
-    if (isReplayMode() || !isHumanTurn()) return [];
+    if (isReplayMode() || policyViolations().length > 0 || !isHumanTurn()) return [];
 
     if (s.phase.kind === 'setup-explorer') {
       return getAllBoardTiles(s.board, s.cardsById).map((pos) => ({
@@ -791,6 +919,66 @@ export function App(props: { readonly children?: JSX.Element }) {
           }
         },
       }));
+    }
+
+    // Gesture-as-mode: click directly along the explorer's path on choose-turn-order
+    if (s.phase.kind === 'choose-turn-order') {
+      const simMove = turnOrderPreview()?.moveState;
+      if (!simMove || simMove.phase.kind !== 'move') return [];
+      const mover = simMove.players[simMove.phase.move.targetPlayerId];
+      if (!mover?.explorer) return [];
+      const step = stepExplorer(
+        simMove.board,
+        simMove.cardsById,
+        mover.explorer,
+        getEffectivePlaymatRadius(simMove.ruleset),
+        getEffectivePlaymatRimMode(simMove.ruleset),
+      );
+      const startMove = (branch?: Portal) => {
+        dispatchSequence([
+          { type: 'choose-turn-order', order: 'move-first' },
+          branch !== undefined ? { type: 'step-move', branch } : { type: 'step-move' },
+        ]);
+      };
+      if (step.kind === 'choice') {
+        return step.options.map((opt, idx) => ({
+          pos: opt.next.pos,
+          kind: 'branch' as const,
+          label: idx === 0 ? 'A' : 'B',
+          onSelect: () => startMove(opt.branch),
+        }));
+      }
+      if (step.kind === 'move') {
+        return [
+          {
+            pos: step.next.pos,
+            kind: 'next-step' as const,
+            label: '→',
+            onSelect: () => startMove(),
+          },
+        ];
+      }
+      if (step.kind === 'dead-end') {
+        return [
+          {
+            pos: mover.explorer.pos,
+            kind: 'dead-end' as const,
+            label: '↺',
+            onSelect: () => startMove(),
+          },
+        ];
+      }
+      if (step.kind === 'void') {
+        return [
+          {
+            pos: mover.explorer.pos,
+            kind: 'void' as const,
+            label: '✦',
+            onSelect: () => startMove(),
+          },
+        ];
+      }
+      return [];
     }
 
     if (s.phase.kind === 'move') {
@@ -954,6 +1142,18 @@ export function App(props: { readonly children?: JSX.Element }) {
   };
 
   const handleSelectSlot = (coord: HexCoord) => {
+    const s = state();
+    // Gesture-as-mode: clicking a + hex during choose-turn-order commits play-first and stages the slot
+    if (s.phase.kind === 'choose-turn-order' && isHumanTurn()) {
+      const valid = placementInfo().validRotationsFor(coord);
+      const next = dispatch({ type: 'choose-turn-order', order: 'play-first' });
+      if (next) {
+        setSelectedSlot(coord);
+        if (valid.length > 0) setSelectedRotation(valid[0]!);
+      }
+      return;
+    }
+
     setSelectedSlot(coord);
     const valid = placementInfo().validRotationsFor(coord);
     if (valid.length > 0) {
@@ -1024,6 +1224,10 @@ export function App(props: { readonly children?: JSX.Element }) {
       dispatch({ type: 'setup-goal', cardId });
       return;
     }
+    if (isHumanTurn() && s.phase.kind === 'trim-hand') {
+      dispatch({ type: 'discard-hand-card', cardId });
+      return;
+    }
     if (
       isHumanTurn() &&
       s.phase.kind === 'resolve-power' &&
@@ -1075,6 +1279,12 @@ export function App(props: { readonly children?: JSX.Element }) {
     const s = state();
     if (!isHumanTurn()) return;
 
+    if (s.phase.kind === 'setup-explorer' && explorerDraft()) {
+      const draft = explorerDraft()!;
+      dispatch({ type: 'setup-explorer', pos: draft.pos, facing: draft.facing });
+      return;
+    }
+
     if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
       const slot = selectedSlot();
       const cardId = selectedHandCardId();
@@ -1090,7 +1300,10 @@ export function App(props: { readonly children?: JSX.Element }) {
 
     if (s.phase.kind === 'resolve-power') {
       const power = s.phase.pending.power;
-      if (power === 'brawn' && selectedBoardKey1() && selectedSlot()) {
+      if (power === 'stealth' && stealthDraft()) {
+        const draft = stealthDraft()!;
+        dispatch({ type: 'power-stealth', dest: draft.pos, facing: draft.facing });
+      } else if (power === 'brawn' && selectedBoardKey1() && selectedSlot()) {
         dispatch({
           type: 'power-brawn',
           fromKey: selectedBoardKey1()!,
@@ -1122,18 +1335,127 @@ export function App(props: { readonly children?: JSX.Element }) {
     }
   };
 
+  // World-anchored on-board direct manipulation controls (Rotate / Flip / Confirm / Cancel)
+  const stagedOverlay = createMemo<StagedHexOverlay | null>(() => {
+    const s = state();
+    if (isReplayMode() || !isHumanTurn()) return null;
+
+    if (s.phase.kind === 'setup-explorer') {
+      const draft = explorerDraft();
+      if (!draft) return null;
+      return {
+        kind: 'tile',
+        pos: draft.pos,
+        facing: draft.facing,
+        confirmLabel: 'Place Explorer',
+        onFlip: () => setExplorerDraft({ pos: draft.pos, facing: flipFacing(draft.facing) }),
+        onConfirm: confirmStagedPreview,
+        onCancel: clearDrafts,
+      };
+    }
+
+    if (s.phase.kind === 'setup-place' || s.phase.kind === 'play-card') {
+      const slot = selectedSlot();
+      if (!slot || selectedHandCardId() === null) return null;
+      const valid = placementInfo().validRotationsFor(slot);
+      return {
+        kind: 'card',
+        coord: slot,
+        confirmLabel: s.phase.kind === 'setup-place' ? 'Place Card' : 'Play Card',
+        canRotate: valid.length > 1,
+        onRotateLeft: () => rotatePreview(-1),
+        onRotateRight: () => rotatePreview(1),
+        onConfirm: confirmStagedPreview,
+        onCancel: clearDrafts,
+      };
+    }
+
+    if (s.phase.kind === 'resolve-power') {
+      const power = s.phase.pending.power;
+      if (power === 'stealth') {
+        const draft = stealthDraft();
+        if (!draft) return null;
+        return {
+          kind: 'tile',
+          pos: draft.pos,
+          facing: draft.facing,
+          confirmLabel: 'Jump Here',
+          onFlip: () => setStealthDraft({ pos: draft.pos, facing: flipFacing(draft.facing) }),
+          onConfirm: confirmStagedPreview,
+          onCancel: clearDrafts,
+        };
+      }
+      if (power === 'brawn' && selectedBoardKey1() && selectedSlot()) {
+        const slot = selectedSlot()!;
+        const valid = placementInfo().validRotationsFor(slot);
+        return {
+          kind: 'card',
+          coord: slot,
+          confirmLabel: 'Move Card',
+          canRotate: valid.length > 1,
+          onRotateLeft: () => rotatePreview(-1),
+          onRotateRight: () => rotatePreview(1),
+          onConfirm: confirmStagedPreview,
+          onCancel: clearDrafts,
+        };
+      }
+      if (power === 'logic' && selectedBoardKey1()) {
+        const placed = s.board[selectedBoardKey1()!];
+        if (!placed) return null;
+        return {
+          kind: 'card',
+          coord: placed.coord,
+          confirmLabel: 'Rotate Card',
+          canRotate: stagedBoardCardRotations().length > 1,
+          onRotateLeft: () => rotatePreview(-1),
+          onRotateRight: () => rotatePreview(1),
+          onConfirm: confirmStagedPreview,
+          onCancel: clearDrafts,
+        };
+      }
+      if (power === 'creativity' && selectedBoardKey1() && selectedHandCardId() !== null) {
+        const placed = s.board[selectedBoardKey1()!];
+        if (!placed) return null;
+        return {
+          kind: 'card',
+          coord: placed.coord,
+          confirmLabel: 'Exchange',
+          canRotate: stagedBoardCardRotations().length > 1,
+          onRotateLeft: () => rotatePreview(-1),
+          onRotateRight: () => rotatePreview(1),
+          onConfirm: confirmStagedPreview,
+          onCancel: clearDrafts,
+        };
+      }
+      if (power === 'deviance' && selectedBoardKey1() && selectedBoardKey2()) {
+        const cardB = s.board[selectedBoardKey2()!];
+        if (!cardB) return null;
+        return {
+          kind: 'deviance',
+          coord: cardB.coord,
+          onRotateA: () => rotateDevianceCard('A', 1),
+          onRotateB: () => rotateDevianceCard('B', 1),
+          onConfirm: confirmStagedPreview,
+          onCancel: clearDrafts,
+        };
+      }
+    }
+
+    return null;
+  });
+
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       if (inspectedCard() !== null) {
         setInspectedCard(null);
         return;
       }
-      if (showSetup()) {
-        setShowSetup(false);
+      if (showHowToPlay()) {
+        setShowHowToPlay(false);
         return;
       }
-      if (isLabOpen()) {
-        navigate(boardHref());
+      if (historyOpen()) {
+        setHistoryOpen(false);
         return;
       }
       if (isReplayMode()) {
@@ -1144,8 +1466,15 @@ export function App(props: { readonly children?: JSX.Element }) {
       return;
     }
 
-    if (showSetup() || isLabOpen() || inspectedCard() !== null || isReplayMode()) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+
+    if ((e.key === 'h' || e.key === 'H') && inspectedCard() === null && !showHowToPlay()) {
+      e.preventDefault();
+      setHistoryOpen((prev) => !prev);
+      return;
+    }
+
+    if (showHowToPlay() || inspectedCard() !== null || isReplayMode()) return;
     const s = state();
     if (!isHumanTurn()) return;
 
@@ -1170,7 +1499,7 @@ export function App(props: { readonly children?: JSX.Element }) {
     } else if ((e.key === 'q' || e.key === 'Q') && hasRotatableDraft) {
       e.preventDefault();
       rotatePreview(-1);
-    } else if (e.key === 'Enter' && placementPreviews().length > 0) {
+    } else if (e.key === 'Enter' && stagedOverlay() !== null) {
       e.preventDefault();
       confirmStagedPreview();
     }
@@ -1195,8 +1524,6 @@ export function App(props: { readonly children?: JSX.Element }) {
     return s.cardsById[p.goalCardId]!.powers;
   });
 
-  const phaseBadgeText = createMemo(() => formatPhaseBadge(displayedState()));
-
   const dockPlayer = createMemo(() => {
     const s = displayedState();
     if (!isReplayMode() && isHumanTurn() && actingPlayer()) return actingPlayer()!;
@@ -1204,220 +1531,162 @@ export function App(props: { readonly children?: JSX.Element }) {
     return firstHuman ?? s.players[s.activePlayerIndex]!;
   });
 
+  const isHandElevated = createMemo(() => {
+    if (isReplayMode() || !isHumanTurn()) return false;
+    const phase = state().phase;
+    return (
+      phase.kind === 'setup-goal' ||
+      phase.kind === 'trim-hand' ||
+      (phase.kind === 'resolve-power' &&
+        (phase.pending.power === 'philosophy' || phase.pending.power === 'lust'))
+    );
+  });
+
   return (
-    <BoardReturnHrefContext value={boardHref}>
-      <div class={styles.appShell}>
-        {/* Top Bar */}
-        <header class={styles.topBar}>
-          <div class={styles.brandGroup}>
-            <h1 class={styles.brandTitle}>
-              <a href={boardHref()}>Labyrinth Life</a>
-            </h1>
-            <span class={styles.phasePill}>{phaseBadgeText()}</span>
-            <Show when={isReplayMode()}>
-              <span class={`${styles.phasePill} ${styles.isWarning}`}>Replay</span>
+    <div class={styles.playViewport}>
+      {/* Full-bleed hex tabletop */}
+      <main class={styles.boardCanvas}>
+        <HexBoard
+          state={displayedState()}
+          placementSlots={isReplayMode() ? [] : placementInfo().coords}
+          previews={isReplayMode() ? [] : placementPreviews()}
+          onSelectSlot={handleSelectSlot}
+          targetableCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : targetableBoardKeys()}
+          selectedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : selectedBoardKeys()}
+          dimmedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : dimmedBoardKeys()}
+          onSelectBoardCard={handleSelectBoardCard}
+          onInspectBoardCard={(cardId, coord) =>
+            setInspectedCard({
+              cardId,
+              subtitle: `Board card at (${coord.q}, ${coord.r})`,
+            })
+          }
+          tileHighlights={isReplayMode() ? [] : tileHighlights()}
+          selectedExplorerStart={isReplayMode() ? null : (explorerDraft() ?? stealthDraft())}
+          stagedOverlay={stagedOverlay()}
+          goalPowerFilter={goalFilter()}
+          cardTitleOverrides={cardFaceOverrides().titleOverrides}
+          cardBlurbOverrides={cardFaceOverrides().blurbOverrides}
+        />
+      </main>
+
+      {/* Top-left floating Score Strip */}
+      <FloatingScoreStrip
+        state={displayedState()}
+        aiThinking={aiThinking()}
+        isReplayMode={isReplayMode()}
+        onInspectGoalCard={(cardId, ownerName) =>
+          setInspectedCard({ cardId, subtitle: `${ownerName}'s Goal card` })
+        }
+      />
+
+      {/* Top-right floating Utility & Menu Bar */}
+      <TableMenuBar
+        canUndo={history().length > 0}
+        historyOpen={historyOpen()}
+        historyCount={history().length}
+        aiSpeed={aiSpeed()}
+        highlightGoalMatches={highlightGoalMatches()}
+        settingsHref={settingsHref()}
+        labHref={labHref()}
+        homeHref={paths()}
+        activeRulesSummary={activeRulesSummary()}
+        onUndo={handleUndo}
+        onToggleHistory={() => setHistoryOpen((prev) => !prev)}
+        onChangeAiSpeed={(next) => {
+          setAiSpeed(next);
+          setSearch({ speed: next === 'normal' ? undefined : next }, { replace: true });
+        }}
+        onToggleHighlightGoals={(checked) => {
+          setHighlightGoalMatches(checked);
+          setSearch({ goals: checked ? undefined : false }, { replace: true });
+        }}
+        onOpenHowToPlay={() => setShowHowToPlay(true)}
+      />
+
+      {/* Transient contextual turn prompt */}
+      <TurnPromptPill
+        state={displayedState()}
+        actingPlayer={actingPlayer()}
+        isHumanTurn={isHumanTurn()}
+        errorMsg={errorMsg()}
+        policyViolations={policyViolations()}
+        aiSpeed={aiSpeed()}
+        aiThinking={aiThinking()}
+        replayIndex={replayIndex()}
+        historyLength={history().length}
+        legalActions={legalActions()}
+        currentMoveStep={currentMoveStep()}
+        selectedHandCardId={selectedHandCardId()}
+        selectedBoardKey1={selectedBoardKey1()}
+        selectedBoardKey2={selectedBoardKey2()}
+        titleOverrides={cardFaceOverrides().titleOverrides}
+        blurbOverrides={cardFaceOverrides().blurbOverrides}
+        onDispatch={(act) => {
+          dispatch(act);
+        }}
+        onPlayAgain={handlePlayAgain}
+        onStepAi={() => {
+          void stepAiOnce();
+        }}
+        onCancelAndPauseAi={handleCancelAndPauseAi}
+        onExitReplay={() => setReplayIndex(null)}
+        onBranchFromReplay={handleBranchFromReplay}
+        onResetToCanonical={handleResetToCanonical}
+      />
+
+      {/* Bottom peeking tactile hand fan + Goal mini-card */}
+      <FloatingHandDock
+        player={dockPlayer()}
+        state={displayedState()}
+        selectedHandCardId={selectedHandCardId()}
+        elevated={isHandElevated()}
+        isReplayMode={isReplayMode()}
+        titleOverrides={cardFaceOverrides().titleOverrides}
+        blurbOverrides={cardFaceOverrides().blurbOverrides}
+        onSelectHandCard={handleSelectHandCard}
+        onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
+      />
+
+      {/* Hidden-by-default Turn Log & Replay Drawer (H) */}
+      <HistoryDrawer
+        open={historyOpen()}
+        state={displayedState()}
+        historyLength={history().length}
+        replayIndex={replayIndex()}
+        onSetReplayIndex={setReplayIndex}
+        onClose={() => setHistoryOpen(false)}
+      />
+
+      {/* Card Inspect Lightbox */}
+      <Show when={inspectedCard()}>
+        {(inspected) => {
+          const card = () => displayedState().cardsById[inspected().cardId];
+          return (
+            <Show when={card()}>
+              {(c) => (
+                <InspectCardModal
+                  card={c()}
+                  ruleset={displayedState().ruleset}
+                  subtitle={inspected().subtitle}
+                  titleOverrides={cardFaceOverrides().titleOverrides}
+                  blurbOverrides={cardFaceOverrides().blurbOverrides}
+                  onClose={() => setInspectedCard(null)}
+                />
+              )}
             </Show>
-            <Show when={displayedState().ruleset.infinitePlaymat}>
-              <span class={`${styles.phasePill} ${styles.isPlaymat}`}>Infinite Play Mat</span>
-            </Show>
-            <Show when={displayedState().suddenDeath}>
-              <span class={`${styles.phasePill} ${styles.isWarning}`}>Sudden Death</span>
-            </Show>
-          </div>
+          );
+        }}
+      </Show>
 
-          <div class={styles.topControls}>
-            <span class={styles.deckPill} title="Draw pile / Discard pile / Cards in maze">
-              Deck {displayedState().drawPile.length} · Board{' '}
-              {Object.keys(displayedState().board).length} · Discard{' '}
-              {displayedState().discardPile.length}
-            </span>
-
-            <label class={styles.speedControl} for="top-ai-speed">
-              <span>AI</span>
-              <select
-                id="top-ai-speed"
-                name="aiSpeed"
-                value={aiSpeed()}
-                onChange={(e) => {
-                  const next = parseAiSpeed(e.currentTarget.value, aiSpeed());
-                  setAiSpeed(next);
-                  if (location.pathname === '/') {
-                    setSearch({ speed: next === 'normal' ? undefined : next }, { replace: true });
-                  }
-                }}
-              >
-                <option value="fast">Fast</option>
-                <option value="normal">Normal</option>
-                <option value="slow">Slow</option>
-                <option value="paused">Paused</option>
-              </select>
-            </label>
-
-            <Show when={!isReplayMode() && !isHumanTurn() && state().phase.kind !== 'game-over'}>
-              <button
-                type="button"
-                class={ui.btnSecondary}
-                disabled={aiThinking()}
-                onClick={() => {
-                  void stepAiOnce();
-                }}
-              >
-                {aiThinking() ? 'Thinking…' : 'Step AI'}
-              </button>
-            </Show>
-
-            <label class={styles.toggleChip} for="top-highlight-goals">
-              <input
-                id="top-highlight-goals"
-                name="highlightGoalMatches"
-                type="checkbox"
-                checked={highlightGoalMatches()}
-                onChange={(e) => {
-                  const next = e.currentTarget.checked;
-                  setHighlightGoalMatches(next);
-                  if (location.pathname === '/') {
-                    setSearch({ goals: next ? undefined : false }, { replace: true });
-                  }
-                }}
-              />
-              <span>Highlight Goal Matches</span>
-            </label>
-
-            <button
-              type="button"
-              class={ui.btnSecondary}
-              disabled={history().length === 0}
-              onClick={handleUndo}
-            >
-              Undo
-            </button>
-            <a href={labHref()} class={ui.btnSecondary}>
-              Balance Lab
-            </a>
-            <button type="button" class={ui.btnPrimary} onClick={openNewGameSetup}>
-              New Game
-            </button>
-          </div>
-        </header>
-
-        {/* Main Split: Infinite Hex SVG Board + Scorekeeper Sidebar */}
-        <div class={styles.workspaceGrid}>
-          <main class={styles.boardColumn}>
-            <HexBoard
-              state={displayedState()}
-              placementSlots={isReplayMode() ? [] : placementInfo().coords}
-              previews={isReplayMode() ? [] : placementPreviews()}
-              onSelectSlot={handleSelectSlot}
-              targetableCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : targetableBoardKeys()}
-              selectedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : selectedBoardKeys()}
-              dimmedCardKeys={isReplayMode() ? EMPTY_COORD_KEYS : dimmedBoardKeys()}
-              onSelectBoardCard={handleSelectBoardCard}
-              onInspectBoardCard={(cardId, coord) =>
-                setInspectedCard({
-                  cardId,
-                  subtitle: `Board card at (${coord.q}, ${coord.r})`,
-                })
-              }
-              tileHighlights={isReplayMode() ? [] : tileHighlights()}
-              selectedExplorerStart={isReplayMode() ? null : (explorerDraft() ?? stealthDraft())}
-              goalPowerFilter={goalFilter()}
-              cardTitleOverrides={cardFaceOverrides().titleOverrides}
-              cardBlurbOverrides={cardFaceOverrides().blurbOverrides}
-            />
-
-            <ActionBar
-              state={displayedState()}
-              actingPlayer={actingPlayer()}
-              isHumanTurn={isHumanTurn()}
-              errorMsg={errorMsg()}
-              aiSpeed={aiSpeed()}
-              aiThinking={aiThinking()}
-              replayIndex={replayIndex()}
-              historyLength={history().length}
-              legalActions={legalActions()}
-              currentMoveStep={currentMoveStep()}
-              selectedHandCardId={selectedHandCardId()}
-              selectedSlot={selectedSlot()}
-              selectedRotation={selectedRotation()}
-              explorerDraft={explorerDraft()}
-              selectedBoardKey1={selectedBoardKey1()}
-              selectedBoardKey2={selectedBoardKey2()}
-              stealthDraft={stealthDraft()}
-              onDispatch={dispatch}
-              onOpenNewGame={openNewGameSetup}
-              onStepAi={() => {
-                void stepAiOnce();
-              }}
-              onCancelAndPauseAi={handleCancelAndPauseAi}
-              onRotatePreview={rotatePreview}
-              onRotateDevianceCard={rotateDevianceCard}
-              onConfirmStagedPreview={confirmStagedPreview}
-              onSetExplorerDraft={setExplorerDraft}
-              onSetStealthDraft={setStealthDraft}
-              onExitReplay={() => setReplayIndex(null)}
-              onBranchFromReplay={handleBranchFromReplay}
-            />
-
-            <HandDock
-              player={dockPlayer()}
-              state={displayedState()}
-              selectedHandCardId={selectedHandCardId()}
-              isReplayMode={isReplayMode()}
-              titleOverrides={cardFaceOverrides().titleOverrides}
-              blurbOverrides={cardFaceOverrides().blurbOverrides}
-              onSelectHandCard={handleSelectHandCard}
-              onInspectCard={(cardId, subtitle) => setInspectedCard({ cardId, subtitle })}
-            />
-          </main>
-
-          <ScorekeeperSidebar
-            state={displayedState()}
-            historyLength={history().length}
-            replayIndex={replayIndex()}
-            onSetReplayIndex={setReplayIndex}
-            onInspectGoalCard={(cardId, ownerName) =>
-              setInspectedCard({ cardId, subtitle: `${ownerName}'s Goal card` })
-            }
-          />
-        </div>
-
-        {/* Inspect Goal / Board Card Popover */}
-        <Show when={inspectedCard()}>
-          {(inspected) => {
-            const card = () => displayedState().cardsById[inspected().cardId];
-            return (
-              <Show when={card()}>
-                {(c) => (
-                  <InspectCardModal
-                    card={c()}
-                    ruleset={displayedState().ruleset}
-                    subtitle={inspected().subtitle}
-                    titleOverrides={cardFaceOverrides().titleOverrides}
-                    blurbOverrides={cardFaceOverrides().blurbOverrides}
-                    onClose={() => setInspectedCard(null)}
-                  />
-                )}
-              </Show>
-            );
-          }}
-        </Show>
-
-        <Show when={showSetup()}>
-          <SetupModal
-            initialPlayers={playerConfigs()}
-            initialTarget={state().targetPoints}
-            initialSeed={setupDraftSeed()}
-            initialRuleset={ruleset()}
-            onCancel={() => setShowSetup(false)}
-            onStart={(cfg) => {
-              void applyGameConfig(cfg, true);
-            }}
-          />
-        </Show>
-
-        {/* Active child route overlay (e.g. /lab -> BalanceLabModal) */}
-        {props.children}
-      </div>
-    </BoardReturnHrefContext>
+      {/* How to Play Primer */}
+      <Show when={showHowToPlay()}>
+        <HowToPlayModal
+          ruleset={displayedState().ruleset}
+          targetPoints={displayedState().targetPoints}
+          onClose={() => setShowHowToPlay(false)}
+        />
+      </Show>
+    </div>
   );
 }
