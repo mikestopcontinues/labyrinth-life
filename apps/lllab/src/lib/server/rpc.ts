@@ -65,12 +65,12 @@ async function buildFrontierPayload(
   loops: Awaited<ReturnType<typeof loadLoops>>,
   rulesCalibration: Awaited<ReturnType<typeof loadRulesCalibrationStudies>>,
 ) {
-  const records = joint.summaryRecords;
+  const records = enrichUiRecordsWithCqr(joint.summaryRecords);
   const index = buildLandscapeIndex(records);
   const stdEligible = records.filter(
     (r) => r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
   );
-  const frontier = computeParetoFrontier(stdEligible);
+  const frontier = computeParetoFrontier(stdEligible, 'cqrBgg');
   const peaks = findEbPeaks(records, index, 10);
 
   const initialDetails: Record<string, JointConfigDetail> = {};
@@ -108,7 +108,10 @@ async function buildFrontierPayload(
 
   const topBgg = records
     .filter((r) => r.coherent && r.okAll)
-    .toSorted((a, b) => b.audience.coalition - a.audience.coalition)
+    .toSorted(
+      (a, b) =>
+        (b.audience.cqrBgg ?? b.audience.coalition) - (a.audience.cqrBgg ?? a.audience.coalition),
+    )
     .slice(0, 15);
   const topHazardCounts = new Map<string, number>();
   for (const r of topBgg) {
@@ -125,10 +128,9 @@ async function buildFrontierPayload(
 
   const pinnedKeys = new Set<string>(seedKeys);
   for (const p of peaks) pinnedKeys.add(p.record.key);
+  for (const b of topBgg) pinnedKeys.add(b.key);
   if (topJoint) pinnedKeys.add(topJoint.key);
-  const uiRecords = enrichUiRecordsWithCqr(
-    selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS),
-  );
+  const uiRecords = selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS);
   const enrichedByKey = new Map(uiRecords.map((r) => [r.key, r]));
   const enrichedFrontier = frontier.map((r) => enrichedByKey.get(r.key) ?? r);
   const enrichedPeaks = peaks.map((p) => ({
@@ -140,8 +142,7 @@ async function buildFrontierPayload(
   const cqrCalibrationSummary = cqrRuntime
     ? {
         corpusSize: cqrRuntime.corpusSize,
-        transferCatalogSize:
-          'transferCatalogSize' in cqrRuntime ? cqrRuntime.transferCatalogSize : undefined,
+        transferCatalogSize: cqrRuntime.transferCatalogSize,
         standaloneCompetitiveCount: cqrRuntime.standaloneCompetitiveCount,
         reviewsCount: cqrRuntime.withinGameReviewModel.totalSubstantiveComments,
         ratingsDemeaned: cqrRuntime.withinGameReviewModel.totalRatingsDemeaned,
@@ -221,7 +222,8 @@ export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
     joint.dataset.generatedAt,
     joint.summaryRecords.length,
     loops?.mtimeIso ?? 'none',
-    cqrRuntime?.corpusSize ?? 0,
+    cqrRuntime?.featureSpecHash ?? 'none',
+    cqrRuntime?.generatedAt ?? 'none',
     rulesCalibration.cohorts.length,
   ].join('|');
 
@@ -240,7 +242,7 @@ let cachedTunerPayload: {
 } | null = null;
 
 async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
-  const records = joint.summaryRecords;
+  const records = enrichUiRecordsWithCqr(joint.summaryRecords);
   const index = buildLandscapeIndex(records);
   const peaks = findEbPeaks(records, index, 5);
   const topPeakKey = peaks[0]?.record.key ?? null;
@@ -279,9 +281,7 @@ async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof lo
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
   }
-  const uiRecords = enrichUiRecordsWithCqr(
-    selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS),
-  );
+  const uiRecords = selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS);
   return {
     ready: true as const,
     epoch: joint.epoch,
@@ -321,7 +321,8 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
     joint.mtimeIso,
     joint.dataset.generatedAt,
     joint.summaryRecords.length,
-    cqrRuntime?.corpusSize ?? 0,
+    cqrRuntime?.featureSpecHash ?? 'none',
+    cqrRuntime?.generatedAt ?? 'none',
   ].join('|');
 
   if (cachedTunerPayload && cachedTunerPayload.cacheKey === cacheKey) {
@@ -405,12 +406,12 @@ export async function fetchOverviewData() {
   };
 
   if (joint) {
-    const records = joint.summaryRecords;
+    const records = enrichUiRecordsWithCqr(joint.summaryRecords);
     const stdEligible = records.filter(
       (r) =>
         r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
     );
-    const frontier = computeParetoFrontier(stdEligible);
+    const frontier = computeParetoFrontier(stdEligible, 'cqrBgg');
     const topJoint =
       records
         .filter((r) => r.coherent && r.okAll)
@@ -426,7 +427,7 @@ export async function fetchOverviewData() {
     const pinned = new Set<string>();
     if (defaultKey) pinned.add(defaultKey);
     for (const r of frontier.slice(0, 12)) pinned.add(r.key);
-    const candidates = enrichUiRecordsWithCqr(selectUiSummaryRecords(records, pinned, 240));
+    const candidates = selectUiSummaryRecords(records, pinned, 240);
 
     const initialDetails: Record<string, JointConfigDetail> = {};
     if (defaultKey) {

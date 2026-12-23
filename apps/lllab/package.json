@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@kobalte/core": "^2.1.1",
+    "@labyrinth-life/audience": "workspace:*",
     "@labyrinth-life/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",
     "@solidjs/router": "^2.0.1",
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/node": "^22.13.10",
+    "fast-check": "^5.0.1",
     "typescript": "7.1.2",
     "vite": "^8.4.1",
     "vitest": "5.1.2"

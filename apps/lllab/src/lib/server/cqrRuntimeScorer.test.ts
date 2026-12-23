@@ -1,109 +1,183 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  assert as fcAssert,
+  constantFrom,
+  property as fcProperty,
+  record as fcRecord,
+} from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import {
+  BOARD_AXES,
+  buildFullRidgeFeatureSpecs,
+  COMMAND_AXES,
+  computeFeatureSpecHash,
+  CQR_V3_DENSE_FEATURE_SPECS,
+  FRESH_HEX_AXES,
+  GOAL_SWAP_AXES,
+  HAZARD_MOVE_AXES,
+  HAZARDS_AXES,
+  LUCK_AXES,
+  MOVE_STEPS_AXES,
+  POWER_USE_AXES,
+  SANCTUARY_MODE_AXES,
+  SANCTUARY_SLOT_AXES,
+  TURN_ORDER_AXES,
+  VOID_RULE_AXES,
+  type SerializedBggCqrModelV3,
+  type SerializedRidgeWeights,
+} from '@labyrinth-life/audience';
 import type { JointRecord } from '~/lib/domain/schemas';
 import {
   enrichRecordWithCqr,
   getLoadedCqrRuntimeModel,
   scoreJointRecordCqr,
-  type SerializedBggCqrRuntimeModel,
 } from './cqrRuntimeScorer';
+import { stripRecordDetail } from './jointLoader';
 
-const MOCK_CQR_MODEL: SerializedBggCqrRuntimeModel = {
-  version: 1,
-  generatedAt: '2026-12-22T03:19:26.458Z',
-  corpusSize: 1078,
-  standaloneCompetitiveCount: 914,
-  cvPearsonR: 0.6694,
-  cvRSquared: 0.4413,
-  oofCoverage80Pct: 79.96,
-  oofCoverage90Pct: 90.26,
-  stackAlphaSpline: 0.35,
-  cqrPad80Pts: 0.04,
-  cqrPad90Pts: 0.06,
-  withinGameReviewModel: {
-    totalRatingsDemeaned: 1_021_537,
-    totalSubstantiveComments: 120_858,
-    apDowntimeBeta: -0.374,
-    chaosRandomBeta: -0.5925,
-    ruleClutterBeta: -0.4459,
-    flatToothlessBeta: -0.9369,
-    takeThatMeanBeta: -0.1173,
-    visualPraiseBeta: 0.2944,
-    agencyComboBeta: 0.0829,
-    goodChaosFunBeta: 0.3807,
-  },
-  fullMultRidge: {
-    intercept: 7.56,
-    means: Array.from<number>({ length: 39 }).fill(0),
-    sds: Array.from<number>({ length: 39 }).fill(1),
-    betaStd: Array.from<number>({ length: 39 }).fill(0),
-  },
-  fullGbdtEnsemble: [
-    {
-      baseValue: 7.55,
-      learningRate: 0.08,
-      trees: [{ kind: 'leaf', value: 0.1 }],
+function makeZeroRidge(intercept: number, len: number): SerializedRidgeWeights {
+  return {
+    intercept,
+    means: Array.from<number>({ length: len }).fill(0),
+    sds: Array.from<number>({ length: len }).fill(1),
+    betaStd: Array.from<number>({ length: len }).fill(0),
+  };
+}
+
+function buildDeterministicV3FixtureModel(): SerializedBggCqrModelV3 {
+  const selectedTags = [
+    'c:Abstract Strategy',
+    'c:Card Game',
+    'c:Humor',
+    'c:Maze',
+    'f:Components: Hexagonal Tiles',
+    'f:Components: Multi-Use Cards',
+    'm:Chaining',
+    'm:Connections',
+    'm:Grid Movement',
+    'm:Hand Management',
+    'm:Hexagon Grid',
+    'm:Map Addition',
+    'm:Map Deformation',
+    'm:Map Reduction',
+    'm:Modular Board',
+    'm:Multi-Use Cards',
+    'm:Race',
+    'm:Take That',
+    'm:Tile Placement',
+    'm:Variable Player Powers',
+  ];
+  const specs = buildFullRidgeFeatureSpecs(selectedTags);
+  const featureNames = specs.map((s) => s.name);
+  const featureSpecHash = computeFeatureSpecHash(specs);
+  const p = specs.length;
+
+  const betaStd = specs.map((s) => {
+    if (s.name === 'agency_control') return 0.14;
+    if (s.name === 'brisk_pacing') return 0.08;
+    if (s.name === 'living_spatial_map') return 0.07;
+    if (s.name === 'ergonomic_legibility') return 0.06;
+    if (s.name === 'arbitrary_chaos_risk') return -0.09;
+    if (s.name === 'stall_ap_lockout_risk') return -0.11;
+    if (s.name.startsWith('in_box_best_')) return 0.025;
+    if (s.name.startsWith('in_box_not_rec_excess_')) return -0.035;
+    return 0;
+  });
+
+  const denseLen = CQR_V3_DENSE_FEATURE_SPECS.length;
+  const xtLen = 1 + denseLen + 6;
+  const makeQHead = (offset: number) => ({
+    irlsRidge: makeZeroRidge(offset, xtLen),
+    gbdtEnsemble: {
+      learningRate: 0.05,
+      baseValues: [offset],
+      bagTreeOffsets: [0, 1],
+      treeRoots: [0],
+      nodeFeature: [-1],
+      nodeRight: [0],
+      nodeVal: [0],
     },
-    {
-      baseValue: 7.53,
-      learningRate: 0.08,
-      trees: [
-        {
-          kind: 'split',
-          featureIdx: 12,
-          threshold: 0.5,
-          left: { kind: 'leaf', value: -0.2 },
-          right: { kind: 'leaf', value: 0.15 },
-        },
-      ],
+  });
+
+  return {
+    version: 3,
+    generatedAt: '2026-12-23T00:00:00.000Z',
+    featureSpecHash,
+    featureNames,
+    corpusSize: 1078,
+    transferCatalogSize: 4373,
+    standaloneCompetitiveCount: 914,
+    cvPearsonR: 0.75,
+    cvSpearmanRho: 0.75,
+    cvRSquared: 0.56,
+    cvMae: 0.275,
+    cvRmse: 0.36,
+    oofCoverage80Pct: 80.1,
+    oofCoverage90Pct: 90.2,
+    residualGbdtWeight: 0.9,
+    cqrPad80Pts: 0.05,
+    cqrPad90Pts: 0.08,
+    selectedTags,
+    voterArrivalHeads: [0.14, 0.2, 0.19, 0.25, 0.12, 0.1].map((w) => makeZeroRidge(w, denseLen)),
+    withinGameReviewModel: {
+      totalRatingsDemeaned: 1_080_454,
+      totalSubstantiveComments: 177_487,
+      apDowntimeBeta: -0.35,
+      chaosRandomBeta: -0.52,
+      ruleClutterBeta: -0.39,
+      flatToothlessBeta: -0.78,
+      takeThatMeanBeta: -0.12,
+      visualPraiseBeta: 0.26,
+      agencyComboBeta: 0.09,
+      goodChaosFunBeta: 0.35,
+      baselineApRate: 0.065,
+      baselineChaosRate: 0.085,
+      baselineClutterRate: 0.05,
+      baselineFlatRate: 0.03,
+      baselineMeanTakeThatRate: 0.13,
     },
-  ],
-  fullQ05Head: {
-    irlsRidge: {
-      intercept: 6.72,
-      means: Array.from<number>({ length: 39 }).fill(0),
-      sds: Array.from<number>({ length: 39 }).fill(1),
-      betaStd: Array.from<number>({ length: 39 }).fill(0),
+    fullMultRidge: {
+      intercept: 7.42,
+      means: Array.from<number>({ length: p }).fill(0.5),
+      sds: Array.from<number>({ length: p }).fill(0.25),
+      betaStd,
     },
-    gbdtEnsemble: [{ baseValue: 6.75, learningRate: 0.08, trees: [{ kind: 'leaf', value: 0 }] }],
-  },
-  fullQ10Head: {
-    irlsRidge: {
-      intercept: 6.96,
-      means: Array.from<number>({ length: 39 }).fill(0),
-      sds: Array.from<number>({ length: 39 }).fill(1),
-      betaStd: Array.from<number>({ length: 39 }).fill(0),
+    fullResidualGbdt: {
+      learningRate: 0.06,
+      baseValues: [0, 0],
+      bagTreeOffsets: [0, 1, 2],
+      treeRoots: [0, 3],
+      nodeFeature: [0, -1, -1, 13, -1, -1],
+      nodeRight: [2, 0, 0, 5, 0, 0],
+      nodeVal: [7.35, -0.1, 0.08, 0.6, -0.06, 0.05],
     },
-    gbdtEnsemble: [{ baseValue: 6.98, learningRate: 0.08, trees: [{ kind: 'leaf', value: 0 }] }],
-  },
-  fullQ90Head: {
-    irlsRidge: {
-      intercept: 8.01,
-      means: Array.from<number>({ length: 39 }).fill(0),
-      sds: Array.from<number>({ length: 39 }).fill(1),
-      betaStd: Array.from<number>({ length: 39 }).fill(0),
-    },
-    gbdtEnsemble: [{ baseValue: 8.03, learningRate: 0.08, trees: [{ kind: 'leaf', value: 0 }] }],
-  },
-  fullQ95Head: {
-    irlsRidge: {
-      intercept: 8.11,
-      means: Array.from<number>({ length: 39 }).fill(0),
-      sds: Array.from<number>({ length: 39 }).fill(1),
-      betaStd: Array.from<number>({ length: 39 }).fill(0),
-    },
-    gbdtEnsemble: [{ baseValue: 8.13, learningRate: 0.08, trees: [{ kind: 'leaf', value: 0 }] }],
-  },
-};
+    residualQ05Head: makeQHead(-0.54),
+    residualQ10Head: makeQHead(-0.41),
+    residualQ50Head: makeQHead(0.0),
+    residualQ90Head: makeQHead(0.42),
+    residualQ95Head: makeQHead(0.55),
+    fullStddevRidge: makeZeroRidge(1.32, xtLen),
+    fullChurnRidge: makeZeroRidge(0.014, xtLen),
+  };
+}
 
 function makeFixtureRecord(overrides?: {
+  board?: string;
   hazards?: string;
   turnOrder?: string;
+  goalSwap?: string;
+  freshHex?: string;
+  moveSteps?: string;
+  powerUse?: string;
   turns?: number;
   sdPct?: number;
   lossPct?: number;
   avgN?: number;
   surrogate?: boolean;
+  withRichDetail?: boolean;
 }): JointRecord {
+  const withDetail = overrides?.withRichDetail ?? false;
   return {
     key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-and-perim|canon5|||0',
     id: 'fix-1',
@@ -112,7 +186,7 @@ function makeFixtureRecord(overrides?: {
     coherent: true,
     okAll: true,
     axes: {
-      board: 'open',
+      board: overrides?.board ?? 'open',
       turn_order: overrides?.turnOrder ?? 'choice',
       hazards: overrides?.hazards ?? 'physical-only',
       void_rule: 'optional-swap',
@@ -122,6 +196,10 @@ function makeFixtureRecord(overrides?: {
       sanctuary_mode: 'self-and-perim',
       command: 'canon5',
       rules_weight: 5,
+      move_steps: overrides?.moveSteps ?? '5',
+      power_use: overrides?.powerUse ?? 'optional',
+      fresh_hex: overrides?.freshHex ?? 'once-per-turn',
+      goal_swap: overrides?.goalSwap ?? 'draw2-pick1',
     },
     ai: {
       raw: 85.2,
@@ -150,15 +228,31 @@ function makeFixtureRecord(overrides?: {
       strategy24p: 7.31,
       social46p: 7.29,
       lossAversion: (overrides?.lossPct ?? 9) > 30 ? 0.52 : 0.044,
-      teachMin: 6.1,
+      teachMin: 5.8,
       weight: 2.16,
       playTimeMin: 25,
       sweetMaxP: 5,
       bestAt: 'Best: 3P/4P',
       paretoAudience: true,
-      frictions: [],
-      cohorts: [],
-      poll: [],
+      frictions: withDetail ? ['Minor 6P downtime'] : [],
+      cohorts: withDetail ? [{ id: 'C1', bgg: 8.1, churn: 0.9 }] : [],
+      poll: withDetail
+        ? [
+            { p: 2, min: 22, waitSec: 28, best: 34, rec: 50, notRec: 16, verdict: 'recommended' },
+            { p: 3, min: 24, waitSec: 58, best: 65, rec: 27, notRec: 8, verdict: 'best' },
+            { p: 4, min: 26, waitSec: 90, best: 61, rec: 29, notRec: 10, verdict: 'best' },
+            { p: 5, min: 30, waitSec: 128, best: 21, rec: 50, notRec: 29, verdict: 'recommended' },
+            {
+              p: 6,
+              min: 39,
+              waitSec: 175,
+              best: 3,
+              rec: 39,
+              notRec: 58,
+              verdict: 'not_recommended',
+            },
+          ]
+        : [],
     },
     bayes: overrides?.surrogate
       ? {
@@ -180,13 +274,35 @@ function makeFixtureRecord(overrides?: {
       : undefined,
     jointScore: 89.5,
     jointScore5p: 90.0,
-    cells: [],
+    cells: withDetail
+      ? [
+          {
+            p: 4,
+            t: 18,
+            n: 80,
+            pm: 88,
+            sk: 84,
+            pc: 95,
+            ar: 82,
+            fr: 88,
+            tr: 32,
+            p95: 52,
+            sd: 1,
+            ls: 9,
+            vl: 0.12,
+            de: 0,
+            ok: true,
+          },
+        ]
+      : [],
     jointParetoStd: true,
   };
 }
 
-describe('cqrRuntimeScorer', () => {
-  it('computes nested CQR 80%/90% intervals, penalizes toothless/slogging rulesets, and widens intervals on 0-game surrogates', () => {
+describe('cqrRuntimeScorer (CQR v3 thin server adapter)', () => {
+  const MOCK_V3 = buildDeterministicV3FixtureModel();
+
+  it('computes nested CQR v3 intervals, updates CQR-aligned JointScore, and fails loudly on malformed model files', () => {
     const healthy = makeFixtureRecord();
     const toothlessSlog = makeFixtureRecord({
       hazards: 'zero-stakes',
@@ -197,9 +313,9 @@ describe('cqrRuntimeScorer', () => {
     });
     const surrogate = makeFixtureRecord({ avgN: 0, surrogate: true });
 
-    const hEval = scoreJointRecordCqr(healthy, MOCK_CQR_MODEL);
-    const sEval = scoreJointRecordCqr(toothlessSlog, MOCK_CQR_MODEL);
-    const uEval = scoreJointRecordCqr(surrogate, MOCK_CQR_MODEL);
+    const hEval = scoreJointRecordCqr(healthy, MOCK_V3);
+    const sEval = scoreJointRecordCqr(toothlessSlog, MOCK_V3);
+    const uEval = scoreJointRecordCqr(surrogate, MOCK_V3);
 
     expect(hEval.cqr90[0]).toBeLessThan(hEval.cqr80[0]);
     expect(hEval.cqr80[0]).toBeLessThan(hEval.cqrBgg);
@@ -207,33 +323,117 @@ describe('cqrRuntimeScorer', () => {
     expect(hEval.cqr80[1]).toBeLessThan(hEval.cqr90[1]);
     expect(hEval.probBgg750).toBeGreaterThan(hEval.probBgg785);
 
-    // Toothless 115-turn sudden-death slog incurs large negative within-game execution delta
     expect(sEval.cqrExecDelta).toBeLessThan(-0.75);
     expect(sEval.cqrBgg).toBeLessThan(hEval.cqrBgg - 0.8);
 
-    // Unmeasured surrogate config carries wider combined CQR 90% interval than 80-game measured config
     const measuredWidth90 = hEval.cqr90[1] - hEval.cqr90[0];
     const surrogateWidth90 = uEval.cqr90[1] - uEval.cqr90[0];
     expect(surrogateWidth90).toBeGreaterThan(measuredWidth90 + 0.04);
 
-    const enriched = enrichRecordWithCqr(healthy, MOCK_CQR_MODEL);
+    const enriched = enrichRecordWithCqr(healthy, MOCK_V3);
     expect(enriched.audience.coalition).toBe(7.79);
     expect(enriched.audience.cqrBgg).toBe(hEval.cqrBgg);
-    expect(enriched.audience.cqr80).toEqual(hEval.cqr80);
+    expect(enriched.audience.bggNorm100).toBe(hEval.bggNorm100);
+    expect(enriched.jointScore).toBeCloseTo(0.55 * 84.5 + 0.45 * hEval.bggNorm100, 1);
+
+    // Fail-loud contract test: corrupted model file must throw instead of silently returning null!
+    const tmpFile = path.join(os.tmpdir(), `bad-cqr-${String(process.pid)}.json`);
+    fs.writeFileSync(tmpFile, JSON.stringify({ ...MOCK_V3, featureSpecHash: 'corrupted' }), 'utf8');
+    try {
+      expect(() => getLoadedCqrRuntimeModel(tmpFile)).toThrow(/Invalid CQR v3 runtime model/);
+    } finally {
+      fs.unlinkSync(tmpFile);
+    }
   });
 
-  it('loads the live exported bgg-cqr-runtime-model.json (v1 or v2) when present on disk', () => {
+  it('guarantees bit-exact stripRecordDetail invariance across 80 randomized fast-check v10 records', async () => {
+    const arbV10Axes = fcRecord({
+      board: constantFrom(...BOARD_AXES),
+      turn_order: constantFrom(...TURN_ORDER_AXES),
+      move_steps: constantFrom(...MOVE_STEPS_AXES),
+      power_use: constantFrom(...POWER_USE_AXES),
+      hazards: constantFrom(...HAZARDS_AXES),
+      void_rule: constantFrom(...VOID_RULE_AXES),
+      goal_swap: constantFrom(...GOAL_SWAP_AXES),
+      fresh_hex: constantFrom(...FRESH_HEX_AXES),
+      hazard_move: constantFrom(...HAZARD_MOVE_AXES),
+      luck: constantFrom(...LUCK_AXES),
+      sanctuary_slot: constantFrom(...SANCTUARY_SLOT_AXES),
+      sanctuary_mode: constantFrom(...SANCTUARY_MODE_AXES),
+      command: constantFrom(...COMMAND_AXES),
+    });
+
+    await fcAssert(
+      fcProperty(arbV10Axes, (ax) => {
+        const fullRec: JointRecord = {
+          ...makeFixtureRecord({ withRichDetail: true }),
+          axes: {
+            ...ax,
+            rules_weight: 6,
+          },
+        };
+        const strippedRec = stripRecordDetail(fullRec);
+        expect(strippedRec.audience.poll).toHaveLength(0);
+        expect(fullRec.audience.poll).toHaveLength(5);
+        expect(scoreJointRecordCqr(strippedRec, MOCK_V3)).toEqual(
+          scoreJointRecordCqr(fullRec, MOCK_V3),
+        );
+      }),
+      { numRuns: 80 },
+    );
+  });
+
+  it('loads the tracked repo CQR v3 runtime model and reproduces all golden parity fixtures bit-for-bit', () => {
     const live = getLoadedCqrRuntimeModel();
-    if (live) {
-      expect(live.corpusSize).toBeGreaterThanOrEqual(500);
-      expect(live.cvRSquared).toBeGreaterThan(0.35);
-      if (live.version === 2) {
-        expect(live.transferCatalogSize).toBeGreaterThan(3000);
-        expect(live.cvRSquared).toBeGreaterThan(0.5);
-      }
-      const scored = scoreJointRecordCqr(makeFixtureRecord(), live);
-      expect(scored.cqrBgg).toBeGreaterThan(7.0);
-      expect(scored.cqrBgg).toBeLessThan(8.0);
+    expect(live).not.toBeNull();
+    if (!live) return;
+
+    expect(live.version).toBe(3);
+    expect(live.corpusSize).toBeGreaterThanOrEqual(1078);
+    expect(live.transferCatalogSize).toBeGreaterThan(4000);
+    expect(live.cvRSquared).toBeGreaterThan(0.53);
+
+    const goldenPath = path.resolve(
+      import.meta.dirname,
+      '../../../../../data/audience/bgg-cqr-golden-parity.json',
+    );
+    expect(fs.existsSync(goldenPath)).toBe(true);
+    const golden = JSON.parse(fs.readFileSync(goldenPath, 'utf8')) as {
+      readonly featureSpecHash: string;
+      readonly cases: ReadonlyArray<{
+        readonly caseId: string;
+        readonly key: string;
+        readonly axes: JointRecord['axes'];
+        readonly ai: JointRecord['ai'];
+        readonly audience: { lossAversion: number; teachMin?: number; playTimeMin?: number };
+        readonly avgN: number;
+        readonly isSurrogate: boolean;
+        readonly expected: ReturnType<typeof scoreJointRecordCqr>;
+      }>;
+    };
+    expect(golden.featureSpecHash).toBe(live.featureSpecHash);
+
+    for (const tc of golden.cases) {
+      const base = makeFixtureRecord({ avgN: tc.avgN, surrogate: tc.isSurrogate });
+      const rec: JointRecord = {
+        ...base,
+        key: tc.key,
+        axes: { ...tc.axes, rules_weight: tc.axes.rules_weight ?? 5 },
+        ai: { ...base.ai, ...tc.ai, avgN: tc.avgN },
+        audience: {
+          ...base.audience,
+          lossAversion: tc.audience.lossAversion,
+          teachMin: tc.audience.teachMin ?? base.audience.teachMin,
+          playTimeMin: tc.audience.playTimeMin ?? base.audience.playTimeMin,
+        },
+        bayes: undefined,
+      };
+      const actual = scoreJointRecordCqr(rec, live);
+      expect(actual.cqrBgg).toBe(tc.expected.cqrBgg);
+      expect(actual.cqr80).toEqual(tc.expected.cqr80);
+      expect(actual.cqr90).toEqual(tc.expected.cqr90);
+      expect(actual.probBgg750).toBe(tc.expected.probBgg750);
+      expect(actual.probBgg785).toBe(tc.expected.probBgg785);
     }
   });
 });

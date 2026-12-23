@@ -503,7 +503,7 @@ export function buildDialLadder(
 /** Computes exact non-dominated Pareto step frontier maximizing selected AI metric and audience lens. */
 export function computeParetoFrontier(
   records: readonly JointRecord[],
-  lens: AudienceLensKey = 'coalition',
+  lens: AudienceLensKey = 'cqrBgg',
   aiMode: AiMetricMode = 'eb246',
 ): readonly JointRecord[] {
   const xVal = (r: JointRecord) => aiMetricValue(r, aiMode);

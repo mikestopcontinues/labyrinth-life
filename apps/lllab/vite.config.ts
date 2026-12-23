@@ -33,10 +33,10 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
-    exclude: ['@labyrinth-life/ui'],
+    exclude: ['@labyrinth-life/ui', '@labyrinth-life/audience'],
   },
   ssr: {
-    noExternal: ['@labyrinth-life/ui'],
+    noExternal: ['@labyrinth-life/ui', '@labyrinth-life/audience'],
   },
   server: {
     port: 4174,

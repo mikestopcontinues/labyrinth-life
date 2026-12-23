@@ -112,6 +112,9 @@ export default defineConfig({
         files: [
           'src/utils/grid.ts',
           'src/utils/weighted.ts',
+          'packages/audience/src/axes.ts',
+          'packages/audience/src/features.ts',
+          'packages/audience/src/model.ts',
           'packages/engine/src/result.ts',
           'packages/ui/src/cardGeometry.ts',
           'packages/ui/src/cardTheme.ts',
@@ -125,7 +128,7 @@ export default defineConfig({
         },
       },
       {
-        files: ['src/**/*.ts', 'packages/engine/src/**/*.ts'],
+        files: ['src/**/*.ts', 'packages/audience/src/**/*.ts', 'packages/engine/src/**/*.ts'],
         rules: {
           'labyrinth/no-import-time-side-effects': 'error',
         },

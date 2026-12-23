@@ -40,6 +40,7 @@
     "deps:dedupe": "pnpm dedupe"
   },
   "dependencies": {
+    "@labyrinth-life/audience": "workspace:*",
     "@labyrinth-life/engine": "workspace:*",
     "@libsql/client": "0.15.0",
     "@svgdotjs/svg.js": "3.2.4",
@@ -64,6 +65,7 @@
     "drizzle-kit": "0.30.5",
     "drizzle-lab": "0.11.0",
     "everystate": "0.4.6",
+    "fast-check": "^5.0.1",
     "npm-check-updates": "17.1.15",
     "npm-run-all2": "7.0.2",
     "strip-ansi": "7.1.0",
