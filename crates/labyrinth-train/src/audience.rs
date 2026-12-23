@@ -77,6 +77,7 @@ pub struct GameDesignProfile {
     pub name: String,
     pub weight: f64,
     pub play_time_minutes: i32,
+    pub play_time_minutes_exact: f64,
     pub true_sweet_spot_max_players: usize,
     pub brisk_pacing: f64,
     pub living_spatial_map: f64,
@@ -134,6 +135,7 @@ pub struct RankedAudienceResult {
     pub teach_min: f64,
     pub weight: f64,
     pub play_time_min: i32,
+    pub play_time_min_exact: f64,
     pub sweet_max_p: usize,
     pub best_at: String,
     pub pareto_audience: bool,
@@ -541,10 +543,10 @@ pub fn translate_telemetry_to_design_profile(
     } else {
         slice_4p.avg_turns
     };
-    let play_time_minutes =
-        clamp_f64((weighted_turns * seconds_per_turn) / 60.0, 12.0, 120.0).round() as i32;
+    let play_time_minutes_exact = clamp_f64((weighted_turns * seconds_per_turn) / 60.0, 12.0, 120.0);
+    let play_time_minutes = play_time_minutes_exact.round() as i32;
     let brisk_pacing = clamp_f64(
-        1.0 - (f64::from(play_time_minutes) - 24.0).max(0.0) / 65.0 - 0.22 * dead_turn_excess,
+        1.0 - (play_time_minutes_exact - 24.0).max(0.0) / 65.0 - 0.22 * dead_turn_excess,
         0.0,
         1.0,
     );
@@ -831,6 +833,7 @@ pub fn translate_telemetry_to_design_profile(
         name: label.to_owned(),
         weight: round4(weight),
         play_time_minutes,
+        play_time_minutes_exact,
         true_sweet_spot_max_players: sweet_max,
         brisk_pacing: round4(brisk_pacing),
         living_spatial_map: round4(playmat_spatial_score),
@@ -1335,6 +1338,7 @@ pub fn evaluate_single_permutation(
         teach_min: diag.estimated_teach_minutes,
         weight: profile.weight,
         play_time_min: profile.play_time_minutes,
+        play_time_min_exact: profile.play_time_minutes_exact,
         sweet_max_p: profile.true_sweet_spot_max_players,
         best_at,
         pareto_audience: false,

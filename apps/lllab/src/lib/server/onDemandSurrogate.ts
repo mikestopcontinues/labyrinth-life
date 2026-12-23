@@ -1567,6 +1567,8 @@ export function scoreConfigOnDemand(
     clamp(predictModelMean(ctx.models.get(modelMapKey(0, metric)), audRow, fallback), lo, hi);
 
   const coalition = round3(aud('aud:coalition', 7.5, 3.0, 9.5));
+  const hasCqrSurr = ctx.models.has(modelMapKey(0, 'aud:cqrBgg'));
+  const primaryBgg = hasCqrSurr ? round3(aud('aud:cqrBgg', coalition, 3.0, 9.5)) : coalition;
   const coreBgg = round3(aud('aud:coreBgg', coalition, 3.0, 9.5));
   const addrBgg = round3(aud('aud:addrBgg', coalition, 3.0, 9.5));
   const buyerBgg = round3(aud('aud:buyerBgg', coalition, 3.0, 9.5));
@@ -1599,7 +1601,7 @@ export function scoreConfigOnDemand(
       if (okDrawsByP.get(p)![s] === 0) allOk = false;
     }
     const ai5 = sumAi / 5;
-    const bgg = clamp(coalition + sumBggDelta, 3.0, 9.5);
+    const bgg = clamp(primaryBgg + sumBggDelta, 3.0, 9.5);
     const bggNorm = clamp((bgg - 3.0) * 20, 0, 100);
     ai5Draws[s] = ai5;
     bggDraws[s] = bgg;
@@ -1621,7 +1623,7 @@ export function scoreConfigOnDemand(
   const c6 = cells[4]!;
   const eb246 = round2((c2.pm + c4.pm + c6.pm) / 3);
   const eb5 = round2(aiMean);
-  const bggNormBase = clamp((coalition - 3.0) * 20, 0, 100);
+  const bggNormBase = clamp((primaryBgg - 3.0) * 20, 0, 100);
   const jointScore = round2(0.55 * eb246 + 0.45 * bggNormBase);
   const jointScore5p = round2(jMean);
 
@@ -1668,6 +1670,7 @@ export function scoreConfigOnDemand(
     cells: [],
     audience: {
       coalition,
+      ...(hasCqrSurr ? { cqrBgg: primaryBgg } : {}),
       bggNorm100: round2(bggNormBase),
       coreBgg,
       addrBgg,

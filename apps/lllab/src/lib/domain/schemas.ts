@@ -92,7 +92,7 @@ export const PriorityRequestSchema = v.object({
   axes: AxesSchema,
   players: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
   target: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(50)),
-  minGames: v.pipe(v.number(), v.integer(), v.minValue(4), v.maxValue(180)),
+  minGames: v.pipe(v.number(), v.integer(), v.minValue(4), v.maxValue(360)),
   requestedAt: v.string(),
 });
 

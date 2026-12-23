@@ -766,7 +766,10 @@ export function fetchV9SqliteTunerNeighborhood(
 
   for (const row of rows) {
     foundKeys.add(row.key);
-    records.push(enrichRecordWithCqr(parseSummaryRow(row), cqrModel));
+    const parsed = parseSummaryRow(row);
+    records.push(
+      parsed.audience.cqrBgg !== undefined ? parsed : enrichRecordWithCqr(parsed, cqrModel),
+    );
     if (focusSet.has(row.key) && row.detail_json) {
       const det = parseDetailJson(row.key, row.detail_json);
       if (det) details[row.key] = attachTargetCurvesToDetail(det, curvesByKey.get(row.key), snap);

@@ -333,14 +333,24 @@ export function applyTargetOverrides(
   const curPm246 = (curPts[0]!.pm + curPts[2]!.pm + curPts[4]!.pm) / 3;
   const dAi246 = curPm246 - optPm246;
 
-  const dBgg = avg(curPts.map((pt, i) => pointBggDelta(pt) - pointBggDelta(optPts[i]!)));
+  // Each curve point's `bggDelta` (`g_p · Δx_p`) already carries its 1/5 player-count slice weight
+  // from Rust/on-demand CQR gradients, so total BGG shift across 2P..6P is the SUM (not average).
+  const dBgg = curPts.reduce(
+    (acc, pt, i) => acc + (pointBggDelta(pt) - pointBggDelta(optPts[i]!)),
+    0,
+  );
 
   const nextEb5 = round2(clamp(baseAi5 + dAi5, 0, 100));
   const nextEb246 = round2(clamp(record.ai.eb246 + dAi246, 0, 100));
   const nextRaw = round2(clamp(record.ai.raw + dAi5, 0, 100));
 
   const nextCoalition = round3(clamp(record.audience.coalition + dBgg, 3.0, 9.5));
-  const nextBggNorm = round2(clamp((nextCoalition - 3.0) * 20, 0, 100));
+  const nextCqrBgg =
+    record.audience.cqrBgg !== undefined
+      ? round3(clamp(record.audience.cqrBgg + dBgg, 3.0, 9.5))
+      : undefined;
+  const nextPrimaryBgg = nextCqrBgg ?? nextCoalition;
+  const nextBggNorm = round2(clamp((nextPrimaryBgg - 3.0) * 20, 0, 100));
   const nextJointScore = round2(0.55 * nextEb246 + 0.45 * nextBggNorm);
   const nextJoint5p = round2(0.55 * nextEb5 + 0.45 * nextBggNorm);
   const baseJoint5p = record.jointScore5p ?? record.jointScore;
@@ -396,9 +406,7 @@ export function applyTargetOverrides(
       strategy24p: round3(clamp(record.audience.strategy24p + dBgg, 3.0, 9.5)),
       social46p: round3(clamp(record.audience.social46p + dBgg, 3.0, 9.5)),
       playTimeMin: Math.max(10, Math.round(record.audience.playTimeMin * turnScale)),
-      ...(record.audience.cqrBgg !== undefined
-        ? { cqrBgg: round3(clamp(record.audience.cqrBgg + dBgg, 3.0, 9.5)) }
-        : {}),
+      ...(nextCqrBgg !== undefined ? { cqrBgg: nextCqrBgg } : {}),
       ...(record.audience.cqr80 !== undefined
         ? {
             cqr80: [

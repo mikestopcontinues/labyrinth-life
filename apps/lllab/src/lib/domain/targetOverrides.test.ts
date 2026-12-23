@@ -170,13 +170,17 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(unchanged.isOverridden).toBe(false);
     expect(unchanged.record).toBe(rec);
 
-    // Override 2P from 24 -> 22: pm drops by 5 on 1/5 counts => -1.0 AI5; bggDelta drops 0.10/5 => -0.02 BGG
+    // Override 2P from 24 -> 22: pm drops by 5 on 1/5 counts => -1.0 AI5; bggDelta is already
+    // 1/5-weighted per player count so moving 2P from +0.05 to -0.05 shifts total BGG by -0.10.
+    // `bggNorm100` must anchor to `cqrBgg` (7.45 -> 7.35 => 87.00), NOT legacy `coalition`!
     const applied = applyTargetOverrides(rec, detail, { 2: 22 });
     expect(applied.isOverridden).toBe(true);
     expect(applied.activeTargets).toEqual([22, 20, 18, 16, 15]);
     expect(applied.record.ai.eb5).toBeCloseTo(84.0, 2);
-    expect(applied.record.audience.coalition).toBeCloseTo(7.68, 3);
-    expect(applied.record.audience.cqrBgg).toBeCloseTo(7.43, 3);
+    expect(applied.record.audience.coalition).toBeCloseTo(7.6, 3);
+    expect(applied.record.audience.cqrBgg).toBeCloseTo(7.35, 3);
+    expect(applied.record.audience.bggNorm100).toBeCloseTo(87.0, 2);
+    expect(applied.record.jointScore5p).toBeCloseTo(0.55 * 84.0 + 0.45 * 87.0, 2);
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);
     expect(semanticPriorityCellKey(rec.axes, 2, 22)).toBe(

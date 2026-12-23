@@ -27,8 +27,8 @@ use crate::bayes_surrogate::{
     eval_feature_sparse_from_base, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
     fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
     pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact,
-    quad_form_sparse, quantile, sampling_se_for_metric, score_cell_ai, semantic_cell_key,
-    sherman_morrison_update, solve_monotonic_targets,
+    quad_form_sparse, quantile, resolve_auto_targets, sampling_se_for_metric, score_cell_ai,
+    semantic_cell_key, sherman_morrison_update, solve_monotonic_targets,
 };
 use crate::bayes_worker::{
     BayesTaskInput, BayesWorkerEngine, CellOutput, PendingBayesBatch, block_size_for_players,
@@ -373,6 +373,10 @@ struct SnapshotPlan {
     /// D-optimal equalization (`x^T Cov_eff x / cost_p`).
     d_opt_cov: Vec<f64>,
     d_opt_dim: usize,
+    /// Per-player-count turns surrogate weights (`beta`) so Lazy D-optimal scouting selects each
+    /// unmeasured config's own rule-aware target (`turns_hat ~= 46`) instead of fixed canonical `[24,20,18,16,15]`.
+    turns_beta_by_p: [Vec<f64>; 5],
+    turns_n_obs: usize,
     has_any_eligible: bool,
 }
 
@@ -744,10 +748,10 @@ fn eval_bgg_from_anchor_metrics(
         let aud_in = CqrAudienceSummaryInput {
             loss_aversion: aud.loss_aversion,
             teach_min: Some(aud.teach_min),
-            play_time_min: Some(f64::from(aud.play_time_min)),
+            play_time_min: Some(aud.play_time_min_exact),
         };
         if let Ok(res) = evaluate_cqr_ruleset(model, &cfg.axes, &ai_in, &aud_in, None) {
-            return res.cqr_bgg;
+            return res.raw_mean_bgg;
         }
     }
     aud.coalition
@@ -1042,7 +1046,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     }
 
     let cqr_model = discover_and_load_cqr_model(&cfg.cohorts_path)?;
-    let bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref());
+    let mut bgg_grad_by_p = compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref());
+    let initial_grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
 
     let maybe_reload = |sweep_cfg: &mut SweepConfig,
                         sweep_mtime: &mut Option<SystemTime>,
@@ -2723,14 +2728,21 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 }
 
                 let ai246 = (cells[0].pm_mean + cells[2].pm_mean + cells[4].pm_mean) / 3.0;
+                let avg_n = ((n_sum as f64) / 5.0).round() as i32;
                 let primary_bgg = primary_bgg_by_ci[s.ci];
-                let cqr_opt = cqr_by_ci[s.ci];
+                let cqr_opt = cqr_by_ci[s.ci].map(|cq| {
+                    cq.with_uncertainty(CqrUncertaintyOptions {
+                        is_surrogate: !s.rule_has_wal_games || avg_n == 0,
+                        avg_n: Some(f64::from(avg_n)),
+                        surrogate_bgg_ci90: Some(s.bgg_ci90),
+                        include_bridge_epistemic_sd: true,
+                    })
+                });
                 let bgg_norm = cqr_opt.map_or_else(
                     || ((primary_bgg - 3.0) * 20.0).clamp(0.0, 100.0),
                     |cq| cq.bgg_norm_100,
                 );
                 let joint246 = 0.55 * ai246 + 0.45 * bgg_norm;
-                let avg_n = ((n_sum as f64) / 5.0).round() as i32;
                 let loss_pct = round_n((ls_sum / 5.0) * 100.0, 10.0);
                 let ded = round_n(ded_sum / 5.0, 100.0);
                 let teach_min = round_n(aud.teach_min, 100.0);
@@ -3159,6 +3171,11 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
         }
 
+        let turns_fits = &hier_results[MetricId::Turns.index()].per_p_fits;
+        let turns_beta_by_p: [Vec<f64>; 5] =
+            std::array::from_fn(|pi| turns_fits[pi].beta.clone());
+        let turns_n_obs = turns_fits.iter().map(|f| f.n_obs).min().unwrap_or(0);
+
         let plan_out = SnapshotPlan {
             is_lazy_mode,
             feature_plan: fp_owned,
@@ -3171,6 +3188,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             measured_keys_by_board,
             d_opt_cov,
             d_opt_dim,
+            turns_beta_by_p,
+            turns_n_obs,
             has_any_eligible,
         };
         Ok((
@@ -3315,6 +3334,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         return;
                     }
                 };
+                let mut last_grad_key = initial_grad_key;
                 while let Ok(cmd) = pub_rx.recv() {
                     match cmd {
                         PubCmd::Shutdown => break,
@@ -3333,6 +3353,15 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                 last_batch_summary,
                                 last_config_warning,
                             } = *req;
+                            let grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
+                            if grad_key != last_grad_key {
+                                bgg_grad_by_p = compute_bgg_gradients(
+                                    &space,
+                                    &cohort_deck,
+                                    cqr_model.as_deref(),
+                                );
+                                last_grad_key = grad_key;
+                            }
                             for c in delta_cells {
                                 record_cell(&mut measured_bg, c);
                             }
@@ -3443,9 +3472,23 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &mut last_config_warning,
         ) {
             if publish_in_flight {
-                let _ = plan_rx
-                    .recv()
-                    .map_err(|_| anyhow!("publisher thread dropped plan during reload"))??;
+                match plan_rx.recv() {
+                    Ok(Ok(_)) => {
+                        in_flight_pub_deltas.clear();
+                        pending_scout_refresh.clear();
+                        newly_measured_rule_keys.clear();
+                    }
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[rust-bayes-explore] WARNING: background publish failed during reload ({err}); retaining {} deltas for next retry",
+                            in_flight_pub_deltas.len()
+                        );
+                        let mut restored = std::mem::take(&mut in_flight_pub_deltas);
+                        restored.append(&mut pending_pub_deltas);
+                        pending_pub_deltas = restored;
+                    }
+                    Err(_) => return Err(anyhow!("publisher thread dropped plan during reload")),
+                }
                 publish_in_flight = false;
             }
             last_batch_summary = format!(
@@ -3478,9 +3521,23 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             has_pending_priority_requests(&priority_requests_path, &measured, sweep_cfg.sampler.max_cell_n);
         if !plan.has_any_eligible && !has_priority && in_flight.is_empty() {
             if publish_in_flight {
-                let _ = plan_rx
-                    .recv()
-                    .map_err(|_| anyhow!("publisher thread dropped plan on complete"))??;
+                match plan_rx.recv() {
+                    Ok(Ok(_)) => {
+                        in_flight_pub_deltas.clear();
+                        pending_scout_refresh.clear();
+                        newly_measured_rule_keys.clear();
+                    }
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[rust-bayes-explore] WARNING: background publish failed on complete ({err}); retaining {} deltas for final publish",
+                            in_flight_pub_deltas.len()
+                        );
+                        let mut restored = std::mem::take(&mut in_flight_pub_deltas);
+                        restored.append(&mut pending_pub_deltas);
+                        pending_pub_deltas = restored;
+                    }
+                    Err(_) => return Err(anyhow!("publisher thread dropped plan on complete")),
+                }
                 publish_in_flight = false;
             }
             pub_tx
@@ -3589,7 +3646,12 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             }
             eprintln!("[rust-bayes-explore] {}", built.summary);
             let pending = match eng.submit_batch(next_submit_id, &built.tasks) {
-                Ok(p) => p,
+                Ok(p) => {
+                    for t in &built.tasks {
+                        newly_measured_rule_keys.insert(rule_only_key(&t.axes));
+                    }
+                    p
+                }
                 Err(resp) => {
                     return Err(anyhow!(
                         "batch #{next_submit_id} submit failed: {}",
@@ -3642,6 +3704,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             eprintln!("[rust-bayes-explore] [pipelined] {}", built_next.summary);
             match eng.submit_batch(next_submit_id, &built_next.tasks) {
                 Ok(pending_next) => {
+                    for t in &built_next.tasks {
+                        newly_measured_rule_keys.insert(rule_only_key(&t.axes));
+                    }
                     in_flight.push_back(InFlightBatch {
                         batch_id: next_submit_id,
                         summary: built_next.summary,
@@ -4112,11 +4177,43 @@ fn build_batch_from_plan(
                             continue;
                         }
                         let cand_p = sample_p(&mut rng);
-                        // Scout each unmeasured config at its OWN rule-aware auto-target (clamped into
-                        // `[target_min, target_max]`), rather than forcing slow configs onto the #1
-                        // board leader's high velocity `T*`!
-                        let cand_t = cand_cfg.targets_by_p[cand_p]
-                            .clamp(space.target_range.min, space.target_range.max);
+                        // Scout each unmeasured config at its OWN rule-aware turns~=46 target (from
+                        // the fitted turns surrogate, falling back to rule-aware auto-targets on cold
+                        // start) so D-optimal scouting exercises non-zero `z_p` & `Rule x z_p` slopes
+                        // and avoids pruning slow/fast rules at an inappropriate canonical target.
+                        let cand_t = if plan.turns_n_obs >= 12
+                            && plan.turns_beta_by_p[cand_p - 2].len() == plan.feature_plan.dim
+                        {
+                            let base = precompute_rule_base(&plan.feature_plan, &cand_cfg.axes);
+                            let beta = &plan.turns_beta_by_p[cand_p - 2];
+                            let mut best_t = space.target_range.min;
+                            let mut best_err = f64::INFINITY;
+                            for t in space.target_range.min..=space.target_range.max {
+                                let r_t = eval_feature_sparse_from_base(
+                                    &plan.feature_plan,
+                                    &base,
+                                    cand_p,
+                                    t,
+                                );
+                                let mut pred_turns = 0.0_f64;
+                                for (&idx, &val) in r_t.idx.iter().zip(r_t.val.iter()) {
+                                    pred_turns += beta[usize::from(idx)] * val;
+                                }
+                                let err = (pred_turns - 46.0).abs();
+                                if err < best_err {
+                                    best_err = err;
+                                    best_t = t;
+                                }
+                            }
+                            best_t
+                        } else {
+                            resolve_auto_targets(
+                                &cand_cfg.axes.turn_order,
+                                &cand_cfg.axes.hazards,
+                                4,
+                            )[cand_p]
+                            .clamp(space.target_range.min, space.target_range.max)
+                        };
                         let lev = if d_opt_dim > 0 && cov_eff.len() == d_opt_dim * d_opt_dim {
                             let r = eval_feature_sparse_for_cell(
                                 &plan.feature_plan,
@@ -4519,6 +4616,8 @@ mod tests {
             measured_keys_by_board: HashMap::from([(BoardId::Open, HashSet::new())]),
             d_opt_cov,
             d_opt_dim: dim,
+            turns_beta_by_p: std::array::from_fn(|_| Vec::new()),
+            turns_n_obs: 0,
             has_any_eligible: true,
         };
 

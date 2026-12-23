@@ -488,8 +488,8 @@ impl CellUncertaintySummary {
             voids_se: var.sym_voids.se(),
             sd_count: acc.sym.sd_sum.round() as u32,
             draw_count: acc.sym.draw_sum.round() as u32,
-            sd_or_draw_count: if acc.sym.sd_or_draw_sum > 0.0
-                || (acc.sym.sd_sum == 0.0 && acc.sym.draw_sum == 0.0)
+            sd_or_draw_count: if (acc.sym.sd_sum == 0.0 && acc.sym.draw_sum == 0.0)
+                || acc.sym.sd_or_draw_sum + 0.5 >= acc.sym.sd_sum.max(acc.sym.draw_sum)
             {
                 Some(acc.sym.sd_or_draw_sum.round() as u32)
             } else {
@@ -787,28 +787,56 @@ impl CanonicalCellKey {
     }
 }
 
+fn cell_total_games_rank(cell: &BayesCellState) -> (usize, usize) {
+    (
+        cell.acc.sym.games
+            + cell.acc.ec.as_ref().map_or(0, |e| e.games)
+            + cell.acc.cp.as_ref().map_or(0, |c| c.games),
+        cell.var.pol0_by_deal.len(),
+    )
+}
+
+fn backfill_legacy_sd_or_draw(state: &mut BayesWorkerState) -> usize {
+    let mut fixed = 0usize;
+    for cell in state.cells.values_mut() {
+        let sym = &mut cell.acc.sym;
+        let min_union = sym.sd_sum.max(sym.draw_sum);
+        if min_union > 0.0 && sym.sd_or_draw_sum + 0.5 < min_union {
+            sym.sd_or_draw_sum = (sym.sd_sum + sym.draw_sum).min(sym.games as f32);
+            fixed += 1;
+        }
+    }
+    fixed
+}
+
 fn deduplicate_canonical_cells(state: &mut BayesWorkerState) -> usize {
+    // Keep the richer duplicate rather than summing overlapping CRN deal prefixes (`0..min(n1, n2)`),
+    // which would otherwise double-count identical deterministic CRN games as independent samples.
     let mut by_canonical: HashMap<CanonicalCellKey, String> =
         HashMap::with_capacity(state.cells.len());
-    let mut merges: Vec<(String, String)> = Vec::new();
+    let mut drop_keys: Vec<String> = Vec::new();
     for (key, cell) in &state.cells {
         let ck = CanonicalCellKey::from_cell(cell);
-        if let Some(primary) = by_canonical.get(&ck) {
-            merges.push((primary.clone(), key.clone()));
+        if let Some(prev_key) = by_canonical.get(&ck) {
+            let prev_rank = state
+                .cells
+                .get(prev_key)
+                .map_or((0, 0), cell_total_games_rank);
+            if cell_total_games_rank(cell) > prev_rank {
+                drop_keys.push(prev_key.clone());
+                by_canonical.insert(ck, key.clone());
+            } else {
+                drop_keys.push(key.clone());
+            }
         } else {
             by_canonical.insert(ck, key.clone());
         }
     }
-    let merged_count = merges.len();
-    for (primary_key, dup_key) in merges {
-        if let Some(dup_cell) = state.cells.remove(&dup_key)
-            && let Some(primary) = state.cells.get_mut(&primary_key)
-        {
-            primary.acc.merge_from(&dup_cell.acc);
-            primary.var.merge_from(&dup_cell.var);
-        }
+    let dropped = drop_keys.len();
+    for k in drop_keys {
+        let _ = state.cells.remove(&k);
     }
-    merged_count
+    dropped
 }
 
 fn load_worker_state(
@@ -879,10 +907,16 @@ fn load_worker_state(
             let _ = f.sync_data();
         }
         if replayed > 0 && compact_replayed_wal {
-            let merged_dups = deduplicate_canonical_cells(&mut state);
-            if merged_dups > 0 {
+            let dropped_dups = deduplicate_canonical_cells(&mut state);
+            if dropped_dups > 0 {
                 eprintln!(
-                    "[bayes-worker] merged {merged_dups} duplicate legacy cell keys into canonical cells"
+                    "[bayes-worker] deduplicated {dropped_dups} duplicate legacy cell keys (kept richer CRN prefix)"
+                );
+            }
+            let backfilled = backfill_legacy_sd_or_draw(&mut state);
+            if backfilled > 0 {
+                eprintln!(
+                    "[bayes-worker] backfilled sd_or_draw_sum on {backfilled} legacy sidecar/WAL cells"
                 );
             }
             eprintln!(
@@ -895,9 +929,11 @@ fn load_worker_state(
             }
         } else {
             let _ = deduplicate_canonical_cells(&mut state);
+            let _ = backfill_legacy_sd_or_draw(&mut state);
         }
     } else {
         let _ = deduplicate_canonical_cells(&mut state);
+        let _ = backfill_legacy_sd_or_draw(&mut state);
     }
     state
 }
@@ -2144,12 +2180,54 @@ mod tests {
         assert_eq!(
             recovered.cells.len(),
             1,
-            "canonically identical legacy keys must merge rather than split/overwrite"
+            "canonically identical legacy keys must deduplicate rather than double-count CRN deals"
         );
-        let merged = recovered.cells.values().next().expect("merged cell");
-        assert_eq!(merged.acc.sym.games, 20);
-        assert_eq!(merged.var.sym_turns.count, 3);
+        let kept = recovered.cells.values().next().expect("kept cell");
+        assert_eq!(kept.acc.sym.games, 12);
+        assert_eq!(kept.var.sym_turns.count, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_sd_or_draw_backfill_prevents_partial_undercount_after_incremental_batch() {
+        let mut state = BayesWorkerState::default();
+        let mut cell = BayesCellState {
+            id: "v10-legacy-sd".to_owned(),
+            label: "legacy-sd".to_owned(),
+            axes: V7Axes::default(),
+            acc: RawCellAccumulator::new("v10-legacy-sd".to_owned(), 4, 24),
+            var: CellVarStats::default(),
+        };
+        cell.acc.sym.games = 24;
+        cell.acc.sym.sd_sum = 5.0;
+        cell.acc.sym.draw_sum = 2.0;
+        cell.acc.sym.sd_or_draw_sum = 0.0; // legacy pre-Wave-1 sidecar
+        // Even BEFORE backfill, a partial increment (e.g., 1 new SD) must NOT collapse to Some(1)
+        let mut partial_cell = cell.clone();
+        partial_cell.acc.sym.games += 12;
+        partial_cell.acc.sym.sd_sum += 1.0;
+        partial_cell.acc.sym.sd_or_draw_sum += 1.0;
+        let unc_partial = CellUncertaintySummary::from_cell(
+            "k1".to_owned(),
+            &partial_cell.acc,
+            &partial_cell.var,
+        );
+        assert_eq!(
+            unc_partial.sd_or_draw_count, None,
+            "partial sd_or_draw_sum < max(sd_sum, draw_sum) must fall back to None"
+        );
+
+        state.cells.insert("k1".to_owned(), cell);
+        let fixed = backfill_legacy_sd_or_draw(&mut state);
+        assert_eq!(fixed, 1);
+        let c = state.cells.get_mut("k1").expect("cell");
+        assert!((c.acc.sym.sd_or_draw_sum - 7.0).abs() < 1e-6);
+        // After an incremental batch with 1 new SD, union count preserves historical 7 + 1 = 8!
+        c.acc.sym.games += 12;
+        c.acc.sym.sd_sum += 1.0;
+        c.acc.sym.sd_or_draw_sum += 1.0;
+        let unc = CellUncertaintySummary::from_cell("k1".to_owned(), &c.acc, &c.var);
+        assert_eq!(unc.sd_or_draw_count, Some(8));
     }
 
     #[test]
