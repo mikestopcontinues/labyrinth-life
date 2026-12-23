@@ -364,9 +364,20 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
   const { consoleErrors, pageErrors } = trackErrors(page);
   const sentSinglePayloads: Record<string, unknown>[] = [];
   const sentBatchPayloads: Record<string, unknown>[][] = [];
+  const mockQueuedRequests: Record<string, unknown>[] = [];
+  const solidJsonHeaders = { 'X-Server-Function-Format': 'json' };
 
   await page.route('**/_server/**', async (route) => {
     const url = route.request().url();
+    if (url.includes('fetchPriorityRequests-')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: solidJsonHeaders,
+        body: JSON.stringify(mockQueuedRequests),
+      });
+      return;
+    }
     if (url.includes('submitPriorityTargetRequests-')) {
       const parsed: unknown = JSON.parse(route.request().postData() ?? '[]');
       const rawItems = Array.isArray(parsed) && Array.isArray(parsed[0]) ? parsed[0] : [];
@@ -380,14 +391,16 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
         minGames: item['minGames'] ?? 16,
         requestedAt: new Date().toISOString(),
       }));
+      mockQueuedRequests.push(...requests);
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
+        headers: solidJsonHeaders,
         body: JSON.stringify({
           requests,
           addedCount: requests.length,
           deduplicatedCount: 0,
-          pendingCount: requests.length + sentSinglePayloads.length,
+          pendingCount: mockQueuedRequests.length,
         }),
       });
       return;
@@ -397,20 +410,23 @@ test('Test on GPU buttons queue single and batch v10 targets with live feedback 
       const first: unknown = Array.isArray(parsed) ? parsed[0] : null;
       const item = isJsonRecord(first) ? first : {};
       sentSinglePayloads.push(item);
+      const reqObj = {
+        id: `e2e-single-${sentSinglePayloads.length}`,
+        axes: item['axes'],
+        players: item['players'],
+        target: item['target'],
+        minGames: item['minGames'] ?? 16,
+        requestedAt: new Date().toISOString(),
+      };
+      mockQueuedRequests.push(reqObj);
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
+        headers: solidJsonHeaders,
         body: JSON.stringify({
-          request: {
-            id: `e2e-single-${sentSinglePayloads.length}`,
-            axes: item['axes'],
-            players: item['players'],
-            target: item['target'],
-            minGames: item['minGames'] ?? 16,
-            requestedAt: new Date().toISOString(),
-          },
+          request: reqObj,
           deduplicated: false,
-          pendingCount: sentSinglePayloads.length,
+          pendingCount: mockQueuedRequests.length,
         }),
       });
       return;
