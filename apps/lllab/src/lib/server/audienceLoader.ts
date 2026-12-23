@@ -1,6 +1,11 @@
 import 'server-only';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isRecord } from '~/lib/domain/narrow';
 import { getAudienceDataDir, getDataDir, readCachedJson, safeResolve } from './dataRoot';
+
+const serverDir = path.dirname(fileURLToPath(import.meta.url));
+const repoTrackedAudienceDir = path.resolve(serverDir, '../../../../../data/audience');
 
 function asRecord(raw: unknown): Record<string, unknown> {
   return isRecord(raw) ? { ...raw } : {};
@@ -201,6 +206,11 @@ async function loadAudienceFile(filename: string): Promise<{
   source: 'drop' | 'sims-worktree';
   mtimeIso: string;
 } | null> {
+  const repoPath = safeResolve(repoTrackedAudienceDir, filename);
+  if (repoPath) {
+    const repoHit = await readCachedJson(repoPath, asRecord);
+    if (repoHit) return { data: repoHit.data, source: 'drop', mtimeIso: repoHit.mtimeIso };
+  }
   const dropCandidates = [`audience/${filename}`, filename]
     .map((rel) => safeResolve(getDataDir(), rel))
     .filter((p): p is string => p !== null);
@@ -217,7 +227,7 @@ async function loadAudienceFile(filename: string): Promise<{
   return null;
 }
 
-function projectRulesCalibration(
+export function projectRulesCalibration(
   confidenceRaw: Record<string, unknown> | null,
   cohortsRaw: Record<string, unknown> | null,
   categoryRaw: Record<string, unknown> | null,
@@ -247,7 +257,7 @@ function projectRulesCalibration(
         ])
       : null;
 
-  const groupedCvBenchmarks =
+  const groupedCvBenchmarksRaw =
     stage1 && Array.isArray(stage1.groupedCvBenchmarks)
       ? stage1.groupedCvBenchmarks
           .filter(isRecord)
@@ -265,6 +275,23 @@ function projectRulesCalibration(
             ]),
           )
       : [];
+  const oracleBench =
+    stage1 && isRecord(stage1.postLaunchReviewResidualOracle)
+      ? pickFields(stage1.postLaunchReviewResidualOracle, [
+          'modelId',
+          'description',
+          'nGames',
+          'pearsonR',
+          'spearmanRho',
+          'rSquared',
+          'mae',
+          'rmse',
+          'pairwiseAccuracyPct',
+        ])
+      : null;
+  const groupedCvBenchmarks = oracleBench
+    ? [...groupedCvBenchmarksRaw, oracleBench]
+    : groupedCvBenchmarksRaw;
 
   const conformalCoverageAudit =
     stage1 && Array.isArray(stage1.conformalCoverageAudit)
@@ -276,8 +303,12 @@ function projectRulesCalibration(
               'conditioningBasis',
               'nGames',
               'target80CoveragePct',
+              'lower10MissPct',
+              'upper90MissPct',
               'mean80WidthPts',
               'target90CoveragePct',
+              'lower05MissPct',
+              'upper95MissPct',
               'mean90WidthPts',
             ]),
           )

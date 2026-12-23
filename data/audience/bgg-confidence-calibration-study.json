@@ -1,0 +1,349 @@
+{
+  "studyId": "bgg-confidence-conformal-study-v3",
+  "version": 3,
+  "featureSpecHash": "9f1a4da6b18e7f5c",
+  "generatedAt": "2026-12-23T20:13:12.747Z",
+  "elapsedMs": 134167,
+  "stage1Calibration": {
+    "corpusSummary": {
+      "totalCatalogRows": 5864,
+      "transferCatalogGames": 4373,
+      "calibrationGamesSelected": 1213,
+      "targetGamesWithEmpiricalComments": 1087,
+      "clusteredLongitudinalUsers": 96841,
+      "standaloneCompetitiveGames": 1004,
+      "distinctFranchises": 1014,
+      "actualMedian": 6.8705,
+      "actualP90": 7.491,
+      "actualP98": 7.8547,
+      "standaloneInteractiveTop10": [
+        {
+          "id": 266164,
+          "name": "Babylonia",
+          "year": 2019,
+          "weight": 2.3617,
+          "minutes": 60,
+          "actualBgg": 7.6542,
+          "voterStddev": 1.2278,
+          "outOfFoldPredBgg": 7.2163
+        },
+        {
+          "id": 268201,
+          "name": "Dice Throne",
+          "year": 2018,
+          "weight": 2.1212,
+          "minutes": 40,
+          "actualBgg": 7.6519,
+          "voterStddev": 1.5774,
+          "outOfFoldPredBgg": 6.6413
+        },
+        {
+          "id": 262712,
+          "name": "Res Arcana",
+          "year": 2019,
+          "weight": 2.6391,
+          "minutes": 60,
+          "actualBgg": 7.6358,
+          "voterStddev": 1.3675,
+          "outOfFoldPredBgg": 7.9495
+        },
+        {
+          "id": 36218,
+          "name": "Dominion",
+          "year": 2008,
+          "weight": 2.346,
+          "minutes": 30,
+          "actualBgg": 7.5981,
+          "voterStddev": 1.4162,
+          "outOfFoldPredBgg": 7.0314
+        },
+        {
+          "id": 254683,
+          "name": "Dodos Riding Dinos",
+          "year": 2021,
+          "weight": 1.6216,
+          "minutes": 20,
+          "actualBgg": 7.5884,
+          "voterStddev": 1.5803,
+          "outOfFoldPredBgg": 6.8691
+        },
+        {
+          "id": 277085,
+          "name": "Love Letter",
+          "year": 2019,
+          "weight": 1.1169,
+          "minutes": 20,
+          "actualBgg": 7.5176,
+          "voterStddev": 1.302,
+          "outOfFoldPredBgg": 6.8581
+        },
+        {
+          "id": 198994,
+          "name": "Hero Realms",
+          "year": 2016,
+          "weight": 1.8495,
+          "minutes": 20,
+          "actualBgg": 7.5102,
+          "voterStddev": 1.2377,
+          "outOfFoldPredBgg": 7.2299
+        },
+        {
+          "id": 188834,
+          "name": "Secret Hitler",
+          "year": 2016,
+          "weight": 1.7419,
+          "minutes": 45,
+          "actualBgg": 7.5015,
+          "voterStddev": 1.6098,
+          "outOfFoldPredBgg": 6.4704
+        },
+        {
+          "id": 356033,
+          "name": "Libertalia: Winds of Galecrest",
+          "year": 2022,
+          "weight": 2.1538,
+          "minutes": 60,
+          "actualBgg": 7.4707,
+          "voterStddev": 1.2664,
+          "outOfFoldPredBgg": 7.593
+        },
+        {
+          "id": 182134,
+          "name": "Evolution: Climate",
+          "year": 2016,
+          "weight": 2.7314,
+          "minutes": 60,
+          "actualBgg": 7.4706,
+          "voterStddev": 1.3087,
+          "outOfFoldPredBgg": 7.2651
+        }
+      ]
+    },
+    "groupedCvBenchmarks": [
+      {
+        "modelId": "M0_Null_GrandMean",
+        "description": "Fold training grand mean",
+        "nGames": 1213,
+        "pearsonR": -0.1195,
+        "spearmanRho": -0.1225,
+        "rSquared": -0.0176,
+        "mae": 0.4417,
+        "rmse": 0.5622,
+        "predMin": 6.8731,
+        "predMax": 6.9095,
+        "topTail765Bias": -0.9792,
+        "pairwiseAccuracyPct": 44.7933
+      },
+      {
+        "modelId": "M1_CQR_v3_SignConstrained_Ridge_NoHalo",
+        "description": "Sign-constrained Ridge across 4373 games + de-confounded 18-dim seat curve + fold-isolated ex-ante tags (no creator halo)",
+        "nGames": 1213,
+        "pearsonR": 0.7152,
+        "spearmanRho": 0.7189,
+        "rSquared": 0.5052,
+        "mae": 0.2977,
+        "rmse": 0.392,
+        "predMin": 5.1676,
+        "predMax": 8.1337,
+        "topTail765Bias": -0.4109,
+        "pairwiseAccuracyPct": 83.1014
+      },
+      {
+        "modelId": "M2_CQR_v3_SignConstrained_Ridge_With_LOFO_Halo",
+        "description": "M1 + zero-centered LOFO Designer/Publisher/Artist EB halo & early-honeymoon scarcity control",
+        "nGames": 1213,
+        "pearsonR": 0.7203,
+        "spearmanRho": 0.7233,
+        "rSquared": 0.5123,
+        "mae": 0.2958,
+        "rmse": 0.3892,
+        "predMin": 5.212,
+        "predMax": 8.1346,
+        "topTail765Bias": -0.4039,
+        "pairwiseAccuracyPct": 83.3417
+      },
+      {
+        "modelId": "M3_CQR_v3_Full_MonotoneGBDT_Stack",
+        "description": "Production CQR v3: Sign-constrained Ridge + 0.82 * 10-bag Monotone Flat Preorder GBDT + per-tail residual CQR",
+        "nGames": 1213,
+        "pearsonR": 0.7264,
+        "spearmanRho": 0.7275,
+        "rSquared": 0.5185,
+        "mae": 0.2928,
+        "rmse": 0.3867,
+        "predMin": 4.9008,
+        "predMax": 8.1764,
+        "topTail765Bias": -0.3861,
+        "pairwiseAccuracyPct": 83.5903
+      }
+    ],
+    "postLaunchReviewResidualOracle": {
+      "modelId": "Oracle_PostLaunch_Residual_Reviews",
+      "description": "Post-launch diagnostic ceiling adding sign-constrained empirical review aspect rates onto OOF CQR v3 residuals",
+      "nGames": 1213,
+      "pearsonR": 0.7251,
+      "spearmanRho": 0.7275,
+      "rSquared": 0.5154,
+      "mae": 0.2934,
+      "rmse": 0.3879,
+      "predMin": 5.1712,
+      "predMax": 8.1945,
+      "topTail765Bias": -0.3718,
+      "pairwiseAccuracyPct": 83.5536
+    },
+    "conformalCoverageAudit": [
+      {
+        "sliceId": "All_Calibration_Games",
+        "conditioningBasis": "Catalog OOF ex-ante features (before ruleset execution-bridge inflation)",
+        "nGames": 1213,
+        "target80CoveragePct": 83.1822,
+        "lower10MissPct": 8.6562,
+        "upper90MissPct": 8.1616,
+        "mean80WidthPts": 0.9323,
+        "target90CoveragePct": 91.014,
+        "lower05MissPct": 4.4518,
+        "upper95MissPct": 4.5342,
+        "mean90WidthPts": 1.2689
+      },
+      {
+        "sliceId": "Standalone_Competitive_Only",
+        "conditioningBasis": "Ex-ante standalone competitive filter (excluding co-op, sequel, LCG, meta-system)",
+        "nGames": 1004,
+        "target80CoveragePct": 83.5657,
+        "lower10MissPct": 8.9641,
+        "upper90MissPct": 7.4701,
+        "mean80WidthPts": 0.9282,
+        "target90CoveragePct": 91.9323,
+        "lower05MissPct": 4.2829,
+        "upper95MissPct": 3.7849,
+        "mean90WidthPts": 1.2608
+      },
+      {
+        "sliceId": "Predicted_Top_Decile_ExAnte",
+        "conditioningBasis": "Ex-ante OOF predicted top 15% games (valid covariate conditioning)",
+        "nGames": 170,
+        "target80CoveragePct": 82.3529,
+        "lower10MissPct": 10.5882,
+        "upper90MissPct": 7.0588,
+        "mean80WidthPts": 0.8944,
+        "target90CoveragePct": 92.3529,
+        "lower05MissPct": 3.5294,
+        "upper95MissPct": 4.1176,
+        "mean90WidthPts": 1.2055
+      },
+      {
+        "sliceId": "Outcome_Selected_Y_7.50_Plus",
+        "conditioningBasis": "Post-hoc outcome conditioning Y >= 7.50 (subject to positive-residual selection)",
+        "nGames": 121,
+        "target80CoveragePct": 64.4628,
+        "lower10MissPct": 0,
+        "upper90MissPct": 35.5372,
+        "mean80WidthPts": 0.9686,
+        "target90CoveragePct": 76.8595,
+        "lower05MissPct": 0,
+        "upper95MissPct": 23.1405,
+        "mean90WidthPts": 1.3288
+      }
+    ],
+    "withinGameReviewModel": {
+      "totalRatingsDemeaned": 1080452,
+      "totalSubstantiveComments": 177485,
+      "apDowntimeBeta": -0.3354,
+      "chaosRandomBeta": -0.5254,
+      "ruleClutterBeta": -0.3834,
+      "flatToothlessBeta": -0.7119,
+      "takeThatMeanBeta": -0.1201,
+      "visualPraiseBeta": 0.2879,
+      "agencyComboBeta": 0.0765,
+      "goodChaosFunBeta": 0.3755,
+      "baselineApRate": 0.063,
+      "baselineChaosRate": 0.0806,
+      "baselineClutterRate": 0.0459,
+      "baselineFlatRate": 0.0277,
+      "baselineMeanTakeThatRate": 0.1215
+    },
+    "reviewAspectCoefficients": [
+      {
+        "aspect": "ap_downtime",
+        "mentions": 2479,
+        "empiricalRate": 0.014,
+        "betaPts": -0.3354,
+        "stdErr": 0.0533,
+        "tStat": -6.2921
+      },
+      {
+        "aspect": "chaos_random",
+        "mentions": 3172,
+        "empiricalRate": 0.0179,
+        "betaPts": -0.5254,
+        "stdErr": 0.0508,
+        "tStat": -10.3382
+      },
+      {
+        "aspect": "rule_clutter",
+        "mentions": 1803,
+        "empiricalRate": 0.0102,
+        "betaPts": -0.3834,
+        "stdErr": 0.0575,
+        "tStat": -6.6667
+      },
+      {
+        "aspect": "flat_toothless",
+        "mentions": 1406,
+        "empiricalRate": 0.0079,
+        "betaPts": -0.7119,
+        "stdErr": 0.0711,
+        "tStat": -10.0195
+      },
+      {
+        "aspect": "take_that_mean",
+        "mentions": 4313,
+        "empiricalRate": 0.0243,
+        "betaPts": -0.1201,
+        "stdErr": 0.0397,
+        "tStat": -3.024
+      },
+      {
+        "aspect": "visual_praise",
+        "mentions": 4641,
+        "empiricalRate": 0.0261,
+        "betaPts": 0.2879,
+        "stdErr": 0.0193,
+        "tStat": 14.8816
+      },
+      {
+        "aspect": "agency_combo",
+        "mentions": 7562,
+        "empiricalRate": 0.0426,
+        "betaPts": 0.0765,
+        "stdErr": 0.0254,
+        "tStat": 3.0146
+      },
+      {
+        "aspect": "good_chaos_fun",
+        "mentions": 2352,
+        "empiricalRate": 0.0133,
+        "betaPts": 0.3755,
+        "stdErr": 0.0559,
+        "tStat": 6.7114
+      }
+    ]
+  },
+  "stage2ASensitivity": {
+    "measuredConfigsAudited": 4145,
+    "allMeasuredCqrRange": [
+      6.032,
+      7.361
+    ],
+    "passingMeasuredCqrRange": [
+      6.201,
+      7.361
+    ],
+    "rankStability": {
+      "legacyVsRecalibratedSpearmanRho": 0.8744,
+      "meanWorldToNominalSpearmanRho": 0.9976,
+      "minWorldToNominalSpearmanRho": 0.9945,
+      "legacyTop15OverlapWithRecalibratedTop15": 6
+    }
+  }
+}

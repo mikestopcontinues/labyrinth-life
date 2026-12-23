@@ -105,3 +105,16 @@ export {
   type SerializedRidgeWeights,
   type UncertaintyInflationOptions,
 } from './model';
+
+export {
+  BggConfidenceStudyV3Schema,
+  ComparableGameRowSchema,
+  CqrCorpusSummarySchema,
+  CqrCoverageSliceRowSchema,
+  CqrCvBenchmarkRowSchema,
+  CqrRankStabilitySchema,
+  ReviewAspectCoefficientRowSchema,
+  type BggConfidenceStudyV3,
+  type ComparableGameRow,
+  type CqrCorpusSummary,
+} from './study';

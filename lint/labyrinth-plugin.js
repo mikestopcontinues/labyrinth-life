@@ -48,10 +48,49 @@ const noImportTimeSideEffects = defineRule({
   },
 });
 
+const pureAudienceBoundary = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Enforce strict zero-I/O and acyclic DAG import boundary on @labyrinth-life/audience.',
+    },
+    messages: {
+      forbidden:
+        'Pure @labyrinth-life/audience module cannot import "{{source}}"; only relative package imports and "valibot" are permitted.',
+    },
+  },
+  create(context) {
+    const checkSource = (node) => {
+      if (!node || typeof node.value !== 'string') return;
+      const source = node.value;
+      const allowed =
+        source === 'valibot' ||
+        (source.startsWith('./') && !source.includes('..')) ||
+        (source.startsWith('../') && !source.includes('../../'));
+      if (!allowed) {
+        context.report({ node, messageId: 'forbidden', data: { source } });
+      }
+    };
+    return {
+      ImportDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportAllDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        checkSource(node.source);
+      },
+    };
+  },
+});
+
 export default definePlugin({
   meta: { name: 'labyrinth' },
   rules: {
     'no-throw-in-pure': noThrowInPure,
     'no-import-time-side-effects': noImportTimeSideEffects,
+    'pure-audience-boundary': pureAudienceBoundary,
   },
 });

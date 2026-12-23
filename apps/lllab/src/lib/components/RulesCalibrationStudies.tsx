@@ -77,11 +77,21 @@ export interface RulesCalibrationStudiesProps {
 const MODEL_SHORT_LABEL: Readonly<Record<string, string>> = {
   M0_Null_GrandMean: 'M0 · Grand Mean Baseline',
   M1_Legacy_HandTuned50: 'M1 · Legacy 50-Game Formula',
+  M1_CQR_v3_SignConstrained_Ridge_NoHalo: 'M1 · CQR v3 Sign-Constrained Ridge',
+  M2_CQR_v3_SignConstrained_Ridge_With_LOFO_Halo: 'M2 · CQR v3 Ridge + LOFO Creator Halo',
+  M3_CQR_v3_Full_MonotoneGBDT_Stack: 'M3 · CQR v3 Monotone GBDT Stack (Active)',
+  M3_CQR_v3_Full_FlatResidualGBDT_Stack: 'M3 · CQR v3 Flat Residual GBDT Stack',
+  Oracle_PostLaunch_Residual_Reviews: 'Oracle · Post-Launch Review Ceiling',
   M4_CQR_v2_Transfer_Taxonomy_Seat_Arrival_NoHalo: 'M4 · CQR v2 Transfer Ridge',
-  M6_CQR_v2_Full_ResidualGBDT_Stack: 'M6 · CQR v2 Residual GBDT Stack (Active)',
+  M6_CQR_v2_Full_ResidualGBDT_Stack: 'M6 · CQR v2 Residual GBDT Stack',
 };
 
 const FEATURED_MODEL_IDS = new Set(Object.keys(MODEL_SHORT_LABEL));
+const ACTIVE_PROD_MODEL_IDS = new Set([
+  'M3_CQR_v3_Full_MonotoneGBDT_Stack',
+  'M3_CQR_v3_Full_FlatResidualGBDT_Stack',
+  'M6_CQR_v2_Full_ResidualGBDT_Stack',
+]);
 
 const ROLE_LABELS: Readonly<Record<string, string>> = {
   core_target: 'Core target',
@@ -106,7 +116,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
   const benchmarks = createMemo(() => {
     const all = parseRecordArray<BenchmarkRow>(props.studies.groupedCvBenchmarks);
     const picked = all.filter((r) => FEATURED_MODEL_IDS.has(r.modelId));
-    return picked.length > 0 ? picked : all;
+    return picked.length >= 2 ? picked : all;
   });
 
   const allGamesCoverage = createMemo(() => {
@@ -162,8 +172,8 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
       <section class="plate">
         <PlateHeader
           number={plateA()}
-          title="Engine, Surrogate & BGG Audience Calibration (CQR v2)"
-          caption="Out-of-sample BGG market validation, within-game review effects, and 6-cohort table weights"
+          title="Engine, Surrogate & BGG Audience Calibration (CQR v3)"
+          caption="Hermetically grouped out-of-fold BGG validation, FWL within-game review effects, and 6-cohort table weights"
         />
 
         <div class={styles.body}>
@@ -184,7 +194,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
             </div>
 
             <div class={styles.kpi}>
-              <span class="eyebrow">CQR v2 Out-of-Fold Accuracy</span>
+              <span class="eyebrow">CQR v3 Out-of-Fold Accuracy</span>
               <strong class="mono">
                 {props.cqrSummary ? `r = ${props.cqrSummary.cvPearsonR.toFixed(3)}` : '—'}
               </strong>
@@ -253,7 +263,11 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
             <Show when={benchmarks().length > 0}>
               <div class={styles.subTable}>
                 <span class="eyebrow">
-                  Out-of-Sample Market Predictor Progression (1,078 games)
+                  Out-of-Sample Market Predictor Progression (
+                  {calibrationGames() !== null
+                    ? `${calibrationGames()!.toLocaleString()} games`
+                    : 'BGG corpus'}
+                  )
                 </span>
                 <div class={styles.tblScroll}>
                   <table class="ledger">
@@ -271,9 +285,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                         {(row) => (
                           <tr
                             class={
-                              row.modelId === 'M6_CQR_v2_Full_ResidualGBDT_Stack'
-                                ? 'is-selected'
-                                : undefined
+                              ACTIVE_PROD_MODEL_IDS.has(row.modelId) ? 'is-selected' : undefined
                             }
                           >
                             <td>{MODEL_SHORT_LABEL[row.modelId] ?? row.modelId}</td>
@@ -346,7 +358,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
           <PlateHeader
             number={plateB()}
             title="Interactive-Conflict Market Comparables (Top 10 Benchmarks)"
-            caption="Standalone competitive interactive games from the 1,078-game CQR v2 calibration corpus"
+            caption={`Standalone competitive interactive games from the ${calibrationGames() !== null ? `${calibrationGames()!.toLocaleString()}-game ` : ''}CQR v3 calibration corpus`}
           />
           <div class={styles.tblScrollPad}>
             <table class="ledger">

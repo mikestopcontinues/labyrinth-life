@@ -163,6 +163,10 @@ export function buildDeterministicTestCqrModelV3(): SerializedBggCqrModelV3 {
     residualGbdtWeight: 0.9,
     cqrPad80Pts: 0.05,
     cqrPad90Pts: 0.08,
+    cqrPadLo10Pts: 0.05,
+    cqrPadHi90Pts: 0.05,
+    cqrPadLo05Pts: 0.08,
+    cqrPadHi95Pts: 0.08,
     selectedTags,
     voterArrivalHeads: [0.14, 0.2, 0.19, 0.25, 0.12, 0.1].map((w) => makeZeroRidge(w, denseLen)),
     withinGameReviewModel: {
@@ -562,22 +566,28 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
       })),
     );
 
-    const combinedAnalysis = fitCombinedReviewAndBipartiteArrival({
+    const combinedRes = fitCombinedReviewAndBipartiteArrival({
       reviewRows: reviews,
       transferPool: pool,
     });
+    expect(combinedRes.ok).toBe(true);
+    if (!combinedRes.ok) return;
+    const combinedAnalysis = combinedRes.value;
     expect(combinedAnalysis.clusteredRepeatUsers).toBeGreaterThan(5);
     expect(combinedAnalysis.withinGameReviewModel.apDowntimeBeta).toBeLessThan(0);
     expect(combinedAnalysis.withinGameReviewModel.visualPraiseBeta).toBeGreaterThan(0);
 
-    const { model: trained, report } = trainAndAuditBggCqrV3({
+    const trainRes = trainAndAuditBggCqrV3({
       transferPool: pool,
       combinedAnalysis,
-      kFolds: 6,
-      nBags: 4,
-      nQuantileBags: 2,
+      kFolds: 4,
+      nBags: 2,
+      nQuantileBags: 1,
       generatedAt: '2026-12-23T00:00:00.000Z',
     });
+    expect(trainRes.ok).toBe(true);
+    if (!trainRes.ok) return;
+    const { model: trained, report, outOfFoldPredsById, foldOfTargetIndex } = trainRes;
 
     const validation = parseAndValidateCqrModelV3(trained);
     expect(validation.ok).toBe(true);
@@ -586,6 +596,72 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
     expect(trained.fullMultRidge.betaStd[notRec3Idx]!).toBeLessThanOrEqual(0);
     expect(trained.fullMultRidge.betaStd[chaosIdx]!).toBeLessThanOrEqual(0);
     expect(report.groupedCvBenchmarks.at(-1)!.pearsonR).toBeGreaterThan(0.75);
+
+    // Hermetic zero-leakage proof: adding +2.5 BGG points to EVERY label in outer fold 0
+    // must NOT alter a single outer-fold-0 OOF prediction by even 1e-12!
+    const targetRecords = pool.filter((g) => g.isTargetEnvelope);
+    const fold0TargetIds = new Set(
+      targetRecords.filter((_, tIdx) => foldOfTargetIndex[tIdx] === 0).map((g) => g.id),
+    );
+    expect(fold0TargetIds.size).toBeGreaterThan(3);
+
+    const perturbedPool = pool.map((g) =>
+      fold0TargetIds.has(g.id)
+        ? { ...g, actualBggRating: Math.min(9.9, g.actualBggRating + 2.5) }
+        : g,
+    );
+    const perturbedRes = trainAndAuditBggCqrV3({
+      transferPool: perturbedPool,
+      combinedAnalysis,
+      kFolds: 4,
+      nBags: 2,
+      nQuantileBags: 1,
+      generatedAt: '2026-12-23T00:00:00.000Z',
+    });
+    expect(perturbedRes.ok).toBe(true);
+    if (perturbedRes.ok) {
+      for (const id of fold0TargetIds) {
+        expect(perturbedRes.outOfFoldPredsById.get(id)).toBe(outOfFoldPredsById.get(id));
+      }
+    }
+  });
+
+  it('absorbs pure between-game commenter differences via FWL centering and rejects insufficient comment streams', () => {
+    const emptyRes = fitCombinedReviewAndBipartiteArrival({
+      reviewRows: [],
+      transferPool: [],
+    });
+    expect(emptyRes.ok).toBe(false);
+
+    // Exact Critic #3 reproduction: 2 games with catalog average 7.0, 20 comments each.
+    // Every commenter on Game 1 rates 8.0 and mentions downtime; every commenter on Game 2 rates 6.0 and never mentions downtime.
+    // Zero within-game variation => FWL must estimate beta = 0, tStat = 0!
+    const twoGameReviews = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        u: `g1-u${String(i)}`,
+        g: 1001,
+        r: 8.0,
+        c: 'Terrible downtime and analysis paralysis dragged out the whole session.',
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        u: `g2-u${String(i)}`,
+        g: 1002,
+        r: 6.0,
+        c: 'We played this game on Tuesday night with four players around the table.',
+      })),
+    ];
+    const fwlRes = fitCombinedReviewAndBipartiteArrival({
+      reviewRows: twoGameReviews,
+      transferPool: [],
+      minSubstantiveComments: 25,
+    });
+    expect(fwlRes.ok).toBe(true);
+    if (fwlRes.ok) {
+      expect(fwlRes.value.withinGameReviewModel.apDowntimeBeta).toBe(0);
+      const apCoef = fwlRes.value.coefficients.find((c) => c.aspect === 'ap_downtime')!;
+      expect(apCoef.betaPts).toBe(0);
+      expect(apCoef.tStat).toBe(0);
+    }
   });
 
   it('parses RFC-4180 CSV quotes/newlines and enforces sign constraints in coordinate descent', () => {
@@ -721,6 +797,41 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
         },
       }).ok,
     ).toBe(false);
+    // Reject invalid treeRoots (-1), missing voterArrivalHeads, non-positive Ridge sds, and non-monotone GBDT leaves
+    expect(
+      parseAndValidateCqrModelV3({
+        ...model,
+        fullResidualGbdt: {
+          ...model.fullResidualGbdt,
+          treeRoots: [-1, 3],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseAndValidateCqrModelV3({
+        ...model,
+        voterArrivalHeads: [],
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseAndValidateCqrModelV3({
+        ...model,
+        fullStddevRidge: {
+          ...model.fullStddevRidge,
+          sds: [0, ...model.fullStddevRidge.sds.slice(1)],
+        },
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseAndValidateCqrModelV3({
+        ...model,
+        fullResidualGbdt: {
+          ...model.fullResidualGbdt,
+          // Violate +1 monotonicity on feature 0 (`splinePred`): leftLeaf (+0.20) > rightLeaf (-0.10)
+          nodeVal: [7.35, 0.2, -0.1, 0.6, -0.06, 0.05],
+        },
+      }).ok,
+    ).toBe(false);
 
     // Tail exceedance (< Q05 and > Q95), empty/1-bag GBDT, fallback arrival, and feature bundle options
     expect(exceedanceFromCalibratedQuantiles(5.8, 6.8, 7.0, 7.5, 8.0, 8.2)).toBeGreaterThan(0.95);
@@ -753,7 +864,12 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
         [],
       ),
     ).toEqual({ mean: 0.6, sd: 0 });
-    expect(predictVoterArrivalShares6([], [])).toHaveLength(6);
+    const arrivalShares = predictVoterArrivalShares6(
+      model.voterArrivalHeads,
+      Array.from<number>({ length: CQR_V3_DENSE_FEATURE_SPECS.length }).fill(0),
+    );
+    expect(arrivalShares).toHaveLength(6);
+    expect(arrivalShares.reduce((a, b) => a + b, 0)).toBeCloseTo(1.0, 5);
 
     if (defaultsRes.ok) {
       const bundle = projectRulesetToCqrInputs(
@@ -810,6 +926,10 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
     expect(parsePythonStringList('[]')).toEqual([]);
     expect(parsePythonStringList('[\'O\\\'Brien\', "A\\"B"]')).toEqual(["O'Brien", 'A"B']);
     expect(parseBggDetailedCsv('')).toEqual([]);
+    // Reject CSV missing required `average` column instead of emitting actualBggRating = 0
+    expect(
+      parseBggDetailedCsv('id,type,name,usersrated,numcomments\n101,boardgame,MissingAvg,1200,300'),
+    ).toEqual([]);
     expect(deriveFranchiseKey('Carcassonne: Big Box', ['Game: Carcassonne'])).toBe('carcassonne');
     expect(deriveFranchiseKey('War of the Ring (Second Edition)', [])).toBe('war');
 

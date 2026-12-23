@@ -10,7 +10,11 @@ import {
 } from '~/lib/domain/schemas';
 import type { SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, readCachedJson, safeResolve } from './dataRoot';
-import { enrichRecordWithCqr, getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
+import {
+  computeCqrModelFingerprint,
+  enrichRecordWithCqr,
+  getLoadedCqrRuntimeModel,
+} from './cqrRuntimeScorer';
 import {
   fetchV9SqliteConfigDetails,
   fetchV9SqliteTunerNeighborhood,
@@ -33,6 +37,9 @@ export interface LoadedJointDataset {
   readonly sourceFile: string;
   readonly isSqlite?: boolean;
   readonly activeSweepConfig?: SweepConfig | null;
+  readonly cqrModelFingerprint?: string | null;
+  readonly totalCoherentConfigs?: number;
+  readonly totalPassingConfigs?: number;
 }
 
 const EMPTY_CELLS: JointRecord['cells'] = [];
@@ -74,17 +81,22 @@ export function selectUiSummaryRecords(
     }
   };
 
-  // 1. Always preserve pinned keys (frontier, top peaks, W3 baseline, topConfigKey) & Pareto flags
+  // 1. Always preserve pinned keys (frontier across all boards, top peaks, W3 baseline, topConfigKey) & Pareto flags
   for (const r of records) {
     if (pinnedKeys.has(r.key) || r.jointParetoStd) {
       add(r);
     }
   }
 
+  // Sort candidates by CQR-aligned 5P/standard joint score descending so per-board quotas capture true top rulesets
+  const rankedRecords = [...records].toSorted(
+    (a, b) => (b.jointScore5p ?? b.jointScore) - (a.jointScore5p ?? a.jointScore),
+  );
+
   // 2. Top passing configs per board so every board filter has crisp frontier + dense top band
   const perBoardQuota = Math.max(80, Math.floor((maxRecords - chosen.size) / 6));
   const boardCounts = new Map<string, number>();
-  for (const r of records) {
+  for (const r of rankedRecords) {
     if (chosen.size >= maxRecords) break;
     if (!r.coherent || !r.okAll) continue;
     const b = r.axes.board;
@@ -98,7 +110,7 @@ export function selectUiSummaryRecords(
   // 3. Evenly strided sample across remaining passing and excluded records for full scatter shape
   const remainingPassing: JointRecord[] = [];
   const remainingExcluded: JointRecord[] = [];
-  for (const r of records) {
+  for (const r of rankedRecords) {
     if (chosen.has(r.key)) continue;
     if (r.coherent && r.okAll) remainingPassing.push(r);
     else remainingExcluded.push(r);
@@ -145,9 +157,17 @@ const cqrEnrichedCache = new WeakMap<object, WeakMap<JointRecord, JointRecord>>(
  * caching enriched record instances per `(cqrModel, record)` pair so repeat
  * snapshots skip unchanged GBDT inferences and preserve JS object identity for `seroval`.
  */
-export function enrichUiRecordsWithCqr(records: readonly JointRecord[]): JointRecord[] {
+export function enrichUiRecordsWithCqr(
+  records: readonly JointRecord[],
+  sourceModelFingerprint?: string | null,
+): JointRecord[] {
   const cqrModel = getLoadedCqrRuntimeModel();
   if (!cqrModel) return [...records];
+  const activeFingerprint = computeCqrModelFingerprint(cqrModel);
+  const canTrustPersisted =
+    sourceModelFingerprint === activeFingerprint ||
+    sourceModelFingerprint === cqrModel.featureSpecHash;
+
   let byRec = cqrEnrichedCache.get(cqrModel);
   if (!byRec) {
     byRec = new WeakMap();
@@ -155,7 +175,13 @@ export function enrichUiRecordsWithCqr(records: readonly JointRecord[]): JointRe
   }
   const out: JointRecord[] = [];
   for (const rec of records) {
-    if (rec.audience.cqrBgg !== undefined) {
+    const hasCompleteCqr =
+      rec.audience.cqrBgg !== undefined &&
+      rec.audience.cqr80 !== undefined &&
+      rec.audience.cqr90 !== undefined &&
+      rec.audience.probBgg750 !== undefined &&
+      rec.audience.probBgg785 !== undefined;
+    if (canTrustPersisted && hasCompleteCqr) {
       out.push(rec);
       continue;
     }
@@ -235,6 +261,9 @@ export async function loadJointDataset(
         sourceFile: V9_SQLITE_FILENAME,
         isSqlite: true,
         activeSweepConfig: sqliteSnap.activeSweepConfig,
+        cqrModelFingerprint: sqliteSnap.cqrModelFingerprint,
+        totalCoherentConfigs: sqliteSnap.totalCoherentConfigs,
+        totalPassingConfigs: sqliteSnap.totalPassingConfigs,
       };
     }
   }

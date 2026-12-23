@@ -115,6 +115,10 @@ export default defineConfig({
           'packages/audience/src/axes.ts',
           'packages/audience/src/features.ts',
           'packages/audience/src/model.ts',
+          'packages/audience/src/study.ts',
+          'packages/audience/src/catalog.ts',
+          'packages/audience/src/train.ts',
+          'packages/audience/src/index.ts',
           'packages/engine/src/result.ts',
           'packages/engine/src/rulesetCatalog.ts',
           'packages/ui/src/cardGeometry.ts',
@@ -126,6 +130,20 @@ export default defineConfig({
         ],
         rules: {
           'labyrinth/no-throw-in-pure': 'error',
+        },
+      },
+      {
+        files: [
+          'packages/audience/src/axes.ts',
+          'packages/audience/src/features.ts',
+          'packages/audience/src/model.ts',
+          'packages/audience/src/study.ts',
+          'packages/audience/src/catalog.ts',
+          'packages/audience/src/train.ts',
+          'packages/audience/src/index.ts',
+        ],
+        rules: {
+          'labyrinth/pure-audience-boundary': 'error',
         },
       },
       {

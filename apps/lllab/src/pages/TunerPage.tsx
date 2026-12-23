@@ -145,7 +145,7 @@ export default function TunerPage() {
     return typeof b === 'string' && b.length > 0 ? b : null;
   });
   const deltaMetric = createMemo<DeltaMetricKey>(() => searchParams.delta ?? 'eb246');
-  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'coalition');
+  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'cqrBgg');
   const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
   const targetOverrides = createMemo<TargetOverrideMap>(() =>
     parseTargetsParam(searchParams.targets),
@@ -296,7 +296,7 @@ export default function TunerPage() {
         patch.delta = saved.deltaMetric;
         hasPatch = true;
       }
-      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'coalition') {
+      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'cqrBgg') {
         patch.lens = saved.audienceLens;
         hasPatch = true;
       }
@@ -852,7 +852,7 @@ export default function TunerPage() {
                       const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
                       if (parsed.success) {
                         setSearchParams(
-                          { lens: parsed.output === 'coalition' ? undefined : parsed.output },
+                          { lens: parsed.output === 'cqrBgg' ? undefined : parsed.output },
                           { replace: true, scroll: false },
                         );
                       }

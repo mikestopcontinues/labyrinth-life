@@ -225,6 +225,20 @@ export function* iterateCsvRecords(csvText: string): Generator<string[]> {
   }
 }
 
+const REQUIRED_CSV_COLUMNS = [
+  'id',
+  'type',
+  'name',
+  'usersrated',
+  'numcomments',
+  'average',
+  'averageweight',
+  'playingtime',
+  'maxplayers',
+  'boardgamecategory',
+  'boardgamemechanic',
+] as const;
+
 export function parseBggDetailedCsv(csvText: string): RawBggCatalogGame[] {
   const iter = iterateCsvRecords(csvText);
   const headerRes = iter.next();
@@ -233,6 +247,9 @@ export function parseBggDetailedCsv(csvText: string): RawBggCatalogGame[] {
   const colIdx = new Map<string, number>();
   for (const [idx, name] of headerRes.value.entries()) {
     colIdx.set(name.trim(), idx);
+  }
+  if (REQUIRED_CSV_COLUMNS.some((req) => !colIdx.has(req))) {
+    return [];
   }
   const get = (cols: readonly string[], key: string): string => {
     const idx = colIdx.get(key);
@@ -245,6 +262,10 @@ export function parseBggDetailedCsv(csvText: string): RawBggCatalogGame[] {
     const usersRated = Number.parseInt(get(cols, 'usersrated') || '0', 10);
     const numComments = Number.parseInt(get(cols, 'numcomments') || '0', 10);
     if (usersRated < 500 || numComments < 130) continue;
+    const averageRating = Number.parseFloat(get(cols, 'average') || '0');
+    if (!Number.isFinite(averageRating) || averageRating < 1.0 || averageRating > 10.0) {
+      continue;
+    }
 
     const categories = parsePythonStringList(get(cols, 'boardgamecategory'));
     if (categories.includes('Expansion for Base-game') || categories.includes('Fan Expansion')) {
@@ -268,7 +289,7 @@ export function parseBggDetailedCsv(csvText: string): RawBggCatalogGame[] {
       minPlayTime,
       maxPlayTime,
       averageWeight: Number.parseFloat(get(cols, 'averageweight') || '0'),
-      averageRating: Number.parseFloat(get(cols, 'average') || '0'),
+      averageRating,
       bayesAverage: Number.parseFloat(get(cols, 'bayesaverage') || '0'),
       stddev: Number.parseFloat(get(cols, 'stddev') || '0'),
       usersRated,
@@ -654,6 +675,9 @@ export function buildBggTransferPoolV3(
   const pool: BggTransferPoolRecordV3[] = [];
   for (const raw of deduped.values()) {
     if (
+      !Number.isFinite(raw.averageRating) ||
+      raw.averageRating < 1.0 ||
+      raw.averageRating > 10.0 ||
       raw.usersRated < 250 ||
       raw.averageWeight < 1.0 ||
       raw.averageWeight > 4.4 ||

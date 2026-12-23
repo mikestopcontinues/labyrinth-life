@@ -19,7 +19,11 @@ import {
 } from '~/lib/domain/schemas';
 import { SweepConfigSchema, type SweepConfig } from '~/lib/domain/sweep';
 import { getDataDir, safeResolve } from './dataRoot';
-import { enrichRecordWithCqr, getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
+import {
+  computeCqrModelFingerprint,
+  enrichRecordWithCqr,
+  getLoadedCqrRuntimeModel,
+} from './cqrRuntimeScorer';
 import {
   enumerateActiveOneEditKeys,
   modelMapKey,
@@ -49,6 +53,11 @@ const MetaRowSchema = v.object({
 
 const SeqRowSchema = v.object({
   value: v.string(),
+});
+
+const CountRowSchema = v.object({
+  coh: v.number(),
+  pass: v.number(),
 });
 
 const RawSummaryRowSchema = v.object({
@@ -196,6 +205,9 @@ export interface LoadedV9SqliteSnapshot {
   readonly surrogateCtx: SurrogateContext | null;
   readonly activeSweepConfig: SweepConfig | null;
   readonly hasTargetCurvesTable: boolean;
+  readonly cqrModelFingerprint: string | null;
+  readonly totalCoherentConfigs: number;
+  readonly totalPassingConfigs: number;
   readonly mtimeIso: string;
   readonly size: number;
 }
@@ -423,8 +435,20 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   let summaryRows: RawSummaryRow[] = [];
   let surrogateRows: RawSurrogateRow[] = [];
   let hasTargetCurvesTable = false;
+  let totalCoherentConfigs = 0;
+  let totalPassingConfigs = 0;
   try {
     metaRows = v.parse(v.array(MetaRowSchema), db.prepare(`SELECT key, value FROM meta`).all());
+    const rawCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS coh, COALESCE(SUM(CASE WHEN ok_all = 1 THEN 1 ELSE 0 END), 0) AS pass FROM configs WHERE coherent = 1`,
+      )
+      .get();
+    const parsedCounts = v.safeParse(CountRowSchema, rawCountRow);
+    if (parsedCounts.success) {
+      totalCoherentConfigs = parsedCounts.output.coh;
+      totalPassingConfigs = parsedCounts.output.pass;
+    }
     hasTargetCurvesTable = Boolean(
       db
         .prepare(
@@ -642,6 +666,9 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
     records: summaryRecords,
   };
 
+  const cqrModelFingerprint =
+    meta.get('cqrModelFingerprint') ?? meta.get('cqrFeatureSpecHash') ?? null;
+
   cachedSnapshot = {
     publishSeq,
     dbPath,
@@ -652,6 +679,9 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
     surrogateCtx,
     activeSweepConfig,
     hasTargetCurvesTable,
+    cqrModelFingerprint,
+    totalCoherentConfigs,
+    totalPassingConfigs,
     mtimeIso,
     size,
   };
@@ -760,6 +790,11 @@ export function fetchV9SqliteTunerNeighborhood(
     ? queryTargetCurvesByKeys(opened.db, cleanFocus)
     : new Map<string, TargetCurvePoint[]>();
   const cqrModel = getLoadedCqrRuntimeModel();
+  const activeFingerprint = cqrModel ? computeCqrModelFingerprint(cqrModel) : null;
+  const canTrustPersistedCqr =
+    activeFingerprint !== null &&
+    (snap.cqrModelFingerprint === activeFingerprint ||
+      snap.cqrModelFingerprint === cqrModel?.featureSpecHash);
   const records: JointRecord[] = [];
   const details: Record<string, JointConfigDetail> = {};
   const foundKeys = new Set<string>();
@@ -767,8 +802,14 @@ export function fetchV9SqliteTunerNeighborhood(
   for (const row of rows) {
     foundKeys.add(row.key);
     const parsed = parseSummaryRow(row);
+    const hasCompleteCqr =
+      parsed.audience.cqrBgg !== undefined &&
+      parsed.audience.cqr80 !== undefined &&
+      parsed.audience.cqr90 !== undefined &&
+      parsed.audience.probBgg750 !== undefined &&
+      parsed.audience.probBgg785 !== undefined;
     records.push(
-      parsed.audience.cqrBgg !== undefined ? parsed : enrichRecordWithCqr(parsed, cqrModel),
+      canTrustPersistedCqr && hasCompleteCqr ? parsed : enrichRecordWithCqr(parsed, cqrModel),
     );
     if (focusSet.has(row.key) && row.detail_json) {
       const det = parseDetailJson(row.key, row.detail_json);

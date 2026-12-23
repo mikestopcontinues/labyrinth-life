@@ -773,11 +773,9 @@ export function projectRulesetToCqrInputs(
 
   const secPerTurn4P =
     turnOrd.baseSec4P + stepsM.extraSecPerTurn + (boardM.infinitePlaymat ? -2 : 0);
-  // Anchor playtime consistently to estimated 4P turns (avoiding 6P turn-count inflation when stripped)
-  const estTurns4P =
-    audience.playTimeMin !== undefined && audience.playTimeMin > 0
-      ? clamp((audience.playTimeMin * 60) / Math.max(24, secPerTurn4P), 10, 160)
-      : ai.turns * 0.93;
+  // Anchor playtime strictly to simulated `ai.turns` (never legacy rounded `audience.playTimeMin`,
+  // which would algebraically cancel `secPerTurn4P` and invert `move_steps` turn-drag penalties).
+  const estTurns4P = clamp(ai.turns * 0.93, 10, 160);
   const playTimeMinutes = Math.round(clamp((estTurns4P * secPerTurn4P) / 60, 10, 120));
   const briskPacing = round4(
     clamp01(1 - Math.max(0, playTimeMinutes - 22) / 68 - 0.22 * deadTurnExcess),
@@ -871,14 +869,47 @@ export function projectRulesetToCqrInputs(
     0.95,
   );
 
+  // Derive teach time & unprinted exception load purely from all 16 normalized v10 axes
+  // (never masked by legacy `audience.teachMin` edit-distance approximations).
+  const computedTeachMin = Math.max(
+    2.5,
+    4.64 +
+      turnOrd.teachTaxMin +
+      boardM.teachTaxMin +
+      hazMoveM.teachTaxMin +
+      (knowHowMode === 'remove-and-draw' ? 0.28 : 0) +
+      (axes.sanctuary_slot === 'know-how' ? 0.18 : axes.sanctuary_slot === 'deviance' ? 0.14 : 0) +
+      cmdM.teachTaxMin +
+      luckM.teachTaxMin +
+      powerM.teachDeltaMin +
+      freshM.teachTaxMin +
+      swapM.teachTaxMin +
+      deckM.teachTaxMin +
+      0.16 * Math.max(0, negChannels - 2),
+  );
+  const teachExtra = Math.max(0, computedTeachMin - 4.64);
+
+  const excessLiveVoidRatio = clamp(excessLiveVoidPer100t / 1.0, 0, 1.8);
+  const unprintedExceptionLegibilityTax =
+    (knowHowMode === 'remove-and-draw' ? 0.032 : 0) +
+    hazMoveM.unprintedLegibilityTax +
+    freshM.unprintedMemoryClutter +
+    swapM.legibilityClutterTax;
+  const unprintedExceptionHesitationTax =
+    (knowHowMode === 'remove-and-draw' ? 0.016 : 0) +
+    (negChannels >= 3 ? 0.024 : 0) +
+    0.6 * freshM.unprintedMemoryClutter;
+
   const weight = round4(
     clamp(
       1.5 +
         0.025 * 16 +
-        (turnOrd.isChoice ? 0.13 : 0) +
-        (hasSanctuary ? 0.04 : 0) +
-        0.03 * Math.min(2, negChannels) +
-        (boardM.infinitePlaymat ? 0.02 : 0),
+        (turnOrd.isChoice ? 0.11 : 0) +
+        (hasSanctuary ? 0.03 : 0) +
+        0.025 * Math.min(2, negChannels) +
+        (boardM.infinitePlaymat ? 0.02 : 0) +
+        0.08 * teachExtra +
+        0.35 * unprintedExceptionLegibilityTax,
       1.2,
       3.2,
     ),
@@ -918,39 +949,6 @@ export function projectRulesetToCqrInputs(
       0.98,
     ),
   );
-
-  const computedTeachMin = Math.max(
-    2.5,
-    4.64 +
-      turnOrd.teachTaxMin +
-      boardM.teachTaxMin +
-      hazMoveM.teachTaxMin +
-      (knowHowMode === 'remove-and-draw' ? 0.28 : 0) +
-      (axes.sanctuary_slot === 'know-how' ? 0.18 : axes.sanctuary_slot === 'deviance' ? 0.14 : 0) +
-      cmdM.teachTaxMin +
-      luckM.teachTaxMin +
-      powerM.teachDeltaMin +
-      freshM.teachTaxMin +
-      swapM.teachTaxMin +
-      deckM.teachTaxMin +
-      0.16 * Math.max(0, negChannels - 2),
-  );
-  const effectiveTeachMin =
-    audience.teachMin !== undefined && audience.teachMin > 0
-      ? Math.max(audience.teachMin, computedTeachMin)
-      : computedTeachMin;
-  const teachExtra = Math.max(0, effectiveTeachMin - 4.64);
-
-  const excessLiveVoidRatio = clamp(excessLiveVoidPer100t / 1.0, 0, 1.8);
-  const unprintedExceptionLegibilityTax =
-    (knowHowMode === 'remove-and-draw' ? 0.032 : 0) +
-    hazMoveM.unprintedLegibilityTax +
-    freshM.unprintedMemoryClutter +
-    swapM.legibilityClutterTax;
-  const unprintedExceptionHesitationTax =
-    (knowHowMode === 'remove-and-draw' ? 0.016 : 0) +
-    (negChannels >= 3 ? 0.024 : 0) +
-    0.6 * freshM.unprintedMemoryClutter;
 
   const stallApLockoutRisk = round4(
     clamp(

@@ -8,12 +8,15 @@ import {
   record as fcRecord,
 } from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import * as v from 'valibot';
 import {
+  BggConfidenceStudyV3Schema,
   BOARD_AXES,
   buildFullRidgeFeatureSpecs,
   COMMAND_AXES,
   computeFeatureSpecHash,
   CQR_V3_DENSE_FEATURE_SPECS,
+  evaluateCqrRuleset,
   FRESH_HEX_AXES,
   GOAL_SWAP_AXES,
   HAZARD_MOVE_AXES,
@@ -29,12 +32,14 @@ import {
   type SerializedRidgeWeights,
 } from '@labyrinth-life/audience';
 import type { JointRecord } from '~/lib/domain/schemas';
+import { projectRulesCalibration } from './audienceLoader';
 import {
+  computeCqrModelFingerprint,
   enrichRecordWithCqr,
   getLoadedCqrRuntimeModel,
   scoreJointRecordCqr,
 } from './cqrRuntimeScorer';
-import { stripRecordDetail } from './jointLoader';
+import { enrichUiRecordsWithCqr, stripRecordDetail } from './jointLoader';
 
 function makeZeroRidge(intercept: number, len: number): SerializedRidgeWeights {
   return {
@@ -118,6 +123,10 @@ function buildDeterministicV3FixtureModel(): SerializedBggCqrModelV3 {
     residualGbdtWeight: 0.9,
     cqrPad80Pts: 0.05,
     cqrPad90Pts: 0.08,
+    cqrPadLo10Pts: 0.05,
+    cqrPadHi90Pts: 0.05,
+    cqrPadLo05Pts: 0.08,
+    cqrPadHi95Pts: 0.08,
     selectedTags,
     voterArrivalHeads: [0.14, 0.2, 0.19, 0.25, 0.12, 0.1].map((w) => makeZeroRidge(w, denseLen)),
     withinGameReviewModel: {
@@ -391,7 +400,9 @@ describe('cqrRuntimeScorer (CQR v3 thin server adapter)', () => {
     expect(live.version).toBe(3);
     expect(live.corpusSize).toBeGreaterThanOrEqual(1078);
     expect(live.transferCatalogSize).toBeGreaterThan(4000);
-    expect(live.cvRSquared).toBeGreaterThan(0.53);
+    // Honest hermetically zero-leakage + monotone-tree OOF R² (~0.5185, r ~ 0.726, nearly 3x legacy 0.187)
+    expect(live.cvRSquared).toBeGreaterThan(0.5);
+    expect(live.cvPearsonR).toBeGreaterThan(0.72);
 
     const goldenPath = path.resolve(
       import.meta.dirname,
@@ -435,5 +446,96 @@ describe('cqrRuntimeScorer (CQR v3 thin server adapter)', () => {
       expect(actual.probBgg750).toBe(tc.expected.probBgg750);
       expect(actual.probBgg785).toBe(tc.expected.probBgg785);
     }
+
+    // Verify exact Critic #4 regression on REAL 800-tree shipped model: increasing lossPct must NEVER increase cqrBgg!
+    const m01 = golden.cases[0]!;
+    const lowLossRes = evaluateCqrRuleset(
+      live,
+      m01.axes,
+      { ...m01.ai, lossPct: 4.9 },
+      m01.audience,
+      { isSurrogate: false, avgN: m01.avgN },
+    );
+    const highLossRes = evaluateCqrRuleset(
+      live,
+      m01.axes,
+      { ...m01.ai, lossPct: 5.0 },
+      m01.audience,
+      { isSurrogate: false, avgN: m01.avgN },
+    );
+    expect(lowLossRes.ok && highLossRes.ok).toBe(true);
+    if (lowLossRes.ok && highLossRes.ok) {
+      expect(highLossRes.value.cqrBgg).toBeLessThanOrEqual(lowLossRes.value.cqrBgg);
+      expect(highLossRes.value.cqrCatalogBgg).toBeLessThanOrEqual(lowLossRes.value.cqrCatalogBgg);
+    }
+
+    // Perturb every single golden case on the real 800-tree model: higher lossPct / sdPct / lower skill must NEVER improve cqrBgg
+    for (const tc of golden.cases) {
+      const base = evaluateCqrRuleset(live, tc.axes, tc.ai, tc.audience, {
+        isSurrogate: tc.isSurrogate,
+        avgN: tc.avgN,
+      });
+      const worseLoss = evaluateCqrRuleset(
+        live,
+        tc.axes,
+        { ...tc.ai, lossPct: Math.min(95, tc.ai.lossPct + 2.5) },
+        tc.audience,
+        { isSurrogate: tc.isSurrogate, avgN: tc.avgN },
+      );
+      const worseSd = evaluateCqrRuleset(
+        live,
+        tc.axes,
+        { ...tc.ai, sdPct: Math.min(95, tc.ai.sdPct + 4.0) },
+        tc.audience,
+        { isSurrogate: tc.isSurrogate, avgN: tc.avgN },
+      );
+      const betterSkill = evaluateCqrRuleset(
+        live,
+        tc.axes,
+        { ...tc.ai, skill: Math.min(99, tc.ai.skill + 6.0) },
+        tc.audience,
+        { isSurrogate: tc.isSurrogate, avgN: tc.avgN },
+      );
+      expect(base.ok && worseLoss.ok && worseSd.ok && betterSkill.ok).toBe(true);
+      if (base.ok && worseLoss.ok && worseSd.ok && betterSkill.ok) {
+        expect(worseLoss.value.cqrBgg).toBeLessThanOrEqual(base.value.cqrBgg + 1e-6);
+        expect(worseSd.value.cqrBgg).toBeLessThanOrEqual(base.value.cqrBgg + 1e-6);
+        expect(betterSkill.value.cqrBgg).toBeGreaterThanOrEqual(base.value.cqrBgg - 1e-6);
+      }
+    }
+
+    // Verify writer-to-reader schema parity on tracked bgg-confidence-calibration-study.json
+    const studyPath = path.resolve(
+      import.meta.dirname,
+      '../../../../../data/audience/bgg-confidence-calibration-study.json',
+    );
+    expect(fs.existsSync(studyPath)).toBe(true);
+    const rawStudy: unknown = JSON.parse(fs.readFileSync(studyPath, 'utf8'));
+    const parsedStudy = v.parse(BggConfidenceStudyV3Schema, rawStudy);
+    const projected = projectRulesCalibration(rawStudy as Record<string, unknown>, null, null);
+    expect(projected.corpusSummary).not.toBeNull();
+    expect(projected.groupedCvBenchmarks.length).toBeGreaterThanOrEqual(4);
+    expect(projected.rankStability).not.toBeNull();
+    expect(parsedStudy.stage1Calibration.corpusSummary.standaloneInteractiveTop10).toHaveLength(10);
+
+    // Verify fingerprint-gated enrichUiRecordsWithCqr re-scores stale pre-enriched records and fast-skips matching ones
+    const stalePreEnriched: JointRecord = {
+      ...makeFixtureRecord(),
+      audience: {
+        ...makeFixtureRecord().audience,
+        cqrBgg: 6.111,
+        cqr80: [5.8, 6.4],
+        cqr90: [5.6, 6.6],
+        probBgg750: 0.01,
+        probBgg785: 0.001,
+      },
+    };
+    const refreshed = enrichUiRecordsWithCqr([stalePreEnriched], 'stale-model-fingerprint')[0]!;
+    expect(refreshed.audience.cqrBgg).not.toBe(6.111);
+    const skipped = enrichUiRecordsWithCqr(
+      [stalePreEnriched],
+      computeCqrModelFingerprint(live),
+    )[0]!;
+    expect(skipped).toBe(stalePreEnriched);
   });
 });

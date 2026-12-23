@@ -85,9 +85,9 @@ export const AUDIENCE_LENSES: readonly {
   },
   {
     key: 'cqrBgg',
-    label: 'Recalibrated BGG (1,078g CQR)',
+    label: 'Recalibrated BGG (CQR v3)',
     shortLabel: 'Recal. BGG (CQR)',
-    axisLabel: 'Recalibrated Standalone BGG (CQR)',
+    axisLabel: 'Recalibrated Standalone BGG (CQR v3)',
     decimals: 3,
   },
   {

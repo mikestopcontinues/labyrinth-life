@@ -124,6 +124,10 @@ describe('targetOverrides live recomputation & helpers', () => {
         bestAt: 'Best: 3P/4P',
         paretoAudience: true,
         cqrBgg: 7.45,
+        cqr80: [7.05, 7.85],
+        cqr90: [6.88, 8.02],
+        probBgg750: 0.45,
+        probBgg785: 0.1,
         frictions: [],
         cohorts: [],
         poll: [],
@@ -180,6 +184,9 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(applied.record.audience.coalition).toBeCloseTo(7.6, 3);
     expect(applied.record.audience.cqrBgg).toBeCloseTo(7.35, 3);
     expect(applied.record.audience.bggNorm100).toBeCloseTo(87.0, 2);
+    expect(applied.record.audience.probBgg750).toBeDefined();
+    expect(applied.record.audience.probBgg750!).toBeLessThan(0.45);
+    expect(applied.record.audience.probBgg785!).toBeLessThan(0.1);
     expect(applied.record.jointScore5p).toBeCloseTo(0.55 * 84.0 + 0.45 * 87.0, 2);
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);

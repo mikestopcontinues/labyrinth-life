@@ -16,6 +16,7 @@ import {
   type ProjectedCqrFeatureBundle,
   type RulesetAudienceSummaryInput,
   type RulesetSummaryTelemetryInput,
+  type SignConstraint,
 } from './features';
 
 const clamp = (val: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, val));
@@ -95,6 +96,10 @@ export const SerializedBggCqrModelV3Schema = v.object({
   residualGbdtWeight: v.number(),
   cqrPad80Pts: v.number(),
   cqrPad90Pts: v.number(),
+  cqrPadLo10Pts: v.number(),
+  cqrPadHi90Pts: v.number(),
+  cqrPadLo05Pts: v.number(),
+  cqrPadHi95Pts: v.number(),
   selectedTags: v.array(v.string()),
   voterArrivalHeads: v.array(SerializedRidgeWeightsSchema),
   withinGameReviewModel: WithinGameReviewModelSchema,
@@ -115,9 +120,186 @@ export type CqrModelLoadResult =
   | { readonly ok: true; readonly value: SerializedBggCqrModelV3 }
   | { readonly ok: false; readonly error: string };
 
+function validateRidgeBlock(
+  ridge: SerializedRidgeWeights,
+  expectedDim: number,
+  label: string,
+): string | null {
+  if (!Number.isFinite(ridge.intercept)) {
+    return `CQR v3 ${label} has non-finite intercept`;
+  }
+  if (
+    ridge.betaStd.length !== expectedDim ||
+    ridge.means.length !== expectedDim ||
+    ridge.sds.length !== expectedDim
+  ) {
+    return `CQR v3 ${label} dimension (${String(ridge.betaStd.length)}) !== expected (${String(expectedDim)})`;
+  }
+  for (let j = 0; j < expectedDim; j++) {
+    const m = ridge.means[j]!;
+    const s = ridge.sds[j]!;
+    const b = ridge.betaStd[j]!;
+    if (!Number.isFinite(m) || !Number.isFinite(s) || !Number.isFinite(b)) {
+      return `CQR v3 ${label} has non-finite weight at col ${String(j)}`;
+    }
+    if (s <= 0) {
+      return `CQR v3 ${label} has non-positive sd (${String(s)}) at col ${String(j)}`;
+    }
+  }
+  return null;
+}
+
+function validateFlatGbdtBlock(
+  ens: FlatGbdtEnsemble,
+  expectedTreeFeatureDim: number,
+  label: string,
+  monotoneConstraints?: readonly SignConstraint[],
+  maxAllowedFeatureIdx?: number,
+): string | null {
+  if (!Number.isFinite(ens.learningRate) || ens.learningRate < 0) {
+    return `CQR v3 ${label} has invalid learningRate`;
+  }
+  const nBags = ens.baseValues.length;
+  if (nBags < 1) {
+    return `CQR v3 ${label} must have at least 1 bag`;
+  }
+  for (let b = 0; b < nBags; b++) {
+    if (!Number.isFinite(ens.baseValues[b])) {
+      return `CQR v3 ${label} has non-finite baseValue at bag ${String(b)}`;
+    }
+  }
+  if (ens.bagTreeOffsets.length !== nBags + 1) {
+    return `CQR v3 ${label} bagTreeOffsets length (${String(ens.bagTreeOffsets.length)}) !== ${String(nBags + 1)}`;
+  }
+  const nTrees = ens.treeRoots.length;
+  if (ens.bagTreeOffsets[0] !== 0 || ens.bagTreeOffsets[nBags] !== nTrees) {
+    return `CQR v3 ${label} bagTreeOffsets must span [0, ${String(nTrees)}]`;
+  }
+  for (let b = 0; b < nBags; b++) {
+    const s = ens.bagTreeOffsets[b]!;
+    const e = ens.bagTreeOffsets[b + 1]!;
+    if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e < s || e > nTrees) {
+      return `CQR v3 ${label} has invalid bagTreeOffsets at bag ${String(b)}`;
+    }
+  }
+
+  const nNodes = ens.nodeFeature.length;
+  if (nNodes < 1 || ens.nodeRight.length !== nNodes || ens.nodeVal.length !== nNodes) {
+    return `CQR v3 ${label} parallel node arrays are empty or differ in length`;
+  }
+  const maxFeat = maxAllowedFeatureIdx ?? expectedTreeFeatureDim;
+  for (let i = 0; i < nNodes; i++) {
+    const f = ens.nodeFeature[i]!;
+    const r = ens.nodeRight[i]!;
+    const val = ens.nodeVal[i]!;
+    if (!Number.isInteger(f) || !Number.isInteger(r) || !Number.isFinite(val)) {
+      return `CQR v3 ${label} node ${String(i)} has non-integer index or non-finite value`;
+    }
+    if (f < -1 || f >= maxFeat) {
+      return `CQR v3 ${label} node ${String(i)} has out-of-range featureIdx ${String(f)}`;
+    }
+    if (f >= 0 && (i + 1 >= nNodes || r <= i + 1 || r >= nNodes)) {
+      return `CQR v3 ${label} node ${String(i)} has invalid child pointer ${String(r)}`;
+    }
+  }
+
+  // Verify every tree root and exact preorder subtree bounds + optional subtree monotonicity
+  for (let t = 0; t < nTrees; t++) {
+    const root = ens.treeRoots[t]!;
+    const treeLimit = t + 1 < nTrees ? ens.treeRoots[t + 1]! : nNodes;
+    if (
+      !Number.isInteger(root) ||
+      root < 0 ||
+      root >= nNodes ||
+      treeLimit <= root ||
+      treeLimit > nNodes
+    ) {
+      return `CQR v3 ${label} tree ${String(t)} has invalid root ${String(root)} or partition bound ${String(treeLimit)}`;
+    }
+
+    const walkSubtree = (
+      idx: number,
+      endLimit: number,
+    ): {
+      readonly nextIdx: number;
+      readonly minLeaf: number;
+      readonly maxLeaf: number;
+      readonly err: string | null;
+    } => {
+      if (idx < root || idx >= endLimit) {
+        return {
+          nextIdx: idx,
+          minLeaf: 0,
+          maxLeaf: 0,
+          err: `CQR v3 ${label} tree ${String(t)} escaped partition at node ${String(idx)}`,
+        };
+      }
+      const f = ens.nodeFeature[idx]!;
+      if (f === -1) {
+        const vLeaf = ens.nodeVal[idx]!;
+        return { nextIdx: idx + 1, minLeaf: vLeaf, maxLeaf: vLeaf, err: null };
+      }
+      const rPtr = ens.nodeRight[idx]!;
+      if (rPtr <= idx + 1 || rPtr >= endLimit) {
+        return {
+          nextIdx: idx,
+          minLeaf: 0,
+          maxLeaf: 0,
+          err: `CQR v3 ${label} tree ${String(t)} node ${String(idx)} right pointer ${String(rPtr)} violates preorder partition`,
+        };
+      }
+      const leftRes = walkSubtree(idx + 1, rPtr);
+      if (leftRes.err) return leftRes;
+      if (leftRes.nextIdx !== rPtr) {
+        return {
+          nextIdx: leftRes.nextIdx,
+          minLeaf: 0,
+          maxLeaf: 0,
+          err: `CQR v3 ${label} tree ${String(t)} left subtree ended at ${String(leftRes.nextIdx)} !== right pointer ${String(rPtr)}`,
+        };
+      }
+      const rightRes = walkSubtree(rPtr, endLimit);
+      if (rightRes.err) return rightRes;
+
+      if (monotoneConstraints) {
+        const mc = monotoneConstraints[f] ?? 0;
+        if (mc === 1 && leftRes.maxLeaf > rightRes.minLeaf + 1e-6) {
+          return {
+            nextIdx: rightRes.nextIdx,
+            minLeaf: 0,
+            maxLeaf: 0,
+            err: `CQR v3 ${label} tree ${String(t)} node ${String(idx)} violates +1 monotonicity on feature ${String(f)} (${String(leftRes.maxLeaf)} > ${String(rightRes.minLeaf)})`,
+          };
+        }
+        if (mc === -1 && leftRes.minLeaf < rightRes.maxLeaf - 1e-6) {
+          return {
+            nextIdx: rightRes.nextIdx,
+            minLeaf: 0,
+            maxLeaf: 0,
+            err: `CQR v3 ${label} tree ${String(t)} node ${String(idx)} violates -1 monotonicity on feature ${String(f)} (${String(leftRes.minLeaf)} < ${String(rightRes.maxLeaf)})`,
+          };
+        }
+      }
+
+      return {
+        nextIdx: rightRes.nextIdx,
+        minLeaf: Math.min(leftRes.minLeaf, rightRes.minLeaf),
+        maxLeaf: Math.max(leftRes.maxLeaf, rightRes.maxLeaf),
+        err: null,
+      };
+    };
+
+    const res = walkSubtree(root, treeLimit);
+    if (res.err) return res.err;
+  }
+
+  return null;
+}
+
 /**
- * Validates Valibot schema, exact feature-registry hash & ordering, array dimensions,
- * and every monotonicity sign constraint before accepting a CQR v3 runtime model.
+ * Validates Valibot schema, exact feature-registry hash & ordering, every main & auxiliary Ridge
+ * block (`sds > 0`, finite weights), within-game review signs, and every `FlatGbdtEnsemble` root,
+ * preorder partition, and subtree monotonicity invariant before accepting a CQR v3 runtime model.
  */
 export function parseAndValidateCqrModelV3(raw: unknown): CqrModelLoadResult {
   const parsed = v.safeParse(SerializedBggCqrModelV3Schema, raw);
@@ -143,18 +325,28 @@ export function parseAndValidateCqrModelV3(raw: unknown): CqrModelLoadResult {
       error: `CQR v3 featureNames length (${String(model.featureNames.length)}) !== expected (${String(expectedSpecs.length)})`,
     };
   }
-  const ridge = model.fullMultRidge;
-  if (
-    ridge.betaStd.length !== expectedSpecs.length ||
-    ridge.means.length !== expectedSpecs.length ||
-    ridge.sds.length !== expectedSpecs.length
-  ) {
-    return {
-      ok: false,
-      error: `CQR v3 fullMultRidge dimension (${String(ridge.betaStd.length)}) !== expected (${String(expectedSpecs.length)})`,
-    };
+
+  const scalars = [
+    model.residualGbdtWeight,
+    model.cqrPad80Pts,
+    model.cqrPad90Pts,
+    model.cqrPadLo10Pts,
+    model.cqrPadHi90Pts,
+    model.cqrPadLo05Pts,
+    model.cqrPadHi95Pts,
+  ];
+  if (scalars.some((s) => !Number.isFinite(s)) || model.residualGbdtWeight < 0) {
+    return { ok: false, error: 'CQR v3 scalar weight or conformal pad is non-finite or negative' };
   }
 
+  const mainRidgeErr = validateRidgeBlock(
+    model.fullMultRidge,
+    expectedSpecs.length,
+    'fullMultRidge',
+  );
+  if (mainRidgeErr) return { ok: false, error: mainRidgeErr };
+
+  const ridge = model.fullMultRidge;
   for (let j = 0; j < expectedSpecs.length; j++) {
     const spec = expectedSpecs[j]!;
     if (model.featureNames[j] !== spec.name) {
@@ -178,39 +370,85 @@ export function parseAndValidateCqrModelV3(raw: unknown): CqrModelLoadResult {
     }
   }
 
-  // Validate tree node bounds so flat array traversal can never index out of range
-  const ensembles = [
-    model.fullResidualGbdt,
-    model.residualQ05Head.gbdtEnsemble,
-    model.residualQ10Head.gbdtEnsemble,
-    model.residualQ50Head.gbdtEnsemble,
-    model.residualQ90Head.gbdtEnsemble,
-    model.residualQ95Head.gbdtEnsemble,
+  const denseLen = CQR_V3_DENSE_FEATURE_SPECS.length;
+  if (model.voterArrivalHeads.length !== 6) {
+    return {
+      ok: false,
+      error: `CQR v3 voterArrivalHeads count (${String(model.voterArrivalHeads.length)}) !== 6`,
+    };
+  }
+  for (let c = 0; c < 6; c++) {
+    const err = validateRidgeBlock(
+      model.voterArrivalHeads[c]!,
+      denseLen,
+      `voterArrivalHeads[${String(c)}]`,
+    );
+    if (err) return { ok: false, error: err };
+  }
+
+  const rm = model.withinGameReviewModel;
+  const rmVals = Object.values(rm);
+  if (rmVals.some((val) => !Number.isFinite(val))) {
+    return { ok: false, error: 'CQR v3 withinGameReviewModel contains non-finite numbers' };
+  }
+  if (
+    rm.apDowntimeBeta > 1e-6 ||
+    rm.chaosRandomBeta > 1e-6 ||
+    rm.ruleClutterBeta > 1e-6 ||
+    rm.flatToothlessBeta > 1e-6 ||
+    rm.takeThatMeanBeta > 1e-6 ||
+    rm.visualPraiseBeta < -1e-6
+  ) {
+    return {
+      ok: false,
+      error: 'CQR v3 withinGameReviewModel violates expected domain effect signs',
+    };
+  }
+
+  const expectedTreeFeatureDim = 1 + denseLen + 6;
+  const auxRidges: ReadonlyArray<readonly [SerializedRidgeWeights, string]> = [
+    [model.residualQ05Head.irlsRidge, 'residualQ05Head.irlsRidge'],
+    [model.residualQ10Head.irlsRidge, 'residualQ10Head.irlsRidge'],
+    [model.residualQ50Head.irlsRidge, 'residualQ50Head.irlsRidge'],
+    [model.residualQ90Head.irlsRidge, 'residualQ90Head.irlsRidge'],
+    [model.residualQ95Head.irlsRidge, 'residualQ95Head.irlsRidge'],
+    [model.fullStddevRidge, 'fullStddevRidge'],
+    [model.fullChurnRidge, 'fullChurnRidge'],
   ];
-  const expectedTreeFeatureDim = 1 + CQR_V3_DENSE_FEATURE_SPECS.length + 6;
-  for (const ens of ensembles) {
-    const nNodes = ens.nodeFeature.length;
-    if (ens.nodeRight.length !== nNodes || ens.nodeVal.length !== nNodes) {
-      return { ok: false, error: 'CQR v3 FlatGbdtEnsemble parallel node arrays differ in length' };
-    }
-    for (let i = 0; i < nNodes; i++) {
-      const f = ens.nodeFeature[i]!;
-      if (f < -1 || f >= expectedTreeFeatureDim) {
-        return {
-          ok: false,
-          error: `CQR v3 FlatGbdtEnsemble node ${String(i)} has out-of-range featureIdx ${String(f)}`,
-        };
-      }
-      if (f >= 0) {
-        const r = ens.nodeRight[i]!;
-        if (i + 1 >= nNodes || r <= i || r >= nNodes) {
-          return {
-            ok: false,
-            error: `CQR v3 FlatGbdtEnsemble node ${String(i)} has invalid child pointer ${String(r)}`,
-          };
-        }
-      }
-    }
+  for (const [aux, label] of auxRidges) {
+    const err = validateRidgeBlock(aux, expectedTreeFeatureDim, label);
+    if (err) return { ok: false, error: err };
+  }
+
+  const residualTreeMonotone: readonly SignConstraint[] = [
+    1,
+    ...CQR_V3_DENSE_FEATURE_SPECS.map((s) => s.signConstraint),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ];
+  const mainGbdtErr = validateFlatGbdtBlock(
+    model.fullResidualGbdt,
+    expectedTreeFeatureDim,
+    'fullResidualGbdt',
+    residualTreeMonotone,
+    1 + denseLen,
+  );
+  if (mainGbdtErr) return { ok: false, error: mainGbdtErr };
+
+  const qEnsembles: ReadonlyArray<readonly [FlatGbdtEnsemble, string]> = [
+    [model.residualQ05Head.gbdtEnsemble, 'residualQ05Head.gbdtEnsemble'],
+    [model.residualQ10Head.gbdtEnsemble, 'residualQ10Head.gbdtEnsemble'],
+    [model.residualQ50Head.gbdtEnsemble, 'residualQ50Head.gbdtEnsemble'],
+    [model.residualQ90Head.gbdtEnsemble, 'residualQ90Head.gbdtEnsemble'],
+    [model.residualQ95Head.gbdtEnsemble, 'residualQ95Head.gbdtEnsemble'],
+  ];
+  for (const [ens, label] of qEnsembles) {
+    const err = validateFlatGbdtBlock(ens, expectedTreeFeatureDim, label);
+    if (err) return { ok: false, error: err };
   }
 
   return { ok: true, value: model };
@@ -237,7 +475,7 @@ const PROBIT_95 = 1.6448536;
 /**
  * Strictly monotone, continuous exceedance probability `P(Y >= threshold)` constructed via
  * piecewise-linear interpolation in probit space `(q_tau -> Phi^-1(tau))` across all 5 calibrated
- * CQR quantiles `(Q05, Q10, Q50, Q90, Q95)`.
+ * one-sided CQR quantiles `(Q05, Q10, Q50, Q90, Q95)`.
  * - Exact at all 5 interval endpoints: `P(Y >= Q10) = 0.90`, `P(Y >= Q50) = 0.50`, `P(Y >= Q90) = 0.10`.
  * - Smooth Gaussian tails outside `[Q05, Q95]`, zero density discontinuity at the mean.
  */
@@ -344,9 +582,6 @@ export function predictVoterArrivalShares6(
   heads: readonly SerializedRidgeWeights[],
   dense76: readonly number[],
 ): number[] {
-  if (heads.length !== 6) {
-    return [0.1667, 0.1667, 0.1667, 0.1667, 0.1667, 0.1665];
-  }
   const raw6 = heads.map((h) => clamp(predictRidgeChecked(h, dense76), 0.01, 0.85));
   const sum = raw6.reduce((a, b) => a + b, 0);
   return raw6.map((val) => val / Math.max(1e-9, sum));
@@ -414,10 +649,11 @@ export function evaluateCqrFeatureBundle(
   const meanBgg = catalogBgg + execDelta;
   const medianBgg = q50Base + execDelta;
 
-  const epLo80 = catalogBgg + r10 - model.cqrPad80Pts + execDelta;
-  const epHi80 = catalogBgg + r90 + model.cqrPad80Pts + execDelta;
-  const epLo90 = catalogBgg + r05 - model.cqrPad90Pts + execDelta;
-  const epHi90 = catalogBgg + r95 + model.cqrPad90Pts + execDelta;
+  // Per-tail one-sided signed conformal calibration (`P(Y < epLo80) ~= 0.10`, `P(Y > epHi80) ~= 0.10`)
+  const epLo80 = catalogBgg + r10 - model.cqrPadLo10Pts + execDelta;
+  const epHi80 = catalogBgg + r90 + model.cqrPadHi90Pts + execDelta;
+  const epLo90 = catalogBgg + r05 - model.cqrPadLo05Pts + execDelta;
+  const epHi90 = catalogBgg + r95 + model.cqrPadHi95Pts + execDelta;
 
   const unc = options?.uncertainty;
   let extraVar = 0;

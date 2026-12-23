@@ -30,6 +30,7 @@ import {
   type SerializedResidualQuantileHead,
   type SerializedRidgeWeights,
 } from './model';
+import type { ComparableGameRow, CqrCorpusSummary } from './study';
 
 export {
   BggSupplementRecordSchema,
@@ -53,6 +54,12 @@ export interface RawBggReviewRow {
   readonly g: number;
   readonly r: number;
   readonly c: string;
+}
+
+export interface UserRatingTriple {
+  readonly uIdx: number;
+  readonly gameId: number;
+  readonly r: number;
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -80,6 +87,17 @@ export const EXEC_ASPECT_ORDER = [
 ] as const;
 
 export type ExecAspectKey = (typeof EXEC_ASPECT_ORDER)[number];
+
+const EXEC_ASPECT_SIGNS: Readonly<Record<ExecAspectKey, SignConstraint>> = {
+  ap_downtime: -1,
+  chaos_random: -1,
+  rule_clutter: -1,
+  flat_toothless: -1,
+  take_that_mean: -1,
+  visual_praise: 1,
+  agency_combo: 1,
+  good_chaos_fun: 1,
+};
 
 const EXEC_ASPECT_PATTERNS: Readonly<Record<ExecAspectKey, readonly RegExp[]>> = {
   ap_downtime: [
@@ -213,159 +231,32 @@ export interface CombinedReviewAndBipartiteAnalysis {
   readonly coefficients: readonly ReviewAspectCoefficient[];
   readonly empiricalArrivalSharesByGameId: ReadonlyMap<number, readonly number[]>;
   readonly empiricalAspectRatesByGameId: ReadonlyMap<number, readonly number[]>;
+  readonly userRatingTriples: readonly UserRatingTriple[];
   readonly targetGamesWithComments: number;
   readonly clusteredRepeatUsers: number;
 }
 
+export type CombinedReviewAnalysisResult =
+  | { readonly ok: true; readonly value: CombinedReviewAndBipartiteAnalysis }
+  | { readonly ok: false; readonly error: string };
+
 /**
- * Fits the within-game fixed-effects OLS demeaning EVERY rating against the game's true full-population
- * BGG catalog `averageRating` (preventing commenter-only sample-mean bias on stratified quantile pages),
- * while simultaneously clustering all repeat BGG users across the full 1,078-game bipartite rating graph
- * into 6 structural taste cohorts (`C1..C6`) to estimate empirical voter-arrival shares.
+ * Computes bipartite 6-cohort user arrival shares strictly over a given pool subset
+ * (e.g., `trPool` inside a CV fold so zero validation-fold ratings or outcomes leak).
  */
-export function fitCombinedReviewAndBipartiteArrival(params: {
-  readonly reviewRows: Iterable<RawBggReviewRow>;
-  readonly transferPool: readonly BggTransferPoolRecordV3[];
-}): CombinedReviewAndBipartiteAnalysis {
-  const poolById = new Map<number, BggTransferPoolRecordV3>(
-    params.transferPool.map((g) => [g.id, g]),
-  );
-
-  const seenGameUser = new Set<string>();
-  const sampleGameSum = new Map<number, number>();
-  const sampleGameCnt = new Map<number, number>();
-  const commentRecords: Array<{ readonly g: number; readonly r: number; readonly mask: number }> =
-    [];
-  const mentions = Array.from<number>({ length: EXEC_ASPECT_ORDER.length }).fill(0);
-  const perGameCommentCnt = new Map<number, number>();
-  const perGameAspectCnt = new Map<number, number[]>();
-
-  // Bipartite user -> rated games (`g`, `r`) across ALL catalog games
-  const userRatings = new Map<string, Array<{ readonly g: number; readonly r: number }>>();
-  let totalRatingsDemeaned = 0;
-
-  for (const row of params.reviewRows) {
-    const uKey = row.u.trim().toLowerCase();
-    if (uKey.length > 0) {
-      const gu = `${String(row.g)}:${uKey}`;
-      if (seenGameUser.has(gu)) continue;
-      seenGameUser.add(gu);
-
-      if (poolById.has(row.g)) {
-        let list = userRatings.get(uKey);
-        if (!list) {
-          list = [];
-          userRatings.set(uKey, list);
-        }
-        list.push({ g: row.g, r: row.r });
-      }
-    }
-
-    totalRatingsDemeaned++;
-    sampleGameSum.set(row.g, (sampleGameSum.get(row.g) ?? 0) + row.r);
-    sampleGameCnt.set(row.g, (sampleGameCnt.get(row.g) ?? 0) + 1);
-
-    if (row.c.length >= 20) {
-      let mask = 0;
-      let ac = perGameAspectCnt.get(row.g);
-      if (!ac) {
-        ac = Array.from<number>({ length: EXEC_ASPECT_ORDER.length }).fill(0);
-        perGameAspectCnt.set(row.g, ac);
-      }
-      for (let j = 0; j < EXEC_ASPECT_ORDER.length; j++) {
-        const key = EXEC_ASPECT_ORDER[j]!;
-        if (EXEC_ASPECT_PATTERNS[key].some((rx) => rx.test(row.c))) {
-          mask |= 1 << j;
-          mentions[j]! += 1;
-          ac[j]! += 1;
-        }
-      }
-      perGameCommentCnt.set(row.g, (perGameCommentCnt.get(row.g) ?? 0) + 1);
-      commentRecords.push({ g: row.g, r: row.r, mask });
-    }
-  }
-
-  // Demean against TRUE catalog population `actualBggRating` when available!
-  const baselineMeanForGame = (gid: number): number => {
-    const cat = poolById.get(gid);
-    if (cat) return cat.actualBggRating;
-    return (sampleGameSum.get(gid) ?? 7.0) / Math.max(1, sampleGameCnt.get(gid) ?? 1);
-  };
-
-  const k = EXEC_ASPECT_ORDER.length;
-  const p = k + 1;
-  const xtx = Array.from({ length: p }, () => Array.from<number>({ length: p }).fill(0));
-  const xty = Array.from<number>({ length: p }).fill(0);
-
-  for (const rec of commentRecords) {
-    const y = rec.r - baselineMeanForGame(rec.g);
-    xtx[0]![0]! += 1;
-    xty[0]! += y;
-    for (let j = 0; j < k; j++) {
-      if ((rec.mask & (1 << j)) === 0) continue;
-      xtx[0]![j + 1]! += 1;
-      xtx[j + 1]![0]! += 1;
-      xty[j + 1]! += y;
-      for (let m = 0; m < k; m++) {
-        if ((rec.mask & (1 << m)) !== 0) xtx[j + 1]![m + 1]! += 1;
-      }
-    }
-  }
-  for (let j = 1; j < p; j++) xtx[j]![j]! += 1e-3;
-
-  const inv = invertSymmetricMatrix(xtx);
-  const beta =
-    commentRecords.length >= 25
-      ? inv.map((row) => row.reduce((acc, val, j) => acc + val * xty[j]!, 0))
-      : [0, -0.38, -0.58, -0.44, -0.88, -0.12, 0.28, 0.09, 0.36];
-
-  let rss = 0;
-  for (const rec of commentRecords) {
-    const y = rec.r - baselineMeanForGame(rec.g);
-    let pred = beta[0]!;
-    for (let j = 0; j < k; j++) {
-      if ((rec.mask & (1 << j)) !== 0) pred += beta[j + 1]!;
-    }
-    const err = y - pred;
-    rss += err * err;
-  }
-  const sigma2 = rss / Math.max(1, commentRecords.length - p);
-
-  const nComTotal = Math.max(1, commentRecords.length);
-  const globalAspectRates = EXEC_ASPECT_ORDER.map((_, j) => mentions[j]! / nComTotal);
-
-  const coefficients: ReviewAspectCoefficient[] = EXEC_ASPECT_ORDER.map((aspect, j) => {
-    const b = beta[j + 1]!;
-    const se = Math.sqrt(Math.max(1e-10, sigma2 * inv[j + 1]![j + 1]!));
-    return {
-      aspect,
-      mentions: mentions[j]!,
-      empiricalRate: round4(globalAspectRates[j]!),
-      betaPts: round4(b),
-      stdErr: round4(se),
-      tStat: round4(b / se),
-    };
-  });
-
-  const empiricalAspectRatesByGameId = new Map<number, readonly number[]>();
-  for (const [gid, nCom] of perGameCommentCnt.entries()) {
-    const ac = perGameAspectCnt.get(gid);
-    if (!ac || nCom < 3) continue;
-    const kPrior = 20;
-    empiricalAspectRatesByGameId.set(
-      gid,
-      ac.map((cnt, j) => round4((cnt + kPrior * globalAspectRates[j]!) / (nCom + kPrior))),
-    );
-  }
-
-  // Full 1,078-game Bipartite Taste Assignment across all repeat users (>= 4 rated catalog games)
-  // Assigns each repeat user to C1..C6 by matching their two-way demeaned preference vector across
-  // 6 orthogonal catalog taste axes (`comboTactical`, `spatialConflict`, `satireCard`, `designSpatial`, `heavyEuro`, `peacefulCozy`)
+export function computeBipartiteArrivalSharesForSubset(
+  userRatingTriples: readonly UserRatingTriple[],
+  poolSubset: readonly BggTransferPoolRecordV3[],
+): {
+  readonly empiricalArrivalSharesByGameId: ReadonlyMap<number, readonly number[]>;
+  readonly clusteredRepeatUsers: number;
+} {
+  const subsetById = new Map<number, BggTransferPoolRecordV3>(poolSubset.map((g) => [g.id, g]));
   const gameTasteAxes = new Map<
     number,
     readonly [number, number, number, number, number, number]
   >();
-  for (const g of params.transferPool) {
+  for (const g of poolSubset) {
     const d = g.design;
     gameTasteAxes.set(g.id, [
       0.55 * d.multiUseCardCombo + 0.45 * d.agencyControl - 0.35 * d.arbitraryChaosRisk, // C1 Tactician
@@ -377,20 +268,33 @@ export function fitCombinedReviewAndBipartiteArrival(params: {
     ]);
   }
 
+  const byUser = new Map<number, Array<{ readonly g: number; readonly r: number }>>();
+  for (const tr of userRatingTriples) {
+    if (!subsetById.has(tr.gameId)) continue;
+    let list = byUser.get(tr.uIdx);
+    if (!list) {
+      list = [];
+      byUser.set(tr.uIdx, list);
+    }
+    list.push({ g: tr.gameId, r: tr.r });
+  }
+
   const perGameCohortCounts = new Map<number, [number, number, number, number, number, number]>();
   const globalCohortCounts = [0, 0, 0, 0, 0, 0];
   let clusteredRepeatUsers = 0;
 
-  for (const ratings of userRatings.values()) {
+  for (const ratings of byUser.values()) {
     if (ratings.length < 4) continue;
     clusteredRepeatUsers++;
-    const userMeanDelta =
-      ratings.reduce((acc, item) => acc + (item.r - baselineMeanForGame(item.g)), 0) /
-      ratings.length;
+    let sumDelta = 0;
+    for (const item of ratings) {
+      sumDelta += item.r - subsetById.get(item.g)!.actualBggRating;
+    }
+    const userMeanDelta = sumDelta / ratings.length;
 
     const scores = [0, 0, 0, 0, 0, 0];
     for (const item of ratings) {
-      const twoWayDelta = item.r - baselineMeanForGame(item.g) - userMeanDelta;
+      const twoWayDelta = item.r - subsetById.get(item.g)!.actualBggRating - userMeanDelta;
       const ax = gameTasteAxes.get(item.g);
       if (!ax) continue;
       for (let c = 0; c < 6; c++) {
@@ -429,9 +333,211 @@ export function fitCombinedReviewAndBipartiteArrival(params: {
     );
   }
 
+  return { empiricalArrivalSharesByGameId, clusteredRepeatUsers };
+}
+
+/**
+ * Fits the within-game fixed-effects OLS absorbing game fixed effects via exact Frisch-Waugh-Lovell
+ * centering of BOTH ratings (`r_gi - r_bar_g`) and aspect indicators (`X_gij - X_bar_gj`) within each
+ * game's comment sample, with Liang-Zeger game-clustered sandwich standard errors.
+ * Rejects empty/insufficient comment streams instead of emitting synthetic fallback statistics.
+ */
+export function fitCombinedReviewAndBipartiteArrival(params: {
+  readonly reviewRows: Iterable<RawBggReviewRow>;
+  readonly transferPool: readonly BggTransferPoolRecordV3[];
+  readonly minSubstantiveComments?: number;
+}): CombinedReviewAnalysisResult {
+  const poolById = new Map<number, BggTransferPoolRecordV3>(
+    params.transferPool.map((g) => [g.id, g]),
+  );
+  const minComments = params.minSubstantiveComments ?? 25;
+
+  const seenGameUser = new Set<string>();
+  const userIndexByName = new Map<string, number>();
+  const userRatingTriples: UserRatingTriple[] = [];
+  const commentsByGame = new Map<number, Array<{ readonly r: number; readonly mask: number }>>();
+  const mentions = Array.from<number>({ length: EXEC_ASPECT_ORDER.length }).fill(0);
+  const perGameAspectCnt = new Map<number, number[]>();
+  let totalRatingsDemeaned = 0;
+  let totalSubstantiveComments = 0;
+
+  for (const row of params.reviewRows) {
+    const uKey = row.u.trim().toLowerCase();
+    if (uKey.length > 0) {
+      const gu = `${String(row.g)}:${uKey}`;
+      if (seenGameUser.has(gu)) continue;
+      seenGameUser.add(gu);
+
+      if (poolById.has(row.g)) {
+        let uIdx = userIndexByName.get(uKey);
+        if (uIdx === undefined) {
+          uIdx = userIndexByName.size;
+          userIndexByName.set(uKey, uIdx);
+        }
+        userRatingTriples.push({ uIdx, gameId: row.g, r: row.r });
+      }
+    }
+
+    totalRatingsDemeaned++;
+
+    if (row.c.length >= 20) {
+      let mask = 0;
+      let ac = perGameAspectCnt.get(row.g);
+      if (!ac) {
+        ac = Array.from<number>({ length: EXEC_ASPECT_ORDER.length }).fill(0);
+        perGameAspectCnt.set(row.g, ac);
+      }
+      for (let j = 0; j < EXEC_ASPECT_ORDER.length; j++) {
+        const key = EXEC_ASPECT_ORDER[j]!;
+        if (EXEC_ASPECT_PATTERNS[key].some((rx) => rx.test(row.c))) {
+          mask |= 1 << j;
+          mentions[j]! += 1;
+          ac[j]! += 1;
+        }
+      }
+      let gList = commentsByGame.get(row.g);
+      if (!gList) {
+        gList = [];
+        commentsByGame.set(row.g, gList);
+      }
+      gList.push({ r: row.r, mask });
+      totalSubstantiveComments++;
+    }
+  }
+
+  if (totalSubstantiveComments < minComments) {
+    return {
+      ok: false,
+      error: `Insufficient substantive BGG review comments (${String(totalSubstantiveComments)} < required ${String(minComments)})`,
+    };
+  }
+
+  // Exact Frisch-Waugh-Lovell within-game centering of BOTH outcomes and aspect indicators (`k = 8`, no global intercept)
+  const k = EXEC_ASPECT_ORDER.length;
+  const xtx = Array.from({ length: k }, () => Array.from<number>({ length: k }).fill(0));
+  const xty = Array.from<number>({ length: k }).fill(0);
+
+  interface CenteredGameBlock {
+    readonly rows: ReadonlyArray<{ readonly yTilde: number; readonly xTilde: readonly number[] }>;
+  }
+  const centeredGames: CenteredGameBlock[] = [];
+
+  for (const gRows of commentsByGame.values()) {
+    const ng = gRows.length;
+    if (ng < 2) continue;
+    let rSum = 0;
+    const xMeans = Array.from<number>({ length: k }).fill(0);
+    for (const rec of gRows) {
+      rSum += rec.r;
+      for (let j = 0; j < k; j++) {
+        if ((rec.mask & (1 << j)) !== 0) xMeans[j]! += 1;
+      }
+    }
+    const rMean = rSum / ng;
+    for (let j = 0; j < k; j++) xMeans[j]! /= ng;
+
+    const blockRows: Array<{ readonly yTilde: number; readonly xTilde: readonly number[] }> = [];
+    for (const rec of gRows) {
+      const yTilde = rec.r - rMean;
+      const xTilde = Array.from(
+        { length: k },
+        (_, j) => ((rec.mask & (1 << j)) !== 0 ? 1 : 0) - xMeans[j]!,
+      );
+      blockRows.push({ yTilde, xTilde });
+      for (let j = 0; j < k; j++) {
+        const xj = xTilde[j]!;
+        if (xj === 0) continue;
+        xty[j]! += xj * yTilde;
+        for (let m = 0; m < k; m++) {
+          xtx[j]![m]! += xj * xTilde[m]!;
+        }
+      }
+    }
+    centeredGames.push({ rows: blockRows });
+  }
+
+  if (centeredGames.length < 2) {
+    return {
+      ok: false,
+      error: `Insufficient multi-comment games for within-game fixed-effects estimation (${String(centeredGames.length)} < 2)`,
+    };
+  }
+
+  for (let j = 0; j < k; j++) xtx[j]![j]! += 1e-3;
+  const inv = invertSymmetricMatrix(xtx);
+  const rawBeta = inv.map((row) => row.reduce((acc, val, j) => acc + val * xty[j]!, 0));
+
+  // Enforce domain sign projection on within-game review effects (`<= 0` on friction aspects, `>= 0` on praise)
+  const beta = rawBeta.map((b, j) => {
+    const sign = EXEC_ASPECT_SIGNS[EXEC_ASPECT_ORDER[j]!];
+    if (sign === -1 && b > 0) return 0;
+    if (sign === 1 && b < 0) return 0;
+    return b;
+  });
+
+  // Liang-Zeger game-clustered sandwich covariance `V = (X'X)^-1 * (G/(G-1) * sum_g S_g S_g') * (X'X)^-1`
+  const meat = Array.from({ length: k }, () => Array.from<number>({ length: k }).fill(0));
+  for (const block of centeredGames) {
+    const sg = Array.from<number>({ length: k }).fill(0);
+    for (const row of block.rows) {
+      let pred = 0;
+      for (let j = 0; j < k; j++) pred += row.xTilde[j]! * beta[j]!;
+      const err = row.yTilde - pred;
+      for (let j = 0; j < k; j++) sg[j]! += row.xTilde[j]! * err;
+    }
+    for (let a = 0; a < k; a++) {
+      for (let b = 0; b < k; b++) {
+        meat[a]![b]! += sg[a]! * sg[b]!;
+      }
+    }
+  }
+  const gCount = centeredGames.length;
+  const dfScale = gCount / Math.max(1, gCount - 1);
+
+  const nComTotal = Math.max(1, totalSubstantiveComments);
+  const globalAspectRates = EXEC_ASPECT_ORDER.map((_, j) => mentions[j]! / nComTotal);
+
+  const coefficients: ReviewAspectCoefficient[] = EXEC_ASPECT_ORDER.map((aspect, j) => {
+    const b = beta[j]!;
+    let vDiag = 0;
+    for (let a = 0; a < k; a++) {
+      let mDot = 0;
+      for (let c = 0; c < k; c++) {
+        mDot += meat[a]![c]! * inv[c]![j]!;
+      }
+      vDiag += inv[j]![a]! * mDot;
+    }
+    const se = Math.sqrt(Math.max(1e-10, dfScale * vDiag));
+    return {
+      aspect,
+      mentions: mentions[j]!,
+      empiricalRate: round4(globalAspectRates[j]!),
+      betaPts: round4(b),
+      stdErr: round4(se),
+      tStat: Math.abs(b) < 1e-12 ? 0 : round4(b / se),
+    };
+  });
+
+  const empiricalAspectRatesByGameId = new Map<number, readonly number[]>();
+  for (const [gid, gRows] of commentsByGame.entries()) {
+    const nCom = gRows.length;
+    const ac = perGameAspectCnt.get(gid);
+    if (!ac || nCom < 3) continue;
+    const kPrior = 20;
+    empiricalAspectRatesByGameId.set(
+      gid,
+      ac.map((cnt, j) => round4((cnt + kPrior * globalAspectRates[j]!) / (nCom + kPrior))),
+    );
+  }
+
+  const fullBipartite = computeBipartiteArrivalSharesForSubset(
+    userRatingTriples,
+    params.transferPool,
+  );
+
   const betaOf = (key: ExecAspectKey): number => {
     const idx = EXEC_ASPECT_ORDER.indexOf(key);
-    return round4(beta[idx + 1] ?? 0);
+    return round4(beta[idx] ?? 0);
   };
   const rateOf = (key: ExecAspectKey, fallback: number): number => {
     const idx = EXEC_ASPECT_ORDER.indexOf(key);
@@ -440,34 +546,37 @@ export function fitCombinedReviewAndBipartiteArrival(params: {
   };
 
   return {
-    withinGameReviewModel: {
-      totalRatingsDemeaned,
-      totalSubstantiveComments: commentRecords.length,
-      apDowntimeBeta: betaOf('ap_downtime'),
-      chaosRandomBeta: betaOf('chaos_random'),
-      ruleClutterBeta: betaOf('rule_clutter'),
-      flatToothlessBeta: betaOf('flat_toothless'),
-      takeThatMeanBeta: betaOf('take_that_mean'),
-      visualPraiseBeta: betaOf('visual_praise'),
-      agencyComboBeta: betaOf('agency_combo'),
-      goodChaosFunBeta: betaOf('good_chaos_fun'),
-      // Scale empirical single-comment mention rates (~1.5%..3.5%) onto session-level incidence baseline
-      baselineApRate: round4(clamp(rateOf('ap_downtime', 0.015) * 4.5, 0.04, 0.14)),
-      baselineChaosRate: round4(clamp(rateOf('chaos_random', 0.022) * 4.5, 0.06, 0.18)),
-      baselineClutterRate: round4(clamp(rateOf('rule_clutter', 0.012) * 4.5, 0.04, 0.14)),
-      baselineFlatRate: round4(clamp(rateOf('flat_toothless', 0.008) * 3.5, 0.02, 0.09)),
-      baselineMeanTakeThatRate: round4(clamp(rateOf('take_that_mean', 0.028) * 5.0, 0.1, 0.24)),
+    ok: true,
+    value: {
+      withinGameReviewModel: {
+        totalRatingsDemeaned,
+        totalSubstantiveComments,
+        apDowntimeBeta: betaOf('ap_downtime'),
+        chaosRandomBeta: betaOf('chaos_random'),
+        ruleClutterBeta: betaOf('rule_clutter'),
+        flatToothlessBeta: betaOf('flat_toothless'),
+        takeThatMeanBeta: betaOf('take_that_mean'),
+        visualPraiseBeta: betaOf('visual_praise'),
+        agencyComboBeta: betaOf('agency_combo'),
+        goodChaosFunBeta: betaOf('good_chaos_fun'),
+        baselineApRate: round4(clamp(rateOf('ap_downtime', 0.015) * 4.5, 0.04, 0.14)),
+        baselineChaosRate: round4(clamp(rateOf('chaos_random', 0.022) * 4.5, 0.06, 0.18)),
+        baselineClutterRate: round4(clamp(rateOf('rule_clutter', 0.012) * 4.5, 0.04, 0.14)),
+        baselineFlatRate: round4(clamp(rateOf('flat_toothless', 0.008) * 3.5, 0.02, 0.09)),
+        baselineMeanTakeThatRate: round4(clamp(rateOf('take_that_mean', 0.028) * 5.0, 0.1, 0.24)),
+      },
+      coefficients,
+      empiricalArrivalSharesByGameId: fullBipartite.empiricalArrivalSharesByGameId,
+      empiricalAspectRatesByGameId,
+      userRatingTriples,
+      targetGamesWithComments: commentsByGame.size,
+      clusteredRepeatUsers: fullBipartite.clusteredRepeatUsers,
     },
-    coefficients,
-    empiricalArrivalSharesByGameId,
-    empiricalAspectRatesByGameId,
-    targetGamesWithComments: perGameCommentCnt.size,
-    clusteredRepeatUsers,
   };
 }
 
 // ============================================================================
-// Sign-Constrained Sparse Weighted Ridge + Quantile IRLS + Flat Preorder GBDT
+// Sign-Constrained Sparse Weighted Ridge + Quantile IRLS + Monotone Flat GBDT
 // ============================================================================
 
 export interface FittedRidgeModel {
@@ -478,11 +587,6 @@ export interface FittedRidgeModel {
   readonly rawSlopes: readonly number[];
 }
 
-/**
- * Solves standardized weighted Ridge regression with exact domain monotonicity sign bounds
- * (`signConstraints[j] === 1` => `betaStd[j] >= 0`; `signConstraints[j] === -1` => `betaStd[j] <= 0`)
- * via sparse `X^T W X - wSum * mu * mu^T` assembly and cyclic coordinate descent on the convex QP.
- */
 export function fitSignConstrainedWeightedRidge(
   xs: readonly (readonly number[])[],
   ys: readonly number[],
@@ -569,7 +673,6 @@ export function fitSignConstrainedWeightedRidge(
     qMat[j]![j]! += lamJ;
   }
 
-  // Exact convex box-constrained QP solver via cyclic coordinate descent (`Q * beta = c` subject to sign bounds)
   const beta = new Float64Array(p);
   const qBeta = new Float64Array(p);
   const maxSweeps = 90;
@@ -602,7 +705,6 @@ export function fitSignConstrainedWeightedRidge(
   const betaStd = Array.from(beta);
   const rawSlopes = betaStd.map((b, j) => b / sds[j]!);
 
-  // Quantize to 4 decimals while preserving exact sign bounds
   const cleanBetaStd = betaStd.map((b, j) => {
     const r = round4(b);
     const sign = signConstraints?.[j] ?? 0;
@@ -648,6 +750,16 @@ function weightedQuantile(
   return pairs[pairs.length - 1]!.val;
 }
 
+function conformalOrderStatistic(scores: readonly number[], coverageLevel: number): number {
+  if (scores.length === 0) return 0;
+  const sorted = [...scores].toSorted((a, b) => a - b);
+  const rankIdx = Math.min(
+    sorted.length - 1,
+    Math.max(0, Math.ceil((sorted.length + 1) * clamp01(coverageLevel)) - 1),
+  );
+  return sorted[rankIdx]!;
+}
+
 function fitQuantileIrlsRidge(
   xs: readonly (readonly number[])[],
   ys: readonly number[],
@@ -689,6 +801,15 @@ function makeMulberry32(seed: number): () => number {
   };
 }
 
+function hashStringFnv1a(text: string): number {
+  let h = 0x811c_9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x0100_0193) >>> 0;
+  }
+  return h >>> 0;
+}
+
 type TempTreeNode =
   | { readonly kind: 'leaf'; readonly value: number }
   | {
@@ -719,7 +840,6 @@ function precomputeHistogramBins(
     const rawThresh: number[] = [];
     for (let b = 1; b < maxBins; b++) {
       const idx = Math.floor((b * n) / maxBins);
-      // Round thresholds to 4 decimals before binning so runtime quantized trees match training splits 100%
       const val = round4(colBuf[Math.min(n - 1, idx)]!);
       if (rawThresh.length === 0 || val - rawThresh[rawThresh.length - 1]! > 1e-7) {
         if (val < colBuf[n - 1]! - 1e-7) rawThresh.push(val);
@@ -754,6 +874,9 @@ function buildHistogramTree(params: {
   readonly weights: Float64Array;
   readonly indices: Int32Array;
   readonly candidateFeatures: readonly number[];
+  readonly monotoneConstraints?: readonly SignConstraint[];
+  readonly minBound: number;
+  readonly maxBound: number;
   readonly depth: number;
   readonly maxDepth: number;
   readonly minSamplesLeaf: number;
@@ -766,6 +889,9 @@ function buildHistogramTree(params: {
     grads,
     weights,
     indices,
+    monotoneConstraints,
+    minBound,
+    maxBound,
     depth,
     maxDepth,
     minSamplesLeaf,
@@ -781,6 +907,12 @@ function buildHistogramTree(params: {
     totalWG += w * grads[idx]!;
   }
 
+  const clampLeaf = (rawVal: number): number => {
+    const bounded = clamp(rawVal, minBound, maxBound);
+    const r = round4(bounded);
+    return clamp(Object.is(r, -0) ? 0 : r, minBound, maxBound);
+  };
+
   const computeLeaf = (): number => {
     if (params.quantileTau !== undefined && params.rawDiffs !== undefined) {
       const vals: number[] = [];
@@ -791,12 +923,12 @@ function buildHistogramTree(params: {
         ws.push(weights[idx]!);
       }
       const shrink = totalW / (totalW + l2LeafReg);
-      return round4(shrink * weightedQuantile(vals, ws, params.quantileTau));
+      return clampLeaf(shrink * weightedQuantile(vals, ws, params.quantileTau));
     }
-    return round4(totalWG / (totalW + l2LeafReg));
+    return clampLeaf(totalWG / (totalW + l2LeafReg));
   };
 
-  if (depth >= maxDepth || count < 2 * minSamplesLeaf) {
+  if (depth >= maxDepth || count < 2 * minSamplesLeaf || maxBound - minBound < 1e-6) {
     return { kind: 'leaf', value: computeLeaf() };
   }
 
@@ -805,6 +937,8 @@ function buildHistogramTree(params: {
   let bestFeat = -1;
   let bestBin = -1;
   let bestThresh = 0;
+  let bestLeftVal = 0;
+  let bestRightVal = 0;
 
   const binW = new Float64Array(32);
   const binWG = new Float64Array(32);
@@ -814,6 +948,8 @@ function buildHistogramTree(params: {
     const threshs = thresholdsByCol[fIdx]!;
     const nBins = threshs.length + 1;
     if (nBins <= 1) continue;
+    const mc = monotoneConstraints?.[fIdx] ?? 0;
+
     binW.fill(0, 0, nBins);
     binWG.fill(0, 0, nBins);
     binCnt.fill(0, 0, nBins);
@@ -838,6 +974,12 @@ function buildHistogramTree(params: {
       if (leftCnt < minSamplesLeaf || rightCnt < minSamplesLeaf) continue;
       const rightW = totalW - leftW;
       const rightWG = totalWG - leftWG;
+
+      const candLeft = clampLeaf(leftWG / (leftW + l2LeafReg));
+      const candRight = clampLeaf(rightWG / (rightW + l2LeafReg));
+      if (mc === 1 && candLeft > candRight) continue;
+      if (mc === -1 && candLeft < candRight) continue;
+
       const gain =
         (leftWG * leftWG) / (leftW + l2LeafReg) +
         (rightWG * rightWG) / (rightW + l2LeafReg) -
@@ -847,6 +989,8 @@ function buildHistogramTree(params: {
         bestFeat = fIdx;
         bestBin = b;
         bestThresh = threshs[b]!;
+        bestLeftVal = candLeft;
+        bestRightVal = candRight;
       }
     }
   }
@@ -874,12 +1018,31 @@ function buildHistogramTree(params: {
     else rightIdx[rp++] = rowIdx;
   }
 
+  const bestMc = monotoneConstraints?.[bestFeat] ?? 0;
+  const mid = clampLeaf(0.5 * (bestLeftVal + bestRightVal));
+  const leftMin = bestMc === -1 ? mid : minBound;
+  const leftMax = bestMc === 1 ? mid : maxBound;
+  const rightMin = bestMc === 1 ? mid : minBound;
+  const rightMax = bestMc === -1 ? mid : maxBound;
+
   return {
     kind: 'split',
     featureIdx: bestFeat,
     threshold: bestThresh,
-    left: buildHistogramTree({ ...params, indices: leftIdx, depth: depth + 1 }),
-    right: buildHistogramTree({ ...params, indices: rightIdx, depth: depth + 1 }),
+    left: buildHistogramTree({
+      ...params,
+      indices: leftIdx,
+      minBound: leftMin,
+      maxBound: leftMax,
+      depth: depth + 1,
+    }),
+    right: buildHistogramTree({
+      ...params,
+      indices: rightIdx,
+      minBound: rightMin,
+      maxBound: rightMax,
+      depth: depth + 1,
+    }),
   };
 }
 
@@ -913,9 +1076,9 @@ function compileFlatPreorderEnsemble(params: {
       return myIdx;
     }
     nodeFeature.push(node.featureIdx);
-    nodeRight.push(0); // placeholder patched once left subtree is emitted
+    nodeRight.push(0);
     nodeVal.push(round4(node.threshold));
-    emitNode(node.left); // guaranteed to sit at myIdx + 1!
+    emitNode(node.left);
     const rIdx = emitNode(node.right);
     nodeRight[myIdx] = rIdx;
     return myIdx;
@@ -947,6 +1110,8 @@ function fitFlatHistogramGbdtEnsemble(params: {
   readonly nBags: number;
   readonly baseSeed: number;
   readonly quantileTau?: number;
+  readonly monotoneConstraints?: readonly SignConstraint[];
+  readonly maxFeatureIdx?: number;
   readonly nTrees?: number;
   readonly maxDepth?: number;
   readonly learningRate?: number;
@@ -954,9 +1119,10 @@ function fitFlatHistogramGbdtEnsemble(params: {
   const { xs, ys, ws, nBags, baseSeed, quantileTau } = params;
   const n = xs.length;
   const p = xs[0]?.length ?? 0;
+  const allowedCols = Math.min(p, params.maxFeatureIdx ?? p);
   const { binMatrix, thresholdsByCol, nCols } = precomputeHistogramBins(xs, 28);
   const bagRng = makeMulberry32(baseSeed);
-  const allFeatIdx = Array.from({ length: p }, (_, j) => j);
+  const allFeatIdx = Array.from({ length: allowedCols }, (_, j) => j);
 
   const lr = round4(params.learningRate ?? (quantileTau !== undefined ? 0.075 : 0.06));
   const nTrees = params.nTrees ?? (quantileTau !== undefined ? 36 : 80);
@@ -1021,6 +1187,9 @@ function fitFlatHistogramGbdtEnsemble(params: {
         weights: bagWeights,
         indices: subArr,
         candidateFeatures: featsToUse,
+        monotoneConstraints: params.monotoneConstraints,
+        minBound: -10.0,
+        maxBound: 10.0,
         depth: 0,
         maxDepth,
         minSamplesLeaf,
@@ -1060,7 +1229,7 @@ function fitResidualQuantileHead(params: {
 }
 
 // ============================================================================
-// LOFO Creator Halo + Stratified Franchise K-Fold Audit
+// LOFO Creator Halo + Hermetically Zero-Leakage Franchise K-Fold Audit
 // ============================================================================
 
 function buildLofoCreatorHalo3Computer(
@@ -1113,7 +1282,6 @@ function buildLofoCreatorHalo3Computer(
   const pubMap = buildTable((r) => r.publishers, 2);
   const artMap = buildTable((r) => r.artists, 3);
 
-  // Zero-centered Empirical Bayes shrinkage (`0` for debut/unknown creators — zero uncredited flag!)
   const lookup = (
     map: Map<string, EntityAcc>,
     ents: readonly string[],
@@ -1169,10 +1337,15 @@ export interface CqrCvBenchmarkMetrics {
 
 export interface CqrCoverageSliceMetrics {
   readonly sliceId: string;
+  readonly conditioningBasis: string;
   readonly nGames: number;
   readonly target80CoveragePct: number;
+  readonly lower10MissPct: number;
+  readonly upper90MissPct: number;
   readonly mean80WidthPts: number;
   readonly target90CoveragePct: number;
+  readonly lower05MissPct: number;
+  readonly upper95MissPct: number;
   readonly mean90WidthPts: number;
 }
 
@@ -1188,10 +1361,25 @@ export interface CqrV3TrainingReport {
   readonly residualGbdtWeight: number;
   readonly cqrPad80Pts: number;
   readonly cqrPad90Pts: number;
+  readonly cqrPadLo10Pts: number;
+  readonly cqrPadHi90Pts: number;
+  readonly cqrPadLo05Pts: number;
+  readonly cqrPadHi95Pts: number;
+  readonly corpusSummary: CqrCorpusSummary;
   readonly groupedCvBenchmarks: readonly CqrCvBenchmarkMetrics[];
   readonly postLaunchReviewResidualOracle?: CqrCvBenchmarkMetrics;
   readonly conformalCoverageAudit: readonly CqrCoverageSliceMetrics[];
 }
+
+export type CqrV3TrainingResult =
+  | {
+      readonly ok: true;
+      readonly model: SerializedBggCqrModelV3;
+      readonly report: CqrV3TrainingReport;
+      readonly outOfFoldPredsById: ReadonlyMap<number, number>;
+      readonly foldOfTargetIndex: readonly number[];
+    }
+  | { readonly ok: false; readonly error: string };
 
 function pearsonCorrelation(xs: readonly number[], ys: readonly number[]): number {
   const n = xs.length;
@@ -1284,40 +1472,16 @@ function summarizePredictions(
   };
 }
 
-export function trainAndAuditBggCqrV3(params: {
-  readonly transferPool: readonly BggTransferPoolRecordV3[];
-  readonly combinedAnalysis: CombinedReviewAndBipartiteAnalysis;
-  readonly kFolds?: number;
-  readonly nBags?: number;
-  readonly nQuantileBags?: number;
-  readonly generatedAt?: string;
-}): {
-  readonly model: SerializedBggCqrModelV3;
-  readonly report: CqrV3TrainingReport;
-  readonly outOfFoldPredsById: ReadonlyMap<number, number>;
-} {
-  const pool = params.transferPool;
-  const kFolds = params.kFolds ?? 10;
-  const nBags = params.nBags ?? 12;
-  const nQuantileBags = params.nQuantileBags ?? 4;
-  const generatedAt = params.generatedAt ?? new Date().toISOString();
-
-  const targetPoolIndices: number[] = [];
-  for (let i = 0; i < pool.length; i++) {
-    if (pool[i]!.isTargetEnvelope) targetPoolIndices.push(i);
-  }
-  const corpus = targetPoolIndices.map((i) => pool[i]!);
-  const n = corpus.length;
-  if (n < 24) {
-    throw new Error(`Target calibration corpus too small (${String(n)} games; need >= 24).`);
-  }
-
-  // Select ex-ante taxonomy tags across transfer pool, guaranteeing Labyrinth Life's active tags are present
+function selectTagsForPoolSubset(
+  pool: readonly BggTransferPoolRecordV3[],
+  indices: readonly number[],
+): string[] {
   const poolTagFreq = new Map<string, number>();
   const targetTagFreq = new Map<string, number>();
-  for (let i = 0; i < pool.length; i++) {
-    const isT = pool[i]!.isTargetEnvelope;
-    for (const tg of pool[i]!.exAnteTags) {
+  for (const idx of indices) {
+    const rec = pool[idx]!;
+    const isT = rec.isTargetEnvelope;
+    for (const tg of rec.exAnteTags) {
       poolTagFreq.set(tg, (poolTagFreq.get(tg) ?? 0) + 1);
       if (isT) targetTagFreq.set(tg, (targetTagFreq.get(tg) ?? 0) + 1);
     }
@@ -1339,14 +1503,38 @@ export function trainAndAuditBggCqrV3(params: {
     )
     .slice(0, Math.max(0, 140 - mandatoryTags.length))
     .map(([tg]) => tg);
-  const selectedTags = [...mandatoryTags, ...frequentTags].toSorted((a, b) => a.localeCompare(b));
+  return [...mandatoryTags, ...frequentTags].toSorted((a, b) => a.localeCompare(b));
+}
 
-  const fullFeatureSpecs = buildFullRidgeFeatureSpecs(selectedTags);
-  const featureNames = fullFeatureSpecs.map((s) => s.name);
-  const signConstraints = fullFeatureSpecs.map((s) => s.signConstraint);
-  const featureSpecHash = computeFeatureSpecHash(fullFeatureSpecs);
+export function trainAndAuditBggCqrV3(params: {
+  readonly transferPool: readonly BggTransferPoolRecordV3[];
+  readonly combinedAnalysis: CombinedReviewAndBipartiteAnalysis;
+  readonly totalCatalogRows?: number;
+  readonly kFolds?: number;
+  readonly nBags?: number;
+  readonly nQuantileBags?: number;
+  readonly generatedAt?: string;
+}): CqrV3TrainingResult {
+  const pool = params.transferPool;
+  const kFolds = Math.max(3, params.kFolds ?? 10);
+  const nBags = params.nBags ?? 12;
+  const nQuantileBags = params.nQuantileBags ?? 4;
+  const generatedAt = params.generatedAt ?? new Date().toISOString();
 
-  // Franchise-grouped snake fold assignment across entire transfer pool (zero franchise leakage)
+  const targetPoolIndices: number[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    if (pool[i]!.isTargetEnvelope) targetPoolIndices.push(i);
+  }
+  const corpus = targetPoolIndices.map((i) => pool[i]!);
+  const n = corpus.length;
+  if (n < 24) {
+    return {
+      ok: false,
+      error: `Target calibration corpus too small (${String(n)} games; need >= 24).`,
+    };
+  }
+
+  // 100% Y-free franchise-grouped snake fold assignment (stratified ONLY by ex-ante weight bucket & FNV-1a franchise hash)
   const byFranchise = new Map<string, number[]>();
   for (let i = 0; i < pool.length; i++) {
     const fk = pool[i]!.franchiseKey;
@@ -1354,22 +1542,25 @@ export function trainAndAuditBggCqrV3(params: {
     arr.push(i);
     byFranchise.set(fk, arr);
   }
-  const targetGroups = [...byFranchise.entries()]
-    .filter(([, idxs]) => idxs.some((i) => pool[i]!.isTargetEnvelope))
-    .map(([fk, idxs]) => {
-      const tIdxs = idxs.filter((i) => pool[i]!.isTargetEnvelope);
-      const meanY = tIdxs.reduce((s, i) => s + pool[i]!.actualBggRating, 0) / tIdxs.length;
-      return { fk, idxs, meanY };
-    })
-    .toSorted((a, b) => a.meanY - b.meanY || a.fk.localeCompare(b.fk));
-  const auxGroups = [...byFranchise.entries()]
-    .filter(([, idxs]) => !idxs.some((i) => pool[i]!.isTargetEnvelope))
-    .map(([fk, idxs]) => ({
-      fk,
-      idxs,
-      meanY: idxs.reduce((s, i) => s + pool[i]!.actualBggRating, 0) / idxs.length,
-    }))
-    .toSorted((a, b) => a.meanY - b.meanY || a.fk.localeCompare(b.fk));
+  const buildYFreeGroups = (wantTarget: boolean) =>
+    [...byFranchise.entries()]
+      .filter(([, idxs]) => idxs.some((i) => pool[i]!.isTargetEnvelope) === wantTarget)
+      .map(([fk, idxs]) => {
+        const sub = wantTarget ? idxs.filter((i) => pool[i]!.isTargetEnvelope) : idxs;
+        const meanWeightBucket = Math.round(
+          (sub.reduce((s, i) => s + pool[i]!.design.weight, 0) / sub.length) * 4,
+        );
+        return { fk, idxs, meanWeightBucket, fkHash: hashStringFnv1a(fk) };
+      })
+      .toSorted(
+        (a, b) =>
+          a.meanWeightBucket - b.meanWeightBucket ||
+          a.fkHash - b.fkHash ||
+          a.fk.localeCompare(b.fk),
+      );
+
+  const targetGroups = buildYFreeGroups(true);
+  const auxGroups = buildYFreeGroups(false);
 
   const poolFoldOf = Array.from<number>({ length: pool.length }).fill(0);
   const assignSnake = (groups: typeof targetGroups): void => {
@@ -1387,21 +1578,65 @@ export function trainAndAuditBggCqrV3(params: {
   const actuals = corpus.map((r) => r.actualBggRating);
   const weights = corpus.map((r) => r.sampleWeight);
 
-  const tagsVecPool = pool.map((r) => selectedTags.map((t) => (r.exAnteTags.has(t) ? 1 : 0)));
-  const empArrivalMap = params.combinedAnalysis.empiricalArrivalSharesByGameId;
   const defaultUniformArrival = [0.14, 0.2, 0.19, 0.25, 0.12, 0.1];
+  const auxTransferWeight = 0.72;
+  const denseLen = CQR_V3_DENSE_FEATURE_SPECS.length;
+  const residualTreeMonotone: readonly SignConstraint[] = [
+    1,
+    ...CQR_V3_DENSE_FEATURE_SPECS.map((s) => s.signConstraint),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  ];
+  const residualMaxFeatureIdx = 1 + denseLen;
+  const nInnerBags = Math.max(2, Math.min(4, Math.ceil(nBags / 3)));
+  const nInnerQBags = Math.max(1, Math.min(2, nQuantileBags));
 
   const oofNull = Array.from<number>({ length: n }).fill(0);
   const oofSignRidgeNoHalo = Array.from<number>({ length: n }).fill(0);
   const oofSignRidgeWithHalo = Array.from<number>({ length: n }).fill(0);
-  const oofResidGbdt = Array.from<number>({ length: n }).fill(0);
-  const oofXtTarget: number[][] = Array.from({ length: n }, () => []);
+  const oofStacked = Array.from<number>({ length: n }).fill(0);
+  const oofLo80 = Array.from<number>({ length: n }).fill(0);
+  const oofHi80 = Array.from<number>({ length: n }).fill(0);
+  const oofLo90 = Array.from<number>({ length: n }).fill(0);
+  const oofHi90 = Array.from<number>({ length: n }).fill(0);
+  const foldGammas: number[] = [];
 
-  const auxTransferWeight = 0.72;
-  const denseLen = CQR_V3_DENSE_FEATURE_SPECS.length;
-  // Group-adaptive L2 penalties: lighter shrinkage (55) on 76 dense structural features, strong shrinkage (240) on 140 sparse binary tags
-  const ridgeLambdas = fullFeatureSpecs.map((s) => (s.name.startsWith('tag:') ? 240.0 : 55.0));
+  const fitArrivalHeadsForSet = (
+    subsetPoolIndices: readonly number[],
+    dense76ByPos: readonly (readonly number[])[],
+    wByPos: readonly number[],
+    empArrival: ReadonlyMap<number, readonly number[]>,
+  ): SerializedRidgeWeights[] => {
+    const arrPos: number[] = [];
+    for (let k = 0; k < subsetPoolIndices.length; k++) {
+      if (empArrival.has(pool[subsetPoolIndices[k]!]!.id)) arrPos.push(k);
+    }
+    if (arrPos.length < 20) {
+      return Array.from({ length: 6 }, (_, c) => ({
+        intercept: defaultUniformArrival[c]!,
+        means: Array.from<number>({ length: denseLen }).fill(0),
+        sds: Array.from<number>({ length: denseLen }).fill(1),
+        betaStd: Array.from<number>({ length: denseLen }).fill(0),
+      }));
+    }
+    return Array.from({ length: 6 }, (_, c) =>
+      serializeRidge(
+        fitSignConstrainedWeightedRidge(
+          arrPos.map((k) => dense76ByPos[k]!),
+          arrPos.map((k) => empArrival.get(pool[subsetPoolIndices[k]!]!.id)![c]!),
+          arrPos.map((k) => wByPos[k]!),
+          40.0,
+        ),
+      ),
+    );
+  };
 
+  // Hermetically sealed outer K-fold loop: outer test fold `fold` NEVER touches tag selection,
+  // bipartite user clustering, gamma selection, quantile heads, or conformal padding!
   for (let fold = 0; fold < kFolds; fold++) {
     const trPool: number[] = [];
     for (let i = 0; i < pool.length; i++) {
@@ -1414,6 +1649,244 @@ export function trainAndAuditBggCqrV3(params: {
       else trTargetLocal.push(tPos);
     }
 
+    const foldSelectedTags = selectTagsForPoolSubset(pool, trPool);
+    const foldSpecs = buildFullRidgeFeatureSpecs(foldSelectedTags);
+    const foldSigns = foldSpecs.map((s) => s.signConstraint);
+    const foldLambdas = foldSpecs.map((s) => (s.name.startsWith('tag:') ? 240.0 : 55.0));
+
+    const foldBipartite = computeBipartiteArrivalSharesForSubset(
+      params.combinedAnalysis.userRatingTriples,
+      trPool.map((pi) => pool[pi]!),
+    );
+    const foldEmpArrival = foldBipartite.empiricalArrivalSharesByGameId;
+
+    // 3-block franchise-grouped inner partition strictly inside `trPool`
+    const nInnerBlocks = Math.min(3, kFolds - 1);
+    const innerBlockOfOwnerFold = new Map<number, number>();
+    let nonTestRank = 0;
+    for (let f = 0; f < kFolds; f++) {
+      if (f === fold) continue;
+      innerBlockOfOwnerFold.set(f, nonTestRank % nInnerBlocks);
+      nonTestRank++;
+    }
+
+    const nTrTarget = trTargetLocal.length;
+    const innerRidgePred = Array.from<number>({ length: nTrTarget }).fill(0);
+    const innerGbdtPred = Array.from<number>({ length: nTrTarget }).fill(0);
+    const innerXtTarget: number[][] = Array.from({ length: nTrTarget }, () => []);
+    const trTargetPosByPoolIdx = new Map<number, number>();
+    for (let loc = 0; loc < nTrTarget; loc++) {
+      trTargetPosByPoolIdx.set(targetPoolIndices[trTargetLocal[loc]!]!, loc);
+    }
+
+    for (let ib = 0; ib < nInnerBlocks; ib++) {
+      const inTrPool: number[] = [];
+      const inVaTargetPool: number[] = [];
+      for (const pi of trPool) {
+        const blk = innerBlockOfOwnerFold.get(poolFoldOf[pi]!) ?? 0;
+        if (blk === ib) {
+          if (trTargetPosByPoolIdx.has(pi)) inVaTargetPool.push(pi);
+        } else {
+          inTrPool.push(pi);
+        }
+      }
+
+      const inHaloFn = buildLofoCreatorHalo3Computer(pool, inTrPool);
+      const inBipartite = computeBipartiteArrivalSharesForSubset(
+        params.combinedAnalysis.userRatingTriples,
+        inTrPool.map((pi) => pool[pi]!),
+      );
+      const inDense76: number[][] = [];
+      const inX: number[][] = [];
+      const inY: number[] = [];
+      const inW: number[] = [];
+      for (const pi of inTrPool) {
+        const r = pool[pi]!;
+        const d76 = assembleDense76Vector(
+          {
+            design: r.design,
+            selection: r.selection,
+            seatCurve18: r.seatCurve18,
+            graphAndTime6: r.graphAndTime6,
+            creatorHalo3: inHaloFn(pi),
+          },
+          r.yearPublished,
+          r.minAge,
+        );
+        const tVec = foldSelectedTags.map((t) => (r.exAnteTags.has(t) ? 1 : 0));
+        inDense76.push(d76);
+        inX.push([...d76, ...tVec]);
+        inY.push(r.actualBggRating);
+        inW.push(r.sampleWeight * (r.isTargetEnvelope ? 1.0 : auxTransferWeight));
+      }
+
+      const inArrHeads = fitArrivalHeadsForSet(
+        inTrPool,
+        inDense76,
+        inW,
+        inBipartite.empiricalArrivalSharesByGameId,
+      );
+      const inRidge = serializeRidge(
+        fitSignConstrainedWeightedRidge(inX, inY, inW, foldLambdas, foldSigns),
+      );
+      const inRes: number[] = [];
+      const inXt: number[][] = [];
+      for (let k = 0; k < inTrPool.length; k++) {
+        const rp = predictRidgeChecked(inRidge, inX[k]!);
+        const a6 = predictVoterArrivalShares6(inArrHeads, inDense76[k]!);
+        inRes.push(inY[k]! - rp);
+        inXt.push([rp, ...inDense76[k]!, ...a6]);
+      }
+      const inGbdt = fitFlatHistogramGbdtEnsemble({
+        xs: inXt,
+        ys: inRes,
+        ws: inW,
+        nBags: nInnerBags,
+        baseSeed: 0x7100_0000 + fold * 313 + ib * 41,
+        monotoneConstraints: residualTreeMonotone,
+        maxFeatureIdx: residualMaxFeatureIdx,
+      });
+
+      for (const pi of inVaTargetPool) {
+        const loc = trTargetPosByPoolIdx.get(pi)!;
+        const r = pool[pi]!;
+        const d76 = assembleDense76Vector(
+          {
+            design: r.design,
+            selection: r.selection,
+            seatCurve18: r.seatCurve18,
+            graphAndTime6: r.graphAndTime6,
+            creatorHalo3: inHaloFn(pi),
+          },
+          r.yearPublished,
+          r.minAge,
+        );
+        const tVec = foldSelectedTags.map((t) => (r.exAnteTags.has(t) ? 1 : 0));
+        const rp = predictRidgeChecked(inRidge, [...d76, ...tVec]);
+        const a6 = predictVoterArrivalShares6(inArrHeads, d76);
+        const xt = [rp, ...d76, ...a6];
+        innerRidgePred[loc] = rp;
+        innerXtTarget[loc] = xt;
+        innerGbdtPred[loc] = predictFlatGbdtEnsemble(inGbdt, xt).mean;
+      }
+    }
+
+    // Select `bestGamma` strictly on `trTargetLocal` inner-OOF predictions
+    let foldGamma = 0.85;
+    let bestMse = Number.POSITIVE_INFINITY;
+    for (let step = 0; step <= 27; step++) {
+      const candGamma = step * 0.05;
+      let mse = 0;
+      let wCnt = 0;
+      for (let loc = 0; loc < nTrTarget; loc++) {
+        const tPos = trTargetLocal[loc]!;
+        const d = innerRidgePred[loc]! + candGamma * innerGbdtPred[loc]! - actuals[tPos]!;
+        mse += weights[tPos]! * d * d;
+        wCnt += weights[tPos]!;
+      }
+      const sc = mse / Math.max(1e-9, wCnt);
+      if (sc < bestMse) {
+        bestMse = sc;
+        foldGamma = candGamma;
+      }
+    }
+    foldGammas.push(foldGamma);
+
+    const innerStacked = innerRidgePred.map((rp, loc) => rp + foldGamma * innerGbdtPred[loc]!);
+    const innerStackedRes = trTargetLocal.map((tPos, loc) => actuals[tPos]! - innerStacked[loc]!);
+    const innerTrWeights = trTargetLocal.map((tPos) => weights[tPos]!);
+
+    // 3-block inner cross-conformal calibration strictly inside `trTargetLocal`
+    const innerQ05 = Array.from<number>({ length: nTrTarget }).fill(0);
+    const innerQ10 = Array.from<number>({ length: nTrTarget }).fill(0);
+    const innerQ90 = Array.from<number>({ length: nTrTarget }).fill(0);
+    const innerQ95 = Array.from<number>({ length: nTrTarget }).fill(0);
+
+    for (let ib = 0; ib < nInnerBlocks; ib++) {
+      const qTrLoc: number[] = [];
+      const qVaLoc: number[] = [];
+      for (let loc = 0; loc < nTrTarget; loc++) {
+        const blk = innerBlockOfOwnerFold.get(foldOf[trTargetLocal[loc]!]!) ?? 0;
+        if (blk === ib) qVaLoc.push(loc);
+        else qTrLoc.push(loc);
+      }
+      const qXt = qTrLoc.map((l) => innerXtTarget[l]!);
+      const qYr = qTrLoc.map((l) => innerStackedRes[l]!);
+      const qWr = qTrLoc.map((l) => innerTrWeights[l]!);
+      const h05 = fitResidualQuantileHead({
+        xt: qXt,
+        residualYs: qYr,
+        ws: qWr,
+        tau: 0.05,
+        nQuantileBags: nInnerQBags,
+        seed: 0x2200_0000 + fold * 197 + ib * 17,
+      });
+      const h10 = fitResidualQuantileHead({
+        xt: qXt,
+        residualYs: qYr,
+        ws: qWr,
+        tau: 0.1,
+        nQuantileBags: nInnerQBags,
+        seed: 0x3200_0000 + fold * 199 + ib * 19,
+      });
+      const h50 = fitResidualQuantileHead({
+        xt: qXt,
+        residualYs: qYr,
+        ws: qWr,
+        tau: 0.5,
+        nQuantileBags: nInnerQBags,
+        seed: 0x3700_0000 + fold * 211 + ib * 23,
+      });
+      const h90 = fitResidualQuantileHead({
+        xt: qXt,
+        residualYs: qYr,
+        ws: qWr,
+        tau: 0.9,
+        nQuantileBags: nInnerQBags,
+        seed: 0x4200_0000 + fold * 223 + ib * 29,
+      });
+      const h95 = fitResidualQuantileHead({
+        xt: qXt,
+        residualYs: qYr,
+        ws: qWr,
+        tau: 0.95,
+        nQuantileBags: nInnerQBags,
+        seed: 0x5200_0000 + fold * 227 + ib * 31,
+      });
+
+      for (const loc of qVaLoc) {
+        const xt = innerXtTarget[loc]!;
+        const mu = innerStacked[loc]!;
+        const r50 = clamp(predictResidualQuantileHead(h50, xt), -0.35, 0.35);
+        const r10 = Math.min(predictResidualQuantileHead(h10, xt), r50 - 0.08);
+        const r90 = Math.max(predictResidualQuantileHead(h90, xt), r50 + 0.08);
+        const r05 = Math.min(predictResidualQuantileHead(h05, xt), r10 - 0.04);
+        const r95 = Math.max(predictResidualQuantileHead(h95, xt), r90 + 0.04);
+        innerQ10[loc] = mu + r10;
+        innerQ90[loc] = mu + r90;
+        innerQ05[loc] = mu + r05;
+        innerQ95[loc] = mu + r95;
+      }
+    }
+
+    const foldPadLo10 = conformalOrderStatistic(
+      trTargetLocal.map((tPos, loc) => innerQ10[loc]! - actuals[tPos]!),
+      0.9,
+    );
+    const foldPadHi90 = conformalOrderStatistic(
+      trTargetLocal.map((tPos, loc) => actuals[tPos]! - innerQ90[loc]!),
+      0.9,
+    );
+    const foldPadLo05 = conformalOrderStatistic(
+      trTargetLocal.map((tPos, loc) => innerQ05[loc]! - actuals[tPos]!),
+      0.95,
+    );
+    const foldPadHi95 = conformalOrderStatistic(
+      trTargetLocal.map((tPos, loc) => actuals[tPos]! - innerQ95[loc]!),
+      0.95,
+    );
+
+    // Fit full-outer-training-fold models (`trPool` & `trTargetLocal`) and evaluate outer test fold `fold` ONCE
     const trTY = trTargetLocal.map((i) => actuals[i]!);
     const trTW = trTargetLocal.map((i) => weights[i]!);
     const meanTrain =
@@ -1448,41 +1921,20 @@ export function trainAndAuditBggCqrV3(params: {
     for (const pi of trPool) {
       const dNo = buildDense76(pi, false);
       const dHa = buildDense76(pi, true);
+      const tVec = foldSelectedTags.map((t) => (pool[pi]!.exAnteTags.has(t) ? 1 : 0));
       trDense76Halo.push(dHa);
-      trXNoHalo.push([...dNo, ...tagsVecPool[pi]!]);
-      trXWithHalo.push([...dHa, ...tagsVecPool[pi]!]);
+      trXNoHalo.push([...dNo, ...tVec]);
+      trXWithHalo.push([...dHa, ...tVec]);
       trYPool.push(pool[pi]!.actualBggRating);
       trWPool.push(pool[pi]!.sampleWeight * (pool[pi]!.isTargetEnvelope ? 1.0 : auxTransferWeight));
     }
 
-    const arrTrIndices: number[] = [];
-    for (let k = 0; k < trPool.length; k++) {
-      if (empArrivalMap.has(pool[trPool[k]!]!.id)) arrTrIndices.push(k);
-    }
-    const arrivalHeads: SerializedRidgeWeights[] =
-      arrTrIndices.length >= 20
-        ? Array.from({ length: 6 }, (_, c) =>
-            serializeRidge(
-              fitSignConstrainedWeightedRidge(
-                arrTrIndices.map((k) => trDense76Halo[k]!),
-                arrTrIndices.map((k) => empArrivalMap.get(pool[trPool[k]!]!.id)![c]!),
-                arrTrIndices.map((k) => trWPool[k]!),
-                40.0,
-              ),
-            ),
-          )
-        : Array.from({ length: 6 }, (_, c) => ({
-            intercept: defaultUniformArrival[c]!,
-            means: Array.from<number>({ length: denseLen }).fill(0),
-            sds: Array.from<number>({ length: denseLen }).fill(1),
-            betaStd: Array.from<number>({ length: denseLen }).fill(0),
-          }));
-
+    const arrivalHeads = fitArrivalHeadsForSet(trPool, trDense76Halo, trWPool, foldEmpArrival);
     const mRidgeNoHalo = serializeRidge(
-      fitSignConstrainedWeightedRidge(trXNoHalo, trYPool, trWPool, ridgeLambdas, signConstraints),
+      fitSignConstrainedWeightedRidge(trXNoHalo, trYPool, trWPool, foldLambdas, foldSigns),
     );
     const mRidgeHalo = serializeRidge(
-      fitSignConstrainedWeightedRidge(trXWithHalo, trYPool, trWPool, ridgeLambdas, signConstraints),
+      fitSignConstrainedWeightedRidge(trXWithHalo, trYPool, trWPool, foldLambdas, foldSigns),
     );
 
     const trResiduals: number[] = [];
@@ -1500,6 +1952,49 @@ export function trainAndAuditBggCqrV3(params: {
       ws: trWPool,
       nBags,
       baseSeed: 0x9100_0000 + fold * 997,
+      monotoneConstraints: residualTreeMonotone,
+      maxFeatureIdx: residualMaxFeatureIdx,
+    });
+
+    const outerQ05 = fitResidualQuantileHead({
+      xt: innerXtTarget,
+      residualYs: innerStackedRes,
+      ws: innerTrWeights,
+      tau: 0.05,
+      nQuantileBags,
+      seed: 0x2010_0000 + fold * 1009,
+    });
+    const outerQ10 = fitResidualQuantileHead({
+      xt: innerXtTarget,
+      residualYs: innerStackedRes,
+      ws: innerTrWeights,
+      tau: 0.1,
+      nQuantileBags,
+      seed: 0x3010_0000 + fold * 1013,
+    });
+    const outerQ50 = fitResidualQuantileHead({
+      xt: innerXtTarget,
+      residualYs: innerStackedRes,
+      ws: innerTrWeights,
+      tau: 0.5,
+      nQuantileBags,
+      seed: 0x3500_0000 + fold * 1017,
+    });
+    const outerQ90 = fitResidualQuantileHead({
+      xt: innerXtTarget,
+      residualYs: innerStackedRes,
+      ws: innerTrWeights,
+      tau: 0.9,
+      nQuantileBags,
+      seed: 0x4010_0000 + fold * 1019,
+    });
+    const outerQ95 = fitResidualQuantileHead({
+      xt: innerXtTarget,
+      residualYs: innerStackedRes,
+      ws: innerTrWeights,
+      tau: 0.95,
+      nQuantileBags,
+      seed: 0x5010_0000 + fold * 1021,
     });
 
     for (const tPos of teTargetLocal) {
@@ -1507,177 +2002,34 @@ export function trainAndAuditBggCqrV3(params: {
       oofNull[tPos] = meanTrain;
       const dNo = buildDense76(pi, false);
       const dHa = buildDense76(pi, true);
-      oofSignRidgeNoHalo[tPos] = predictRidgeChecked(mRidgeNoHalo, [...dNo, ...tagsVecPool[pi]!]);
-      const rPred = predictRidgeChecked(mRidgeHalo, [...dHa, ...tagsVecPool[pi]!]);
+      const tVec = foldSelectedTags.map((t) => (pool[pi]!.exAnteTags.has(t) ? 1 : 0));
+      oofSignRidgeNoHalo[tPos] = predictRidgeChecked(mRidgeNoHalo, [...dNo, ...tVec]);
+      const rPred = predictRidgeChecked(mRidgeHalo, [...dHa, ...tVec]);
       oofSignRidgeWithHalo[tPos] = rPred;
       const arr6 = predictVoterArrivalShares6(arrivalHeads, dHa);
       const xt = [rPred, ...dHa, ...arr6];
-      oofXtTarget[tPos] = xt;
-      oofResidGbdt[tPos] = predictFlatGbdtEnsemble(residGbdt, xt).mean;
+      const mu = rPred + foldGamma * predictFlatGbdtEnsemble(residGbdt, xt).mean;
+      oofStacked[tPos] = mu;
+
+      const r50 = clamp(predictResidualQuantileHead(outerQ50, xt), -0.35, 0.35);
+      const r10 = Math.min(predictResidualQuantileHead(outerQ10, xt), r50 - 0.08);
+      const r90 = Math.max(predictResidualQuantileHead(outerQ90, xt), r50 + 0.08);
+      const r05 = Math.min(predictResidualQuantileHead(outerQ05, xt), r10 - 0.04);
+      const r95 = Math.max(predictResidualQuantileHead(outerQ95, xt), r90 + 0.04);
+
+      oofLo80[tPos] = mu + r10 - foldPadLo10;
+      oofHi80[tPos] = mu + r90 + foldPadHi90;
+      oofLo90[tPos] = mu + r05 - foldPadLo05;
+      oofHi90[tPos] = mu + r95 + foldPadHi95;
     }
   }
 
-  // Nested out-of-fold residual GBDT weight in [0, 1.35] so 1.0 never clips artificially
-  const oofStacked = Array.from<number>({ length: n }).fill(0);
-  const foldGammas: number[] = [];
-  for (let fold = 0; fold < kFolds; fold++) {
-    let bestGamma = 0.85;
-    let bestMse = Number.POSITIVE_INFINITY;
-    for (let step = 0; step <= 27; step++) {
-      const candGamma = step * 0.05;
-      let mse = 0;
-      let cnt = 0;
-      for (let i = 0; i < n; i++) {
-        if (foldOf[i] === fold) continue;
-        const p = oofSignRidgeWithHalo[i]! + candGamma * oofResidGbdt[i]!;
-        const d = p - actuals[i]!;
-        mse += weights[i]! * d * d;
-        cnt += weights[i]!;
-      }
-      const sc = mse / Math.max(1e-9, cnt);
-      if (sc < bestMse) {
-        bestMse = sc;
-        bestGamma = candGamma;
-      }
-    }
-    foldGammas.push(bestGamma);
-    for (let i = 0; i < n; i++) {
-      if (foldOf[i] === fold) {
-        oofStacked[i] = oofSignRidgeWithHalo[i]! + bestGamma * oofResidGbdt[i]!;
-      }
-    }
-  }
   const residualGbdtWeight = round4(
     foldGammas.reduce((a, b) => a + b, 0) / Math.max(1, foldGammas.length),
   );
-
-  // Fit strictly out-of-fold residual-centered quantile heads on `r_i = y_i - oofStacked_i`
   const oofStackedResiduals = actuals.map((y, i) => y - oofStacked[i]!);
-  const oofR05 = Array.from<number>({ length: n }).fill(0);
-  const oofR10 = Array.from<number>({ length: n }).fill(0);
-  const oofR50 = Array.from<number>({ length: n }).fill(0);
-  const oofR90 = Array.from<number>({ length: n }).fill(0);
-  const oofR95 = Array.from<number>({ length: n }).fill(0);
 
-  for (let fold = 0; fold < kFolds; fold++) {
-    const trIdx: number[] = [];
-    const teIdx: number[] = [];
-    for (let i = 0; i < n; i++) {
-      if (foldOf[i] === fold) teIdx.push(i);
-      else trIdx.push(i);
-    }
-    const trXt = trIdx.map((i) => oofXtTarget[i]!);
-    const trRes = trIdx.map((i) => oofStackedResiduals[i]!);
-    const trW = trIdx.map((i) => weights[i]!);
-
-    const q05 = fitResidualQuantileHead({
-      xt: trXt,
-      residualYs: trRes,
-      ws: trW,
-      tau: 0.05,
-      nQuantileBags,
-      seed: 0x2010_0000 + fold * 1009,
-    });
-    const q10 = fitResidualQuantileHead({
-      xt: trXt,
-      residualYs: trRes,
-      ws: trW,
-      tau: 0.1,
-      nQuantileBags,
-      seed: 0x3010_0000 + fold * 1013,
-    });
-    const q50 = fitResidualQuantileHead({
-      xt: trXt,
-      residualYs: trRes,
-      ws: trW,
-      tau: 0.5,
-      nQuantileBags,
-      seed: 0x3500_0000 + fold * 1017,
-    });
-    const q90 = fitResidualQuantileHead({
-      xt: trXt,
-      residualYs: trRes,
-      ws: trW,
-      tau: 0.9,
-      nQuantileBags,
-      seed: 0x4010_0000 + fold * 1019,
-    });
-    const q95 = fitResidualQuantileHead({
-      xt: trXt,
-      residualYs: trRes,
-      ws: trW,
-      tau: 0.95,
-      nQuantileBags,
-      seed: 0x5010_0000 + fold * 1021,
-    });
-
-    for (const ti of teIdx) {
-      const xt = oofXtTarget[ti]!;
-      const r50 = clamp(predictResidualQuantileHead(q50, xt), -0.35, 0.35);
-      const r10 = Math.min(predictResidualQuantileHead(q10, xt), r50 - 0.08);
-      const r90 = Math.max(predictResidualQuantileHead(q90, xt), r50 + 0.08);
-      const r05 = Math.min(predictResidualQuantileHead(q05, xt), r10 - 0.04);
-      const r95 = Math.max(predictResidualQuantileHead(q95, xt), r90 + 0.04);
-      oofR50[ti] = r50;
-      oofR10[ti] = r10;
-      oofR90[ti] = r90;
-      oofR05[ti] = r05;
-      oofR95[ti] = r95;
-    }
-  }
-
-  const oofQ10 = oofStacked.map((mu, i) => mu + oofR10[i]!);
-  const oofQ90 = oofStacked.map((mu, i) => mu + oofR90[i]!);
-  const oofQ05 = oofStacked.map((mu, i) => mu + oofR05[i]!);
-  const oofQ95 = oofStacked.map((mu, i) => mu + oofR95[i]!);
-
-  const oofLo80 = Array.from<number>({ length: n }).fill(0);
-  const oofHi80 = Array.from<number>({ length: n }).fill(0);
-  const oofLo90 = Array.from<number>({ length: n }).fill(0);
-  const oofHi90 = Array.from<number>({ length: n }).fill(0);
-
-  for (let fold = 0; fold < kFolds; fold++) {
-    const scores80: number[] = [];
-    const scores90: number[] = [];
-    for (let i = 0; i < n; i++) {
-      if (foldOf[i] === fold) continue;
-      const y = actuals[i]!;
-      scores80.push(Math.max(oofQ10[i]! - y, y - oofQ90[i]!));
-      scores90.push(Math.max(oofQ05[i]! - y, y - oofQ95[i]!));
-    }
-    scores80.sort((a, b) => a - b);
-    scores90.sort((a, b) => a - b);
-    const pad80 =
-      scores80[
-        Math.min(scores80.length - 1, Math.max(0, Math.ceil((scores80.length + 1) * 0.8) - 1))
-      ]!;
-    const pad90 =
-      scores90[
-        Math.min(scores90.length - 1, Math.max(0, Math.ceil((scores90.length + 1) * 0.9) - 1))
-      ]!;
-    for (let i = 0; i < n; i++) {
-      if (foldOf[i] !== fold) continue;
-      oofLo80[i] = oofQ10[i]! - pad80;
-      oofHi80[i] = oofQ90[i]! + pad80;
-      oofLo90[i] = oofQ05[i]! - pad90;
-      oofHi90[i] = oofQ95[i]! + pad90;
-    }
-  }
-
-  const allScores80 = actuals
-    .map((y, i) => Math.max(oofQ10[i]! - y, y - oofQ90[i]!))
-    .toSorted((a, b) => a - b);
-  const allScores90 = actuals
-    .map((y, i) => Math.max(oofQ05[i]! - y, y - oofQ95[i]!))
-    .toSorted((a, b) => a - b);
-  const cqrPad80Pts = round4(
-    allScores80[Math.min(n - 1, Math.max(0, Math.ceil((n + 1) * 0.8) - 1))] ?? 0,
-  );
-  const cqrPad90Pts = round4(
-    allScores90[Math.min(n - 1, Math.max(0, Math.ceil((n + 1) * 0.9) - 1))] ?? 0,
-  );
-
-  // Post-launch review oracle fitted properly on RESIDUALS (`y - oofStacked`) with empirical mean imputation (not 0!)
+  // Post-launch review oracle (hermetically fit on outer training folds only)
   let postLaunchReviewResidualOracle: CqrCvBenchmarkMetrics | undefined;
   const aspectRatesMap = params.combinedAnalysis.empiricalAspectRatesByGameId;
   if (aspectRatesMap.size >= Math.floor(0.5 * n)) {
@@ -1702,32 +2054,51 @@ export function trainAndAuditBggCqrV3(params: {
       }
     }
     postLaunchReviewResidualOracle = summarizePredictions(
-      'Oracle_PostLaunch_Residual_1078_Reviews',
-      'Post-launch diagnostic ceiling adding sign-constrained 1,078-game empirical text review aspect rates onto OOF CQR v3 residuals',
+      'Oracle_PostLaunch_Residual_Reviews',
+      'Post-launch diagnostic ceiling adding sign-constrained empirical review aspect rates onto OOF CQR v3 residuals',
       oofPostLaunch,
       actuals,
     );
   }
 
-  const evalCoverage = (sliceId: string, mask: readonly number[]): CqrCoverageSliceMetrics => {
+  const evalCoverage = (
+    sliceId: string,
+    conditioningBasis: string,
+    mask: readonly number[],
+  ): CqrCoverageSliceMetrics => {
     let hit80 = 0;
+    let lo10Miss = 0;
+    let hi90Miss = 0;
     let hit90 = 0;
+    let lo05Miss = 0;
+    let hi95Miss = 0;
     let w80 = 0;
     let w90 = 0;
     for (const i of mask) {
       const y = actuals[i]!;
-      if (y >= oofLo80[i]! && y <= oofHi80[i]!) hit80++;
-      if (y >= oofLo90[i]! && y <= oofHi90[i]!) hit90++;
+      if (y < oofLo80[i]!) lo10Miss++;
+      else if (y > oofHi80[i]!) hi90Miss++;
+      else hit80++;
+
+      if (y < oofLo90[i]!) lo05Miss++;
+      else if (y > oofHi90[i]!) hi95Miss++;
+      else hit90++;
+
       w80 += oofHi80[i]! - oofLo80[i]!;
       w90 += oofHi90[i]! - oofLo90[i]!;
     }
     const d = Math.max(1, mask.length);
     return {
       sliceId,
+      conditioningBasis,
       nGames: mask.length,
       target80CoveragePct: round4((100 * hit80) / d),
+      lower10MissPct: round4((100 * lo10Miss) / d),
+      upper90MissPct: round4((100 * hi90Miss) / d),
       mean80WidthPts: round4(w80 / d),
       target90CoveragePct: round4((100 * hit90) / d),
+      lower05MissPct: round4((100 * lo05Miss) / d),
+      upper95MissPct: round4((100 * hi95Miss) / d),
       mean90WidthPts: round4(w90 / d),
     };
   };
@@ -1741,20 +2112,38 @@ export function trainAndAuditBggCqrV3(params: {
       corpus[i]!.selection.isMetaSystemUmbrella === 0,
   );
   const conformalCoverageAudit: CqrCoverageSliceMetrics[] = [
-    evalCoverage('All_Calibration_Games', allIdx),
-    evalCoverage('Standalone_Competitive_Only', standaloneCompIdx),
     evalCoverage(
-      'Outcome_Selected_Y_7.50_Plus',
-      allIdx.filter((i) => actuals[i]! >= 7.5),
+      'All_Calibration_Games',
+      'Catalog OOF ex-ante features (before ruleset execution-bridge inflation)',
+      allIdx,
     ),
     evalCoverage(
-      'Outcome_Selected_Y_Below_6.50',
-      allIdx.filter((i) => actuals[i]! < 6.5),
+      'Standalone_Competitive_Only',
+      'Ex-ante standalone competitive filter (excluding co-op, sequel, LCG, meta-system)',
+      standaloneCompIdx,
+    ),
+    evalCoverage(
+      'Predicted_Top_Decile_ExAnte',
+      'Ex-ante OOF predicted top 15% games (valid covariate conditioning)',
+      allIdx.filter((i) => oofStacked[i]! >= weightedQuantile(oofStacked, weights, 0.85)),
+    ),
+    evalCoverage(
+      'Outcome_Selected_Y_7.50_Plus',
+      'Post-hoc outcome conditioning Y >= 7.50 (subject to positive-residual selection)',
+      allIdx.filter((i) => actuals[i]! >= 7.5),
     ),
   ];
 
-  // Fit final full-pool CQR v3 models (still strictly LOFO on creator halos!)
+  // Fit final production CQR v3 model across full pool
   const allPoolIdx = Array.from({ length: pool.length }, (_, i) => i);
+  const selectedTags = selectTagsForPoolSubset(pool, allPoolIdx);
+  const fullFeatureSpecs = buildFullRidgeFeatureSpecs(selectedTags);
+  const featureNames = fullFeatureSpecs.map((s) => s.name);
+  const signConstraints = fullFeatureSpecs.map((s) => s.signConstraint);
+  const featureSpecHash = computeFeatureSpecHash(fullFeatureSpecs);
+  const ridgeLambdas = fullFeatureSpecs.map((s) => (s.name.startsWith('tag:') ? 240.0 : 55.0));
+  const tagsVecPool = pool.map((r) => selectedTags.map((t) => (r.exAnteTags.has(t) ? 1 : 0)));
+
   const fullHaloFn = buildLofoCreatorHalo3Computer(pool, allPoolIdx);
   const fullDense76Pool: number[][] = [];
   const fullXPool: number[][] = [];
@@ -1780,26 +2169,12 @@ export function trainAndAuditBggCqrV3(params: {
     fullWPool.push(r.sampleWeight * (r.isTargetEnvelope ? 1.0 : auxTransferWeight));
   }
 
-  const fullArrIdx = allPoolIdx.filter((pi) => empArrivalMap.has(pool[pi]!.id));
-  const voterArrivalHeads: SerializedRidgeWeights[] =
-    fullArrIdx.length >= 20
-      ? Array.from({ length: 6 }, (_, c) =>
-          serializeRidge(
-            fitSignConstrainedWeightedRidge(
-              fullArrIdx.map((pi) => fullDense76Pool[pi]!),
-              fullArrIdx.map((pi) => empArrivalMap.get(pool[pi]!.id)![c]!),
-              fullArrIdx.map((pi) => fullWPool[pi]!),
-              40.0,
-            ),
-          ),
-        )
-      : Array.from({ length: 6 }, (_, c) => ({
-          intercept: defaultUniformArrival[c]!,
-          means: Array.from<number>({ length: denseLen }).fill(0),
-          sds: Array.from<number>({ length: denseLen }).fill(1),
-          betaStd: Array.from<number>({ length: denseLen }).fill(0),
-        }));
-
+  const voterArrivalHeads = fitArrivalHeadsForSet(
+    allPoolIdx,
+    fullDense76Pool,
+    fullWPool,
+    params.combinedAnalysis.empiricalArrivalSharesByGameId,
+  );
   const fullMultRidge = serializeRidge(
     fitSignConstrainedWeightedRidge(fullXPool, fullYPool, fullWPool, ridgeLambdas, signConstraints),
   );
@@ -1819,10 +2194,112 @@ export function trainAndAuditBggCqrV3(params: {
     ws: fullWPool,
     nBags,
     baseSeed: 0x5eed_cafe,
+    monotoneConstraints: residualTreeMonotone,
+    maxFeatureIdx: residualMaxFeatureIdx,
   });
 
+  // Production quantile & auxiliary heads trained on production-space `fullXtTarget` + honest OOF residuals
+  const prodXtTarget = targetPoolIndices.map((pi) => fullXtPool[pi]!);
+
+  // Calibrate production per-tail signed conformal pads via K-fold cross-conformal on `(prodXtTarget, oofStackedResiduals)`
+  const prodOofQ05 = Array.from<number>({ length: n }).fill(0);
+  const prodOofQ10 = Array.from<number>({ length: n }).fill(0);
+  const prodOofQ90 = Array.from<number>({ length: n }).fill(0);
+  const prodOofQ95 = Array.from<number>({ length: n }).fill(0);
+  for (let fold = 0; fold < kFolds; fold++) {
+    const trI: number[] = [];
+    const teI: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (foldOf[i] === fold) teI.push(i);
+      else trI.push(i);
+    }
+    const qXt = trI.map((i) => prodXtTarget[i]!);
+    const qYr = trI.map((i) => oofStackedResiduals[i]!);
+    const qWr = trI.map((i) => weights[i]!);
+    const h05 = fitResidualQuantileHead({
+      xt: qXt,
+      residualYs: qYr,
+      ws: qWr,
+      tau: 0.05,
+      nQuantileBags: nInnerQBags,
+      seed: 0x6205_0000 + fold * 131,
+    });
+    const h10 = fitResidualQuantileHead({
+      xt: qXt,
+      residualYs: qYr,
+      ws: qWr,
+      tau: 0.1,
+      nQuantileBags: nInnerQBags,
+      seed: 0x6210_0000 + fold * 137,
+    });
+    const h50 = fitResidualQuantileHead({
+      xt: qXt,
+      residualYs: qYr,
+      ws: qWr,
+      tau: 0.5,
+      nQuantileBags: nInnerQBags,
+      seed: 0x6250_0000 + fold * 139,
+    });
+    const h90 = fitResidualQuantileHead({
+      xt: qXt,
+      residualYs: qYr,
+      ws: qWr,
+      tau: 0.9,
+      nQuantileBags: nInnerQBags,
+      seed: 0x6290_0000 + fold * 149,
+    });
+    const h95 = fitResidualQuantileHead({
+      xt: qXt,
+      residualYs: qYr,
+      ws: qWr,
+      tau: 0.95,
+      nQuantileBags: nInnerQBags,
+      seed: 0x6295_0000 + fold * 151,
+    });
+    for (const ti of teI) {
+      const xt = prodXtTarget[ti]!;
+      const mu = oofStacked[ti]!;
+      const r50 = clamp(predictResidualQuantileHead(h50, xt), -0.35, 0.35);
+      const r10 = Math.min(predictResidualQuantileHead(h10, xt), r50 - 0.08);
+      const r90 = Math.max(predictResidualQuantileHead(h90, xt), r50 + 0.08);
+      const r05 = Math.min(predictResidualQuantileHead(h05, xt), r10 - 0.04);
+      const r95 = Math.max(predictResidualQuantileHead(h95, xt), r90 + 0.04);
+      prodOofQ10[ti] = mu + r10;
+      prodOofQ90[ti] = mu + r90;
+      prodOofQ05[ti] = mu + r05;
+      prodOofQ95[ti] = mu + r95;
+    }
+  }
+
+  const cqrPadLo10Pts = round4(
+    conformalOrderStatistic(
+      actuals.map((y, i) => prodOofQ10[i]! - y),
+      0.9,
+    ),
+  );
+  const cqrPadHi90Pts = round4(
+    conformalOrderStatistic(
+      actuals.map((y, i) => y - prodOofQ90[i]!),
+      0.9,
+    ),
+  );
+  const cqrPadLo05Pts = round4(
+    conformalOrderStatistic(
+      actuals.map((y, i) => prodOofQ05[i]! - y),
+      0.95,
+    ),
+  );
+  const cqrPadHi95Pts = round4(
+    conformalOrderStatistic(
+      actuals.map((y, i) => y - prodOofQ95[i]!),
+      0.95,
+    ),
+  );
+  const cqrPad80Pts = round4(0.5 * (cqrPadLo10Pts + cqrPadHi90Pts));
+  const cqrPad90Pts = round4(0.5 * (cqrPadLo05Pts + cqrPadHi95Pts));
+
   const residualQ05Head = fitResidualQuantileHead({
-    xt: oofXtTarget,
+    xt: prodXtTarget,
     residualYs: oofStackedResiduals,
     ws: weights,
     tau: 0.05,
@@ -1830,7 +2307,7 @@ export function trainAndAuditBggCqrV3(params: {
     seed: 0x6105_cafe,
   });
   const residualQ10Head = fitResidualQuantileHead({
-    xt: oofXtTarget,
+    xt: prodXtTarget,
     residualYs: oofStackedResiduals,
     ws: weights,
     tau: 0.1,
@@ -1838,7 +2315,7 @@ export function trainAndAuditBggCqrV3(params: {
     seed: 0x6110_cafe,
   });
   const residualQ50Head = fitResidualQuantileHead({
-    xt: oofXtTarget,
+    xt: prodXtTarget,
     residualYs: oofStackedResiduals,
     ws: weights,
     tau: 0.5,
@@ -1846,7 +2323,7 @@ export function trainAndAuditBggCqrV3(params: {
     seed: 0x6150_cafe,
   });
   const residualQ90Head = fitResidualQuantileHead({
-    xt: oofXtTarget,
+    xt: prodXtTarget,
     residualYs: oofStackedResiduals,
     ws: weights,
     tau: 0.9,
@@ -1854,7 +2331,7 @@ export function trainAndAuditBggCqrV3(params: {
     seed: 0x6190_cafe,
   });
   const residualQ95Head = fitResidualQuantileHead({
-    xt: oofXtTarget,
+    xt: prodXtTarget,
     residualYs: oofStackedResiduals,
     ws: weights,
     tau: 0.95,
@@ -1864,7 +2341,7 @@ export function trainAndAuditBggCqrV3(params: {
 
   const fullStddevRidge = serializeRidge(
     fitSignConstrainedWeightedRidge(
-      oofXtTarget,
+      prodXtTarget,
       corpus.map((r) => r.actualVoterStddev),
       weights,
       30.0,
@@ -1872,7 +2349,7 @@ export function trainAndAuditBggCqrV3(params: {
   );
   const fullChurnRidge = serializeRidge(
     fitSignConstrainedWeightedRidge(
-      oofXtTarget,
+      prodXtTarget,
       corpus.map((r) => r.actualChurnRate),
       weights,
       35.0,
@@ -1883,7 +2360,7 @@ export function trainAndAuditBggCqrV3(params: {
     summarizePredictions('M0_Null_GrandMean', 'Fold training grand mean', oofNull, actuals),
     summarizePredictions(
       'M1_CQR_v3_SignConstrained_Ridge_NoHalo',
-      `Sign-constrained Ridge across ${String(pool.length)} games + de-confounded 18-dim seat curve + ${String(selectedTags.length)} ex-ante tags (no creator halo)`,
+      `Sign-constrained Ridge across ${String(pool.length)} games + de-confounded 18-dim seat curve + fold-isolated ex-ante tags (no creator halo)`,
       oofSignRidgeNoHalo,
       actuals,
     ),
@@ -1894,8 +2371,8 @@ export function trainAndAuditBggCqrV3(params: {
       actuals,
     ),
     summarizePredictions(
-      'M3_CQR_v3_Full_FlatResidualGBDT_Stack',
-      `Production CQR v3: Sign-constrained Ridge + ${residualGbdtWeight.toFixed(2)} * ${String(nBags)}-bag Flat Preorder Residual GBDT + 5-knot residual CQR`,
+      'M3_CQR_v3_Full_MonotoneGBDT_Stack',
+      `Production CQR v3: Sign-constrained Ridge + ${residualGbdtWeight.toFixed(2)} * ${String(nBags)}-bag Monotone Flat Preorder GBDT + per-tail residual CQR`,
       oofStacked,
       actuals,
     ),
@@ -1922,6 +2399,10 @@ export function trainAndAuditBggCqrV3(params: {
     residualGbdtWeight,
     cqrPad80Pts,
     cqrPad90Pts,
+    cqrPadLo10Pts,
+    cqrPadHi90Pts,
+    cqrPadLo05Pts,
+    cqrPadHi95Pts,
     selectedTags,
     voterArrivalHeads,
     withinGameReviewModel: params.combinedAnalysis.withinGameReviewModel,
@@ -1936,10 +2417,12 @@ export function trainAndAuditBggCqrV3(params: {
     fullChurnRidge,
   };
 
-  // Self-verify contract & monotonicity sign constraints before returning!
   const validated = parseAndValidateCqrModelV3(candidateModel);
   if (!validated.ok) {
-    throw new Error(`Trained CQR v3 model failed self-validation: ${validated.error}`);
+    return {
+      ok: false,
+      error: `Trained CQR v3 model failed self-validation: ${validated.error}`,
+    };
   }
 
   const outOfFoldPredsById = new Map<number, number>();
@@ -1947,7 +2430,42 @@ export function trainAndAuditBggCqrV3(params: {
     outOfFoldPredsById.set(corpus[i]!.id, round4(oofStacked[i]!));
   }
 
+  const standaloneInteractiveTop10: ComparableGameRow[] = standaloneCompIdx
+    .map((i) => ({ rec: corpus[i]!, oof: oofStacked[i]! }))
+    .filter(({ rec }) => rec.design.directConflictTeeth >= 0.35 && rec.usersRated >= 1200)
+    .toSorted((a, b) => b.rec.actualBggRating - a.rec.actualBggRating)
+    .slice(0, 10)
+    .map(({ rec, oof }) => ({
+      id: rec.id,
+      name: rec.name,
+      year: rec.yearPublished,
+      weight: rec.design.weight,
+      minutes: rec.design.playTimeMinutes,
+      actualBgg: round4(rec.actualBggRating),
+      voterStddev: round4(rec.actualVoterStddev),
+      outOfFoldPredBgg: round4(oof),
+    }));
+
+  const sortedActuals = [...actuals].toSorted((a, b) => a - b);
+  const pctActual = (q: number): number =>
+    round4(sortedActuals[Math.min(n - 1, Math.max(0, Math.floor(q * (n - 1))))] ?? 0);
+
+  const corpusSummary: CqrCorpusSummary = {
+    totalCatalogRows: params.totalCatalogRows ?? pool.length,
+    transferCatalogGames: pool.length,
+    calibrationGamesSelected: n,
+    targetGamesWithEmpiricalComments: params.combinedAnalysis.targetGamesWithComments,
+    clusteredLongitudinalUsers: params.combinedAnalysis.clusteredRepeatUsers,
+    standaloneCompetitiveGames: standaloneCompIdx.length,
+    distinctFranchises: targetGroups.length,
+    actualMedian: pctActual(0.5),
+    actualP90: pctActual(0.9),
+    actualP98: pctActual(0.98),
+    standaloneInteractiveTop10,
+  };
+
   return {
+    ok: true,
     model: validated.value,
     report: {
       generatedAt,
@@ -1961,10 +2479,16 @@ export function trainAndAuditBggCqrV3(params: {
       residualGbdtWeight,
       cqrPad80Pts,
       cqrPad90Pts,
+      cqrPadLo10Pts,
+      cqrPadHi90Pts,
+      cqrPadLo05Pts,
+      cqrPadHi95Pts,
+      corpusSummary,
       groupedCvBenchmarks,
       ...(postLaunchReviewResidualOracle ? { postLaunchReviewResidualOracle } : {}),
       conformalCoverageAudit,
     },
     outOfFoldPredsById,
+    foldOfTargetIndex: foldOf,
   };
 }

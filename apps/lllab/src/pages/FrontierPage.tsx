@@ -72,7 +72,7 @@ export default function FrontierPage() {
   // URL searchParams are the single source of truth so browser Back/Forward works natively.
   const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'open');
   const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
-  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'coalition');
+  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'cqrBgg');
   const urlSelectedKey = createMemo(() => searchParams.key ?? '');
   const [hydrated, setHydrated] = createSignal(false);
 
@@ -89,7 +89,7 @@ export default function FrontierPage() {
 
   function setAudienceLens(next: AudienceLensKey) {
     setSearchParams(
-      { lens: next === 'coalition' ? undefined : next },
+      { lens: next === 'cqrBgg' ? undefined : next },
       { replace: true, scroll: false },
     );
   }
@@ -117,7 +117,7 @@ export default function FrontierPage() {
         patch.ai = saved.aiMode;
         hasPatch = true;
       }
-      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'coalition') {
+      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'cqrBgg') {
         patch.lens = saved.audienceLens;
         hasPatch = true;
       }
@@ -437,7 +437,17 @@ export default function FrontierPage() {
                           </span>{' '}
                           out-of-fold CQR coverage +{' '}
                           <span class="mono">{cal().reviewsCount.toLocaleString()}</span> demeaned
-                          reviews; rank invariance <span class="mono">ρ=0.94</span>).
+                          reviews
+                          {(() => {
+                            const rho =
+                              d().rulesCalibration.rankStability?.meanWorldToNominalSpearmanRho;
+                            return typeof rho === 'number' ? (
+                              <>
+                                ; rank invariance <span class="mono">ρ={rho.toFixed(2)}</span>
+                              </>
+                            ) : null;
+                          })()}
+                          ).
                         </p>
                       </div>
                     )}
@@ -522,7 +532,7 @@ export default function FrontierPage() {
                       </th>
                       <th
                         class="num"
-                        title="CQR v2 standalone BGG forecast (1,078 calibration games + 177k substantive reviews)"
+                        title="CQR v3 standalone BGG forecast (sign-constrained Ridge + monotone residual GBDT + per-tail CQR)"
                       >
                         Recal. BGG
                       </th>

@@ -65,11 +65,21 @@ async function buildFrontierPayload(
   loops: Awaited<ReturnType<typeof loadLoops>>,
   rulesCalibration: Awaited<ReturnType<typeof loadRulesCalibrationStudies>>,
 ) {
-  const records = enrichUiRecordsWithCqr(joint.summaryRecords);
-  const index = buildLandscapeIndex(records);
-  const stdEligible = records.filter(
-    (r) => r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+  const rawEnriched = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
+  const allPassingNonZero = rawEnriched.filter(
+    (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
   );
+  const stdEligibleRaw = allPassingNonZero.filter((r) => r.axes.board === 'open');
+  const openFrontierKeys = new Set(
+    computeParetoFrontier(stdEligibleRaw, 'cqrBgg').map((r) => r.key),
+  );
+  const records = rawEnriched.map((r) =>
+    r.jointParetoStd === openFrontierKeys.has(r.key)
+      ? r
+      : { ...r, jointParetoStd: openFrontierKeys.has(r.key) },
+  );
+  const index = buildLandscapeIndex(records);
+  const stdEligible = records.filter((r) => openFrontierKeys.has(r.key));
   const frontier = computeParetoFrontier(stdEligible, 'cqrBgg');
   const peaks = findEbPeaks(records, index, 10);
 
@@ -82,6 +92,21 @@ async function buildFrontierPayload(
 
   const seedKeys = new Set<string>(preloadDetailKeys);
   for (const r of frontier) seedKeys.add(r.key);
+  // Pin CQR v3 Pareto frontiers across every board filter + global all-board frontier
+  for (const boardVal of ['pm18', 'pm9', 'pm0'] as const) {
+    const bPool = records.filter(
+      (r) =>
+        r.axes.board === boardVal && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+    );
+    for (const r of computeParetoFrontier(bPool, 'cqrBgg')) seedKeys.add(r.key);
+    for (const r of computeParetoFrontier(bPool, 'cqrBgg', 'eb5')) seedKeys.add(r.key);
+  }
+  for (const r of computeParetoFrontier(
+    records.filter((x) => x.coherent && x.okAll && !isZeroTensionHazard(x.axes.hazards)),
+    'cqrBgg',
+  )) {
+    seedKeys.add(r.key);
+  }
   for (const p of peaks.slice(0, 5)) seedKeys.add(p.record.key);
   if (joint.dataset.bayesianRun?.topConfigKey) {
     seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
@@ -100,8 +125,14 @@ async function buildFrontierPayload(
     }
   }
 
-  const coherentCount = records.filter((r) => r.coherent).length;
-  const passingCount = records.filter((r) => r.coherent && r.okAll).length;
+  const coherentCount =
+    joint.totalCoherentConfigs && joint.totalCoherentConfigs > 0
+      ? joint.totalCoherentConfigs
+      : records.filter((r) => r.coherent).length;
+  const passingCount =
+    joint.totalPassingConfigs && joint.totalPassingConfigs > 0
+      ? joint.totalPassingConfigs
+      : records.filter((r) => r.coherent && r.okAll).length;
   const maxAvgN = records.reduce((m, r) => Math.max(m, r.ai.avgN), 0);
   const minAvgN = records.reduce((m, r) => Math.min(m, r.ai.avgN), Infinity);
   const latestLoop = loops?.loops.loops.at(-1) ?? null;
@@ -242,7 +273,21 @@ let cachedTunerPayload: {
 } | null = null;
 
 async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
-  const records = enrichUiRecordsWithCqr(joint.summaryRecords);
+  const rawEnriched = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
+  const openFrontierKeys = new Set(
+    computeParetoFrontier(
+      rawEnriched.filter(
+        (r) =>
+          r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+      ),
+      'cqrBgg',
+    ).map((r) => r.key),
+  );
+  const records = rawEnriched.map((r) =>
+    r.jointParetoStd === openFrontierKeys.has(r.key)
+      ? r
+      : { ...r, jointParetoStd: openFrontierKeys.has(r.key) },
+  );
   const index = buildLandscapeIndex(records);
   const peaks = findEbPeaks(records, index, 5);
   const topPeakKey = peaks[0]?.record.key ?? null;
@@ -406,7 +451,7 @@ export async function fetchOverviewData() {
   };
 
   if (joint) {
-    const records = enrichUiRecordsWithCqr(joint.summaryRecords);
+    const records = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
     const stdEligible = records.filter(
       (r) =>
         r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
 import {
   assembleDense76Vector,
+  BggConfidenceStudyV3Schema,
   evaluateCqrRuleset,
   MATURE_STANDALONE_MIN_AGE,
   MATURE_STANDALONE_YEAR,
@@ -137,6 +138,7 @@ const LooseAudSchema = v.object({
 function main(): void {
   const t0 = Date.now();
   const generatedAt = new Date().toISOString();
+  const writeLiveDrop = process.argv.includes('--write-live-drop');
 
   const csvPath = path.join(AUDIENCE_WORKTREE, '.cache/bgg/games_detailed_info2025.csv');
   const suppPath = path.join(AUDIENCE_WORKTREE, 'data/audience/bgg-2025-supplement.json');
@@ -144,38 +146,59 @@ function main(): void {
   const envReviewsPath = path.join(AUDIENCE_WORKTREE, '.cache/bgg/envelope_1078_reviews.jsonl');
   const sqlitePath = path.join(LLLAB_DATA_DIR, 'v9-sweep.sqlite');
 
+  for (const requiredFile of [csvPath, suppPath, top50ReviewsPath, envReviewsPath]) {
+    if (!fs.existsSync(requiredFile)) {
+      throw new Error(`Missing required BGG training input: "${requiredFile}"`);
+    }
+  }
+
   process.stdout.write(
-    '[CQR v3] Parsing 2025 BGG catalog & building 4,373-game transfer pool...\n',
+    '[CQR v3.1] Parsing 2025 BGG catalog & building 4,373-game transfer pool...\n',
   );
   const baseGames = parseBggDetailedCsv(fs.readFileSync(csvPath, 'utf8'));
+  if (baseGames.length < 1_000) {
+    throw new Error(
+      `BGG catalog CSV parsed only ${String(baseGames.length)} valid games (expected >= 1,000); check CSV headers.`,
+    );
+  }
   const suppGames = v
     .parse(v.array(BggSupplementRecordSchema), JSON.parse(fs.readFileSync(suppPath, 'utf8')))
     .map(supplementToRawGame);
   const transferPool = buildBggTransferPoolV3([...baseGames, ...suppGames]);
 
   process.stdout.write(
-    `[CQR v3] Fitting full-population catalog-demeaned review OLS & bipartite arrival across ${String(transferPool.length)} catalog games...\n`,
+    `[CQR v3.1] Fitting FWL within-game fixed-effects review OLS & bipartite user triples across ${String(transferPool.length)} catalog games...\n`,
   );
-  const combinedAnalysis = fitCombinedReviewAndBipartiteArrival({
+  const combinedRes = fitCombinedReviewAndBipartiteArrival({
     reviewRows: streamJsonlFiles([top50ReviewsPath, envReviewsPath]),
     transferPool,
+    minSubstantiveComments: 10_000,
   });
+  if (!combinedRes.ok) {
+    throw new Error(`Review analysis failed: ${combinedRes.error}`);
+  }
+  const combinedAnalysis = combinedRes.value;
 
   process.stdout.write(
-    `[CQR v3] Demeaned ${String(combinedAnalysis.withinGameReviewModel.totalRatingsDemeaned)} ratings (${String(combinedAnalysis.withinGameReviewModel.totalSubstantiveComments)} comments across ${String(combinedAnalysis.targetGamesWithComments)} games, ${String(combinedAnalysis.clusteredRepeatUsers)} clustered repeat users).\n`,
+    `[CQR v3.1] Scanned ${String(combinedAnalysis.withinGameReviewModel.totalRatingsDemeaned)} ratings (${String(combinedAnalysis.withinGameReviewModel.totalSubstantiveComments)} substantive comments across ${String(combinedAnalysis.targetGamesWithComments)} games, ${String(combinedAnalysis.clusteredRepeatUsers)} clustered repeat users).\n`,
   );
 
   process.stdout.write(
-    '[CQR v3] Running 10-fold franchise-grouped CV with sign-constrained Ridge, flat preorder Residual GBDT, and 5-knot residual CQR...\n',
+    '[CQR v3.1] Running hermetically sealed 10-fold franchise-grouped CV with monotone Residual GBDT & per-tail CQR...\n',
   );
-  const { model, report } = trainAndAuditBggCqrV3({
+  const trainRes = trainAndAuditBggCqrV3({
     transferPool,
     combinedAnalysis,
+    totalCatalogRows: baseGames.length + suppGames.length,
     kFolds: 10,
     nBags: 10,
     nQuantileBags: 3,
     generatedAt,
   });
+  if (!trainRes.ok) {
+    throw new Error(`CQR v3.1 training failed: ${trainRes.error}`);
+  }
+  const { model, report } = trainRes;
 
   for (const bench of report.groupedCvBenchmarks) {
     process.stdout.write(
@@ -190,7 +213,7 @@ function main(): void {
   }
   for (const cov of report.conformalCoverageAudit) {
     process.stdout.write(
-      `  [CQR ${cov.sliceId} n=${String(cov.nGames)}] 80%=${cov.target80CoveragePct.toFixed(1)}% (w=${cov.mean80WidthPts.toFixed(2)}) | 90%=${cov.target90CoveragePct.toFixed(1)}% (w=${cov.mean90WidthPts.toFixed(2)})\n`,
+      `  [CQR ${cov.sliceId} n=${String(cov.nGames)}] 80%=${cov.target80CoveragePct.toFixed(1)}% (loMiss=${cov.lower10MissPct.toFixed(1)}%/hiMiss=${cov.upper90MissPct.toFixed(1)}%, w=${cov.mean80WidthPts.toFixed(2)}) | 90%=${cov.target90CoveragePct.toFixed(1)}% (loMiss=${cov.lower05MissPct.toFixed(1)}%/hiMiss=${cov.upper95MissPct.toFixed(1)}%, w=${cov.mean90WidthPts.toFixed(2)})\n`,
     );
   }
 
@@ -218,6 +241,8 @@ function main(): void {
   let passingCqrRange: [number, number] = [99, -99];
   let allCqrRange: [number, number] = [99, -99];
   let spearmanVsCoalition = 0;
+  let meanWorldRho = 1.0;
+  let minWorldRho = 1.0;
   let top15Overlap = 0;
 
   if (fs.existsSync(sqlitePath)) {
@@ -291,6 +316,52 @@ function main(): void {
     );
     const top15Cqr = passing.toSorted((a, b) => b.cqrBgg - a.cqrBgg).slice(0, 15);
     top15Overlap = top15Cqr.filter((x) => top15Coal.has(x.key)).length;
+
+    // 16-world epistemic bridge sensitivity rank stability across stratified passing configs
+    const sampleStride = Math.max(1, Math.floor(passing.length / 600));
+    const stabilitySlice = passing.filter((_, idx) => idx % sampleStride === 0);
+    if (stabilitySlice.length >= 10) {
+      const nomVec = stabilitySlice.map((x) => x.cqrBgg);
+      const worldSpecs = [
+        [0.7, 0.7, -2.5, -1.5],
+        [0.7, 1.3, 2.5, 1.5],
+        [0.85, 0.8, -1.5, 1.0],
+        [0.85, 1.2, 1.5, -1.0],
+        [1.0, 0.65, -3.0, 2.0],
+        [1.0, 1.35, 3.0, -2.0],
+        [1.15, 0.8, 2.0, 1.5],
+        [1.15, 1.2, -2.0, -1.5],
+        [1.3, 0.7, 2.5, -1.5],
+        [1.3, 1.3, -2.5, 1.5],
+        [0.8, 1.0, 0.0, 2.5],
+        [1.2, 1.0, 0.0, -2.5],
+      ] as const;
+      const rhos: number[] = [];
+      for (const [gMult, eMult, dSkill, dTurns] of worldSpecs) {
+        const wModel = {
+          ...model,
+          residualGbdtWeight: model.residualGbdtWeight * gMult,
+        };
+        const wVec = stabilitySlice.map((item) => {
+          const r = evaluateCqrRuleset(
+            wModel,
+            item.axes,
+            {
+              ...item.ai,
+              skill: Math.max(10, Math.min(99, item.ai.skill + dSkill)),
+              turns: Math.max(12, item.ai.turns + dTurns),
+            },
+            item.aud,
+            { isSurrogate: false, avgN: item.avgN },
+          );
+          if (!r.ok) return item.cqrBgg;
+          return r.value.cqrCatalogBgg + eMult * r.value.cqrExecDelta;
+        });
+        rhos.push(computeSpearmanRho(nomVec, wVec));
+      }
+      meanWorldRho = rhos.reduce((a, b) => a + b, 0) / rhos.length;
+      minWorldRho = Math.min(...rhos);
+    }
 
     // Pick 16 stratified real measured configs (top, median, bottom, diverse boards & v10 axes)
     const sortedByCqr = [...scoredItems].toSorted((a, b) => b.cqrBgg - a.cqrBgg);
@@ -550,30 +621,47 @@ function main(): void {
     cases: goldenCases,
   };
 
-  const studyPayload = {
+  const safeAllRange: [number, number] = allCqrRange[0] <= allCqrRange[1] ? allCqrRange : [0, 0];
+  const safePassRange: [number, number] =
+    passingCqrRange[0] <= passingCqrRange[1] ? passingCqrRange : [0, 0];
+
+  const studyPayload = v.parse(BggConfidenceStudyV3Schema, {
     studyId: 'bgg-confidence-conformal-study-v3',
+    version: 3,
+    featureSpecHash: model.featureSpecHash,
     generatedAt,
     elapsedMs: Date.now() - t0,
     stage1Calibration: {
-      ...report,
+      corpusSummary: report.corpusSummary,
+      groupedCvBenchmarks: report.groupedCvBenchmarks,
+      ...(report.postLaunchReviewResidualOracle
+        ? { postLaunchReviewResidualOracle: report.postLaunchReviewResidualOracle }
+        : {}),
+      conformalCoverageAudit: report.conformalCoverageAudit,
       withinGameReviewModel: combinedAnalysis.withinGameReviewModel,
       reviewAspectCoefficients: combinedAnalysis.coefficients,
     },
-    stage2V10Audit: {
+    stage2ASensitivity: {
       measuredConfigsAudited: measuredAudited,
-      allMeasuredCqrRange: allCqrRange,
-      passingMeasuredCqrRange: passingCqrRange,
-      spearmanVsLegacyCoalition: Math.round(spearmanVsCoalition * 10_000) / 10_000,
-      legacyTop15OverlapWithCqrV3Top15: top15Overlap,
+      allMeasuredCqrRange: safeAllRange,
+      passingMeasuredCqrRange: safePassRange,
+      rankStability: {
+        legacyVsRecalibratedSpearmanRho: Math.round(spearmanVsCoalition * 10_000) / 10_000,
+        meanWorldToNominalSpearmanRho: Math.round(meanWorldRho * 10_000) / 10_000,
+        minWorldToNominalSpearmanRho: Math.round(minWorldRho * 10_000) / 10_000,
+        legacyTop15OverlapWithRecalibratedTop15: top15Overlap,
+      },
     },
-  };
+  });
 
   const repoModelPath = path.join(REPO_ROOT, 'data/audience/bgg-cqr-runtime-model.json');
   const repoGoldenPath = path.join(REPO_ROOT, 'data/audience/bgg-cqr-golden-parity.json');
+  const repoStudyPath = path.join(REPO_ROOT, 'data/audience/bgg-confidence-calibration-study.json');
   writeJsonAtomic(repoModelPath, model, true);
   writeJsonAtomic(repoGoldenPath, goldenPayload, false);
+  writeJsonAtomic(repoStudyPath, studyPayload, false);
 
-  if (fs.existsSync(LLLAB_DATA_DIR)) {
+  if (writeLiveDrop && fs.existsSync(LLLAB_DATA_DIR)) {
     writeJsonAtomic(path.join(LLLAB_DATA_DIR, 'audience/bgg-cqr-runtime-model.json'), model, true);
     writeJsonAtomic(
       path.join(LLLAB_DATA_DIR, 'audience/bgg-cqr-golden-parity.json'),
@@ -589,7 +677,7 @@ function main(): void {
 
   const modelKb = (fs.statSync(repoModelPath).size / 1024).toFixed(1);
   process.stdout.write(
-    `[CQR v3] DONE in ${((Date.now() - t0) / 1000).toFixed(1)}s! Model size=${modelKb} KB, goldenCases=${String(goldenCases.length)}, audited=${String(measuredAudited)} measured configs (passing range=[${passingCqrRange[0].toFixed(3)}, ${passingCqrRange[1].toFixed(3)}], rho_vs_legacy=${spearmanVsCoalition.toFixed(4)}, top15Overlap=${String(top15Overlap)}/15).\n`,
+    `[CQR v3.1] DONE in ${((Date.now() - t0) / 1000).toFixed(1)}s! Model size=${modelKb} KB, goldenCases=${String(goldenCases.length)}, audited=${String(measuredAudited)} measured configs (passing range=[${safePassRange[0].toFixed(3)}, ${safePassRange[1].toFixed(3)}], rho_vs_legacy=${spearmanVsCoalition.toFixed(4)}, world_rho_mean=${meanWorldRho.toFixed(4)}, top15Overlap=${String(top15Overlap)}/15).\n`,
   );
 }
 

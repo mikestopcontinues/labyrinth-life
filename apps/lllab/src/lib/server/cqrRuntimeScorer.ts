@@ -26,6 +26,12 @@ export interface CqrRecordEvaluation {
 }
 
 const round2 = (val: number): number => Math.round(val * 100) / 100;
+const round3 = (val: number): number => Math.round(val * 1000) / 1000;
+const clamp = (val: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, val));
+
+export function computeCqrModelFingerprint(model: SerializedBggCqrRuntimeModel): string {
+  return `${model.featureSpecHash}@${model.generatedAt}:${String(model.cqrPadLo10Pts)}:${String(model.cqrPadHi90Pts)}`;
+}
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const repoTrackedAudienceDir = path.resolve(serverDir, '../../../../../data/audience');
@@ -67,9 +73,9 @@ export function getLoadedCqrRuntimeModel(
   const candidates = overridePath
     ? [overridePath]
     : [
+        safeResolve(repoTrackedAudienceDir, BGG_CQR_RUNTIME_FILENAME),
         safeResolve(getDataDir(), `audience/${BGG_CQR_RUNTIME_FILENAME}`),
         safeResolve(getDataDir(), BGG_CQR_RUNTIME_FILENAME),
-        safeResolve(repoTrackedAudienceDir, BGG_CQR_RUNTIME_FILENAME),
         safeResolve(getAudienceDataDir(), BGG_CQR_RUNTIME_FILENAME),
       ].filter((p): p is string => p !== null);
 
@@ -110,10 +116,38 @@ export function enrichRecordWithCqr(
     ? round2(0.55 * (rec.ai.eb5 ?? rec.ai.eb246) + 0.45 * cqr.bggNorm100)
     : undefined;
 
+  // Align `rec.bayes` location onto CQR v3 whenever re-enriching legacy/unaligned records
+  let alignedBayes = rec.bayes;
+  if (rec.bayes) {
+    const prevBggAnchor = rec.audience.cqrBgg ?? rec.audience.coalition;
+    const dBgg = cqr.cqrBgg - prevBggAnchor;
+    const dJoint = (jointScore5p ?? jointScore) - rec.bayes.joint5Mean;
+    if (Math.abs(dBgg) > 1e-4 || Math.abs(dJoint) > 1e-3) {
+      const halfBgg90 = Math.max(0.02, 0.5 * (rec.bayes.bggCi90[1] - rec.bayes.bggCi90[0]));
+      alignedBayes = {
+        ...rec.bayes,
+        joint5Mean: round2(rec.bayes.joint5Mean + dJoint),
+        joint5Ci90: [
+          round2(clamp(rec.bayes.joint5Ci90[0] + dJoint, 0, 100)),
+          round2(clamp(rec.bayes.joint5Ci90[1] + dJoint, 0, 100)),
+        ],
+        joint5Ci95: [
+          round2(clamp(rec.bayes.joint5Ci95[0] + dJoint, 0, 100)),
+          round2(clamp(rec.bayes.joint5Ci95[1] + dJoint, 0, 100)),
+        ],
+        bggCi90: [
+          round3(clamp(cqr.cqrBgg - halfBgg90, 3.0, 9.5)),
+          round3(clamp(cqr.cqrBgg + halfBgg90, 3.0, 9.5)),
+        ],
+      };
+    }
+  }
+
   return {
     ...rec,
     jointScore,
     ...(jointScore5p !== undefined ? { jointScore5p } : {}),
+    ...(alignedBayes !== undefined ? { bayes: alignedBayes } : {}),
     audience: {
       ...rec.audience,
       bggNorm100: cqr.bggNorm100,

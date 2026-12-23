@@ -413,12 +413,12 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </div>
               <Show when={props.record.audience.cqrBgg !== undefined}>
                 <div class={styles.mtRow}>
-                  <span title="De-confounded standalone 2026 BGG forecast calibrated on 1,078 catalog games + 120,858 game-demeaned reviews">
+                  <span title="De-confounded mature standalone BGG forecast (CQR v3 sign-constrained Ridge + monotone residual GBDT + FWL within-game review model)">
                     Recalibrated BGG{' '}
                     <em class={styles.mtSub}>
                       {props.record.audience.cqr80
                         ? `80% [${props.record.audience.cqr80[0].toFixed(2)}, ${props.record.audience.cqr80[1].toFixed(2)}]`
-                        : '1,078g CQR'}
+                        : 'CQR v3'}
                     </em>
                   </span>
                   <span class="num mono">

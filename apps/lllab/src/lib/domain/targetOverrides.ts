@@ -1,3 +1,4 @@
+import { exceedanceFromCalibratedQuantiles } from '@labyrinth-life/audience';
 import type {
   ConfigAxes,
   JointConfigDetail,
@@ -12,6 +13,7 @@ const PLAYERS = [2, 3, 4, 5, 6] as const;
 const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
 const round2 = (x: number): number => Math.round(x * 100) / 100;
 const round3 = (x: number): number => Math.round(x * 1000) / 1000;
+const round4 = (x: number): number => Math.round(x * 10_000) / 10_000;
 const avg = (arr: readonly number[]): number =>
   arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
 
@@ -394,6 +396,8 @@ export function applyTargetOverrides(
       p95: Math.round(avg(nextCells.map((c) => c.p95))),
       sdPct: round2(avg(nextCells.map((c) => c.sd))),
       lossPct: round2(avg(nextCells.map((c) => c.ls))),
+      vl: round2(avg(nextCells.map((c) => c.vl))),
+      ded: round2(avg(nextCells.map((c) => c.de))),
       avgN: Math.round(avg(nextCells.map((c) => c.n))),
     },
     audience: {
@@ -407,6 +411,9 @@ export function applyTargetOverrides(
       social46p: round3(clamp(record.audience.social46p + dBgg, 3.0, 9.5)),
       playTimeMin: Math.max(10, Math.round(record.audience.playTimeMin * turnScale)),
       ...(nextCqrBgg !== undefined ? { cqrBgg: nextCqrBgg } : {}),
+      ...(record.audience.cqrCatalogBgg !== undefined
+        ? { cqrCatalogBgg: round3(clamp(record.audience.cqrCatalogBgg + dBgg, 3.0, 9.5)) }
+        : {}),
       ...(record.audience.cqr80 !== undefined
         ? {
             cqr80: [
@@ -422,6 +429,21 @@ export function applyTargetOverrides(
               round3(clamp(record.audience.cqr90[1] + dBgg, 3.0, 9.5)),
             ] as [number, number],
           }
+        : {}),
+      ...(nextCqrBgg !== undefined &&
+      record.audience.cqr80 !== undefined &&
+      record.audience.cqr90 !== undefined
+        ? (() => {
+            const q05 = clamp(record.audience.cqr90[0] + dBgg, 3.0, 9.5);
+            const q10 = clamp(record.audience.cqr80[0] + dBgg, 3.0, 9.5);
+            const q90 = clamp(record.audience.cqr80[1] + dBgg, 3.0, 9.5);
+            const q95 = clamp(record.audience.cqr90[1] + dBgg, 3.0, 9.5);
+            const q50 = clamp(nextCqrBgg, q10 + 0.015, q90 - 0.015);
+            return {
+              probBgg750: round4(exceedanceFromCalibratedQuantiles(7.5, q05, q10, q50, q90, q95)),
+              probBgg785: round4(exceedanceFromCalibratedQuantiles(7.85, q05, q10, q50, q90, q95)),
+            };
+          })()
         : {}),
     },
     jointScore: nextJointScore,
