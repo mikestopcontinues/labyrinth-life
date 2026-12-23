@@ -1,4 +1,5 @@
 .tblScroll {
+  min-height: 360px;
   max-height: 360px;
   overflow: auto;
 }
