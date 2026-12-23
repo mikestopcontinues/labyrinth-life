@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { JointConfigDetail, JointRecord, TargetCurvePoint } from './schemas';
 import {
   applyTargetOverrides,
+  canonicalizeAxesForPriorityQueue,
   formatTargetShift,
   monotonicDirectionLabel,
   parseTargetsParam,
@@ -178,6 +179,21 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(applied.record.audience.cqrBgg).toBeCloseTo(7.43, 3);
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);
-    expect(semanticPriorityCellKey(rec.axes, 2, 22)).toContain('|2|22');
+    expect(semanticPriorityCellKey(rec.axes, 2, 22)).toBe(
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only|reshuffle|5|mandatory|off|blind-top|2|22',
+    );
+    const canon = canonicalizeAxesForPriorityQueue({
+      ...rec.axes,
+      know_how_override: undefined,
+      deck_exhaustion: undefined,
+      move_steps: '7',
+      power_use: 'optional',
+      fresh_hex: 'once-per-turn',
+      goal_swap: 'draw2-pick1',
+    });
+    expect(Object.values(canon).every((val) => val !== undefined)).toBe(true);
+    expect(semanticPriorityCellKey(canon, 2, 22)).toBe(
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-and-draw|reshuffle|7|optional|once-per-turn|draw2-pick1|2|22',
+    );
   });
 });

@@ -24,8 +24,12 @@ export interface TargetCurvesPanelProps {
   onApplyMonotonic?: () => void;
   onResetOverrides?: () => void;
   pendingPriorityKeys?: ReadonlySet<string>;
-  requestingCellKey?: string | null;
+  requestingCellKeys?: ReadonlySet<string>;
+  gpuQueueError?: string | null;
   onRequestGpuTest?: (players: number, target: number) => void;
+  onRequestAllGpuTests?: (
+    cells: readonly { readonly players: number; readonly target: number }[],
+  ) => void;
   plateNumber?: string;
 }
 
@@ -130,6 +134,30 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       }
     }
     return out;
+  });
+
+  const gpuSummary = createMemo(() => {
+    const unqueued: { players: number; target: number }[] = [];
+    let eligibleCount = 0;
+    let queuedCount = 0;
+    let requestingCount = 0;
+    for (const p of PLAYERS) {
+      const pts = byPlayer().get(p) ?? [];
+      const optPt = optPointByPlayer().get(p) ?? null;
+      const curT = inspectedTargetByPlayer().get(p) ?? optPt?.target ?? 18;
+      const curPt = pts.find((pt) => pt.target === curT) ?? optPt;
+      if (!curPt || curPt.n >= 16) continue;
+      eligibleCount++;
+      const cellKey = semanticPriorityCellKey(props.record.axes, p, curPt.target);
+      if (props.pendingPriorityKeys?.has(cellKey)) {
+        queuedCount++;
+      } else if (props.requestingCellKeys?.has(cellKey)) {
+        requestingCount++;
+      } else {
+        unqueued.push({ players: p, target: curPt.target });
+      }
+    }
+    return { eligibleCount, queuedCount, requestingCount, unqueued };
   });
 
   const hasAnyOverride = createMemo(() => {
@@ -512,7 +540,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
           }
           caption={
             metric() === 'confidence'
-              ? 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain (click Test on GPU below)'
+              ? props.onRequestGpuTest
+                ? 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain (click Test on GPU below)'
+                : 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain'
               : 'Solid markers = measured games · hollow = predicted · large dot = optimal T* · stepping any player count updates the dossier live'
           }
           controls={
@@ -651,6 +681,58 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
             />
           </div>
 
+          <Show
+            when={
+              props.onRequestGpuTest &&
+              (gpuSummary().eligibleCount > 0 ||
+                gpuSummary().queuedCount > 0 ||
+                Boolean(props.gpuQueueError))
+            }
+          >
+            <div class={styles.gpuQueueBar} role="status" aria-live="polite">
+              <div class={styles.gpuQueueInfo}>
+                <Show
+                  when={gpuSummary().queuedCount > 0}
+                  fallback={
+                    <span class="mono">
+                      {gpuSummary().requestingCount > 0
+                        ? `Queueing ${gpuSummary().requestingCount} target${gpuSummary().requestingCount === 1 ? '' : 's'} for GPU…`
+                        : `${gpuSummary().eligibleCount} player count${gpuSummary().eligibleCount === 1 ? '' : 's'} under 16 measured games`}
+                    </span>
+                  }
+                >
+                  <span class={styles.gpuQueueLive}>
+                    <i class={styles.gpuPulseDot} aria-hidden="true" />
+                    <strong class="mono">
+                      {gpuSummary().queuedCount}
+                      {gpuSummary().eligibleCount > 0 ? `/${gpuSummary().eligibleCount}` : ''}{' '}
+                      queued for GPU
+                    </strong>
+                    <span class={styles.gpuQueueHint}>
+                      picked up on the next batch (~15–25s) · updates automatically
+                    </span>
+                  </span>
+                </Show>
+                <Show when={props.gpuQueueError}>
+                  {(errMsg) => <span class={styles.gpuErrorText}>{errMsg()}</span>}
+                </Show>
+              </div>
+              <Show when={props.onRequestAllGpuTests && gpuSummary().unqueued.length >= 2}>
+                <button
+                  type="button"
+                  class={`btn ${styles.gpuBatchBtn}`}
+                  disabled={gpuSummary().requestingCount > 0}
+                  onClick={() => props.onRequestAllGpuTests?.(gpuSummary().unqueued)}
+                  title="Queue 16 real GPU games for every unqueued player count below"
+                >
+                  {gpuSummary().requestingCount > 0
+                    ? 'Queueing…'
+                    : `Test all ${gpuSummary().unqueued.length} on GPU (16g)`}
+                </button>
+              </Show>
+            </div>
+          </Show>
+
           <div class={styles.cardsGrid} aria-label="Per-player-count target inspector">
             <For each={PLAYERS}>
               {(p, pIdx) => {
@@ -672,9 +754,10 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                   return Boolean(o && curT() !== o.target);
                 };
                 const atBound = () => Boolean(targetOpt()?.atBounds[pIdx()]);
-                const cellQueueKey = () => semanticPriorityCellKey(props.record.axes, p, curT());
+                const cellQueueKey = () =>
+                  semanticPriorityCellKey(props.record.axes, p, curPt()?.target ?? curT());
                 const isQueued = () => Boolean(props.pendingPriorityKeys?.has(cellQueueKey()));
-                const isRequesting = () => props.requestingCellKey === cellQueueKey();
+                const isRequesting = () => Boolean(props.requestingCellKeys?.has(cellQueueKey()));
 
                 return (
                   <div class={cx(styles.pCard, isOverridden() && styles.pCardOverridden)}>
@@ -826,10 +909,11 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                   }
                                 >
                                   <span
-                                    class={`mark-tag mark-tag-select ${styles.gpuQueued}`}
-                                    title="Drained at the start of the next GPU batch (~15–25s)"
+                                    class={`mark-tag ${styles.gpuQueued}`}
+                                    title="Queued in priority-requests.json — picked up at the start of the next GPU batch (~15–25s)"
                                   >
-                                    Queued for GPU…
+                                    <i class={styles.gpuPulseDot} aria-hidden="true" />
+                                    Queued for GPU ✓
                                   </span>
                                 </Show>
                               </div>

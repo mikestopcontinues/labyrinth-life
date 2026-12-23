@@ -13,6 +13,7 @@ import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getTunerQuery } from '~/lib/client/queries';
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
@@ -38,25 +39,15 @@ import {
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
 import type { EditableAxisKey } from '~/lib/domain/ruleset';
-import type {
-  DatasetEpoch,
-  JointConfigDetail,
-  JointRecord,
-  PriorityRequest,
-} from '~/lib/domain/schemas';
+import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   applyTargetOverrides,
   getRecordTargetOpt,
   parseTargetsParam,
-  semanticPriorityCellKey,
   serializeTargetsParam,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
-import {
-  fetchPriorityRequests,
-  fetchTunerNeighborhood,
-  submitPriorityTargetRequest,
-} from '~/lib/server/rpc';
+import { fetchTunerNeighborhood } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import styles from './TunerPage.module.css';
 
@@ -146,8 +137,6 @@ export default function TunerPage() {
   const [targetOverrides, setTargetOverrides] = createSignal<TargetOverrideMap>(
     untrack(() => parseTargetsParam(searchParams.targets)),
   );
-  const [priorityRequests, setPriorityRequests] = createSignal<readonly PriorityRequest[]>([]);
-  const [requestingCellKey, setRequestingCellKey] = createSignal<string | null>(null);
 
   const sweepExtraDomains = createMemo<Partial<Record<EditableAxisKey, readonly string[]>>>(() => {
     const cfg = data().activeSweepConfig;
@@ -333,26 +322,13 @@ export default function TunerPage() {
     combinedInitialDetails,
     () => [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
+    () => data().generatedAt,
   );
 
-  // Sync pending priority GPU requests whenever data refreshes
-  createEffect(
-    () => ({ ready: data().ready, genAt: data().generatedAt }),
-    ({ ready }) => {
-      if (typeof window === 'undefined' || !ready) return;
-      void fetchPriorityRequests()
-        .then((reqs) => setPriorityRequests(reqs))
-        .catch(() => {});
-    },
-  );
-
-  const pendingPriorityKeys = createMemo(() => {
-    const out = new Set<string>();
-    for (const r of priorityRequests()) {
-      out.add(semanticPriorityCellKey(r.axes, r.players, r.target));
-    }
-    return out;
-  });
+  const gpuQueue = usePriorityGpuQueue(() => ({
+    ready: data().ready,
+    genAt: data().generatedAt,
+  }));
 
   const effectiveSelected = createMemo(() => {
     const rec = selectedRecord();
@@ -396,24 +372,15 @@ export default function TunerPage() {
   async function handleRequestGpuTest(players: number, target: number) {
     const rec = selectedRecord();
     if (!rec) return;
-    const cellKey = semanticPriorityCellKey(rec.axes, players, target);
-    setRequestingCellKey(cellKey);
-    try {
-      const res = await submitPriorityTargetRequest({
-        axes: rec.axes,
-        players,
-        target,
-        minGames: 16,
-      });
-      setPriorityRequests((prev) => [
-        ...prev.filter((r) => semanticPriorityCellKey(r.axes, r.players, r.target) !== cellKey),
-        res.request,
-      ]);
-    } catch {
-      // ignore transient write errors
-    } finally {
-      setRequestingCellKey((cur) => (cur === cellKey ? null : cur));
-    }
+    await gpuQueue.requestGpuTest(rec.axes, players, target);
+  }
+
+  async function handleRequestAllGpuTests(
+    cells: readonly { readonly players: number; readonly target: number }[],
+  ) {
+    const rec = selectedRecord();
+    if (!rec) return;
+    await gpuQueue.requestGpuTestsBatch(rec.axes, cells);
   }
 
   function handleSelectEpoch(nextEpoch: DatasetEpoch) {
@@ -753,9 +720,11 @@ export default function TunerPage() {
             onChangeTarget={handleChangeTarget}
             onApplyMonotonic={handleApplyMonotonic}
             onResetOverrides={handleResetTargets}
-            pendingPriorityKeys={pendingPriorityKeys()}
-            requestingCellKey={requestingCellKey()}
+            pendingPriorityKeys={gpuQueue.pendingPriorityKeys()}
+            requestingCellKeys={gpuQueue.requestingCellKeys()}
+            gpuQueueError={gpuQueue.queueError()}
             onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
+            onRequestAllGpuTests={(cells) => void handleRequestAllGpuTests(cells)}
             plateNumber="#02"
           />
 

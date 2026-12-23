@@ -220,6 +220,60 @@
   text-align: right;
 }
 
+.gpuQueueBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 7px 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  font-size: 11px;
+}
+
+.gpuQueueInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--ink-muted);
+}
+
+.gpuQueueLive {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #166534;
+}
+
+.gpuQueueHint {
+  color: var(--ink-muted);
+}
+
+.gpuPulseDot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #16a34a 24%, transparent);
+  flex-shrink: 0;
+}
+
+.gpuErrorText {
+  color: #b91c1c;
+  font-weight: 500;
+}
+
+.gpuBatchBtn {
+  font-size: 11px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
 .gpuActionRow {
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
@@ -235,8 +289,15 @@
 
 .gpuQueued {
   width: 100%;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
   text-align: center;
+  background: color-mix(in srgb, #16a34a 11%, var(--surface));
+  border-color: color-mix(in srgb, #16a34a 35%, var(--border-subtle));
+  color: #166534;
+  font-weight: 600;
 }
 
 @media (max-width: 1100px) {

@@ -353,3 +353,101 @@ test('Human Role Rater (/sims/roles/rate) supports blind CardSvg rating, keyboar
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+function isJsonRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+test('Test on GPU buttons queue single and batch v10 targets with live feedback on unmeasured configs', async ({
+  page,
+}) => {
+  const { consoleErrors, pageErrors } = trackErrors(page);
+  const sentSinglePayloads: Record<string, unknown>[] = [];
+  const sentBatchPayloads: Record<string, unknown>[][] = [];
+
+  await page.route('**/_server/**', async (route) => {
+    const url = route.request().url();
+    if (url.includes('submitPriorityTargetRequests-')) {
+      const parsed: unknown = JSON.parse(route.request().postData() ?? '[]');
+      const rawItems = Array.isArray(parsed) && Array.isArray(parsed[0]) ? parsed[0] : [];
+      const items = rawItems.filter(isJsonRecord);
+      sentBatchPayloads.push(items);
+      const requests = items.map((item, idx) => ({
+        id: `e2e-batch-${idx}`,
+        axes: item['axes'],
+        players: item['players'],
+        target: item['target'],
+        minGames: item['minGames'] ?? 16,
+        requestedAt: new Date().toISOString(),
+      }));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          requests,
+          addedCount: requests.length,
+          deduplicatedCount: 0,
+          pendingCount: requests.length + sentSinglePayloads.length,
+        }),
+      });
+      return;
+    }
+    if (url.includes('submitPriorityTargetRequest-')) {
+      const parsed: unknown = JSON.parse(route.request().postData() ?? '[]');
+      const first: unknown = Array.isArray(parsed) ? parsed[0] : null;
+      const item = isJsonRecord(first) ? first : {};
+      sentSinglePayloads.push(item);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          request: {
+            id: `e2e-single-${sentSinglePayloads.length}`,
+            axes: item['axes'],
+            players: item['players'],
+            target: item['target'],
+            minGames: item['minGames'] ?? 16,
+            requestedAt: new Date().toISOString(),
+          },
+          deduplicated: false,
+          pendingCount: sentSinglePayloads.length,
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  // Unmeasured v10 config with empty know_how_override + reshuffle deck_exhaustion
+  const key =
+    'playmat-18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack4||reshuffle|5|optional|exclude-turn-start|crossroads3|opt';
+  await page.goto(`/tuner?key=${encodeURIComponent(key)}`);
+
+  const gpuButtons = page.getByRole('button', { name: 'Test on GPU (16g)' });
+  await expect(gpuButtons).toHaveCount(5, { timeout: 15_000 });
+
+  // Single click queues 1 cell and preserves all v10 axes
+  await gpuButtons.first().click();
+  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(1);
+  await expect(page.getByText('1/5 queued for GPU')).toBeVisible();
+  expect(sentSinglePayloads).toHaveLength(1);
+  const firstAxes = sentSinglePayloads[0]?.['axes'];
+  expect(isJsonRecord(firstAxes)).toBe(true);
+  if (isJsonRecord(firstAxes)) {
+    expect(firstAxes['move_steps']).toBe('5');
+    expect(firstAxes['power_use']).toBe('optional');
+    expect(firstAxes['fresh_hex']).toBe('exclude-turn-start');
+    expect(firstAxes['goal_swap']).toBe('crossroads3');
+  }
+
+  // Batch click queues remaining 4 cells in one atomic call
+  const batchBtn = page.getByRole('button', { name: 'Test all 4 on GPU (16g)' });
+  await expect(batchBtn).toBeVisible();
+  await batchBtn.click();
+  await expect(page.getByText('Queued for GPU ✓')).toHaveCount(5);
+  await expect(page.getByText('5/5 queued for GPU')).toBeVisible();
+  expect(sentBatchPayloads).toHaveLength(1);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

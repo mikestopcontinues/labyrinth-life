@@ -21,6 +21,14 @@ import {
   type SweepConfig,
   type TargetLadder,
 } from '~/lib/domain/sweep';
+import {
+  effectiveDeckExhaustion,
+  effectiveFreshHex,
+  effectiveGoalSwap,
+  effectiveKnowHow,
+  effectiveMoveSteps,
+  effectivePowerUse,
+} from '~/lib/domain/targetOverrides';
 
 export interface FeatureInteractionSpec {
   readonly aAxis: string;
@@ -224,41 +232,14 @@ export function unpackFloat32Blob(u8: Uint8Array): Float32Array {
   return new Float32Array(copy.buffer, 0, Math.floor(copy.byteLength / 4));
 }
 
-export function effectiveKnowHow(slot: string, khOv?: string): string {
-  if (slot === 'know-how') return '';
-  if (slot === 'deviance') return khOv === 'remove-only' ? 'remove-only' : 'remove-and-draw';
-  return khOv === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only';
-}
-
-export function effectiveDeckExhaustion(deck?: string): string {
-  return deck === 'no-reshuffle-sd' ? 'no-reshuffle-sd' : 'reshuffle';
-}
-
-export function effectiveMoveSteps(ms?: string): '5' | '6' | '7' {
-  if (ms === '6') return '6';
-  if (ms === '7') return '7';
-  return '5';
-}
-
-export function effectivePowerUse(pu?: string): 'mandatory' | 'optional' {
-  return pu === 'optional' ? 'optional' : 'mandatory';
-}
-
-export function effectiveFreshHex(fh?: string): 'off' | 'once-per-turn' | 'exclude-turn-start' {
-  if (fh === 'once-per-turn') return 'once-per-turn';
-  if (fh === 'exclude-turn-start') return 'exclude-turn-start';
-  return 'off';
-}
-
-export function effectiveGoalSwap(
-  voidRule: string,
-  gs?: string,
-): 'blind-top' | 'draw2-pick1' | 'crossroads3' {
-  if (voidRule !== 'optional-swap') return 'blind-top';
-  if (gs === 'draw2-pick1') return 'draw2-pick1';
-  if (gs === 'crossroads3') return 'crossroads3';
-  return 'blind-top';
-}
+export {
+  effectiveDeckExhaustion,
+  effectiveFreshHex,
+  effectiveGoalSwap,
+  effectiveKnowHow,
+  effectiveMoveSteps,
+  effectivePowerUse,
+};
 
 function readAxisForInteraction(ax: ConfigAxes, axis: string): string {
   switch (axis) {
@@ -756,8 +737,8 @@ export function parseConfigKey(
     sanctuary_mode: sanctuary_mode || 'none',
     command,
     rules_weight: rulesWeight,
-    know_how_override: know_how_override || undefined,
-    deck_exhaustion: deck_exhaustion || undefined,
+    ...(know_how_override ? { know_how_override } : {}),
+    ...(deck_exhaustion ? { deck_exhaustion } : {}),
     target_offset: targetOffset,
     move_steps,
     power_use,

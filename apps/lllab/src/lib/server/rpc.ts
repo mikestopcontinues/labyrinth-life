@@ -45,6 +45,7 @@ import { loadLoops } from '~/lib/server/loopsLoader';
 import { loadDynamicPage, loadManifest } from '~/lib/server/manifestLoader';
 import {
   enqueuePriorityRequest,
+  enqueuePriorityRequestsBatch,
   loadPriorityRequests,
   type EnqueuePriorityInput,
 } from '~/lib/server/priorityRequestsStore';
@@ -337,6 +338,10 @@ export async function fetchPriorityRequests() {
 
 export async function submitPriorityTargetRequest(input: EnqueuePriorityInput) {
   return enqueuePriorityRequest(input);
+}
+
+export async function submitPriorityTargetRequests(inputs: readonly EnqueuePriorityInput[]) {
+  return enqueuePriorityRequestsBatch(inputs);
 }
 
 export async function fetchLoopsData() {

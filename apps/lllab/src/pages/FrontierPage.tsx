@@ -14,6 +14,7 @@ import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
+import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getFrontierQuery } from '~/lib/client/queries';
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
@@ -200,7 +201,16 @@ export default function FrontierPage() {
       const d = data();
       return d.ready ? d.epoch : requestedEpoch();
     },
+    () => {
+      const d = data();
+      return d.ready ? d.meta.generatedAt : null;
+    },
   );
+
+  const gpuQueue = usePriorityGpuQueue(() => {
+    const d = data();
+    return { ready: d.ready, genAt: d.ready ? d.meta.generatedAt : null };
+  });
 
   function handleSelectEpoch(nextEpoch: DatasetEpoch) {
     setSelectedKey('');
@@ -423,6 +433,13 @@ export default function FrontierPage() {
                     <TargetCurvesPanel
                       record={rec()}
                       detail={detailFor(rec().key)}
+                      pendingPriorityKeys={gpuQueue.pendingPriorityKeys()}
+                      requestingCellKeys={gpuQueue.requestingCellKeys()}
+                      gpuQueueError={gpuQueue.queueError()}
+                      onRequestGpuTest={(p, t) => void gpuQueue.requestGpuTest(rec().axes, p, t)}
+                      onRequestAllGpuTests={(cells) =>
+                        void gpuQueue.requestGpuTestsBatch(rec().axes, cells)
+                      }
                       plateNumber="#02"
                     />
                   </>

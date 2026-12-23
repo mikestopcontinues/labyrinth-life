@@ -115,8 +115,70 @@ export function serializeTargetsParam(
   return anyDiff ? nums.join(',') : undefined;
 }
 
+export function effectiveKnowHow(slot: string, khOv?: string): string {
+  if (slot === 'know-how') return '';
+  if (slot === 'deviance') return khOv === 'remove-only' ? 'remove-only' : 'remove-and-draw';
+  return khOv === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only';
+}
+
+export function effectiveDeckExhaustion(deck?: string): string {
+  return deck === 'no-reshuffle-sd' ? 'no-reshuffle-sd' : 'reshuffle';
+}
+
+export function effectiveMoveSteps(ms?: string): '5' | '6' | '7' {
+  if (ms === '6') return '6';
+  if (ms === '7') return '7';
+  return '5';
+}
+
+export function effectivePowerUse(pu?: string): 'mandatory' | 'optional' {
+  return pu === 'optional' ? 'optional' : 'mandatory';
+}
+
+export function effectiveFreshHex(fh?: string): 'off' | 'once-per-turn' | 'exclude-turn-start' {
+  if (fh === 'once-per-turn') return 'once-per-turn';
+  if (fh === 'exclude-turn-start') return 'exclude-turn-start';
+  return 'off';
+}
+
+export function effectiveGoalSwap(
+  voidRule: string,
+  gs?: string,
+): 'blind-top' | 'draw2-pick1' | 'crossroads3' {
+  if (voidRule !== 'optional-swap') return 'blind-top';
+  if (gs === 'draw2-pick1') return 'draw2-pick1';
+  if (gs === 'crossroads3') return 'crossroads3';
+  return 'blind-top';
+}
+
 /**
- * Canonical deduplication key matching Rules' `priority-requests.json` contract.
+ * Normalizes a `ConfigAxes` object into a plain JSON-safe object (zero `undefined` fields)
+ * containing every canonical legacy + v10 axis expected by Rust's `V7Axes` & `priority-requests.json`.
+ */
+export function canonicalizeAxesForPriorityQueue(axes: ConfigAxes): ConfigAxes {
+  return {
+    board: axes.board,
+    turn_order: axes.turn_order,
+    hazards: axes.hazards,
+    void_rule: axes.void_rule,
+    hazard_move: axes.hazard_move,
+    luck: axes.luck,
+    sanctuary_slot: axes.sanctuary_slot,
+    sanctuary_mode: axes.sanctuary_mode,
+    command: axes.command,
+    rules_weight: axes.rules_weight,
+    know_how_override: effectiveKnowHow(axes.sanctuary_slot, axes.know_how_override),
+    deck_exhaustion: effectiveDeckExhaustion(axes.deck_exhaustion),
+    move_steps: effectiveMoveSteps(axes.move_steps),
+    power_use: effectivePowerUse(axes.power_use),
+    fresh_hex: effectiveFreshHex(axes.fresh_hex),
+    goal_swap: effectiveGoalSwap(axes.void_rule, axes.goal_swap),
+  };
+}
+
+/**
+ * Canonical 17-segment deduplication key matching Rust's `bayes_surrogate::semantic_cell_key`
+ * and Rules' `priority-requests.json` contract across legacy and v10 axes.
  */
 export function semanticPriorityCellKey(axes: ConfigAxes, players: number, target: number): string {
   return [
@@ -128,9 +190,13 @@ export function semanticPriorityCellKey(axes: ConfigAxes, players: number, targe
     axes.luck,
     axes.sanctuary_slot,
     axes.sanctuary_mode,
-    axes.know_how_override ?? '',
     axes.command,
-    axes.deck_exhaustion ?? 'reshuffle',
+    effectiveKnowHow(axes.sanctuary_slot, axes.know_how_override),
+    effectiveDeckExhaustion(axes.deck_exhaustion),
+    effectiveMoveSteps(axes.move_steps),
+    effectivePowerUse(axes.power_use),
+    effectiveFreshHex(axes.fresh_hex),
+    effectiveGoalSwap(axes.void_rule, axes.goal_swap),
     String(players),
     String(target),
   ].join('|');
