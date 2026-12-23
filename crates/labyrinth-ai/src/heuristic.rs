@@ -478,6 +478,11 @@ const fn outlook_memo_slot(key: u64, scored_pack: u64) -> usize {
     (((key ^ scored_pack.rotate_left(17)).wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 57) as usize
 }
 
+thread_local! {
+    static OUTLOOK_MEMO_TLS: std::cell::RefCell<OutlookMemo> =
+        const { std::cell::RefCell::new(OutlookMemo::new()) };
+}
+
 /// Fused single-traversal computation returning `(outlook, safe_runway)` simultaneously with
 /// bit-for-bit parity against separate `evaluate_move_outlook` + `measure_safe_runway` calls.
 #[allow(clippy::too_many_arguments)]
@@ -502,19 +507,22 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
         board_goal_matches,
     );
     if footprint.is_none() && steps >= 3 {
-        let mut memo = OutlookMemo::new();
-        evaluate_outlook_and_runway_inner(
-            state,
-            &ctx,
-            explorer,
-            steps,
-            false,
-            &ctx.initial_scored,
-            0,
-            false,
-            None,
-            Some(&mut memo),
-        )
+        OUTLOOK_MEMO_TLS.with(|cell| {
+            let mut memo = cell.borrow_mut();
+            memo.reset();
+            evaluate_outlook_and_runway_inner(
+                state,
+                &ctx,
+                explorer,
+                steps,
+                false,
+                &ctx.initial_scored,
+                0,
+                false,
+                None,
+                Some(&mut memo),
+            )
+        })
     } else {
         evaluate_outlook_and_runway_inner(
             state,

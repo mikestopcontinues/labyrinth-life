@@ -4,7 +4,7 @@ use crate::eval::{
 use crate::gpu_eval::{BatchHandle, GpuEvalServer, GpuStreamingPool};
 use crate::model::FastNet;
 use crate::v7_lab::{
-    RawCellAccumulator, V7Axes, V7LabRow, asha_cell_key, atomic_write_json, az_mcts_cfg,
+    RawCellAccumulator, V7Axes, V7LabRow, asha_cell_key, az_mcts_cfg,
     az_mcts_cfg_skill_clinch, build_v7_lab_row, count_rules_weight, try_build_ruleset_from_axes,
 };
 use labyrinth_deck::DeckGenerationConfig;
@@ -766,11 +766,32 @@ fn load_worker_state(
                 state.last_batch_id,
                 state.cells.len()
             );
-            atomic_write_json(sidecar_path, &state);
-            truncate_wal(wal_path);
+            if atomic_write_compact_json(sidecar_path, &state) {
+                truncate_wal(wal_path);
+            }
         }
     }
     state
+}
+
+fn atomic_write_compact_json<T: Serialize>(path: &Path, val: &T) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let Ok(file) = File::create(&tmp) else {
+        return false;
+    };
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+    if serde_json::to_writer(&mut writer, val).is_ok()
+        && writer.flush().is_ok()
+        && std::fs::rename(&tmp, path).is_ok()
+    {
+        true
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        false
+    }
 }
 
 fn append_wal_entry(wal_path: &Path, entry: &WalEntry) {
@@ -1042,8 +1063,9 @@ impl BayesWorkerEngine {
     }
 
     pub fn flush_and_compact(&self) {
-        atomic_write_json(&self.sidecar_path, &self.state);
-        truncate_wal(&self.wal_path);
+        if atomic_write_compact_json(&self.sidecar_path, &self.state) {
+            truncate_wal(&self.wal_path);
+        }
     }
 
     pub fn run_batch(&mut self, batch_id: u64, tasks: &[BayesTaskInput]) -> WorkerResponse {
@@ -1130,12 +1152,6 @@ impl BayesWorkerEngine {
                 (desired_n, desired_n, desired_n, cur_pol0)
             };
 
-            if want_sym > cur_sym && !want_sym.is_multiple_of(bsz) {
-                validation_err = Some(format!(
-                    "cell {cell_key}: want_sym={want_sym} must be a multiple of block_size({p})={bsz}"
-                ));
-                break;
-            }
             if want_ec > cur_ec && !want_ec.is_multiple_of(bsz) {
                 validation_err = Some(format!(
                     "cell {cell_key}: want_ec={want_ec} must be a multiple of block_size({p})={bsz}"
@@ -1497,7 +1513,7 @@ impl BayesWorkerEngine {
                 updated_cells,
             },
         );
-        if batch_id.is_multiple_of(5) || games_run == 0 {
+        if batch_id.is_multiple_of(25) || games_run == 0 {
             self.flush_and_compact();
         }
 
@@ -1782,7 +1798,7 @@ mod tests {
             total_leaves_run: 1000,
             cells: BTreeMap::new(),
         };
-        atomic_write_json(&sidecar, &init_state);
+        assert!(atomic_write_compact_json(&sidecar, &init_state));
         append_wal_entry(
             &wal,
             &WalEntry {
