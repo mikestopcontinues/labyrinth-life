@@ -6,7 +6,7 @@ import { Router } from './router';
 import { getAiWorkerClient } from './worker/aiWorkerClient';
 
 // Main thread initializes the lightweight rules/graph WASM core only;
-// the dedicated AI Web Worker loads the AlphaZero v10 weights off-thread.
+// the dedicated AI Web Worker loads the AlphaZero v11 weights off-thread.
 void initEngine().then(() => {
   render(() => <Router />, document.getElementById('root')!);
   getAiWorkerClient().warmUp();

@@ -279,13 +279,13 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                         class={`${styles.popItem} ${styles.isUnsim}`}
                         title={
                           props.epoch === 'v9'
-                            ? 'Not included in the v9 search grid (switch to v7/v8 Archive to inspect earlier runs)'
+                            ? 'Not included in the live search grid (switch to v7/v8 Archive to inspect earlier runs)'
                             : 'Not tested from this ruleset'
                         }
                       >
                         <span>{formatAxisValue(clauseProps.axis, item.value)}</span>
                         <span class="mono">
-                          {props.epoch === 'v9' ? 'not in v9' : 'not tested'}
+                          {props.epoch === 'v9' ? 'not in grid' : 'not tested'}
                         </span>
                       </div>
                     }

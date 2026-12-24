@@ -53,6 +53,12 @@ pub struct RunningMoments {
 
 impl RunningMoments {
     #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
     pub fn push(&mut self, x: f64) {
         self.count += 1;
         self.sum += x;
@@ -83,63 +89,83 @@ impl RunningMoments {
     }
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
 /// Per-cell empirical variance & binomial count sufficient statistics so the TypeScript
 /// Bayesian posterior computes exact empirical SEs (including duplicate-deal block SEs!)
 /// without relying on a single hardcoded global noise constant.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CellVarStats {
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_turns: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_late_lc: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_close_2nd: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_ru_margin: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_kl: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_q_spread: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_dead_ends: RunningMoments,
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub sym_voids: RunningMoments,
     /// Per-duplicate-deal-block `exp_minus_clb_rank` moments (seat + deal luck canceled within block!).
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub ec_gap_blocks: RunningMoments,
     /// Per-duplicate-deal-block `clb_minus_pol_rank` moments (seat + deal luck canceled within block!).
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub cp_gap_blocks: RunningMoments,
     /// Per-duplicate-deal-block continuous normalized score-margin moments (`clamp((sc_E - sc_C)/T, -1, 1)`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub ec_margin_blocks: RunningMoments,
     /// Per-duplicate-deal-block continuous normalized score-margin moments (`clamp((sc_C - sc_P)/T, -1, 1)`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub cp_margin_blocks: RunningMoments,
     /// Cross-sum `sum(ec_gap_b * ec_margin_b)` across blocks for exact within-match sampling covariance.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub ec_gap_margin_sum: f64,
     /// Cross-sum `sum(cp_gap_b * cp_margin_b)` across blocks for exact within-match sampling covariance.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub cp_gap_margin_sum: f64,
     /// Paired-CRN `pol0` (`sims=0`) proxy moments for unbiased MFMC control variates.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub pol0_turns: RunningMoments,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub pol0_sd: RunningMoments,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub pol0_dead_ends: RunningMoments,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RunningMoments::is_empty")]
     pub pol0_voids: RunningMoments,
     /// Per-deal (`deal_idx = 0..24`) `Sym` outcomes `[turns, sd_plus_draw, dead_ends, voids]`
     /// using explicit `Option` (never `f32::NAN`, so JSON round-trips cleanly with zero sentinel bugs!).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sym_by_deal: Vec<Option<[f32; 4]>>,
     /// Per-deal (`deal_idx = 0..24`) `pol0` outcomes `[turns, sd_plus_draw, dead_ends, voids]`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pol0_by_deal: Vec<Option<[f32; 4]>>,
     /// Partial in-progress block accumulator (always empty after any `block_size_for_players`-aligned batch).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pending_ec_sum: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pending_ec_margin_sum: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pending_ec_cnt: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pending_cp_sum: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pending_cp_margin_sum: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
     pending_cp_cnt: usize,
 }
 
@@ -846,8 +872,9 @@ fn load_worker_state(
 ) -> BayesWorkerState {
     let mut state: BayesWorkerState =
         if sidecar_path.exists() && std::fs::metadata(sidecar_path).is_ok_and(|m| m.len() > 0) {
-            let raw = std::fs::read_to_string(sidecar_path).expect("read bayes sidecar");
-            serde_json::from_str(&raw).expect("parse bayes sidecar")
+            let file = File::open(sidecar_path).expect("open bayes sidecar");
+            let reader = std::io::BufReader::with_capacity(1 << 20, file);
+            serde_json::from_reader(reader).expect("parse bayes sidecar")
         } else {
             BayesWorkerState::default()
         };
@@ -924,14 +951,23 @@ fn load_worker_state(
                 state.last_batch_id,
                 state.cells.len()
             );
+            for cell in state.cells.values_mut() {
+                cell.acc.prune_empty_accumulators();
+            }
             if atomic_write_compact_json(sidecar_path, &state) {
                 truncate_wal(wal_path);
             }
         } else {
+            for cell in state.cells.values_mut() {
+                cell.acc.prune_empty_accumulators();
+            }
             let _ = deduplicate_canonical_cells(&mut state);
             let _ = backfill_legacy_sd_or_draw(&mut state);
         }
     } else {
+        for cell in state.cells.values_mut() {
+            cell.acc.prune_empty_accumulators();
+        }
         let _ = deduplicate_canonical_cells(&mut state);
         let _ = backfill_legacy_sd_or_draw(&mut state);
     }
@@ -1602,15 +1638,15 @@ impl BayesWorkerEngine {
                     cell.var.push_sym(job.deal_idx, res);
                 }
                 BayesMatchKind::Ec => {
-                    cell.acc.ec.as_mut().expect("ec acc").push(res);
+                    cell.acc.ec_mut().push(res);
                     cell.var.push_ec_2p(res);
                 }
                 BayesMatchKind::Cp => {
-                    cell.acc.cp.as_mut().expect("cp acc").push(res);
+                    cell.acc.cp_mut().push(res);
                     cell.var.push_cp_2p(res);
                 }
                 BayesMatchKind::Mix => {
-                    cell.acc.mix.as_mut().expect("mix acc").push(res);
+                    cell.acc.mix_mut().push(res);
                     cell.var.push_mix(job.players, res);
                 }
                 BayesMatchKind::PolProxy => {
@@ -2297,5 +2333,88 @@ mod tests {
                 proptest::prop_assert!((va - vs).abs() < 1e-7);
             }
         }
+    }
+
+    #[test]
+    fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() {
+        let dir = std::env::temp_dir().join(format!(
+            "ll-sparse-sidecar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sidecar = dir.join("bayes-cells.json");
+        let wal = dir.join("bayes-wal.jsonl");
+
+        // Fresh 2P Sym-only scout cell must serialize WITHOUT `ec`, `cp`, `mix`, or empty `var` fields.
+        let mut fresh = BayesCellState {
+            id: "cfg-2p-scout".to_owned(),
+            label: "cfg-2p-scout".to_owned(),
+            axes: V7Axes {
+                board: "open".to_owned(),
+                turn_order: "choice".to_owned(),
+                hazards: "physical-only".to_owned(),
+                void_rule: "optional-swap".to_owned(),
+                hazard_move: "ricochet".to_owned(),
+                luck: "draw2-keep3".to_owned(),
+                sanctuary_slot: "none".to_owned(),
+                sanctuary_mode: "none".to_owned(),
+                command: "canon5".to_owned(),
+                know_how_override: "remove-only".to_owned(),
+                deck_exhaustion: "reshuffle".to_owned(),
+                target_offset: 0,
+                rules_weight: 0,
+                ..Default::default()
+            },
+            acc: RawCellAccumulator::new("cfg-2p-scout".to_owned(), 2, 26),
+            var: CellVarStats::default(),
+        };
+        fresh.acc.sym.games = 3;
+        fresh.var.sym_turns.push(36.0);
+        let sparse_json = serde_json::to_string(&fresh).expect("serialize sparse");
+        assert!(!sparse_json.contains("\"ec\""));
+        assert!(!sparse_json.contains("\"cp\""));
+        assert!(!sparse_json.contains("\"mix\""));
+        assert!(!sparse_json.contains("\"ec_gap_blocks\""));
+        assert!(!sparse_json.contains("\"pol0_by_deal\""));
+
+        // Legacy sidecar with zero-game `ec`/`cp` accumulators must deserialize cleanly,
+        // prune empty accumulators in RAM, and shrink dramatically on re-serialization.
+        let mut legacy = fresh.clone();
+        legacy.acc.ec = Some(ArenaMatchAccumulator::new(2));
+        legacy.acc.cp = Some(ArenaMatchAccumulator::new(2));
+        let mut legacy_val = serde_json::to_value(&legacy).expect("to_value");
+        legacy_val["acc"]["ec"] =
+            serde_json::to_value(ArenaMatchAccumulator::new(2)).expect("ec value");
+        legacy_val["acc"]["cp"] =
+            serde_json::to_value(ArenaMatchAccumulator::new(2)).expect("cp value");
+        let legacy_state = serde_json::json!({
+            "last_batch_id": 5,
+            "total_games_run": 3,
+            "total_leaves_run": 100,
+            "checkpoint_hash": "test-hash",
+            "cells": { "k1": legacy_val }
+        });
+        let legacy_str = serde_json::to_string(&legacy_state).expect("legacy json");
+        std::fs::write(&sidecar, &legacy_str).expect("write legacy sidecar");
+
+        let loaded = load_worker_state(&sidecar, &wal, false);
+        let loaded_cell = loaded.cells.get("k1").expect("loaded cell");
+        assert_eq!(loaded_cell.acc.sym.games, 3);
+        assert!(loaded_cell.acc.ec.is_none());
+        assert!(loaded_cell.acc.cp.is_none());
+        assert!(loaded_cell.acc.mix.is_none());
+
+        let compacted_str = serde_json::to_string(&loaded).expect("compacted json");
+        assert!(
+            compacted_str.len() * 2 < legacy_str.len(),
+            "expected >2x shrinkage for 2P Sym-only scout (legacy={}, compacted={})",
+            legacy_str.len(),
+            compacted_str.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

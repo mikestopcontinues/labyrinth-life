@@ -303,6 +303,7 @@ export type ConvergencePoint = v.InferOutput<typeof ConvergencePointSchema>;
 export const LoopEntrySchema = v.object({
   loop: v.number(),
   name: v.string(),
+  model: v.optional(v.string()),
   completedAt: v.string(),
   totalConfigs: v.number(),
   cumulativeGames: v.number(),

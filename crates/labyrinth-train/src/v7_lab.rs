@@ -1744,14 +1744,22 @@ pub enum SpecInput {
     Axes(V7Axes),
 }
 
+#[allow(clippy::ref_option)]
+fn is_empty_opt_acc(opt: &Option<ArenaMatchAccumulator>) -> bool {
+    opt.as_ref().is_none_or(|a| a.games == 0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawCellAccumulator {
     pub id: String,
     pub players: usize,
     pub target: i16,
     pub sym: ArenaMatchAccumulator,
+    #[serde(default, skip_serializing_if = "is_empty_opt_acc")]
     pub ec: Option<ArenaMatchAccumulator>,
+    #[serde(default, skip_serializing_if = "is_empty_opt_acc")]
     pub cp: Option<ArenaMatchAccumulator>,
+    #[serde(default, skip_serializing_if = "is_empty_opt_acc")]
     pub mix: Option<ArenaMatchAccumulator>,
 }
 
@@ -1762,9 +1770,35 @@ impl RawCellAccumulator {
             players,
             target,
             sym: ArenaMatchAccumulator::new(players),
-            ec: (players == 2).then(|| ArenaMatchAccumulator::new(2)),
-            cp: (players == 2).then(|| ArenaMatchAccumulator::new(2)),
-            mix: (players != 2).then(|| ArenaMatchAccumulator::new(players)),
+            ec: None,
+            cp: None,
+            mix: None,
+        }
+    }
+
+    pub(crate) fn ec_mut(&mut self) -> &mut ArenaMatchAccumulator {
+        self.ec.get_or_insert_with(|| ArenaMatchAccumulator::new(2))
+    }
+
+    pub(crate) fn cp_mut(&mut self) -> &mut ArenaMatchAccumulator {
+        self.cp.get_or_insert_with(|| ArenaMatchAccumulator::new(2))
+    }
+
+    pub(crate) fn mix_mut(&mut self) -> &mut ArenaMatchAccumulator {
+        let p = self.players;
+        self.mix
+            .get_or_insert_with(|| ArenaMatchAccumulator::new(p))
+    }
+
+    pub(crate) fn prune_empty_accumulators(&mut self) {
+        if is_empty_opt_acc(&self.ec) {
+            self.ec = None;
+        }
+        if is_empty_opt_acc(&self.cp) {
+            self.cp = None;
+        }
+        if is_empty_opt_acc(&self.mix) {
+            self.mix = None;
         }
     }
 
@@ -2353,9 +2387,9 @@ pub fn run_v8_asha(
                     .expect("accumulator exists");
                 match job.kind {
                     AshaMatchKind::Sym => acc.sym.push(res),
-                    AshaMatchKind::Ec => acc.ec.as_mut().expect("ec accumulator").push(res),
-                    AshaMatchKind::Cp => acc.cp.as_mut().expect("cp accumulator").push(res),
-                    AshaMatchKind::Mix => acc.mix.as_mut().expect("mix accumulator").push(res),
+                    AshaMatchKind::Ec => acc.ec_mut().push(res),
+                    AshaMatchKind::Cp => acc.cp_mut().push(res),
+                    AshaMatchKind::Mix => acc.mix_mut().push(res),
                 }
             }
             atomic_write_json(&acc_path, &sidecar);

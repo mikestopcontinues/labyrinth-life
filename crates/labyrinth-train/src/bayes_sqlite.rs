@@ -256,6 +256,13 @@ fn validate_snapshot_finite(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishSummary {
+    pub seq: i64,
+    pub dirty_configs: usize,
+    pub dirty_curves: usize,
+}
+
 pub struct SweepSqliteWriter {
     pool: SqlitePool,
     publish_seq: i64,
@@ -443,7 +450,7 @@ impl SweepSqliteWriter {
         surrogates: &[SqliteSurrogateRow],
         target_curves: &[SqliteTargetCurveRow],
         run_passive_checkpoint: bool,
-    ) -> Result<i64> {
+    ) -> Result<PublishSummary> {
         validate_snapshot_finite(configs, surrogates, target_curves)?;
         self.publish_seq += 1;
         let seq = self.publish_seq;
@@ -699,6 +706,8 @@ impl SweepSqliteWriter {
             .execute(&mut *tx)
             .await?;
 
+        let dirty_config_count = dirty_configs.len();
+        let dirty_curve_count = dirty_curves.len();
         tx.commit().await?;
 
         self.published_config_hashes = next_config_hashes;
@@ -710,7 +719,11 @@ impl SweepSqliteWriter {
                 .execute(&self.pool)
                 .await;
         }
-        Ok(seq)
+        Ok(PublishSummary {
+            seq,
+            dirty_configs: dirty_config_count,
+            dirty_curves: dirty_curve_count,
+        })
     }
 
     pub async fn close(self, truncate_wal: bool) {
@@ -816,11 +829,13 @@ mod tests {
             sample_curve("k2", 20, 85.0),
             sample_curve("k3", 22, 88.0),
         ];
-        let seq1 = writer
+        let pub1 = writer
             .publish_snapshot(&[("batch", "1".to_string())], &cfgs1, &[], &curves1, false)
             .await
             .expect("publish 1");
-        assert_eq!(seq1, 1);
+        assert_eq!(pub1.seq, 1);
+        assert_eq!(pub1.dirty_configs, 3);
+        assert_eq!(pub1.dirty_curves, 3);
 
         // Publish #2 (incremental): k1 unchanged, k2 modified, k3 removed, k4 added.
         let cfgs2 = vec![
@@ -834,11 +849,22 @@ mod tests {
             sample_curve("k2", 22, 86.0),
             sample_curve("k4", 20, 90.0),
         ];
-        let seq2 = writer
+        let pub2 = writer
             .publish_snapshot(&[("batch", "2".to_string())], &cfgs2, &[], &curves2, false)
             .await
             .expect("publish 2");
-        assert_eq!(seq2, 2);
+        assert_eq!(pub2.seq, 2);
+        assert_eq!(pub2.dirty_configs, 2);
+        assert_eq!(pub2.dirty_curves, 3);
+
+        // Publish #3 (identical snapshot): 0 dirty configs and 0 dirty curves!
+        let pub3 = writer
+            .publish_snapshot(&[("batch", "3".to_string())], &cfgs2, &[], &curves2, false)
+            .await
+            .expect("publish 3");
+        assert_eq!(pub3.seq, 3);
+        assert_eq!(pub3.dirty_configs, 0);
+        assert_eq!(pub3.dirty_curves, 0);
 
         // Verify configs table contents and that k1 was NOT rewritten (batch_seq stays 1) while k2/k4 have seq 2 and k3 is gone.
         let rows: Vec<(String, i32, f64, i64)> = sqlx::query_as(
