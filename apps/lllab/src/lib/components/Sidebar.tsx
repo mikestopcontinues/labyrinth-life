@@ -3,7 +3,6 @@ import {
   Activity,
   BarChart3,
   BookOpen,
-  Compass,
   Eye,
   FileText,
   FolderOpen,
@@ -123,35 +122,19 @@ export function Sidebar(props: SidebarProps) {
               <div class={styles.groupLabel}>Rules</div>
             </Show>
             <a
-              href={paths.rules.top()}
+              href={paths.rules()}
               class={cx(
                 styles.navItem,
                 showLabels() && styles.isChild,
-                isActive('/rules/top') && styles.isActive,
+                isActive('/rules', true) && styles.isActive,
               )}
-              aria-current={isActive('/rules/top') ? 'page' : undefined}
-              title="Top Rulesets"
-              onClick={handleNavClick}
-            >
-              <Compass size={15} strokeWidth={1.75} />
-              <Show when={showLabels()}>
-                <span>Top Rulesets</span>
-              </Show>
-            </a>
-            <a
-              href={paths.rules.tuner()}
-              class={cx(
-                styles.navItem,
-                showLabels() && styles.isChild,
-                isActive('/rules/tuner') && styles.isActive,
-              )}
-              aria-current={isActive('/rules/tuner') ? 'page' : undefined}
-              title="Rule Tuner"
+              aria-current={isActive('/rules', true) ? 'page' : undefined}
+              title="Rules Workbench"
               onClick={handleNavClick}
             >
               <SlidersHorizontal size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Rule Tuner</span>
+                <span>Rules</span>
               </Show>
             </a>
             <a

@@ -10,9 +10,9 @@ import {
   type AudienceLensKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import { isZeroTensionHazard } from '~/lib/domain/ruleset';
+import { formatRulesetRowLabel, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
-import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
+import { formatTargetVector } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
 import { LowConfMark } from '~/ui';
 import styles from './ParetoScatter.module.css';
@@ -212,7 +212,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec.okAll) flags.push('failed check');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
           const tOpt = rec.bayes?.targetOpt;
-          const titleLabel = tOpt ? stripTrailingTargetsFromLabel(rec.label) : rec.label;
+          const titleLabel = formatRulesetRowLabel(rec.axes);
           const cqrBgg = rec.audience.cqrBgg ?? rec.audience.coalition;
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${titleLabel}</div>`,

@@ -22,7 +22,7 @@ test('Overview (/) summarizes active config across Rules, Sweep, Roles, and Icon
   inv.assertClean();
 });
 
-test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, and Browser Back/Forward work cleanly', async ({
+test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, single-rule swaps, target curves, Best buttons, and layout/RPC budgets', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
@@ -38,80 +38,46 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
       manifest.datasets.length,
   ).toBeGreaterThan(0);
 
-  await page.goto('/rules/top');
-  await expect(page.getByRole('heading', { level: 1, name: 'Top Rulesets' })).toBeVisible();
+  await page.goto('/rules');
+  await expect(page.getByRole('heading', { level: 1, name: 'Rules' })).toBeVisible();
   await expect(page.getByText('Focus/Explore')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 2, name: /Local Peaks/ })).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 2, name: /Audience Calibration/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Single-Rule Alternatives/ }),
+  ).toHaveCount(0);
+
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
+  await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
 
-  // Migrated CQR v3 & Market Comparables section at bottom
-  await expect(page.getByRole('heading', { level: 2, name: /Audience Calibration/ })).toBeVisible();
-
-  const frontierCanvas = page.locator('canvas').first();
-  await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
-  const canvasBox = await frontierCanvas.boundingBox();
+  const scatterCanvas = page.locator('canvas').first();
+  await expect(scatterCanvas).toBeVisible({ timeout: 15_000 });
+  const canvasBox = await scatterCanvas.boundingBox();
   expect(canvasBox?.width ?? 0).toBeGreaterThan(200);
   expect(canvasBox?.height ?? 0).toBeGreaterThan(150);
 
-  const boardOptions = await page.locator('#frontier-board-filter option').allTextContents();
+  const boardOptions = await page.locator('#rules-board-filter option').allTextContents();
   expect(boardOptions).toEqual([
     'All boards',
     'Open table',
     'Play Mat · 18 loops',
     'Play Mat · 9 loops',
   ]);
-  await expect(page.locator('#frontier-board-filter')).toHaveValue('all');
+  await expect(page.locator('#rules-board-filter')).toHaveValue('all');
 
-  const lensOptions = await page.locator('#frontier-audience-lens option').allTextContents();
+  const lensOptions = await page.locator('#rules-audience-lens option').allTextContents();
   expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
-  await expect(page.locator('#frontier-audience-lens')).toHaveValue('cqrBgg');
-  await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
+  await expect(page.locator('#rules-audience-lens')).toHaveValue('cqrBgg');
 
-  await page.locator('#frontier-audience-lens').selectOption('probBgg750');
-  await expect(page).toHaveURL(/lens=probBgg750/);
-  await page.locator('#frontier-board-filter').selectOption('open');
-  await expect(page).toHaveURL(/board=open/);
-
-  const rowLinks = page.locator('table tbody tr a');
-  await expect(rowLinks.first()).toBeVisible();
-  const href = await rowLinks.first().getAttribute('href');
-  expect(href).toContain('key=');
-  const urlBeforeClick = page.url();
-  const secondRowLink = rowLinks.nth(1);
-  if ((await secondRowLink.count()) > 0) {
-    await secondRowLink.click();
-    await expect(page).not.toHaveURL(urlBeforeClick);
-    await page.goBack();
-    await expect(page).toHaveURL(urlBeforeClick);
-  }
-
-  // Navigating to Rule Tuner inherits the shared board & Y-axis lens preferences
-  await page.locator('aside[aria-label="Primary navigation"] a[href="/rules/tuner"]').click();
-  await expect(page).toHaveURL(/\/rules\/tuner/);
-  await expect(page.locator('#tuner-board-filter')).toHaveValue('open');
-  await expect(page.locator('#tuner-audience-lens')).toHaveValue('probBgg750');
-
-  inv.assertClean();
-});
-
-test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser Back/Forward works, and clicks stay within layout & RPC budgets', async ({
-  page,
-}) => {
-  const inv = trackPageInvariants(page);
-
-  await page.goto('/rules/tuner');
-  await expect(page.getByRole('heading', { level: 1, name: 'Rule Tuner' })).toBeVisible();
-  await expect(page.getByText('Focus/Explore')).toHaveCount(0);
-  await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
-  await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('#tuner-board-filter')).toHaveValue('all');
-  await expect(page.locator('#tuner-audience-lens')).toHaveValue('cqrBgg');
-  const tunerLensOptions = await page.locator('#tuner-audience-lens option').allTextContents();
-  expect(tunerLensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
-  await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
+  // Canonical row formatting: zero raw backend slugs in Top Trade-Off Rulesets
+  const tradeOffRowText = await page.locator('table tbody tr a').first().innerText();
+  expect(tradeOffRowText).not.toContain('physical-only');
+  expect(tradeOffRowText).not.toContain('canon3');
+  expect(tradeOffRowText).not.toContain('draw3-keep3');
 
   const bestAiBtn = page.getByRole('button', { name: /Best AI score/ });
   const bestPlayerBtn = page.getByRole('button', { name: /Best BGG Rating/ });
@@ -142,7 +108,7 @@ test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser
   await expect(page).toHaveURL(tradeoffUrl);
   await expect(bestTradeoffBtn).toHaveAttribute('aria-pressed', 'true');
 
-  await page.locator('#tuner-board-filter').selectOption('pm18');
+  await page.locator('#rules-board-filter').selectOption('pm18');
   await expect(page).toHaveURL(/board=pm18/);
   await page.getByRole('button', { name: /Best AI score/ }).click();
   await expect(page.getByRole('button', { name: 'Inspect Best', exact: true })).toBeVisible();
@@ -157,9 +123,9 @@ test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser
     }
   });
   const beforeH = await page.evaluate(() => document.body.scrollHeight);
-  const firstNeighborLink = page.locator('table tbody tr a').first();
-  await expect(firstNeighborLink).toBeVisible();
-  await firstNeighborLink.click();
+  const secondTradeoffLink = page.locator('table tbody tr a').nth(1);
+  await expect(secondTradeoffLink).toBeVisible();
+  await secondTradeoffLink.click();
   await page.waitForTimeout(80);
   const midH = await page.evaluate(() => document.body.scrollHeight);
   const midCurves = await page.locator('#tuner-target-curves').count();
@@ -188,7 +154,7 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   const inv = trackPageInvariants(page);
   const prioPath = path.join(E2E_DATA_DIR, 'priority-requests.json');
 
-  await page.goto(`/rules/tuner?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV10)}`);
+  await page.goto(`/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV10)}`);
   await expect(page.getByRole('button', { name: /Board Play Mat · 18 loops/ })).toBeVisible({
     timeout: 15_000,
   });
@@ -236,13 +202,16 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   // Convergence figure kept; legacy loop logs and Live Data Files removed
   await expect(page.getByRole('heading', { level: 2, name: /Data Files/ })).toHaveCount(0);
 
-  // Declutter checks: no Presets, no All/Core/Only 1 quick buttons, #06 always expanded
+  // Declutter checks: no Presets, no Estimated Coverage, no coherence checkbox, no Batch Size, #06 expanded
   await expect(page.getByText('Presets', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Estimated Coverage/)).toHaveCount(0);
+  await expect(page.locator('#sweep-require-coherent')).toHaveCount(0);
+  await expect(page.locator('#sweep-batch-games')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Only 1', exact: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'Sampler & GPU Budget' })).toBeVisible();
   await expect(page.locator('#sweep-max-cell-n')).toBeVisible();
 
-  // Canonical hazard penalty order (Mismatch, Walls, & Void) + consistent vector order
+  // Canonical hazard, movement, sanctuary, and command labels
   await expect(page.getByRole('checkbox', { name: /Walls & Void.*0 \/ −1 \/ −1/ })).toBeVisible();
   await expect(
     page.getByRole('checkbox', { name: /Mismatch & Walls.*−1 \/ −1 \/ 0/ }),
@@ -251,6 +220,8 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   await expect(
     page.getByRole('checkbox', { name: /Mismatch, Walls, & Void.*−1 \/ −1 \/ −1/ }),
   ).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Free Path \(5\)/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Ring & Pawns/ })).toBeVisible();
 
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
@@ -262,6 +233,7 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   await expect(page.getByText(/Saved .* rulesets/i)).toBeVisible({ timeout: 10_000 });
   const raw = v.parse(SweepConfigSchema, JSON.parse(readFileSync(sweepPath, 'utf8')));
   expect(typeof raw.updatedAt).toBe('string');
+  expect(raw.constraints.requireCoherent).toBe(true);
 
   inv.assertClean();
 });
@@ -284,9 +256,14 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
     await expect(page.locator('section[role="alert"]')).toHaveCount(0);
   };
 
-  await visitHop('/rules/top');
-  await visitHop('/rules/tuner');
+  await visitHop('/rules');
   await visitHop('/rules/progress');
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"] a[href="/rules/top"]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"] a[href="/rules/tuner"]'),
+  ).toHaveCount(0);
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/sweep"]'),
   ).toHaveCount(0);
@@ -333,7 +310,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   ).toHaveCount(0);
   await expect(page.locator('button[aria-label*="option #"][aria-pressed="true"]')).toHaveCount(1);
 
-  // Top-level Reports dropdown includes Rules & Audience reports (hiding superseded drafts)
+  // Top-level Reports dropdown includes Rules, built-in Audience Calibration, & Audience reports
   await visitHop('/reports');
   const reportsSelect = page.locator('#reports-select');
   await expect(reportsSelect).toBeVisible();
@@ -341,9 +318,13 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   expect(reportOpts).toEqual([
     'Decoupled Target Curve Audit',
     'v10 Self-Play Calibration Summary',
+    'Audience Calibration & Market Comparables',
     '5-Game Replay Fatigue Notes',
     'CQR v2 Market Backtest Notes',
   ]);
+  await reportsSelect.selectOption('audience-calibration');
+  await expect(page).toHaveURL(/\/reports\/audience-calibration$/);
+  await expect(page.getByRole('heading', { level: 2, name: /Audience Calibration/ })).toBeVisible();
   await reportsSelect.selectOption('audience-cqr-v2');
   await expect(page).toHaveURL(/\/reports\/audience-cqr-v2$/);
   await expect(page.getByText('Audience report body A.')).toBeVisible();

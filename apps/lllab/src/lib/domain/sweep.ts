@@ -1,5 +1,11 @@
 import * as v from 'valibot';
-import { HAZARD_PENALTY_DISPLAY, POWER_HUES } from './ruleset';
+import {
+  formatAxisValue,
+  HAZARD_MOVE_DISPLAY,
+  HAZARD_PENALTY_DISPLAY,
+  POWER_HUES,
+  SANCTUARY_MODE_DISPLAY,
+} from './ruleset';
 
 export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9'] as const;
 export const SWEEP_TURN_ORDER_VALUES = ['choice', 'move-first', 'play-then-move'] as const;
@@ -304,13 +310,25 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   {
     key: 'turn_order',
     group: 'structure',
-    label: 'Turn Structure',
+    label: 'Turn Order',
     description: '',
     coreValues: ['choice'],
     options: [
-      { value: 'choice', label: 'Choice per turn', hint: 'pick phase order each turn' },
-      { value: 'move-first', label: 'Move first', hint: 'Move → Play → Power' },
-      { value: 'play-then-move', label: 'Play · Power · Move', hint: 'Play → Power → Move' },
+      {
+        value: 'choice',
+        label: formatAxisValue('turn_order', 'choice'),
+        hint: 'pick phase order each turn',
+      },
+      {
+        value: 'move-first',
+        label: formatAxisValue('turn_order', 'move-first'),
+        hint: 'fixed sequence',
+      },
+      {
+        value: 'play-then-move',
+        label: formatAxisValue('turn_order', 'play-then-move'),
+        hint: 'fixed sequence',
+      },
     ],
   },
   {
@@ -345,8 +363,16 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['optional-swap', 'auto-replace'],
     options: [
-      { value: 'optional-swap', label: 'Optional goal swap', hint: 'may cycle goal in Void' },
-      { value: 'auto-replace', label: 'Auto-replace goal', hint: 'always draw a new goal' },
+      {
+        value: 'optional-swap',
+        label: formatAxisValue('void_rule', 'optional-swap'),
+        hint: 'may cycle goal in Void',
+      },
+      {
+        value: 'auto-replace',
+        label: formatAxisValue('void_rule', 'auto-replace'),
+        hint: 'always draw a new goal',
+      },
     ],
   },
   {
@@ -356,9 +382,21 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['blind-top'],
     options: [
-      { value: 'blind-top', label: 'Blind top (1)', hint: 'draw top goal blindly' },
-      { value: 'draw2-pick1', label: 'Draw 2, pick 1', hint: 'peek 2 goals, keep 1' },
-      { value: 'crossroads3', label: 'Crossroads (3)', hint: 'choose 1 of 3 goals' },
+      {
+        value: 'blind-top',
+        label: formatAxisValue('goal_swap', 'blind-top'),
+        hint: 'draw top goal blindly',
+      },
+      {
+        value: 'draw2-pick1',
+        label: formatAxisValue('goal_swap', 'draw2-pick1'),
+        hint: 'peek 2 goals, keep 1',
+      },
+      {
+        value: 'crossroads3',
+        label: formatAxisValue('goal_swap', 'crossroads3'),
+        hint: 'choose 1 of 3 goals',
+      },
     ],
   },
   {
@@ -368,11 +406,15 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['off'],
     options: [
-      { value: 'off', label: 'Off', hint: 'hexes may re-score' },
-      { value: 'once-per-turn', label: 'Once per turn', hint: 'max 1 score per hex/turn' },
+      { value: 'off', label: formatAxisValue('fresh_hex', 'off'), hint: 'hexes may re-score' },
+      {
+        value: 'once-per-turn',
+        label: formatAxisValue('fresh_hex', 'once-per-turn'),
+        hint: 'max 1 score per hex/turn',
+      },
       {
         value: 'exclude-turn-start',
-        label: 'Exclude turn start',
+        label: formatAxisValue('fresh_hex', 'exclude-turn-start'),
         hint: 'starting hex cannot score',
       },
     ],
@@ -383,15 +425,11 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     label: 'Hazard Movement',
     description: '',
     coreValues: ['stop', 'ricochet-walls-stop-void', 'ricochet'],
-    options: [
-      { value: 'stop', label: 'Stop on hazard', hint: 'halt on wall or Void' },
-      {
-        value: 'ricochet-walls-stop-void',
-        label: 'Bounce walls · stop Void',
-        hint: 'rebound walls, halt in Void',
-      },
-      { value: 'ricochet', label: 'Ricochet all', hint: 'rebound off walls and Void' },
-    ],
+    options: (['stop', 'ricochet-walls-stop-void', 'ricochet'] as const).map((value) => ({
+      value,
+      label: HAZARD_MOVE_DISPLAY[value]!.label,
+      hint: HAZARD_MOVE_DISPLAY[value]!.vector,
+    })),
   },
   {
     key: 'luck',
@@ -455,11 +493,27 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-only'],
     options: [
-      { value: 'perim-only', label: 'Perimeter only', hint: 'shields 6 surrounding tiles' },
-      { value: 'perim-inhab', label: 'Perimeter + players', hint: 'shields ring & pawns inside' },
-      { value: 'self-and-perim', label: 'Self + perimeter', hint: 'shields full 7-tile cluster' },
-      { value: 'self-only', label: 'Self only', hint: 'shields center tile only' },
-      { value: 'self-or-perim', label: 'Self or perimeter', hint: 'pick center or ring' },
+      { value: 'self-only', label: SANCTUARY_MODE_DISPLAY['self-only']!, hint: 'center tile' },
+      {
+        value: 'perim-only',
+        label: SANCTUARY_MODE_DISPLAY['perim-only']!,
+        hint: '6 surrounding tiles',
+      },
+      {
+        value: 'self-and-perim',
+        label: SANCTUARY_MODE_DISPLAY['self-and-perim']!,
+        hint: 'full 7-tile cluster',
+      },
+      {
+        value: 'perim-inhab',
+        label: SANCTUARY_MODE_DISPLAY['perim-inhab']!,
+        hint: 'ring & pawns inside',
+      },
+      {
+        value: 'self-or-perim',
+        label: SANCTUARY_MODE_DISPLAY['self-or-perim']!,
+        hint: 'pick center or ring',
+      },
     ],
   },
   {
@@ -471,13 +525,13 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     options: [
       {
         value: 'remove-only',
-        label: 'Remove only',
+        label: formatAxisValue('know_how_override', 'remove-only'),
         hint: 'remove a tile, no draw',
         swatch: POWER_HUES['know-how'],
       },
       {
         value: 'remove-and-draw',
-        label: 'Remove & draw',
+        label: formatAxisValue('know_how_override', 'remove-and-draw'),
         hint: 'remove a tile and draw 1',
         swatch: POWER_HUES['know-how'],
       },
@@ -492,31 +546,31 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     options: [
       {
         value: 'canon5',
-        label: 'Caster picks (5)',
+        label: formatAxisValue('command', 'canon5'),
         hint: 'caster picks forks · up to 5',
         swatch: POWER_HUES.command,
       },
       {
         value: 'pos5',
-        label: 'Positional (5)',
-        hint: 'caster picks · fixed path · 5',
+        label: formatAxisValue('command', 'pos5'),
+        hint: 'fixed path · 5',
         swatch: POWER_HUES.command,
       },
       {
         value: 'canon3',
-        label: 'Caster picks (3)',
+        label: formatAxisValue('command', 'canon3'),
         hint: 'caster picks forks · up to 3',
         swatch: POWER_HUES.command,
       },
       {
         value: 'pos3',
-        label: 'Positional (3)',
-        hint: 'caster picks · fixed path · 3',
+        label: formatAxisValue('command', 'pos3'),
+        hint: 'fixed path · 3',
         swatch: POWER_HUES.command,
       },
       {
         value: 'hijack3',
-        label: 'Hijack walk (3)',
+        label: formatAxisValue('command', 'hijack3'),
         hint: 'move opponent 3 · caster scores',
         swatch: POWER_HUES.command,
       },
@@ -529,11 +583,15 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     description: '',
     coreValues: ['reshuffle'],
     options: [
-      { value: 'reshuffle', label: 'Reshuffle discard', hint: 'shuffle discard into deck' },
+      {
+        value: 'reshuffle',
+        label: formatAxisValue('deck_exhaustion', 'reshuffle'),
+        hint: 'shuffle discard into deck',
+      },
       {
         value: 'no-reshuffle-sd',
-        label: 'No reshuffle (SD)',
-        hint: 'triggers Sudden Death',
+        label: formatAxisValue('deck_exhaustion', 'no-reshuffle-sd'),
+        hint: 'empty deck triggers endgame',
       },
     ],
   },

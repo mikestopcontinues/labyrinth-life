@@ -221,28 +221,12 @@ export default function OverviewPage() {
         <PlateHeader
           title="Selected Ruleset"
           controls={
-            <>
-              <LinkButton
-                href={
-                  selectedRecord()
-                    ? paths.rules.top({ key: selectedRecord()!.key })
-                    : paths.rules.top()
-                }
-                variant="quiet"
-              >
-                Top Rulesets
-              </LinkButton>
-              <LinkButton
-                href={
-                  selectedRecord()
-                    ? paths.rules.tuner({ key: selectedRecord()!.key })
-                    : paths.rules.tuner()
-                }
-                variant="primary"
-              >
-                Open in Tuner <ArrowRight size={12} strokeWidth={1.9} />
-              </LinkButton>
-            </>
+            <LinkButton
+              href={selectedRecord() ? paths.rules({ key: selectedRecord()!.key }) : paths.rules()}
+              variant="primary"
+            >
+              Open Rules <ArrowRight size={12} strokeWidth={1.9} />
+            </LinkButton>
           }
         />
 

@@ -2,8 +2,7 @@ import * as v from 'valibot';
 
 export const SCREEN_KEYS = [
   'overview',
-  'frontier',
-  'tuner',
+  'rules',
   'progress',
   'roles',
   'roleRate',
@@ -15,8 +14,7 @@ export type ScreenKey = (typeof SCREEN_KEYS)[number];
 
 export const ScreenFingerprintsSchema = v.object({
   overview: v.string(),
-  frontier: v.string(),
-  tuner: v.string(),
+  rules: v.string(),
   progress: v.string(),
   roles: v.string(),
   roleRate: v.string(),
@@ -27,13 +25,12 @@ export type ScreenFingerprints = v.InferOutput<typeof ScreenFingerprintsSchema>;
 
 export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>> = {
   overview: ['lllab:overview'],
-  frontier: ['lllab:frontier'],
-  tuner: ['lllab:tuner'],
+  rules: ['lllab:rules'],
   progress: ['lllab:loops', 'lllab:sweep'],
   roles: ['lllab:roles'],
   roleRate: ['lllab:role-rate'],
   icons: ['lllab:icons'],
-  manifest: ['lllab:manifest', 'lllab:page'],
+  manifest: ['lllab:manifest', 'lllab:page', 'lllab:rules-calibration'],
 };
 
 export interface RouteSyncTarget {
@@ -44,8 +41,7 @@ export interface RouteSyncTarget {
 export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/') return { screen: 'overview', queryKeys: ['lllab:overview'] };
-  if (clean === '/rules/top') return { screen: 'frontier', queryKeys: ['lllab:frontier'] };
-  if (clean === '/rules/tuner') return { screen: 'tuner', queryKeys: ['lllab:tuner'] };
+  if (clean === '/rules') return { screen: 'rules', queryKeys: ['lllab:rules'] };
   if (clean === '/rules/progress') {
     return { screen: 'progress', queryKeys: ['lllab:loops', 'lllab:sweep'] };
   }
@@ -59,7 +55,10 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
     return { screen: 'icons', queryKeys: ['lllab:icons'] };
   }
   if (clean === '/reports' || clean.startsWith('/reports/')) {
-    return { screen: 'manifest', queryKeys: ['lllab:page', 'lllab:manifest'] };
+    return {
+      screen: 'manifest',
+      queryKeys: ['lllab:page', 'lllab:rules-calibration', 'lllab:manifest'],
+    };
   }
   return { screen: 'manifest', queryKeys: ['lllab:manifest'] };
 }

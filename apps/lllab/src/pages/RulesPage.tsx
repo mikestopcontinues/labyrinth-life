@@ -10,9 +10,10 @@ import {
 } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
+import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
-import { getTunerQuery } from '~/lib/client/queries';
+import { getRulesQuery } from '~/lib/client/queries';
 import {
   AudienceLensSchema,
   BoardFilterSchema,
@@ -22,7 +23,6 @@ import {
 } from '~/lib/client/rulesViewPrefs';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
-import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { RulesetSentence, type JumpTargetMeta } from '~/lib/components/RulesetSentence';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
@@ -32,44 +32,49 @@ import {
   audienceLensValue,
   buildDialLadder,
   buildLandscapeIndex,
+  classifyConfidence,
   classifyEligibility,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
-  getOneEditNeighbors,
   jointScoreValue,
   type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import { formatAxisValue, type EditableAxisKey } from '~/lib/domain/ruleset';
+import { formatAxisValue, formatRulesetRowLabel, type EditableAxisKey } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   applyTargetOverrides,
+  formatTargetVector,
   getRecordTargetOpt,
+  monotonicDirectionLabel,
   parseTargetsParam,
   serializeTargetsParam,
-  stripTrailingTargetsFromLabel,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
 import { fetchTunerNeighborhood } from '~/lib/server/rpc';
 import { paths } from '~/router';
 import {
+  Badge,
   Button,
+  DataTable,
   EmptyState,
   FilterBar,
+  LowConfMark,
   PageHeader,
   PageShell,
   Plate,
   PlateHeader,
   Select,
+  TableScroll,
 } from '~/ui';
-import styles from './TunerPage.module.css';
+import styles from './RulesPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
 
 const TurnSearchSchema = v.picklist(['all', 'choice', 'play-then-move', 'move-first']);
 
-const TunerStorageSchema = v.object({
+const RulesStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
   baselineKey: v.optional(v.nullable(v.string())),
   deltaMetric: v.optional(
@@ -119,13 +124,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-export default function TunerPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths.rules.tuner);
+export default function RulesPage() {
+  const [searchParams, setSearchParams] = useSearchParams(paths.rules);
   const requestedEpoch = createMemo<DatasetEpoch | null>(() => searchParams.epoch ?? null);
-  const data = createDeferred(() => getTunerQuery(requestedEpoch()));
+  const data = createDeferred(() => getRulesQuery(requestedEpoch()));
 
-  // URL searchParams are the single source of truth for all shareable/navigable state,
-  // so browser Back/Forward and direct links work natively without shadow-signal drift.
   const urlKey = createMemo(() => {
     const k = searchParams.key;
     return typeof k === 'string' && k.length > 0 ? k : '';
@@ -259,11 +262,9 @@ export default function TunerPage() {
     }
   }
 
-  // Restore saved localStorage preferences once on mount ONLY for params absent from the URL,
-  // and register guarded browser keyboard/history listeners.
   onSettled(() => {
     const sharedPrefs = readRulesViewPrefs();
-    const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
+    const saved = readStorage(STORAGE_KEY, v.nullable(RulesStorageSchema), null);
     const patch: Parameters<typeof setSearchParams>[0] = {};
     let hasPatch = false;
 
@@ -340,7 +341,6 @@ export default function TunerPage() {
     return bk ? (index().byKey.get(bk) ?? null) : null;
   });
 
-  // Persist current preferences to localStorage (read-only mirror; never writes back to URL).
   createEffect(
     () => ({
       h: hydrated(),
@@ -367,7 +367,6 @@ export default function TunerPage() {
     },
   );
 
-  // Lazily fetch materialized + on-demand ridge-scored 1-edit neighbors AND details for SQLite v9.
   let neighborhoodSeq = 0;
   createEffect(
     () => ({
@@ -400,8 +399,6 @@ export default function TunerPage() {
     ...neighborhoodDetails(),
   }));
 
-  // On SQLite v9, `fetchTunerNeighborhood` already returns details for `[activeKey, baselineKey]`.
-  // Skipping duplicate `fetchConfigDetails` RPCs cuts click traffic in half while keeping v7 archive support intact.
   const detailFor = useConfigDetails(
     combinedInitialDetails,
     () =>
@@ -476,36 +473,37 @@ export default function TunerPage() {
   const eligibleRecords = createMemo(() =>
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
   );
+
   const frontier = createMemo(() => computeParetoFrontier(eligibleRecords(), audienceLens()));
-  const neighbors = createMemo(() => {
-    const rec = selectedRecord();
-    return rec ? getOneEditNeighbors(index(), rec) : [];
-  });
+  const hasDecoupledTargets = createMemo(() => frontier().some((r) => Boolean(r.bayes?.targetOpt)));
+
   const ladder = createMemo(() => {
     const rec = selectedRecord();
     return rec ? buildDialLadder(index(), rec, deltaMetric()) : [];
   });
 
-  const activeLensMeta = createMemo(
-    () => AUDIENCE_LENSES.find((l) => l.key === audienceLens()) ?? AUDIENCE_LENSES[0]!,
-  );
-
-  // Three genuinely orthogonal, filter-aware jump targets with live scores and tooltips.
   const bestAiTarget = createMemo<JumpTargetMeta>(() => {
-    const best = eligibleRecords().toSorted((a, b) => aiMetricValue(b) - aiMetricValue(a))[0];
+    const pool = eligibleRecords();
+    const best = pool.toSorted((a, b) => {
+      const diff = aiMetricValue(b) - aiMetricValue(a);
+      if (Math.abs(diff) > 1e-6) return diff;
+      return jointScoreValue(b) - jointScoreValue(a);
+    })[0];
     if (!best) return { key: null, scoreText: null, label: 'Best AI score' };
+    const score = aiMetricValue(best).toFixed(1);
     return {
       key: best.key,
       label: 'Best AI score',
-      scoreText: aiMetricValue(best).toFixed(1),
-      title: `Highest 2–6P AI playability (${aiMetricValue(best).toFixed(2)}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
+      scoreText: score,
+      title: `Highest 2–6P AI score (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
   const bestAudienceTarget = createMemo<JumpTargetMeta>(() => {
     const lens = audienceLens();
-    const meta = activeLensMeta();
-    const best = eligibleRecords().toSorted((a, b) => {
+    const meta = AUDIENCE_LENSES.find((l) => l.key === lens) ?? AUDIENCE_LENSES[0]!;
+    const pool = eligibleRecords();
+    const best = pool.toSorted((a, b) => {
       const diff = audienceLensValue(b, lens) - audienceLensValue(a, lens);
       if (Math.abs(diff) > 1e-6) return diff;
       return jointScoreValue(b) - jointScoreValue(a);
@@ -517,7 +515,7 @@ export default function TunerPage() {
       key: best.key,
       label,
       scoreText: score,
-      title: `Highest ${meta.shortLabel} (${score}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
+      title: `Highest ${meta.shortLabel} (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
@@ -530,7 +528,7 @@ export default function TunerPage() {
       key: best.key,
       label: 'Best overall trade-off',
       scoreText: score,
-      title: `Highest 2P–6P combined score (${score}) on the active Pareto frontier: ${stripTrailingTargetsFromLabel(best.label)}`,
+      title: `Highest 2P–6P combined score (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
@@ -595,8 +593,8 @@ export default function TunerPage() {
     if (key) selectKey(key);
   }
 
-  function hrefForNeighborKey(nextKey: string): string {
-    return paths.rules.tuner({
+  function hrefForKey(nextKey: string): string {
+    return paths.rules({
       key: nextKey,
       base: searchParams.base,
       epoch: searchParams.epoch,
@@ -613,7 +611,7 @@ export default function TunerPage() {
       when={data().ready && selectedRecord() ? selectedRecord() : false}
       fallback={
         <EmptyState
-          eyebrow="Tuner unavailable"
+          eyebrow="Rules unavailable"
           title={
             <>
               Dataset missing from <code>lllab-data/</code>
@@ -623,9 +621,9 @@ export default function TunerPage() {
       }
     >
       {(rec) => (
-        <PageShell class={styles.tuner}>
+        <PageShell class={styles.rulesPage}>
           <PageHeader
-            title="Rule Tuner"
+            title="Rules"
             actions={
               <Show when={data().bayesianRun?.topConfigKey}>
                 {(topKey) => (
@@ -667,7 +665,7 @@ export default function TunerPage() {
               Passes checks
             </Button>
             <Select
-              id="tuner-board-filter"
+              id="rules-board-filter"
               name="boardFilter"
               aria-label="Filter by board"
               value={filter().boardFilter}
@@ -687,7 +685,7 @@ export default function TunerPage() {
               <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
             </Select>
             <Select
-              id="tuner-turn-order-filter"
+              id="rules-turn-order-filter"
               name="turnOrderFilter"
               aria-label="Filter by turn order"
               value={filter().turnOrderFilter}
@@ -702,12 +700,14 @@ export default function TunerPage() {
               }}
             >
               <option value="all">All turn orders</option>
-              <option value="choice">Choice</option>
-              <option value="play-then-move">Play·Power·Move</option>
-              <option value="move-first">Move-first</option>
+              <option value="choice">{formatAxisValue('turn_order', 'choice')}</option>
+              <option value="play-then-move">
+                {formatAxisValue('turn_order', 'play-then-move')}
+              </option>
+              <option value="move-first">{formatAxisValue('turn_order', 'move-first')}</option>
             </Select>
             <Select
-              id="tuner-min-n-filter"
+              id="rules-min-n-filter"
               name="minAvgN"
               aria-label="Minimum games tested"
               value={String(filter().minAvgN)}
@@ -757,62 +757,10 @@ export default function TunerPage() {
           <Plate>
             <PlateHeader
               number="#01"
-              title="Single-Rule Swaps"
-              controls={
-                <For each={DELTA_OPTIONS}>
-                  {(opt) => (
-                    <Button
-                      active={deltaMetric() === opt.key}
-                      onClick={() =>
-                        setSearchParams(
-                          { delta: opt.key === 'eb5' ? undefined : opt.key },
-                          { replace: true, scroll: false },
-                        )
-                      }
-                    >
-                      {opt.label}
-                    </Button>
-                  )}
-                </For>
-              }
-            />
-            <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
-          </Plate>
-
-          <ConfigDossier
-            record={effectiveSelected()?.record ?? rec()}
-            baseline={baselineRecord()}
-            detail={effectiveSelected()?.detail ?? detailFor(rec().key)}
-            baselineDetail={detailFor(baselineRecord()?.key)}
-            targetOverrideSummary={effectiveSelected()?.overrideSummary ?? null}
-            targetOverrides={targetOverrides()}
-            onResetTargets={handleResetTargets}
-            onPin={togglePin}
-            wide
-          />
-
-          <TargetCurvesPanel
-            record={rec()}
-            detail={detailFor(rec().key)}
-            overrides={targetOverrides()}
-            onChangeTarget={handleChangeTarget}
-            onApplyMonotonic={handleApplyMonotonic}
-            onResetOverrides={handleResetTargets}
-            pendingPriorityKeys={gpuQueue.pendingPriorityKeys()}
-            requestingCellKeys={gpuQueue.requestingCellKeys()}
-            gpuQueueError={gpuQueue.queueError()}
-            onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
-            onRequestAllGpuTests={(cells) => void handleRequestAllGpuTests(cells)}
-            plateNumber="#02"
-          />
-
-          <Plate>
-            <PlateHeader
-              number={detailFor(rec().key)?.targetCurves?.length ? '#03' : '#02'}
               title="AI Balance vs. Player Appeal"
               controls={
                 <Select
-                  id="tuner-audience-lens"
+                  id="rules-audience-lens"
                   name="audienceLens"
                   aria-label="Player metric for Y-axis"
                   value={audienceLens()}
@@ -839,23 +787,167 @@ export default function TunerPage() {
               baselineKey={baselineRecord()?.key ?? null}
               filter={filter()}
               audienceLens={audienceLens()}
-              height="420px"
+              height="440px"
               onSelect={selectKey}
             />
           </Plate>
 
           <Plate>
-            <PlateHeader
-              number={detailFor(rec().key)?.targetCurves?.length ? '#04' : '#03'}
-              title="Single-Rule Alternatives"
-            />
-            <NeighborhoodTable
-              edges={neighbors()}
-              originRecord={rec()}
-              hrefForKey={hrefForNeighborKey}
-              onSelect={selectKey}
-            />
+            <PlateHeader number="#02" title="Top Trade-Off Rulesets" />
+            <TableScroll>
+              <DataTable interactive>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Ruleset</th>
+                    <Show when={hasDecoupledTargets()}>
+                      <th
+                        class="num"
+                        title="Independently optimized 2P–6P point targets for each ruleset"
+                      >
+                        Targets (2P–6P)
+                      </th>
+                    </Show>
+                    <th class="num">AI (2–6P)</th>
+                    <th class="num">Games</th>
+                    <th class="num">BGG</th>
+                    <th class="num">P(≥7.5)</th>
+                    <th class="num">Setbacks</th>
+                    <th class="num">Teach</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={frontier()} keyed={(r) => r.key}>
+                    {(r, i) => (
+                      <tr
+                        class={cx(r().key === rec().key && 'is-selected')}
+                        onClick={(ev) => {
+                          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                          if (ev.target instanceof Element && ev.target.closest('a, button'))
+                            return;
+                          selectKey(r().key);
+                        }}
+                      >
+                        <td class="mono">{i() + 1}</td>
+                        <td>
+                          <a
+                            href={hrefForKey(r().key)}
+                            class={styles.rowLink}
+                            onClick={(ev) => {
+                              if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                              ev.preventDefault();
+                              selectKey(r().key);
+                            }}
+                          >
+                            {formatRulesetRowLabel(r().axes)}
+                          </a>
+                        </td>
+                        <Show when={hasDecoupledTargets()}>
+                          <td class="num mono">
+                            <Show when={r().bayes?.targetOpt} fallback="—">
+                              {(opt) => (
+                                <span
+                                  title={`Optimal: ${formatTargetVector(opt().optimal)} · Monotonic (${monotonicDirectionLabel(opt().monotonic)}): ${formatTargetVector(opt().monotonic)}`}
+                                >
+                                  {formatTargetVector(opt().optimal)}
+                                  <Show when={opt().atBounds.some(Boolean)}>
+                                    {' '}
+                                    <Badge tone="caution">bound</Badge>
+                                  </Show>
+                                </span>
+                              )}
+                            </Show>
+                          </td>
+                        </Show>
+                        <td class="num">
+                          <strong>{aiMetricValue(r()).toFixed(2)}</strong>
+                        </td>
+                        <td class="num">
+                          <Show
+                            when={classifyConfidence(r()) !== 'confident'}
+                            fallback={r().ai.avgN}
+                          >
+                            <LowConfMark
+                              title={
+                                classifyConfidence(r()) === 'estimated'
+                                  ? 'Low confidence (predicted, 0 games tested)'
+                                  : `Low confidence (${r().ai.avgN} games tested)`
+                              }
+                            />{' '}
+                            {r().ai.avgN}
+                          </Show>
+                        </td>
+                        <td class="num">
+                          <strong>
+                            {(r().audience.cqrBgg ?? r().audience.coalition).toFixed(3)}
+                          </strong>
+                        </td>
+                        <td class="num">
+                          {r().audience.probBgg750 !== undefined
+                            ? `${(r().audience.probBgg750! * 100).toFixed(0)}%`
+                            : '—'}
+                        </td>
+                        <td class="num">{r().ai.lossPct.toFixed(1)}%</td>
+                        <td class="num">{r().audience.teachMin.toFixed(1)}m</td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </DataTable>
+            </TableScroll>
           </Plate>
+
+          <ConfigDossier
+            record={effectiveSelected()?.record ?? rec()}
+            baseline={baselineRecord()}
+            detail={effectiveSelected()?.detail ?? detailFor(rec().key)}
+            baselineDetail={detailFor(baselineRecord()?.key)}
+            targetOverrideSummary={effectiveSelected()?.overrideSummary ?? null}
+            targetOverrides={targetOverrides()}
+            onResetTargets={handleResetTargets}
+            onPin={togglePin}
+            wide
+          />
+
+          <Plate>
+            <PlateHeader
+              number="#03"
+              title="Single-Rule Swaps"
+              controls={
+                <For each={DELTA_OPTIONS}>
+                  {(opt) => (
+                    <Button
+                      active={deltaMetric() === opt.key}
+                      onClick={() =>
+                        setSearchParams(
+                          { delta: opt.key === 'eb5' ? undefined : opt.key },
+                          { replace: true, scroll: false },
+                        )
+                      }
+                    >
+                      {opt.label}
+                    </Button>
+                  )}
+                </For>
+              }
+            />
+            <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
+          </Plate>
+
+          <TargetCurvesPanel
+            record={rec()}
+            detail={detailFor(rec().key)}
+            overrides={targetOverrides()}
+            onChangeTarget={handleChangeTarget}
+            onApplyMonotonic={handleApplyMonotonic}
+            onResetOverrides={handleResetTargets}
+            pendingPriorityKeys={gpuQueue.pendingPriorityKeys()}
+            requestingCellKeys={gpuQueue.requestingCellKeys()}
+            gpuQueueError={gpuQueue.queueError()}
+            onRequestGpuTest={(p, t) => void handleRequestGpuTest(p, t)}
+            onRequestAllGpuTests={(cells) => void handleRequestAllGpuTests(cells)}
+            plateNumber="#04"
+          />
         </PageShell>
       )}
     </Show>

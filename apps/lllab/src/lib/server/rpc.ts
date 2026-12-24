@@ -153,162 +153,12 @@ function buildSharedRulesScatterPool(
   };
 }
 
-let cachedFrontierPayload: {
+let cachedRulesPayload: {
   cacheKey: string;
-  payload: Awaited<ReturnType<typeof buildFrontierPayload>>;
+  payload: Awaited<ReturnType<typeof buildRulesPayload>>;
 } | null = null;
 
-async function buildFrontierPayload(
-  joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>,
-  loops: Awaited<ReturnType<typeof loadLoops>>,
-  rulesCalibration: Awaited<ReturnType<typeof loadRulesCalibrationStudies>>,
-) {
-  const { records, uiRecords, frontier, peaks, w3, topBgg, topJoint } =
-    buildSharedRulesScatterPool(joint);
-
-  const initialDetails: Record<string, JointConfigDetail> = {};
-  const defaultSelectedKey = frontier.at(-2)?.key ?? frontier[0]?.key ?? uiRecords[0]?.key;
-  const preloadDetailKeys = new Set<string>();
-  if (defaultSelectedKey) preloadDetailKeys.add(defaultSelectedKey);
-  if (w3) preloadDetailKeys.add(w3.key);
-
-  if (joint.isSqlite) {
-    Object.assign(
-      initialDetails,
-      await loadConfigDetailsForEpoch([...preloadDetailKeys], joint.epoch),
-    );
-  } else {
-    for (const k of preloadDetailKeys) {
-      const full = joint.byKey.get(k);
-      if (full) initialDetails[k] = extractConfigDetail(full);
-    }
-  }
-
-  const coherentCount =
-    joint.totalCoherentConfigs && joint.totalCoherentConfigs > 0
-      ? joint.totalCoherentConfigs
-      : records.filter((r) => r.coherent).length;
-  const passingCount =
-    joint.totalPassingConfigs && joint.totalPassingConfigs > 0
-      ? joint.totalPassingConfigs
-      : records.filter((r) => r.coherent && r.okAll).length;
-  const maxAvgN = records.reduce((m, r) => Math.max(m, r.ai.avgN), 0);
-  const minAvgN = records.reduce((m, r) => Math.min(m, r.ai.avgN), Infinity);
-  const latestLoop = loops?.loops.loops.at(-1) ?? null;
-
-  const topHazardCounts = new Map<string, number>();
-  for (const r of topBgg) {
-    topHazardCounts.set(r.axes.hazards, (topHazardCounts.get(r.axes.hazards) ?? 0) + 1);
-  }
-  const topHazardEntry = [...topHazardCounts.entries()].toSorted((a, b) => b[1] - a[1])[0] ?? [
-    'physical-only',
-    0,
-  ];
-
-  const cqrRuntime = getLoadedCqrRuntimeModel();
-  const cqrCalibrationSummary = cqrRuntime
-    ? {
-        corpusSize: cqrRuntime.corpusSize,
-        transferCatalogSize: cqrRuntime.transferCatalogSize,
-        standaloneCompetitiveCount: cqrRuntime.standaloneCompetitiveCount,
-        reviewsCount: cqrRuntime.withinGameReviewModel.totalSubstantiveComments,
-        ratingsDemeaned: cqrRuntime.withinGameReviewModel.totalRatingsDemeaned,
-        cvPearsonR: cqrRuntime.cvPearsonR,
-        cvRSquared: cqrRuntime.cvRSquared,
-        oofCoverage80Pct: cqrRuntime.oofCoverage80Pct,
-        oofCoverage90Pct: cqrRuntime.oofCoverage90Pct,
-        reviewBetas: {
-          apDowntime: cqrRuntime.withinGameReviewModel.apDowntimeBeta,
-          chaosRandom: cqrRuntime.withinGameReviewModel.chaosRandomBeta,
-          ruleClutter: cqrRuntime.withinGameReviewModel.ruleClutterBeta,
-          flatToothless: cqrRuntime.withinGameReviewModel.flatToothlessBeta,
-          takeThatMean: cqrRuntime.withinGameReviewModel.takeThatMeanBeta,
-          visualPraise: cqrRuntime.withinGameReviewModel.visualPraiseBeta,
-          agencyCombo: cqrRuntime.withinGameReviewModel.agencyComboBeta,
-          goodChaosFun: cqrRuntime.withinGameReviewModel.goodChaosFunBeta,
-        },
-      }
-    : null;
-
-  return {
-    ready: true as const,
-    epoch: joint.epoch,
-    availableEpochs: joint.availableEpochs,
-    bayesianRun: joint.dataset.bayesianRun ?? null,
-    model: joint.dataset.model ?? null,
-    sourceFile: joint.sourceFile,
-    cqrCalibrationSummary,
-    rulesCalibration,
-    meta: {
-      generatedAt: joint.dataset.generatedAt,
-      totalConfigs: joint.dataset.totalConfigs,
-      coherentCount,
-      passingCount,
-      cumulativeGames: latestLoop?.cumulativeGames ?? 633316,
-      minAvgN,
-      maxAvgN,
-      latestLoopName: latestLoop?.name ?? null,
-      latestLoopNumber: latestLoop?.loop ?? 0,
-      audienceModelCommit: latestLoop?.audienceModelCommit ?? null,
-      leadingHazard: topHazardEntry[0],
-      leadingHazardTop15Count: topHazardEntry[1],
-      topJointScore: topJoint ? jointScoreValue(topJoint) : null,
-      topJointLabel: topJoint?.label ?? null,
-    },
-    records: uiRecords,
-    frontier,
-    peaks,
-    initialDetails,
-    keyDiscoveries: latestLoop?.keyDiscoveries ?? [],
-  };
-}
-
-export async function fetchFrontierData(epoch: DatasetEpoch | null = null) {
-  const resolvedEpoch = epoch ?? undefined;
-  const [joint, loops, rulesCalibration] = await Promise.all([
-    loadJointDataset(resolvedEpoch),
-    loadLoops(),
-    loadRulesCalibrationStudies(),
-  ]);
-
-  if (!joint) {
-    return {
-      ready: false as const,
-      epoch: resolvedEpoch ?? 'v7',
-      availableEpochs: [] as DatasetEpoch[],
-      bayesianRun: null,
-      loops: loops?.loops ?? null,
-      rulesCalibration,
-    };
-  }
-
-  const cqrRuntime = getLoadedCqrRuntimeModel();
-  const cacheKey = [
-    joint.epoch,
-    joint.mtimeIso,
-    joint.dataset.generatedAt,
-    joint.summaryRecords.length,
-    loops?.mtimeIso ?? 'none',
-    cqrRuntime?.featureSpecHash ?? 'none',
-    cqrRuntime?.generatedAt ?? 'none',
-    rulesCalibration.cohorts.length,
-  ].join('|');
-
-  if (cachedFrontierPayload && cachedFrontierPayload.cacheKey === cacheKey) {
-    return cachedFrontierPayload.payload;
-  }
-
-  const payload = await buildFrontierPayload(joint, loops, rulesCalibration);
-  cachedFrontierPayload = { cacheKey, payload };
-  return payload;
-}
-
-let cachedTunerPayload: {
-  cacheKey: string;
-  payload: Awaited<ReturnType<typeof buildTunerPayload>>;
-} | null = null;
-
-async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
+async function buildRulesPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
   const { uiRecords, peaks, w3 } = buildSharedRulesScatterPool(joint);
   const topPeakKey = peaks[0]?.record.key ?? null;
 
@@ -345,7 +195,7 @@ async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof lo
   };
 }
 
-export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
+export async function fetchRulesData(epoch: DatasetEpoch | null = null) {
   const resolvedEpoch = epoch ?? undefined;
   const joint = await loadJointDataset(resolvedEpoch);
   if (!joint) {
@@ -373,13 +223,51 @@ export async function fetchTunerData(epoch: DatasetEpoch | null = null) {
     cqrRuntime?.generatedAt ?? 'none',
   ].join('|');
 
-  if (cachedTunerPayload && cachedTunerPayload.cacheKey === cacheKey) {
-    return cachedTunerPayload.payload;
+  if (cachedRulesPayload && cachedRulesPayload.cacheKey === cacheKey) {
+    return cachedRulesPayload.payload;
   }
 
-  const payload = await buildTunerPayload(joint);
-  cachedTunerPayload = { cacheKey, payload };
+  const payload = await buildRulesPayload(joint);
+  cachedRulesPayload = { cacheKey, payload };
   return payload;
+}
+
+export async function fetchRulesCalibrationData() {
+  const [joint, rulesCalibration] = await Promise.all([
+    loadJointDataset(),
+    loadRulesCalibrationStudies(),
+  ]);
+  const cqrRuntime = getLoadedCqrRuntimeModel();
+  const cqrCalibrationSummary = cqrRuntime
+    ? {
+        corpusSize: cqrRuntime.corpusSize,
+        transferCatalogSize: cqrRuntime.transferCatalogSize,
+        standaloneCompetitiveCount: cqrRuntime.standaloneCompetitiveCount,
+        reviewsCount: cqrRuntime.withinGameReviewModel.totalSubstantiveComments,
+        ratingsDemeaned: cqrRuntime.withinGameReviewModel.totalRatingsDemeaned,
+        cvPearsonR: cqrRuntime.cvPearsonR,
+        cvRSquared: cqrRuntime.cvRSquared,
+        oofCoverage80Pct: cqrRuntime.oofCoverage80Pct,
+        oofCoverage90Pct: cqrRuntime.oofCoverage90Pct,
+        reviewBetas: {
+          apDowntime: cqrRuntime.withinGameReviewModel.apDowntimeBeta,
+          chaosRandom: cqrRuntime.withinGameReviewModel.chaosRandomBeta,
+          ruleClutter: cqrRuntime.withinGameReviewModel.ruleClutterBeta,
+          flatToothless: cqrRuntime.withinGameReviewModel.flatToothlessBeta,
+          takeThatMean: cqrRuntime.withinGameReviewModel.takeThatMeanBeta,
+          visualPraise: cqrRuntime.withinGameReviewModel.visualPraiseBeta,
+          agencyCombo: cqrRuntime.withinGameReviewModel.agencyComboBeta,
+          goodChaosFun: cqrRuntime.withinGameReviewModel.goodChaosFunBeta,
+        },
+      }
+    : null;
+
+  return {
+    modelName: joint?.dataset.model ?? null,
+    generatedAt: cqrRuntime?.generatedAt ?? joint?.dataset.generatedAt ?? null,
+    cqrCalibrationSummary,
+    rulesCalibration,
+  };
 }
 
 export async function fetchConfigDetails(

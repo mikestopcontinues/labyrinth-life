@@ -1,0 +1,13 @@
+.rulesPage {
+  gap: 14px;
+}
+
+.rowLink {
+  color: inherit;
+  text-decoration: none;
+}
+
+.rowLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

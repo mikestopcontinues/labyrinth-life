@@ -9,7 +9,6 @@ import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
   computeSweepStats,
-  estimateCoverageTimeline,
   resolveSweepFreshHex,
   resolveSweepGoalSwap,
   resolveSweepMoveSteps,
@@ -154,13 +153,6 @@ export default function ProgressPage() {
   });
 
   const stats = createMemo(() => computeSweepStats(draft()));
-  const timeline = createMemo(() =>
-    estimateCoverageTimeline(
-      stats().totalConfigs,
-      draft().sampler.maxCellN,
-      status()?.gamesPerSec ?? null,
-    ),
-  );
   const boardWeights = createMemo(() =>
     computeBoardWeightSplit(draft().axes.board, draft().sampler.openWeight),
   );
@@ -300,7 +292,10 @@ export default function ProgressPage() {
     setSaveError(null);
     setSavedBanner(null);
     try {
-      const res = await saveSweepConfig(draft());
+      const res = await saveSweepConfig({
+        ...draft(),
+        constraints: { requireCoherent: true },
+      });
       setLocalDraft(null);
       revalidate(getSweepQuery.key);
       setSavedBanner(
@@ -363,36 +358,6 @@ export default function ProgressPage() {
             }}
           </For>
         </div>
-
-        <Show when={meta.key === 'void_rule'}>
-          <div class={styles.coherenceBox}>
-            <label class={styles.coherenceToggle}>
-              <input
-                id="sweep-require-coherent"
-                name="requireCoherent"
-                type="checkbox"
-                checked={draft().constraints.requireCoherent}
-                onChange={(e) => {
-                  const next = e.currentTarget.checked;
-                  setSavedBanner(null);
-                  setSaveError(null);
-                  setDraft((prev) => ({
-                    ...prev,
-                    constraints: { ...prev.constraints, requireCoherent: next },
-                  }));
-                }}
-              />
-              <span>
-                <strong>Auto-exclude invalid 0-pt Void + optional swap combos</strong>
-                <span class={`mono ${styles.coherenceNote}`}>
-                  {stats().excludedIncoherentPairs > 0
-                    ? `skipping ${stats().excludedIncoherentPairs} invalid pair${stats().excludedIncoherentPairs === 1 ? '' : 's'}`
-                    : '0 skipped under current hazard picks'}
-                </span>
-              </span>
-            </label>
-          </div>
-        </Show>
       </Plate>
     );
   }
@@ -408,19 +373,6 @@ export default function ProgressPage() {
         }
       />
 
-      <Show when={activeConvergenceLoop() && convergenceOption()}>
-        <Plate>
-          <PlateHeader number="#01" title="Search Convergence" />
-          <div class={styles.chartPad}>
-            <EChart
-              option={convergenceOption()!}
-              height="260px"
-              ariaLabel="Search convergence chart showing frontier coverage and combined score over rounds"
-            />
-          </div>
-        </Plate>
-      </Show>
-
       <Plate class={styles.impactBar} aria-label="Live sweep impact summary">
         <div class={styles.impactMain}>
           <div class={styles.impactStat}>
@@ -428,7 +380,7 @@ export default function ProgressPage() {
             <div class={`${styles.bigCount} mono`}>
               <strong>{stats().totalConfigs.toLocaleString()}</strong>
               <span class={styles.subCount}>
-                rulesets · {stats().totalCells.toLocaleString()} player-count cells
+                rulesets · {stats().totalCells.toLocaleString()} cells
               </span>
               <Show when={gridDeltaBadge()}>
                 {(badge) => <Badge tone={badge().tone}>{badge().label}</Badge>}
@@ -436,23 +388,21 @@ export default function ProgressPage() {
             </div>
           </div>
 
-          <div class={styles.timelineGroup}>
-            <span class="eyebrow">
-              Estimated Coverage ({timeline().gamesPerSec.toFixed(1)} games/s
-              {timeline().usingFallbackRate ? ' est.' : ' live'})
-            </span>
-            <div class={`${styles.timelineCells} mono`}>
-              <span title="12 paired games per player count across every ruleset">
-                Rough (12g): <strong>{timeline().roughMap}</strong>
-              </span>
-              <span title="36 paired games per player count across every ruleset">
-                Solid (36g): <strong>{timeline().solidConf}</strong>
-              </span>
-              <span title={`Full cap (${draft().sampler.maxCellN} games per player count)`}>
-                Cap ({draft().sampler.maxCellN}g): <strong>{timeline().fullCap}</strong>
-              </span>
-            </div>
-          </div>
+          <Show when={status()}>
+            {(st) => (
+              <div class={`${styles.telemetryInline} mono`}>
+                <Cpu size={13} strokeWidth={1.8} />
+                <span>
+                  Batch #{st().iteration} ·{' '}
+                  <strong>
+                    {st().measuredConfigs.toLocaleString()}/{st().activeGridSize.toLocaleString()}
+                  </strong>{' '}
+                  tested · <strong>{Math.round(st().evalsPerSec).toLocaleString()}</strong> evals/s
+                  · <strong>{st().totalGames.toLocaleString()}</strong> games
+                </span>
+              </div>
+            )}
+          </Show>
 
           <div class={styles.impactActions}>
             <Button disabled={!isDirty() || saving()} onClick={resetDraft}>
@@ -469,45 +419,6 @@ export default function ProgressPage() {
             </Button>
           </div>
         </div>
-
-        <Show when={status()}>
-          {(st) => (
-            <div class={`${styles.telemetryRow} mono`}>
-              <Cpu size={13} strokeWidth={1.8} />
-              <span>
-                GPU Batch #{st().iteration} ·{' '}
-                <strong>
-                  {st().measuredConfigs.toLocaleString()}/{st().activeGridSize.toLocaleString()}
-                </strong>{' '}
-                rulesets tested · <strong>{Math.round(st().evalsPerSec).toLocaleString()}</strong>{' '}
-                evals/s · <strong>{st().totalGames.toLocaleString()}</strong> games (
-                {st().walCellCount.toLocaleString()} cached cells)
-              </span>
-            </div>
-          )}
-        </Show>
-
-        <Show when={stats().guardrail !== 'ok'}>
-          <div
-            class={cx(
-              styles.alertStrip,
-              stats().guardrail === 'massive'
-                ? styles.isSaved
-                : stats().guardrail === 'heavy'
-                  ? styles.isHeavy
-                  : styles.isCaution,
-            )}
-          >
-            <AlertTriangle size={14} strokeWidth={2} />
-            <span>
-              {stats().guardrail === 'massive'
-                ? `Lazy Bayesian Surrogate mode active — ${stats().totalConfigs.toLocaleString()} permutations explored in O(1) memory, prioritizing top contenders first.`
-                : stats().guardrail === 'heavy'
-                  ? `Large grid (>15,000 rulesets): frontier-weighted sampling prioritizes top contenders first.`
-                  : `Broad grid (>5,000 rulesets): estimated rough coverage in ~${timeline().roughMap}.`}
-            </span>
-          </div>
-        </Show>
 
         <Show when={stats().validationErrors.length > 0}>
           <div class={`${styles.alertStrip} ${styles.isBlocked}`}>
@@ -534,6 +445,19 @@ export default function ProgressPage() {
           )}
         </Show>
       </Plate>
+
+      <Show when={activeConvergenceLoop() && convergenceOption()}>
+        <Plate>
+          <PlateHeader number="#01" title="Search Convergence" />
+          <div class={styles.chartPad}>
+            <EChart
+              option={convergenceOption()!}
+              height="260px"
+              ariaLabel="Search convergence chart showing frontier coverage and combined score over rounds"
+            />
+          </div>
+        </Plate>
+      </Show>
 
       <For each={AXIS_GROUPS}>
         {(group) => {
@@ -743,32 +667,6 @@ export default function ProgressPage() {
                 setDraft((prev) => ({
                   ...prev,
                   sampler: { ...prev.sampler, openWeight: Number(val.toFixed(2)) },
-                }));
-              }}
-            />
-          </Plate>
-
-          <Plate class={styles.axisCard}>
-            <div class={styles.samplerRowHead}>
-              <h3>Batch Size</h3>
-              <span class="mono">
-                <strong>{draft().sampler.batchGames.toLocaleString()}</strong> games / batch
-              </span>
-            </div>
-            <input
-              id="sweep-batch-games"
-              type="range"
-              min={600}
-              max={3600}
-              step={100}
-              class={styles.slider}
-              value={draft().sampler.batchGames}
-              onInput={(e) => {
-                const val = Number(e.currentTarget.value);
-                setSavedBanner(null);
-                setDraft((prev) => ({
-                  ...prev,
-                  sampler: { ...prev.sampler, batchGames: val },
                 }));
               }}
             />

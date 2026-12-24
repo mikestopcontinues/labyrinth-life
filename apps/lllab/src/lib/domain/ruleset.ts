@@ -186,6 +186,24 @@ export const HAZARD_PENALTY_DISPLAY: Record<
   'all-three': { label: 'Mismatch, Walls, & Void', vector: '−1 / −1 / −1' },
 };
 
+export const HAZARD_MOVE_DISPLAY: Record<
+  string,
+  { readonly label: string; readonly vector: string }
+> = {
+  stop: { label: 'Stop', vector: 'Stop / Stop' },
+  'ricochet-walls-stop-void': { label: 'Bounce Walls', vector: 'Bounce / Stop' },
+  ricochet: { label: 'Bounce Both', vector: 'Bounce / Bounce' },
+};
+
+export const SANCTUARY_MODE_DISPLAY: Record<string, string> = {
+  none: 'Off',
+  'self-only': 'Self',
+  'perim-only': 'Ring',
+  'self-and-perim': 'Self & Ring',
+  'perim-inhab': 'Ring & Pawns',
+  'self-or-perim': 'Self or Ring',
+};
+
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
   board: {
     open: 'Open table',
@@ -193,16 +211,16 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     pm9: 'Play Mat · 9 loops',
   },
   turn_order: {
-    choice: 'Choice per turn',
-    'move-first': 'Move first',
-    'play-then-move': 'Play · Power · Move',
+    choice: 'Choice',
+    'move-first': 'Move → Play → Power',
+    'play-then-move': 'Play → Power → Move',
   },
   move_steps: {
     '5': '5 steps',
   },
   power_use: {
-    mandatory: 'mandatory',
-    optional: 'optional (may decline)',
+    mandatory: 'Mandatory',
+    optional: 'Optional',
   },
   hazards: {
     'physical-only': `${HAZARD_PENALTY_DISPLAY['physical-only']!.label} (${HAZARD_PENALTY_DISPLAY['physical-only']!.vector})`,
@@ -211,58 +229,51 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'all-three': `${HAZARD_PENALTY_DISPLAY['all-three']!.label} (${HAZARD_PENALTY_DISPLAY['all-three']!.vector})`,
   },
   void_rule: {
-    'auto-replace': 'auto-replace goal',
-    'optional-swap': 'optional goal swap',
+    'auto-replace': 'Auto-replace',
+    'optional-swap': 'Optional swap',
   },
   goal_swap: {
-    'blind-top': 'blind top (1 card)',
-    'draw2-pick1': 'draw 2, pick 1',
-    crossroads3: 'Crossroads (pick 1 of 3)',
+    'blind-top': 'Blind top (1)',
+    'draw2-pick1': 'Draw 2, pick 1',
+    crossroads3: 'Crossroads (3)',
   },
   fresh_hex: {
-    off: 'off (re-score allowed)',
-    'once-per-turn': 'once per turn',
-    'exclude-turn-start': 'exclude turn-start hex',
+    off: 'Off',
+    'once-per-turn': 'Once / turn',
+    'exclude-turn-start': 'Exclude start',
   },
   hazard_move: {
-    stop: 'stop on hazard',
-    ricochet: 'ricochet',
-    'ricochet-walls-stop-void': 'bounce walls · stop void',
+    stop: `${HAZARD_MOVE_DISPLAY.stop!.label} (${HAZARD_MOVE_DISPLAY.stop!.vector})`,
+    'ricochet-walls-stop-void': `${HAZARD_MOVE_DISPLAY['ricochet-walls-stop-void']!.label} (${HAZARD_MOVE_DISPLAY['ricochet-walls-stop-void']!.vector})`,
+    ricochet: `${HAZARD_MOVE_DISPLAY.ricochet!.label} (${HAZARD_MOVE_DISPLAY.ricochet!.vector})`,
   },
   luck: {
-    'replace-hand': 'replace hand',
-    'draw2-keep3': 'draw 2, keep 3',
-    'draw3-keep3': 'draw 3, keep 3',
-    'top-deck-power': 'top-deck power',
+    'replace-hand': 'Replace hand',
+    'draw2-keep3': 'Draw 2, keep 3',
+    'draw3-keep3': 'Draw 3, keep 3',
+    'top-deck-power': 'Top-deck power',
   },
   sanctuary_slot: {
-    none: 'none',
+    none: 'None',
     'know-how': 'Know-How',
     deviance: 'Deviance',
   },
-  sanctuary_mode: {
-    none: 'off',
-    'perim-only': 'perimeter only',
-    'self-only': 'self only',
-    'self-and-perim': 'self + perimeter',
-    'perim-inhab': 'perimeter + inhabitants',
-    'self-or-perim': 'self or perimeter',
-  },
+  sanctuary_mode: SANCTUARY_MODE_DISPLAY,
   command: {
-    canon5: 'canonical (5)',
-    canon3: 'canonical (3)',
-    pos5: 'positional (5)',
-    pos3: 'positional (3)',
-    hijack3: 'hijack walk (3)',
+    canon5: 'Free Path (5)',
+    pos5: 'Fixed Path (5)',
+    canon3: 'Free Path (3)',
+    pos3: 'Fixed Path (3)',
+    hijack3: 'Hijack (3)',
   },
   know_how_override: {
-    default: 'standard',
-    'remove-only': 'remove-only',
-    'remove-and-draw': 'remove & draw',
+    default: 'Standard',
+    'remove-only': 'Remove only',
+    'remove-and-draw': 'Remove & draw',
   },
   deck_exhaustion: {
-    reshuffle: 'reshuffle discard',
-    'no-reshuffle-sd': 'no reshuffle (SD)',
+    reshuffle: 'Reshuffle',
+    'no-reshuffle-sd': 'Sudden Death',
   },
 };
 
@@ -401,23 +412,45 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
   if (key === 'hazards') {
     return HAZARD_PENALTY_DISPLAY[raw]?.vector ?? raw;
   }
+  if (key === 'hazard_move') {
+    return HAZARD_MOVE_DISPLAY[raw]?.vector ?? raw;
+  }
   if (key === 'board') return raw === 'open' ? 'Open' : raw.toUpperCase();
   if (key === 'move_steps') return `${raw} steps`;
-  if (key === 'power_use') return raw === 'optional' ? 'opt-power' : 'mandatory';
-  if (key === 'fresh_hex') {
-    if (raw === 'once-per-turn') return 'fresh-hex';
-    if (raw === 'exclude-turn-start') return 'no-start-hex';
-    return 'off';
+  if (key === 'sanctuary_mode') return SANCTUARY_MODE_DISPLAY[raw] ?? raw;
+  return VALUE_LABELS[key]?.[raw] ?? raw;
+}
+
+export function formatRulesetRowLabel(axes: ConfigAxes): string {
+  const parts: string[] = [
+    formatCompactAxisValue('board', axes.board),
+    formatAxisValue('turn_order', axes.turn_order),
+    formatCompactAxisValue('hazards', axes.hazards),
+    formatAxisValue('void_rule', axes.void_rule),
+    HAZARD_MOVE_DISPLAY[axes.hazard_move]?.label ?? axes.hazard_move,
+    formatAxisValue('luck', axes.luck),
+    formatAxisValue('command', axes.command),
+  ];
+  if (axes.sanctuary_slot !== 'none') {
+    const scope =
+      axes.sanctuary_mode && axes.sanctuary_mode !== 'none'
+        ? ` (${SANCTUARY_MODE_DISPLAY[axes.sanctuary_mode] ?? axes.sanctuary_mode})`
+        : '';
+    parts.push(`Sanctuary: ${formatAxisValue('sanctuary_slot', axes.sanctuary_slot)}${scope}`);
   }
-  if (key === 'goal_swap') {
-    if (raw === 'draw2-pick1') return 'swap 2→1';
-    if (raw === 'crossroads3') return 'swap 3→1';
-    return 'blind-top';
+  if (axes.power_use === 'optional') {
+    parts.push('Optional power');
   }
-  if (key === 'hazard_move') {
-    return raw === 'ricochet-walls-stop-void' ? 'wall-bounce' : raw;
+  if (axes.fresh_hex && axes.fresh_hex !== 'off') {
+    parts.push(`Fresh hex: ${formatAxisValue('fresh_hex', axes.fresh_hex)}`);
   }
-  return raw;
+  if (axes.void_rule === 'optional-swap' && axes.goal_swap && axes.goal_swap !== 'blind-top') {
+    parts.push(formatAxisValue('goal_swap', axes.goal_swap));
+  }
+  if (axes.deck_exhaustion === 'no-reshuffle-sd') {
+    parts.push('Sudden Death');
+  }
+  return parts.join(' · ');
 }
 
 export function isZeroTensionHazard(_hazards: string): boolean {

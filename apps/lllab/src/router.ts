@@ -5,15 +5,15 @@ import * as v from 'valibot';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   getDynamicPageQuery,
-  getFrontierQuery,
   getHumanRoleRaterQuery,
   getIconStudioQuery,
   getLoopsQuery,
   getManifestQuery,
   getOverviewQuery,
   getRoleStudioQuery,
+  getRulesCalibrationQuery,
+  getRulesQuery,
   getSweepQuery,
-  getTunerQuery,
 } from '~/lib/client/queries';
 
 const AUDIENCE_LENS_VALUES = ['cqrBgg', 'probBgg750'] as const;
@@ -27,14 +27,7 @@ const DELTA_METRIC_VALUES = [
   'jointScore',
 ] as const;
 
-const FrontierSearchSchema = v.object({
-  key: v.optional(v.string()),
-  epoch: v.optional(v.picklist(['v9', 'v7'])),
-  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
-  lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
-});
-
-const TunerSearchSchema = v.object({
+const RulesSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
   epoch: v.optional(v.picklist(['v9', 'v7'])),
@@ -98,20 +91,12 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/OverviewPage')),
     },
     {
-      path: '/rules/top',
-      search: FrontierSearchSchema,
+      path: '/rules',
+      search: RulesSearchSchema,
       preload: ({ location }) => {
-        void getFrontierQuery(parseEpochSearch(location.search));
+        void getRulesQuery(parseEpochSearch(location.search));
       },
-      component: lazy(() => import('./pages/FrontierPage')),
-    },
-    {
-      path: '/rules/tuner',
-      search: TunerSearchSchema,
-      preload: ({ location }) => {
-        void getTunerQuery(parseEpochSearch(location.search));
-      },
-      component: lazy(() => import('./pages/TunerPage')),
+      component: lazy(() => import('./pages/RulesPage')),
     },
     {
       path: '/rules/progress',
@@ -177,7 +162,11 @@ export const Router = createRouter({
       path: '/reports/:slug',
       preload: ({ params }) => {
         void getManifestQuery();
-        if (params.slug) void getDynamicPageQuery(params.slug);
+        if (params.slug === 'audience-calibration') {
+          void getRulesCalibrationQuery();
+        } else if (params.slug) {
+          void getDynamicPageQuery(params.slug);
+        }
       },
       component: ReportsPage,
     },

@@ -207,7 +207,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           </h3>
           <div class={`${styles.dosRuleSummary} mono`}>
             <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
-            <span>{props.record.axes.void_rule}</span>
+            <span>{formatAxisValue('void_rule', props.record.axes.void_rule)}</span>
             <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
             <Show when={readRecordAxisValue(props.record, 'move_steps') !== '5'}>
               <span>

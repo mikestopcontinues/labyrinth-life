@@ -228,11 +228,9 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
     expect(parsed.records[0]?.bayes?.source).toBe('measured');
     expect(parsed.records[1]?.bayes?.source).toBe('surrogate');
     expect(readAxisValue(parsed.records[0]!.axes, 'know_how_override')).toBe('default');
-    expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe(
-      'self only',
-    );
+    expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe('Self');
     expect(formatAxisValue('know_how_override', parsed.records[1]!.axes.know_how_override!)).toBe(
-      'remove & draw',
+      'Remove & draw',
     );
   });
 

@@ -43,21 +43,15 @@
   color: var(--ink-muted);
 }
 
-.timelineGroup {
-  display: grid;
-  gap: 4px;
-}
-
-.timelineCells {
+.telemetryInline {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 11.5px;
   color: var(--ink-muted);
 }
 
-.timelineCells strong {
+.telemetryInline strong {
   color: var(--ink-primary);
 }
 
@@ -350,7 +344,7 @@
 
 .samplerGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 

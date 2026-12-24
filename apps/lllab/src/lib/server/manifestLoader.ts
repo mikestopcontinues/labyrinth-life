@@ -11,6 +11,7 @@ import {
   type ManifestPage,
 } from '~/lib/domain/schemas';
 import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
+import { getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
 import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
@@ -201,6 +202,18 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
+  const hasCalibrationReportData =
+    Boolean(getLoadedCqrRuntimeModel()) ||
+    audienceFiles.some((f) => FRONTIER_AUDIENCE_FILES.has(f.name));
+  if (hasCalibrationReportData && !pagesMap.has('audience-calibration')) {
+    pagesMap.set('audience-calibration', {
+      slug: 'audience-calibration',
+      title: 'Audience Calibration & Market Comparables',
+      section: 'rules',
+      owner: 'audience',
+    });
+  }
+
   const sqlitePart = sqliteFileStat
     ? `${V9_SQLITE_FILENAME}:${sqliteFileStat.size}:${Math.floor(sqliteFileStat.mtimeMs)}`
     : null;
@@ -222,12 +235,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     ),
     ...pickAudience(OVERVIEW_AUDIENCE_FILES),
   ];
-  const frontierParts = [
-    ...(sqlitePart ? [sqlitePart] : []),
-    ...pickRoot(new Set(['v7-joint-rules-audience.json', 'sweep-status.json', 'loops.json'])),
-    ...pickAudience(FRONTIER_AUDIENCE_FILES),
-  ];
-  const tunerParts = [
+  const rulesParts = [
     ...(sqlitePart ? [sqlitePart] : []),
     ...pickRoot(
       new Set(['v7-joint-rules-audience.json', 'sweep-status.json', 'priority-requests.json']),
@@ -248,8 +256,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
 
   const screens: ScreenFingerprints = {
     overview: overviewParts.join('|') || 'empty',
-    frontier: frontierParts.join('|') || 'empty',
-    tuner: tunerParts.join('|') || 'empty',
+    rules: rulesParts.join('|') || 'empty',
     progress: progressParts.join('|') || 'empty',
     roles: rolesParts.join('|') || 'empty',
     roleRate: roleRateParts.join('|') || 'empty',

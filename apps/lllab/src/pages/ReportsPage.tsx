@@ -1,12 +1,43 @@
 import { useNavigate, useParams } from '@solidjs/router';
 import { Activity, ArrowRight, Compass, Eye, FileText, FolderOpen } from '@lucide/solid';
 import { createDeferred, createMemo, For, Show } from 'solid-js';
-import { getDynamicPageQuery, getManifestQuery } from '~/lib/client/queries';
+import {
+  getDynamicPageQuery,
+  getManifestQuery,
+  getRulesCalibrationQuery,
+} from '~/lib/client/queries';
 import { DynamicBlock } from '~/lib/components/DynamicBlock';
+import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
 import { resolveReportSection } from '~/lib/domain/schemas';
 import { paths } from '~/router';
 import { Badge, EmptyState, PageShell, Plate, Select } from '~/ui';
 import styles from './ReportsPage.module.css';
+
+const AUDIENCE_CALIBRATION_SLUG = 'audience-calibration';
+
+function AudienceCalibrationReportBody() {
+  const data = createDeferred(() => getRulesCalibrationQuery());
+  return (
+    <div class={styles.reportContent}>
+      <header class={styles.reportHead}>
+        <h1>Audience Calibration &amp; Market Comparables</h1>
+        <div class={`${styles.metaRow} mono`}>
+          <Badge tone="accent">rules</Badge>
+          <Show when={data().modelName}>{(m) => <Badge>{m()}</Badge>}</Show>
+          <Show when={data().generatedAt}>
+            {(ts) => <span>Updated {ts().slice(0, 16).replace('T', ' ')}</span>}
+          </Show>
+        </div>
+      </header>
+      <RulesCalibrationStudies
+        plateStartNumber={1}
+        modelName={data().modelName}
+        cqrSummary={data().cqrCalibrationSummary}
+        studies={data().rulesCalibration}
+      />
+    </div>
+  );
+}
 
 function ReportBody(props: { readonly slug: string }) {
   const data = createDeferred(() => getDynamicPageQuery(props.slug));
@@ -106,15 +137,14 @@ export default function ReportsPage() {
             </div>
 
             <div class={styles.liveLinksGrid}>
-              <a href={paths.rules.top()} class={styles.jumpCard}>
+              <a href={paths.rules()} class={styles.jumpCard}>
                 <div class={styles.jumpHead}>
                   <Compass size={16} strokeWidth={1.75} />
-                  <strong>Top Rulesets &amp; Market Calibration</strong>
+                  <strong>Rules Workbench</strong>
                   <ArrowRight size={14} strokeWidth={1.8} class={styles.jumpArrow} />
                 </div>
                 <p>
-                  Live Pareto trade-offs, decoupled 2P–6P targets, and CQR v3 BGG validation across
-                  the calibrated corpus.
+                  Live Pareto trade-offs, single-rule swaps, and per-player-count point targets.
                 </p>
               </a>
 
@@ -203,7 +233,16 @@ export default function ReportsPage() {
           </span>
         </Plate>
 
-        <Show when={activeSlug()}>{(slug) => <ReportBody slug={slug()} />}</Show>
+        <Show when={activeSlug()}>
+          {(slug) => (
+            <Show
+              when={slug() === AUDIENCE_CALIBRATION_SLUG}
+              fallback={<ReportBody slug={slug()} />}
+            >
+              <AudienceCalibrationReportBody />
+            </Show>
+          )}
+        </Show>
       </Show>
     </PageShell>
   );

@@ -12,8 +12,7 @@ import { createLiveSyncController } from './liveSync';
 
 const BASE_SCREENS: ScreenFingerprints = {
   overview: 'o1',
-  frontier: 'f1',
-  tuner: 't1',
+  rules: 'ru1',
   progress: 'p1',
   roles: 'r1',
   roleRate: 'rr1',
@@ -57,7 +56,7 @@ describe('createLiveSyncController', () => {
   });
 
   it('revalidates only active screen keys immediately and defers off-route changes until onNavigate', async () => {
-    stubBrowser('/rules/tuner');
+    stubBrowser('/rules');
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -65,7 +64,7 @@ describe('createLiveSyncController', () => {
         updatedAt: '2026-12-23T01:05:00Z',
         screens: {
           ...BASE_SCREENS,
-          tuner: 't2',
+          rules: 'ru2',
           roles: 'r2',
         },
       }),
@@ -84,7 +83,7 @@ describe('createLiveSyncController', () => {
       flush();
       expect(ctrl.status).toBe('updated');
       expect(revalidateMock).toHaveBeenCalledTimes(1);
-      expect(revalidateMock).toHaveBeenCalledWith(['lllab:tuner']);
+      expect(revalidateMock).toHaveBeenCalledWith(['lllab:rules']);
 
       ctrl.onNavigate('/roles/cards');
       expect(revalidateMock).toHaveBeenCalledTimes(2);
@@ -103,7 +102,7 @@ describe('createLiveSyncController', () => {
   });
 
   it('marks offline on fetch failure and recovers to synced on next healthy check', async () => {
-    stubBrowser('/rules/tuner');
+    stubBrowser('/rules');
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new Error('network down'))

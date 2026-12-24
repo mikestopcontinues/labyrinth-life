@@ -88,7 +88,11 @@ function AppShell(props: { children?: JSX.Element }) {
     const isValidSavedRoute =
       typeof saved === 'string' &&
       !saved.startsWith('/rules/sweep') &&
-      (saved.startsWith('/rules/') ||
+      !saved.startsWith('/rules/top') &&
+      !saved.startsWith('/rules/tuner') &&
+      (saved === '/rules' ||
+        saved.startsWith('/rules?') ||
+        saved.startsWith('/rules/progress') ||
         saved.startsWith('/roles/') ||
         saved.startsWith('/style/') ||
         saved === '/reports' ||
