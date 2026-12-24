@@ -1,6 +1,15 @@
 import { createMemo, For, Show } from 'solid-js';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import {
+  Badge,
+  DataTable,
+  MetricGrid,
+  MetricTile,
+  Plate,
+  PlateBody,
+  PlateHeader,
+  TableScroll,
+} from '~/ui';
 import styles from './RulesCalibrationStudies.module.css';
 
 interface BenchmarkRow {
@@ -169,91 +178,78 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
 
   return (
     <Show when={hasAny()}>
-      <section class="plate">
+      <Plate>
         <PlateHeader
           number={plateA()}
           title="Engine, Surrogate & BGG Audience Calibration (CQR v3)"
           caption="Hermetically grouped out-of-fold BGG validation, FWL within-game review effects, and 6-cohort table weights"
         />
 
-        <div class={styles.body}>
-          <div class={styles.kpiGrid}>
-            <div class={styles.kpi}>
-              <span class="eyebrow">BGG Calibration Corpus</span>
-              <strong class="mono">
-                {calibrationGames() !== null ? calibrationGames()!.toLocaleString() : '—'} games
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>
-                {transferGames() !== null ? `${transferGames()!.toLocaleString()} catalog · ` : ''}
-                {clusteredUsers() !== null
-                  ? `${clusteredUsers()!.toLocaleString()} users`
-                  : props.cqrSummary
-                    ? `${props.cqrSummary.reviewsCount.toLocaleString()} reviews`
+        <PlateBody>
+          <MetricGrid columns={4}>
+            <MetricTile
+              label="BGG Calibration Corpus"
+              value={`${calibrationGames() !== null ? calibrationGames()!.toLocaleString() : '—'} games`}
+              note={
+                <>
+                  {transferGames() !== null
+                    ? `${transferGames()!.toLocaleString()} catalog · `
                     : ''}
-              </span>
-            </div>
-
-            <div class={styles.kpi}>
-              <span class="eyebrow">CQR v3 Out-of-Fold Accuracy</span>
-              <strong class="mono">
-                {props.cqrSummary ? `r = ${props.cqrSummary.cvPearsonR.toFixed(3)}` : '—'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>
-                {props.cqrSummary ? `R² ${(props.cqrSummary.cvRSquared * 100).toFixed(1)}% · ` : ''}
-                {rankRho() !== null ? `rank stability ρ = ${rankRho()!.toFixed(3)}` : ''}
-              </span>
-            </div>
-
-            <div class={styles.kpi}>
-              <span class="eyebrow">Conformal Interval Coverage</span>
-              <strong class="mono">
-                {allGamesCoverage()
+                  {clusteredUsers() !== null
+                    ? `${clusteredUsers()!.toLocaleString()} users`
+                    : props.cqrSummary
+                      ? `${props.cqrSummary.reviewsCount.toLocaleString()} reviews`
+                      : ''}
+                </>
+              }
+            />
+            <MetricTile
+              label="CQR v3 Out-of-Fold Accuracy"
+              value={props.cqrSummary ? `r = ${props.cqrSummary.cvPearsonR.toFixed(3)}` : '—'}
+              note={
+                <>
+                  {props.cqrSummary
+                    ? `R² ${(props.cqrSummary.cvRSquared * 100).toFixed(1)}% · `
+                    : ''}
+                  {rankRho() !== null ? `rank stability ρ = ${rankRho()!.toFixed(3)}` : ''}
+                </>
+              }
+            />
+            <MetricTile
+              label="Conformal Interval Coverage"
+              value={
+                allGamesCoverage()
                   ? `${allGamesCoverage()!.target80CoveragePct.toFixed(1)}% / ${allGamesCoverage()!.target90CoveragePct.toFixed(1)}%`
                   : props.cqrSummary
                     ? `${props.cqrSummary.oofCoverage80Pct.toFixed(1)}% / ${props.cqrSummary.oofCoverage90Pct.toFixed(1)}%`
-                    : '—'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>
-                {allGamesCoverage()
+                    : '—'
+              }
+              note={
+                allGamesCoverage()
                   ? `widths ${allGamesCoverage()!.mean80WidthPts.toFixed(2)} / ${allGamesCoverage()!.mean90WidthPts.toFixed(2)} BGG pts`
-                  : 'nominal 80% / 90% CQR intervals'}
-              </span>
-            </div>
-
-            <div class={styles.kpi}>
-              <span class="eyebrow">Active AI &amp; Surrogate Bridge</span>
-              <strong class={`mono ${styles.modelText}`}>
-                {props.modelName ?? 'AlphaZero SWA FiLM'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>
-                CRN Sym 32 · Exp/Club 112/32 · 1D RBF (l=4.5) targets
-              </span>
-            </div>
-          </div>
+                  : 'nominal 80% / 90% CQR intervals'
+              }
+            />
+            <MetricTile
+              label="Active AI & Surrogate Bridge"
+              value={
+                <span class={styles.modelText}>{props.modelName ?? 'AlphaZero SWA FiLM'}</span>
+              }
+              note="CRN Sym 32 · Exp/Club 112/32 · 1D RBF (l=4.5) targets"
+            />
+          </MetricGrid>
 
           <Show when={props.cqrSummary?.reviewBetas}>
             {(b) => (
               <div class={styles.betaStrip}>
                 <span class="eyebrow">Within-Game Review Effects (BGG pts)</span>
                 <div class={`${styles.betaPills} mono`}>
-                  <span class="mark-tag mark-tag-caution">
-                    Flat/Toothless {b().flatToothless.toFixed(2)}
-                  </span>
-                  <span class="mark-tag mark-tag-caution">
-                    Chaos/Random {b().chaosRandom.toFixed(2)}
-                  </span>
-                  <span class="mark-tag mark-tag-caution">
-                    Rule Clutter {b().ruleClutter.toFixed(2)}
-                  </span>
-                  <span class="mark-tag mark-tag-caution">
-                    AP/Downtime {b().apDowntime.toFixed(2)}
-                  </span>
-                  <span class="mark-tag mark-tag-select">
-                    Good Chaos +{b().goodChaosFun.toFixed(2)}
-                  </span>
-                  <span class="mark-tag mark-tag-select">
-                    Visual Praise +{b().visualPraise.toFixed(2)}
-                  </span>
+                  <Badge tone="caution">Flat/Toothless {b().flatToothless.toFixed(2)}</Badge>
+                  <Badge tone="caution">Chaos/Random {b().chaosRandom.toFixed(2)}</Badge>
+                  <Badge tone="caution">Rule Clutter {b().ruleClutter.toFixed(2)}</Badge>
+                  <Badge tone="caution">AP/Downtime {b().apDowntime.toFixed(2)}</Badge>
+                  <Badge tone="accent">Good Chaos +{b().goodChaosFun.toFixed(2)}</Badge>
+                  <Badge tone="accent">Visual Praise +{b().visualPraise.toFixed(2)}</Badge>
                 </div>
               </div>
             )}
@@ -269,8 +265,8 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                     : 'BGG corpus'}
                   )
                 </span>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Model</th>
@@ -297,8 +293,8 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </div>
             </Show>
 
@@ -307,8 +303,8 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                 <span class="eyebrow">
                   6 Empirical BGG Cohorts · Box-Buyer vs. 4-Player Table Share
                 </span>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Cohort</th>
@@ -324,9 +320,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                           <tr>
                             <td>{c.label}</td>
                             <td>
-                              <span class="mark-tag">
-                                {ROLE_LABELS[c.marketRole] ?? c.marketRole}
-                              </span>
+                              <Badge>{ROLE_LABELS[c.marketRole] ?? c.marketRole}</Badge>
                             </td>
                             <td class="num mono">
                               {c.buyerShare !== null ? `${(c.buyerShare * 100).toFixed(1)}%` : '—'}
@@ -345,23 +339,23 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </div>
             </Show>
           </div>
-        </div>
-      </section>
+        </PlateBody>
+      </Plate>
 
       <Show when={comparables().length > 0}>
-        <section class="plate">
+        <Plate>
           <PlateHeader
             number={plateB()}
             title="Interactive-Conflict Market Comparables (Top 10 Benchmarks)"
             caption={`Standalone competitive interactive games from the ${calibrationGames() !== null ? `${calibrationGames()!.toLocaleString()}-game ` : ''}CQR v3 calibration corpus`}
           />
-          <div class={styles.tblScrollPad}>
-            <table class="ledger">
+          <TableScroll>
+            <DataTable>
               <thead>
                 <tr>
                   <th>#</th>
@@ -396,9 +390,9 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
                   )}
                 </For>
               </tbody>
-            </table>
-          </div>
-        </section>
+            </DataTable>
+          </TableScroll>
+        </Plate>
       </Show>
     </Show>
   );

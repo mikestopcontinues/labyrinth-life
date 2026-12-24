@@ -1,6 +1,6 @@
 import { Show } from 'solid-js';
-import { cx } from '~/lib/client/cx';
 import type { BayesianRun, DatasetEpoch } from '~/lib/domain/schemas';
+import { Badge, Button, Plate, SegmentedControl } from '~/ui';
 import styles from './BayesianRunBanner.module.css';
 
 export interface BayesianRunBannerProps {
@@ -13,55 +13,49 @@ export interface BayesianRunBannerProps {
   onSelectTopKey?: (key: string) => void;
 }
 
+const EPOCH_OPTIONS = [
+  { value: 'v9' as const, label: 'v9 Live Search' },
+  { value: 'v7' as const, label: 'v7/v8 Archive' },
+];
+
 export function BayesianRunBanner(props: BayesianRunBannerProps) {
   const showBar = () => props.availableEpochs.length > 1 || props.bayesianRun !== null;
 
   return (
     <Show when={showBar()}>
-      <section class={`plate ${styles.banner}`} aria-label="Dataset version and live search status">
+      <Plate class={styles.banner} aria-label="Dataset version and live search status">
         <div class={styles.left}>
           <Show
             when={props.availableEpochs.length > 1}
             fallback={
-              <span class="mark-tag mark-tag-select">
+              <Badge tone="accent">
                 {props.epoch === 'v9' ? 'v9 Live Search' : 'v7/v8 Archive'}
-              </span>
+              </Badge>
             }
           >
-            <div class={styles.epochGroup} role="group" aria-label="Dataset version">
-              <button
-                type="button"
-                class={cx(styles.epochBtn, props.epoch === 'v9' && styles.isOn)}
-                onClick={() => props.onSelectEpoch('v9')}
-              >
-                v9 Live Search
-              </button>
-              <button
-                type="button"
-                class={cx(styles.epochBtn, props.epoch === 'v7' && styles.isOn)}
-                onClick={() => props.onSelectEpoch('v7')}
-              >
-                v7/v8 Archive
-              </button>
-            </div>
+            <SegmentedControl
+              aria-label="Dataset version"
+              value={props.epoch}
+              options={EPOCH_OPTIONS}
+              onChange={(next) => props.onSelectEpoch(next)}
+            />
           </Show>
 
           <Show when={props.bayesianRun}>
             {(run) => (
               <>
-                <span
-                  class={cx(
-                    'mark-tag',
+                <Badge
+                  tone={
                     run().status === 'running' || run().status === 'seeding'
-                      ? 'mark-tag-select'
+                      ? 'accent'
                       : run().status === 'paused'
-                        ? 'mark-tag-caution'
-                        : '',
-                  )}
+                        ? 'caution'
+                        : 'neutral'
+                  }
                 >
                   {run().status} · round {run().iteration}
-                </span>
-                <Show when={props.model}>{(m) => <span class="mark-tag">{m()}</span>}</Show>
+                </Badge>
+                <Show when={props.model}>{(m) => <Badge>{m()}</Badge>}</Show>
               </>
             )}
           </Show>
@@ -102,9 +96,8 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
                 {Math.round(run().acquisitionMix.coverageFrac * 100)}%
               </span>
               <Show when={props.onSelectTopKey && run().topConfigKey}>
-                <button
-                  type="button"
-                  class={cx('btn', props.selectedKey === run().topConfigKey && 'btn-active')}
+                <Button
+                  active={props.selectedKey === run().topConfigKey}
                   aria-pressed={props.selectedKey === run().topConfigKey ? 'true' : 'false'}
                   title={
                     props.selectedKey === run().topConfigKey
@@ -114,12 +107,12 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
                   onClick={() => props.onSelectTopKey?.(run().topConfigKey)}
                 >
                   {props.selectedKey === run().topConfigKey ? 'Viewing Best' : 'Inspect Best'}
-                </button>
+                </Button>
               </Show>
             </div>
           )}
         </Show>
-      </section>
+      </Plate>
     </Show>
   );
 }

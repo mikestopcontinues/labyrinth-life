@@ -23,6 +23,7 @@ import {
   type SweepConfig,
 } from '~/lib/domain/sweep';
 import { saveSweepConfig } from '~/lib/server/rpc';
+import { Badge, Button, Plate, PowerSwatch } from '~/ui';
 import styles from './SweepPage.module.css';
 
 const AXIS_GROUPS: readonly {
@@ -222,7 +223,7 @@ export default function SweepPage() {
       (meta.key === 'goal_swap' && !stats().usesGoalSwap);
 
     return (
-      <article class={cx('plate', styles.axisCard, isDimmed() && styles.isDimmed)}>
+      <Plate class={cx(styles.axisCard, isDimmed() && styles.isDimmed)}>
         <header class={styles.axisHead}>
           <h3>{meta.label}</h3>
         </header>
@@ -255,9 +256,7 @@ export default function SweepPage() {
                     </Show>
                   </span>
                   <span class={styles.optLabel}>
-                    <Show when={opt.swatch}>
-                      {(sw) => <i class="power-swatch" style={{ background: sw() }} />}
-                    </Show>
+                    <Show when={opt.swatch}>{(sw) => <PowerSwatch color={sw()} />}</Show>
                     <span>{opt.label}</span>
                   </span>
                   <span class={`${styles.optHint} mono`}>{opt.hint}</span>
@@ -296,7 +295,7 @@ export default function SweepPage() {
             </label>
           </div>
         </Show>
-      </article>
+      </Plate>
     );
   }
 
@@ -305,23 +304,24 @@ export default function SweepPage() {
       <header class={styles.pageHead}>
         <div class={styles.headLeft}>
           <h1 class={styles.pageTitle}>Sweep Designer</h1>
-          <span
-            class={cx(
-              'mark-tag',
-              syncBadge().tone === 'live' && 'mark-tag-select',
-              (syncBadge().tone === 'pending' ||
-                syncBadge().tone === 'dirty' ||
-                syncBadge().tone === 'error') &&
-                'mark-tag-caution',
-            )}
+          <Badge
+            tone={
+              syncBadge().tone === 'live'
+                ? 'accent'
+                : syncBadge().tone === 'pending' ||
+                    syncBadge().tone === 'dirty' ||
+                    syncBadge().tone === 'error'
+                  ? 'caution'
+                  : 'neutral'
+            }
             title={syncBadge().detail}
           >
             {syncBadge().label}
-          </span>
+          </Badge>
         </div>
       </header>
 
-      <section class={`plate ${styles.impactBar}`} aria-label="Live sweep impact summary">
+      <Plate class={styles.impactBar} aria-label="Live sweep impact summary">
         <div class={styles.impactMain}>
           <div class={styles.impactStat}>
             <span class="eyebrow">Active Permutations</span>
@@ -331,20 +331,13 @@ export default function SweepPage() {
                 rulesets · {stats().totalCells.toLocaleString()} player-count cells
               </span>
               <Show when={gridDelta() !== null}>
-                <span
-                  class={cx(
-                    'mark-tag',
-                    gridDelta() === 0
-                      ? ''
-                      : gridDelta()! > 0
-                        ? 'mark-tag-caution'
-                        : 'mark-tag-select',
-                  )}
+                <Badge
+                  tone={gridDelta() === 0 ? 'neutral' : gridDelta()! > 0 ? 'caution' : 'accent'}
                 >
                   {gridDelta() === 0
                     ? 'Matches GPU'
                     : `${gridDelta()! > 0 ? '+' : '−'}${Math.abs(gridDelta()!).toLocaleString()} vs GPU (${runningGridSize()!.toLocaleString()})`}
-                </span>
+                </Badge>
               </Show>
             </div>
           </div>
@@ -368,24 +361,18 @@ export default function SweepPage() {
           </div>
 
           <div class={styles.impactActions}>
-            <button
-              type="button"
-              class="btn"
-              disabled={!isDirty() || saving()}
-              onClick={resetDraft}
-            >
+            <Button disabled={!isDirty() || saving()} onClick={resetDraft}>
               <RotateCcw size={13} strokeWidth={1.8} />
               <span>Reset</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-active"
+            </Button>
+            <Button
+              variant="primary"
               disabled={saving() || !isDirty() || stats().validationErrors.length > 0}
               onClick={() => void handleSave()}
             >
               <Save size={13} strokeWidth={1.8} />
               <span>{saving() ? 'Saving…' : 'Save & Apply to GPU'}</span>
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -452,7 +439,7 @@ export default function SweepPage() {
             </div>
           )}
         </Show>
-      </section>
+      </Plate>
 
       <For each={AXIS_GROUPS}>
         {(group) => {
@@ -480,7 +467,7 @@ export default function SweepPage() {
         <div class={styles.pacingGrid}>
           {renderAxisCard(SWEEP_AXIS_META.find((m) => m.key === 'deck_exhaustion')!)}
 
-          <article class={`plate ${styles.axisCard}`}>
+          <Plate class={styles.axisCard}>
             <header class={styles.axisHead}>
               <h3>Point Target Search</h3>
             </header>
@@ -552,7 +539,7 @@ export default function SweepPage() {
                 </div>
               </div>
             </div>
-          </article>
+          </Plate>
         </div>
       </section>
 
@@ -563,7 +550,7 @@ export default function SweepPage() {
         </div>
 
         <div class={styles.samplerGrid}>
-          <article class={`plate ${styles.axisCard}`}>
+          <Plate class={styles.axisCard}>
             <div class={styles.samplerRowHead}>
               <h3>Sample Cap per Player Count</h3>
               <span class="mono">
@@ -573,9 +560,8 @@ export default function SweepPage() {
             <div class={styles.capRow}>
               <For each={CAP_PRESETS}>
                 {(cap) => (
-                  <button
-                    type="button"
-                    class={cx('btn', draft().sampler.maxCellN === cap && 'btn-active')}
+                  <Button
+                    active={draft().sampler.maxCellN === cap}
                     onClick={() => {
                       setSavedBanner(null);
                       setDraft((prev) => ({
@@ -585,7 +571,7 @@ export default function SweepPage() {
                     }}
                   >
                     {cap}g
-                  </button>
+                  </Button>
                 )}
               </For>
               <input
@@ -610,9 +596,9 @@ export default function SweepPage() {
                 }}
               />
             </div>
-          </article>
+          </Plate>
 
-          <article class={`plate ${styles.axisCard}`}>
+          <Plate class={styles.axisCard}>
             <div class={styles.samplerRowHead}>
               <h3>Frontier vs. Uniform Coverage</h3>
               <span class="mono">
@@ -637,9 +623,9 @@ export default function SweepPage() {
                 }));
               }}
             />
-          </article>
+          </Plate>
 
-          <article class={`plate ${styles.axisCard}`}>
+          <Plate class={styles.axisCard}>
             <div class={styles.samplerRowHead}>
               <h3>Open Table vs. Play Mats Share</h3>
               <span class="mono">
@@ -666,9 +652,9 @@ export default function SweepPage() {
                 }));
               }}
             />
-          </article>
+          </Plate>
 
-          <article class={`plate ${styles.axisCard}`}>
+          <Plate class={styles.axisCard}>
             <div class={styles.samplerRowHead}>
               <h3>Batch Size</h3>
               <span class="mono">
@@ -692,7 +678,7 @@ export default function SweepPage() {
                 }));
               }}
             />
-          </article>
+          </Plate>
         </div>
       </section>
     </div>

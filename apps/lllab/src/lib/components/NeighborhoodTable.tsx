@@ -7,6 +7,7 @@ import { classifyConfidence, formatSigned, type NeighborEdge } from '~/lib/domai
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { formatTargetShift, formatTargetVector } from '~/lib/domain/targetOverrides';
+import { Badge, DataTable, LowConfMark, TableScroll } from '~/ui';
 import styles from './NeighborhoodTable.module.css';
 
 export interface NeighborhoodTableProps {
@@ -118,8 +119,8 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
   const originOptTargets = createMemo(() => props.originRecord?.bayes?.targetOpt?.optimal ?? null);
 
   return (
-    <div class={styles.tblScroll}>
-      <table class="ledger">
+    <TableScroll>
+      <DataTable interactive>
         <thead>
           <tr>
             <For each={COLUMNS}>
@@ -213,12 +214,12 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                             <span>{formatTargetVector(opt().optimal)}</span>
                             <Show when={opt().atBounds.some(Boolean)}>
                               {' '}
-                              <span
-                                class="mark-tag mark-tag-caution"
+                              <Badge
+                                tone="caution"
                                 title="One or more optimal targets hit a search bound"
                               >
                                 bound
-                              </span>
+                              </Badge>
                             </Show>
                             <Show when={shift()?.changed}>
                               <div class={styles.targetShiftSub}>{shift()!.compactDelta}</div>
@@ -249,34 +250,27 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                       when={classifyConfidence(e().target) !== 'confident'}
                       fallback={e().target.ai.avgN}
                     >
-                      <span
-                        class="low-conf-mark"
+                      <LowConfMark
                         title={
                           classifyConfidence(e().target) === 'estimated'
                             ? 'Low confidence (predicted, 0 games tested)'
                             : `Low confidence (${e().target.ai.avgN} games tested)`
                         }
-                        aria-label="Low confidence"
-                      >
-                        ◌
-                      </span>{' '}
+                      />{' '}
                       {e().target.ai.avgN}
                     </Show>
                   </td>
                   <td>
                     <Show
                       when={e().target.coherent}
-                      fallback={<span class="mark-tag mark-tag-caution">invalid</span>}
+                      fallback={<Badge tone="caution">invalid</Badge>}
                     >
-                      <Show
-                        when={e().target.okAll}
-                        fallback={<span class="mark-tag mark-tag-caution">failed</span>}
-                      >
+                      <Show when={e().target.okAll} fallback={<Badge tone="caution">failed</Badge>}>
                         <Show
                           when={e().target.jointParetoStd}
                           fallback={<span class={`${styles.okTxt} mono`}>pass</span>}
                         >
-                          <span class="mark-tag mark-tag-select">Top</span>
+                          <Badge tone="accent">Top</Badge>
                         </Show>
                       </Show>
                     </Show>
@@ -293,7 +287,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
             </tr>
           </Show>
         </tbody>
-      </table>
-    </div>
+      </DataTable>
+    </TableScroll>
   );
 }

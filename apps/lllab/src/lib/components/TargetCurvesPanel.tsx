@@ -13,7 +13,7 @@ import {
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
-import { PlateHeader } from './PlateHeader';
+import { Badge, Button, LowConfMark, Plate, PlateHeader } from '~/ui';
 import styles from './TargetCurvesPanel.module.css';
 
 export interface TargetCurvesPanelProps {
@@ -539,9 +539,8 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
 
   return (
     <Show when={curves().length > 0}>
-      <section
+      <Plate
         id="tuner-target-curves"
-        class="plate"
         aria-label="Per-player-count point target confidence and response curves"
       >
         <PlateHeader
@@ -561,13 +560,9 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
           controls={
             <For each={METRIC_OPTIONS}>
               {(opt) => (
-                <button
-                  type="button"
-                  class={cx('btn', metric() === opt.key && 'btn-active')}
-                  onClick={() => setMetric(opt.key)}
-                >
+                <Button active={metric() === opt.key} onClick={() => setMetric(opt.key)}>
                   {opt.label}
-                </button>
+                </Button>
               )}
             </For>
           }
@@ -597,9 +592,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                       {monotonicDiffers() ? opt().monotonic.join(' / ') : 'Matches optimal'}
                     </span>
                     <Show when={monotonicDiffers() && props.onApplyMonotonic}>
-                      <button
-                        type="button"
-                        class="btn"
+                      <Button
                         onClick={() => props.onApplyMonotonic?.()}
                         title="Apply the highest-scoring monotonic rulebook target schedule (either non-increasing or non-decreasing)"
                       >
@@ -608,7 +601,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                           {' '}
                           ({formatSigned(monotonicJointDelta()!, 2)})
                         </Show>
-                      </button>
+                      </Button>
                     </Show>
                   </div>
                 </>
@@ -616,12 +609,12 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
             </Show>
 
             <Show when={boundHitLabels().length > 0}>
-              <span
-                class="mark-tag mark-tag-caution"
+              <Badge
+                tone="caution"
                 title="Optimal target landed on the edge of the search range — widen Point Target Search Range in Sweep Designer if you want to explore beyond it."
               >
                 Bound hit: {boundHitLabels().join(', ')}
-              </span>
+              </Badge>
             </Show>
 
             <Show when={hasAnyOverride() && props.onResetOverrides}>
@@ -637,9 +630,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     )
                   </Show>
                 </span>
-                <button type="button" class="btn" onClick={() => props.onResetOverrides?.()}>
-                  Reset to T*
-                </button>
+                <Button onClick={() => props.onResetOverrides?.()}>Reset to T*</Button>
               </div>
             </Show>
           </div>
@@ -734,9 +725,8 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                 </Show>
               </div>
               <Show when={props.onRequestAllGpuTests && gpuSummary().unqueued.length >= 2}>
-                <button
-                  type="button"
-                  class={`btn ${styles.gpuBatchBtn}`}
+                <Button
+                  class={styles.gpuBatchBtn}
                   disabled={gpuSummary().requestingCount > 0}
                   onClick={() => props.onRequestAllGpuTests?.(gpuSummary().unqueued)}
                   title="Queue 16 real GPU games for every unqueued player count below"
@@ -744,7 +734,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                   {gpuSummary().requestingCount > 0
                     ? 'Queueing…'
                     : `Test all ${gpuSummary().unqueued.length} on GPU (16g)`}
-                </button>
+                </Button>
               </Show>
             </div>
           </Show>
@@ -783,19 +773,13 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                         <strong class="mono">{p}P</strong>
                       </span>
                       <div class={styles.pBadges}>
-                        <Show
-                          when={isOverridden()}
-                          fallback={<span class="mark-tag mark-tag-select">T*</span>}
-                        >
-                          <span class="mark-tag">Override</span>
+                        <Show when={isOverridden()} fallback={<Badge tone="accent">T*</Badge>}>
+                          <Badge>Override</Badge>
                         </Show>
                         <Show when={atBound()}>
-                          <span
-                            class="mark-tag mark-tag-caution"
-                            title="Optimal target hit search bound"
-                          >
+                          <Badge tone="caution" title="Optimal target hit search bound">
                             Bound
-                          </span>
+                          </Badge>
                         </Show>
                       </div>
                     </div>
@@ -843,13 +827,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                     </dt>
                                     <dd class="mono">
                                       <Show when={po().confidenceLevel === 'low'}>
-                                        <span
-                                          class="low-conf-mark"
-                                          title="Wide target posterior — low confidence in exact point total"
-                                          aria-label="Low confidence"
-                                        >
-                                          ◌
-                                        </span>{' '}
+                                        <LowConfMark title="Wide target posterior — low confidence in exact point total" />{' '}
                                       </Show>
                                       <strong>
                                         {po().ci90[0]}–{po().ci90[1]}
@@ -899,9 +877,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                 <dt>Sample</dt>
                                 <dd class="mono">
                                   <Show when={pt().n === 0}>
-                                    <span class="low-conf-mark" aria-label="Surrogate prediction">
-                                      ◌
-                                    </span>{' '}
+                                    <LowConfMark title="Surrogate prediction" />{' '}
                                   </Show>
                                   {pt().n > 0 ? `${pt().n} games` : 'predicted'}
                                 </dd>
@@ -913,24 +889,23 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                                 <Show
                                   when={isQueued()}
                                   fallback={
-                                    <button
-                                      type="button"
-                                      class={`btn ${styles.gpuBtn}`}
+                                    <Button
+                                      class={styles.gpuBtn}
                                       disabled={isRequesting()}
                                       onClick={() => props.onRequestGpuTest?.(p, pt().target)}
                                       title="Queue 16 real GPU games for this exact player count & point target (~15–25s)"
                                     >
                                       {isRequesting() ? 'Queueing…' : 'Test on GPU (16g)'}
-                                    </button>
+                                    </Button>
                                   }
                                 >
-                                  <span
-                                    class={`mark-tag ${styles.gpuQueued}`}
+                                  <Badge
+                                    class={styles.gpuQueued}
                                     title="Queued in priority-requests.json — picked up at the start of the next GPU batch (~15–25s)"
                                   >
                                     <i class={styles.gpuPulseDot} aria-hidden="true" />
                                     Queued for GPU ✓
-                                  </span>
+                                  </Badge>
                                 </Show>
                               </div>
                             </Show>
@@ -944,7 +919,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
             </For>
           </div>
         </div>
-      </section>
+      </Plate>
     </Show>
   );
 }

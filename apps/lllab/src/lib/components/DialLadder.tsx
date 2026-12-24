@@ -3,6 +3,7 @@ import { cx } from '~/lib/client/cx';
 import type { DeltaMetricKey, DialLadderRow } from '~/lib/domain/landscape';
 import { classifyConfidence, formatSigned } from '~/lib/domain/landscape';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
+import { LowConfMark } from '~/ui';
 import styles from './DialLadder.module.css';
 
 export interface DialLadderProps {
@@ -259,9 +260,7 @@ export function DialLadder(props: DialLadderProps) {
                         </span>
                         <span class={styles.bestNumWrap}>
                           <Show when={conf() !== 'confident'}>
-                            <span class="low-conf-mark" aria-label="Low confidence">
-                              ◌
-                            </span>
+                            <LowConfMark />
                           </Show>
                           <span
                             class={cx(

@@ -2,6 +2,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { aiMetricValue, classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
 import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
+import { Badge, LowConfMark } from '~/ui';
 import styles from './ShrinkageDumbbell.module.css';
 
 export interface ShrinkageDumbbellProps {
@@ -56,17 +57,17 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                   {r.bayes?.targetOpt ? stripTrailingTargetsFromLabel(r.label) : r.label}
                 </span>
                 <span class={styles.dbFlags}>
-                  <Show when={entry.isGlobal} fallback={<span class="mark-tag">Peak</span>}>
-                    <span class="mark-tag mark-tag-select">Global</span>
+                  <Show when={entry.isGlobal} fallback={<Badge>Peak</Badge>}>
+                    <Badge tone="accent">Global</Badge>
                   </Show>
                   <Show when={r.bayes?.targetOpt}>
                     {(opt) => (
-                      <span
-                        class={cx('mark-tag', opt().atBounds.some(Boolean) && 'mark-tag-caution')}
+                      <Badge
+                        tone={opt().atBounds.some(Boolean) ? 'caution' : 'neutral'}
                         title={`Optimal 2P–6P point targets over ${opt().range[0]}–${opt().range[1]} pts`}
                       >
                         T* {formatTargetVector(opt().optimal)}
-                      </span>
+                      </Badge>
                     )}
                   </Show>
                   <Show when={r.tags.length > 0}>
@@ -94,17 +95,13 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
 
               <span class={`num ${styles.dbN}`}>
                 <Show when={entry.unconfirmed || classifyConfidence(r) !== 'confident'}>
-                  <span
-                    class="low-conf-mark"
+                  <LowConfMark
                     title={
                       classifyConfidence(r) === 'estimated'
                         ? 'Low confidence (predicted, 0 games tested)'
                         : `Low confidence (${r.ai.avgN} games tested)`
                     }
-                    aria-label="Low confidence"
-                  >
-                    ◌
-                  </span>{' '}
+                  />{' '}
                 </Show>
                 {r.ai.avgN}
               </span>

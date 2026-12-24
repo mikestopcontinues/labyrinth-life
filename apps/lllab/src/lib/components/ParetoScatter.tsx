@@ -14,6 +14,7 @@ import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
+import { LowConfMark } from '~/ui';
 import styles from './ParetoScatter.module.css';
 
 export interface ParetoScatterProps {
@@ -388,7 +389,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           </span>
         </Show>
         <span>
-          <span class="low-conf-mark">◌</span> Low confidence
+          <LowConfMark /> Low confidence
         </span>
       </div>
     </div>

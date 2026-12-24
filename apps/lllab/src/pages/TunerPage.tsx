@@ -10,7 +10,6 @@ import {
 } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';
-import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getTunerQuery } from '~/lib/client/queries';
@@ -26,7 +25,6 @@ import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
 import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { RulesetSentence, type JumpTargetMeta } from '~/lib/components/RulesetSentence';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
@@ -56,6 +54,7 @@ import {
 } from '~/lib/domain/targetOverrides';
 import { fetchTunerNeighborhood } from '~/lib/server/rpc';
 import { paths } from '~/router';
+import { Button, EmptyState, FilterBar, Plate, PlateHeader, Select } from '~/ui';
 import styles from './TunerPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
@@ -621,12 +620,14 @@ export default function TunerPage() {
     <Show
       when={data().ready && selectedRecord() ? selectedRecord() : false}
       fallback={
-        <section class={`plate ${styles.empty}`}>
-          <span class="eyebrow">Tuner unavailable</span>
-          <h1>
-            Dataset missing from <code>lllab-data/</code>
-          </h1>
-        </section>
+        <EmptyState
+          eyebrow="Tuner unavailable"
+          title={
+            <>
+              Dataset missing from <code>lllab-data/</code>
+            </>
+          }
+        />
       }
     >
       {(rec) => (
@@ -646,29 +647,34 @@ export default function TunerPage() {
               onSelectTopKey={handleInspectGlobalBest}
             />
 
-            <div class={styles.filterStrip} aria-label="Ruleset filters">
-              <button
-                type="button"
-                class={cx('btn', filter().requireCoherent && 'btn-active')}
+            <FilterBar
+              aria-label="Ruleset filters"
+              meta={
+                <>
+                  {eligibleRecords().length.toLocaleString()} shown ·{' '}
+                  {(data().records.length - eligibleRecords().length).toLocaleString()} filtered out
+                </>
+              }
+            >
+              <Button
+                active={filter().requireCoherent}
                 aria-pressed={filter().requireCoherent ? 'true' : 'false'}
                 onClick={() => setRequireCoherent((prev) => !prev)}
                 title="Hide rule combinations that contradict each other"
               >
                 Valid rules
-              </button>
-              <button
-                type="button"
-                class={cx('btn', filter().requireGatePass && 'btn-active')}
+              </Button>
+              <Button
+                active={filter().requireGatePass}
                 aria-pressed={filter().requireGatePass ? 'true' : 'false'}
                 onClick={() => setRequireGatePass((prev) => !prev)}
                 title="Hide rulesets that failed minimum balance or pacing checks"
               >
                 Passes checks
-              </button>
-              <select
+              </Button>
+              <Select
                 id="tuner-board-filter"
                 name="boardFilter"
-                class={styles.sel}
                 aria-label="Filter by board"
                 value={filter().boardFilter}
                 onChange={(e) => {
@@ -686,11 +692,10 @@ export default function TunerPage() {
                 <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
                 <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
                 <option value="pm0">{formatAxisValue('board', 'pm0')}</option>
-              </select>
-              <select
+              </Select>
+              <Select
                 id="tuner-turn-order-filter"
                 name="turnOrderFilter"
-                class={styles.sel}
                 aria-label="Filter by turn order"
                 value={filter().turnOrderFilter}
                 onChange={(e) => {
@@ -708,11 +713,10 @@ export default function TunerPage() {
                 <option value="play-move-power">Play·Move·Power</option>
                 <option value="play-then-move">Play·Power·Move</option>
                 <option value="move-first">Move-first</option>
-              </select>
-              <select
+              </Select>
+              <Select
                 id="tuner-min-n-filter"
                 name="minAvgN"
-                class={styles.sel}
                 aria-label="Minimum games tested"
                 value={String(filter().minAvgN)}
                 onChange={(e) => {
@@ -728,12 +732,8 @@ export default function TunerPage() {
                 <option value="36">36+ games</option>
                 <option value="84">84+ games</option>
                 <option value="180">180+ games</option>
-              </select>
-              <span class={`mono ${styles.eligCount}`}>
-                {eligibleRecords().length.toLocaleString()} shown ·{' '}
-                {(data().records.length - eligibleRecords().length).toLocaleString()} filtered out
-              </span>
-            </div>
+              </Select>
+            </FilterBar>
           </header>
 
           <RulesetSentence
@@ -763,7 +763,7 @@ export default function TunerPage() {
             onJumpPareto={jumpBestPareto}
           />
 
-          <section class="plate">
+          <Plate>
             <PlateHeader
               number="#01"
               title="Every dot is a tested single-rule swap — click to step there"
@@ -775,9 +775,8 @@ export default function TunerPage() {
               controls={
                 <For each={DELTA_OPTIONS}>
                   {(opt) => (
-                    <button
-                      type="button"
-                      class={cx('btn', deltaMetric() === opt.key && 'btn-active')}
+                    <Button
+                      active={deltaMetric() === opt.key}
                       onClick={() =>
                         setSearchParams(
                           { delta: opt.key === 'eb5' ? undefined : opt.key },
@@ -786,13 +785,13 @@ export default function TunerPage() {
                       }
                     >
                       {opt.label}
-                    </button>
+                    </Button>
                   )}
                 </For>
               }
             />
             <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
-          </section>
+          </Plate>
 
           <ConfigDossier
             record={effectiveSelected()?.record ?? rec()}
@@ -821,16 +820,15 @@ export default function TunerPage() {
             plateNumber="#02"
           />
 
-          <section class="plate">
+          <Plate>
             <PlateHeader
               number={detailFor(rec().key)?.targetCurves?.length ? '#03' : '#02'}
               title="AI playability vs. player appeal (filtered rulesets dimmed)"
               caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
               controls={
-                <select
+                <Select
                   id="tuner-audience-lens"
                   name="audienceLens"
-                  class={styles.sel}
                   aria-label="Player metric for Y-axis"
                   value={audienceLens()}
                   onChange={(e) => {
@@ -846,7 +844,7 @@ export default function TunerPage() {
                   <For each={AUDIENCE_LENSES}>
                     {(lens) => <option value={lens.key}>{lens.label}</option>}
                   </For>
-                </select>
+                </Select>
               }
             />
             <ParetoScatter
@@ -859,9 +857,9 @@ export default function TunerPage() {
               height="420px"
               onSelect={selectKey}
             />
-          </section>
+          </Plate>
 
-          <section class="plate">
+          <Plate>
             <PlateHeader
               number={detailFor(rec().key)?.targetCurves?.length ? '#04' : '#03'}
               title={`${neighbors().length} tested single-rule swaps`}
@@ -873,7 +871,7 @@ export default function TunerPage() {
               hrefForKey={hrefForNeighborKey}
               onSelect={selectKey}
             />
-          </section>
+          </Plate>
         </div>
       )}
     </Show>

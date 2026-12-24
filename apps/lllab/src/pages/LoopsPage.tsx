@@ -2,8 +2,18 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { createDeferred, createMemo, For, Show } from 'solid-js';
 import { getLoopsQuery } from '~/lib/client/queries';
 import { EChart } from '~/lib/components/EChart';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { paths } from '../router';
+import {
+  Badge,
+  DataTable,
+  EmptyState,
+  LinkButton,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateHeader,
+  TableScroll,
+} from '~/ui';
 import styles from './LoopsPage.module.css';
 
 export default function LoopsPage() {
@@ -78,13 +88,11 @@ export default function LoopsPage() {
   });
 
   return (
-    <div class={styles.loopsPage}>
-      <header class={styles.pageHead}>
-        <h1 class={styles.pageTitle}>Research Progress</h1>
-      </header>
+    <PageShell>
+      <PageHeader title="Research Progress" />
 
       <Show when={activeConvergenceLoop() && convergenceOption()}>
-        <section class="plate">
+        <Plate>
           <PlateHeader
             number="#01"
             title={`Loop ${activeConvergenceLoop()!.loop} Search Convergence — Coverage & Best Combined Score`}
@@ -97,33 +105,32 @@ export default function LoopsPage() {
               ariaLabel="Search convergence chart showing frontier coverage and best combined score over rounds"
             />
           </div>
-        </section>
+        </Plate>
       </Show>
 
       <Show
         when={data().loops && sortedLoops().length > 0}
         fallback={
-          <section class={`plate ${styles.emptyBox}`}>
-            <span class="eyebrow">Waiting for Loop 0</span>
-            <p class="prose-muted">
-              No <code>loops.json</code> entries found yet in <code>{data().dataDir}</code>.
-            </p>
-          </section>
+          <EmptyState
+            eyebrow="Waiting for Loop 0"
+            title="No research loops recorded yet"
+            description={
+              <>
+                No <code>loops.json</code> entries found yet in <code>{data().dataDir}</code>.
+              </>
+            }
+          />
         }
       >
         <div class={styles.loopList}>
           <For each={sortedLoops()}>
             {(entry) => (
-              <article class="plate">
+              <Plate>
                 <header class={styles.loopHead}>
                   <div class={styles.loopId}>
-                    <span class="mark-tag mark-tag-select">Loop {entry.loop}</span>
+                    <Badge tone="accent">Loop {entry.loop}</Badge>
                     <Show when={entry.mode}>
-                      {(m) => (
-                        <span class="mark-tag">
-                          {m() === 'bayesian-streaming' ? 'Live Search' : m()}
-                        </span>
-                      )}
+                      {(m) => <Badge>{m() === 'bayesian-streaming' ? 'Live Search' : m()}</Badge>}
                     </Show>
                     <h2>{entry.name}</h2>
                   </div>
@@ -217,38 +224,37 @@ export default function LoopsPage() {
                     <div class={styles.footLinks}>
                       <Show when={entry.bestConfigKey}>
                         {(bk) => (
-                          <a
+                          <LinkButton
                             href={paths.rules.tuner({
                               key: bk(),
                               epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                             })}
-                            class="btn btn-active"
+                            variant="primary"
                           >
                             Inspect Best Ruleset
-                          </a>
+                          </LinkButton>
                         )}
                       </Show>
-                      <a
+                      <LinkButton
                         href={paths.rules.tuner({
                           epoch: entry.epoch === 'v9-bayesian' ? 'v9' : 'v7',
                         })}
-                        class="btn"
                       >
                         Open in Rule Tuner
-                      </a>
+                      </LinkButton>
                     </div>
                   </footer>
                 </Show>
-              </article>
+              </Plate>
             )}
           </For>
         </div>
       </Show>
 
-      <section class="plate">
+      <Plate>
         <PlateHeader title="Live Data Files" caption={data().dataDir} />
-        <div class={styles.tblScroll}>
-          <table class="ledger">
+        <TableScroll>
+          <DataTable>
             <thead>
               <tr>
                 <th>File</th>
@@ -273,9 +279,9 @@ export default function LoopsPage() {
                 )}
               </For>
             </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
+          </DataTable>
+        </TableScroll>
+      </Plate>
+    </PageShell>
   );
 }

@@ -24,6 +24,7 @@ import {
   targetsEqual,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
+import { Badge, Button, LowConfMark, Plate, PowerSwatch } from '~/ui';
 import styles from './RulesetSentence.module.css';
 
 const PLAYERS = [2, 3, 4, 5, 6] as const;
@@ -165,7 +166,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                       <span class={`mono ${styles.targetPopP}`}>
                         <strong>{p}P</strong>
                         <Show when={atBound()}>
-                          <span class="mark-tag mark-tag-caution">bound</span>
+                          <Badge tone="caution">bound</Badge>
                         </Show>
                       </span>
                       <div class={styles.miniStepper}>
@@ -202,38 +203,33 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
             <div class={styles.targetPopActions}>
               <Show when={monotonicDiffers() && props.onApplyMonotonic && targetOpt()}>
-                <button
-                  type="button"
-                  class="btn"
+                <Button
                   onClick={() => {
                     props.onApplyMonotonic?.();
                   }}
                 >
                   Monotonic ({monotonicDirectionLabel(targetOpt()!.monotonic)})
-                </button>
+                </Button>
               </Show>
               <Show when={isOverridden() && props.onResetTargets}>
-                <button
-                  type="button"
-                  class="btn"
+                <Button
                   onClick={() => {
                     props.onResetTargets?.();
                   }}
                 >
                   Reset to T*
-                </button>
+                </Button>
               </Show>
               <Show when={props.onFocusTargetCurves}>
-                <button
-                  type="button"
-                  class="btn btn-active"
+                <Button
+                  variant="primary"
                   onClick={() => {
                     setOpen(false);
                     props.onFocusTargetCurves?.();
                   }}
                 >
                   View curves ↓
-                </button>
+                </Button>
               </Show>
             </div>
           </Popover.Content>
@@ -259,9 +255,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
           <Show when={clauseProps.prefix}>
             {(pre) => <span class={styles.clausePre}>{pre()}</span>}
           </Show>
-          <Show when={swatch()}>
-            {(sw) => <i class="power-swatch" style={{ background: sw() }} />}
-          </Show>
+          <Show when={swatch()}>{(sw) => <PowerSwatch color={sw()} />}</Show>
           <span>
             {clauseProps.compact
               ? formatCompactAxisValue(clauseProps.axis, val())
@@ -336,13 +330,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
                             <Show when={!item.isCurrent} fallback="current">
                               <Show when={item.delta !== null}>
                                 <Show when={isLowConf()}>
-                                  <span
-                                    class="low-conf-mark"
-                                    title={tooltip()}
-                                    aria-label="Low confidence"
-                                  >
-                                    ◌
-                                  </span>{' '}
+                                  <LowConfMark title={tooltip()} />{' '}
                                 </Show>
                                 <span class={cx(good() && 'delta-pos', bad() && 'delta-neg')}>
                                   {formatSigned(item.delta!, decimals())}
@@ -365,7 +353,7 @@ export function RulesetSentence(props: RulesetSentenceProps) {
   }
 
   return (
-    <section class={`${styles.sentenceBar} plate`} aria-label="Active ruleset controls">
+    <Plate class={styles.sentenceBar} aria-label="Active ruleset controls">
       <div class={styles.clauseGrid}>
         <div class={styles.clauseRow}>
           <span class={`eyebrow ${styles.rowTag}`}>Structure</span>
@@ -398,9 +386,8 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
       <div class={styles.commandRow}>
         <div class={styles.cmdGroup}>
-          <button
-            type="button"
-            class={cx('btn', props.bestAiTarget?.key === props.record.key && 'btn-active')}
+          <Button
+            active={props.bestAiTarget?.key === props.record.key}
             disabled={!props.bestAiTarget?.key}
             aria-pressed={props.bestAiTarget?.key === props.record.key ? 'true' : 'false'}
             title={
@@ -415,10 +402,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             <Show when={props.bestAiTarget?.scoreText}>
               {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
             </Show>
-          </button>
-          <button
-            type="button"
-            class={cx('btn', props.bestAudienceTarget?.key === props.record.key && 'btn-active')}
+          </Button>
+          <Button
+            active={props.bestAudienceTarget?.key === props.record.key}
             disabled={!props.bestAudienceTarget?.key}
             aria-pressed={props.bestAudienceTarget?.key === props.record.key ? 'true' : 'false'}
             title={
@@ -434,10 +420,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             <Show when={props.bestAudienceTarget?.scoreText}>
               {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
             </Show>
-          </button>
-          <button
-            type="button"
-            class={cx('btn', props.bestTradeoffTarget?.key === props.record.key && 'btn-active')}
+          </Button>
+          <Button
+            active={props.bestTradeoffTarget?.key === props.record.key}
             disabled={!props.bestTradeoffTarget?.key}
             aria-pressed={props.bestTradeoffTarget?.key === props.record.key ? 'true' : 'false'}
             title={
@@ -453,15 +438,11 @@ export function RulesetSentence(props: RulesetSentenceProps) {
             <Show when={props.bestTradeoffTarget?.scoreText}>
               {(s) => <span class={`mono ${styles.cmdScore}`}>{s()}</span>}
             </Show>
-          </button>
+          </Button>
         </div>
 
         <div class={styles.cmdGroup}>
-          <button
-            type="button"
-            class={cx('btn', isPinned() && 'btn-baseline')}
-            onClick={props.onTogglePin}
-          >
+          <Button variant={isPinned() ? 'baseline' : 'default'} onClick={props.onTogglePin}>
             <Show
               when={isPinned()}
               fallback={
@@ -474,20 +455,14 @@ export function RulesetSentence(props: RulesetSentenceProps) {
               <PinOff size={12} strokeWidth={1.8} />
               <span>Unpin baseline</span>
             </Show>
-          </button>
+          </Button>
 
-          <button
-            type="button"
-            class="btn"
-            disabled={!props.canGoBack}
-            onClick={props.onBack}
-            title="Step back (Backspace)"
-          >
+          <Button disabled={!props.canGoBack} onClick={props.onBack} title="Step back (Backspace)">
             <Undo2 size={12} strokeWidth={1.8} />
             <span>Back</span>
-          </button>
+          </Button>
         </div>
       </div>
-    </section>
+    </Plate>
   );
 }

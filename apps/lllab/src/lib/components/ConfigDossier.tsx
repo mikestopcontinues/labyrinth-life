@@ -26,6 +26,7 @@ import {
   type TargetOverrideSummary,
 } from '~/lib/domain/targetOverrides';
 import { PlayerCountStrip } from './PlayerCountStrip';
+import { Badge, Button, LinkButton, LowConfMark, Plate, PowerSwatch } from '~/ui';
 import styles from './ConfigDossier.module.css';
 
 export interface ConfigDossierProps {
@@ -131,29 +132,25 @@ export function ConfigDossier(props: ConfigDossierProps) {
   const actionControls = () => (
     <div class={styles.dosActions}>
       <Show when={props.onPin}>
-        <button
-          type="button"
-          class={cx('btn', isBaseline() && 'btn-baseline')}
-          onClick={() => props.onPin?.()}
-        >
+        <Button variant={isBaseline() ? 'baseline' : 'default'} onClick={() => props.onPin?.()}>
           <Pin size={12} strokeWidth={1.8} />
           <span>{isBaseline() ? 'Pinned baseline' : 'Pin baseline'}</span>
-        </button>
+        </Button>
       </Show>
       <Show when={props.exploreHref}>
         {(href) => (
-          <a href={href()} class="btn btn-active">
+          <LinkButton href={href()} variant="primary">
             <span>Test rule swaps</span>
             <ArrowRight size={13} strokeWidth={1.9} />
-          </a>
+          </LinkButton>
         )}
       </Show>
     </div>
   );
 
   return (
-    <aside
-      class={cx(styles.dossier, props.wide && styles.isWide, 'plate')}
+    <Plate
+      class={cx(styles.dossier, props.wide && styles.isWide)}
       aria-label="Selected ruleset details"
     >
       <header class={styles.dosHead}>
@@ -162,19 +159,18 @@ export function ConfigDossier(props: ConfigDossierProps) {
             <span class="eyebrow">Selected Ruleset</span>
             <div class={styles.dosTags}>
               <Show when={props.record.jointParetoStd}>
-                <span class="mark-tag mark-tag-select">Top Trade-Off</span>
+                <Badge tone="accent">Top Trade-Off</Badge>
               </Show>
               <Show when={has5p()}>
-                <span class="mark-tag mark-tag-select">2P–6P</span>
+                <Badge tone="accent">2P–6P</Badge>
               </Show>
               <Show when={props.record.bayes}>
-                {(b) => <span class="mark-tag">{bucketLabel(b().acquisitionBucket)}</span>}
+                {(b) => <Badge>{bucketLabel(b().acquisitionBucket)}</Badge>}
               </Show>
               <Show when={isZeroTensionHazard(props.record.axes.hazards)}>
-                <span class="mark-tag mark-tag-caution">No hazard stakes</span>
+                <Badge tone="caution">No hazard stakes</Badge>
               </Show>
-              <span
-                class="mark-tag"
+              <Badge
                 title={
                   confidence() === 'estimated'
                     ? 'Low confidence (predicted, 0 games tested)'
@@ -184,21 +180,19 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 }
               >
                 <Show when={isLowConf()}>
-                  <span class="low-conf-mark" aria-label="Low confidence">
-                    ◌
-                  </span>{' '}
+                  <LowConfMark />{' '}
                 </Show>
                 {props.record.ai.avgN} games
-              </span>
+              </Badge>
               <Show
                 when={!props.record.coherent}
                 fallback={
                   <Show when={!props.record.okAll}>
-                    <span class="mark-tag mark-tag-caution">Failed check</span>
+                    <Badge tone="caution">Failed check</Badge>
                   </Show>
                 }
               >
-                <span class="mark-tag mark-tag-caution">Invalid rules</span>
+                <Badge tone="caution">Invalid rules</Badge>
               </Show>
             </div>
           </div>
@@ -264,7 +258,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                     : `T* ${formatTargetVector(opt().optimal)}`}
                   <Show when={!props.targetOverrideSummary && opt().atBounds.some(Boolean)}>
                     {' '}
-                    <span class="mark-tag mark-tag-caution">bound</span>
+                    <Badge tone="caution">bound</Badge>
                   </Show>
                 </span>
               )}
@@ -275,9 +269,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <div class={styles.dosPowers}>
             <Show when={props.record.axes.sanctuary_slot !== 'none'}>
               <span class={styles.powItem}>
-                <i
-                  class="power-swatch"
-                  style={{ background: POWER_HUES[props.record.axes.sanctuary_slot] }}
+                <PowerSwatch
+                  color={POWER_HUES[props.record.axes.sanctuary_slot] ?? 'transparent'}
                 />
                 <span>
                   Sanctuary: {formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
@@ -285,11 +278,11 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </span>
             </Show>
             <span class={styles.powItem}>
-              <i class="power-swatch" style={{ background: POWER_HUES.luck }} />
+              <PowerSwatch color={POWER_HUES.luck ?? 'transparent'} />
               <span>Luck: {formatAxisValue('luck', props.record.axes.luck)}</span>
             </span>
             <span class={styles.powItem}>
-              <i class="power-swatch" style={{ background: POWER_HUES.command }} />
+              <PowerSwatch color={POWER_HUES.command ?? 'transparent'} />
               <span>Command: {formatAxisValue('command', props.record.axes.command)}</span>
             </span>
           </div>
@@ -306,9 +299,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
                 <span class="delta-flat">{formatSigned(ov().dTurns, 1)}</span>
               </span>
               <Show when={props.onResetTargets}>
-                <button type="button" class="btn" onClick={() => props.onResetTargets?.()}>
-                  Reset to T*
-                </button>
+                <Button onClick={() => props.onResetTargets?.()}>Reset to T*</Button>
               </Show>
             </div>
           )}
@@ -695,6 +686,6 @@ export function ConfigDossier(props: ConfigDossierProps) {
       <Show when={!props.wide && (props.exploreHref || props.onPin)}>
         <footer class={styles.dosFoot}>{actionControls()}</footer>
       </Show>
-    </aside>
+    </Plate>
   );
 }

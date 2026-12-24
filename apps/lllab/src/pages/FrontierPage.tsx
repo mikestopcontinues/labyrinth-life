@@ -25,7 +25,6 @@ import {
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
 import { ShrinkageDumbbell } from '~/lib/components/ShrinkageDumbbell';
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
@@ -44,6 +43,17 @@ import {
   monotonicDirectionLabel,
   stripTrailingTargetsFromLabel,
 } from '~/lib/domain/targetOverrides';
+import {
+  Badge,
+  DataTable,
+  EmptyState,
+  LinkButton,
+  LowConfMark,
+  Plate,
+  PlateHeader,
+  Select,
+  TableScroll,
+} from '~/ui';
 import { paths } from '../router';
 import styles from './FrontierPage.module.css';
 
@@ -215,19 +225,23 @@ export default function FrontierPage() {
         return cur.ready ? cur : false;
       })()}
       fallback={
-        <section class={`plate ${styles.emptyPlate}`}>
-          <span class="eyebrow">Awaiting live data</span>
-          <h1>
-            No ruleset test data found in <code>lllab-data/</code>
-          </h1>
-          <p class="prose-muted">
-            Waiting for the latest ruleset sweep from Labyrinth Life Rules. Check{' '}
-            <a href={paths.reports()} class={styles.inlineLink}>
-              Reports
-            </a>{' '}
-            for available files.
-          </p>
-        </section>
+        <EmptyState
+          eyebrow="Awaiting live data"
+          title={
+            <>
+              No ruleset test data found in <code>lllab-data/</code>
+            </>
+          }
+          description={
+            <>
+              Waiting for the latest ruleset sweep from Labyrinth Life Rules. Check{' '}
+              <a href={paths.reports()} class={styles.inlineLink}>
+                Reports
+              </a>{' '}
+              for available files.
+            </>
+          }
+        />
       }
     >
       {(d) => {
@@ -243,10 +257,10 @@ export default function FrontierPage() {
               </div>
 
               <div class={styles.leadLinks}>
-                <a href={paths.rules.tuner({ epoch: d().epoch })} class="btn btn-active">
+                <LinkButton href={paths.rules.tuner({ epoch: d().epoch })} variant="primary">
                   <span>Open Rule Tuner</span>
                   <ArrowRight size={13} strokeWidth={1.9} />
-                </a>
+                </LinkButton>
               </div>
             </header>
 
@@ -270,7 +284,7 @@ export default function FrontierPage() {
             />
 
             <div class={styles.heroGrid}>
-              <section class="plate">
+              <Plate>
                 <PlateHeader
                   number="#01"
                   title={`Top ${activeFrontier().length} ruleset trade-offs (${boardLabel()})`}
@@ -281,10 +295,9 @@ export default function FrontierPage() {
                   }
                   controls={
                     <>
-                      <select
+                      <Select
                         id="frontier-board-filter"
                         name="boardFilter"
-                        class={styles.sel}
                         aria-label="Filter by board"
                         value={boardFilter()}
                         onChange={(e) => {
@@ -296,11 +309,10 @@ export default function FrontierPage() {
                         <For each={BOARD_OPTIONS}>
                           {(b) => <option value={b.value}>{b.label}</option>}
                         </For>
-                      </select>
-                      <select
+                      </Select>
+                      <Select
                         id="frontier-audience-lens"
                         name="audienceLens"
-                        class={styles.sel}
                         aria-label="Player metric for Y-axis"
                         value={audienceLens()}
                         onChange={(e) => {
@@ -311,7 +323,7 @@ export default function FrontierPage() {
                         <For each={AUDIENCE_LENSES}>
                           {(lens) => <option value={lens.key}>{lens.label}</option>}
                         </For>
-                      </select>
+                      </Select>
                     </>
                   }
                 />
@@ -400,7 +412,7 @@ export default function FrontierPage() {
                     )}
                   </Show>
                 </div>
-              </section>
+              </Plate>
 
               <Show when={selectedRecord()}>
                 {(rec) => (
@@ -430,7 +442,7 @@ export default function FrontierPage() {
               </Show>
             </div>
 
-            <section class="plate">
+            <Plate>
               <PlateHeader
                 number={
                   selectedRecord() && detailFor(selectedRecord()!.key)?.targetCurves?.length
@@ -440,8 +452,8 @@ export default function FrontierPage() {
                 title={`The ${activeFrontier().length} top trade-off rulesets (${boardLabel()})`}
                 caption="Best balance of AI playability and player appeal · click any row to inspect details"
               />
-              <div class={styles.tblScroll}>
-                <table class="ledger">
+              <TableScroll>
+                <DataTable interactive>
                   <thead>
                     <tr>
                       <th>#</th>
@@ -523,7 +535,7 @@ export default function FrontierPage() {
                                       {formatTargetVector(opt().optimal)}
                                       <Show when={opt().atBounds.some(Boolean)}>
                                         {' '}
-                                        <span class="mark-tag mark-tag-caution">bound</span>
+                                        <Badge tone="caution">bound</Badge>
                                       </Show>
                                     </span>
                                   )}
@@ -538,17 +550,13 @@ export default function FrontierPage() {
                                 when={classifyConfidence(r()) !== 'confident'}
                                 fallback={r().ai.avgN}
                               >
-                                <span
-                                  class="low-conf-mark"
+                                <LowConfMark
                                   title={
                                     classifyConfidence(r()) === 'estimated'
                                       ? 'Low confidence (predicted, 0 games tested)'
                                       : `Low confidence (${r().ai.avgN} games tested)`
                                   }
-                                  aria-label="Low confidence"
-                                >
-                                  ◌
-                                </span>{' '}
+                                />{' '}
                                 {r().ai.avgN}
                               </Show>
                             </td>
@@ -569,11 +577,11 @@ export default function FrontierPage() {
                       }}
                     </For>
                   </tbody>
-                </table>
-              </div>
-            </section>
+                </DataTable>
+              </TableScroll>
+            </Plate>
 
-            <section class="plate">
+            <Plate>
               <PlateHeader
                 number={
                   selectedRecord() && detailFor(selectedRecord()!.key)?.targetCurves?.length
@@ -588,7 +596,7 @@ export default function FrontierPage() {
                 selectedKey={selectedRecord()?.key ?? ''}
                 onSelect={setSelectedKey}
               />
-            </section>
+            </Plate>
 
             <RulesCalibrationStudies
               plateStartNumber={
