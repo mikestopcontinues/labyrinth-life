@@ -44,7 +44,7 @@ export function Sidebar(props: SidebarProps) {
     if (liveSync.status === 'checking') return 'Checking…';
     if (liveSync.status === 'updated') return 'Updated';
     if (liveSync.status === 'offline') return 'Offline';
-    return liveSync.updatedAt ? `${liveSync.updatedAt.slice(11, 16)}Z` : 'Live';
+    return liveSync.updatedAt ? `Synced ${liveSync.updatedAt.slice(11, 16)}Z` : 'Live';
   });
 
   function isActive(href: string, exact = false): boolean {
@@ -276,7 +276,7 @@ export function Sidebar(props: SidebarProps) {
             >
               <Eye size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
-                <span>Overview</span>
+                <span>Style Overview</span>
               </Show>
             </a>
             <a

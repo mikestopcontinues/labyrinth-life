@@ -44,7 +44,11 @@ export default defineConfig({
         test: {
           name: 'server-domain',
           environment: 'node',
-          include: ['src/lib/domain/**/*.test.ts', 'src/lib/server/**/*.test.ts'],
+          include: [
+            'src/lib/domain/**/*.test.ts',
+            'src/lib/server/**/*.test.ts',
+            'src/ui/**/*.test.ts',
+          ],
         },
       },
       {

@@ -1,48 +1,8 @@
-@import '@labyrinth-life/ui/tokens.css';
+@import './ui/tokens.css';
 
-/* LLLab Design System — "Plates on Paper" Research Monograph
- * Shared stone-gray ramp, typography, 16 power hues, and 6 seat colors come from
- * @labyrinth-life/ui/tokens.css. Zero Tailwind, zero drop shadows, max 2px radius.
+/* LLLab base resets & Kobalte portal styles.
+ * All design tokens live in ./ui/tokens.css (extending @labyrinth-life/ui/tokens.css).
  */
-
-:root {
-  /* Semantic LLLab aliases over canonical stone-gray tokens */
-  --surface: var(--gray-0);
-  --surface-soft: var(--gray-50);
-  --app-bg: var(--gray-100);
-  --board-bg: var(--gray-150);
-  --border-subtle: var(--gray-200);
-  --border-strong: var(--gray-300);
-  --ink-muted: var(--gray-600);
-  --ink-subtle: oklch(54% 0.005 180);
-  --ink-primary: var(--gray-950);
-
-  /* Two-accent CVD-safe research palette (distinct from seat colors) */
-  --accent-select: #1b5e7a;
-  --accent-select-soft: #e7f0f4;
-  --accent-baseline: #8a4f1f;
-  --accent-baseline-soft: #f5ede6;
-  --accent-caution: #7a4c00;
-  --accent-caution-soft: #f6efe2;
-  --low-conf: #e02424;
-
-  /* Diverging delta endpoints (CVD-safe cobalt <-> burnt umber) */
-  --delta-pos: #1b5e7a;
-  --delta-neg: #9a441f;
-  --delta-neutral: oklch(50% 0.005 180);
-
-  /* Ordinal slate-to-ink ramp for player counts (2P..6P — NOT seat colors) */
-  --pcount-2: #98a2a8;
-  --pcount-3: #6e7b82;
-  --pcount-4: #465359;
-  --pcount-5: #283338;
-  --pcount-6: #141a1d;
-
-  /* Radii & rhythm */
-  --radius: 2px;
-  --measure: 64ch;
-  --shell-max: 1480px;
-}
 
 @layer base {
   *,

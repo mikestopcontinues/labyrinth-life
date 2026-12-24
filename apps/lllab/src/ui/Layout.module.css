@@ -1,0 +1,93 @@
+.grid {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.gridGapSm {
+  gap: var(--space-3);
+}
+
+.gridGapLg {
+  gap: var(--space-5);
+}
+
+.cols2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cols3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.cols4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.alignStart {
+  align-items: start;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.stackXs {
+  gap: var(--space-1);
+}
+
+.stackSm {
+  gap: var(--space-2);
+}
+
+.stackMd {
+  gap: var(--space-3);
+}
+
+.stackLg {
+  gap: var(--space-5);
+}
+
+.cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.clusterXs {
+  gap: var(--space-1);
+}
+
+.clusterMd {
+  gap: var(--space-3);
+}
+
+.justifyBetween {
+  justify-content: space-between;
+}
+
+.justifyEnd {
+  justify-content: flex-end;
+}
+
+@media (max-width: 960px) {
+  .cols2,
+  .cols3 {
+    grid-template-columns: 1fr;
+  }
+
+  .cols4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .cols4 {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,87 @@
+/* LLLab Design System — Semantic Tokens ("Plates on Paper" Research Monograph)
+ * Layered strictly on top of @labyrinth-life/ui/tokens.css.
+ * Every CSS custom property consumed anywhere in apps/lllab MUST be declared here
+ * or in @labyrinth-life/ui/tokens.css (enforced by src/ui/designSystem.test.ts).
+ */
+
+@import '@labyrinth-life/ui/tokens.css';
+
+:root {
+  /* Surfaces */
+  --surface: var(--gray-0);
+  --surface-soft: var(--gray-50);
+  --surface-inset: oklch(0.964 0.003 180);
+  --app-bg: var(--gray-100);
+  --board-bg: var(--gray-150);
+
+  /* Borders */
+  --border-subtle: var(--gray-200);
+  --border-default: oklch(0.82 0.005 180);
+  --border-strong: var(--gray-300);
+  --border-focus: var(--accent-select);
+
+  /* Ink */
+  --ink-primary: var(--gray-950);
+  --ink-secondary: var(--gray-800);
+  --ink-muted: var(--gray-600);
+  --ink-subtle: oklch(54% 0.005 180);
+  --ink-inverse: var(--gray-0);
+
+  /* CVD-safe research accents (distinct from seat colors) */
+  --accent-select: #1b5e7a;
+  --accent-select-hover: #154b62;
+  --accent-select-soft: #e7f0f4;
+  --accent-baseline: #8a4f1f;
+  --accent-baseline-soft: #f5ede6;
+  --accent-caution: #7a4c00;
+  --accent-caution-soft: #f6efe2;
+  --accent-danger: #b42318;
+  --accent-danger-soft: #fef3f2;
+  --low-conf: #e02424;
+
+  /* Diverging delta endpoints (CVD-safe cobalt <-> burnt umber) */
+  --delta-pos: #1b5e7a;
+  --delta-neg: #9a441f;
+  --delta-neg-soft: #f9ebe5;
+  --delta-neutral: oklch(50% 0.005 180);
+
+  /* Ordinal slate-to-ink ramp for player counts (2P..6P — never seat colors) */
+  --pcount-2: #98a2a8;
+  --pcount-3: #6e7b82;
+  --pcount-4: #465359;
+  --pcount-5: #283338;
+  --pcount-6: #141a1d;
+
+  /* Poll bar neutral tones */
+  --poll-rec: #8fa0a7;
+  --poll-not: #dce1e3;
+
+  /* Spacing scale (4px grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Plate & shell rhythm */
+  --plate-px: 16px;
+  --plate-py: 14px;
+  --measure: 64ch;
+  --shell-max: 1480px;
+
+  /* Type scale */
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+
+  /* Radii (crisp editorial monograph — max 2px) */
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+  --radius: var(--radius-sm);
+}

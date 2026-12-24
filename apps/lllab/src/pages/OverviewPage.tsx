@@ -12,11 +12,29 @@ import { useConfigDetails } from '~/lib/client/configDetails';
 import { readStorage } from '~/lib/client/persisted';
 import { getOverviewQuery } from '~/lib/client/queries';
 import { PlayerCountStrip } from '~/lib/components/PlayerCountStrip';
+import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
-import { formatAxisValue } from '~/lib/domain/ruleset';
+import { formatAxisValue, formatCompactAxisValue, readRecordAxisValue } from '~/lib/domain/ruleset';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
-import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
+import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
+import {
+  Badge,
+  Cluster,
+  DefinitionGrid,
+  DefinitionItem,
+  Grid,
+  LinkButton,
+  MetricGrid,
+  MetricTile,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateBody,
+  PlateFooter,
+  PlateHeader,
+  Stack,
+} from '~/ui';
 import styles from './OverviewPage.module.css';
 
 const FRONTIER_STORAGE_KEY = 'lllab-frontier-state-v1';
@@ -57,6 +75,10 @@ interface OverviewRankedSet {
 }
 
 const PREVIEW_CARDS = EIGHT_SHOWCASE_PAIRS.slice(0, 4);
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
 
 export default function OverviewPage() {
   const data = createDeferred(() => getOverviewQuery());
@@ -179,130 +201,153 @@ export default function OverviewPage() {
     };
   });
 
-  return (
-    <div class={`container ${styles.page}`}>
-      <header class={styles.pageHead}>
-        <div>
-          <h1>Overview</h1>
-          <p class="prose-muted">
-            Currently selected configuration across Rules, Sweep, Roles, and Style.
-          </p>
-        </div>
-        <div class={styles.headActions}>
-          <a href={paths.rules.top()} class="btn btn-active">
-            Top Rulesets <ArrowRight size={13} strokeWidth={1.8} />
-          </a>
-          <a href={paths.rules.tuner()} class="btn">
-            Rule Tuner
-          </a>
-        </div>
-      </header>
+  const totalReports = createMemo(() => data().reports.rulesCount + data().reports.audienceCount);
 
-      <div class={styles.grid}>
-        {/* 1. Selected Ruleset */}
-        <section class={`plate ${styles.card} ${styles.wideCard}`}>
-          <div class={styles.cardHead}>
-            <div>
-              <span class="eyebrow">Selected Ruleset</span>
-              <h2>
-                {(() => {
-                  const rec = selectedRecord();
-                  if (!rec) return 'No active ruleset loaded';
-                  return rec.bayes?.targetOpt
-                    ? stripTrailingTargetsFromLabel(rec.label)
-                    : rec.label;
-                })()}
-              </h2>
-            </div>
-            <div class={styles.cardLinks}>
-              <a
+  return (
+    <PageShell>
+      <PageHeader
+        title="Overview"
+        subtitle="Currently selected configuration across Rules, Sweep, Roles, and Style."
+        actions={
+          <Show when={totalReports() > 0}>
+            <LinkButton href={paths.reports()} variant="quiet">
+              {pluralize(totalReports(), 'Report')}
+            </LinkButton>
+          </Show>
+        }
+      />
+
+      {/* 1. Selected Ruleset */}
+      <Plate>
+        <PlateHeader
+          title="Selected Ruleset"
+          controls={
+            <>
+              <LinkButton
                 href={
                   selectedRecord()
                     ? paths.rules.top({ key: selectedRecord()!.key })
                     : paths.rules.top()
                 }
-                class="btn btn-quiet"
+                variant="quiet"
               >
                 Top Rulesets
-              </a>
-              <a
+              </LinkButton>
+              <LinkButton
                 href={
                   selectedRecord()
                     ? paths.rules.tuner({ key: selectedRecord()!.key })
                     : paths.rules.tuner()
                 }
-                class="btn"
+                variant="primary"
               >
-                Open in Tuner <ArrowRight size={12} strokeWidth={1.8} />
-              </a>
-            </div>
-          </div>
+                Open in Tuner <ArrowRight size={12} strokeWidth={1.9} />
+              </LinkButton>
+            </>
+          }
+        />
 
-          <Show when={selectedRecord()}>
+        <PlateBody>
+          <Show
+            when={selectedRecord()}
+            fallback={<p class="prose-muted">No active ruleset loaded from live data.</p>}
+          >
             {(rec) => {
               const bayes = () => rec().bayes;
               const targetOpt = () => selectedDetail()?.targetOpt ?? bayes()?.targetOpt;
               const cells = () => selectedDetail()?.cells ?? rec().cells;
-              const aiScore = () => rec().ai.eb5 ?? rec().ai.eb246;
+              const aiScore = () => aiMetricValue(rec());
+              const monotonicNote = () => {
+                const opt = targetOpt();
+                if (!opt) return `${rec().audience.teachMin.toFixed(1)}m teach`;
+                if (!targetsEqual(opt.optimal, opt.monotonic)) {
+                  return `Monotonic ${formatTargetVector(opt.monotonic)}`;
+                }
+                return `${rec().audience.teachMin.toFixed(1)}m teach · ${rec().audience.playTimeMin}m play`;
+              };
+              const ruleChips = () => {
+                const r = rec();
+                const chips: string[] = [
+                  formatCompactAxisValue('hazards', r.axes.hazards),
+                  formatAxisValue('void_rule', r.axes.void_rule),
+                  formatCompactAxisValue('hazard_move', r.axes.hazard_move),
+                  `Luck: ${formatCompactAxisValue('luck', r.axes.luck)}`,
+                  `Command: ${formatCompactAxisValue('command', r.axes.command)}`,
+                ];
+                if (r.axes.sanctuary_slot !== 'none') {
+                  chips.push(
+                    `Sanctuary: ${formatAxisValue('sanctuary_slot', r.axes.sanctuary_slot)}`,
+                  );
+                }
+                const ms = readRecordAxisValue(r, 'move_steps');
+                if (ms !== '5') chips.push(formatCompactAxisValue('move_steps', ms));
+                if (readRecordAxisValue(r, 'power_use') === 'optional') {
+                  chips.push('Optional power');
+                }
+                return chips;
+              };
+
               return (
                 <>
-                  <div class={styles.kpiGrid}>
-                    <div class={styles.kpi}>
-                      <span class="eyebrow">Joint 5P</span>
-                      <strong class="mono">
-                        {(bayes()?.joint5Mean ?? rec().jointScore5p ?? rec().jointScore).toFixed(2)}
-                      </strong>
-                      <Show when={bayes()}>
-                        {(b) => (
-                          <span class={`${styles.kpiNote} mono`}>
-                            90% CI [{b().joint5Ci90[0].toFixed(1)}, {b().joint5Ci90[1].toFixed(1)}]
-                          </span>
-                        )}
+                  <Stack gap="sm">
+                    <div class={styles.rulesetTitleRow}>
+                      <h3 class={styles.rulesetHeadline}>
+                        {formatAxisValue('board', rec().axes.board)} ·{' '}
+                        {formatAxisValue('turn_order', rec().axes.turn_order)}
+                      </h3>
+                      <Show when={rec().jointParetoStd}>
+                        <Badge tone="accent">Top Trade-Off</Badge>
                       </Show>
                     </div>
-                    <div class={styles.kpi}>
-                      <span class="eyebrow">AI (2–6P)</span>
-                      <strong class="mono">{aiScore().toFixed(2)}</strong>
-                      <span class={`${styles.kpiNote} mono`}>
-                        {rec().ai.avgN} games avg ·{' '}
-                        {bayes()
+                    <Cluster gap="xs">
+                      <For each={ruleChips()}>{(chip) => <Badge>{chip}</Badge>}</For>
+                    </Cluster>
+                  </Stack>
+
+                  <MetricGrid columns={4}>
+                    <MetricTile
+                      label="Joint 5P"
+                      value={(bayes()?.joint5Mean ?? jointScoreValue(rec())).toFixed(2)}
+                      note={
+                        bayes()
+                          ? `90% CI [${bayes()!.joint5Ci90[0].toFixed(1)}, ${bayes()!.joint5Ci90[1].toFixed(1)}]`
+                          : '2P–6P combined'
+                      }
+                    />
+                    <MetricTile
+                      label="AI (2–6P)"
+                      value={aiScore().toFixed(2)}
+                      note={`${rec().ai.avgN} games avg · ${
+                        bayes()
                           ? `${(bayes()!.pGatePass * 100).toFixed(0)}% gate`
                           : rec().okAll
                             ? 'passes gates'
-                            : 'gate warning'}
-                      </span>
-                    </div>
-                    <div class={styles.kpi}>
-                      <span class="eyebrow">BGG Rating (CQR)</span>
-                      <strong class="mono">
-                        {rec().audience.cqrBgg !== undefined
-                          ? rec().audience.cqrBgg!.toFixed(2)
-                          : rec().audience.coalition.toFixed(2)}
-                      </strong>
-                      <span class={`${styles.kpiNote} mono`}>
-                        {rec().audience.probBgg750 !== undefined
-                          ? `P(≥7.5) ${(rec().audience.probBgg750! * 100).toFixed(0)}%`
-                          : '—'}
-                        {rec().audience.cqr80
-                          ? ` · 80% [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
-                          : ''}
-                      </span>
-                    </div>
-                    <div class={styles.kpi}>
-                      <span class="eyebrow">Optimal Targets (2P–6P)</span>
-                      <strong class="mono">
-                        {targetOpt() ? formatTargetVector(targetOpt()!.optimal) : '—'}
-                      </strong>
-                      <span class={`${styles.kpiNote} mono`}>
-                        {targetOpt()
-                          ? `Monotonic ${formatTargetVector(targetOpt()!.monotonic)}`
-                          : `${rec().audience.teachMin.toFixed(1)}m teach`}
-                      </span>
-                    </div>
-                  </div>
+                            : 'gate warning'
+                      }`}
+                    />
+                    <MetricTile
+                      label="BGG Rating (CQR)"
+                      value={(rec().audience.cqrBgg ?? rec().audience.coalition).toFixed(2)}
+                      note={
+                        <>
+                          {rec().audience.cqr80
+                            ? `80% CI [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
+                            : 'CQR forecast'}
+                          {rec().audience.probBgg750 !== undefined
+                            ? ` · ${(rec().audience.probBgg750! * 100).toFixed(0)}% ≥7.5`
+                            : ''}
+                        </>
+                      }
+                    />
+                    <MetricTile
+                      label="Optimal Targets (2P–6P)"
+                      value={targetOpt() ? formatTargetVector(targetOpt()!.optimal) : '—'}
+                      note={monotonicNote()}
+                    />
+                  </MetricGrid>
 
                   <Show when={cells().length > 0}>
-                    <div class={styles.stripWrap}>
+                    <div class={styles.stripSection}>
                       <PlayerCountStrip record={rec()} detail={selectedDetail() ?? null} />
                     </div>
                   </Show>
@@ -310,244 +355,272 @@ export default function OverviewPage() {
               );
             }}
           </Show>
-        </section>
+        </PlateBody>
+      </Plate>
 
-        {/* 2. Active GPU Sweep */}
-        <section class={`plate ${styles.card}`}>
-          <div class={styles.cardHead}>
-            <div>
-              <span class="eyebrow">Live GPU Search</span>
-              <h2>Active Sweep</h2>
-            </div>
-            <div class={styles.cardLinks}>
-              <a href={paths.rules.progress()} class="btn btn-quiet">
-                Progress
-              </a>
-              <a href={paths.rules.sweep()} class="btn">
-                Configure <ArrowRight size={12} strokeWidth={1.8} />
-              </a>
-            </div>
-          </div>
+      {/* 2 & 3. Active Sweep + Roles (120) */}
+      <Grid columns={2}>
+        <Plate>
+          <PlateHeader
+            title="Active Sweep"
+            controls={
+              <>
+                <LinkButton href={paths.rules.progress()} variant="quiet">
+                  Progress
+                </LinkButton>
+                <LinkButton href={paths.rules.sweep()}>
+                  Configure <ArrowRight size={12} strokeWidth={1.8} />
+                </LinkButton>
+              </>
+            }
+          />
 
-          <div class={styles.kpiGridCompact}>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Status</span>
-              <strong class="mono">
-                {data().sweep.status?.status ?? data().ruleset.bayesianRun?.status ?? 'idle'}
-              </strong>
-              <Show when={data().sweep.status?.evalsPerSec}>
-                {(eps) => (
-                  <span class={`${styles.kpiNote} mono`}>
-                    {Math.round(eps()).toLocaleString()} evals/s
-                  </span>
-                )}
-              </Show>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Search Space</span>
-              <strong class="mono">{sweepStats().totalConfigs.toLocaleString()}</strong>
-              <span class={`${styles.kpiNote} mono`}>
-                {(
+          <PlateBody>
+            <MetricGrid columns={2}>
+              <MetricTile
+                label="Status"
+                value={data().sweep.status?.status ?? data().ruleset.bayesianRun?.status ?? 'idle'}
+                note={
+                  data().sweep.status?.evalsPerSec
+                    ? `${Math.round(data().sweep.status!.evalsPerSec).toLocaleString()} evals/s`
+                    : 'GPU worker'
+                }
+              />
+              <MetricTile
+                label="Search Space"
+                value={sweepStats().totalConfigs.toLocaleString()}
+                note={`${(
                   data().sweep.status?.measuredConfigs ??
                   data().ruleset.bayesianRun?.measuredConfigs ??
                   0
-                ).toLocaleString()}{' '}
-                measured
-              </span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Point Targets</span>
-              <strong class="mono">
-                {targetRange().min}–{targetRange().max} pts
-              </strong>
-              <span class={`${styles.kpiNote} mono`}>step {targetRange().coarseStep}</span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">GPU Queue</span>
-              <strong class="mono">{data().sweep.pendingPriorityCount}</strong>
-              <span class={`${styles.kpiNote} mono`}>
-                {(
+                ).toLocaleString()} measured`}
+              />
+              <MetricTile
+                label="Point Targets"
+                value={`${targetRange().min}–${targetRange().max} pts`}
+                note={`step ${targetRange().coarseStep}`}
+              />
+              <MetricTile
+                label="GPU Queue"
+                value={data().sweep.pendingPriorityCount}
+                note={`${(
                   data().sweep.status?.totalGames ??
                   data().ruleset.bayesianRun?.totalGames ??
                   0
-                ).toLocaleString()}{' '}
-                games total
-              </span>
-            </div>
-          </div>
+                ).toLocaleString()} games total`}
+              />
+            </MetricGrid>
+          </PlateBody>
 
-          <dl class={styles.specList}>
-            <div>
-              <dt>Boards</dt>
-              <dd>
-                {data()
-                  .sweep.config.axes.board.map((b) => formatAxisValue('board', b))
-                  .join(' · ')}
-              </dd>
-            </div>
-            <div>
-              <dt>Turn Order</dt>
-              <dd>
-                {data()
-                  .sweep.config.axes.turn_order.map((t) => formatAxisValue('turn_order', t))
-                  .join(' · ')}
-              </dd>
-            </div>
-            <div>
-              <dt>Hazards</dt>
-              <dd>
-                {data()
-                  .sweep.config.axes.hazards.map((h) => formatAxisValue('hazards', h))
-                  .join(' · ')}
-              </dd>
-            </div>
-            <Show when={data().ruleset.model}>
-              {(model) => (
-                <div>
-                  <dt>AI Model</dt>
-                  <dd class="mono">{model()}</dd>
-                </div>
-              )}
-            </Show>
-          </dl>
-        </section>
+          <PlateFooter>
+            <DefinitionGrid columns={2} class={styles.fullWidth}>
+              <DefinitionItem label="Boards">
+                <Cluster gap="xs">
+                  <For each={data().sweep.config.axes.board}>
+                    {(b) => <Badge>{formatAxisValue('board', b)}</Badge>}
+                  </For>
+                </Cluster>
+              </DefinitionItem>
+              <DefinitionItem label="Turn Order">
+                <Cluster gap="xs">
+                  <For each={data().sweep.config.axes.turn_order}>
+                    {(t) => <Badge>{formatAxisValue('turn_order', t)}</Badge>}
+                  </For>
+                </Cluster>
+              </DefinitionItem>
+              <DefinitionItem label="Hazards">
+                <Cluster gap="xs">
+                  <For each={data().sweep.config.axes.hazards}>
+                    {(h) => <Badge>{formatCompactAxisValue('hazards', h)}</Badge>}
+                  </For>
+                </Cluster>
+              </DefinitionItem>
+              <Show when={data().ruleset.model}>
+                {(model) => (
+                  <DefinitionItem label="AI Model">
+                    <span class="mono">{model()}</span>
+                  </DefinitionItem>
+                )}
+              </Show>
+            </DefinitionGrid>
+          </PlateFooter>
+        </Plate>
 
-        {/* 3. Selected 120 Roles & Human Calibration */}
-        <section class={`plate ${styles.card}`}>
-          <div class={styles.cardHead}>
-            <div>
-              <span class="eyebrow">Deck Copy &amp; Human Calibration</span>
-              <h2>Roles (120)</h2>
-            </div>
-            <div class={styles.cardLinks}>
-              <a href={paths.roles.health()} class="btn btn-quiet">
-                Deck Health
-              </a>
-              <a href={paths.roles.rater()} class="btn btn-quiet">
-                Role Rater
-              </a>
-              <a href={paths.roles.cards()} class="btn">
-                Cards <ArrowRight size={12} strokeWidth={1.8} />
-              </a>
-            </div>
-          </div>
+        <Plate>
+          <PlateHeader
+            title="Roles (120)"
+            controls={
+              <>
+                <LinkButton href={paths.roles.health()} variant="quiet">
+                  Deck Health
+                </LinkButton>
+                <LinkButton href={paths.roles.rater()} variant="quiet">
+                  Role Rater
+                </LinkButton>
+                <LinkButton href={paths.roles.cards()}>
+                  Cards <ArrowRight size={12} strokeWidth={1.8} />
+                </LinkButton>
+              </>
+            }
+          />
 
-          <div class={styles.kpiGridCompact}>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Working Deck</span>
-              <strong class="mono">
-                {roleStats().workingBaselineObjective !== null
-                  ? roleStats().workingBaselineObjective!.toFixed(1)
-                  : roleStats().meanScore !== null
-                    ? roleStats().meanScore!.toFixed(1)
-                    : '—'}
-              </strong>
-              <span class={`${styles.kpiNote} mono`}>{roleStats().totalCards} cards</span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Edited / Custom</span>
-              <strong class="mono">
-                {roleStats().editedCount} / {roleStats().customCount}
-              </strong>
-              <span class={`${styles.kpiNote} mono`}>{roleStats().queuedCount} queued</span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Human Ratings</span>
-              <strong class="mono">{data().rater.totalRatings}</strong>
-              <span class={`${styles.kpiNote} mono`}>
-                pool {data().rater.poolSize} · {data().rater.ratersCount} raters
-              </span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Reports</span>
-              <strong class="mono">
-                {data().reports.rulesCount + data().reports.audienceCount}
-              </strong>
-              <span class={`${styles.kpiNote} mono`}>
-                {data().reports.rulesCount} rules · {data().reports.audienceCount} audience
-              </span>
-            </div>
-          </div>
+          <PlateBody>
+            <MetricGrid columns={2}>
+              <MetricTile
+                label="Working Deck"
+                value={
+                  roleStats().workingBaselineObjective !== null
+                    ? roleStats().workingBaselineObjective!.toFixed(1)
+                    : roleStats().meanScore !== null
+                      ? roleStats().meanScore!.toFixed(1)
+                      : '—'
+                }
+                note={`${roleStats().totalCards} cards`}
+              />
+              <MetricTile
+                label="Edited / Custom"
+                value={`${roleStats().editedCount} / ${roleStats().customCount}`}
+                note={`${roleStats().queuedCount} queued`}
+              />
+              <MetricTile
+                label="Human Ratings"
+                value={data().rater.totalRatings}
+                note={`pool ${data().rater.poolSize} · ${pluralize(data().rater.ratersCount, 'rater')}`}
+              />
+              <MetricTile
+                label="Top Classics"
+                value={roleStats().tierCounts?.top_classic ?? '—'}
+                note={
+                  roleStats().tierCounts
+                    ? `${roleStats().tierCounts!.iterate ?? 0} flagged to iterate`
+                    : 'deck calibration'
+                }
+              />
+            </MetricGrid>
+          </PlateBody>
 
-          <Show when={roleStats().tierCounts}>
-            {(tiers) => (
-              <div class={styles.tierRow}>
-                <span class="mark-tag mark-tag-select">
-                  Top Classic: {tiers().top_classic ?? 0}
+          <PlateFooter>
+            <Show
+              when={roleStats().tierCounts}
+              fallback={
+                <span class={styles.footerCaption}>
+                  Open <a href={paths.roles.health()}>Deck Health</a> to inspect role quality tiers.
                 </span>
-                <span class="mark-tag">Solid Keeper: {tiers().solid_keeper ?? 0}</span>
-                <span class="mark-tag">Borderline: {tiers().borderline ?? 0}</span>
-                <span class="mark-tag mark-tag-caution">Iterate: {tiers().iterate ?? 0}</span>
-              </div>
-            )}
-          </Show>
-        </section>
+              }
+            >
+              {(tiers) => {
+                const top = () => tiers().top_classic ?? 0;
+                const solid = () => tiers().solid_keeper ?? 0;
+                const border = () => tiers().borderline ?? 0;
+                const iter = () => tiers().iterate ?? 0;
+                const sum = () => Math.max(1, top() + solid() + border() + iter());
+                return (
+                  <Stack gap="sm" class={styles.fullWidth}>
+                    <div class={styles.tierBar} role="img" aria-label="Role quality tier breakdown">
+                      <span class={styles.tierTop} style={{ width: `${(top() / sum()) * 100}%` }} />
+                      <span
+                        class={styles.tierSolid}
+                        style={{ width: `${(solid() / sum()) * 100}%` }}
+                      />
+                      <span
+                        class={styles.tierBorder}
+                        style={{ width: `${(border() / sum()) * 100}%` }}
+                      />
+                      <span
+                        class={styles.tierIterate}
+                        style={{ width: `${(iter() / sum()) * 100}%` }}
+                      />
+                    </div>
+                    <Cluster gap="xs">
+                      <Badge tone="accent">Top Classic: {top()}</Badge>
+                      <Badge>Solid Keeper: {solid()}</Badge>
+                      <Badge>Borderline: {border()}</Badge>
+                      <Badge tone="caution">Iterate: {iter()}</Badge>
+                    </Cluster>
+                  </Stack>
+                );
+              }}
+            </Show>
+          </PlateFooter>
+        </Plate>
+      </Grid>
 
-        {/* 4. Selected 16 Icons & Card Preview */}
-        <section class={`plate ${styles.card} ${styles.wideCard}`}>
-          <div class={styles.cardHead}>
-            <div>
-              <span class="eyebrow">Card_N · Rounded Corners · Balanced Weight</span>
-              <h2>
-                Icons &amp; Cards
-                <Show when={iconOverview()}>
-                  {(io) => <span class={styles.subTitle}> · {io().activeSetName}</span>}
-                </Show>
-              </h2>
-            </div>
-            <div class={styles.cardLinks}>
-              <a href={paths.style.overview()} class="btn btn-quiet">
+      {/* 4. Icons & Cards */}
+      <Plate>
+        <PlateHeader
+          title={
+            <>
+              Icons &amp; Cards
+              <Show when={iconOverview()}>
+                {(io) => <span class={styles.subTitle}> · {io().activeSetName}</span>}
+              </Show>
+            </>
+          }
+          caption="Rounded card geometry · balanced icon line weight"
+          controls={
+            <>
+              <LinkButton href={paths.style.overview()} variant="quiet">
                 Style Overview
-              </a>
-              <a href={paths.style.icons()} class="btn">
+              </LinkButton>
+              <LinkButton href={paths.style.icons()}>
                 Icon Config <ArrowRight size={12} strokeWidth={1.8} />
-              </a>
-            </div>
-          </div>
+              </LinkButton>
+            </>
+          }
+        />
 
+        <PlateBody>
           <Show when={iconOverview()} fallback={<p class="prose-muted">Icon study not loaded.</p>}>
             {(io) => (
               <>
-                <div class={styles.iconMetaRow}>
-                  <span class="mono">
-                    Mean icon score{' '}
-                    <strong>
-                      {io().meanIconScore !== null ? io().meanIconScore!.toFixed(1) : '—'}
-                    </strong>
-                  </span>
-                  <span class="mono">
-                    Custom overrides <strong>{io().changedFromWorking} / 16</strong>
-                  </span>
-                  <Show when={io().totalCandidates}>
-                    {(n) => (
-                      <span class="mono">
-                        Catalog <strong>{n()}</strong> glyphs
-                      </span>
-                    )}
-                  </Show>
-                </div>
+                <MetricGrid columns={3}>
+                  <MetricTile
+                    label="Mean Icon Score"
+                    value={io().meanIconScore !== null ? io().meanIconScore!.toFixed(1) : '—'}
+                    note="16 active power glyphs"
+                  />
+                  <MetricTile
+                    label="Custom Overrides"
+                    value={`${io().changedFromWorking} / 16`}
+                    note={
+                      io().changedFromWorking === 0
+                        ? 'matches Production Default'
+                        : 'modified from default'
+                    }
+                  />
+                  <MetricTile
+                    label="Glyph Catalog"
+                    value={
+                      io().totalCandidates !== null ? io().totalCandidates!.toLocaleString() : '—'
+                    }
+                    note="vetted candidates across 16 powers"
+                  />
+                </MetricGrid>
 
-                <div class={styles.cardPreviewGrid}>
-                  <For each={PREVIEW_CARDS}>
-                    {(pair, idx) => (
-                      <div class={styles.previewCardCell}>
-                        <CardSvg
-                          roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
-                          powers={pair}
-                          clipId={`ov-card-${idx()}`}
-                          microRoundScale={1}
-                          corridorFill={CARD_N_CORRIDOR_COLOR}
-                          iconOverrides={io().customOverrides}
-                        />
-                      </div>
-                    )}
-                  </For>
-                </div>
+                <Stack gap="sm">
+                  <span class={styles.showcaseLabel}>Showcase spread (4 of 8 power pairs)</span>
+                  <div class={styles.cardPreviewGrid}>
+                    <For each={PREVIEW_CARDS}>
+                      {(pair, idx) => (
+                        <div class={styles.previewCardCell}>
+                          <CardSvg
+                            roleText={`${CANONICAL_POWER_META[pair[0]]?.displayName ?? pair[0]}\n&\n${CANONICAL_POWER_META[pair[1]]?.displayName ?? pair[1]}`}
+                            powers={pair}
+                            clipId={`ov-card-${idx()}`}
+                            microRoundScale={1}
+                            corridorFill={CARD_N_CORRIDOR_COLOR}
+                            iconOverrides={io().customOverrides}
+                          />
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Stack>
               </>
             )}
           </Show>
-        </section>
-      </div>
-    </div>
+        </PlateBody>
+      </Plate>
+    </PageShell>
   );
 }

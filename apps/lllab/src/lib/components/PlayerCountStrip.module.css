@@ -6,10 +6,10 @@
 .pstripHead,
 .pstripRow {
   display: grid;
-  grid-template-columns: 68px 46px minmax(44px, 1fr) 30px 34px 76px;
+  grid-template-columns: 74px 44px minmax(60px, 1fr) 36px 40px 76px;
   align-items: center;
-  gap: 5px;
-  padding: 4px 0;
+  gap: var(--space-3);
+  padding: 5px 0;
   min-width: 0;
 }
 
@@ -67,11 +67,11 @@
 }
 
 .segRec {
-  background: #8fa0a7;
+  background: var(--poll-rec);
 }
 
 .segNot {
-  background: #dce1e3;
+  background: var(--poll-not);
 }
 
 .small {
