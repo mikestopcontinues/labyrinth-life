@@ -1353,13 +1353,38 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         // and uses CRN draws across `t`. Stage 4 + `reconcile_target_curve_with_opt` applies each
         // ruleset's exact BGG coalition baseline without duplicating `evaluate_single_permutation` here.
         const STAGE25_BASE_BGG: f64 = 7.2;
+        struct Stage25Scratch<'a> {
+            prior_m: Vec<f64>,
+            prior_v: Vec<f64>,
+            post_m: Vec<f64>,
+            post_v: Vec<f64>,
+            pr_m: Vec<f64>,
+            pr_v: Vec<f64>,
+            hits_t: Vec<Option<&'a CellOutput>>,
+            obs_m_t: Vec<Option<([f64; NUM_METRICS], [f64; 4])>>,
+            obs_mi: Vec<(i16, f64, f64)>,
+        }
+        let n_t_global = target_basis.n_t;
         let mut target_opts: Vec<RulesetTargetOpt> = pool
             .par_iter()
-            .map(|c| {
+            .map_init(
+                || Stage25Scratch {
+                    prior_m: vec![0.0f64; NUM_METRICS * n_t_global],
+                    prior_v: vec![0.0f64; NUM_METRICS * n_t_global],
+                    post_m: vec![0.0f64; NUM_METRICS * n_t_global],
+                    post_v: vec![0.0f64; NUM_METRICS * n_t_global],
+                    pr_m: Vec::with_capacity(n_t_global),
+                    pr_v: Vec::with_capacity(n_t_global),
+                    hits_t: vec![None; n_t_global],
+                    obs_m_t: vec![None; n_t_global],
+                    obs_mi: Vec::with_capacity(n_t_global),
+                },
+                |sc, c| {
                 let rk = rule_only_key(&c.axes);
                 let rk_hash = fnv1a_32(&rk);
                 let rule_base = precompute_rule_base(fp, &c.axes);
                 let n_t = target_basis.n_t;
+                let rule_measured_pts = measured_targets_by_rule.get(&rk);
 
                 let mut optimal = [0i16; 7];
                 let mut at_bounds = [false; 5];
@@ -1370,56 +1395,58 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                 let mut distinct_targets_measured = 0usize;
                 const CURVE_DRAWS: usize = 24;
 
-                let mut pr_m_buf = Vec::with_capacity(n_t);
-                let mut pr_v_buf = Vec::with_capacity(n_t);
-
                 for (pi, &p) in PLAYERS.iter().enumerate() {
                     let g_p = &bgg_grad_by_p[&p];
                     let ref_t = (CANON_TARGET_BY_P[p].round() as i16).clamp(t_min, t_max);
                     let ref_ti = (ref_t - t_min) as usize;
 
-                    // Look up WAL observations across `t_min..=t_max` (only build a `SparseRow` on
-                    // the rare measured skill cell needing bivariate margin Co-Kriging!)
-                    let mut hits_t: Vec<Option<&CellOutput>> = Vec::with_capacity(n_t);
-                    let mut obs_m_t: Vec<Option<([f64; NUM_METRICS], [f64; 4])>> =
-                        Vec::with_capacity(n_t);
+                    // Fast path: only look up WAL entries for targets actually present in
+                    // `measured_targets_by_rule` for `(rk, p)` — skips 31 heap String formats
+                    // and BTreeMap probes on the >85% of `(config, p)` pairs with 0 measurements!
+                    sc.hits_t.fill(None);
+                    sc.obs_m_t.fill(None);
                     let mut meas_cnt_p = 0usize;
-                    for t in t_min..=t_max {
-                        let hit = lookup_measured_at(c, p, t);
-                        let n = hit.map_or(0, |h| h.row.games_per_match);
-                        let (sym_n, _, _) = hit.map_or((0, 0, 0), cell_match_counts);
-                        if n > 0 || sym_n > 0 {
-                            meas_cnt_p += 1;
+                    if let Some(pts_for_rule) = rule_measured_pts {
+                        for &(mp, mt) in pts_for_rule {
+                            if mp != p || mt < t_min || mt > t_max {
+                                continue;
+                            }
+                            let ti = (mt - t_min) as usize;
+                            if sc.hits_t[ti].is_some() {
+                                continue;
+                            }
+                            if let Some(h) = lookup_measured_at(c, p, mt) {
+                                let n = h.row.games_per_match;
+                                let (sym_n, _, _) = cell_match_counts(h);
+                                if n > 0 || sym_n > 0 {
+                                    meas_cnt_p += 1;
+                                }
+                                let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
+                                let (t_adj, t_sc) =
+                                    adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
+                                let (sd_adj, sd_sc) =
+                                    adjust_cell_with_crn_cv(m[7], &h.uncertainty, &crn_cv, 1);
+                                let (de_adj, de_sc) =
+                                    adjust_cell_with_crn_cv(m[20], &h.uncertainty, &crn_cv, 2);
+                                let (vo_adj, vo_sc) =
+                                    adjust_cell_with_crn_cv(m[21], &h.uncertainty, &crn_cv, 3);
+                                m[4] = t_adj;
+                                m[7] = sd_adj;
+                                m[20] = de_adj;
+                                m[21] = vo_adj;
+                                sc.hits_t[ti] = Some(h);
+                                sc.obs_m_t[ti] = Some((m, [t_sc, sd_sc, de_sc, vo_sc]));
+                            }
                         }
-                        let obs_m = hit.map(|h| {
-                            let mut m = cell_to_metrics(&h.row, h.uncertainty.sym_games);
-                            let (t_adj, t_sc) =
-                                adjust_cell_with_crn_cv(m[4], &h.uncertainty, &crn_cv, 0);
-                            let (sd_adj, sd_sc) =
-                                adjust_cell_with_crn_cv(m[7], &h.uncertainty, &crn_cv, 1);
-                            let (de_adj, de_sc) =
-                                adjust_cell_with_crn_cv(m[20], &h.uncertainty, &crn_cv, 2);
-                            let (vo_adj, vo_sc) =
-                                adjust_cell_with_crn_cv(m[21], &h.uncertainty, &crn_cv, 3);
-                            m[4] = t_adj;
-                            m[7] = sd_adj;
-                            m[20] = de_adj;
-                            m[21] = vo_adj;
-                            (m, [t_sc, sd_sc, de_sc, vo_sc])
-                        });
-                        hits_t.push(hit);
-                        obs_m_t.push(obs_m);
                     }
 
                     // Jointly condition each metric's 1D target curve on ALL measured targets of `(R, p)`
-                    let mut prior_m_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
-                    let mut prior_v_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
-                    let mut post_m_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
-                    let mut post_v_all = vec![vec![0.0f64; n_t]; NUM_METRICS];
+                    // using flat per-worker scratch buffers (zero inner-loop Vec allocations).
                     let mut ref_m = [0.0f64; NUM_METRICS];
                     for mi in 0..NUM_METRICS {
                         let (lo, hi) = METRIC_BOUNDS[mi];
                         let fit = &hier_results[mi].per_p_fits[pi];
+                        let row_off = mi * n_t;
                         if fit.n_obs >= 12 {
                             predict_ridge_target_curve_exact(
                                 fit,
@@ -1429,30 +1456,30 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                 &target_basis,
                                 lo,
                                 hi,
-                                &mut pr_m_buf,
-                                &mut pr_v_buf,
+                                &mut sc.pr_m,
+                                &mut sc.pr_v,
                             );
                         } else {
-                            pr_m_buf.clear();
-                            pr_v_buf.clear();
+                            sc.pr_m.clear();
+                            sc.pr_v.clear();
                             let gm = hier_results[mi].grand_by_p[pi].clamp(lo, hi);
                             let gv = (METRIC_BASE_PRIOR_SD[mi] * METRIC_BASE_PRIOR_SD[mi]).max(1e-8);
-                            pr_m_buf.resize(n_t, gm);
-                            pr_v_buf.resize(n_t, gv);
+                            sc.pr_m.resize(n_t, gm);
+                            sc.pr_v.resize(n_t, gv);
                         }
-                        ref_m[mi] = pr_m_buf[ref_ti];
+                        ref_m[mi] = sc.pr_m[ref_ti];
 
                         if meas_cnt_p == 0 {
-                            prior_m_all[mi].copy_from_slice(&pr_m_buf);
-                            prior_v_all[mi].copy_from_slice(&pr_v_buf);
-                            post_m_all[mi].copy_from_slice(&pr_m_buf);
-                            post_v_all[mi].copy_from_slice(&pr_v_buf);
+                            sc.prior_m[row_off..row_off + n_t].copy_from_slice(&sc.pr_m);
+                            sc.prior_v[row_off..row_off + n_t].copy_from_slice(&sc.pr_v);
+                            sc.post_m[row_off..row_off + n_t].copy_from_slice(&sc.pr_m);
+                            sc.post_v[row_off..row_off + n_t].copy_from_slice(&sc.pr_v);
                             continue;
                         }
 
-                        let mut obs_mi: Vec<(i16, f64, f64)> = Vec::with_capacity(meas_cnt_p);
+                        sc.obs_mi.clear();
                         for ti in 0..n_t {
-                            if let (Some(h), Some((om, se_scales))) = (hits_t[ti], obs_m_t[ti]) {
+                            if let (Some(h), Some((om, se_scales))) = (sc.hits_t[ti], sc.obs_m_t[ti]) {
                                 let t = t_min + (ti as i16);
                                 let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
                                 if se.is_finite() {
@@ -1515,8 +1542,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                             } else {
                                                 0.82
                                             };
-                                            let pm_clamped = pr_m_buf[ti];
-                                            let pv_clamped = pr_v_buf[ti];
+                                            let pm_clamped = sc.pr_m[ti];
+                                            let pv_clamped = sc.pr_v[ti];
                                             let (pg, pvg) = bivariate_margin_cokriging(
                                                 pm_clamped,
                                                 pv_clamped,
@@ -1539,16 +1566,16 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                             }
                                         }
                                     }
-                                    obs_mi.push((t, obs_val, obs_v));
+                                    sc.obs_mi.push((t, obs_val, obs_v));
                                 }
                             }
                         }
                         let (pm_c, pv_c) =
-                            condition_target_curve_1d(t_min, &pr_m_buf, &pr_v_buf, fit.tau2, &obs_mi);
-                        prior_m_all[mi].copy_from_slice(&pr_m_buf);
-                        prior_v_all[mi].copy_from_slice(&pr_v_buf);
-                        post_m_all[mi] = pm_c;
-                        post_v_all[mi] = pv_c;
+                            condition_target_curve_1d(t_min, &sc.pr_m, &sc.pr_v, fit.tau2, &sc.obs_mi);
+                        sc.prior_m[row_off..row_off + n_t].copy_from_slice(&sc.pr_m);
+                        sc.prior_v[row_off..row_off + n_t].copy_from_slice(&sc.pr_v);
+                        sc.post_m[row_off..row_off + n_t].copy_from_slice(&pm_c);
+                        sc.post_v[row_off..row_off + n_t].copy_from_slice(&pv_c);
                     }
 
                     // Pre-sample `CURVE_DRAWS = 24` CRN standard-normal vectors ONCE per `(rk, pi)`
@@ -1571,7 +1598,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
 
                     for ti in 0..n_t {
                         let t = t_min + (ti as i16);
-                        let hit = hits_t[ti];
+                        let hit = sc.hits_t[ti];
                         let n = hit.map_or(0, |h| h.row.games_per_match);
                         let (sym_n, ec_n, _) = hit.map_or((0, 0, 0), cell_match_counts);
 
@@ -1579,8 +1606,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                         let mut post_sd = [0.0f64; NUM_METRICS];
                         for mi in 0..NUM_METRICS {
                             let (lo, hi) = METRIC_BOUNDS[mi];
-                            post_m[mi] = post_m_all[mi][ti].clamp(lo, hi);
-                            post_sd[mi] = post_v_all[mi][ti].max(1e-8).sqrt();
+                            let idx = mi * n_t + ti;
+                            post_m[mi] = sc.post_m[idx].clamp(lo, hi);
+                            post_sd[mi] = sc.post_v[idx].max(1e-8).sqrt();
                         }
 
                         let point_ai = score_cell_ai(&post_m, p);
@@ -1592,9 +1620,9 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                                 let (lo, hi) = METRIC_BOUNDS[mi];
                                 tmp[mi] = (post_m[mi] + post_sd[mi] * z_vec[mi]).clamp(lo, hi);
                             }
-                            let sc = score_cell_ai(&tmp, p);
-                            pms[di] = sc.pm;
-                            if sc.ok {
+                            let sc_ai = score_cell_ai(&tmp, p);
+                            pms[di] = sc_ai.pm;
+                            if sc_ai.ok {
                                 ok_cnt += 1;
                             }
                         }
@@ -1669,16 +1697,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     // already folds in CRN CV + bivariate margin Co-Kriging without double-counting!
                     let opt_ti = (best_t - t_min) as usize;
                     if meas_cnt_p > 0 {
-                        for mi in 0..NUM_METRICS {
-                            let prec_prior = 1.0 / prior_v_all[mi][opt_ti].max(1e-8);
-                            let prec_post = 1.0 / post_v_all[mi][opt_ti].max(1e-8);
+                        for (mi, slot) in gp_pseudo_obs[pi].iter_mut().enumerate() {
+                            let idx = mi * n_t + opt_ti;
+                            let prec_prior = 1.0 / sc.prior_v[idx].max(1e-8);
+                            let prec_post = 1.0 / sc.post_v[idx].max(1e-8);
                             let prec_eff = prec_post - prec_prior;
                             if prec_eff > 1e-9 {
-                                let obs_eff = (prec_post * post_m_all[mi][opt_ti]
-                                    - prec_prior * prior_m_all[mi][opt_ti])
+                                let obs_eff = (prec_post * sc.post_m[idx]
+                                    - prec_prior * sc.prior_m[idx])
                                     / prec_eff;
                                 if obs_eff.is_finite() {
-                                    gp_pseudo_obs[pi][mi] = Some((obs_eff, 1.0 / prec_eff));
+                                    *slot = Some((obs_eff, 1.0 / prec_eff));
                                 }
                             }
                         }
@@ -1703,7 +1732,8 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
                     gp_pseudo_obs,
                     distinct_targets_measured,
                 }
-            })
+            },
+            )
             .collect();
 
         for (c, opt) in pool.iter_mut().zip(target_opts.iter()) {
@@ -3300,6 +3330,22 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     {
         let sf = Arc::clone(&stop_flag);
         tokio::spawn(async move {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {
+                            eprintln!("[rust-bayes-explore] Received SIGINT; will pause cleanly after current batch.");
+                        }
+                        _ = sigterm.recv() => {
+                            eprintln!("[rust-bayes-explore] Received SIGTERM; will pause cleanly after current batch.");
+                        }
+                    }
+                    sf.store(true, Ordering::SeqCst);
+                    return;
+                }
+            }
             let _ = tokio::signal::ctrl_c().await;
             sf.store(true, Ordering::SeqCst);
             eprintln!(

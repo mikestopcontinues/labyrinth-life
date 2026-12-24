@@ -1,4 +1,7 @@
 use clap::{Parser, Subcommand};
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use labyrinth_train::bayes_explorer::{BayesExploreCliConfig, run_bayes_explore};
 use labyrinth_train::bayes_worker::run_bayes_worker;
 use labyrinth_train::eval::{

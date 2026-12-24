@@ -24,6 +24,7 @@ jiff = { workspace = true }
 regex = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+mimalloc = { workspace = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 objc2 = { workspace = true }
