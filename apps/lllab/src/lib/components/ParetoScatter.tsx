@@ -232,7 +232,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       },
       xAxis: {
         type: 'value',
-        name: 'AI Balance Score (2–6P)',
+        name: 'AI Score (2–6P)',
         nameLocation: 'middle',
         nameGap: 30,
         min: xLo,
@@ -350,11 +350,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
     };
   });
 
-  const eligibleCount = createMemo(
-    () => props.records.filter((r) => !classifyEligibility(r, props.filter).excluded).length,
-  );
-  const excludedCount = createMemo(() => props.records.length - eligibleCount());
-
   function handleClick(params: ECElementEvent) {
     const val = Array.isArray(params.value) ? params.value : null;
     const key = typeof val?.[2] === 'string' ? val[2] : null;
@@ -366,19 +361,18 @@ export function ParetoScatter(props: ParetoScatterProps) {
       <EChart
         option={option()}
         height={props.height ?? '450px'}
-        ariaLabel="AI Balance Score vs Expected BGG Rating scatterplot highlighting top trade-offs"
+        ariaLabel="AI Score vs BGG Rating scatterplot"
         onPointClick={handleClick}
       />
       <div class={styles.legendStrip}>
         <span>
-          <i class={`${styles.sw} ${styles.swDot}`} /> Passing ({eligibleCount().toLocaleString()})
+          <i class={`${styles.sw} ${styles.swDot}`} /> Passing
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swGhost}`} /> Filtered out (
-          {excludedCount().toLocaleString()})
+          <i class={`${styles.sw} ${styles.swGhost}`} /> Filtered
         </span>
         <span>
-          <i class={`${styles.sw} ${styles.swFrontier}`} /> Top trade-off (#{props.frontier.length})
+          <i class={`${styles.sw} ${styles.swFrontier}`} /> Top trade-off
         </span>
         <span>
           <i class={`${styles.sw} ${styles.swSelected}`} /> Selected

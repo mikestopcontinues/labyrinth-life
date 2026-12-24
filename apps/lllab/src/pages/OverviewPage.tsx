@@ -207,7 +207,6 @@ export default function OverviewPage() {
     <PageShell>
       <PageHeader
         title="Overview"
-        subtitle="Currently selected configuration across Rules, Sweep, Roles, and Style."
         actions={
           <Show when={totalReports() > 0}>
             <LinkButton href={paths.reports()} variant="quiet">
@@ -556,7 +555,6 @@ export default function OverviewPage() {
               </Show>
             </>
           }
-          caption="Rounded card geometry · balanced icon line weight"
           controls={
             <>
               <LinkButton href={paths.style.overview()} variant="quiet">

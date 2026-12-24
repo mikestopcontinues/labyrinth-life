@@ -34,14 +34,14 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
   return (
     <div class={styles.dumbbellList}>
       <div class={styles.dbHead}>
-        <span>Top ruleset peaks (ranked by 2–6P adjusted AI score)</span>
+        <span>Peak</span>
         <div class={`${styles.dbScale} mono`}>
           <span>{bounds().lo.toFixed(1)}</span>
-          <span>Unadjusted ○ → 2–6P Adjusted ●</span>
+          <span>Raw ○ → Adjusted ●</span>
           <span>{bounds().hi.toFixed(1)}</span>
         </div>
         <span class="num">Games</span>
-        <span class="num">2–6P / Raw</span>
+        <span class="num">Adj / Raw</span>
       </div>
 
       <For each={props.peaks}>

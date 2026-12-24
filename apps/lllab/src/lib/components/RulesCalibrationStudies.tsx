@@ -179,11 +179,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
   return (
     <Show when={hasAny()}>
       <Plate>
-        <PlateHeader
-          number={plateA()}
-          title="Engine, Surrogate & BGG Audience Calibration (CQR v3)"
-          caption="Hermetically grouped out-of-fold BGG validation, FWL within-game review effects, and 6-cohort table weights"
-        />
+        <PlateHeader number={plateA()} title="Audience Calibration" />
 
         <PlateBody>
           <MetricGrid columns={4}>
@@ -349,11 +345,7 @@ export function RulesCalibrationStudies(props: RulesCalibrationStudiesProps) {
 
       <Show when={comparables().length > 0}>
         <Plate>
-          <PlateHeader
-            number={plateB()}
-            title="Interactive-Conflict Market Comparables (Top 10 Benchmarks)"
-            caption={`Standalone competitive interactive games from the ${calibrationGames() !== null ? `${calibrationGames()!.toLocaleString()}-game ` : ''}CQR v3 calibration corpus`}
-          />
+          <PlateHeader number={plateB()} title="Market Comparables" />
           <TableScroll>
             <DataTable>
               <thead>

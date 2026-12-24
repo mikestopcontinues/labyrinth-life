@@ -20,7 +20,6 @@ import {
   writeRulesViewPrefs,
   type BoardFilterValue,
 } from '~/lib/client/rulesViewPrefs';
-import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
 import { NeighborhoodTable } from '~/lib/components/NeighborhoodTable';
@@ -54,7 +53,16 @@ import {
 } from '~/lib/domain/targetOverrides';
 import { fetchTunerNeighborhood } from '~/lib/server/rpc';
 import { paths } from '~/router';
-import { Button, EmptyState, FilterBar, Plate, PlateHeader, Select } from '~/ui';
+import {
+  Button,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateHeader,
+  Select,
+} from '~/ui';
 import styles from './TunerPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
@@ -465,16 +473,6 @@ export default function TunerPage() {
     await gpuQueue.requestGpuTestsBatch(rec.axes, cells);
   }
 
-  function handleSelectEpoch(nextEpoch: DatasetEpoch) {
-    setStepBackDepth(0);
-    setNeighborhoodRecords([]);
-    setNeighborhoodDetails({});
-    setSearchParams(
-      { epoch: nextEpoch, key: undefined, base: undefined, targets: undefined },
-      { replace: false, scroll: false },
-    );
-  }
-
   const eligibleRecords = createMemo(() =>
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
   );
@@ -625,108 +623,109 @@ export default function TunerPage() {
       }
     >
       {(rec) => (
-        <div class={styles.tuner}>
-          <header class={styles.tunerHead}>
-            <h1 class={styles.tunerTitle}>
-              Start from a working ruleset, then compare every tested single-rule swap
-            </h1>
+        <PageShell class={styles.tuner}>
+          <PageHeader
+            title="Rule Tuner"
+            actions={
+              <Show when={data().bayesianRun?.topConfigKey}>
+                {(topKey) => (
+                  <Button
+                    active={rec().key === topKey()}
+                    aria-pressed={rec().key === topKey() ? 'true' : 'false'}
+                    onClick={() => handleInspectGlobalBest(topKey())}
+                  >
+                    {rec().key === topKey() ? 'Viewing Best' : 'Inspect Best'}
+                  </Button>
+                )}
+              </Show>
+            }
+          />
 
-            <BayesianRunBanner
-              epoch={data().epoch}
-              availableEpochs={data().availableEpochs}
-              bayesianRun={data().bayesianRun}
-              model={data().model}
-              selectedKey={rec().key}
-              onSelectEpoch={handleSelectEpoch}
-              onSelectTopKey={handleInspectGlobalBest}
-            />
-
-            <FilterBar
-              aria-label="Ruleset filters"
-              meta={
-                <>
-                  {eligibleRecords().length.toLocaleString()} shown ·{' '}
-                  {(data().records.length - eligibleRecords().length).toLocaleString()} filtered out
-                </>
-              }
+          <FilterBar
+            aria-label="Ruleset filters"
+            meta={
+              <>
+                {eligibleRecords().length.toLocaleString()} shown ·{' '}
+                {(data().records.length - eligibleRecords().length).toLocaleString()} filtered out
+              </>
+            }
+          >
+            <Button
+              active={filter().requireCoherent}
+              aria-pressed={filter().requireCoherent ? 'true' : 'false'}
+              onClick={() => setRequireCoherent((prev) => !prev)}
+              title="Hide rule combinations that contradict each other"
             >
-              <Button
-                active={filter().requireCoherent}
-                aria-pressed={filter().requireCoherent ? 'true' : 'false'}
-                onClick={() => setRequireCoherent((prev) => !prev)}
-                title="Hide rule combinations that contradict each other"
-              >
-                Valid rules
-              </Button>
-              <Button
-                active={filter().requireGatePass}
-                aria-pressed={filter().requireGatePass ? 'true' : 'false'}
-                onClick={() => setRequireGatePass((prev) => !prev)}
-                title="Hide rulesets that failed minimum balance or pacing checks"
-              >
-                Passes checks
-              </Button>
-              <Select
-                id="tuner-board-filter"
-                name="boardFilter"
-                aria-label="Filter by board"
-                value={filter().boardFilter}
-                onChange={(e) => {
-                  const parsed = v.safeParse(BoardFilterSchema, e.currentTarget.value);
-                  if (parsed.success) {
-                    setSearchParams(
-                      { board: parsed.output === 'all' ? undefined : parsed.output },
-                      { replace: true, scroll: false },
-                    );
-                  }
-                }}
-              >
-                <option value="all">All boards</option>
-                <option value="open">{formatAxisValue('board', 'open')}</option>
-                <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
-                <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
-              </Select>
-              <Select
-                id="tuner-turn-order-filter"
-                name="turnOrderFilter"
-                aria-label="Filter by turn order"
-                value={filter().turnOrderFilter}
-                onChange={(e) => {
-                  const parsed = v.safeParse(TurnSearchSchema, e.currentTarget.value);
-                  if (parsed.success) {
-                    setSearchParams(
-                      { turn: parsed.output === 'all' ? undefined : parsed.output },
-                      { replace: true, scroll: false },
-                    );
-                  }
-                }}
-              >
-                <option value="all">All turn orders</option>
-                <option value="choice">Choice</option>
-                <option value="play-then-move">Play·Power·Move</option>
-                <option value="move-first">Move-first</option>
-              </Select>
-              <Select
-                id="tuner-min-n-filter"
-                name="minAvgN"
-                aria-label="Minimum games tested"
-                value={String(filter().minAvgN)}
-                onChange={(e) => {
-                  const val = Number(e.currentTarget.value);
+              Valid rules
+            </Button>
+            <Button
+              active={filter().requireGatePass}
+              aria-pressed={filter().requireGatePass ? 'true' : 'false'}
+              onClick={() => setRequireGatePass((prev) => !prev)}
+              title="Hide rulesets that failed minimum balance or pacing checks"
+            >
+              Passes checks
+            </Button>
+            <Select
+              id="tuner-board-filter"
+              name="boardFilter"
+              aria-label="Filter by board"
+              value={filter().boardFilter}
+              onChange={(e) => {
+                const parsed = v.safeParse(BoardFilterSchema, e.currentTarget.value);
+                if (parsed.success) {
                   setSearchParams(
-                    { minN: Number.isFinite(val) && val > 0 ? String(val) : undefined },
+                    { board: parsed.output === 'all' ? undefined : parsed.output },
                     { replace: true, scroll: false },
                   );
-                }}
-              >
-                <option value="0">Any sample</option>
-                <option value="24">24+ games</option>
-                <option value="36">36+ games</option>
-                <option value="84">84+ games</option>
-                <option value="180">180+ games</option>
-              </Select>
-            </FilterBar>
-          </header>
+                }
+              }}
+            >
+              <option value="all">All boards</option>
+              <option value="open">{formatAxisValue('board', 'open')}</option>
+              <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
+              <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
+            </Select>
+            <Select
+              id="tuner-turn-order-filter"
+              name="turnOrderFilter"
+              aria-label="Filter by turn order"
+              value={filter().turnOrderFilter}
+              onChange={(e) => {
+                const parsed = v.safeParse(TurnSearchSchema, e.currentTarget.value);
+                if (parsed.success) {
+                  setSearchParams(
+                    { turn: parsed.output === 'all' ? undefined : parsed.output },
+                    { replace: true, scroll: false },
+                  );
+                }
+              }}
+            >
+              <option value="all">All turn orders</option>
+              <option value="choice">Choice</option>
+              <option value="play-then-move">Play·Power·Move</option>
+              <option value="move-first">Move-first</option>
+            </Select>
+            <Select
+              id="tuner-min-n-filter"
+              name="minAvgN"
+              aria-label="Minimum games tested"
+              value={String(filter().minAvgN)}
+              onChange={(e) => {
+                const val = Number(e.currentTarget.value);
+                setSearchParams(
+                  { minN: Number.isFinite(val) && val > 0 ? String(val) : undefined },
+                  { replace: true, scroll: false },
+                );
+              }}
+            >
+              <option value="0">Any sample</option>
+              <option value="24">24+ games</option>
+              <option value="36">36+ games</option>
+              <option value="84">84+ games</option>
+              <option value="180">180+ games</option>
+            </Select>
+          </FilterBar>
 
           <RulesetSentence
             record={rec()}
@@ -758,12 +757,7 @@ export default function TunerPage() {
           <Plate>
             <PlateHeader
               number="#01"
-              title="Every dot is a tested single-rule swap — click to step there"
-              caption={
-                detailFor(rec().key)?.targetCurves?.length
-                  ? 'Center line = current ruleset · each swap re-optimizes 2P–6P point targets · red ◌ = low confidence · ringed = best swap'
-                  : 'Center line = current ruleset · solid dot = confident · red ◌ = low confidence · ringed = best swap'
-              }
+              title="Single-Rule Swaps"
               controls={
                 <For each={DELTA_OPTIONS}>
                   {(opt) => (
@@ -815,8 +809,7 @@ export default function TunerPage() {
           <Plate>
             <PlateHeader
               number={detailFor(rec().key)?.targetCurves?.length ? '#03' : '#02'}
-              title="AI playability vs. player appeal (filtered rulesets dimmed)"
-              caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
+              title="AI Balance vs. Player Appeal"
               controls={
                 <Select
                   id="tuner-audience-lens"
@@ -854,8 +847,7 @@ export default function TunerPage() {
           <Plate>
             <PlateHeader
               number={detailFor(rec().key)?.targetCurves?.length ? '#04' : '#03'}
-              title={`${neighbors().length} tested single-rule swaps`}
-              caption="Click any row to step · press Backspace or Browser Back to go back"
+              title="Single-Rule Alternatives"
             />
             <NeighborhoodTable
               edges={neighbors()}
@@ -864,7 +856,7 @@ export default function TunerPage() {
               onSelect={selectKey}
             />
           </Plate>
-        </div>
+        </PageShell>
       )}
     </Show>
   );

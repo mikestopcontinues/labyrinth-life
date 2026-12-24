@@ -350,11 +350,7 @@ export default function IconsPage() {
         </Plate>
 
         <Plate>
-          <PlateHeader
-            number="#01"
-            title="Select a power to customize"
-            caption="Click any power below to swap its icon"
-          />
+          <PlateHeader number="#01" title="Powers" />
           <div class={styles.pentGrid}>
             <For each={HUE_PAIRED_ORDER}>
               {(power) => {
@@ -383,8 +379,7 @@ export default function IconsPage() {
         <Plate>
           <PlateHeader
             number="#02"
-            title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()}`}
-            caption={activeMeta()?.blurb ?? ''}
+            title={`${activeMeta()?.displayName ?? activePower()} Icons (${activeCandidates().length})`}
           />
           <div class={styles.candGrid}>
             <For each={activeCandidates()}>

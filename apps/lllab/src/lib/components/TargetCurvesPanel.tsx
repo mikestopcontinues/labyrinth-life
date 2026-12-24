@@ -51,11 +51,11 @@ const METRIC_OPTIONS: readonly {
   readonly label: string;
   readonly axisLabel: string;
 }[] = [
-  { key: 'confidence', label: 'Confidence (Bell)', axisLabel: 'Optimal Target Confidence (%)' },
-  { key: 'jointP', label: 'Joint Score', axisLabel: 'Joint Score (0–100)' },
-  { key: 'pm', label: 'AI Score', axisLabel: 'AI Balance Score (0–100)' },
-  { key: 'turns', label: 'Turns', axisLabel: 'Average Turns' },
-  { key: 'sdPct', label: 'Tiebreak %', axisLabel: 'Sudden Death / Draw %' },
+  { key: 'confidence', label: 'Confidence', axisLabel: 'Confidence (%)' },
+  { key: 'jointP', label: 'Combined', axisLabel: 'Combined' },
+  { key: 'pm', label: 'AI', axisLabel: 'AI Score' },
+  { key: 'turns', label: 'Turns', axisLabel: 'Turns' },
+  { key: 'sdPct', label: 'Tiebreak', axisLabel: 'Tiebreak (%)' },
 ];
 
 function readCurveMetric(
@@ -383,7 +383,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
         },
         xAxis: {
           type: 'value',
-          name: 'Point target',
+          name: 'Points',
           nameLocation: 'middle',
           nameGap: 24,
           min: minT,
@@ -500,7 +500,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       },
       xAxis: {
         type: 'value',
-        name: 'Point target',
+        name: 'Points',
         nameLocation: 'middle',
         nameGap: 24,
         min: minT,
@@ -545,18 +545,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       >
         <PlateHeader
           number={props.plateNumber ?? '#02'}
-          title={
-            metric() === 'confidence'
-              ? 'Optimal point-target confidence by player count (2P–6P)'
-              : 'Point target response curves by player count (2P–6P)'
-          }
-          caption={
-            metric() === 'confidence'
-              ? props.onRequestGpuTest
-                ? 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain (click Test on GPU below)'
-                : 'Tall, narrow bell = high confidence in that exact point target · wide, flat bell = uncertain'
-              : 'Solid markers = measured games · hollow = predicted · large dot = optimal T* · stepping any player count updates the dossier live'
-          }
+          title={metric() === 'confidence' ? 'Point Target Confidence' : 'Point Target Curves'}
           controls={
             <For each={METRIC_OPTIONS}>
               {(opt) => (
@@ -675,7 +664,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                     class={cx(styles.layoutBtn, bellLayout() === 'ridgeline' && styles.layoutBtnOn)}
                     onClick={() => setBellLayout('ridgeline')}
                   >
-                    Stacked lanes
+                    Stacked
                   </button>
                 </div>
               </Show>

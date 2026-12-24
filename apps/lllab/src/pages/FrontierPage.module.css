@@ -1,67 +1,8 @@
-.deck {
-  display: grid;
-  gap: 18px;
-}
-
-.editorialLead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 4px 0 8px;
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.leadMain {
-  display: grid;
-  gap: 6px;
-  max-width: 78ch;
-}
-
-.leadTitle {
-  font-size: clamp(18px, 2.2vw, 24px);
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-}
-
-.leadLinks {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  flex: none;
-}
-
 .heroGrid {
   display: grid;
   grid-template-columns: 1fr;
   gap: 16px;
   min-width: 0;
-}
-
-.marginNotes {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-soft);
-}
-
-.noteItem {
-  padding: 10px 14px;
-  border-right: 1px solid var(--border-subtle);
-  display: grid;
-  gap: 3px;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--ink-muted);
-}
-
-.noteItem:last-child {
-  border-right: 0;
-}
-
-.tblScroll {
-  overflow-x: auto;
 }
 
 .rowLink {
@@ -74,73 +15,7 @@
   text-underline-offset: 2px;
 }
 
-.okTxt {
-  font-size: 10.5px;
-  color: var(--ink-muted);
-}
-
-.emptyPlate {
-  padding: 28px;
-  display: grid;
-  gap: 10px;
-}
-
 .inlineLink {
   text-decoration: underline;
   color: var(--accent-select);
-}
-
-.sel {
-  padding: 4px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  font-size: 12px;
-}
-
-.segToggle {
-  display: inline-flex;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.segOpt {
-  padding: 4px 9px;
-  border: 0;
-  background: var(--surface);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.segOpt + .segOpt {
-  border-left: 1px solid var(--border-strong);
-}
-
-.segOpt.isOn {
-  background: var(--accent-select);
-  color: var(--surface);
-}
-
-@media (max-width: 1080px) {
-  .editorialLead {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
-
-@media (max-width: 780px) {
-  .marginNotes {
-    grid-template-columns: 1fr;
-  }
-
-  .noteItem {
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .noteItem:last-child {
-    border-bottom: 0;
-  }
 }

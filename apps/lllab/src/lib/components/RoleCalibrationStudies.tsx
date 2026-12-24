@@ -166,10 +166,7 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
   return (
     <Show when={hasAny()}>
       <Plate>
-        <PlateHeader
-          title="Role Calibration, External Deck Backtest & 5-Game Replay Studies"
-          caption="Empirical validation across 20 published BGG card games, 5-game replay campaigns, Plackett-Luce tournaments, and 7-tone CRN spreads"
-        />
+        <PlateHeader title="Role Calibration Studies" />
 
         <div class={styles.studyGrid}>
           {/* 1. External 20-Game Published BGG Backtest */}

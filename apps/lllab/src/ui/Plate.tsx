@@ -36,7 +36,6 @@ export function Plate(props: PlateProps) {
 export interface PlateHeaderProps {
   number?: string;
   title: JSX.Element;
-  caption?: JSX.Element;
   controls?: JSX.Element;
   stacked?: boolean;
   class?: string;
@@ -57,7 +56,6 @@ export function PlateHeader(props: PlateHeaderProps) {
           </Show>
           {props.title}
         </h2>
-        <Show when={props.caption}>{(cap) => <p class={styles.headerCaption}>{cap()}</p>}</Show>
       </div>
       <Show when={props.controls}>
         {(ctrl) => <div class={styles.headerControls}>{ctrl()}</div>}

@@ -145,7 +145,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'table' ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
+            <PlateHeader number={figLabel()} title={b().title} />
             <TableScroll>
               <DataTable>
                 <thead>
@@ -176,7 +176,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'bar' && barOption() ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
+            <PlateHeader number={figLabel()} title={b().title} />
             <div class={styles.chartPad}>
               <EChart option={barOption()!} height="320px" ariaLabel={b().title} />
             </div>
@@ -186,7 +186,7 @@ export function DynamicBlock(props: DynamicBlockProps) {
       <Match when={props.block.type === 'scatter' && scatterOption() ? props.block : false}>
         {(b) => (
           <Plate>
-            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
+            <PlateHeader number={figLabel()} title={b().title} />
             <div class={styles.chartPad}>
               <EChart option={scatterOption()!} height="340px" ariaLabel={b().title} />
             </div>

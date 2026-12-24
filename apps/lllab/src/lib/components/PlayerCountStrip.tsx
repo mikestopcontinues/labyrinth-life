@@ -29,11 +29,11 @@ export function PlayerCountStrip(props: PlayerCountStripProps) {
   return (
     <div class={styles.pstrip}>
       <div class={styles.pstripHead}>
-        <span>Count</span>
+        <span>Players</span>
         <span class="num" title="Point target for this player count">
           Pts
         </span>
-        <span>BGG Poll (Best / Rec / Not)</span>
+        <span>BGG Poll</span>
         <span class="num">Time</span>
         <span class="num">Wait</span>
         <span class="num">AI</span>

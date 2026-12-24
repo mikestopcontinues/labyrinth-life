@@ -120,7 +120,7 @@ export default function StyleOverviewPage() {
       />
 
       <Plate>
-        <PlateHeader number="#01" title="All 16 powers" />
+        <PlateHeader number="#01" title="Power Icons" />
         <div class={styles.powerGrid}>
           <For each={HUE_PAIRED_ORDER}>
             {(power) => (
@@ -141,7 +141,7 @@ export default function StyleOverviewPage() {
       </Plate>
 
       <Plate>
-        <PlateHeader number="#02" title="All 16 powers on 8 cards" />
+        <PlateHeader number="#02" title="Card Spread" />
         <div class={styles.spreadGrid}>
           <For each={EIGHT_SHOWCASE_PAIRS}>
             {(pair, idx) => (

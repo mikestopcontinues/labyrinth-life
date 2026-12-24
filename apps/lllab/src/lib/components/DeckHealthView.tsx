@@ -14,7 +14,7 @@ import {
 
 export type { CategoryCredibleBand };
 import { POWER_HUES } from '~/lib/domain/ruleset';
-import { Badge, DataTable, Plate, PowerSwatch, TableScroll } from '~/ui';
+import { Badge, DataTable, Plate, PlateHeader, PowerSwatch, TableScroll } from '~/ui';
 import styles from './DeckHealthView.module.css';
 
 export interface DeckHealthBreakdown {
@@ -228,28 +228,25 @@ export function DeckHealthView(props: DeckHealthViewProps) {
 
       <Show when={dimensions().length > 0}>
         <Plate class={styles.sectionPlate}>
-          <div class={styles.secHead}>
-            <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>#01 · Deck Variety Mix Across 5 Dimensions</h2>
-              <p class={styles.secSub}>
-                How your 120 roles are distributed compared with the target deck balance · sorted by
-                target share · click any category to view those roles
-              </p>
-            </div>
-            <div class={styles.mixLegend}>
-              <span class={styles.legendSwatch}>
-                <i class={styles.swatchBar} /> Current deck share
-              </span>
-              <span class={styles.legendSwatch}>
-                <i class={styles.swatchTick} /> Target share
-              </span>
-              <Show when={hasPriorBands()}>
+          <PlateHeader
+            number="#01"
+            title="Deck Variety Mix"
+            controls={
+              <div class={styles.mixLegend}>
                 <span class={styles.legendSwatch}>
-                  <i class={styles.swatchBand} /> 95% target band
+                  <i class={styles.swatchBar} /> Current
                 </span>
-              </Show>
-            </div>
-          </div>
+                <span class={styles.legendSwatch}>
+                  <i class={styles.swatchTick} /> Target
+                </span>
+                <Show when={hasPriorBands()}>
+                  <span class={styles.legendSwatch}>
+                    <i class={styles.swatchBand} /> 95% band
+                  </span>
+                </Show>
+              </div>
+            }
+          />
 
           <div class={styles.mixGrid}>
             <For each={dimensions()}>
@@ -301,10 +298,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                 return (
                   <div class={cx(styles.mixCard, isWide && styles.mixCardWide)}>
                     <div class={styles.mixHead}>
-                      <div>
-                        <h3 class={styles.mixTitle}>{meta.title}</h3>
-                        <p class={styles.mixDesc}>{meta.subtitle}</p>
-                      </div>
+                      <h3 class={styles.mixTitle}>{meta.title}</h3>
                       <Badge tone={status().good ? 'accent' : 'caution'}>{status().label}</Badge>
                     </div>
 
@@ -413,15 +407,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
 
       <Show when={bottom15().length > 0}>
         <Plate class={styles.sectionPlate}>
-          <div class={styles.secHead}>
-            <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>#02 · Weakest 15 Cards to Upgrade Next</h2>
-              <p class={styles.secSub}>
-                Ranked from lowest to highest in your current working deck · click any row to open
-                and swap the card
-              </p>
-            </div>
-          </div>
+          <PlateHeader number="#02" title="Weakest 15 Cards" />
 
           <TableScroll>
             <DataTable interactive>
@@ -493,15 +479,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
 
       <Show when={nonHumans().length > 0}>
         <Plate class={styles.sectionPlate}>
-          <div class={styles.secHead}>
-            <div class={styles.secHeadText}>
-              <h2 class={styles.secTitle}>#03 · Oddities ({nonHumans().length} of 120)</h2>
-              <p class={styles.secSub}>
-                Flavor budget of non-human characters, creatures, and oddities · click any row to
-                edit
-              </p>
-            </div>
-          </div>
+          <PlateHeader number="#03" title={`Oddities (${nonHumans().length})`} />
 
           <TableScroll>
             <DataTable interactive>

@@ -44,7 +44,6 @@ function formatSigned(val: number, digits = 2): string {
 
 function renderPpiTable(
   title: string,
-  subtitle: string,
   rows: readonly CategoryPpiShift[],
   labelFn: (cat: string) => string,
 ) {
@@ -52,7 +51,6 @@ function renderPpiTable(
     <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
         <h3>{title}</h3>
-        <p class="prose-muted">{subtitle}</p>
       </div>
       <Show
         when={rows.length > 0}
@@ -104,7 +102,6 @@ function renderPpiTable(
 
 function renderDisagreementList(
   title: string,
-  subtitle: string,
   items: readonly RoleDisagreementItem[],
   emptyText: string,
   tone: 'pos' | 'neg',
@@ -113,7 +110,6 @@ function renderDisagreementList(
     <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
         <h3>{title}</h3>
-        <p class="prose-muted">{subtitle}</p>
       </div>
       <Show
         when={items.length > 0}
@@ -221,11 +217,7 @@ export default function RoleInsightsPage() {
 
           <Plate class={styles.insightCard}>
             <div class={styles.insightCardHead}>
-              <h3>Who&apos;s Been Asked (Roster)</h3>
-              <p class="prose-muted">
-                Click any person to resume their unrated roles in the Role Rater. Scale offset
-                measures generous (+) vs. strict (−) scoring on the 8 shared anchor cards.
-              </p>
+              <h3>Rater Roster</h3>
             </div>
             <Show
               when={summary().raters.length > 0}
@@ -277,30 +269,14 @@ export default function RoleInsightsPage() {
           </Plate>
 
           <div class={styles.twoCol}>
-            {renderPpiTable(
-              'Comedy Tone Shifts (PPI++)',
-              'Positive Δ means humans love this tone more than the AI jury predicted.',
-              summary().ppiByRegister,
-              humanRaterCategory,
-            )}
-            {renderPpiTable(
-              'Syntactic Shape Shifts (PPI++)',
-              'Tests whether concise titles beat wordier action clauses with real players.',
-              summary().ppiBySyntacticFrame,
-              humanSyntacticFrame,
-            )}
+            {renderPpiTable('Comedy Tone Shifts', summary().ppiByRegister, humanRaterCategory)}
+            {renderPpiTable('Syntactic Shifts', summary().ppiBySyntacticFrame, humanSyntacticFrame)}
           </div>
 
           <div class={styles.twoCol}>
-            {renderPpiTable(
-              'Who You Play (Ontology Shifts)',
-              'Everyday vocations & relationships vs. mythic oddities.',
-              summary().ppiByOntology,
-              humanRaterCategory,
-            )}
+            {renderPpiTable('Ontology Shifts', summary().ppiByOntology, humanRaterCategory)}
             {renderPpiTable(
               'World & Setting Shifts',
-              'Universal humanity vs. Labyrinth lore vs. life metaphor.',
               summary().ppiByWorldLayer,
               humanRaterCategory,
             )}
@@ -309,16 +285,14 @@ export default function RoleInsightsPage() {
           <div class={styles.twoCol}>
             {renderDisagreementList(
               'Human-Loved Sleepers',
-              'Roles scoring ≥ 3.9/5 with humans despite lower AI jury scores.',
               summary().humanLovedSleepers,
-              'No sleepers detected yet — rate more cards to surface hidden gems.',
+              'No sleepers detected yet.',
               'pos',
             )}
             {renderDisagreementList(
-              'Model-Overrated False Positives',
-              'Roles scoring ≤ 2.6/5 with humans despite high AI jury enthusiasm.',
+              'Model-Overrated Roles',
               summary().modelOverratedFalsePositives,
-              'No false positives detected yet — rate more cards to catch LLM blind spots.',
+              'No overrated roles detected yet.',
               'neg',
             )}
           </div>

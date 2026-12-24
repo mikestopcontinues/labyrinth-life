@@ -70,11 +70,7 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
   return (
     <Show when={props.iconAudit || props.legibilityAudit}>
       <Plate>
-        <PlateHeader
-          number={props.plateNumber ?? '#03'}
-          title="Table Ergonomics, Color-Vision & Silhouette Orthogonality"
-          caption="Physical legibility on 88.9mm hex cards and shape separation for color-blind players"
-        />
+        <PlateHeader number={props.plateNumber ?? '#03'} title="Card Legibility & Contrast" />
 
         <PlateBody>
           <MetricGrid columns={4}>

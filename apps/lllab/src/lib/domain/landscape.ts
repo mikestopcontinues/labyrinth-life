@@ -59,14 +59,14 @@ export const AUDIENCE_LENSES: readonly {
     key: 'cqrBgg',
     label: 'BGG Rating',
     shortLabel: 'BGG Rating',
-    axisLabel: 'Expected BGG Rating (CQR)',
+    axisLabel: 'BGG Rating',
     decimals: 3,
   },
   {
     key: 'probBgg750',
-    label: 'Breakout Odds P(BGG ≥ 7.50)',
+    label: 'Breakout Odds (≥7.5)',
     shortLabel: 'Breakout Odds',
-    axisLabel: 'Breakout Odds P(BGG ≥ 7.50) %',
+    axisLabel: 'P(BGG ≥ 7.5) %',
     decimals: 1,
   },
 ];

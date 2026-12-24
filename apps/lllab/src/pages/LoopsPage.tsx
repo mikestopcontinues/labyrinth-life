@@ -46,6 +46,10 @@ export default function LoopsPage() {
       },
       xAxis: {
         type: 'category',
+        name: 'Round',
+        nameLocation: 'middle',
+        nameGap: 24,
+        nameTextStyle: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#5a605e' },
         data: xLabels,
         axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#5a605e' },
       },
@@ -58,7 +62,7 @@ export default function LoopsPage() {
         },
         {
           type: 'value',
-          name: 'Best Combined',
+          name: 'Combined',
           scale: true,
           splitLine: { show: false },
           axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
@@ -66,7 +70,7 @@ export default function LoopsPage() {
       ],
       series: [
         {
-          name: 'Frontier Coverage',
+          name: 'Coverage',
           type: 'line',
           yAxisIndex: 0,
           data: history.map((pt) => Number(pt.paretoHypervolume.toFixed(2))),
@@ -75,7 +79,7 @@ export default function LoopsPage() {
           itemStyle: { color: '#1b5e7a' },
         },
         {
-          name: 'Best Combined Score',
+          name: 'Combined',
           type: 'line',
           yAxisIndex: 1,
           data: history.map((pt) => Number(pt.topJoint5.toFixed(2))),
@@ -89,15 +93,11 @@ export default function LoopsPage() {
 
   return (
     <PageShell>
-      <PageHeader title="Research Progress" />
+      <PageHeader title="Progress" />
 
       <Show when={activeConvergenceLoop() && convergenceOption()}>
         <Plate>
-          <PlateHeader
-            number="#01"
-            title={`Loop ${activeConvergenceLoop()!.loop} Search Convergence — Coverage & Best Combined Score`}
-            caption={`${activeConvergenceLoop()!.convergenceHistory!.length} rounds · adaptive simulation search`}
-          />
+          <PlateHeader number="#01" title="Search Convergence" />
           <div class={styles.chartPad}>
             <EChart
               option={convergenceOption()!}
@@ -252,7 +252,7 @@ export default function LoopsPage() {
       </Show>
 
       <Plate>
-        <PlateHeader title="Live Data Files" caption={data().dataDir} />
+        <PlateHeader title="Data Files" />
         <TableScroll>
           <DataTable>
             <thead>

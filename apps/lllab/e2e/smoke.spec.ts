@@ -39,12 +39,14 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
   ).toBeGreaterThan(0);
 
   await page.goto('/rules/top');
+  await expect(page.getByRole('heading', { level: 1, name: 'Top Rulesets' })).toBeVisible();
+  await expect(page.getByText('Focus/Explore')).toHaveCount(0);
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
 
   // Migrated CQR v3 & Market Comparables section at bottom
-  await expect(page.getByText(/BGG Audience Calibration \(CQR v3\)/)).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /Audience Calibration/ })).toBeVisible();
 
   const frontierCanvas = page.locator('canvas').first();
   await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
@@ -62,7 +64,7 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
   await expect(page.locator('#frontier-board-filter')).toHaveValue('all');
 
   const lensOptions = await page.locator('#frontier-audience-lens option').allTextContents();
-  expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds P(BGG ≥ 7.50)']);
+  expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
   await expect(page.locator('#frontier-audience-lens')).toHaveValue('cqrBgg');
   await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
@@ -100,12 +102,14 @@ test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser
   const inv = trackPageInvariants(page);
 
   await page.goto('/rules/tuner');
+  await expect(page.getByRole('heading', { level: 1, name: 'Rule Tuner' })).toBeVisible();
+  await expect(page.getByText('Focus/Explore')).toHaveCount(0);
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('#tuner-board-filter')).toHaveValue('all');
   await expect(page.locator('#tuner-audience-lens')).toHaveValue('cqrBgg');
   const tunerLensOptions = await page.locator('#tuner-audience-lens option').allTextContents();
-  expect(tunerLensOptions).toEqual(['BGG Rating', 'Breakout Odds P(BGG ≥ 7.50)']);
+  expect(tunerLensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
   await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
 
@@ -276,12 +280,16 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/roles/cards');
   await expect(page.getByRole('heading', { level: 1, name: 'Role Cards (120)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Deck Health', exact: true })).toHaveCount(0);
-  await expect(page.getByText(/External Deck Backtest & 5-Game Replay Studies/)).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Role Calibration Studies' }),
+  ).toHaveCount(0);
 
   // Roles -> Deck Health: Deck Health + Role Calibration Studies live ONLY here
   await visitHop('/roles/health');
   await expect(page.getByRole('heading', { level: 1, name: 'Deck Health' })).toBeVisible();
-  await expect(page.getByText(/External Deck Backtest & 5-Game Replay Studies/)).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Role Calibration Studies' }),
+  ).toBeVisible();
 
   // Roles -> Role Rater: dedicated rating stage without collapsed Insights tab
   await visitHop('/roles/rater');
@@ -293,17 +301,21 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(page.getByRole('heading', { level: 1, name: 'Rater Insights' })).toBeVisible();
   await expect(page.locator('#human-role-insights')).toBeVisible();
 
-  // Style -> Overview: 16 powers (no metadata text), 8 cards, Table Ergonomics
+  // Style -> Overview: 16 powers (no metadata text), 8 cards, Card Legibility & Contrast
   await visitHop('/style/overview');
   await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
-  await expect(page.getByText(/Color-Vision & Silhouette Orthogonality/)).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Card Legibility & Contrast/ }),
+  ).toBeVisible();
 
   // Style -> Icon Config: presets, 16-power grid, 4-per-row icon selector (no ergonomics or toggles)
   await visitHop('/style/icons');
   await expect(page.getByRole('heading', { level: 1, name: 'Icon Config' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Rounded corners/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Balanced line weight/i })).toHaveCount(0);
-  await expect(page.getByText(/Color-Vision & Silhouette Orthogonality/)).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Card Legibility & Contrast/ }),
+  ).toHaveCount(0);
   await expect(page.locator('button[aria-label*="option #"][aria-pressed="true"]')).toHaveCount(1);
 
   // Top-level Reports dropdown includes Rules & Audience reports (hiding superseded drafts)

@@ -22,7 +22,6 @@ import {
   writeRulesViewPrefs,
   type BoardFilterValue,
 } from '~/lib/client/rulesViewPrefs';
-import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
 import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
@@ -36,7 +35,7 @@ import {
   DEFAULT_ELIGIBILITY,
   type AudienceLensKey,
 } from '~/lib/domain/landscape';
-import { BOARD_OPTIONS, formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
+import { BOARD_OPTIONS, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
 import {
   formatTargetVector,
@@ -49,6 +48,8 @@ import {
   EmptyState,
   LinkButton,
   LowConfMark,
+  PageHeader,
+  PageShell,
   Plate,
   PlateHeader,
   Select,
@@ -136,11 +137,6 @@ export default function FrontierPage() {
     },
   );
 
-  const boardLabel = createMemo(() => {
-    const bf = boardFilter();
-    return bf === 'all' ? 'All Boards' : formatAxisValue('board', bf);
-  });
-
   const initialKey = createMemo(() => {
     const d = data();
     if (!d.ready) return '';
@@ -170,10 +166,6 @@ export default function FrontierPage() {
 
   const hasDecoupledTargets = createMemo(() =>
     activeFrontier().some((r) => Boolean(r.bayes?.targetOpt)),
-  );
-  const frontierBoundHitCount = createMemo(
-    () =>
-      activeFrontier().filter((r) => Boolean(r.bayes?.targetOpt?.atBounds.some(Boolean))).length,
   );
 
   const selectedRecord = createMemo(() => {
@@ -214,10 +206,6 @@ export default function FrontierPage() {
     return { ready: d.ready, genAt: d.ready ? d.meta.generatedAt : null };
   });
 
-  function handleSelectEpoch(nextEpoch: DatasetEpoch) {
-    setSearchParams({ epoch: nextEpoch, key: undefined }, { replace: false, scroll: false });
-  }
-
   return (
     <Show
       when={(() => {
@@ -246,53 +234,22 @@ export default function FrontierPage() {
     >
       {(d) => {
         return (
-          <div class={styles.deck}>
-            <header class={styles.editorialLead}>
-              <div class={styles.leadMain}>
-                <h1 class={styles.leadTitle}>
-                  {formatAxisValue('hazards', d().meta.leadingHazard)} sweeps{' '}
-                  {d().meta.leadingHazardTop15Count}/15 top player-rated rulesets and leads the best
-                  trade-offs.
-                </h1>
-              </div>
-
-              <div class={styles.leadLinks}>
+          <PageShell>
+            <PageHeader
+              title="Top Rulesets"
+              actions={
                 <LinkButton href={paths.rules.tuner({ epoch: d().epoch })} variant="primary">
                   <span>Open Rule Tuner</span>
                   <ArrowRight size={13} strokeWidth={1.9} />
                 </LinkButton>
-              </div>
-            </header>
-
-            <BayesianRunBanner
-              epoch={d().epoch}
-              availableEpochs={d().availableEpochs}
-              bayesianRun={d().bayesianRun}
-              model={d().model}
-              selectedKey={selectedRecord()?.key}
-              onSelectEpoch={handleSelectEpoch}
-              onSelectTopKey={(key) => {
-                const topRec = d().records.find((r) => r.key === key);
-                const patch: { key: string; board?: BoardFilterValue } = {
-                  key,
-                };
-                if (topRec && boardFilter() !== 'all' && boardFilter() !== topRec.axes.board) {
-                  patch.board = undefined;
-                }
-                setSearchParams(patch, { replace: false, scroll: false });
-              }}
+              }
             />
 
             <div class={styles.heroGrid}>
               <Plate>
                 <PlateHeader
                   number="#01"
-                  title={`Top ${activeFrontier().length} ruleset trade-offs (${boardLabel()})`}
-                  caption={
-                    d().bayesianRun
-                      ? `${d().bayesianRun!.measuredConfigs.toLocaleString()} tested of ${d().meta.totalConfigs.toLocaleString()} active rulesets${d().meta.totalConfigs > d().records.length ? ` · plotting top ${d().records.length.toLocaleString()}` : ''} · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`
-                      : `${d().meta.passingCount.toLocaleString()} passing of ${d().meta.totalConfigs.toLocaleString()} tested rulesets · ${d().meta.minAvgN}–${d().meta.maxAvgN} games each`
-                  }
+                  title="AI Balance vs. Player Appeal"
                   controls={
                     <>
                       <Select
@@ -338,80 +295,6 @@ export default function FrontierPage() {
                   height="460px"
                   onSelect={setSelectedKey}
                 />
-
-                <div class={styles.marginNotes}>
-                  <div class={styles.noteItem}>
-                    <span class="eyebrow">Hazard Stakes</span>
-                    <p>
-                      Wall rules with no real setback (<span class="mono">0/0/0</span> or{' '}
-                      <span class="mono">0/0/−1</span>) flatten board tension and are always
-                      excluded from passing rulesets and top trade-offs.
-                    </p>
-                  </div>
-                  <div class={styles.noteItem}>
-                    <span class="eyebrow">Exploit Checks</span>
-                    <p>
-                      Player ratings automatically penalize rulesets where players repeatedly dodge
-                      into dead ends or farm live void loops.
-                    </p>
-                  </div>
-                  <div class={styles.noteItem}>
-                    <span class="eyebrow">Sample Size</span>
-                    <p>
-                      Early scout runs (<span class="mono">24–36 games</span>) can spike from luck,
-                      while finalists run <span class="mono">180 games</span>. All scores use
-                      sample-size-adjusted <span class="mono">2–6P</span> balance.
-                    </p>
-                  </div>
-                  <Show when={hasDecoupledTargets()}>
-                    <div class={styles.noteItem}>
-                      <span class="eyebrow">Per-Count Point Targets</span>
-                      <p>
-                        Every ruleset independently optimizes its <span class="mono">2P–6P</span>{' '}
-                        point targets.
-                        <Show when={frontierBoundHitCount() > 0}>
-                          {' '}
-                          <strong>{frontierBoundHitCount()}</strong> top trade-off
-                          {frontierBoundHitCount() === 1 ? '' : 's'} hit a search range bound —{' '}
-                          <a href={paths.rules.sweep()} class={styles.inlineLink}>
-                            widen range in Sweep Designer
-                          </a>
-                          .
-                        </Show>
-                      </p>
-                    </div>
-                  </Show>
-                  <Show when={d().cqrCalibrationSummary}>
-                    {(cal) => (
-                      <div class={styles.noteItem}>
-                        <span class="eyebrow">
-                          CQR Confidence ({cal().corpusSize.toLocaleString()} BGG Games)
-                        </span>
-                        <p>
-                          De-confounded standalone forecast (
-                          <span class="mono">R²={cal().cvRSquared.toFixed(2)}</span>,{' '}
-                          <span class="mono">
-                            {cal().oofCoverage80Pct.toFixed(0)}%/{cal().oofCoverage90Pct.toFixed(0)}
-                            %
-                          </span>{' '}
-                          out-of-fold CQR coverage +{' '}
-                          <span class="mono">{cal().reviewsCount.toLocaleString()}</span> demeaned
-                          reviews
-                          {(() => {
-                            const rho =
-                              d().rulesCalibration.rankStability?.meanWorldToNominalSpearmanRho;
-                            return typeof rho === 'number' ? (
-                              <>
-                                ; rank invariance <span class="mono">ρ={rho.toFixed(2)}</span>
-                              </>
-                            ) : null;
-                          })()}
-                          ).
-                        </p>
-                      </div>
-                    )}
-                  </Show>
-                </div>
               </Plate>
 
               <Show when={selectedRecord()}>
@@ -449,8 +332,7 @@ export default function FrontierPage() {
                     ? '#03'
                     : '#02'
                 }
-                title={`The ${activeFrontier().length} top trade-off rulesets (${boardLabel()})`}
-                caption="Best balance of AI playability and player appeal · click any row to inspect details"
+                title="Top Trade-Off Rulesets"
               />
               <TableScroll>
                 <DataTable interactive>
@@ -588,8 +470,7 @@ export default function FrontierPage() {
                     ? '#04'
                     : '#03'
                 }
-                title="Sample-size adjustment separates sturdy 180-game winners from lucky spikes"
-                caption="Top local peaks (beating every tested single-rule swap on adjusted AI score)"
+                title="Local Peaks (Raw vs. Adjusted AI)"
               />
               <ShrinkageDumbbell
                 peaks={d().peaks}
@@ -606,7 +487,7 @@ export default function FrontierPage() {
               cqrSummary={d().cqrCalibrationSummary}
               studies={d().rulesCalibration}
             />
-          </div>
+          </PageShell>
         );
       }}
     </Show>
