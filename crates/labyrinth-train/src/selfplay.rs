@@ -294,47 +294,73 @@ pub fn sample_generalist_game_spec(
         };
     }
 
-    // Wide rule-aware target points covering the full [10..40] Sweep Designer manifold:
-    // Fast rules (Choice / PlayThenMove + 0 mismatch) span up to 38 on 2P and 32 on 3P;
-    // slower rules (MoveThenPlay / -1 mismatch) span cleanly up to 36 on 2P and 30 on 3P so
-    // high-target 2P/3P Explorer queries (T=30..38) always have direct in-distribution support.
-    let target_points = if matches!(
+    // Wide rule-aware target points covering the full [10..40] Sweep Designer manifold while
+    // respecting the physical single-deck supply ceiling under `SuddenDeathOnly` (`no-reshuffle-sd`).
+    // Uncapped targets under `no-reshuffle-sd` trigger ~45% forced Sudden Death (~24% overall SD),
+    // which collapses value spread `|V|` and degrades OOS Brier; capping `SuddenDeathOnly` targets
+    // to achievable single-deck scores keeps SD ~5-8% while preserving full 2P T=31..38 support on Reshuffle!
+    let is_fast_turn = matches!(
         ruleset.turn_order_mode,
         TurnOrderMode::ChoicePerTurn | TurnOrderMode::PlayThenMove
-    ) && ruleset.mismatch_points == 0
-    {
-        let (lo, hi): (i16, i16) = match player_count {
-            2 => (20, 38),
-            3 => (16, 32),
-            4 => (14, 28),
+    );
+    let is_fast_scoring = is_fast_turn && ruleset.mismatch_points == 0;
+    let is_sd_only = ruleset.deck_exhaustion_mode == DeckExhaustionMode::SuddenDeathOnly;
+
+    let (lo, hi): (i16, i16) = if is_sd_only {
+        if is_fast_scoring {
+            match player_count {
+                2 => (14, 26),
+                3 => (12, 22),
+                4 => (11, 19),
+                5 => (10, 17),
+                _ => (10, 16),
+            }
+        } else if is_fast_turn {
+            match player_count {
+                2 => (12, 22),
+                3 => (11, 19),
+                4 => (10, 16),
+                5 => (10, 15),
+                _ => (10, 14),
+            }
+        } else {
+            match player_count {
+                2 => (10, 18),
+                3 => (10, 16),
+                4 => (10, 14),
+                5 => (10, 13),
+                _ => (10, 12),
+            }
+        }
+    } else if is_fast_scoring {
+        match player_count {
+            2 => (22, 38),
+            3 => (18, 33),
+            4 => (15, 28),
             5 => (13, 25),
-            _ => (12, 23),
-        };
-        let span = (hi - lo + 1) as f64;
-        (lo + (draw() * span).floor() as i16).clamp(10, 40)
+            _ => (12, 22),
+        }
+    } else if is_fast_turn {
+        // Choice / PlayThenMove with -1 mismatch on Reshuffle still reaches T=30..36 cleanly on 2P
+        match player_count {
+            2 => (18, 36),
+            3 => (14, 29),
+            4 => (12, 24),
+            5 => (11, 21),
+            _ => (10, 19),
+        }
     } else {
-        let base_t = v7_target_points(
-            player_count,
-            ruleset.turn_order_mode,
-            ruleset.mismatch_points,
-            ruleset.dead_end_penalty,
-            ruleset.void_points,
-        );
-        let lo = match player_count {
-            2 => (base_t + 2).max(14),
-            3 => (base_t + 1).max(12),
-            _ => (base_t - 1).max(10),
-        };
-        let hi = match player_count {
-            2 => (base_t + 22).min(38),
-            3 => (base_t + 17).min(32),
-            4 => (base_t + 13).min(27),
-            5 => (base_t + 11).min(24),
-            _ => (base_t + 9).min(22),
-        };
-        let span = (hi - lo + 1).max(1) as f64;
-        (lo + (draw() * span).floor() as i16).clamp(10, 40)
+        // MoveThenPlay on Reshuffle
+        match player_count {
+            2 => (16, 32),
+            3 => (12, 25),
+            4 => (11, 21),
+            5 => (10, 18),
+            _ => (10, 16),
+        }
     };
+    let span = (hi - lo + 1).max(1) as f64;
+    let target_points = (lo + (draw() * span).floor() as i16).clamp(10, 40);
 
     GameSpec {
         seed,
@@ -1348,7 +1374,8 @@ mod tests {
         assert!((3000..=3650).contains(&fresh_hex_hits), "fresh_hex: {fresh_hex_hits}");
         assert!(goal_swap_hits >= 650, "goal_swap under-sampled: {goal_swap_hits}");
         assert!((2250..=2750).contains(&no_reshuffle_hits), "no_reshuffle: {no_reshuffle_hits}");
-        assert!(col5_high >= 40, "Encoder col 5 (target > 30) under-represented: {col5_high}");
+        // SuddenDeathOnly (50% of games) is capped at <=26 by single-deck supply; Reshuffle 2P/3P carries T=31..38
+        assert!(col5_high >= 20, "Encoder col 5 (target > 30) under-represented: {col5_high}");
         assert!(col51_self_or_perim >= 60, "Encoder col 51 (SelfOrPerimeter) under-represented: {col51_self_or_perim}");
 
         let target_ladder = [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)];
