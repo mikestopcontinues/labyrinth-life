@@ -10,17 +10,44 @@ export interface GridProps {
   children: JSX.Element;
 }
 
+const GRID_GAP_CLASS: Record<'sm' | 'md' | 'lg', string | undefined> = {
+  sm: styles.gridGapSm,
+  md: undefined,
+  lg: styles.gridGapLg,
+};
+
+const GRID_COLS_CLASS: Record<2 | 3 | 4, string | undefined> = {
+  2: styles.cols2,
+  3: styles.cols3,
+  4: styles.cols4,
+};
+
+const STACK_GAP_CLASS: Record<'xs' | 'sm' | 'md' | 'lg', string | undefined> = {
+  xs: styles.stackXs,
+  sm: styles.stackSm,
+  md: styles.stackMd,
+  lg: styles.stackLg,
+};
+
+const CLUSTER_GAP_CLASS: Record<'xs' | 'sm' | 'md', string | undefined> = {
+  xs: styles.clusterXs,
+  sm: undefined,
+  md: styles.clusterMd,
+};
+
+const CLUSTER_JUSTIFY_CLASS: Record<'start' | 'between' | 'end', string | undefined> = {
+  start: undefined,
+  between: styles.justifyBetween,
+  end: styles.justifyEnd,
+};
+
 export function Grid(props: GridProps) {
-  const cols = () => props.columns ?? 2;
   return (
     <div
       class={cx(
         styles.grid,
-        props.gap === 'sm' && styles.gridGapSm,
-        props.gap === 'lg' && styles.gridGapLg,
-        cols() === 2 && styles.cols2,
-        cols() === 3 && styles.cols3,
-        cols() === 4 && styles.cols4,
+        GRID_GAP_CLASS[props.gap ?? 'md'],
+        GRID_COLS_CLASS[props.columns ?? 2],
         props.align === 'start' && styles.alignStart,
         props.class,
       )}
@@ -38,16 +65,7 @@ export interface StackProps {
 
 export function Stack(props: StackProps) {
   return (
-    <div
-      class={cx(
-        styles.stack,
-        props.gap === 'xs' && styles.stackXs,
-        props.gap === 'sm' && styles.stackSm,
-        props.gap === 'md' && styles.stackMd,
-        props.gap === 'lg' && styles.stackLg,
-        props.class,
-      )}
-    >
+    <div class={cx(styles.stack, props.gap && STACK_GAP_CLASS[props.gap], props.class)}>
       {props.children}
     </div>
   );
@@ -65,10 +83,8 @@ export function Cluster(props: ClusterProps) {
     <div
       class={cx(
         styles.cluster,
-        props.gap === 'xs' && styles.clusterXs,
-        props.gap === 'md' && styles.clusterMd,
-        props.justify === 'between' && styles.justifyBetween,
-        props.justify === 'end' && styles.justifyEnd,
+        CLUSTER_GAP_CLASS[props.gap ?? 'sm'],
+        CLUSTER_JUSTIFY_CLASS[props.justify ?? 'start'],
         props.class,
       )}
     >

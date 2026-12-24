@@ -23,7 +23,7 @@ import {
   type SweepConfig,
 } from '~/lib/domain/sweep';
 import { saveSweepConfig } from '~/lib/server/rpc';
-import { Badge, Button, Plate, PowerSwatch } from '~/ui';
+import { Badge, type BadgeTone, Button, Plate, PowerSwatch } from '~/ui';
 import styles from './SweepPage.module.css';
 
 const AXIS_GROUPS: readonly {
@@ -93,12 +93,14 @@ export default function SweepPage() {
 
   const syncBadge = createMemo<{
     tone: 'live' | 'pending' | 'dirty' | 'idle' | 'error';
+    badgeTone: BadgeTone;
     label: string;
     detail: string;
   }>(() => {
     if (isDirty()) {
       return {
         tone: 'dirty',
+        badgeTone: 'caution',
         label: 'Unsaved edits',
         detail: 'Click Save & Apply to send this grid to the GPU daemon.',
       };
@@ -107,6 +109,7 @@ export default function SweepPage() {
     if (!st) {
       return {
         tone: 'idle',
+        badgeTone: 'neutral',
         label: 'Config saved',
         detail: 'Waiting for GPU daemon telemetry (sweep-status.json).',
       };
@@ -114,6 +117,7 @@ export default function SweepPage() {
     if (st.status === 'error') {
       return {
         tone: 'error',
+        badgeTone: 'caution',
         label: 'Daemon error',
         detail: st.warning ?? st.lastBatchSummary,
       };
@@ -127,14 +131,27 @@ export default function SweepPage() {
     if (!isApplied) {
       return {
         tone: 'pending',
+        badgeTone: 'caution',
         label: 'Pending next batch (~3–6m)',
         detail: `Saved config will hot-reload automatically at the end of batch #${st.iteration}.`,
       };
     }
     return {
       tone: 'live',
+      badgeTone: 'accent',
       label: st.status === 'running' ? 'Live on GPU' : `GPU ${st.status}`,
       detail: st.lastBatchSummary,
+    };
+  });
+
+  const gridDeltaBadge = createMemo<{ tone: BadgeTone; label: string } | null>(() => {
+    const delta = gridDelta();
+    const running = runningGridSize();
+    if (delta === null || running === null) return null;
+    if (delta === 0) return { tone: 'neutral', label: 'Matches GPU' };
+    return {
+      tone: delta > 0 ? 'caution' : 'accent',
+      label: `${delta > 0 ? '+' : '−'}${Math.abs(delta).toLocaleString()} vs GPU (${running.toLocaleString()})`,
     };
   });
 
@@ -304,18 +321,7 @@ export default function SweepPage() {
       <header class={styles.pageHead}>
         <div class={styles.headLeft}>
           <h1 class={styles.pageTitle}>Sweep Designer</h1>
-          <Badge
-            tone={
-              syncBadge().tone === 'live'
-                ? 'accent'
-                : syncBadge().tone === 'pending' ||
-                    syncBadge().tone === 'dirty' ||
-                    syncBadge().tone === 'error'
-                  ? 'caution'
-                  : 'neutral'
-            }
-            title={syncBadge().detail}
-          >
+          <Badge tone={syncBadge().badgeTone} title={syncBadge().detail}>
             {syncBadge().label}
           </Badge>
         </div>
@@ -330,14 +336,8 @@ export default function SweepPage() {
               <span class={styles.subCount}>
                 rulesets · {stats().totalCells.toLocaleString()} player-count cells
               </span>
-              <Show when={gridDelta() !== null}>
-                <Badge
-                  tone={gridDelta() === 0 ? 'neutral' : gridDelta()! > 0 ? 'caution' : 'accent'}
-                >
-                  {gridDelta() === 0
-                    ? 'Matches GPU'
-                    : `${gridDelta()! > 0 ? '+' : '−'}${Math.abs(gridDelta()!).toLocaleString()} vs GPU (${runningGridSize()!.toLocaleString()})`}
-                </Badge>
+              <Show when={gridDeltaBadge()}>
+                {(badge) => <Badge tone={badge().tone}>{badge().label}</Badge>}
               </Show>
             </div>
           </div>

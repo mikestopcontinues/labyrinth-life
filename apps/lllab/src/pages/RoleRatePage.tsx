@@ -26,6 +26,7 @@ import {
 } from '~/lib/domain/humanRoleRater';
 import { recordHumanRoleRating } from '~/lib/server/rpc';
 import { paths } from '~/router';
+import { Button, EmptyState, LinkButton, PageHeader, PageShell, Plate } from '~/ui';
 import styles from './RoleRatePage.module.css';
 
 const STORAGE_KEY = 'lllab-role-rater-state-v1';
@@ -383,24 +384,23 @@ export default function RoleRatePage() {
   }
 
   return (
-    <div class={styles.page}>
-      <header class={styles.pageHead}>
-        <div class={styles.headLeft}>
-          <h1 class={styles.pageTitle}>Role Rater</h1>
-        </div>
+    <PageShell>
+      <PageHeader
+        title="Role Rater"
+        actions={
+          <>
+            <Show when={pendingWrites() > 0}>
+              <span class={`mono ${styles.saveBadge}`}>Saving…</span>
+            </Show>
+            <LinkButton href={paths.roles.insights()}>
+              <BarChart3 size={13} strokeWidth={1.8} />
+              <span>Rater Insights ({summary().distinctRatersCount})</span>
+            </LinkButton>
+          </>
+        }
+      />
 
-        <div class={styles.headRight}>
-          <Show when={pendingWrites() > 0}>
-            <span class={`mono ${styles.saveBadge}`}>Saving…</span>
-          </Show>
-          <a href={paths.roles.insights()} class="btn">
-            <BarChart3 size={13} strokeWidth={1.8} />
-            <span>Rater Insights ({summary().distinctRatersCount})</span>
-          </a>
-        </div>
-      </header>
-
-      <section class={`plate ${styles.raterBar}`} aria-label="Rater identity and roster">
+      <Plate class={styles.raterBar} aria-label="Rater identity and roster">
         <div class={styles.nameFieldWrap}>
           <label for="human-rater-name" class={styles.nameLabel}>
             Rater name
@@ -453,33 +453,35 @@ export default function RoleRatePage() {
             <span>New person</span>
           </button>
         </div>
-      </section>
+      </Plate>
 
       <Show when={saveError()}>
         {(err) => (
-          <div class={`plate ${styles.errorBanner}`} role="alert">
+          <Plate variant="danger" class={styles.errorBanner} role="alert">
             <span>Could not save rating: {err()}</span>
-          </div>
+          </Plate>
         )}
       </Show>
 
       <Show
         when={pool()}
         fallback={
-          <section class={`plate ${styles.emptyPlate}`}>
-            <h2>Calibration pool not found</h2>
-            <p class="prose-muted">
-              Expected <code>audience/human-role-calibration-pool.json</code> in{' '}
-              <code>lllab-data/</code>.
-            </p>
-          </section>
+          <EmptyState
+            title="Calibration pool not found"
+            description={
+              <>
+                Expected <code>audience/human-role-calibration-pool.json</code> in{' '}
+                <code>lllab-data/</code>.
+              </>
+            }
+          />
         }
       >
         <Show
           when={!isSessionComplete() && currentRole()}
           fallback={
             <div class={styles.completeStack}>
-              <section class={`plate ${styles.completeCard}`}>
+              <Plate class={styles.completeCard}>
                 <div class={styles.completeBadge}>
                   <Check size={16} strokeWidth={2.2} />
                   <span>
@@ -513,146 +515,140 @@ export default function RoleRatePage() {
                 </p>
                 <div class={styles.completeActions}>
                   <Show when={remainingUnratedForActive() > 0}>
-                    <button type="button" class="btn btn-active" onClick={handleDealSkippedRoles}>
+                    <Button variant="primary" onClick={handleDealSkippedRoles}>
                       <ArrowRight size={14} strokeWidth={2} />
                       <span>
                         Rate {remainingUnratedForActive()} skipped role
                         {remainingUnratedForActive() === 1 ? '' : 's'}
                       </span>
-                    </button>
+                    </Button>
                   </Show>
-                  <button type="button" class="btn" onClick={handleNewPerson}>
+                  <Button onClick={handleNewPerson}>
                     <UserPlus size={14} strokeWidth={1.9} />
                     <span>Hand off to next person</span>
-                  </button>
-                  <a href={paths.roles.insights()} class="btn">
+                  </Button>
+                  <LinkButton href={paths.roles.insights()}>
                     <BarChart3 size={14} strokeWidth={1.9} />
                     <span>View Rater Insights</span>
-                  </a>
+                  </LinkButton>
                   <Show when={(session()?.roles.length ?? 0) > 0 && cursor() > 0}>
-                    <button type="button" class="btn" onClick={stepBack}>
+                    <Button onClick={stepBack}>
                       <ArrowLeft size={14} strokeWidth={1.9} />
                       <span>Review last card</span>
-                    </button>
+                    </Button>
                   </Show>
                 </div>
-              </section>
+              </Plate>
             </div>
           }
         >
           {(role) => (
-            <section
-              ref={(el) => {
-                stageEl = el;
-              }}
-              tabindex={-1}
-              class={`plate ${styles.stage}`}
-              aria-label="Blind role rating stage"
-            >
-              <div class={styles.stageTop}>
-                <div class={styles.progressMeta}>
-                  <span class={`mono ${styles.progressCount}`}>
-                    Card {cardIndex()} of {totalInBurst()}
-                  </span>
-                  <span class={styles.blindPill}>
-                    <Sparkles size={11} strokeWidth={2} />
-                    <span>Blind rating</span>
-                  </span>
-                </div>
-                <span class={`mono ${styles.poolMeta}`}>
-                  <Show
-                    when={raterName().trim()}
-                    fallback={<span>Enter name to save ratings</span>}
-                  >
-                    <span>
-                      {raterName().trim()}: {ratingsByActiveRater().size}/{poolRoles().length} pool
+            <Plate class={styles.stage} aria-label="Blind role rating stage">
+              <div
+                ref={(el) => {
+                  stageEl = el;
+                }}
+                tabindex={-1}
+              >
+                <div class={styles.stageTop}>
+                  <div class={styles.progressMeta}>
+                    <span class={`mono ${styles.progressCount}`}>
+                      Card {cardIndex()} of {totalInBurst()}
                     </span>
-                  </Show>
-                </span>
-              </div>
-
-              <div class={styles.progressTrack} aria-hidden="true">
-                <div class={styles.progressFill} style={{ width: `${progressPct()}%` }} />
-              </div>
-
-              <div class={styles.cardStage}>
-                <CardSvg
-                  roleText={role().printName}
-                  powers={role().powers}
-                  clipId={`rate-${role().cardId}-${cursor()}`}
-                  class={styles.cardSvg}
-                  ariaLabel={`Role card: ${role().flatName}`}
-                />
-              </div>
-
-              <div class={styles.ratingRow} role="group" aria-label="Rate this role from 1 to 5">
-                <For each={RATING_SCALE_OPTIONS}>
-                  {(opt) => {
-                    const isSelected = () => currentExistingRating() === opt.value;
-                    const isFlashed = () => flashedRating() === opt.value;
-                    return (
-                      <button
-                        type="button"
-                        class={cx(
-                          styles.rateBtn,
-                          styles[`rate${opt.value}` as keyof typeof styles],
-                          isSelected() && styles.rateBtnSelected,
-                          isFlashed() && styles.rateBtnFlash,
-                        )}
-                        aria-pressed={isSelected() ? 'true' : 'false'}
-                        onClick={() => submitRating(opt.value)}
-                      >
-                        <kbd class={styles.keycap}>{opt.keycap}</kbd>
-                        <span class={styles.rateLabel}>{opt.label}</span>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-
-              <div class={styles.stageFoot}>
-                <button
-                  type="button"
-                  class="btn"
-                  disabled={cursor() === 0}
-                  onClick={stepBack}
-                  title="Step back and revise (Backspace or Left Arrow)"
-                >
-                  <ArrowLeft size={13} strokeWidth={1.8} />
-                  <span>Back</span>
-                  <kbd class={styles.miniKbd}>←</kbd>
-                </button>
-
-                <div class={styles.shortcutsHint}>
-                  <span>
-                    <kbd class={styles.miniKbd}>1</kbd>–<kbd class={styles.miniKbd}>5</kbd> rate
-                    &amp; advance
-                  </span>
-                  <span>·</span>
-                  <span>
-                    <kbd class={styles.miniKbd}>Backspace</kbd> revise
-                  </span>
-                  <span>·</span>
-                  <span>
-                    <kbd class={styles.miniKbd}>0</kbd> / <kbd class={styles.miniKbd}>→</kbd> skip
+                    <span class={styles.blindPill}>
+                      <Sparkles size={11} strokeWidth={2} />
+                      <span>Blind rating</span>
+                    </span>
+                  </div>
+                  <span class={`mono ${styles.poolMeta}`}>
+                    <Show
+                      when={raterName().trim()}
+                      fallback={<span>Enter name to save ratings</span>}
+                    >
+                      <span>
+                        {raterName().trim()}: {ratingsByActiveRater().size}/{poolRoles().length}{' '}
+                        pool
+                      </span>
+                    </Show>
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  class="btn"
-                  onClick={stepSkip}
-                  title="Skip without rating (0 or Right Arrow)"
-                >
-                  <span>Skip</span>
-                  <kbd class={styles.miniKbd}>→</kbd>
-                  <ArrowRight size={13} strokeWidth={1.8} />
-                </button>
+                <div class={styles.progressTrack} aria-hidden="true">
+                  <div class={styles.progressFill} style={{ width: `${progressPct()}%` }} />
+                </div>
+
+                <div class={styles.cardStage}>
+                  <CardSvg
+                    roleText={role().printName}
+                    powers={role().powers}
+                    clipId={`rate-${role().cardId}-${cursor()}`}
+                    class={styles.cardSvg}
+                    ariaLabel={`Role card: ${role().flatName}`}
+                  />
+                </div>
+
+                <div class={styles.ratingRow} role="group" aria-label="Rate this role from 1 to 5">
+                  <For each={RATING_SCALE_OPTIONS}>
+                    {(opt) => {
+                      const isSelected = () => currentExistingRating() === opt.value;
+                      const isFlashed = () => flashedRating() === opt.value;
+                      return (
+                        <button
+                          type="button"
+                          class={cx(
+                            styles.rateBtn,
+                            styles[`rate${opt.value}` as keyof typeof styles],
+                            isSelected() && styles.rateBtnSelected,
+                            isFlashed() && styles.rateBtnFlash,
+                          )}
+                          aria-pressed={isSelected() ? 'true' : 'false'}
+                          onClick={() => submitRating(opt.value)}
+                        >
+                          <kbd class={styles.keycap}>{opt.keycap}</kbd>
+                          <span class={styles.rateLabel}>{opt.label}</span>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+
+                <div class={styles.stageFoot}>
+                  <Button
+                    disabled={cursor() === 0}
+                    onClick={stepBack}
+                    title="Step back and revise (Backspace or Left Arrow)"
+                  >
+                    <ArrowLeft size={13} strokeWidth={1.8} />
+                    <span>Back</span>
+                    <kbd class={styles.miniKbd}>←</kbd>
+                  </Button>
+
+                  <div class={styles.shortcutsHint}>
+                    <span>
+                      <kbd class={styles.miniKbd}>1</kbd>–<kbd class={styles.miniKbd}>5</kbd> rate
+                      &amp; advance
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <kbd class={styles.miniKbd}>Backspace</kbd> revise
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <kbd class={styles.miniKbd}>0</kbd> / <kbd class={styles.miniKbd}>→</kbd> skip
+                    </span>
+                  </div>
+
+                  <Button onClick={stepSkip} title="Skip without rating (0 or Right Arrow)">
+                    <span>Skip</span>
+                    <kbd class={styles.miniKbd}>→</kbd>
+                    <ArrowRight size={13} strokeWidth={1.8} />
+                  </Button>
+                </div>
               </div>
-            </section>
+            </Plate>
           )}
         </Show>
       </Show>
-    </div>
+    </PageShell>
   );
 }

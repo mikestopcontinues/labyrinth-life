@@ -1,6 +1,14 @@
 import { For, Show } from 'solid-js';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import {
+  DataTable,
+  MetricGrid,
+  MetricTile,
+  Plate,
+  PlateBody,
+  PlateHeader,
+  TableScroll,
+} from '~/ui';
 import styles from './IconReadabilityStudies.module.css';
 
 interface CvdAuditRow {
@@ -61,46 +69,40 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
 
   return (
     <Show when={props.iconAudit || props.legibilityAudit}>
-      <section class="plate">
+      <Plate>
         <PlateHeader
           number={props.plateNumber ?? '#03'}
           title="Table Ergonomics, Color-Vision & Silhouette Orthogonality"
           caption="Physical legibility on 88.9mm hex cards and shape separation for color-blind players"
         />
 
-        <div class={styles.body}>
-          <div class={styles.kpiRow}>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Min WCAG Black Contrast</span>
-              <strong class="mono">
-                {minWcag() !== null ? `${minWcag()!.toFixed(2)}:1` : '—'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>AAA ≥ 7:1 · {srgbClipped()} sRGB clips</span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">4–6P Red-Green CVD Risk</span>
-              <strong class="mono">
-                {cvdTableIncidence() !== null ? `${cvdTableIncidence()!.toFixed(1)}%` : '—'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>of tables have ≥1 CVD player</span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Max CVD-Pair Shape IoU</span>
-              <strong class="mono">{maxCvdIou() !== null ? maxCvdIou()!.toFixed(2) : '—'}</strong>
-              <span class={`${styles.kpiSub} mono`}>
-                overall max {maxAnyIou() !== null ? maxAnyIou()!.toFixed(2) : '—'} across 0°–300°
-              </span>
-            </div>
-            <div class={styles.kpi}>
-              <span class="eyebrow">Seated Type Arcminutes</span>
-              <strong class="mono">
-                {titleArcmin() !== null && roleArcmin() !== null
+        <PlateBody>
+          <MetricGrid columns={4}>
+            <MetricTile
+              label="Min WCAG Black Contrast"
+              value={minWcag() !== null ? `${minWcag()!.toFixed(2)}:1` : '—'}
+              note={`AAA ≥ 7:1 · ${srgbClipped()} sRGB clips`}
+            />
+            <MetricTile
+              label="4–6P Red-Green CVD Risk"
+              value={cvdTableIncidence() !== null ? `${cvdTableIncidence()!.toFixed(1)}%` : '—'}
+              note="of tables have ≥1 CVD player"
+            />
+            <MetricTile
+              label="Max CVD-Pair Shape IoU"
+              value={maxCvdIou() !== null ? maxCvdIou()!.toFixed(2) : '—'}
+              note={`overall max ${maxAnyIou() !== null ? maxAnyIou()!.toFixed(2) : '—'} across 0°–300°`}
+            />
+            <MetricTile
+              label="Seated Type Arcminutes"
+              value={
+                titleArcmin() !== null && roleArcmin() !== null
                   ? `${titleArcmin()!.toFixed(1)}′ / ${roleArcmin()!.toFixed(1)}′`
-                  : '—'}
-              </strong>
-              <span class={`${styles.kpiSub} mono`}>power title / role x-height at 45° tilt</span>
-            </div>
-          </div>
+                  : '—'
+              }
+              note="power title / role x-height at 45° tilt"
+            />
+          </MetricGrid>
 
           <div class={styles.splitGrid}>
             <Show when={cvdAudits().length > 0}>
@@ -108,8 +110,8 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
                 <span class="eyebrow">
                   OKLCH Palette Separation (ΔE2000 across 120 color pairs)
                 </span>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Vision Mode</th>
@@ -130,16 +132,16 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </div>
             </Show>
 
             <Show when={cvdPairs().length > 0 || closestPairs().length > 0}>
               <div class={styles.subTable}>
                 <span class="eyebrow">Highest Rotational Shape Overlap (Red-Green CVD Pairs)</span>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Power Pair</th>
@@ -160,8 +162,8 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </div>
             </Show>
           </div>
@@ -171,8 +173,8 @@ export function IconReadabilityStudies(props: IconReadabilityStudiesProps) {
             Card_K · micro-rounded corners won 66.7% blind share holding icons constant · optically
             balanced strokes outperformed raw vector weights across all 16 powers.
           </p>
-        </div>
-      </section>
+        </PlateBody>
+      </Plate>
     </Show>
   );
 }

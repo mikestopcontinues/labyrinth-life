@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { isRecord, parseRecordArray } from '~/lib/domain/narrow';
+import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
 import styles from './RoleCalibrationStudies.module.css';
 
 interface FatigueRegimeRow {
@@ -165,7 +165,7 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
 
   return (
     <Show when={hasAny()}>
-      <section class="plate">
+      <Plate>
         <PlateHeader
           title="Role Calibration, External Deck Backtest & 5-Game Replay Studies"
           caption="Empirical validation across 20 published BGG card games, 5-game replay campaigns, Plackett-Luce tournaments, and 7-tone CRN spreads"
@@ -187,8 +187,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                 </span>
               </div>
 
-              <div class={styles.tblScroll}>
-                <table class="ledger">
+              <TableScroll>
+                <DataTable>
                   <thead>
                     <tr>
                       <th>LOGO Model</th>
@@ -217,8 +217,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                       )}
                     </For>
                   </tbody>
-                </table>
-              </div>
+                </DataTable>
+              </TableScroll>
 
               <Show when={partialCorrs().fullObj !== null}>
                 <p class={`${styles.studyNote} mono`}>
@@ -236,10 +236,10 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                 <div class={styles.miniChips}>
                   <For each={samplePublishedGames()}>
                     {(g) => (
-                      <span class="mark-tag mono">
+                      <Badge>
                         {g.name}: {g.actualBayesBgg10.toFixed(2)} (pred{' '}
                         {g.fullObjLogoPred.toFixed(2)})
-                      </span>
+                      </Badge>
                     )}
                   </For>
                 </div>
@@ -257,8 +257,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                 </span>
               </div>
 
-              <div class={styles.tblScroll}>
-                <table class="ledger">
+              <TableScroll>
+                <DataTable>
                   <thead>
                     <tr>
                       <th>Deck Regime</th>
@@ -299,8 +299,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                       )}
                     </For>
                   </tbody>
-                </table>
-              </div>
+                </DataTable>
+              </TableScroll>
             </article>
           </Show>
 
@@ -315,8 +315,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
               </div>
 
               <Show when={criticLiftRows().length > 0}>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Critic</th>
@@ -345,13 +345,13 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </Show>
 
               <Show when={locoRows().length > 0}>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>LOCO Ranker</th>
@@ -384,8 +384,8 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </Show>
             </article>
           </Show>
@@ -409,27 +409,27 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
               <Show when={sycophancy()}>
                 {(syc) => (
                   <div class={styles.controlStrip}>
-                    <span class="mark-tag mark-tag-select mono">
+                    <Badge tone="accent">
                       Positive Control {asNum(syc().positiveControlTableBgg10)?.toFixed(2) ?? '—'}
-                    </span>
-                    <span class="mark-tag mark-tag-caution mono">
+                    </Badge>
+                    <Badge tone="caution">
                       Weak Placeholders{' '}
                       {asNum(syc().negWeakPlaceholdersTableBgg10)?.toFixed(2) ?? '—'}
-                    </span>
-                    <span class="mark-tag mark-tag-caution mono">
+                    </Badge>
+                    <Badge tone="caution">
                       Low-Agency Oddities{' '}
                       {asNum(syc().negLowAgencyOddityFloodTableBgg10)?.toFixed(2) ?? '—'}
-                    </span>
-                    <span class="mark-tag mark-tag-caution mono">
+                    </Badge>
+                    <Badge tone="caution">
                       CAH Shock {asNum(syc().negCahShockMonocultureTableBgg10)?.toFixed(2) ?? '—'}
-                    </span>
+                    </Badge>
                   </div>
                 )}
               </Show>
 
               <Show when={doseRows().length > 0}>
-                <div class={styles.tblScroll}>
-                  <table class="ledger">
+                <TableScroll>
+                  <DataTable>
                     <thead>
                       <tr>
                         <th>Sly &amp; Mischievous CRN Dose</th>
@@ -450,13 +450,13 @@ export function RoleCalibrationStudies(props: RoleCalibrationStudiesProps) {
                         )}
                       </For>
                     </tbody>
-                  </table>
-                </div>
+                  </DataTable>
+                </TableScroll>
               </Show>
             </article>
           </Show>
         </div>
-      </section>
+      </Plate>
     </Show>
   );
 }

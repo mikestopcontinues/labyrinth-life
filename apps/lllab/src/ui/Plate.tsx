@@ -14,18 +14,19 @@ export interface PlateProps {
   children: JSX.Element;
 }
 
+const VARIANT_CLASS: Record<PlateVariant, string | undefined> = {
+  default: undefined,
+  soft: styles.soft,
+  danger: styles.danger,
+};
+
 export function Plate(props: PlateProps) {
   return (
     <section
       id={props.id}
       role={props.role}
       aria-label={props['aria-label']}
-      class={cx(
-        styles.plate,
-        props.variant === 'soft' && styles.soft,
-        props.variant === 'danger' && styles.danger,
-        props.class,
-      )}
+      class={cx(styles.plate, VARIANT_CLASS[props.variant ?? 'default'], props.class)}
     >
       {props.children}
     </section>

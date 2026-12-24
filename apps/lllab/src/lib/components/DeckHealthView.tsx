@@ -14,6 +14,7 @@ import {
 
 export type { CategoryCredibleBand };
 import { POWER_HUES } from '~/lib/domain/ruleset';
+import { Badge, DataTable, Plate, PowerSwatch, TableScroll } from '~/ui';
 import styles from './DeckHealthView.module.css';
 
 export interface DeckHealthBreakdown {
@@ -145,7 +146,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
   return (
     <section class={styles.stack}>
       <Show when={before() && after()}>
-        <section class={`plate ${styles.heroPlate}`} aria-label="Overall deck health summary">
+        <Plate class={styles.heroPlate} aria-label="Overall deck health summary">
           <div class={styles.kpiGrid}>
             <div class={styles.kpi}>
               <span class={styles.kpiLabel}>Overall Deck Score</span>
@@ -222,11 +223,11 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               </For>
             </div>
           </Show>
-        </section>
+        </Plate>
       </Show>
 
       <Show when={dimensions().length > 0}>
-        <section class={`plate ${styles.sectionPlate}`}>
+        <Plate class={styles.sectionPlate}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
               <h2 class={styles.secTitle}>#01 · Deck Variety Mix Across 5 Dimensions</h2>
@@ -304,14 +305,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                         <h3 class={styles.mixTitle}>{meta.title}</h3>
                         <p class={styles.mixDesc}>{meta.subtitle}</p>
                       </div>
-                      <span
-                        class={cx(
-                          'mark-tag',
-                          status().good ? 'mark-tag-select' : 'mark-tag-caution',
-                        )}
-                      >
-                        {status().label}
-                      </span>
+                      <Badge tone={status().good ? 'accent' : 'caution'}>{status().label}</Badge>
                     </div>
 
                     <div class={cx(styles.barList, isWide && styles.barListWide)}>
@@ -414,11 +408,11 @@ export function DeckHealthView(props: DeckHealthViewProps) {
               }}
             </For>
           </div>
-        </section>
+        </Plate>
       </Show>
 
       <Show when={bottom15().length > 0}>
-        <section class={`plate ${styles.sectionPlate}`}>
+        <Plate class={styles.sectionPlate}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
               <h2 class={styles.secTitle}>#02 · Weakest 15 Cards to Upgrade Next</h2>
@@ -429,8 +423,8 @@ export function DeckHealthView(props: DeckHealthViewProps) {
             </div>
           </div>
 
-          <div class={styles.tblScroll}>
-            <table class="ledger">
+          <TableScroll>
+            <DataTable interactive>
               <thead>
                 <tr>
                   <th class="num">#</th>
@@ -459,10 +453,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                             <For each={row().powers}>
                               {(p) => (
                                 <span class={styles.powCell}>
-                                  <i
-                                    class="power-swatch"
-                                    style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                  />
+                                  <PowerSwatch color={POWER_HUES[p] ?? '#ccc'} />
                                   <span class="mono">{p}</span>
                                 </span>
                               )}
@@ -495,13 +486,13 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                   }}
                 </For>
               </tbody>
-            </table>
-          </div>
-        </section>
+            </DataTable>
+          </TableScroll>
+        </Plate>
       </Show>
 
       <Show when={nonHumans().length > 0}>
-        <section class={`plate ${styles.sectionPlate}`}>
+        <Plate class={styles.sectionPlate}>
           <div class={styles.secHead}>
             <div class={styles.secHeadText}>
               <h2 class={styles.secTitle}>#03 · Oddities ({nonHumans().length} of 120)</h2>
@@ -512,8 +503,8 @@ export function DeckHealthView(props: DeckHealthViewProps) {
             </div>
           </div>
 
-          <div class={styles.tblScroll}>
-            <table class="ledger">
+          <TableScroll>
+            <DataTable interactive>
               <thead>
                 <tr>
                   <th>Role</th>
@@ -543,10 +534,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                           <For each={nh().powers}>
                             {(p) => (
                               <span class={styles.powCell}>
-                                <i
-                                  class="power-swatch"
-                                  style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                />
+                                <PowerSwatch color={POWER_HUES[p] ?? '#ccc'} />
                                 <span class="mono">{p}</span>
                               </span>
                             )}
@@ -562,9 +550,9 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                   )}
                 </For>
               </tbody>
-            </table>
-          </div>
-        </section>
+            </DataTable>
+          </TableScroll>
+        </Plate>
       </Show>
     </section>
   );

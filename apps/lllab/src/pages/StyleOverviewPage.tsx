@@ -12,10 +12,10 @@ import { readStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
 import { IconReadabilityStudies } from '~/lib/components/IconReadabilityStudies';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { parseRecordArray } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
 import { paths } from '~/router';
+import { LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
 import styles from './StyleOverviewPage.module.css';
 
 interface IconCandidate {
@@ -108,18 +108,18 @@ export default function StyleOverviewPage() {
   });
 
   return (
-    <div class={styles.page}>
-      <header class={styles.pageHead}>
-        <h1 class={styles.pageTitle}>Style Overview</h1>
-        <div class={styles.headActions}>
-          <a href={paths.style.icons()} class="btn btn-active">
+    <PageShell>
+      <PageHeader
+        title="Style Overview"
+        actions={
+          <LinkButton href={paths.style.icons()} variant="primary">
             <span>Icon Config</span>
             <ArrowRight size={13} strokeWidth={1.8} />
-          </a>
-        </div>
-      </header>
+          </LinkButton>
+        }
+      />
 
-      <section class="plate">
+      <Plate>
         <PlateHeader number="#01" title="All 16 powers" />
         <div class={styles.powerGrid}>
           <For each={HUE_PAIRED_ORDER}>
@@ -138,9 +138,9 @@ export default function StyleOverviewPage() {
             )}
           </For>
         </div>
-      </section>
+      </Plate>
 
-      <section class="plate">
+      <Plate>
         <PlateHeader number="#02" title="All 16 powers on 8 cards" />
         <div class={styles.spreadGrid}>
           <For each={EIGHT_SHOWCASE_PAIRS}>
@@ -158,13 +158,13 @@ export default function StyleOverviewPage() {
             )}
           </For>
         </div>
-      </section>
+      </Plate>
 
       <IconReadabilityStudies
         plateNumber="#03"
         iconAudit={data().iconStudies.iconAudit}
         legibilityAudit={data().iconStudies.legibilityAudit}
       />
-    </div>
+    </PageShell>
   );
 }

@@ -10,17 +10,27 @@ export interface MetricGridProps {
   children: JSX.Element;
 }
 
+const GRID_COLS_CLASS: Record<2 | 3 | 4 | 'auto', string | undefined> = {
+  2: styles.cols2,
+  3: styles.cols3,
+  4: styles.cols4,
+  auto: styles.colsAuto,
+};
+
+const TILE_TONE_CLASS: Record<MetricTileTone, string | undefined> = {
+  default: undefined,
+  accent: styles.tileAccent,
+  caution: styles.tileCaution,
+  danger: styles.tileDanger,
+};
+
 export function MetricGrid(props: MetricGridProps) {
-  const cols = () => props.columns ?? 'auto';
   return (
     <div
       class={cx(
         styles.grid,
         props.gap === 'sm' && styles.gapSm,
-        cols() === 2 && styles.cols2,
-        cols() === 3 && styles.cols3,
-        cols() === 4 && styles.cols4,
-        cols() === 'auto' && styles.colsAuto,
+        GRID_COLS_CLASS[props.columns ?? 'auto'],
         props.class,
       )}
     >
@@ -44,13 +54,7 @@ export function MetricTile(props: MetricTileProps) {
   return (
     <div
       title={props.title}
-      class={cx(
-        styles.tile,
-        props.tone === 'accent' && styles.tileAccent,
-        props.tone === 'caution' && styles.tileCaution,
-        props.tone === 'danger' && styles.tileDanger,
-        props.class,
-      )}
+      class={cx(styles.tile, TILE_TONE_CLASS[props.tone ?? 'default'], props.class)}
     >
       <span class={styles.label}>{props.label}</span>
       <strong class={styles.value}>{props.value}</strong>

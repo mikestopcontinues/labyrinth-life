@@ -73,7 +73,7 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
   await page.locator('#frontier-board-filter').selectOption('open');
   await expect(page).toHaveURL(/board=open/);
 
-  const rowLinks = page.locator('table.ledger tbody tr a');
+  const rowLinks = page.locator('table tbody tr a');
   await expect(rowLinks.first()).toBeVisible();
   const href = await rowLinks.first().getAttribute('href');
   expect(href).toContain('key=');
@@ -154,7 +154,7 @@ test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser
     }
   });
   const beforeH = await page.evaluate(() => document.body.scrollHeight);
-  const firstNeighborLink = page.locator('table.ledger tbody tr a').first();
+  const firstNeighborLink = page.locator('table tbody tr a').first();
   await expect(firstNeighborLink).toBeVisible();
   await firstNeighborLink.click();
   await page.waitForTimeout(80);

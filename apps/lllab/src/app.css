@@ -1,7 +1,9 @@
 @import './ui/tokens.css';
 
-/* LLLab base resets & Kobalte portal styles.
+/* LLLab base resets, typography utilities, and Kobalte portal styles.
  * All design tokens live in ./ui/tokens.css (extending @labyrinth-life/ui/tokens.css).
+ * All UI primitives (Plate, Button, LinkButton, Badge, MetricTile, Select, DataTable,
+ * FilterBar, SegmentedControl, EmptyState, DefinitionGrid, Layout) live in ~/ui.
  */
 
 @layer base {
@@ -15,7 +17,7 @@
     background: var(--app-bg);
     color: var(--ink-primary);
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: var(--text-base);
     line-height: 1.48;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -55,36 +57,15 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent-select);
+    outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
 }
 
-/* Shared monograph structural classes */
-.plate {
-  background: var(--surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  min-width: 0;
-}
-
-.plate-soft {
-  background: var(--surface-soft);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius);
-  min-width: 0;
-}
-
-.low-conf-mark {
-  color: var(--low-conf);
-  font-weight: 700;
-  line-height: 1;
-  display: inline-block;
-}
-
+/* Typographic & numeric utilities */
 .eyebrow {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -127,170 +108,6 @@
   color: var(--ink-muted);
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
-}
-
-.btn:hover:not(:disabled) {
-  background: var(--surface-soft);
-  border-color: var(--ink-primary);
-}
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.btn-active {
-  background: var(--accent-select);
-  border-color: var(--accent-select);
-  color: var(--surface);
-}
-
-.btn-active:hover:not(:disabled) {
-  background: #154b62;
-  border-color: #154b62;
-}
-
-.btn-baseline {
-  background: var(--accent-baseline-soft);
-  border-color: var(--accent-baseline);
-  color: var(--accent-baseline);
-}
-
-.btn-quiet {
-  background: transparent;
-  border-color: transparent;
-  color: var(--ink-muted);
-}
-
-.btn-quiet:hover:not(:disabled) {
-  background: var(--board-bg);
-  color: var(--ink-primary);
-  border-color: transparent;
-}
-
-.mark-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 1.35;
-  letter-spacing: 0.02em;
-  color: var(--ink-primary);
-  background: var(--surface-soft);
-  white-space: nowrap;
-}
-
-.mark-tag-caution {
-  border-color: var(--accent-caution);
-  background: var(--accent-caution-soft);
-  color: var(--accent-caution);
-}
-
-.mark-tag-select {
-  border-color: var(--accent-select);
-  background: var(--accent-select-soft);
-  color: var(--accent-select);
-}
-
-.mark-tag-baseline {
-  border-color: var(--accent-baseline);
-  background: var(--accent-baseline-soft);
-  color: var(--accent-baseline);
-}
-
-.power-swatch {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border: 1px solid var(--ink-primary);
-  border-radius: 1px;
-  flex: none;
-}
-
-/* Monograph tables */
-table.ledger {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-table.ledger thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--surface-soft);
-  border-bottom: 1px solid var(--border-strong);
-  padding: 7px 9px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-  text-align: left;
-  white-space: nowrap;
-}
-
-table.ledger thead th.num {
-  text-align: right;
-}
-
-table.ledger tbody td {
-  padding: 6px 9px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-table.ledger thead th:first-child,
-table.ledger tbody td:first-child {
-  padding-left: 16px;
-}
-
-table.ledger thead th:last-child,
-table.ledger tbody td:last-child {
-  padding-right: 16px;
-}
-
-table.ledger tbody tr {
-  cursor: pointer;
-}
-
-table.ledger tbody tr:hover {
-  background: var(--surface-soft);
-}
-
-table.ledger tbody tr.is-selected {
-  background: var(--accent-select-soft);
-}
-
-table.ledger tbody tr.is-baseline {
-  background: var(--accent-baseline-soft);
-}
-
-table.ledger tbody tr.is-ghost {
-  color: var(--ink-subtle);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -300,12 +117,12 @@ table.ledger tbody tr.is-ghost {
   }
 }
 
-/* Kobalte Popover & Dialog styling */
+/* Kobalte Popover & Dialog portal surfaces */
 .ll-popover {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 8px;
+  padding: var(--space-2);
   min-width: 240px;
   max-width: 340px;
   z-index: 80;
@@ -329,6 +146,6 @@ table.ledger tbody tr.is-ghost {
   background: var(--surface);
   border: 1px solid var(--ink-primary);
   border-radius: var(--radius);
-  padding: 20px 24px;
+  padding: var(--space-5) var(--space-6);
   z-index: 100;
 }

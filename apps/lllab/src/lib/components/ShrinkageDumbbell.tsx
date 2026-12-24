@@ -2,13 +2,17 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { aiMetricValue, classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
 import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
-import { Badge, LowConfMark } from '~/ui';
+import { Badge, type BadgeTone, LowConfMark } from '~/ui';
 import styles from './ShrinkageDumbbell.module.css';
 
 export interface ShrinkageDumbbellProps {
   peaks: readonly PeakEntry[];
   selectedKey: string;
   onSelect: (key: string) => void;
+}
+
+function boundTone(atBounds: readonly boolean[]): BadgeTone {
+  return atBounds.some(Boolean) ? 'caution' : 'neutral';
 }
 
 export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
@@ -63,7 +67,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                   <Show when={r.bayes?.targetOpt}>
                     {(opt) => (
                       <Badge
-                        tone={opt().atBounds.some(Boolean) ? 'caution' : 'neutral'}
+                        tone={boundTone(opt().atBounds)}
                         title={`Optimal 2P–6P point targets over ${opt().range[0]}–${opt().range[1]} pts`}
                       >
                         T* {formatTargetVector(opt().optimal)}

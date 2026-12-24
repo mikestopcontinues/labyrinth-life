@@ -17,10 +17,18 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
 import { CornerPentagon } from '~/lib/components/CornerPentagon';
-import { PlateHeader } from '~/lib/components/PlateHeader';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
 import { fetchIconCandidatesForPower } from '~/lib/server/rpc';
 import { paths } from '~/router';
+import {
+  Button,
+  buttonClassName,
+  LinkButton,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateHeader,
+} from '~/ui';
 import styles from './IconsPage.module.css';
 
 interface IconCandidate {
@@ -275,24 +283,24 @@ export default function IconsPage() {
 
   return (
     <>
-      <div class={styles.iconStudio}>
-        <header class={styles.pageHead}>
-          <div class={styles.headTop}>
-            <h1 class={styles.pageTitle}>Icon Config</h1>
-            <div class={styles.headActions}>
-              <a href={paths.style.overview()} class="btn">
+      <PageShell class={styles.iconStudio}>
+        <PageHeader
+          title="Icon Config"
+          actions={
+            <>
+              <LinkButton href={paths.style.overview()}>
                 <Eye size={13} strokeWidth={1.8} />
                 <span>Style Overview</span>
-              </a>
-              <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
+              </LinkButton>
+              <Button variant="primary" onClick={() => setExportOpen(true)}>
                 <Download size={13} />
                 <span>Export JSON</span>
-              </button>
-            </div>
-          </div>
-        </header>
+              </Button>
+            </>
+          }
+        />
 
-        <section class={`plate ${styles.presetBar}`} aria-label="16-icon set presets">
+        <Plate class={styles.presetBar} aria-label="16-icon set presets">
           <div class={styles.presetHead}>
             <span class="eyebrow">Icon Set Presets</span>
             <span class={`mono ${styles.activeSet}`}>
@@ -339,9 +347,9 @@ export default function IconsPage() {
               )}
             </For>
           </div>
-        </section>
+        </Plate>
 
-        <section class="plate">
+        <Plate>
           <PlateHeader
             number="#01"
             title="Select a power to customize"
@@ -370,9 +378,9 @@ export default function IconsPage() {
               }}
             </For>
           </div>
-        </section>
+        </Plate>
 
-        <section class="plate">
+        <Plate>
           <PlateHeader
             number="#02"
             title={`${activeCandidates().length} icon options for ${activeMeta()?.displayName ?? activePower()}`}
@@ -409,8 +417,8 @@ export default function IconsPage() {
               }}
             </For>
           </div>
-        </section>
-      </div>
+        </Plate>
+      </PageShell>
 
       <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>
         <Dialog.Portal>
@@ -423,12 +431,12 @@ export default function IconsPage() {
                   Selected 16-power icon SVG paths JSON
                 </Dialog.Title>
               </div>
-              <Dialog.CloseButton class="btn btn-quiet" aria-label="Close export dialog">
+              <Dialog.CloseButton class={buttonClassName('quiet')} aria-label="Close export dialog">
                 <X size={15} />
               </Dialog.CloseButton>
             </header>
             <div class={styles.dlgActions}>
-              <button type="button" class="btn btn-active" onClick={() => void copyExport()}>
+              <Button variant="primary" onClick={() => void copyExport()}>
                 <Show
                   when={copied()}
                   fallback={
@@ -441,7 +449,7 @@ export default function IconsPage() {
                   <Check size={13} />
                   <span>Copied to clipboard</span>
                 </Show>
-              </button>
+              </Button>
             </div>
             <pre class={`${styles.exportPre} mono`}>{exportPayload()}</pre>
           </Dialog.Content>

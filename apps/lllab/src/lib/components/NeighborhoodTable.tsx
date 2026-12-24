@@ -119,7 +119,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
   const originOptTargets = createMemo(() => props.originRecord?.bayes?.targetOpt?.optimal ?? null);
 
   return (
-    <TableScroll>
+    <TableScroll class={styles.tblScroll}>
       <DataTable interactive>
         <thead>
           <tr>

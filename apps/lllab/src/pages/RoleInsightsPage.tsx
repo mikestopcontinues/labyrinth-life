@@ -13,6 +13,17 @@ import {
 } from '~/lib/domain/humanRoleRater';
 import { humanCategory } from '~/lib/domain/roleHealth';
 import { paths } from '~/router';
+import {
+  DataTable,
+  EmptyState,
+  LinkButton,
+  MetricGrid,
+  MetricTile,
+  PageHeader,
+  PageShell,
+  Plate,
+  TableScroll,
+} from '~/ui';
 import styles from './RoleRatePage.module.css';
 
 function formatShortTime(iso: string): string {
@@ -38,7 +49,7 @@ function renderPpiTable(
   labelFn: (cat: string) => string,
 ) {
   return (
-    <section class={`plate ${styles.insightCard}`}>
+    <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
         <h3>{title}</h3>
         <p class="prose-muted">{subtitle}</p>
@@ -49,8 +60,8 @@ function renderPpiTable(
           <p class={`prose-muted ${styles.emptyNote}`}>No human ratings in this breakdown yet.</p>
         }
       >
-        <div class={styles.tableWrap}>
-          <table class="ledger">
+        <TableScroll>
+          <DataTable>
             <thead>
               <tr>
                 <th>Category</th>
@@ -84,10 +95,10 @@ function renderPpiTable(
                 }}
               </For>
             </tbody>
-          </table>
-        </div>
+          </DataTable>
+        </TableScroll>
       </Show>
-    </section>
+    </Plate>
   );
 }
 
@@ -99,7 +110,7 @@ function renderDisagreementList(
   tone: 'pos' | 'neg',
 ) {
   return (
-    <section class={`plate ${styles.insightCard}`}>
+    <Plate class={styles.insightCard}>
       <div class={styles.insightCardHead}>
         <h3>{title}</h3>
         <p class="prose-muted">{subtitle}</p>
@@ -133,7 +144,7 @@ function renderDisagreementList(
           </For>
         </ul>
       </Show>
-    </section>
+    </Plate>
   );
 }
 
@@ -151,66 +162,64 @@ export default function RoleInsightsPage() {
   );
 
   return (
-    <div class={styles.page}>
-      <header class={styles.pageHead}>
-        <div class={styles.headLeft}>
-          <h1 class={styles.pageTitle}>Rater Insights</h1>
-        </div>
-        <div class={styles.headRight}>
-          <a href={paths.roles.rater()} class="btn btn-active">
+    <PageShell>
+      <PageHeader
+        title="Rater Insights"
+        actions={
+          <LinkButton href={paths.roles.rater()} variant="primary">
             <Keyboard size={13} strokeWidth={1.8} />
             <span>Open Role Rater</span>
-          </a>
-        </div>
-      </header>
+          </LinkButton>
+        }
+      />
 
       <Show
         when={pool()}
         fallback={
-          <section class={`plate ${styles.emptyPlate}`}>
-            <h2>Calibration pool not found</h2>
-            <p class="prose-muted">
-              Expected <code>audience/human-role-calibration-pool.json</code> in{' '}
-              <code>lllab-data/</code>.
-            </p>
-          </section>
+          <EmptyState
+            title="Calibration pool not found"
+            description={
+              <>
+                Expected <code>audience/human-role-calibration-pool.json</code> in{' '}
+                <code>lllab-data/</code>.
+              </>
+            }
+          />
         }
       >
         <div class={styles.insightsWrap} id="human-role-insights">
-          <div class={styles.kpiGrid}>
-            <div class={`plate ${styles.kpiCard}`}>
-              <span class="eyebrow">Human ratings</span>
-              <strong class="mono">{summary().totalRatingsCount}</strong>
-              <span class={styles.kpiSub}>
-                across {summary().distinctRolesRatedCount}/{poolRoles().length} roles
-              </span>
-            </div>
-            <div class={`plate ${styles.kpiCard}`}>
-              <span class="eyebrow">People asked</span>
-              <strong class="mono">{summary().distinctRatersCount}</strong>
-              <span class={styles.kpiSub}>tracked in roster</span>
-            </div>
-            <div class={`plate ${styles.kpiCard}`}>
-              <span class="eyebrow">Human–Model agreement</span>
-              <strong class="mono">
-                {summary().overallHumanModelPairwiseConcordancePct !== null
+          <MetricGrid columns={4}>
+            <MetricTile
+              label="Human ratings"
+              value={summary().totalRatingsCount}
+              note={`across ${summary().distinctRolesRatedCount}/${poolRoles().length} roles`}
+            />
+            <MetricTile
+              label="People asked"
+              value={summary().distinctRatersCount}
+              note="tracked in roster"
+            />
+            <MetricTile
+              label="Human–Model agreement"
+              value={
+                summary().overallHumanModelPairwiseConcordancePct !== null
                   ? `${summary().overallHumanModelPairwiseConcordancePct!.toFixed(1)}%`
-                  : '—'}
-              </strong>
-              <span class={styles.kpiSub}>pairwise rank concordance</span>
-            </div>
-            <div class={`plate ${styles.kpiCard}`}>
-              <span class="eyebrow">Inter-rater anchors</span>
-              <strong class="mono">
-                {summary().sharedAnchorInterRaterCorrelation !== null
+                  : '—'
+              }
+              note="pairwise rank concordance"
+            />
+            <MetricTile
+              label="Inter-rater anchors"
+              value={
+                summary().sharedAnchorInterRaterCorrelation !== null
                   ? `r = ${summary().sharedAnchorInterRaterCorrelation!.toFixed(2)}`
-                  : '—'}
-              </strong>
-              <span class={styles.kpiSub}>needs ≥ 2 raters on shared anchors</span>
-            </div>
-          </div>
+                  : '—'
+              }
+              note="needs ≥ 2 raters on shared anchors"
+            />
+          </MetricGrid>
 
-          <section class={`plate ${styles.insightCard}`}>
+          <Plate class={styles.insightCard}>
             <div class={styles.insightCardHead}>
               <h3>Who&apos;s Been Asked (Roster)</h3>
               <p class="prose-muted">
@@ -227,8 +236,8 @@ export default function RoleInsightsPage() {
                 </p>
               }
             >
-              <div class={styles.tableWrap}>
-                <table class="ledger">
+              <TableScroll>
+                <DataTable interactive>
                   <thead>
                     <tr>
                       <th>Name</th>
@@ -262,10 +271,10 @@ export default function RoleInsightsPage() {
                       )}
                     </For>
                   </tbody>
-                </table>
-              </div>
+                </DataTable>
+              </TableScroll>
             </Show>
-          </section>
+          </Plate>
 
           <div class={styles.twoCol}>
             {renderPpiTable(
@@ -315,6 +324,6 @@ export default function RoleInsightsPage() {
           </div>
         </div>
       </Show>
-    </div>
+    </PageShell>
   );
 }

@@ -9,6 +9,7 @@ export {
 } from './Badge';
 export {
   Button,
+  buttonClassName,
   LinkButton,
   type ButtonProps,
   type ButtonSize,

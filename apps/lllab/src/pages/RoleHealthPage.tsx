@@ -23,7 +23,7 @@ import {
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import { paths } from '~/router';
-import styles from './RoleHealthPage.module.css';
+import { EmptyState, LinkButton, PageHeader, PageShell } from '~/ui';
 
 interface RoleItem {
   deckRank: number;
@@ -283,18 +283,16 @@ export default function RoleHealthPage() {
   }
 
   return (
-    <div class={styles.page}>
-      <header class={styles.pageHead}>
-        <div>
-          <h1 class={styles.pageTitle}>Deck Health</h1>
-        </div>
-        <div class={styles.headActions}>
-          <a href={paths.roles.cards()} class="btn btn-active">
+    <PageShell>
+      <PageHeader
+        title="Deck Health"
+        actions={
+          <LinkButton href={paths.roles.cards()} variant="primary">
             <span>Open Cards (120)</span>
             <ArrowRight size={13} strokeWidth={1.8} />
-          </a>
-        </div>
-      </header>
+          </LinkButton>
+        }
+      />
 
       <Show
         when={
@@ -303,13 +301,15 @@ export default function RoleHealthPage() {
             : false
         }
         fallback={
-          <section class={`plate ${styles.emptyPlate}`}>
-            <h2>Deck health audit unavailable</h2>
-            <p class="prose-muted">
-              Waiting for <code>working-baseline-v1-audit.json</code> or{' '}
-              <code>deck-set-gradient-study.json</code>.
-            </p>
-          </section>
+          <EmptyState
+            title="Deck health audit unavailable"
+            description={
+              <>
+                Waiting for <code>working-baseline-v1-audit.json</code> or{' '}
+                <code>deck-set-gradient-study.json</code>.
+              </>
+            }
+          />
         }
       >
         {(bundle) => (
@@ -333,6 +333,6 @@ export default function RoleHealthPage() {
       </Show>
 
       <RoleCalibrationStudies roleStudies={data().roleStudies} />
-    </div>
+    </PageShell>
   );
 }

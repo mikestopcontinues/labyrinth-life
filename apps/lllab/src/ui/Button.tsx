@@ -5,11 +5,11 @@ import styles from './Button.module.css';
 export type ButtonVariant = 'default' | 'primary' | 'quiet' | 'baseline' | 'danger';
 export type ButtonSize = 'sm' | 'md';
 
-function buttonClass(
-  variant: ButtonVariant | undefined,
-  size: ButtonSize | undefined,
-  active: boolean | undefined,
-  extra: string | undefined,
+export function buttonClassName(
+  variant?: ButtonVariant,
+  size?: ButtonSize,
+  active?: boolean,
+  extra?: string,
 ): string {
   const effectiveVariant = active ? 'primary' : (variant ?? 'default');
   return cx(
@@ -49,7 +49,7 @@ export function Button(props: ButtonProps) {
       aria-label={props['aria-label']}
       aria-pressed={props['aria-pressed']}
       aria-expanded={props['aria-expanded']}
-      class={buttonClass(props.variant, props.size, props.active, props.class)}
+      class={buttonClassName(props.variant, props.size, props.active, props.class)}
       onClick={props.onClick}
     >
       {props.children}
@@ -81,7 +81,7 @@ export function LinkButton(props: LinkButtonProps) {
       rel={props.rel}
       aria-label={props['aria-label']}
       aria-current={props['aria-current']}
-      class={buttonClass(props.variant, props.size, props.active, props.class)}
+      class={buttonClassName(props.variant, props.size, props.active, props.class)}
       onClick={props.onClick}
     >
       {props.children}

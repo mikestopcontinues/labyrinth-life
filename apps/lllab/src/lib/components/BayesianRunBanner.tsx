@@ -1,6 +1,6 @@
 import { Show } from 'solid-js';
 import type { BayesianRun, DatasetEpoch } from '~/lib/domain/schemas';
-import { Badge, Button, Plate, SegmentedControl } from '~/ui';
+import { Badge, type BadgeTone, Button, Plate, SegmentedControl } from '~/ui';
 import styles from './BayesianRunBanner.module.css';
 
 export interface BayesianRunBannerProps {
@@ -17,6 +17,12 @@ const EPOCH_OPTIONS = [
   { value: 'v9' as const, label: 'v9 Live Search' },
   { value: 'v7' as const, label: 'v7/v8 Archive' },
 ];
+
+function runStatusTone(status: string): BadgeTone {
+  if (status === 'running' || status === 'seeding') return 'accent';
+  if (status === 'paused') return 'caution';
+  return 'neutral';
+}
 
 export function BayesianRunBanner(props: BayesianRunBannerProps) {
   const showBar = () => props.availableEpochs.length > 1 || props.bayesianRun !== null;
@@ -44,15 +50,7 @@ export function BayesianRunBanner(props: BayesianRunBannerProps) {
           <Show when={props.bayesianRun}>
             {(run) => (
               <>
-                <Badge
-                  tone={
-                    run().status === 'running' || run().status === 'seeding'
-                      ? 'accent'
-                      : run().status === 'paused'
-                        ? 'caution'
-                        : 'neutral'
-                  }
-                >
+                <Badge tone={runStatusTone(run().status)}>
                   {run().status} · round {run().iteration}
                 </Badge>
                 <Show when={props.model}>{(m) => <Badge>{m()}</Badge>}</Show>

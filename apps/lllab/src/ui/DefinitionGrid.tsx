@@ -8,18 +8,15 @@ export interface DefinitionGridProps {
   children: JSX.Element;
 }
 
+const DEF_COLS_CLASS: Record<2 | 3 | 4, string | undefined> = {
+  2: styles.cols2,
+  3: styles.cols3,
+  4: styles.cols4,
+};
+
 export function DefinitionGrid(props: DefinitionGridProps) {
-  const cols = () => props.columns ?? 2;
   return (
-    <dl
-      class={cx(
-        styles.grid,
-        cols() === 2 && styles.cols2,
-        cols() === 3 && styles.cols3,
-        cols() === 4 && styles.cols4,
-        props.class,
-      )}
-    >
+    <dl class={cx(styles.grid, DEF_COLS_CLASS[props.columns ?? 2], props.class)}>
       {props.children}
     </dl>
   );

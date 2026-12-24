@@ -36,6 +36,19 @@ import {
 import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import {
+  Badge,
+  type BadgeTone,
+  Button,
+  buttonClassName,
+  DataTable,
+  LinkButton,
+  Plate,
+  PowerSwatch,
+  SegmentedControl,
+  Select,
+  TableScroll,
+} from '~/ui';
+import {
   isActiveJobStatus,
   type EvaluateCustomRoleJob,
   type RoleJob,
@@ -259,6 +272,17 @@ function formatSlug(slug?: string): string {
 }
 
 const normalizeFlatName = (value: string): string => value.trim().toLowerCase();
+
+function ontologyBadgeTone(ontology: string | undefined): BadgeTone {
+  const tone = ONTOLOGY_BADGE[ontology ?? '']?.tone;
+  if (tone === 'select') return 'accent';
+  if (tone === 'caution') return 'caution';
+  return 'neutral';
+}
+
+function ontologyBadgeLabel(ontology: string | undefined): string {
+  return ONTOLOGY_BADGE[ontology ?? '']?.label ?? formatSlug(ontology);
+}
 
 export default function RolesPage() {
   const data = createDeferred(() => getRoleStudioQuery());
@@ -1299,10 +1323,10 @@ export default function RolesPage() {
                 when={workingBaselineAudit()?.canonicalObjectiveBefore && liveDeckScore()}
                 fallback={
                   <Show when={baselineSummary().upgradedCount > 0}>
-                    <span class="mark-tag">
+                    <Badge>
                       {baselineSummary().upgradedCount} edited · avg score{' '}
                       {baselineSummary().meanComp.toFixed(1)}
-                    </span>
+                    </Badge>
                   </Show>
                 }
               >
@@ -1312,37 +1336,35 @@ export default function RolesPage() {
                   const live = liveDeckScore()!;
                   const lift = live.totalObjective100 - beforeScore;
                   return (
-                    <a
-                      href={paths.roles.health()}
-                      class="mark-tag mark-tag-select"
-                      title="Open Deck Health breakdown"
-                    >
-                      Deck Score {beforeScore.toFixed(1)} → {live.totalObjective100.toFixed(1)} (
-                      {lift >= 0 ? '+' : ''}
-                      {lift.toFixed(1)}) · {live.modifiedCount} edited
+                    <a href={paths.roles.health()} title="Open Deck Health breakdown">
+                      <Badge tone="accent">
+                        Deck Score {beforeScore.toFixed(1)} → {live.totalObjective100.toFixed(1)} (
+                        {lift >= 0 ? '+' : ''}
+                        {lift.toFixed(1)}) · {live.modifiedCount} edited
+                      </Badge>
                     </a>
                   );
                 })()}
               </Show>
             </div>
             <div class={styles.headActions}>
-              <a href={paths.roles.rater()} class="btn">
+              <LinkButton href={paths.roles.rater()}>
                 <Star size={13} strokeWidth={1.8} />
                 <span>Rate Roles (1–5)</span>
-              </a>
-              <button type="button" class="btn" onClick={() => setGuideOpen(true)}>
+              </LinkButton>
+              <Button onClick={() => setGuideOpen(true)}>
                 <BookOpen size={13} strokeWidth={1.8} />
                 <span>Metric Guide</span>
-              </button>
-              <button type="button" class="btn btn-active" onClick={() => setExportOpen(true)}>
+              </Button>
+              <Button variant="primary" onClick={() => setExportOpen(true)}>
                 <Download size={13} strokeWidth={1.8} />
                 <span>Export JSON</span>
-              </button>
+              </Button>
             </div>
           </div>
         </header>
 
-        <section class={`plate ${styles.controlsBar}`} aria-label="Role filters and sorting">
+        <Plate class={styles.controlsBar} aria-label="Role filters and sorting">
           <div class={styles.toolRow}>
             <label class={styles.searchBox}>
               <Search size={13} strokeWidth={1.8} />
@@ -1356,10 +1378,9 @@ export default function RolesPage() {
               />
             </label>
 
-            <select
+            <Select
               id="role-sort"
               name="roleSort"
-              class={styles.sel}
               aria-label="Sort roles"
               value={sort()}
               onChange={(e) => {
@@ -1373,34 +1394,27 @@ export default function RolesPage() {
               <option value="fable_low">Lowest Fable score</option>
               <option value="punch_low">Lowest phrasing punch</option>
               <option value="id">Card ID</option>
-            </select>
+            </Select>
 
-            <button
-              type="button"
-              class={cx('btn', styles.rerankBtn, isSortStale() && 'btn-active')}
+            <Button
+              class={styles.rerankBtn}
+              active={isSortStale()}
               onClick={refreshBaselineSortSnapshot}
               title="Re-sort cards using current working baseline scores"
             >
               <ArrowUpDown size={12} strokeWidth={1.8} />
               <span>Re-rank</span>
-            </button>
+            </Button>
 
-            <div class={styles.segToggle} role="group" aria-label="Display layout">
-              <button
-                type="button"
-                class={cx(styles.segOpt, viewMode() === 'grid' && styles.isOn)}
-                onClick={() => setViewMode('grid')}
-              >
-                Cards
-              </button>
-              <button
-                type="button"
-                class={cx(styles.segOpt, viewMode() === 'table' && styles.isOn)}
-                onClick={() => setViewMode('table')}
-              >
-                Table
-              </button>
-            </div>
+            <SegmentedControl
+              aria-label="Display layout"
+              value={viewMode()}
+              options={[
+                { value: 'grid' as const, label: 'Cards' },
+                { value: 'table' as const, label: 'Table' },
+              ]}
+              onChange={(next) => setViewMode(next)}
+            />
 
             <span class={`mono ${styles.shownMeta}`}>
               {filtered().length} / {roles().length} shown
@@ -1408,10 +1422,10 @@ export default function RolesPage() {
           </div>
 
           <div class={styles.filterDropdownRow}>
-            <select
+            <Select
               id="role-filter-subset"
               name="roleSubset"
-              class={cx(styles.sel, filter() !== 'all' && styles.selActive)}
+              class={cx(filter() !== 'all' && styles.selActive)}
               aria-label="Filter by subset"
               value={filter()}
               onChange={(e) => {
@@ -1426,17 +1440,17 @@ export default function RolesPage() {
                   </option>
                 )}
               </For>
-            </select>
+            </Select>
 
             <For each={ROLE_DIMENSIONS}>
               {(dim) => {
                 const meta = DIMENSION_META[dim];
                 const val = () => dimFilters()[dim] ?? 'all';
                 return (
-                  <select
+                  <Select
                     id={`role-filter-${dim}`}
                     name={`roleFilter_${dim}`}
-                    class={cx(styles.sel, val() !== 'all' && styles.selActive)}
+                    class={cx(val() !== 'all' && styles.selActive)}
                     aria-label={`Filter by ${meta.title}`}
                     value={val()}
                     onChange={(e) => handleDimensionFilterChange(dim, e.currentTarget.value)}
@@ -1451,7 +1465,7 @@ export default function RolesPage() {
                         </option>
                       )}
                     </For>
-                  </select>
+                  </Select>
                 );
               }}
             </For>
@@ -1478,33 +1492,27 @@ export default function RolesPage() {
             </Show>
 
             <Show when={hasActiveFilters()}>
-              <button type="button" class="btn btn-quiet" onClick={resetAllFilters}>
+              <Button variant="quiet" onClick={resetAllFilters}>
                 Reset filters
-              </button>
+              </Button>
             </Show>
           </div>
 
           <div class={styles.queueActionsRow}>
-            <button
-              type="button"
-              class="btn"
-              disabled={filtered().length === 0}
-              onClick={toggleQueueVisible}
-            >
+            <Button disabled={filtered().length === 0} onClick={toggleQueueVisible}>
               {allVisibleQueued()
                 ? `Dequeue visible (${filtered().length})`
                 : `Queue visible (${filtered().length})`}
-            </button>
+            </Button>
 
             <Show when={counts().queued > 0 && !isGenerating()}>
-              <button type="button" class="btn btn-quiet" onClick={clearQueue}>
+              <Button variant="quiet" onClick={clearQueue}>
                 Clear queue
-              </button>
+              </Button>
             </Show>
 
-            <button
-              type="button"
-              class={cx('btn', counts().queued > 0 && !isGenerating() && 'btn-active')}
+            <Button
+              active={counts().queued > 0 && !isGenerating()}
               disabled={counts().queued === 0 || isGenerating() || genActionBusy()}
               onClick={() => void handleStartGenerateIdeas()}
             >
@@ -1516,7 +1524,7 @@ export default function RolesPage() {
                   ? 'Generating Ideas…'
                   : `Generate Ideas (${counts().queued} queued)`}
               </span>
-            </button>
+            </Button>
 
             <Show when={!isGenerating() && genNotice()}>
               {(msg) => (
@@ -1586,150 +1594,150 @@ export default function RolesPage() {
                               : `Generate ideas for ${job.payload.cardIds.length} cards`)}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        class="btn btn-quiet"
+                      <Button
+                        variant="quiet"
                         disabled={genActionBusy()}
                         onClick={() => void handleCancelJob(job.id)}
                       >
                         Cancel
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </For>
               </div>
             </Show>
           </div>
-        </section>
+        </Plate>
 
         <Switch>
           <Match when={viewMode() === 'table'}>
-            <section class={`plate ${styles.tblScroll}`}>
-              <table class="ledger">
-                <thead>
-                  <tr>
-                    <th class={styles.tblQueueCol}>Queue</th>
-                    <th class="num">#</th>
-                    <th>ID</th>
-                    <th>Active Card Text</th>
-                    <th>Powers</th>
-                    <th>Tier</th>
-                    <th class="num">Score</th>
-                    <th class="num">Grok</th>
-                    <th class="num">Fable</th>
-                    <th class="num">Astra</th>
-                    <th class="num">Carbon</th>
-                    <th class="num" title="Playtest / player-appeal decision model score">
-                      Playtest
-                    </th>
-                    <th class="num">Punch</th>
-                    <th class="num">Appeal</th>
-                    <th class="num" title="How many of 4 reviewers flagged this role for rewrite">
-                      Flagged
-                    </th>
-                    <th class="num" title="Minimum text clearance from card borders">
-                      Margin
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={filteredIds()}>
-                    {(roleId) => {
-                      const role = createMemo(() => roleById().get(roleId));
-                      return (
-                        <Show when={role()}>
-                          {(r) => {
-                            const currentOpt = () => activeOption(r());
-                            return (
-                              <tr
-                                onClick={() => openCardInGrid(roleId)}
-                                title={`Click to open ${r().flatName} in Cards view`}
-                              >
-                                <td
-                                  class={styles.tblQueueCell}
-                                  onClick={(e) => e.stopPropagation()}
+            <Plate>
+              <TableScroll class={styles.tblScroll}>
+                <DataTable interactive>
+                  <thead>
+                    <tr>
+                      <th class={styles.tblQueueCol}>Queue</th>
+                      <th class="num">#</th>
+                      <th>ID</th>
+                      <th>Active Card Text</th>
+                      <th>Powers</th>
+                      <th>Tier</th>
+                      <th class="num">Score</th>
+                      <th class="num">Grok</th>
+                      <th class="num">Fable</th>
+                      <th class="num">Astra</th>
+                      <th class="num">Carbon</th>
+                      <th class="num" title="Playtest / player-appeal decision model score">
+                        Playtest
+                      </th>
+                      <th class="num">Punch</th>
+                      <th class="num">Appeal</th>
+                      <th class="num" title="How many of 4 reviewers flagged this role for rewrite">
+                        Flagged
+                      </th>
+                      <th class="num" title="Minimum text clearance from card borders">
+                        Margin
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={filteredIds()}>
+                      {(roleId) => {
+                        const role = createMemo(() => roleById().get(roleId));
+                        return (
+                          <Show when={role()}>
+                            {(r) => {
+                              const currentOpt = () => activeOption(r());
+                              return (
+                                <tr
+                                  onClick={() => openCardInGrid(roleId)}
+                                  title={`Click to open ${r().flatName} in Cards view`}
                                 >
-                                  <label class={styles.tblQueueLabel}>
-                                    <input
-                                      type="checkbox"
-                                      id={`tbl-queue-${roleId}`}
-                                      name={`tbl-queue-${roleId}`}
-                                      checked={isQueued(r())}
-                                      onChange={() => toggleQueue(r())}
-                                      aria-label={`Queue ${roleId}`}
-                                    />
-                                  </label>
-                                </td>
-                                <td class="num mono">
-                                  {baselineRankMap().get(roleId) ?? r().deckRank}
-                                </td>
-                                <td class="mono">{roleId}</td>
-                                <td>
-                                  <strong>{activeText(r()).replaceAll('\n', ' ')}</strong>
-                                </td>
-                                <td>
-                                  <span class={styles.powsInline}>
-                                    <For each={r().powers}>
-                                      {(p) => (
-                                        <span class={styles.powCell}>
-                                          <i
-                                            class="power-swatch"
-                                            style={{ background: POWER_HUES[p] ?? '#ccc' }}
-                                          />
-                                          <span class="mono">{p}</span>
-                                        </span>
+                                  <td
+                                    class={styles.tblQueueCell}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <label class={styles.tblQueueLabel}>
+                                      <input
+                                        type="checkbox"
+                                        id={`tbl-queue-${roleId}`}
+                                        name={`tbl-queue-${roleId}`}
+                                        checked={isQueued(r())}
+                                        onChange={() => toggleQueue(r())}
+                                        aria-label={`Queue ${roleId}`}
+                                      />
+                                    </label>
+                                  </td>
+                                  <td class="num mono">
+                                    {baselineRankMap().get(roleId) ?? r().deckRank}
+                                  </td>
+                                  <td class="mono">{roleId}</td>
+                                  <td>
+                                    <strong>{activeText(r()).replaceAll('\n', ' ')}</strong>
+                                  </td>
+                                  <td>
+                                    <span class={styles.powsInline}>
+                                      <For each={r().powers}>
+                                        {(p) => (
+                                          <span class={styles.powCell}>
+                                            <PowerSwatch color={POWER_HUES[p] ?? '#ccc'} />
+                                            <span class="mono">{p}</span>
+                                          </span>
+                                        )}
+                                      </For>
+                                    </span>
+                                  </td>
+                                  <td class="mono">
+                                    {TIER_LABEL[activeTier(r())] ?? activeTier(r())}
+                                  </td>
+                                  <td class="num">
+                                    <strong>
+                                      {(currentOpt()?.composite100 ?? r().deckComposite100).toFixed(
+                                        1,
                                       )}
-                                    </For>
-                                  </span>
-                                </td>
-                                <td class="mono">
-                                  {TIER_LABEL[activeTier(r())] ?? activeTier(r())}
-                                </td>
-                                <td class="num">
-                                  <strong>
-                                    {(currentOpt()?.composite100 ?? r().deckComposite100).toFixed(
-                                      1,
+                                    </strong>
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.raw10?.grok ?? r().raw10.grok).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.raw10?.fable ?? r().raw10.fable).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.raw10?.astra ?? r().raw10.astra).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.raw10?.carbon ?? r().raw10.carbon).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(
+                                      currentOpt()?.raw10?.decision2 ?? r().raw10.decision2
+                                    ).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.meanPunch10 ?? r().meanPunch10).toFixed(1)}
+                                  </td>
+                                  <td class="num">
+                                    {(currentOpt()?.meanAppeal10 ?? r().meanAppeal10).toFixed(1)}
+                                  </td>
+                                  <td class="num">{r().iterateVotesOutOf4}/4</td>
+                                  <td class="num">
+                                    {(currentOpt()?.minClearanceMm ?? r().minClearanceMm).toFixed(
+                                      2,
                                     )}
-                                  </strong>
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.raw10?.grok ?? r().raw10.grok).toFixed(1)}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.raw10?.fable ?? r().raw10.fable).toFixed(1)}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.raw10?.astra ?? r().raw10.astra).toFixed(1)}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.raw10?.carbon ?? r().raw10.carbon).toFixed(1)}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.raw10?.decision2 ?? r().raw10.decision2).toFixed(
-                                    1,
-                                  )}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.meanPunch10 ?? r().meanPunch10).toFixed(1)}
-                                </td>
-                                <td class="num">
-                                  {(currentOpt()?.meanAppeal10 ?? r().meanAppeal10).toFixed(1)}
-                                </td>
-                                <td class="num">{r().iterateVotesOutOf4}/4</td>
-                                <td class="num">
-                                  {(currentOpt()?.minClearanceMm ?? r().minClearanceMm).toFixed(2)}
-                                  mm
-                                </td>
-                              </tr>
-                            );
-                          }}
-                        </Show>
-                      );
-                    }}
-                  </For>
-                </tbody>
-              </table>
-            </section>
+                                    mm
+                                  </td>
+                                </tr>
+                              );
+                            }}
+                          </Show>
+                        );
+                      }}
+                    </For>
+                  </tbody>
+                </DataTable>
+              </TableScroll>
+            </Plate>
           </Match>
 
           <Match when={viewMode() === 'grid'}>
@@ -1873,33 +1881,22 @@ export default function RolesPage() {
                         const canEvaluate = () => !isEvaluating() && hasModifiedText();
 
                         return (
-                          <article
-                            class={cx('plate', styles.roleCard, queued() && styles.isQueued)}
-                          >
+                          <Plate class={cx(styles.roleCard, queued() && styles.isQueued)}>
                             <header class={styles.rcHead}>
                               <div class={styles.rcIdRow}>
                                 <span class={`mono ${styles.rcRank}`}>
                                   #{baselineRankMap().get(roleId) ?? r().deckRank}
                                 </span>
                                 <span class={`mono ${styles.rcId}`}>{roleId}</span>
-                                <span class="mark-tag">
-                                  {TIER_LABEL[activeTier(r())] ?? activeTier(r())}
-                                </span>
+                                <Badge>{TIER_LABEL[activeTier(r())] ?? activeTier(r())}</Badge>
                                 <Show
                                   when={isNonHumanOntology(activeDimensionValue(r(), 'ontology'))}
                                 >
-                                  <span
-                                    class={cx(
-                                      'mark-tag',
-                                      ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
-                                        ?.tone === 'select' && 'mark-tag-select',
-                                      ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
-                                        ?.tone === 'caution' && 'mark-tag-caution',
-                                    )}
+                                  <Badge
+                                    tone={ontologyBadgeTone(activeDimensionValue(r(), 'ontology'))}
                                   >
-                                    {ONTOLOGY_BADGE[activeDimensionValue(r(), 'ontology') ?? '']
-                                      ?.label ?? formatSlug(activeDimensionValue(r(), 'ontology'))}
-                                  </span>
+                                    {ontologyBadgeLabel(activeDimensionValue(r(), 'ontology'))}
+                                  </Badge>
                                 </Show>
                                 <Show
                                   when={
@@ -1907,18 +1904,16 @@ export default function RolesPage() {
                                     'diegetic_labyrinth_lore'
                                   }
                                 >
-                                  <span class="mark-tag">Labyrinth Lore</span>
+                                  <Badge>Labyrinth Lore</Badge>
                                 </Show>
                                 <Show when={isCardEdited(r())}>
-                                  <span class="mark-tag mark-tag-select">Edited</span>
+                                  <Badge tone="accent">Edited</Badge>
                                 </Show>
                                 <Show when={!isCardEdited(r()) && r().iterateVotesOutOf4 >= 2}>
-                                  <span class="mark-tag mark-tag-caution">
-                                    {r().iterateVotesOutOf4}/4 flagged
-                                  </span>
+                                  <Badge tone="caution">{r().iterateVotesOutOf4}/4 flagged</Badge>
                                 </Show>
                                 <Show when={!isCardEdited(r()) && r().wasInInitial18Clinic}>
-                                  <span class="mark-tag mark-tag-select">original 18</span>
+                                  <Badge tone="accent">original 18</Badge>
                                 </Show>
                               </div>
                               <label class={styles.queueToggle}>
@@ -2004,13 +1999,9 @@ export default function RolesPage() {
                                     <label for={`copy-${roleId}`} class="eyebrow">
                                       Card text (press Enter for line breaks)
                                     </label>
-                                    <button
-                                      type="button"
-                                      class={cx(
-                                        'btn',
-                                        styles.evalBtn,
-                                        canEvaluate() && 'btn-active',
-                                      )}
+                                    <Button
+                                      class={styles.evalBtn}
+                                      active={canEvaluate()}
                                       disabled={!canEvaluate()}
                                       title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
                                       onClick={() => void handleEvaluateCustom(r())}
@@ -2035,7 +2026,7 @@ export default function RolesPage() {
                                             : 'Evaluating 5 models…'}
                                         </span>
                                       </Show>
-                                    </button>
+                                    </Button>
                                   </div>
                                   <textarea
                                     id={`copy-${roleId}`}
@@ -2120,7 +2111,7 @@ export default function RolesPage() {
                                 </div>
                               </Show>
                             </div>
-                          </article>
+                          </Plate>
                         );
                       }}
                     </Show>
@@ -2130,9 +2121,7 @@ export default function RolesPage() {
             </div>
             <Show when={visibleCardCount() < filteredIds().length}>
               <div ref={setLoadMoreSentinel} class={styles.loadMoreRow}>
-                <button
-                  type="button"
-                  class="btn"
+                <Button
                   onClick={() =>
                     setVisibleCardCount((c) =>
                       Math.min(filteredIds().length, c + ROLE_CARD_PAGE_SIZE),
@@ -2140,14 +2129,10 @@ export default function RolesPage() {
                   }
                 >
                   Load more ({filteredIds().length - visibleCardCount()} remaining)
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-quiet"
-                  onClick={() => setVisibleCardCount(filteredIds().length)}
-                >
+                </Button>
+                <Button variant="quiet" onClick={() => setVisibleCardCount(filteredIds().length)}>
                   Show all {filteredIds().length}
-                </button>
+                </Button>
               </div>
             </Show>
           </Match>
@@ -2167,12 +2152,12 @@ export default function RolesPage() {
                   Role edits &amp; punch-up queue JSON
                 </Dialog.Title>
               </div>
-              <Dialog.CloseButton class="btn btn-quiet" aria-label="Close export dialog">
+              <Dialog.CloseButton class={buttonClassName('quiet')} aria-label="Close export dialog">
                 <X size={15} />
               </Dialog.CloseButton>
             </header>
             <div class={styles.dlgActions}>
-              <button type="button" class="btn btn-active" onClick={() => void copyExport()}>
+              <Button variant="primary" onClick={() => void copyExport()}>
                 <Show
                   when={copied()}
                   fallback={
@@ -2185,7 +2170,7 @@ export default function RolesPage() {
                   <Check size={13} />
                   <span>Copied to clipboard</span>
                 </Show>
-              </button>
+              </Button>
             </div>
             <pre class={`${styles.exportPre} mono`}>{exportPayload()}</pre>
           </Dialog.Content>

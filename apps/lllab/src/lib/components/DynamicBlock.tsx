@@ -3,6 +3,7 @@ import { cx } from '~/lib/client/cx';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
 import { EChart } from './EChart';
+import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
 import styles from './DynamicBlock.module.css';
 
 export interface DynamicBlockProps {
@@ -98,17 +99,16 @@ export function DynamicBlock(props: DynamicBlockProps) {
     <Switch>
       <Match when={props.block.type === 'prose' ? props.block : false}>
         {(b) => (
-          <section class={`plate ${styles.blockPad}`}>
+          <Plate class={styles.blockPad}>
             <Show when={b().title}>{(t) => <h2 class={styles.blkTitle}>{t()}</h2>}</Show>
             <p class={`prose ${styles.blkBody}`}>{b().body}</p>
-          </section>
+          </Plate>
         )}
       </Match>
       <Match when={props.block.type === 'callout' ? props.block : false}>
         {(b) => (
-          <aside
+          <Plate
             class={cx(
-              'plate',
               styles.blockPad,
               b().tone === 'caution' && styles.isCaution,
               b().tone === 'finding' && styles.isFinding,
@@ -117,12 +117,12 @@ export function DynamicBlock(props: DynamicBlockProps) {
             <span class="eyebrow">{b().tone ?? 'note'}</span>
             <h3 class={styles.blkTitle}>{b().title}</h3>
             <p class={`prose ${styles.blkBody}`}>{b().body}</p>
-          </aside>
+          </Plate>
         )}
       </Match>
       <Match when={props.block.type === 'facts' ? props.block : false}>
         {(b) => (
-          <section class={`plate ${styles.blockPad}`}>
+          <Plate class={styles.blockPad}>
             <Show when={b().title}>{(t) => <h2 class={styles.blkTitle}>{t()}</h2>}</Show>
             <dl class={styles.factsList}>
               <For each={b().items}>
@@ -139,22 +139,15 @@ export function DynamicBlock(props: DynamicBlockProps) {
                 )}
               </For>
             </dl>
-          </section>
+          </Plate>
         )}
       </Match>
       <Match when={props.block.type === 'table' ? props.block : false}>
         {(b) => (
-          <section class="plate">
-            <div class={styles.blkHead}>
-              <h2 class={styles.blkTitle}>
-                <span class={`mono ${styles.blkNum}`}>{figLabel()}</span>
-                <span class={styles.blkSep}>·</span>
-                {b().title}
-              </h2>
-              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
-            </div>
-            <div class={styles.tblScroll}>
-              <table class="ledger">
+          <Plate>
+            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
+            <TableScroll>
+              <DataTable>
                 <thead>
                   <tr>
                     <For each={b().columns}>
@@ -175,43 +168,29 @@ export function DynamicBlock(props: DynamicBlockProps) {
                     )}
                   </For>
                 </tbody>
-              </table>
-            </div>
-          </section>
+              </DataTable>
+            </TableScroll>
+          </Plate>
         )}
       </Match>
       <Match when={props.block.type === 'bar' && barOption() ? props.block : false}>
         {(b) => (
-          <section class="plate">
-            <div class={styles.blkHead}>
-              <h2 class={styles.blkTitle}>
-                <span class={`mono ${styles.blkNum}`}>{figLabel()}</span>
-                <span class={styles.blkSep}>·</span>
-                {b().title}
-              </h2>
-              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
-            </div>
+          <Plate>
+            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
             <div class={styles.chartPad}>
               <EChart option={barOption()!} height="320px" ariaLabel={b().title} />
             </div>
-          </section>
+          </Plate>
         )}
       </Match>
       <Match when={props.block.type === 'scatter' && scatterOption() ? props.block : false}>
         {(b) => (
-          <section class="plate">
-            <div class={styles.blkHead}>
-              <h2 class={styles.blkTitle}>
-                <span class={`mono ${styles.blkNum}`}>{figLabel()}</span>
-                <span class={styles.blkSep}>·</span>
-                {b().title}
-              </h2>
-              <Show when={b().caption}>{(c) => <p class={`${styles.blkCap} mono`}>{c()}</p>}</Show>
-            </div>
+          <Plate>
+            <PlateHeader number={figLabel()} title={b().title} caption={b().caption} />
             <div class={styles.chartPad}>
               <EChart option={scatterOption()!} height="340px" ariaLabel={b().title} />
             </div>
-          </section>
+          </Plate>
         )}
       </Match>
     </Switch>

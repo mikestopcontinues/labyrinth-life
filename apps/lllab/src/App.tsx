@@ -16,6 +16,7 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getManifestQuery } from '~/lib/client/queries';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import { Sidebar } from '~/lib/components/Sidebar';
+import { Button, EmptyState, Plate } from '~/ui';
 import './app.css';
 import styles from './App.module.css';
 import { Router } from './router';
@@ -42,16 +43,18 @@ function RouteErrorFallback(props: { error: () => unknown; reset: () => void }) 
   };
 
   return (
-    <section class={`plate ${styles.errorPlate}`} role="alert">
-      <span class="eyebrow">View error</span>
-      <h2 class={styles.errorTitle}>This page ran into an unexpected error</h2>
-      <p class={`mono ${styles.errorMsg}`}>{message()}</p>
-      <div class={styles.errorActions}>
-        <button type="button" class="btn btn-active" onClick={props.reset}>
+    <EmptyState
+      variant="danger"
+      role="alert"
+      eyebrow="View error"
+      title="This page ran into an unexpected error"
+      description={<span class={`mono ${styles.errorMsg}`}>{message()}</span>}
+      actions={
+        <Button variant="primary" onClick={props.reset}>
           Retry
-        </button>
-      </div>
-    </section>
+        </Button>
+      }
+    />
   );
 }
 
@@ -131,20 +134,19 @@ function AppShell(props: { children?: JSX.Element }) {
 
         <div class={styles.contentCol}>
           <div class={styles.mobileBar}>
-            <button
-              type="button"
-              class={`btn ${styles.mobileMenuBtn}`}
+            <Button
+              class={styles.mobileMenuBtn}
               aria-label="Open navigation menu"
               onClick={() => setMobileOpen(true)}
             >
               <Menu size={15} strokeWidth={1.8} />
               <span>LLLab</span>
-            </button>
+            </Button>
           </div>
 
           <main class={styles.mainWrap}>
             <Errored fallback={(err, reset) => <RouteErrorFallback error={err} reset={reset} />}>
-              <Loading fallback={<div class={`plate ${styles.loadingPlate}`}>Loading…</div>}>
+              <Loading fallback={<Plate class={styles.loadingPlate}>Loading…</Plate>}>
                 {props.children}
               </Loading>
             </Errored>
@@ -161,7 +163,7 @@ export default function App() {
   return (
     <Router>
       {(props) => (
-        <Loading fallback={<div class={`plate ${styles.loadingPlate}`}>Loading LLLab…</div>}>
+        <Loading fallback={<Plate class={styles.loadingPlate}>Loading LLLab…</Plate>}>
           <AppShell>{props.children}</AppShell>
         </Loading>
       )}

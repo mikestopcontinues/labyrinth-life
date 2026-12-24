@@ -11,18 +11,19 @@ export interface BadgeProps {
   children: JSX.Element;
 }
 
+const TONE_CLASS: Record<BadgeTone, string | undefined> = {
+  neutral: undefined,
+  accent: styles.accent,
+  baseline: styles.baseline,
+  caution: styles.caution,
+  danger: styles.danger,
+};
+
 export function Badge(props: BadgeProps) {
   return (
     <span
       title={props.title}
-      class={cx(
-        styles.badge,
-        props.tone === 'accent' && styles.accent,
-        props.tone === 'baseline' && styles.baseline,
-        props.tone === 'caution' && styles.caution,
-        props.tone === 'danger' && styles.danger,
-        props.class,
-      )}
+      class={cx(styles.badge, TONE_CLASS[props.tone ?? 'neutral'], props.class)}
     >
       {props.children}
     </span>

@@ -5,6 +5,7 @@ import { getDynamicPageQuery, getManifestQuery } from '~/lib/client/queries';
 import { DynamicBlock } from '~/lib/components/DynamicBlock';
 import { resolveReportSection } from '~/lib/domain/schemas';
 import { paths } from '~/router';
+import { Badge, EmptyState, PageShell, Plate, Select } from '~/ui';
 import styles from './ReportsPage.module.css';
 
 function ReportBody(props: { readonly slug: string }) {
@@ -14,14 +15,16 @@ function ReportBody(props: { readonly slug: string }) {
     <Show
       when={data().spec}
       fallback={
-        <section class={`plate ${styles.notFoundPlate}`}>
-          <span class="eyebrow">Missing Report</span>
-          <h2>Report not found</h2>
-          <p class="prose-muted">
-            No report file matched <code>{props.slug}</code>. Choose another report from the
-            selector above.
-          </p>
-        </section>
+        <EmptyState
+          eyebrow="Missing Report"
+          title="Report not found"
+          description={
+            <>
+              No report file matched <code>{props.slug}</code>. Choose another report from the
+              selector above.
+            </>
+          }
+        />
       }
     >
       {(spec) => (
@@ -30,8 +33,8 @@ function ReportBody(props: { readonly slug: string }) {
             <h1>{spec().title}</h1>
             <p class={styles.lead}>{spec().lead}</p>
             <div class={`${styles.metaRow} mono`}>
-              <span class="mark-tag mark-tag-select">{resolveReportSection(spec())}</span>
-              <Show when={spec().subsection}>{(sub) => <span class="mark-tag">{sub()}</span>}</Show>
+              <Badge tone="accent">{resolveReportSection(spec())}</Badge>
+              <Show when={spec().subsection}>{(sub) => <Badge>{sub()}</Badge>}</Show>
               <Show when={spec().owner}>{(owner) => <span>Owner: {owner()}</span>}</Show>
               <Show when={spec().generatedAt ?? spec().updatedAt}>
                 {(ts) => <span>Updated {ts().slice(0, 16).replace('T', ' ')}</span>}
@@ -83,11 +86,11 @@ export default function ReportsPage() {
   }
 
   return (
-    <div class={`container ${styles.page}`}>
+    <PageShell>
       <Show
         when={allReports().length > 0 || Boolean(params.slug)}
         fallback={
-          <section class={`plate ${styles.emptyHero}`}>
+          <Plate class={styles.emptyHero}>
             <div class={styles.emptyTop}>
               <div class={styles.emptyIcon} aria-hidden="true">
                 <FolderOpen size={22} strokeWidth={1.6} />
@@ -110,8 +113,8 @@ export default function ReportsPage() {
                   <ArrowRight size={14} strokeWidth={1.8} class={styles.jumpArrow} />
                 </div>
                 <p>
-                  Live Pareto trade-offs, decoupled 2P–6P targets, and CQR v2 BGG validation across
-                  1,078 games.
+                  Live Pareto trade-offs, decoupled 2P–6P targets, and CQR v3 BGG validation across
+                  the calibrated corpus.
                 </p>
               </a>
 
@@ -166,14 +169,14 @@ export default function ReportsPage() {
                 </div>
               </div>
             </Show>
-          </section>
+          </Plate>
         }
       >
-        <div class={`plate ${styles.selectorBar}`}>
+        <Plate class={styles.selectorBar}>
           <label for="reports-select" class={styles.selectorLabel}>
             <span class="eyebrow">Reports</span>
           </label>
-          <select
+          <Select
             id="reports-select"
             class={styles.selector}
             value={activeSlug() ?? ''}
@@ -194,14 +197,14 @@ export default function ReportsPage() {
                 </For>
               </optgroup>
             </Show>
-          </select>
+          </Select>
           <span class={`mono ${styles.countNote}`}>
             {allReports().length} {allReports().length === 1 ? 'report' : 'reports'}
           </span>
-        </div>
+        </Plate>
 
         <Show when={activeSlug()}>{(slug) => <ReportBody slug={slug()} />}</Show>
       </Show>
-    </div>
+    </PageShell>
   );
 }

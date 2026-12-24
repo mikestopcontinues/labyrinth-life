@@ -2,6 +2,7 @@ import * as Dialog from '@kobalte/core/dialog';
 import { X } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { METRIC_GUIDE, type MetricGuideItem } from '~/lib/domain/ruleset';
+import { buttonClassName } from '~/ui';
 import styles from './MetricGuideSheet.module.css';
 
 export interface MetricGuideSheetProps {
@@ -36,7 +37,7 @@ export function MetricGuideSheet(props: MetricGuideSheetProps) {
                 What every LLLab metric measures
               </Dialog.Title>
             </div>
-            <Dialog.CloseButton class="btn btn-quiet" aria-label="Close metric guide">
+            <Dialog.CloseButton class={buttonClassName('quiet')} aria-label="Close metric guide">
               <X size={15} />
             </Dialog.CloseButton>
           </header>
