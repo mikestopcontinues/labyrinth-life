@@ -61,6 +61,7 @@ import {
   computeLiveRepeatedStems,
   deriveLiveRoleTier,
   DIMENSION_META,
+  formatCardCount,
   humanCategory,
   isNonHumanOntologySlug,
   matchesRoleSearch,
@@ -115,10 +116,14 @@ interface RoleItem {
     carbon?: string;
   };
   ontology?: string;
+  ontologySecondary?: string | null;
   worldLayer?: string;
+  worldLayerSecondary?: string | null;
   register?: string;
   humanDomain?: string;
+  humanDomainSecondary?: string | null;
   comedicDevice?: string;
+  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
   inhabitableAgency10?: number;
   cahShock10?: number;
 }
@@ -133,10 +138,14 @@ interface WritersRoomOption {
   printName: string;
   minClearanceMm?: number;
   ontology?: string;
+  ontologySecondary?: string | null;
   worldLayer?: string;
+  worldLayerSecondary?: string | null;
   register?: string;
   humanDomain?: string;
+  humanDomainSecondary?: string | null;
   comedicDevice?: string;
+  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
   inhabitableAgency10?: number;
   cahShock10?: number;
   tournamentWinRate?: number;
@@ -351,7 +360,7 @@ export default function RolesPage() {
   const [queuedSnapshot, setQueuedSnapshot] = createSignal<ReadonlySet<string> | null>(null);
   const [dimensionSnapshot, setDimensionSnapshot] = createSignal<Record<
     string,
-    Partial<Record<RoleDimensionKey, string>>
+    Partial<Record<RoleDimensionKey, readonly string[]>>
   > | null>(null);
   const [stemIdsSnapshot, setStemIdsSnapshot] = createSignal<ReadonlyMap<
     string,
@@ -690,7 +699,7 @@ export default function RolesPage() {
     const allRoles = untrack(() => roles());
     const snap: Record<string, BaselineScorePoint> = {};
     const qSet = new Set<string>();
-    const dimSnap: Record<string, Partial<Record<RoleDimensionKey, string>>> = {};
+    const dimSnap: Record<string, Partial<Record<RoleDimensionKey, readonly string[]>>> = {};
     const edSet = new Set<string>();
     const tcSet = new Set<string>();
     const stemInputs: { id: string; activeText: string }[] = [];
@@ -700,10 +709,10 @@ export default function RolesPage() {
       if (untrack(() => isQueued(r))) qSet.add(r.id);
       if (untrack(() => isCardEdited(r))) edSet.add(r.id);
       if (untrack(() => activeTier(r)) === 'top_classic') tcSet.add(r.id);
-      const dims: Partial<Record<RoleDimensionKey, string>> = {};
+      const dims: Partial<Record<RoleDimensionKey, readonly string[]>> = {};
       for (const dim of ROLE_DIMENSIONS) {
-        const val = untrack(() => activeDimensionValue(r, dim));
-        if (val !== undefined) dims[dim] = val;
+        const tags = untrack(() => activeDimensionTags(r, dim));
+        if (tags.length > 0) dims[dim] = tags;
       }
       dimSnap[r.id] = dims;
       stemInputs.push({ id: r.id, activeText: untrack(() => activeText(r)) });
@@ -949,15 +958,51 @@ export default function RolesPage() {
     return dim === 'ontology' ? normalizeOntologySlug(val) : val;
   }
 
+  function activeSecondaryDimensionValue(r: RoleItem, dim: RoleDimensionKey): string | undefined {
+    if (dim !== 'ontology' && dim !== 'worldLayer' && dim !== 'humanDomain') return undefined;
+    const secField =
+      dim === 'ontology'
+        ? 'ontologySecondary'
+        : dim === 'worldLayer'
+          ? 'worldLayerSecondary'
+          : 'humanDomainSecondary';
+    const opt = activeOption(r);
+    const raw = opt
+      ? Object.hasOwn(opt, secField)
+        ? opt[secField]
+        : opt.isOriginal
+          ? r[secField]
+          : null
+      : r[secField];
+    if (!raw) return undefined;
+    return dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
+  }
+
+  function activeDimensionTags(r: RoleItem, dim: RoleDimensionKey): readonly string[] {
+    const primary = activeDimensionValue(r, dim);
+    const secondary = activeSecondaryDimensionValue(r, dim);
+    if (primary && secondary && secondary !== primary) return [primary, secondary];
+    if (primary) return [primary];
+    if (secondary) return [secondary];
+    return [];
+  }
+
   const liveDistributions = createMemo(() =>
     computeLiveDimensionDistributions(
-      roles().map((r) => ({
-        ontology: activeDimensionValue(r, 'ontology'),
-        worldLayer: activeDimensionValue(r, 'worldLayer'),
-        register: activeDimensionValue(r, 'register'),
-        comedicDevice: activeDimensionValue(r, 'comedicDevice'),
-        humanDomain: activeDimensionValue(r, 'humanDomain'),
-      })),
+      roles().map((r) => {
+        const opt = activeOption(r);
+        const softShares = opt
+          ? (opt.softShares ?? (opt.isOriginal ? r.softShares : undefined))
+          : r.softShares;
+        return {
+          ontology: activeDimensionValue(r, 'ontology'),
+          worldLayer: activeDimensionValue(r, 'worldLayer'),
+          register: activeDimensionValue(r, 'register'),
+          comedicDevice: activeDimensionValue(r, 'comedicDevice'),
+          humanDomain: activeDimensionValue(r, 'humanDomain'),
+          softShares,
+        };
+      }),
     ),
   );
 
@@ -1076,7 +1121,7 @@ export default function RolesPage() {
     const priors = activePriors();
     const out: Record<
       RoleDimensionKey,
-      readonly { value: string; label: string; count: number }[]
+      readonly { value: string; label: string; count: string }[]
     > = {
       ontology: [],
       worldLayer: [],
@@ -1097,13 +1142,18 @@ export default function RolesPage() {
         .map((val) => ({
           value: val,
           label: humanCategory(val),
-          count: countsMap[val] ?? 0,
+          rawCount: countsMap[val] ?? 0,
           target: priorNorm[val] ?? 0,
         }))
         .toSorted(
-          (a, b) => b.target - a.target || b.count - a.count || a.label.localeCompare(b.label),
+          (a, b) =>
+            b.target - a.target || b.rawCount - a.rawCount || a.label.localeCompare(b.label),
         )
-        .map(({ value, label, count }) => ({ value, label, count }));
+        .map(({ value, label, rawCount }) => ({
+          value,
+          label,
+          count: formatCardCount(rawCount),
+        }));
     }
     return out;
   });
@@ -1151,8 +1201,8 @@ export default function RolesPage() {
       for (const dim of ROLE_DIMENSIONS) {
         const wanted = dfs[dim];
         if (!wanted) continue;
-        const val = dimSnap ? dimSnap[r.id]?.[dim] : untrack(() => activeDimensionValue(r, dim));
-        if (val !== wanted) return false;
+        const tags = dimSnap ? dimSnap[r.id]?.[dim] : untrack(() => activeDimensionTags(r, dim));
+        if (!tags || !tags.includes(wanted)) return false;
       }
       if (stemIds && !stemIds.has(r.id)) return false;
       if (

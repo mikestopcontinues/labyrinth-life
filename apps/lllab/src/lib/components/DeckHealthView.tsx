@@ -2,6 +2,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import {
   DIMENSION_META,
+  formatCardCount,
   humanCategory,
   normalizeCredibleBandMap,
   normalizeOntologySlug,
@@ -333,14 +334,15 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                                   )
                                 : null;
                             const cardCount = liveCounts()?.[c] ?? Math.round(sh * 120);
+                            const cardCountLabel = formatCardCount(cardCount);
                             const title =
-                              cardCount === 0
+                              cardCount <= 0
                                 ? `${humanCategory(c)}: 0 cards in current deck`
                                 : band
-                                  ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) · Target ${(band.target * 100).toFixed(0)}% (95% band ${(band.low95 * 100).toFixed(0)}%–${(band.high95 * 100).toFixed(0)}%) — click to view roles`
+                                  ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCountLabel} cards) · Target ${(band.target * 100).toFixed(0)}% (95% band ${(band.low95 * 100).toFixed(0)}%–${(band.high95 * 100).toFixed(0)}%) — click to view roles`
                                   : target !== undefined
-                                    ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
-                                    : `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCount} cards) — click to view roles`;
+                                    ? `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCountLabel} cards) vs ${(target * 100).toFixed(0)}% target — click to view roles`
+                                    : `${humanCategory(c)}: ${(sh * 100).toFixed(1)}% (${cardCountLabel} cards) — click to view roles`;
                             return {
                               c,
                               sh,
@@ -349,6 +351,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                               bandLeftPct,
                               bandWidthPct,
                               cardCount,
+                              cardCountLabel,
                               title,
                             };
                           });
@@ -356,7 +359,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                             <button
                               type="button"
                               class={styles.barRow}
-                              disabled={barMetrics().cardCount === 0}
+                              disabled={barMetrics().cardCount <= 0}
                               onClick={() => props.onFilterDimension(dim, barMetrics().c)}
                               title={barMetrics().title}
                             >
@@ -390,7 +393,7 @@ export function DeckHealthView(props: DeckHealthViewProps) {
                               </div>
                               <span class={`mono ${styles.barMeta}`}>
                                 <strong>{Math.round(barMetrics().sh * 100)}%</strong> ·{' '}
-                                {barMetrics().cardCount}c
+                                {barMetrics().cardCountLabel}c
                               </span>
                             </button>
                           );

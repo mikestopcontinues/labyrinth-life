@@ -6,6 +6,7 @@ import {
   computeLiveRepeatedStems,
   deriveLiveRoleTier,
   extractRoleContentStems,
+  formatCardCount,
   humanCategory,
   matchesRoleSearch,
   normalizeCredibleBandMap,
@@ -78,6 +79,63 @@ describe('roleHealth', () => {
     expect(res.shares.register.wry_institutional_civic_satire).toBe(1);
     expect(res.counts.ontology.mythic_creature_or_oddity).toBe(1);
     expect(res.shares.ontology.mythic_creature_or_oddity).toBe(0.5);
+  });
+
+  it('tallies Selective Gated 70/30 softShares, normalizes ontology slugs inside softShares, and falls back to hard tags when omitted', () => {
+    const res = computeLiveDimensionDistributions([
+      {
+        ontology: 'human_vocational_aspirational',
+        worldLayer: 'universal_human_mosaic',
+        humanDomain: 'commerce_hustle',
+        register: 'wry_institutional_civic_satire',
+        softShares: {
+          // 70/30 gated thematic split with legacy non-human ontology key
+          ontology: {
+            human_vocational_aspirational: 0.7,
+            sentient_mythic_or_anthropomorphic_agent: 0.3,
+          },
+          // Unnormalized positive weights should normalize to sum to 1.0
+          humanDomain: {
+            commerce_hustle: 7,
+            romance_subculture: 3,
+          },
+          // 4-critic single-vote softShares on craft axis
+          register: {
+            wry_institutional_civic_satire: 0.75,
+            sly_and_mischievous: 0.25,
+          },
+          // Empty / zero softShares entry should fall back cleanly to hard tag
+          worldLayer: {},
+        },
+      },
+      {
+        // Card without softShares falls back completely to hard single-tag tallies
+        ontology: 'inanimate_object_or_abstract',
+        worldLayer: 'diegetic_labyrinth_lore',
+        humanDomain: 'romance_subculture',
+        register: 'sly_and_mischievous',
+      },
+    ]);
+
+    expect(res.counts.ontology.human_vocational_aspirational).toBeCloseTo(0.7, 6);
+    expect(res.counts.ontology.mythic_creature_or_oddity).toBeCloseTo(1.3, 6);
+    expect(res.shares.ontology.mythic_creature_or_oddity).toBeCloseTo(0.65, 6);
+
+    expect(res.counts.humanDomain.commerce_hustle).toBeCloseTo(0.7, 6);
+    expect(res.counts.humanDomain.romance_subculture).toBeCloseTo(1.3, 6);
+    expect(res.shares.humanDomain.romance_subculture).toBeCloseTo(0.65, 6);
+
+    expect(res.counts.register.wry_institutional_civic_satire).toBeCloseTo(0.75, 6);
+    expect(res.counts.register.sly_and_mischievous).toBeCloseTo(1.25, 6);
+
+    // Fallback on empty softShares.worldLayer + omitted softShares on card 2
+    expect(res.counts.worldLayer.universal_human_mosaic).toBe(1);
+    expect(res.counts.worldLayer.diegetic_labyrinth_lore).toBe(1);
+
+    // Clean fractional card count formatting without floating-point tails
+    expect(formatCardCount(10.899999999999999)).toBe('10.9');
+    expect(formatCardCount(12.000000000000002)).toBe('12');
+    expect(formatCardCount(0)).toBe('0');
   });
 
   it('caps visible role suggestions at 12 while always preserving the original and selected option', () => {

@@ -393,12 +393,31 @@ export interface LiveDimensionDistributions {
   readonly counts: Readonly<Record<RoleDimensionKey, Readonly<Record<string, number>>>>;
 }
 
+export type SoftSharesByDimension = Partial<
+  Record<RoleDimensionKey, Readonly<Record<string, number>>>
+>;
+
+export interface LiveDimensionCardInput extends Partial<Record<RoleDimensionKey, string>> {
+  readonly softShares?: SoftSharesByDimension;
+}
+
 /**
- * Computes exact live card counts and shares across the 5 variety dimensions
- * using each card's active option (falling back to canonical audit tags).
+ * Formats fractional card-equivalent counts cleanly (integers without `.0`,
+ * non-integers to 1 decimal place so floating-point tails like `10.899999999999999`
+ * never surface in UI strings).
+ */
+export function formatCardCount(count: number): string {
+  const rounded = Math.round(count * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/**
+ * Computes exact live card-equivalent counts and shares across the 5 variety dimensions
+ * using Selective Gated `70/30` + 4-critic `softShares` when present (falling back to
+ * hard single-tag tallies when `softShares` is omitted or empty for a dimension).
  */
 export function computeLiveDimensionDistributions(
-  cards: readonly Partial<Record<RoleDimensionKey, string>>[],
+  cards: readonly LiveDimensionCardInput[],
 ): LiveDimensionDistributions {
   const total = cards.length;
   const counts: Record<RoleDimensionKey, Record<string, number>> = {
@@ -418,10 +437,31 @@ export function computeLiveDimensionDistributions(
 
   for (const card of cards) {
     for (const dim of ROLE_DIMENSIONS) {
-      const raw = card[dim];
-      const val = dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
-      if (!val) continue;
-      counts[dim][val] = (counts[dim][val] ?? 0) + 1;
+      const soft = card.softShares?.[dim];
+      let usedSoft = false;
+      if (soft) {
+        let weightSum = 0;
+        const positiveEntries: [string, number][] = [];
+        for (const [k, rawW] of Object.entries(soft)) {
+          if (typeof rawW === 'number' && Number.isFinite(rawW) && rawW > 0) {
+            const normKey = dim === 'ontology' ? (normalizeOntologySlug(k) ?? k) : k;
+            positiveEntries.push([normKey, rawW]);
+            weightSum += rawW;
+          }
+        }
+        if (weightSum > 0) {
+          for (const [key, w] of positiveEntries) {
+            counts[dim][key] = (counts[dim][key] ?? 0) + w / weightSum;
+          }
+          usedSoft = true;
+        }
+      }
+      if (!usedSoft) {
+        const raw = card[dim];
+        const val = dim === 'ontology' ? normalizeOntologySlug(raw) : raw;
+        if (!val) continue;
+        counts[dim][val] = (counts[dim][val] ?? 0) + 1;
+      }
     }
   }
 

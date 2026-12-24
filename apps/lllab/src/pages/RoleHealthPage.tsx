@@ -33,10 +33,14 @@ interface RoleItem {
   printName: string;
   deckComposite100: number;
   ontology?: string;
+  ontologySecondary?: string | null;
   worldLayer?: string;
+  worldLayerSecondary?: string | null;
   register?: string;
   comedicDevice?: string;
   humanDomain?: string;
+  humanDomainSecondary?: string | null;
+  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
   inhabitableAgency10?: number;
 }
 
@@ -47,10 +51,14 @@ interface WritersRoomOption {
   printName: string;
   composite100?: number;
   ontology?: string;
+  ontologySecondary?: string | null;
   worldLayer?: string;
+  worldLayerSecondary?: string | null;
   register?: string;
   comedicDevice?: string;
   humanDomain?: string;
+  humanDomainSecondary?: string | null;
+  softShares?: Partial<Record<RoleDimensionKey, Record<string, number>>>;
   inhabitableAgency10?: number;
 }
 
@@ -174,13 +182,20 @@ export default function RoleHealthPage() {
 
   const liveDistributions = createMemo(() =>
     computeLiveDimensionDistributions(
-      roles().map((r) => ({
-        ontology: activeDimensionValue(r, 'ontology'),
-        worldLayer: activeDimensionValue(r, 'worldLayer'),
-        register: activeDimensionValue(r, 'register'),
-        comedicDevice: activeDimensionValue(r, 'comedicDevice'),
-        humanDomain: activeDimensionValue(r, 'humanDomain'),
-      })),
+      roles().map((r) => {
+        const opt = activeOption(r);
+        const softShares = opt
+          ? (opt.softShares ?? (opt.isOriginal ? r.softShares : undefined))
+          : r.softShares;
+        return {
+          ontology: activeDimensionValue(r, 'ontology'),
+          worldLayer: activeDimensionValue(r, 'worldLayer'),
+          register: activeDimensionValue(r, 'register'),
+          comedicDevice: activeDimensionValue(r, 'comedicDevice'),
+          humanDomain: activeDimensionValue(r, 'humanDomain'),
+          softShares,
+        };
+      }),
     ),
   );
 
