@@ -442,11 +442,43 @@ export interface RoleDisagreementItem {
   readonly raterCount: number;
 }
 
+export interface ConsensusMatrixItem {
+  readonly roleKey: string;
+  readonly cardId: string;
+  readonly powers: readonly [string, string];
+  readonly flatName: string;
+  readonly isCanonicalOriginal: boolean;
+  readonly register: string;
+  readonly raterScores: Readonly<Record<string, number>>;
+  readonly humanMean1To5: number;
+  readonly blend6040Score1To5: number;
+  readonly modelComposite100: number;
+}
+
+export interface DeconfoundedCraftSummary {
+  readonly canonicalCount: number;
+  readonly syntheticCount: number;
+  readonly authorRaterSlug: string | null;
+  readonly coldReaderSlug: string | null;
+  readonly authorCanonicalMean1To5: number | null;
+  readonly authorSyntheticMean1To5: number | null;
+  readonly coldReaderCanonicalMean1To5: number | null;
+  readonly coldReaderSyntheticMean1To5: number | null;
+  readonly coldReaderCraftGapStars: number | null;
+  readonly creatorFamiliarityGapStars: number | null;
+  readonly canonicalModelMean100: number;
+  readonly syntheticModelMean100: number;
+  readonly modelSelfPreferencePts: number;
+}
+
 export interface HumanPpiCalibrationSummary {
   readonly totalRatingsCount: number;
   readonly distinctRatersCount: number;
   readonly distinctRolesRatedCount: number;
   readonly sharedAnchorInterRaterCorrelation: number | null;
+  readonly mutualOverlapCount: number;
+  readonly mutualOverlapInterRaterCorrelation: number | null;
+  readonly mutualOverlapWithinAiPairwisePct: number | null;
   readonly overallHumanModelPairwiseConcordancePct: number | null;
   readonly raters: readonly RaterProfileSummary[];
   readonly ppiByRegister: readonly CategoryPpiShift[];
@@ -455,6 +487,12 @@ export interface HumanPpiCalibrationSummary {
   readonly ppiBySyntacticFrame: readonly CategoryPpiShift[];
   readonly humanLovedSleepers: readonly RoleDisagreementItem[];
   readonly modelOverratedFalsePositives: readonly RoleDisagreementItem[];
+  readonly deconfoundedCraftVsFamiliarity: DeconfoundedCraftSummary | null;
+  readonly consensusClassics: readonly ConsensusMatrixItem[];
+  readonly consensusAiBreakthroughs: readonly ConsensusMatrixItem[];
+  readonly unanimousAiSlop: readonly ConsensusMatrixItem[];
+  readonly coldReaderBlindSpots: readonly ConsensusMatrixItem[];
+  readonly coldReaderSleepers: readonly ConsensusMatrixItem[];
 }
 
 /**
@@ -483,6 +521,9 @@ export function computeHumanPpiCalibrationSummary(params: {
       distinctRatersCount: 0,
       distinctRolesRatedCount: 0,
       sharedAnchorInterRaterCorrelation: null,
+      mutualOverlapCount: 0,
+      mutualOverlapInterRaterCorrelation: null,
+      mutualOverlapWithinAiPairwisePct: null,
       overallHumanModelPairwiseConcordancePct: null,
       raters: [],
       ppiByRegister: [],
@@ -491,34 +532,51 @@ export function computeHumanPpiCalibrationSummary(params: {
       ppiBySyntacticFrame: [],
       humanLovedSleepers: [],
       modelOverratedFalsePositives: [],
+      deconfoundedCraftVsFamiliarity: null,
+      consensusClassics: [],
+      consensusAiBreakthroughs: [],
+      unanimousAiSlop: [],
+      coldReaderBlindSpots: [],
+      coldReaderSleepers: [],
     };
   }
 
   const byRater = new Map<string, HumanRoleRatingEntry[]>();
+  const rawByRoleAndRater = new Map<string, Map<string, number>>();
   for (const r of validRatings) {
     const arr = byRater.get(r.raterSlug) ?? [];
     arr.push(r);
     byRater.set(r.raterSlug, arr);
+
+    const roleMap = rawByRoleAndRater.get(r.roleKey) ?? new Map<string, number>();
+    roleMap.set(r.raterSlug, r.rating1To5);
+    rawByRoleAndRater.set(r.roleKey, roleMap);
   }
 
-  const anchorRatingsByKey = new Map<string, number[]>();
-  for (const r of validRatings) {
-    const item = poolByKey.get(r.roleKey);
-    if (!item?.isSharedAnchor) continue;
-    const arr = anchorRatingsByKey.get(r.roleKey) ?? [];
-    arr.push(r.rating1To5);
-    anchorRatingsByKey.set(r.roleKey, arr);
-  }
-  const anchorGroupMean = new Map<string, number>(
-    [...anchorRatingsByKey.entries()].map(([k, xs]) => [k, mean(xs)]),
-  );
+  const mutualRoleKeys = [...rawByRoleAndRater.entries()]
+    .filter(([, m]) => m.size >= 2)
+    .map(([rk]) => rk);
 
-  // Empirical-Bayes shrunk rater intercept offset (`shrink = n_anc / (n_anc + 3)`)
+  // Adaptive scale-alignment reference set:
+  // - When raters share >= 16 mutually rated items (e.g. full 120-card passes), align leniency
+  //   across ALL mutually rated items so an 8-card anchor subset never biases global offsets.
+  // - When raters only did short BIBD subsets (< 16 mutual items), align on the shared anchors.
+  const useFullMutualAlignment = mutualRoleKeys.length >= 16;
+  const alignmentGroupMean = new Map<string, number>();
+  for (const [rk, m] of rawByRoleAndRater.entries()) {
+    const item = poolByKey.get(rk);
+    if (!item) continue;
+    if (useFullMutualAlignment ? m.size >= 2 : item.isSharedAnchor) {
+      alignmentGroupMean.set(rk, mean([...m.values()]));
+    }
+  }
+
+  // Empirical-Bayes shrunk rater intercept offset (`shrink = n_ref / (n_ref + 3)`)
   const raterOffset = new Map<string, number>();
   for (const [slug, list] of byRater.entries()) {
     const diffs: number[] = [];
     for (const r of list) {
-      const gm = anchorGroupMean.get(r.roleKey);
+      const gm = alignmentGroupMean.get(r.roleKey);
       if (gm !== undefined) diffs.push(r.rating1To5 - gm);
     }
     const shrink = diffs.length / (diffs.length + 3);
@@ -578,42 +636,76 @@ export function computeHumanPpiCalibrationSummary(params: {
       (a, b) => b.ratingsCount - a.ratingsCount || b.lastRatedAt.localeCompare(a.lastRatedAt),
     );
 
-  // Inter-rater correlation on shared anchors (when >= 2 raters share >= 4 anchor pairs)
+  // Inter-rater correlations: (a) 8 shared anchors, and (b) all mutually rated items + within-AI pairwise concordance
+  const pearsonCorr = (xs: readonly number[], ys: readonly number[]): number | null => {
+    if (xs.length < 4 || xs.length !== ys.length) return null;
+    const mx = mean(xs);
+    const my = mean(ys);
+    let num = 0;
+    let dx = 0;
+    let dy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const u = xs[i]! - mx;
+      const w = ys[i]! - my;
+      num += u * w;
+      dx += u * u;
+      dy += w * w;
+    }
+    return dx > 1e-6 && dy > 1e-6 ? round4(num / Math.sqrt(dx * dy)) : null;
+  };
+
   let sharedAnchorCorr: number | null = null;
+  let mutualOverlapCorr: number | null = null;
+  let mutualWithinAiPairwisePct: number | null = null;
   if (byRater.size >= 2) {
-    const pairsX: number[] = [];
-    const pairsY: number[] = [];
+    const ancX: number[] = [];
+    const ancY: number[] = [];
+    const mutX: number[] = [];
+    const mutY: number[] = [];
+    const aiX: number[] = [];
+    const aiY: number[] = [];
     const slugs = [...byRater.keys()];
     for (let a = 0; a < slugs.length; a++) {
       for (let b = a + 1; b < slugs.length; b++) {
-        const mapA = new Map(byRater.get(slugs[a]!)!.map((r) => [r.roleKey, r.rating1To5]));
-        const mapB = new Map(byRater.get(slugs[b]!)!.map((r) => [r.roleKey, r.rating1To5]));
+        const sA = slugs[a]!;
+        const sB = slugs[b]!;
+        const mapA = new Map(byRater.get(sA)!.map((r) => [r.roleKey, r.rating1To5]));
+        const mapB = new Map(byRater.get(sB)!.map((r) => [r.roleKey, r.rating1To5]));
         for (const [rk, va] of mapA.entries()) {
-          if (!poolByKey.get(rk)?.isSharedAnchor) continue;
           const vb = mapB.get(rk);
-          if (vb !== undefined) {
-            pairsX.push(va - (raterOffset.get(slugs[a]!) ?? 0));
-            pairsY.push(vb - (raterOffset.get(slugs[b]!) ?? 0));
+          if (vb === undefined) continue;
+          const item = poolByKey.get(rk);
+          if (!item) continue;
+          const adjA = va - (raterOffset.get(sA) ?? 0);
+          const adjB = vb - (raterOffset.get(sB) ?? 0);
+          mutX.push(adjA);
+          mutY.push(adjB);
+          if (item.isSharedAnchor) {
+            ancX.push(adjA);
+            ancY.push(adjB);
+          }
+          if (!item.isCanonicalOriginal) {
+            aiX.push(va);
+            aiY.push(vb);
           }
         }
       }
     }
-    if (pairsX.length >= 4) {
-      const mx = mean(pairsX);
-      const my = mean(pairsY);
-      let num = 0;
-      let dx = 0;
-      let dy = 0;
-      for (let i = 0; i < pairsX.length; i++) {
-        const u = pairsX[i]! - mx;
-        const w = pairsY[i]! - my;
-        num += u * w;
-        dx += u * u;
-        dy += w * w;
+    sharedAnchorCorr = pearsonCorr(ancX, ancY);
+    mutualOverlapCorr = pearsonCorr(mutX, mutY);
+    if (aiX.length >= 6) {
+      let aiOk = 0;
+      let aiTot = 0;
+      for (let i = 0; i < aiX.length; i++) {
+        for (let j = i + 1; j < aiX.length; j++) {
+          const dA = aiX[i]! - aiX[j]!;
+          const dB = aiY[i]! - aiY[j]!;
+          if (dA === 0 || dB === 0) continue;
+          aiTot++;
+          if (dA * dB > 0) aiOk++;
+        }
       }
-      if (dx > 1e-6 && dy > 1e-6) {
-        sharedAnchorCorr = round4(num / Math.sqrt(dx * dy));
-      }
+      if (aiTot > 0) mutualWithinAiPairwisePct = round2((100 * aiOk) / aiTot);
     }
   }
 
@@ -737,11 +829,145 @@ export function computeHumanPpiCalibrationSummary(params: {
       raterCount: e.n,
     }));
 
+  // De-confounded Craft vs. Creator Familiarity + Consensus Matrix (when >= 2 raters share mutual items)
+  const canonPool = params.pool.filter((p) => p.isCanonicalOriginal);
+  const synthPool = params.pool.filter((p) => !p.isCanonicalOriginal);
+  const canonModelMean =
+    canonPool.length > 0 ? round2(mean(canonPool.map((p) => p.modelComposite100))) : 0;
+  const synthModelMean =
+    synthPool.length > 0 ? round2(mean(synthPool.map((p) => p.modelComposite100))) : 0;
+
+  const authorSlug = byRater.has('mike') ? 'mike' : (raters[0]?.raterSlug ?? null);
+  const coldSlug = raters.find((r) => r.raterSlug !== authorSlug)?.raterSlug ?? null;
+
+  const meanForRaterSubset = (slug: string | null, isCanon: boolean): number | null => {
+    if (!slug) return null;
+    const list = (byRater.get(slug) ?? []).filter(
+      (r) => poolByKey.get(r.roleKey)?.isCanonicalOriginal === isCanon,
+    );
+    return list.length > 0 ? round2(mean(list.map((r) => r.rating1To5))) : null;
+  };
+
+  const authCanon = meanForRaterSubset(authorSlug, true);
+  const authSynth = meanForRaterSubset(authorSlug, false);
+  const coldCanon = meanForRaterSubset(coldSlug, true);
+  const coldSynth = meanForRaterSubset(coldSlug, false);
+  const coldCraftGap =
+    coldCanon !== null && coldSynth !== null ? round2(coldCanon - coldSynth) : null;
+  const authGap = authCanon !== null && authSynth !== null ? round2(authCanon - authSynth) : null;
+  const creatorFamGap =
+    authGap !== null && coldCraftGap !== null ? round2(authGap - coldCraftGap) : null;
+
+  const deconfoundedCraftVsFamiliarity: DeconfoundedCraftSummary = {
+    canonicalCount: canonPool.length,
+    syntheticCount: synthPool.length,
+    authorRaterSlug: authorSlug,
+    coldReaderSlug: coldSlug,
+    authorCanonicalMean1To5: authCanon,
+    authorSyntheticMean1To5: authSynth,
+    coldReaderCanonicalMean1To5: coldCanon,
+    coldReaderSyntheticMean1To5: coldSynth,
+    coldReaderCraftGapStars: coldCraftGap,
+    creatorFamiliarityGapStars: creatorFamGap,
+    canonicalModelMean100: canonModelMean,
+    syntheticModelMean100: synthModelMean,
+    modelSelfPreferencePts: round2(synthModelMean - canonModelMean),
+  };
+
+  const mutualMatrixItems: ConsensusMatrixItem[] = mutualRoleKeys.map((rk) => {
+    const role = poolByKey.get(rk)!;
+    const rMap = rawByRoleAndRater.get(rk)!;
+    const scoresObj: Record<string, number> = {};
+    for (const [s, ratingVal] of rMap.entries()) scoresObj[s] = ratingVal;
+    const vals = [...rMap.values()];
+    const aScore = authorSlug !== null ? rMap.get(authorSlug) : undefined;
+    const cScore = coldSlug !== null ? rMap.get(coldSlug) : undefined;
+    const blend6040 =
+      aScore !== undefined && cScore !== undefined
+        ? round2(0.6 * aScore + 0.4 * cScore)
+        : round2(mean(vals));
+    return {
+      roleKey: rk,
+      cardId: role.cardId,
+      powers: role.powers,
+      flatName: role.flatName,
+      isCanonicalOriginal: role.isCanonicalOriginal,
+      register: role.register,
+      raterScores: scoresObj,
+      humanMean1To5: round2(mean(vals)),
+      blend6040Score1To5: blend6040,
+      modelComposite100: role.modelComposite100,
+    };
+  });
+
+  const consensusClassics = mutualMatrixItems
+    .filter((x) => x.isCanonicalOriginal && x.humanMean1To5 >= 4.0)
+    .toSorted(
+      (a, b) => b.humanMean1To5 - a.humanMean1To5 || b.blend6040Score1To5 - a.blend6040Score1To5,
+    )
+    .slice(0, 12);
+
+  const consensusAiBreakthroughs = mutualMatrixItems
+    .filter(
+      (x) =>
+        !x.isCanonicalOriginal &&
+        x.humanMean1To5 >= 3.5 &&
+        Object.values(x.raterScores).every((ratingVal) => ratingVal >= 3),
+    )
+    .toSorted(
+      (a, b) => b.humanMean1To5 - a.humanMean1To5 || b.blend6040Score1To5 - a.blend6040Score1To5,
+    )
+    .slice(0, 10);
+
+  const unanimousAiSlop = mutualMatrixItems
+    .filter(
+      (x) =>
+        !x.isCanonicalOriginal &&
+        Object.values(x.raterScores).every((ratingVal) => ratingVal === 1),
+    )
+    .toSorted((a, b) => b.modelComposite100 - a.modelComposite100)
+    .slice(0, 12);
+
+  const coldReaderBlindSpots =
+    authorSlug !== null && coldSlug !== null
+      ? mutualMatrixItems
+          .filter(
+            (x) =>
+              x.isCanonicalOriginal &&
+              (x.raterScores[authorSlug] ?? 0) >= 3 &&
+              (x.raterScores[coldSlug] ?? 5) <= 2,
+          )
+          .toSorted(
+            (a, b) =>
+              (a.raterScores[coldSlug] ?? 5) - (b.raterScores[coldSlug] ?? 5) ||
+              (a.raterScores[authorSlug] ?? 5) - (b.raterScores[authorSlug] ?? 5),
+          )
+          .slice(0, 12)
+      : [];
+
+  const coldReaderSleepers =
+    authorSlug !== null && coldSlug !== null
+      ? mutualMatrixItems
+          .filter(
+            (x) => (x.raterScores[coldSlug] ?? 0) >= 4 && (x.raterScores[authorSlug] ?? 5) <= 2,
+          )
+          .toSorted(
+            (a, b) =>
+              (b.raterScores[coldSlug] ?? 0) -
+              (b.raterScores[authorSlug] ?? 0) -
+              ((a.raterScores[coldSlug] ?? 0) - (a.raterScores[authorSlug] ?? 0)),
+          )
+          .slice(0, 10)
+      : [];
+
   return {
     totalRatingsCount: validRatings.length,
     distinctRatersCount: byRater.size,
     distinctRolesRatedCount: alignedByRole.size,
     sharedAnchorInterRaterCorrelation: sharedAnchorCorr,
+    mutualOverlapCount: mutualRoleKeys.length,
+    mutualOverlapInterRaterCorrelation: mutualOverlapCorr,
+    mutualOverlapWithinAiPairwisePct: mutualWithinAiPairwisePct,
     overallHumanModelPairwiseConcordancePct: gTot > 0 ? round2((gWin / gTot) * 100) : null,
     raters,
     ppiByRegister: buildCategoryPpi(RATER_REGISTERS, (p) => p.register),
@@ -750,5 +976,11 @@ export function computeHumanPpiCalibrationSummary(params: {
     ppiBySyntacticFrame: buildCategoryPpi(RATER_SYNTACTIC_FRAMES, (p) => p.syntacticFrame),
     humanLovedSleepers: sleepers,
     modelOverratedFalsePositives: falsePositives,
+    deconfoundedCraftVsFamiliarity,
+    consensusClassics,
+    consensusAiBreakthroughs,
+    unanimousAiSlop,
+    coldReaderBlindSpots,
+    coldReaderSleepers,
   };
 }

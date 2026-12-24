@@ -165,4 +165,87 @@ describe('humanRoleRater domain logic', () => {
       true,
     );
   });
+
+  it('switches to full-overlap alignment at >= 16 mutual items and computes deconfounded craft & consensus matrix', () => {
+    const basePool = makeMockPool(24);
+    // Split into 12 canonical originals (0..11, including 8 shared anchors) and 12 AI candidates (12..23)
+    const pool: CalibrationPoolRole[] = basePool.map((r, i) => ({
+      ...r,
+      isCanonicalOriginal: i < 12,
+      modelComposite100: i < 12 ? 60 : 84,
+    }));
+
+    let store = emptyHumanRoleRatingsStore('2026-12-24T00:00:00Z');
+    // Skew the 8 shared anchors (Mike 5 vs Alvaro 2) while matching global means across all 24 items
+    const mikeRatings = [
+      // 0..7 anchors (canon): Mike rates high
+      5, 5, 5, 5, 4, 4, 4, 3,
+      // 8..11 non-anchor canon
+      5, 4, 3, 2,
+      // 12..23 AI candidates: consensus breakthroughs (12, 13), unanimous slop (14, 15), cold-reader sleeper (16)
+      4,
+      4, 1, 1, 2, 2, 2, 1, 2, 1, 2, 1,
+    ];
+    const alvaroRatings = [
+      // 0..7 anchors (canon): Alvaro rates lower on 4..7 (blind spots) & high on 0..3 (classics)
+      5, 5, 4, 4, 1, 1, 2, 2,
+      // 8..11 non-anchor canon
+      4, 4, 3, 3,
+      // 12..23 AI candidates: agrees on breakthroughs (12, 13) & slop (14, 15), loves 16 (cold-reader sleeper)
+      4,
+      5, 1, 1, 5, 3, 3, 2, 3, 2, 2, 2,
+    ];
+
+    for (let i = 0; i < 24; i++) {
+      const role = pool[i]!;
+      store = upsertHumanRoleRating(store, {
+        raterName: 'Mike',
+        roleKey: role.roleKey,
+        cardId: role.cardId,
+        flatName: role.flatName,
+        rating1To5: mikeRatings[i]!,
+        nowIso: `2026-12-24T01:${String(i).padStart(2, '0')}:00Z`,
+      });
+      store = upsertHumanRoleRating(store, {
+        raterName: 'Alvaro',
+        roleKey: role.roleKey,
+        cardId: role.cardId,
+        flatName: role.flatName,
+        rating1To5: alvaroRatings[i]!,
+        nowIso: `2026-12-24T02:${String(i).padStart(2, '0')}:00Z`,
+      });
+    }
+
+    const summary = computeHumanPpiCalibrationSummary({ pool, store });
+    expect(summary.mutualOverlapCount).toBe(24);
+    expect(summary.mutualOverlapInterRaterCorrelation).not.toBeNull();
+    expect(summary.mutualOverlapInterRaterCorrelation!).toBeGreaterThan(0.5);
+    expect(summary.mutualOverlapWithinAiPairwisePct).not.toBeNull();
+    expect(summary.mutualOverlapWithinAiPairwisePct!).toBeGreaterThan(60);
+
+    // Full-overlap alignment keeps both raters near zero offset despite the skewed 8-anchor subset
+    const mikeProfile = summary.raters.find((r) => r.raterSlug === 'mike')!;
+    const alvaroProfile = summary.raters.find((r) => r.raterSlug === 'alvaro')!;
+    expect(Math.abs(mikeProfile.anchorOffsetVsGroup)).toBeLessThan(0.25);
+    expect(Math.abs(alvaroProfile.anchorOffsetVsGroup)).toBeLessThan(0.25);
+
+    // De-confounded craft vs familiarity & LLM self-preference
+    const craft = summary.deconfoundedCraftVsFamiliarity!;
+    expect(craft.canonicalCount).toBe(12);
+    expect(craft.syntheticCount).toBe(12);
+    expect(craft.authorRaterSlug).toBe('mike');
+    expect(craft.coldReaderSlug).toBe('alvaro');
+    expect(craft.coldReaderCraftGapStars!).toBeGreaterThan(0);
+    expect(craft.creatorFamiliarityGapStars!).toBeGreaterThan(0);
+    expect(craft.modelSelfPreferencePts).toBe(24);
+
+    // All 5 consensus matrix buckets populated accurately
+    expect(summary.consensusClassics.some((x) => x.roleKey === pool[0]!.roleKey)).toBe(true);
+    expect(summary.consensusAiBreakthroughs.some((x) => x.roleKey === pool[12]!.roleKey)).toBe(
+      true,
+    );
+    expect(summary.unanimousAiSlop.some((x) => x.roleKey === pool[14]!.roleKey)).toBe(true);
+    expect(summary.coldReaderBlindSpots.some((x) => x.roleKey === pool[4]!.roleKey)).toBe(true);
+    expect(summary.coldReaderSleepers.some((x) => x.roleKey === pool[16]!.roleKey)).toBe(true);
+  });
 });
