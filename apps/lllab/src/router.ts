@@ -16,25 +16,12 @@ import {
   getTunerQuery,
 } from '~/lib/client/queries';
 
-const AUDIENCE_LENS_VALUES = [
-  'coalition',
-  'cqrBgg',
-  'probBgg750',
-  'coreBgg',
-  'strategy24p',
-  'social46p',
-  'buyerBgg',
-  'negChurn',
-] as const;
-
-const AI_MODE_VALUES = ['eb246', 'eb5', 'raw'] as const;
+const AUDIENCE_LENS_VALUES = ['cqrBgg', 'probBgg750'] as const;
 
 const DELTA_METRIC_VALUES = [
-  'eb246',
   'eb5',
-  'raw',
-  'coalition',
   'cqrBgg',
+  'probBgg750',
   'lossPct',
   'teachMin',
   'jointScore',
@@ -45,7 +32,6 @@ const FrontierSearchSchema = v.object({
   epoch: v.optional(v.picklist(['v9', 'v7'])),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
-  ai: v.optional(v.picklist(AI_MODE_VALUES)),
 });
 
 const TunerSearchSchema = v.object({
@@ -53,7 +39,6 @@ const TunerSearchSchema = v.object({
   base: v.optional(v.string()),
   epoch: v.optional(v.picklist(['v9', 'v7'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
-  ai: v.optional(v.picklist(AI_MODE_VALUES)),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
   turn: v.optional(

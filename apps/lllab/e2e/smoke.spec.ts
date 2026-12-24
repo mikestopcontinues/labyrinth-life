@@ -43,8 +43,8 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
   await expect(page.getByText('Player Count Breakdown (2P–6P)')).toBeVisible();
   await expect(page.getByText('Rating by Player Group')).toBeVisible();
 
-  // Migrated CQR v2 & Market Comparables section at bottom
-  await expect(page.getByText(/BGG Audience Calibration \(CQR v2\)/)).toBeVisible();
+  // Migrated CQR v3 & Market Comparables section at bottom
+  await expect(page.getByText(/BGG Audience Calibration \(CQR v3\)/)).toBeVisible();
 
   const frontierCanvas = page.locator('canvas').first();
   await expect(frontierCanvas).toBeVisible({ timeout: 15_000 });
@@ -54,17 +54,24 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
 
   const boardOptions = await page.locator('#frontier-board-filter option').allTextContents();
   expect(boardOptions).toEqual([
+    'All boards',
     'Open table',
     'Play Mat · 18 loops',
     'Play Mat · 9 loops',
     'Play Mat · 0 loops',
-    'All boards',
   ]);
+  await expect(page.locator('#frontier-board-filter')).toHaveValue('all');
 
-  await page.getByRole('button', { name: '2–6P', exact: true }).click();
-  await expect(page).toHaveURL(/ai=eb5/);
-  await page.locator('#frontier-audience-lens').selectOption('cqrBgg');
-  await expect(page).toHaveURL(/lens=cqrBgg/);
+  const lensOptions = await page.locator('#frontier-audience-lens option').allTextContents();
+  expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds P(BGG ≥ 7.50)']);
+  await expect(page.locator('#frontier-audience-lens')).toHaveValue('cqrBgg');
+  await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
+
+  await page.locator('#frontier-audience-lens').selectOption('probBgg750');
+  await expect(page).toHaveURL(/lens=probBgg750/);
+  await page.locator('#frontier-board-filter').selectOption('open');
+  await expect(page).toHaveURL(/board=open/);
 
   const rowLinks = page.locator('table.ledger tbody tr a');
   await expect(rowLinks.first()).toBeVisible();
@@ -79,6 +86,12 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
     await expect(page).toHaveURL(urlBeforeClick);
   }
 
+  // Navigating to Rule Tuner inherits the shared board & Y-axis lens preferences
+  await page.locator('aside[aria-label="Primary navigation"] a[href="/rules/tuner"]').click();
+  await expect(page).toHaveURL(/\/rules\/tuner/);
+  await expect(page.locator('#tuner-board-filter')).toHaveValue('open');
+  await expect(page.locator('#tuner-audience-lens')).toHaveValue('probBgg750');
+
   inv.assertClean();
 });
 
@@ -90,6 +103,12 @@ test('Rule Tuner (/rules/tuner) Best buttons jump to 3 distinct configs, Browser
   await page.goto('/rules/tuner');
   await expect(page.getByText('Selected Ruleset', { exact: true })).toBeVisible();
   await expect(page.locator('#tuner-target-curves')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('#tuner-board-filter')).toHaveValue('all');
+  await expect(page.locator('#tuner-audience-lens')).toHaveValue('cqrBgg');
+  const tunerLensOptions = await page.locator('#tuner-audience-lens option').allTextContents();
+  expect(tunerLensOptions).toEqual(['BGG Rating', 'Breakout Odds P(BGG ≥ 7.50)']);
+  await expect(page.getByRole('button', { name: '2·4·6P', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveCount(0);
 
   const bestAiBtn = page.getByRole('button', { name: /Best AI score/ });
   const bestPlayerBtn = page.getByRole('button', { name: /Best BGG Rating/ });

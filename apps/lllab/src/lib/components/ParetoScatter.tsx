@@ -6,8 +6,7 @@ import {
   audienceLensValue,
   classifyConfidence,
   classifyEligibility,
-  hasFull5PlayerCounts,
-  type AiMetricMode,
+  jointScoreValue,
   type AudienceLensKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
@@ -23,15 +22,13 @@ export interface ParetoScatterProps {
   selectedKey: string;
   baselineKey: string | null;
   filter: EligibilityFilter;
-  aiMode?: AiMetricMode;
   audienceLens?: AudienceLensKey;
   height?: string;
   onSelect: (key: string) => void;
 }
 
 export function ParetoScatter(props: ParetoScatterProps) {
-  const audienceLens = () => props.audienceLens ?? 'coalition';
-  const aiMode = (): AiMetricMode => props.aiMode ?? 'eb246';
+  const audienceLens = () => props.audienceLens ?? 'cqrBgg';
 
   const lensMeta = createMemo(
     () => AUDIENCE_LENSES.find((l) => l.key === audienceLens()) ?? AUDIENCE_LENSES[0]!,
@@ -43,10 +40,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const selectedKey = props.selectedKey;
     const baselineKey = props.baselineKey;
     const lens = audienceLens();
-    const mode = aiMode();
 
     const frontierMap = new Map(frontier.map((r, i) => [r.key, i + 1]));
-    const xVal = (r: JointRecord) => aiMetricValue(r, mode);
     const yVal = (r: JointRecord) => audienceLensValue(r, lens);
 
     const eligibleDots: {
@@ -63,7 +58,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
     let maxY = -Infinity;
 
     for (const r of records) {
-      const x = xVal(r);
+      const x = aiMetricValue(r);
       const y = yVal(r);
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
@@ -101,7 +96,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       let offset: [number, number] = [0, -13];
       if (i > 0) {
         const prev = frontier[i - 1]!;
-        const dx = Math.abs(xVal(r) - xVal(prev));
+        const dx = Math.abs(aiMetricValue(r) - aiMetricValue(prev));
         const dy = Math.abs(yVal(r) - yVal(prev));
         if (dx < 0.8 && dy < 0.08) {
           const picked = angleOrder[(i + 2) % angleOrder.length];
@@ -112,7 +107,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       }
       const isLowConf = classifyConfidence(r) !== 'confident';
       return {
-        value: [xVal(r), yVal(r), r.key, i + 1],
+        value: [aiMetricValue(r), yVal(r), r.key, i + 1],
         name: String(i + 1),
         symbolSize: isSel ? 17 : 12,
         itemStyle: isSel
@@ -157,7 +152,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const stepCoords: [number, number][] = [];
     for (let i = 0; i < frontier.length; i++) {
       const cur = frontier[i]!;
-      const cx = xVal(cur);
+      const cx = aiMetricValue(cur);
       const cy = yVal(cur);
       if (i > 0) {
         const prev = frontier[i - 1]!;
@@ -173,15 +168,11 @@ export function ParetoScatter(props: ParetoScatterProps) {
     const yLo =
       lens === 'probBgg750'
         ? Math.max(0, Math.floor((minY - padY) / 5) * 5)
-        : lens === 'negChurn'
-          ? Math.floor((minY - padY) * 2) / 2
-          : Math.floor((minY - padY) * 5) / 5;
+        : Math.floor((minY - padY) * 5) / 5;
     const yHi =
       lens === 'probBgg750'
         ? Math.min(100, Math.ceil((maxY + padY) / 5) * 5)
-        : lens === 'negChurn'
-          ? Math.ceil((maxY + padY) * 2) / 2
-          : Math.ceil((maxY + padY) * 5) / 5;
+        : Math.ceil((maxY + padY) * 5) / 5;
 
     return {
       animation: false,
@@ -219,24 +210,19 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec.coherent) flags.push('invalid combo');
           if (!rec.okAll) flags.push('failed check');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
-          const has5p = hasFull5PlayerCounts(rec);
           const tOpt = rec.bayes?.targetOpt;
           const titleLabel = tOpt ? stripTrailingTargetsFromLabel(rec.label) : rec.label;
+          const cqrBgg = rec.audience.cqrBgg ?? rec.audience.coalition;
           return [
             `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${titleLabel}</div>`,
             tOpt
               ? `Targets (2P–6P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',
-            `AI (2·4·6P) <b>${rec.ai.eb246.toFixed(2)}</b> · unadj ${rec.ai.raw.toFixed(2)} · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
-            has5p
-              ? `AI (2–6P) <b>${rec.ai.eb5!.toFixed(2)}</b> · Combined <b>${(rec.jointScore5p ?? rec.jointScore).toFixed(2)}</b>`
-              : '',
-            `Expected BGG <b>${rec.audience.coalition.toFixed(3)}</b> · Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
-            rec.audience.cqrBgg !== undefined &&
-            rec.audience.cqr80 !== undefined &&
-            rec.audience.probBgg750 !== undefined
-              ? `Recal. CQR <b>${rec.audience.cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}] · <b>${(rec.audience.probBgg750 * 100).toFixed(0)}%</b> ≥7.50`
-              : '',
+            `AI (2–6P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
+            rec.audience.cqr80 !== undefined && rec.audience.probBgg750 !== undefined
+              ? `BGG <b>${cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}] · <b>${(rec.audience.probBgg750 * 100).toFixed(0)}%</b> ≥7.50`
+              : `BGG <b>${cqrBgg.toFixed(3)}</b>`,
+            `Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
             flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
           ]
             .filter(Boolean)
@@ -245,12 +231,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       },
       xAxis: {
         type: 'value',
-        name:
-          mode === 'raw'
-            ? 'AI Balance Score (Unadjusted)'
-            : mode === 'eb5'
-              ? 'AI Balance Score (2–6P Adjusted)'
-              : 'AI Balance Score (2·4·6P Adjusted)',
+        name: 'AI Balance Score (2–6P)',
         nameLocation: 'middle',
         nameGap: 30,
         min: xLo,
@@ -277,7 +258,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
         nameGap: 10,
         min: yLo,
         max: yHi,
-        interval: lens === 'probBgg750' ? 10 : lens === 'negChurn' ? 0.5 : 0.2,
+        interval: lens === 'probBgg750' ? 10 : 0.2,
         nameTextStyle: {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,

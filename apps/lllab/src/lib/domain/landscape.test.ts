@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   aiMetricValue,
+  AUDIENCE_LENSES,
+  audienceLensValue,
   buildDialLadder,
   buildLandscapeIndex,
   classifyConfidence,
@@ -11,7 +13,7 @@ import {
   findEbPeaks,
   getOneEditNeighbors,
   hasFull5PlayerCounts,
-  jointScoreForMode,
+  jointScoreValue,
 } from './landscape';
 import type { JointRecord } from './schemas';
 
@@ -116,24 +118,25 @@ describe('landscape domain analytics', () => {
     expect(edges.map((e) => e.target.key).toSorted()).toEqual(['pm9', 'rico', 'zero']);
     const rico = edges.find((e) => e.target.key === 'rico')!;
     expect(rico.axis).toBe('hazard_move');
-    expect(rico.dEb).toBeCloseTo(0.8);
-    expect(rico.dBgg).toBeCloseTo(-0.03);
+    expect(rico.dEb5).toBeCloseTo(0.8);
+    expect(rico.dCqrBgg).toBeCloseTo(-0.03);
   });
 
   it('builds a Dial Ladder highlighting the best passing 1-edit per axis', () => {
     const idx = buildLandscapeIndex(sample);
-    const ladder = buildDialLadder(idx, sample[0]!, 'eb246');
+    const ladder = buildDialLadder(idx, sample[0]!, 'eb5');
     const moveRow = ladder.find((r) => r.axis === 'hazard_move')!;
     expect(moveRow.bestEdge?.target.key).toBe('rico');
     const boardRow = ladder.find((r) => r.axis === 'board')!;
-    expect(boardRow.bestEdge?.dEb).toBeCloseTo(-0.8);
+    expect(boardRow.bestEdge?.dEb5).toBeCloseTo(-0.8);
     expect(boardRow.values.find((v) => v.value === 'pm9')?.observed).toBe(true);
   });
 
-  it('computes the non-dominated Pareto step frontier ordered by EB246', () => {
+  it('computes the non-dominated Pareto step frontier ordered by 2–6P AI playability', () => {
     const eligible = sample.filter((r) => !classifyEligibility(r, DEFAULT_ELIGIBILITY).excluded);
     const frontier = computeParetoFrontier(eligible);
     expect(frontier.map((r) => r.key)).toEqual(['pm9', 'base', 'rico']);
+    expect(AUDIENCE_LENSES.map((l) => l.key)).toEqual(['cqrBgg', 'probBgg750']);
   });
 
   it('flags incoherent and zero-tension configs explicitly', () => {
@@ -190,11 +193,13 @@ describe('landscape domain analytics', () => {
     ]);
   });
 
-  it('surfaces eb5 and jointScore5p when all 5 player counts exist while falling back cleanly on 3-count configs', () => {
+  it('uses eb5 and jointScore5p when all 5 player counts exist while falling back cleanly on 3-count configs', () => {
     const c3 = makeRecord({ key: 'c3', eb246: 84.0, coalition: 7.78 });
+    const c5Base = makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.8 });
     const c5: JointRecord = {
-      ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.8 }),
-      ai: { ...makeRecord({ key: 'c5', eb246: 83.5, coalition: 7.8 }).ai, eb5: 86.28 },
+      ...c5Base,
+      ai: { ...c5Base.ai, eb5: 86.28 },
+      audience: { ...c5Base.audience, cqrBgg: 7.42, probBgg750: 0.44 },
       jointScore5p: 90.71,
       cells: [2, 3, 4, 5, 6].map((p) => ({
         p,
@@ -218,14 +223,16 @@ describe('landscape domain analytics', () => {
     expect(hasFull5PlayerCounts(c5)).toBe(true);
     expect(hasFull5PlayerCounts({ ...c5, cells: [], cellCount: 5 })).toBe(true);
     expect(hasFull5PlayerCounts({ ...c5, cells: [], cellCount: 3 })).toBe(false);
-    expect(aiMetricValue(c3, 'eb5')).toBe(84.0);
-    expect(aiMetricValue(c5, 'eb5')).toBe(86.28);
-    expect(jointScoreForMode(c5, 'eb5')).toBe(90.71);
-    expect(jointScoreForMode(c5, 'eb246')).toBe(c5.jointScore);
-    const f246 = computeParetoFrontier([c3, c5], 'coalition', 'eb246');
-    const f5 = computeParetoFrontier([c3, c5], 'coalition', 'eb5');
-    expect(f246.map((r) => r.key)).toEqual(['c5', 'c3']);
-    expect(f5.map((r) => r.key)).toEqual(['c5']);
+    expect(aiMetricValue(c3)).toBe(84.0);
+    expect(aiMetricValue(c5)).toBe(86.28);
+    expect(jointScoreValue(c5)).toBe(90.71);
+    expect(jointScoreValue(c3)).toBe(c3.jointScore);
+    expect(audienceLensValue(c5, 'cqrBgg')).toBeCloseTo(7.42);
+    expect(audienceLensValue(c5, 'probBgg750')).toBeCloseTo(44);
+    const fRating = computeParetoFrontier([c3, c5], 'cqrBgg');
+    const fBreakout = computeParetoFrontier([c3, c5], 'probBgg750');
+    expect(fRating.map((r) => r.key)).toEqual(['c3', 'c5']);
+    expect(fBreakout.map((r) => r.key)).toEqual(['c5']);
   });
 
   it('retains all canonical axis options and classifies confidence tiers cleanly', () => {
@@ -277,7 +284,7 @@ describe('landscape domain analytics', () => {
     expect(classifyConfidence(lowPm18)).toBe('low');
     expect(classifyConfidence(openRec)).toBe('confident');
 
-    const ladder = buildDialLadder(idx, openRec, 'eb246');
+    const ladder = buildDialLadder(idx, openRec, 'eb5');
     const boardRow = ladder.find((r) => r.axis === 'board')!;
     expect(boardRow.values.map((v) => [v.value, v.confidence])).toEqual([
       ['open', 'confident'],

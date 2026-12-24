@@ -8,8 +8,6 @@ import {
 } from './ruleset';
 import type { JointRecord } from './schemas';
 
-export type AiMetricMode = 'eb246' | 'eb5' | 'raw';
-
 export type OptionConfidence = 'confident' | 'low' | 'estimated' | 'untested';
 
 /**
@@ -26,11 +24,9 @@ export function classifyConfidence(record: JointRecord | null): OptionConfidence
 }
 
 export type DeltaMetricKey =
-  | 'eb246'
   | 'eb5'
-  | 'raw'
-  | 'coalition'
   | 'cqrBgg'
+  | 'probBgg750'
   | 'lossPct'
   | 'teachMin'
   | 'jointScore';
@@ -40,34 +36,17 @@ export function hasFull5PlayerCounts(rec: JointRecord): boolean {
   return count >= 5 && rec.ai.eb5 !== undefined;
 }
 
-export function aiMetricValue(rec: JointRecord, mode: AiMetricMode): number {
-  switch (mode) {
-    case 'eb246':
-      return rec.ai.eb246;
-    case 'eb5':
-      return rec.ai.eb5 ?? rec.ai.eb246;
-    case 'raw':
-      return rec.ai.raw;
-    default: {
-      const exhaustive: never = mode;
-      return exhaustive;
-    }
-  }
+/** Canonical 2–6P sample-size-adjusted AI playability score (falls back to 2·4·6P only on older 3-count archives). */
+export function aiMetricValue(rec: JointRecord): number {
+  return rec.ai.eb5 ?? rec.ai.eb246;
 }
 
-export function jointScoreForMode(rec: JointRecord, mode: AiMetricMode): number {
-  return mode === 'eb5' ? (rec.jointScore5p ?? rec.jointScore) : rec.jointScore;
+/** Canonical 2–6P combined score (falls back to legacy jointScore only on older 3-count archives). */
+export function jointScoreValue(rec: JointRecord): number {
+  return rec.jointScore5p ?? rec.jointScore;
 }
 
-export type AudienceLensKey =
-  | 'coalition'
-  | 'cqrBgg'
-  | 'probBgg750'
-  | 'coreBgg'
-  | 'strategy24p'
-  | 'social46p'
-  | 'buyerBgg'
-  | 'negChurn';
+export type AudienceLensKey = 'cqrBgg' | 'probBgg750';
 
 export const AUDIENCE_LENSES: readonly {
   readonly key: AudienceLensKey;
@@ -77,81 +56,27 @@ export const AUDIENCE_LENSES: readonly {
   readonly decimals: number;
 }[] = [
   {
-    key: 'coalition',
-    label: 'Expected BGG Rating (Legacy)',
-    shortLabel: 'BGG Rating',
-    axisLabel: 'Expected BGG Rating',
-    decimals: 3,
-  },
-  {
     key: 'cqrBgg',
-    label: 'Recalibrated BGG (CQR v3)',
-    shortLabel: 'Recal. BGG (CQR)',
-    axisLabel: 'Recalibrated Standalone BGG (CQR v3)',
+    label: 'BGG Rating',
+    shortLabel: 'BGG Rating',
+    axisLabel: 'Expected BGG Rating (CQR)',
     decimals: 3,
   },
   {
     key: 'probBgg750',
     label: 'Breakout Odds P(BGG ≥ 7.50)',
-    shortLabel: 'P(≥7.50) %',
-    axisLabel: 'Breakout Probability P(BGG ≥ 7.50) %',
+    shortLabel: 'Breakout Odds',
+    axisLabel: 'Breakout Odds P(BGG ≥ 7.50) %',
     decimals: 1,
-  },
-  {
-    key: 'coreBgg',
-    label: 'Core Players',
-    shortLabel: 'Core',
-    axisLabel: 'Core Players BGG',
-    decimals: 3,
-  },
-  {
-    key: 'strategy24p',
-    label: '2–4P Strategy Players',
-    shortLabel: '2–4P Strategy',
-    axisLabel: '2–4P Strategy BGG',
-    decimals: 3,
-  },
-  {
-    key: 'social46p',
-    label: '4–6P Social Players',
-    shortLabel: '4–6P Social',
-    axisLabel: '4–6P Social BGG',
-    decimals: 3,
-  },
-  {
-    key: 'buyerBgg',
-    label: 'Likely Buyers',
-    shortLabel: 'Buyers',
-    axisLabel: 'Likely Buyers BGG',
-    decimals: 3,
-  },
-  {
-    key: 'negChurn',
-    label: 'Player Retention (−Bounce%)',
-    shortLabel: 'Retention',
-    axisLabel: '−Predicted Bounce %',
-    decimals: 2,
   },
 ];
 
 export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): number {
   switch (lens) {
-    case 'coalition':
-      return rec.audience.coalition;
     case 'cqrBgg':
       return rec.audience.cqrBgg ?? rec.audience.coalition;
     case 'probBgg750':
       return (rec.audience.probBgg750 ?? 0) * 100;
-    case 'coreBgg':
-      return rec.audience.coreBgg;
-    case 'strategy24p':
-      return rec.audience.strategy24p;
-    case 'social46p':
-      return rec.audience.social46p;
-    case 'buyerBgg':
-      return rec.audience.buyerBgg;
-    case 'negChurn':
-      return -rec.audience.churnPct;
     default: {
       const exhaustive: never = lens;
       return exhaustive;
@@ -216,22 +141,18 @@ export function approxScoreSe(avgN: number): number {
 
 export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
   switch (key) {
-    case 'eb246':
-      return rec.ai.eb246;
     case 'eb5':
-      return rec.ai.eb5 ?? rec.ai.eb246;
-    case 'raw':
-      return rec.ai.raw;
-    case 'coalition':
-      return rec.audience.coalition;
+      return aiMetricValue(rec);
     case 'cqrBgg':
       return rec.audience.cqrBgg ?? rec.audience.coalition;
+    case 'probBgg750':
+      return (rec.audience.probBgg750 ?? 0) * 100;
     case 'lossPct':
       return rec.ai.lossPct;
     case 'teachMin':
       return rec.audience.teachMin;
     case 'jointScore':
-      return rec.jointScore;
+      return jointScoreValue(rec);
     default: {
       const exhaustive: never = key;
       return exhaustive;
@@ -285,11 +206,9 @@ export interface NeighborEdge {
   readonly fromValue: string;
   readonly toValue: string;
   readonly target: JointRecord;
-  readonly dEb: number;
   readonly dEb5: number;
-  readonly dRaw: number;
-  readonly dBgg: number;
   readonly dCqrBgg: number;
+  readonly dProbBgg750: number;
   readonly dLoss: number;
   readonly dTeach: number;
   readonly dJoint: number;
@@ -404,16 +323,14 @@ export function getOneEditNeighbors(
         fromValue: fromVal,
         toValue: toVal,
         target,
-        dEb: target.ai.eb246 - origin.ai.eb246,
-        dEb5: (target.ai.eb5 ?? target.ai.eb246) - (origin.ai.eb5 ?? origin.ai.eb246),
-        dRaw: target.ai.raw - origin.ai.raw,
-        dBgg: target.audience.coalition - origin.audience.coalition,
+        dEb5: aiMetricValue(target) - aiMetricValue(origin),
         dCqrBgg:
           (target.audience.cqrBgg ?? target.audience.coalition) -
           (origin.audience.cqrBgg ?? origin.audience.coalition),
+        dProbBgg750: ((target.audience.probBgg750 ?? 0) - (origin.audience.probBgg750 ?? 0)) * 100,
         dLoss: target.ai.lossPct - origin.ai.lossPct,
         dTeach: target.audience.teachMin - origin.audience.teachMin,
-        dJoint: target.jointScore - origin.jointScore,
+        dJoint: jointScoreValue(target) - jointScoreValue(origin),
         dDed: target.ai.ded - origin.ai.ded,
       });
     }
@@ -500,15 +417,13 @@ export function buildDialLadder(
   });
 }
 
-/** Computes exact non-dominated Pareto step frontier maximizing selected AI metric and audience lens. */
+/** Computes exact non-dominated Pareto step frontier maximizing 2–6P AI playability and the selected CQR audience lens. */
 export function computeParetoFrontier(
   records: readonly JointRecord[],
   lens: AudienceLensKey = 'cqrBgg',
-  aiMode: AiMetricMode = 'eb246',
 ): readonly JointRecord[] {
-  const xVal = (r: JointRecord) => aiMetricValue(r, aiMode);
   const sorted = records.toSorted((a, b) => {
-    const dx = xVal(b) - xVal(a);
+    const dx = aiMetricValue(b) - aiMetricValue(a);
     if (dx !== 0) return dx;
     return audienceLensValue(b, lens) - audienceLensValue(a, lens);
   });
@@ -521,7 +436,7 @@ export function computeParetoFrontier(
       maxAud = val;
     }
   }
-  return frontier.toSorted((a, b) => xVal(a) - xVal(b));
+  return frontier.toSorted((a, b) => aiMetricValue(a) - aiMetricValue(b));
 }
 
 export interface PeakEntry {
@@ -535,7 +450,7 @@ export interface PeakEntry {
 
 /**
  * Finds local maxima (configs beating every observed coherent & gate-passing 1-edit neighbor
- * on EB246) plus the global EB246 leader, returning the top entries ranked strictly by EB246.
+ * on 2–6P adjusted AI score) plus the global leader, returning the top entries ranked strictly by 2–6P AI score.
  */
 export function findEbPeaks(
   records: readonly JointRecord[],
@@ -547,7 +462,8 @@ export function findEbPeaks(
   for (const r of records) {
     if (!r.coherent || !r.okAll) continue;
     eligible.push(r);
-    if (r.ai.eb246 > globalMax) globalMax = r.ai.eb246;
+    const eb = aiMetricValue(r);
+    if (eb > globalMax) globalMax = eb;
   }
   if (eligible.length === 0) return [];
 
@@ -561,7 +477,7 @@ export function findEbPeaks(
     const cachedSigs = index.excludedSigsByKey.get(r.key);
     let beatsAll = true;
     let neighborCount = 0;
-    const eb = r.ai.eb246;
+    const eb = aiMetricValue(r);
 
     for (let i = 0; i < AXIS_COUNT && beatsAll; i++) {
       const restMap = restMaps[i];
@@ -574,7 +490,7 @@ export function findEbPeaks(
       for (const target of bucket) {
         if (target.key === r.key || !target.coherent || !target.okAll) continue;
         neighborCount++;
-        if (target.ai.eb246 > eb) {
+        if (aiMetricValue(target) > eb) {
           beatsAll = false;
           break;
         }
@@ -593,7 +509,7 @@ export function findEbPeaks(
     }
   }
 
-  peaks.sort((a, b) => b.record.ai.eb246 - a.record.ai.eb246);
+  peaks.sort((a, b) => aiMetricValue(b.record) - aiMetricValue(a.record));
   return peaks.slice(0, limit);
 }
 

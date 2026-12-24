@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import { classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
+import { aiMetricValue, classifyConfidence, type PeakEntry } from '~/lib/domain/landscape';
 import { formatTargetVector, stripTrailingTargetsFromLabel } from '~/lib/domain/targetOverrides';
 import styles from './ShrinkageDumbbell.module.css';
 
@@ -15,8 +15,9 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
     let lo = Infinity;
     let hi = -Infinity;
     for (const p of props.peaks) {
-      lo = Math.min(lo, p.record.ai.eb246, p.record.ai.raw);
-      hi = Math.max(hi, p.record.ai.eb246, p.record.ai.raw);
+      const eb = aiMetricValue(p.record);
+      lo = Math.min(lo, eb, p.record.ai.raw);
+      hi = Math.max(hi, eb, p.record.ai.raw);
     }
     const pad = Math.max(0.8, (hi - lo) * 0.12);
     return { lo: Math.floor((lo - pad) * 2) / 2, hi: Math.ceil((hi + pad) * 2) / 2 };
@@ -28,21 +29,22 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
   return (
     <div class={styles.dumbbellList}>
       <div class={styles.dbHead}>
-        <span>Top ruleset peaks (ranked by adjusted AI score)</span>
+        <span>Top ruleset peaks (ranked by 2–6P adjusted AI score)</span>
         <div class={`${styles.dbScale} mono`}>
           <span>{bounds().lo.toFixed(1)}</span>
-          <span>Unadjusted ○ → Adjusted ●</span>
+          <span>Unadjusted ○ → 2–6P Adjusted ●</span>
           <span>{bounds().hi.toFixed(1)}</span>
         </div>
         <span class="num">Games</span>
-        <span class="num">Adj / Raw</span>
+        <span class="num">2–6P / Raw</span>
       </div>
 
       <For each={props.peaks}>
         {(entry) => {
           const r = entry.record;
-          const left = () => Math.min(xPct(r.ai.eb246), xPct(r.ai.raw));
-          const width = () => Math.abs(xPct(r.ai.eb246) - xPct(r.ai.raw));
+          const eb = aiMetricValue(r);
+          const left = () => Math.min(xPct(eb), xPct(r.ai.raw));
+          const width = () => Math.abs(xPct(eb) - xPct(r.ai.raw));
           return (
             <button
               type="button"
@@ -85,8 +87,8 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                 />
                 <span
                   class={cx(styles.pt, styles.ptEb, entry.isGlobal && styles.isGlobal)}
-                  style={{ left: `${xPct(r.ai.eb246)}%` }}
-                  title={`Adjusted AI score ${r.ai.eb246.toFixed(2)}`}
+                  style={{ left: `${xPct(eb)}%` }}
+                  title={`2–6P adjusted AI score ${eb.toFixed(2)}`}
                 />
               </div>
 
@@ -107,7 +109,7 @@ export function ShrinkageDumbbell(props: ShrinkageDumbbellProps) {
                 {r.ai.avgN}
               </span>
               <span class={`num ${styles.dbVals}`}>
-                <strong>{r.ai.eb246.toFixed(2)}</strong>{' '}
+                <strong>{eb.toFixed(2)}</strong>{' '}
                 <span class={styles.rawVal}>/ {r.ai.raw.toFixed(1)}</span>
               </span>
             </button>

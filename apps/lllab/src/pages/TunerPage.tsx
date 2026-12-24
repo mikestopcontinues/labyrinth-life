@@ -14,6 +14,13 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getTunerQuery } from '~/lib/client/queries';
+import {
+  AudienceLensSchema,
+  BoardFilterSchema,
+  readRulesViewPrefs,
+  writeRulesViewPrefs,
+  type BoardFilterValue,
+} from '~/lib/client/rulesViewPrefs';
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { DialLadder } from '~/lib/components/DialLadder';
@@ -32,7 +39,7 @@ import {
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   getOneEditNeighbors,
-  type AiMetricMode,
+  jointScoreValue,
   type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
@@ -53,18 +60,6 @@ import styles from './TunerPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
 
-const AudienceLensSchema = v.picklist([
-  'coalition',
-  'cqrBgg',
-  'probBgg750',
-  'coreBgg',
-  'strategy24p',
-  'social46p',
-  'buyerBgg',
-  'negChurn',
-]);
-
-const BoardSearchSchema = v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0']);
 const TurnSearchSchema = v.picklist([
   'all',
   'choice',
@@ -77,16 +72,13 @@ const TunerStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
   baselineKey: v.optional(v.nullable(v.string())),
   deltaMetric: v.optional(
-    v.picklist(['eb246', 'eb5', 'raw', 'coalition', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore']),
+    v.picklist(['eb5', 'cqrBgg', 'probBgg750', 'lossPct', 'teachMin', 'jointScore']),
   ),
-  audienceLens: v.optional(AudienceLensSchema),
-  aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
   filter: v.optional(
     v.object({
       requireCoherent: v.optional(v.boolean()),
       requireGatePass: v.optional(v.boolean()),
       maxDeadEndDodge: v.optional(v.nullable(v.number())),
-      boardFilter: v.optional(v.string()),
       turnOrderFilter: v.optional(v.string()),
       minAvgN: v.optional(v.number()),
     }),
@@ -94,13 +86,11 @@ const TunerStorageSchema = v.object({
 });
 
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
-  { key: 'eb246', label: 'Δ AI (2·4·6P)' },
   { key: 'eb5', label: 'Δ AI (2–6P)' },
-  { key: 'coalition', label: 'Δ BGG' },
-  { key: 'cqrBgg', label: 'Δ CQR BGG' },
+  { key: 'cqrBgg', label: 'Δ BGG' },
+  { key: 'probBgg750', label: 'Δ Breakout' },
   { key: 'lossPct', label: 'Δ Setbacks' },
   { key: 'teachMin', label: 'Δ Teach' },
-  { key: 'raw', label: 'Δ Raw' },
 ];
 
 function scrollToTargetCurves() {
@@ -115,7 +105,6 @@ function scrollToTargetCurves() {
 
 function formatLensScore(val: number, lens: AudienceLensKey): string {
   if (lens === 'probBgg750') return `${val.toFixed(0)}%`;
-  if (lens === 'negChurn') return `${Math.abs(val).toFixed(1)}%`;
   return val.toFixed(3);
 }
 
@@ -144,9 +133,9 @@ export default function TunerPage() {
     const b = searchParams.base;
     return typeof b === 'string' && b.length > 0 ? b : null;
   });
-  const deltaMetric = createMemo<DeltaMetricKey>(() => searchParams.delta ?? 'eb246');
+  const deltaMetric = createMemo<DeltaMetricKey>(() => searchParams.delta ?? 'eb5');
   const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'cqrBgg');
-  const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
+  const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'all');
   const targetOverrides = createMemo<TargetOverrideMap>(() =>
     parseTargetsParam(searchParams.targets),
   );
@@ -166,7 +155,7 @@ export default function TunerPage() {
       requireCoherent: requireCoherent(),
       requireGatePass: requireGatePass(),
       maxDeadEndDodge: null,
-      boardFilter: searchParams.board ?? 'all',
+      boardFilter: boardFilter(),
       turnOrderFilter: searchParams.turn ?? 'all',
       minAvgN: Number.isFinite(parsedMinN) && parsedMinN > 0 ? parsedMinN : 0,
     };
@@ -272,7 +261,20 @@ export default function TunerPage() {
   // Restore saved localStorage preferences once on mount ONLY for params absent from the URL,
   // and register guarded browser keyboard/history listeners.
   onSettled(() => {
+    const sharedPrefs = readRulesViewPrefs();
     const saved = readStorage(STORAGE_KEY, v.nullable(TunerStorageSchema), null);
+    const patch: Parameters<typeof setSearchParams>[0] = {};
+    let hasPatch = false;
+
+    if (!searchParams.board && sharedPrefs.boardFilter !== 'all') {
+      patch.board = sharedPrefs.boardFilter;
+      hasPatch = true;
+    }
+    if (!searchParams.lens && sharedPrefs.audienceLens !== 'cqrBgg') {
+      patch.lens = sharedPrefs.audienceLens;
+      hasPatch = true;
+    }
+
     if (saved) {
       if (saved.filter?.requireCoherent !== undefined) {
         setRequireCoherent(saved.filter.requireCoherent);
@@ -280,9 +282,6 @@ export default function TunerPage() {
       if (saved.filter?.requireGatePass !== undefined) {
         setRequireGatePass(saved.filter.requireGatePass);
       }
-
-      const patch: Parameters<typeof setSearchParams>[0] = {};
-      let hasPatch = false;
 
       if (!searchParams.key && saved.selectedKey && isResolvableKey(saved.selectedKey)) {
         patch.key = saved.selectedKey;
@@ -292,24 +291,9 @@ export default function TunerPage() {
         patch.base = saved.baselineKey;
         hasPatch = true;
       }
-      if (!searchParams.delta && saved.deltaMetric && saved.deltaMetric !== 'eb246') {
+      if (!searchParams.delta && saved.deltaMetric && saved.deltaMetric !== 'eb5') {
         patch.delta = saved.deltaMetric;
         hasPatch = true;
-      }
-      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'cqrBgg') {
-        patch.lens = saved.audienceLens;
-        hasPatch = true;
-      }
-      if (!searchParams.ai && saved.aiMode && saved.aiMode !== 'eb246') {
-        patch.ai = saved.aiMode;
-        hasPatch = true;
-      }
-      if (!searchParams.board && saved.filter?.boardFilter && saved.filter.boardFilter !== 'all') {
-        const parsedBoard = v.safeParse(BoardSearchSchema, saved.filter.boardFilter);
-        if (parsedBoard.success && parsedBoard.output !== 'all') {
-          patch.board = parsedBoard.output;
-          hasPatch = true;
-        }
       }
       if (
         !searchParams.turn &&
@@ -326,10 +310,10 @@ export default function TunerPage() {
         patch.minN = String(saved.filter.minAvgN);
         hasPatch = true;
       }
+    }
 
-      if (hasPatch) {
-        setSearchParams(patch, { replace: true, scroll: false });
-      }
+    if (hasPatch) {
+      setSearchParams(patch, { replace: true, scroll: false });
     }
     setHydrated(true);
 
@@ -362,13 +346,23 @@ export default function TunerPage() {
       selectedKey: activeKey(),
       baselineKey: baselineKey(),
       deltaMetric: deltaMetric(),
+      boardFilter: boardFilter(),
       audienceLens: audienceLens(),
-      aiMode: aiMode(),
       filter: filter(),
     }),
-    ({ h, ...state }) => {
+    ({ h, boardFilter: bf, audienceLens: lens, filter: f, ...rest }) => {
       if (!h) return;
-      writeStorage(STORAGE_KEY, state);
+      writeRulesViewPrefs({ boardFilter: bf, audienceLens: lens });
+      writeStorage(STORAGE_KEY, {
+        ...rest,
+        filter: {
+          requireCoherent: f.requireCoherent,
+          requireGatePass: f.requireGatePass,
+          maxDeadEndDodge: f.maxDeadEndDodge,
+          turnOrderFilter: f.turnOrderFilter,
+          minAvgN: f.minAvgN,
+        },
+      });
     },
   );
 
@@ -491,9 +485,7 @@ export default function TunerPage() {
   const eligibleRecords = createMemo(() =>
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
   );
-  const frontier = createMemo(() =>
-    computeParetoFrontier(eligibleRecords(), audienceLens(), aiMode()),
-  );
+  const frontier = createMemo(() => computeParetoFrontier(eligibleRecords(), audienceLens()));
   const neighbors = createMemo(() => {
     const rec = selectedRecord();
     return rec ? getOneEditNeighbors(index(), rec) : [];
@@ -509,16 +501,13 @@ export default function TunerPage() {
 
   // Three genuinely orthogonal, filter-aware jump targets with live scores and tooltips.
   const bestAiTarget = createMemo<JumpTargetMeta>(() => {
-    const mode = aiMode();
-    const best = eligibleRecords().toSorted(
-      (a, b) => aiMetricValue(b, mode) - aiMetricValue(a, mode),
-    )[0];
+    const best = eligibleRecords().toSorted((a, b) => aiMetricValue(b) - aiMetricValue(a))[0];
     if (!best) return { key: null, scoreText: null, label: 'Best AI score' };
     return {
       key: best.key,
       label: 'Best AI score',
-      scoreText: aiMetricValue(best, mode).toFixed(1),
-      title: `Highest AI playability (${aiMetricValue(best, mode).toFixed(2)}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
+      scoreText: aiMetricValue(best).toFixed(1),
+      title: `Highest 2–6P AI playability (${aiMetricValue(best).toFixed(2)}) in active filters: ${stripTrailingTargetsFromLabel(best.label)}`,
     };
   });
 
@@ -528,7 +517,7 @@ export default function TunerPage() {
     const best = eligibleRecords().toSorted((a, b) => {
       const diff = audienceLensValue(b, lens) - audienceLensValue(a, lens);
       if (Math.abs(diff) > 1e-6) return diff;
-      return (b.jointScore5p ?? b.jointScore) - (a.jointScore5p ?? a.jointScore);
+      return jointScoreValue(b) - jointScoreValue(a);
     })[0];
     const label = `Best ${meta.shortLabel}`;
     if (!best) return { key: null, scoreText: null, label };
@@ -543,11 +532,9 @@ export default function TunerPage() {
 
   const bestTradeoffTarget = createMemo<JumpTargetMeta>(() => {
     const pool = frontier().length > 0 ? frontier() : eligibleRecords();
-    const best = pool.toSorted(
-      (a, b) => (b.jointScore5p ?? b.jointScore) - (a.jointScore5p ?? a.jointScore),
-    )[0];
+    const best = pool.toSorted((a, b) => jointScoreValue(b) - jointScoreValue(a))[0];
     if (!best) return { key: null, scoreText: null, label: 'Best overall trade-off' };
-    const score = (best.jointScore5p ?? best.jointScore).toFixed(2);
+    const score = jointScoreValue(best).toFixed(2);
     return {
       key: best.key,
       label: 'Best overall trade-off',
@@ -623,7 +610,6 @@ export default function TunerPage() {
       base: searchParams.base,
       epoch: searchParams.epoch,
       lens: searchParams.lens,
-      ai: searchParams.ai,
       delta: searchParams.delta,
       board: searchParams.board,
       turn: searchParams.turn,
@@ -686,7 +672,7 @@ export default function TunerPage() {
                 aria-label="Filter by board"
                 value={filter().boardFilter}
                 onChange={(e) => {
-                  const parsed = v.safeParse(BoardSearchSchema, e.currentTarget.value);
+                  const parsed = v.safeParse(BoardFilterSchema, e.currentTarget.value);
                   if (parsed.success) {
                     setSearchParams(
                       { board: parsed.output === 'all' ? undefined : parsed.output },
@@ -794,7 +780,7 @@ export default function TunerPage() {
                       class={cx('btn', deltaMetric() === opt.key && 'btn-active')}
                       onClick={() =>
                         setSearchParams(
-                          { delta: opt.key === 'eb246' ? undefined : opt.key },
+                          { delta: opt.key === 'eb5' ? undefined : opt.key },
                           { replace: true, scroll: false },
                         )
                       }
@@ -841,60 +827,26 @@ export default function TunerPage() {
               title="AI playability vs. player appeal (filtered rulesets dimmed)"
               caption={`${eligibleRecords().length.toLocaleString()} passing · ${frontier().length} top trade-offs under active filters`}
               controls={
-                <>
-                  <select
-                    id="tuner-audience-lens"
-                    name="audienceLens"
-                    class={styles.sel}
-                    aria-label="Player metric for Y-axis"
-                    value={audienceLens()}
-                    onChange={(e) => {
-                      const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
-                      if (parsed.success) {
-                        setSearchParams(
-                          { lens: parsed.output === 'cqrBgg' ? undefined : parsed.output },
-                          { replace: true, scroll: false },
-                        );
-                      }
-                    }}
-                  >
-                    <For each={AUDIENCE_LENSES}>
-                      {(lens) => <option value={lens.key}>{lens.shortLabel}</option>}
-                    </For>
-                  </select>
-                  <div class={styles.segToggle} role="group" aria-label="AI score mode">
-                    <button
-                      type="button"
-                      class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
-                      onClick={() =>
-                        setSearchParams({ ai: undefined }, { replace: true, scroll: false })
-                      }
-                      title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
-                    >
-                      2·4·6P
-                    </button>
-                    <button
-                      type="button"
-                      class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
-                      onClick={() =>
-                        setSearchParams({ ai: 'eb5' }, { replace: true, scroll: false })
-                      }
-                      title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
-                    >
-                      2–6P
-                    </button>
-                    <button
-                      type="button"
-                      class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
-                      onClick={() =>
-                        setSearchParams({ ai: 'raw' }, { replace: true, scroll: false })
-                      }
-                      title="Unadjusted average AI score"
-                    >
-                      Raw
-                    </button>
-                  </div>
-                </>
+                <select
+                  id="tuner-audience-lens"
+                  name="audienceLens"
+                  class={styles.sel}
+                  aria-label="Player metric for Y-axis"
+                  value={audienceLens()}
+                  onChange={(e) => {
+                    const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
+                    if (parsed.success) {
+                      setSearchParams(
+                        { lens: parsed.output === 'cqrBgg' ? undefined : parsed.output },
+                        { replace: true, scroll: false },
+                      );
+                    }
+                  }}
+                >
+                  <For each={AUDIENCE_LENSES}>
+                    {(lens) => <option value={lens.key}>{lens.label}</option>}
+                  </For>
+                </select>
               }
             />
             <ParetoScatter
@@ -903,7 +855,6 @@ export default function TunerPage() {
               selectedKey={rec().key}
               baselineKey={baselineRecord()?.key ?? null}
               filter={filter()}
-              aiMode={aiMode()}
               audienceLens={audienceLens()}
               height="420px"
               onSelect={selectKey}

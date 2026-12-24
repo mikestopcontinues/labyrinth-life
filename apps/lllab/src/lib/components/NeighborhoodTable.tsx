@@ -17,7 +17,7 @@ export interface NeighborhoodTableProps {
   onHover?: (key: string | null) => void;
 }
 
-type SortId = 'change' | 'dEb' | 'dBgg' | 'dCqr' | 'p750' | 'dLoss' | 'dTeach' | 'avgN' | 'status';
+type SortId = 'change' | 'dEb5' | 'dCqr' | 'p750' | 'dLoss' | 'dTeach' | 'avgN' | 'status';
 
 interface SortSpec {
   id: SortId;
@@ -26,20 +26,19 @@ interface SortSpec {
 
 const COLUMNS: readonly { id: SortId; label: string; numeric: boolean }[] = [
   { id: 'change', label: 'Single Rule Swap', numeric: false },
-  { id: 'dEb', label: 'Δ AI', numeric: true },
-  { id: 'dBgg', label: 'Δ BGG', numeric: true },
-  { id: 'dCqr', label: 'Δ CQR', numeric: true },
-  { id: 'p750', label: 'CQR 80% · P(≥7.5)', numeric: true },
+  { id: 'dEb5', label: 'Δ AI (2–6P)', numeric: true },
+  { id: 'dCqr', label: 'Δ BGG', numeric: true },
+  { id: 'p750', label: '80% CI · P(≥7.5)', numeric: true },
   { id: 'dLoss', label: 'Δ Setbacks', numeric: true },
   { id: 'dTeach', label: 'Δ Teach', numeric: true },
   { id: 'avgN', label: 'Games', numeric: true },
   { id: 'status', label: 'Status', numeric: false },
 ];
 
-const STORAGE_KEY = 'lllab-neighbors-sort-v1';
+const STORAGE_KEY = 'lllab-neighbors-sort-v2';
 
 const NeighborSortSpecSchema = v.object({
-  id: v.picklist(['change', 'dEb', 'dBgg', 'dCqr', 'p750', 'dLoss', 'dTeach', 'avgN', 'status']),
+  id: v.picklist(['change', 'dEb5', 'dCqr', 'p750', 'dLoss', 'dTeach', 'avgN', 'status']),
   desc: v.boolean(),
 });
 
@@ -51,7 +50,7 @@ function dClass(val: number, lowerGood = false): string {
 }
 
 export function NeighborhoodTable(props: NeighborhoodTableProps) {
-  const [sort, setSort] = createSignal<SortSpec>({ id: 'dEb', desc: true });
+  const [sort, setSort] = createSignal<SortSpec>({ id: 'dEb5', desc: true });
   const [hydrated, setHydrated] = createSignal(false);
 
   onSettled(() => {
@@ -84,10 +83,8 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
       switch (id) {
         case 'change':
           return dir * `${a.axisLabel}: ${a.toValue}`.localeCompare(`${b.axisLabel}: ${b.toValue}`);
-        case 'dEb':
-          return dir * (a.dEb - b.dEb);
-        case 'dBgg':
-          return dir * (a.dBgg - b.dBgg);
+        case 'dEb5':
+          return dir * (a.dEb5 - b.dEb5);
         case 'dCqr':
           return dir * (a.dCqrBgg - b.dCqrBgg);
         case 'p750':
@@ -231,8 +228,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
                       </Show>
                     </td>
                   </Show>
-                  <td class={`num ${dClass(e().dEb)}`}>{formatSigned(e().dEb, 2)}</td>
-                  <td class={`num ${dClass(e().dBgg)}`}>{formatSigned(e().dBgg, 3)}</td>
+                  <td class={`num ${dClass(e().dEb5)}`}>{formatSigned(e().dEb5, 2)}</td>
                   <td class={`num ${dClass(e().dCqrBgg)}`}>{formatSigned(e().dCqrBgg, 3)}</td>
                   <td
                     class="num mono"
@@ -291,7 +287,7 @@ export function NeighborhoodTable(props: NeighborhoodTableProps) {
           </For>
           <Show when={props.edges.length === 0}>
             <tr>
-              <td colspan={showTargetsCol() ? 10 : 9} class={styles.emptyRow}>
+              <td colspan={showTargetsCol() ? 9 : 8} class={styles.emptyRow}>
                 No tested single-rule alternatives for this ruleset.
               </td>
             </tr>

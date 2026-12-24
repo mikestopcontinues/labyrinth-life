@@ -9,7 +9,12 @@ import type {
   RoleJob,
   RoleJobsSnapshot,
 } from '~/lib/domain/jobs';
-import { buildLandscapeIndex, computeParetoFrontier, findEbPeaks } from '~/lib/domain/landscape';
+import {
+  buildLandscapeIndex,
+  computeParetoFrontier,
+  findEbPeaks,
+  jointScoreValue,
+} from '~/lib/domain/landscape';
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
 import {
@@ -55,6 +60,99 @@ export async function fetchManifest() {
   return loadManifest();
 }
 
+/**
+ * Single shared scatterplot pool builder used by BOTH Top Rulesets (`/rules/top`) and
+ * Rule Tuner (`/rules/tuner`) so both pages plot the exact same enriched ruleset sample
+ * and identical `2–6P × CQR` Pareto frontiers under every board & lens filter.
+ */
+function buildSharedRulesScatterPool(
+  joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>,
+) {
+  const rawEnriched = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
+  const allPassingNonZero = rawEnriched.filter(
+    (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+  );
+  const globalFrontierKeys = new Set(
+    computeParetoFrontier(allPassingNonZero, 'cqrBgg').map((r) => r.key),
+  );
+  const records = rawEnriched.map((r) =>
+    r.jointParetoStd === globalFrontierKeys.has(r.key)
+      ? r
+      : { ...r, jointParetoStd: globalFrontierKeys.has(r.key) },
+  );
+  const passingRecords = records.filter(
+    (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+  );
+  const frontier = computeParetoFrontier(passingRecords, 'cqrBgg');
+  const index = buildLandscapeIndex(records);
+  const peaks = findEbPeaks(records, index, 10);
+
+  const w3 =
+    records.find(
+      (r) =>
+        r.coherent &&
+        r.okAll &&
+        r.tags.includes('W3') &&
+        r.axes.board === 'open' &&
+        r.axes.hazards === 'physical-only',
+    ) ??
+    records.find((r) => r.tags.includes('W3') && r.axes.board === 'open') ??
+    null;
+
+  const topBgg = records
+    .filter((r) => r.coherent && r.okAll)
+    .toSorted(
+      (a, b) =>
+        (b.audience.cqrBgg ?? b.audience.coalition) - (a.audience.cqrBgg ?? a.audience.coalition),
+    )
+    .slice(0, 15);
+  const topBreakout = records
+    .filter((r) => r.coherent && r.okAll)
+    .toSorted((a, b) => (b.audience.probBgg750 ?? 0) - (a.audience.probBgg750 ?? 0))
+    .slice(0, 15);
+  const topJoint =
+    records
+      .filter((r) => r.coherent && r.okAll)
+      .toSorted((a, b) => jointScoreValue(b) - jointScoreValue(a))[0] ?? null;
+
+  // Pin every 2–6P × CQR (rating + breakout) Pareto frontier across all boards and each individual board.
+  const pinnedKeys = new Set<string>();
+  for (const lens of ['cqrBgg', 'probBgg750'] as const) {
+    for (const r of computeParetoFrontier(passingRecords, lens)) pinnedKeys.add(r.key);
+    for (const boardVal of ['open', 'pm18', 'pm9', 'pm0'] as const) {
+      const bPool = passingRecords.filter((r) => r.axes.board === boardVal);
+      for (const r of computeParetoFrontier(bPool, lens)) pinnedKeys.add(r.key);
+    }
+  }
+  for (const p of peaks) pinnedKeys.add(p.record.key);
+  for (const b of topBgg) pinnedKeys.add(b.key);
+  for (const b of topBreakout) pinnedKeys.add(b.key);
+  if (topJoint) pinnedKeys.add(topJoint.key);
+  if (joint.dataset.bayesianRun?.topConfigKey) {
+    pinnedKeys.add(joint.dataset.bayesianRun.topConfigKey);
+  }
+  if (w3) pinnedKeys.add(w3.key);
+  if (records[0]) pinnedKeys.add(records[0].key);
+
+  const uiRecords = selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS);
+  const enrichedByKey = new Map(uiRecords.map((r) => [r.key, r]));
+  const enrichedFrontier = frontier.map((r) => enrichedByKey.get(r.key) ?? r);
+  const enrichedPeaks = peaks.map((p) => ({
+    ...p,
+    record: enrichedByKey.get(p.record.key) ?? p.record,
+  }));
+
+  return {
+    records,
+    uiRecords,
+    frontier: enrichedFrontier,
+    peaks: enrichedPeaks,
+    w3,
+    topBgg,
+    topJoint,
+  };
+}
+
 let cachedFrontierPayload: {
   cacheKey: string;
   payload: Awaited<ReturnType<typeof buildFrontierPayload>>;
@@ -65,53 +163,14 @@ async function buildFrontierPayload(
   loops: Awaited<ReturnType<typeof loadLoops>>,
   rulesCalibration: Awaited<ReturnType<typeof loadRulesCalibrationStudies>>,
 ) {
-  const rawEnriched = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
-  const allPassingNonZero = rawEnriched.filter(
-    (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
-  );
-  const stdEligibleRaw = allPassingNonZero.filter((r) => r.axes.board === 'open');
-  const openFrontierKeys = new Set(
-    computeParetoFrontier(stdEligibleRaw, 'cqrBgg').map((r) => r.key),
-  );
-  const records = rawEnriched.map((r) =>
-    r.jointParetoStd === openFrontierKeys.has(r.key)
-      ? r
-      : { ...r, jointParetoStd: openFrontierKeys.has(r.key) },
-  );
-  const index = buildLandscapeIndex(records);
-  const stdEligible = records.filter((r) => openFrontierKeys.has(r.key));
-  const frontier = computeParetoFrontier(stdEligible, 'cqrBgg');
-  const peaks = findEbPeaks(records, index, 10);
+  const { records, uiRecords, frontier, peaks, w3, topBgg, topJoint } =
+    buildSharedRulesScatterPool(joint);
 
   const initialDetails: Record<string, JointConfigDetail> = {};
-  const w3 = records.find((r) => r.tags.includes('W3') && r.axes.board === 'open');
-  const defaultSelectedKey = frontier.at(-2)?.key ?? frontier[0]?.key ?? records[0]?.key;
+  const defaultSelectedKey = frontier.at(-2)?.key ?? frontier[0]?.key ?? uiRecords[0]?.key;
   const preloadDetailKeys = new Set<string>();
   if (defaultSelectedKey) preloadDetailKeys.add(defaultSelectedKey);
   if (w3) preloadDetailKeys.add(w3.key);
-
-  const seedKeys = new Set<string>(preloadDetailKeys);
-  for (const r of frontier) seedKeys.add(r.key);
-  // Pin CQR v3 Pareto frontiers across every board filter + global all-board frontier
-  for (const boardVal of ['pm18', 'pm9', 'pm0'] as const) {
-    const bPool = records.filter(
-      (r) =>
-        r.axes.board === boardVal && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
-    );
-    for (const r of computeParetoFrontier(bPool, 'cqrBgg')) seedKeys.add(r.key);
-    for (const r of computeParetoFrontier(bPool, 'cqrBgg', 'eb5')) seedKeys.add(r.key);
-  }
-  for (const r of computeParetoFrontier(
-    records.filter((x) => x.coherent && x.okAll && !isZeroTensionHazard(x.axes.hazards)),
-    'cqrBgg',
-  )) {
-    seedKeys.add(r.key);
-  }
-  for (const p of peaks.slice(0, 5)) seedKeys.add(p.record.key);
-  if (joint.dataset.bayesianRun?.topConfigKey) {
-    seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
-  }
-  if (records[0]) seedKeys.add(records[0].key);
 
   if (joint.isSqlite) {
     Object.assign(
@@ -137,13 +196,6 @@ async function buildFrontierPayload(
   const minAvgN = records.reduce((m, r) => Math.min(m, r.ai.avgN), Infinity);
   const latestLoop = loops?.loops.loops.at(-1) ?? null;
 
-  const topBgg = records
-    .filter((r) => r.coherent && r.okAll)
-    .toSorted(
-      (a, b) =>
-        (b.audience.cqrBgg ?? b.audience.coalition) - (a.audience.cqrBgg ?? a.audience.coalition),
-    )
-    .slice(0, 15);
   const topHazardCounts = new Map<string, number>();
   for (const r of topBgg) {
     topHazardCounts.set(r.axes.hazards, (topHazardCounts.get(r.axes.hazards) ?? 0) + 1);
@@ -152,22 +204,6 @@ async function buildFrontierPayload(
     'physical-only',
     0,
   ];
-  const topJoint =
-    records
-      .filter((r) => r.coherent && r.okAll)
-      .toSorted((a, b) => b.jointScore - a.jointScore)[0] ?? null;
-
-  const pinnedKeys = new Set<string>(seedKeys);
-  for (const p of peaks) pinnedKeys.add(p.record.key);
-  for (const b of topBgg) pinnedKeys.add(b.key);
-  if (topJoint) pinnedKeys.add(topJoint.key);
-  const uiRecords = selectUiSummaryRecords(records, pinnedKeys, MAX_CLIENT_SUMMARY_RECORDS);
-  const enrichedByKey = new Map(uiRecords.map((r) => [r.key, r]));
-  const enrichedFrontier = frontier.map((r) => enrichedByKey.get(r.key) ?? r);
-  const enrichedPeaks = peaks.map((p) => ({
-    ...p,
-    record: enrichedByKey.get(p.record.key) ?? p.record,
-  }));
 
   const cqrRuntime = getLoadedCqrRuntimeModel();
   const cqrCalibrationSummary = cqrRuntime
@@ -216,12 +252,12 @@ async function buildFrontierPayload(
       audienceModelCommit: latestLoop?.audienceModelCommit ?? null,
       leadingHazard: topHazardEntry[0],
       leadingHazardTop15Count: topHazardEntry[1],
-      topJointScore: topJoint?.jointScore ?? null,
+      topJointScore: topJoint ? jointScoreValue(topJoint) : null,
       topJointLabel: topJoint?.label ?? null,
     },
     records: uiRecords,
-    frontier: enrichedFrontier,
-    peaks: enrichedPeaks,
+    frontier,
+    peaks,
     initialDetails,
     keyDiscoveries: latestLoop?.keyDiscoveries ?? [],
   };
@@ -273,48 +309,15 @@ let cachedTunerPayload: {
 } | null = null;
 
 async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof loadJointDataset>>>) {
-  const rawEnriched = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
-  const openFrontierKeys = new Set(
-    computeParetoFrontier(
-      rawEnriched.filter(
-        (r) =>
-          r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
-      ),
-      'cqrBgg',
-    ).map((r) => r.key),
-  );
-  const records = rawEnriched.map((r) =>
-    r.jointParetoStd === openFrontierKeys.has(r.key)
-      ? r
-      : { ...r, jointParetoStd: openFrontierKeys.has(r.key) },
-  );
-  const index = buildLandscapeIndex(records);
-  const peaks = findEbPeaks(records, index, 5);
+  const { uiRecords, peaks, w3 } = buildSharedRulesScatterPool(joint);
   const topPeakKey = peaks[0]?.record.key ?? null;
 
   const initialDetails: Record<string, JointConfigDetail> = {};
-  const w3 = records.find(
-    (r) =>
-      r.coherent &&
-      r.okAll &&
-      r.tags.includes('W3') &&
-      r.axes.board === 'open' &&
-      r.axes.hazards === 'physical-only',
-  );
-  const defaultKey = w3?.key ?? topPeakKey ?? records[0]?.key;
+  const defaultKey =
+    joint.dataset.bayesianRun?.topConfigKey ?? w3?.key ?? topPeakKey ?? uiRecords[0]?.key;
   const preloadDetailKeys = new Set<string>();
   if (defaultKey) preloadDetailKeys.add(defaultKey);
 
-  const seedKeys = new Set<string>(preloadDetailKeys);
-  if (joint.dataset.bayesianRun?.topConfigKey) {
-    seedKeys.add(joint.dataset.bayesianRun.topConfigKey);
-  }
-  if (topPeakKey) seedKeys.add(topPeakKey);
-  if (w3) seedKeys.add(w3.key);
-  if (records[0]) seedKeys.add(records[0].key);
-  for (const r of records) {
-    if (r.jointParetoStd) seedKeys.add(r.key);
-  }
   if (joint.isSqlite) {
     Object.assign(
       initialDetails,
@@ -326,7 +329,7 @@ async function buildTunerPayload(joint: NonNullable<Awaited<ReturnType<typeof lo
       if (full) initialDetails[k] = extractConfigDetail(full);
     }
   }
-  const uiRecords = selectUiSummaryRecords(records, seedKeys, MAX_CLIENT_SUMMARY_RECORDS);
+
   return {
     ready: true as const,
     epoch: joint.epoch,
@@ -452,15 +455,14 @@ export async function fetchOverviewData() {
 
   if (joint) {
     const records = enrichUiRecordsWithCqr(joint.summaryRecords, joint.cqrModelFingerprint);
-    const stdEligible = records.filter(
-      (r) =>
-        r.axes.board === 'open' && r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
+    const passingEligible = records.filter(
+      (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
     );
-    const frontier = computeParetoFrontier(stdEligible, 'cqrBgg');
+    const frontier = computeParetoFrontier(passingEligible, 'cqrBgg');
     const topJoint =
       records
         .filter((r) => r.coherent && r.okAll)
-        .toSorted((a, b) => b.jointScore - a.jointScore)[0] ?? null;
+        .toSorted((a, b) => jointScoreValue(b) - jointScoreValue(a))[0] ?? null;
     const defaultKey =
       joint.dataset.bayesianRun?.topConfigKey ??
       topJoint?.key ??

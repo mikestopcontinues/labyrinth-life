@@ -273,7 +273,7 @@ export default function OverviewPage() {
                       </span>
                     </div>
                     <div class={styles.kpi}>
-                      <span class="eyebrow">Recal. BGG (CQR)</span>
+                      <span class="eyebrow">BGG Rating (CQR)</span>
                       <strong class="mono">
                         {rec().audience.cqrBgg !== undefined
                           ? rec().audience.cqrBgg!.toFixed(2)
@@ -281,9 +281,11 @@ export default function OverviewPage() {
                       </strong>
                       <span class={`${styles.kpiNote} mono`}>
                         {rec().audience.probBgg750 !== undefined
-                          ? `P(≥7.5) ${(rec().audience.probBgg750! * 100).toFixed(0)}% · `
+                          ? `P(≥7.5) ${(rec().audience.probBgg750! * 100).toFixed(0)}%`
+                          : '—'}
+                        {rec().audience.cqr80
+                          ? ` · 80% [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
                           : ''}
-                        Coalition {rec().audience.coalition.toFixed(2)}
                       </span>
                     </div>
                     <div class={styles.kpi}>

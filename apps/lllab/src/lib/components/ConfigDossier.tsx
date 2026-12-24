@@ -3,10 +3,12 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { COHORT_ORDER, getCohortMeta } from '~/lib/domain/cohorts';
 import {
+  aiMetricValue,
   classifyConfidence,
   diffAxes,
   formatSigned,
   hasFull5PlayerCounts,
+  jointScoreValue,
 } from '~/lib/domain/landscape';
 import {
   formatAxisValue,
@@ -83,9 +85,6 @@ export function ConfigDossier(props: ConfigDossierProps) {
     () => Boolean(displayDetail()) && props.detail?.key !== props.record.key,
   );
   const has5p = createMemo(() => hasFull5PlayerCounts(props.record));
-  const baseHas5p = createMemo(() =>
-    Boolean(props.baseline && hasFull5PlayerCounts(props.baseline)),
-  );
   const targetVal = createMemo(() => readRecordAxisValue(props.record, 'target_offset'));
   const targetOpt = createMemo(() => getRecordTargetOpt(props.record, props.detail));
   const baseTargetOpt = createMemo(() =>
@@ -321,151 +320,101 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <section class={styles.dosSection}>
             <div class={styles.metricTable}>
               <div class={styles.mtRow}>
-                <span title="Sample-size-adjusted AI balance across 2, 4, and 6 players">
-                  AI Score (2·4·6P){' '}
-                  <em class={styles.mtSub}>unadj {props.record.ai.raw.toFixed(1)}</em>
+                <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
+                  AI Score (2–6P){' '}
+                  <em class={styles.mtSub}>
+                    {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
+                      ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
+                      : `unadj ${props.record.ai.raw.toFixed(1)}`}
+                  </em>
                 </span>
                 <span class="num mono">
-                  <strong>{props.record.ai.eb246.toFixed(2)}</strong>
+                  <strong>{aiMetricValue(props.record).toFixed(2)}</strong>
                   <Show when={props.baseline && !isBaseline()}>
                     {' '}
-                    <span class={dClass(props.record.ai.eb246 - props.baseline!.ai.eb246)}>
-                      {formatSigned(props.record.ai.eb246 - props.baseline!.ai.eb246, 2)}
+                    <span
+                      class={dClass(aiMetricValue(props.record) - aiMetricValue(props.baseline!))}
+                    >
+                      {formatSigned(
+                        aiMetricValue(props.record) - aiMetricValue(props.baseline!),
+                        2,
+                      )}
                     </span>
                   </Show>
                 </span>
               </div>
-              <Show when={has5p()}>
-                <div class={styles.mtRow}>
-                  <span title="Sample-size-adjusted AI balance across all five player counts (2P–6P)">
-                    AI Score (2–6P){' '}
-                    <em class={styles.mtSub}>
-                      {props.record.ai.ci90Lo !== undefined && props.record.ai.ci90Hi !== undefined
-                        ? `90% range ${props.record.ai.ci90Lo.toFixed(1)}–${props.record.ai.ci90Hi.toFixed(1)}`
-                        : props.record.ai.se !== undefined
-                          ? `±${props.record.ai.se.toFixed(2)} margin`
-                          : 'all 5 player counts'}
-                    </em>
-                  </span>
-                  <span class="num mono">
-                    <strong>{props.record.ai.eb5!.toFixed(2)}</strong>
-                    <Show when={props.baseline && !isBaseline() && baseHas5p()}>
-                      {' '}
-                      <span class={dClass(props.record.ai.eb5! - props.baseline!.ai.eb5!)}>
-                        {formatSigned(props.record.ai.eb5! - props.baseline!.ai.eb5!, 2)}
-                      </span>
-                    </Show>
-                  </span>
-                </div>
-                <Show when={props.record.jointScore5p !== undefined}>
-                  <div class={styles.mtRow}>
-                    <span title="Single headline score blending 2P–6P AI balance and expected player rating">
-                      Combined Score{' '}
-                      <em class={styles.mtSub}>2·4·6P: {props.record.jointScore.toFixed(2)}</em>
-                    </span>
-                    <span class="num mono">
-                      <strong>{props.record.jointScore5p!.toFixed(2)}</strong>
-                      <Show
-                        when={
-                          props.baseline &&
-                          !isBaseline() &&
-                          baseHas5p() &&
-                          props.baseline.jointScore5p !== undefined
-                        }
-                      >
-                        {' '}
-                        <span
-                          class={dClass(props.record.jointScore5p! - props.baseline!.jointScore5p!)}
-                        >
-                          {formatSigned(
-                            props.record.jointScore5p! - props.baseline!.jointScore5p!,
-                            2,
-                          )}
-                        </span>
-                      </Show>
-                    </span>
-                  </div>
-                </Show>
-              </Show>
               <div class={styles.mtRow}>
-                <span title="Legacy 50-game coalition BGG predictor across target player groups">
-                  Expected BGG{' '}
-                  <em class={styles.mtSub}>
-                    legacy · core {props.record.audience.coreBgg.toFixed(2)}
-                  </em>
+                <span title="Single headline score blending 2P–6P AI balance and expected player rating">
+                  Combined Score <em class={styles.mtSub}>2P–6P joint</em>
                 </span>
                 <span class="num mono">
-                  <strong>{props.record.audience.coalition.toFixed(3)}</strong>
+                  <strong>{jointScoreValue(props.record).toFixed(2)}</strong>
                   <Show when={props.baseline && !isBaseline()}>
                     {' '}
                     <span
                       class={dClass(
-                        props.record.audience.coalition - props.baseline!.audience.coalition,
+                        jointScoreValue(props.record) - jointScoreValue(props.baseline!),
                       )}
                     >
                       {formatSigned(
-                        props.record.audience.coalition - props.baseline!.audience.coalition,
+                        jointScoreValue(props.record) - jointScoreValue(props.baseline!),
+                        2,
+                      )}
+                    </span>
+                  </Show>
+                </span>
+              </div>
+              <div class={styles.mtRow}>
+                <span title="De-confounded mature standalone BGG forecast (CQR sign-constrained Ridge + monotone residual GBDT + within-game review model)">
+                  BGG Rating{' '}
+                  <em class={styles.mtSub}>
+                    {props.record.audience.cqr80
+                      ? `80% [${props.record.audience.cqr80[0].toFixed(2)}, ${props.record.audience.cqr80[1].toFixed(2)}]`
+                      : 'CQR'}
+                  </em>
+                </span>
+                <span class="num mono">
+                  <strong>
+                    {(props.record.audience.cqrBgg ?? props.record.audience.coalition).toFixed(3)}
+                  </strong>
+                  <Show when={props.baseline && !isBaseline()}>
+                    {' '}
+                    <span
+                      class={dClass(
+                        (props.record.audience.cqrBgg ?? props.record.audience.coalition) -
+                          (props.baseline!.audience.cqrBgg ?? props.baseline!.audience.coalition),
+                      )}
+                    >
+                      {formatSigned(
+                        (props.record.audience.cqrBgg ?? props.record.audience.coalition) -
+                          (props.baseline!.audience.cqrBgg ?? props.baseline!.audience.coalition),
                         3,
                       )}
                     </span>
                   </Show>
                 </span>
               </div>
-              <Show when={props.record.audience.cqrBgg !== undefined}>
+              <Show
+                when={
+                  props.record.audience.cqr90 !== undefined &&
+                  props.record.audience.probBgg750 !== undefined
+                }
+              >
                 <div class={styles.mtRow}>
-                  <span title="De-confounded mature standalone BGG forecast (CQR v3 sign-constrained Ridge + monotone residual GBDT + FWL within-game review model)">
-                    Recalibrated BGG{' '}
+                  <span title="Conformalized Quantile Regression 90% interval (combined with bridge + sample uncertainty) and breakout probability P(BGG ≥ 7.50)">
+                    Breakout Odds P(≥7.50){' '}
                     <em class={styles.mtSub}>
-                      {props.record.audience.cqr80
-                        ? `80% [${props.record.audience.cqr80[0].toFixed(2)}, ${props.record.audience.cqr80[1].toFixed(2)}]`
-                        : 'CQR v3'}
+                      90% [{props.record.audience.cqr90![0].toFixed(2)},{' '}
+                      {props.record.audience.cqr90![1].toFixed(2)}]
+                      {props.record.audience.probBgg785 !== undefined
+                        ? ` · P(≥7.85) ${(props.record.audience.probBgg785 * 100).toFixed(0)}%`
+                        : ''}
                     </em>
                   </span>
                   <span class="num mono">
-                    <strong>{props.record.audience.cqrBgg!.toFixed(3)}</strong>
-                    <Show
-                      when={
-                        props.baseline &&
-                        !isBaseline() &&
-                        props.baseline.audience.cqrBgg !== undefined
-                      }
-                    >
-                      {' '}
-                      <span
-                        class={dClass(
-                          props.record.audience.cqrBgg! - props.baseline!.audience.cqrBgg!,
-                        )}
-                      >
-                        {formatSigned(
-                          props.record.audience.cqrBgg! - props.baseline!.audience.cqrBgg!,
-                          3,
-                        )}
-                      </span>
-                    </Show>
+                    <strong>{(props.record.audience.probBgg750! * 100).toFixed(0)}%</strong>
                   </span>
                 </div>
-                <Show
-                  when={
-                    props.record.audience.cqr90 !== undefined &&
-                    props.record.audience.probBgg750 !== undefined
-                  }
-                >
-                  <div class={styles.mtRow}>
-                    <span title="Conformalized Quantile Regression 90% interval (combined with bridge + sample uncertainty) and breakout probability P(BGG ≥ 7.50)">
-                      CQR 90% · P(≥7.50){' '}
-                      <em class={styles.mtSub}>
-                        {props.record.audience.probBgg785 !== undefined
-                          ? `P(≥7.85) ${(props.record.audience.probBgg785 * 100).toFixed(0)}%`
-                          : 'tail odds'}
-                      </em>
-                    </span>
-                    <span class="num mono">
-                      [{props.record.audience.cqr90![0].toFixed(2)},{' '}
-                      {props.record.audience.cqr90![1].toFixed(2)}] ·{' '}
-                      <strong>{(props.record.audience.probBgg750! * 100).toFixed(0)}%</strong>
-                    </span>
-                  </div>
-                </Show>
               </Show>
               <div class={styles.mtRow}>
                 <span title="Share of turns with a setback and modeled emotional sting">

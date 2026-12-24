@@ -59,6 +59,12 @@ interface FixtureConfigSpec {
   readonly avgN: number;
   readonly pareto: boolean;
   readonly optimalTargets: readonly [number, number, number, number, number];
+  readonly lossPct?: number;
+  readonly ded?: number;
+  readonly teachMin?: number;
+  readonly skill?: number;
+  readonly arc?: number;
+  readonly fairness?: number;
 }
 
 export const FIXTURE_KEYS = {
@@ -113,6 +119,12 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     avgN: 8,
     pareto: true,
     optimalTargets: [34, 28, 24, 21, 19],
+    lossPct: 7.2,
+    ded: 0.02,
+    teachMin: 4.8,
+    skill: 84.0,
+    arc: 88.0,
+    fairness: 91.0,
   },
   {
     key: FIXTURE_KEYS.bestAi,
@@ -144,6 +156,12 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     avgN: 24,
     pareto: true,
     optimalTargets: [32, 26, 22, 20, 18],
+    lossPct: 19.5,
+    ded: 0.55,
+    teachMin: 7.6,
+    skill: 72.0,
+    arc: 74.0,
+    fairness: 78.0,
   },
   {
     key: FIXTURE_KEYS.bestBgg,
@@ -175,6 +193,12 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     avgN: 36,
     pareto: true,
     optimalTargets: [28, 24, 21, 18, 16],
+    lossPct: 4.5,
+    ded: 0.0,
+    teachMin: 4.1,
+    skill: 86.0,
+    arc: 91.0,
+    fairness: 94.0,
   },
   {
     key: FIXTURE_KEYS.neighborMoveFirst,
@@ -564,15 +588,15 @@ function buildFixtureSqlite(dbPath: string): void {
       ci90Hi: cfg.eb5 + 2.2,
       pGatePass: 0.96,
       avgN: cfg.avgN,
-      skill: 78.4,
+      skill: cfg.skill ?? 78.4,
       pacing: 91.2,
-      arc: 83.5,
-      fairness: 86.1,
+      arc: cfg.arc ?? 83.5,
+      fairness: cfg.fairness ?? 86.1,
       turns: 38.4,
       p95: 50,
       sdPct: 0.8,
-      lossPct: 9.4,
-      ded: 0.04,
+      lossPct: cfg.lossPct ?? 9.4,
+      ded: cfg.ded ?? 0.04,
       vl: 0.15,
     };
 
@@ -586,7 +610,7 @@ function buildFixtureSqlite(dbPath: string): void {
       strategy24p: Number((cfg.coalition - 0.1).toFixed(3)),
       social46p: Number((cfg.coalition - 0.18).toFixed(3)),
       lossAversion: 0.06,
-      teachMin: 5.4,
+      teachMin: cfg.teachMin ?? 5.4,
       weight: 2.15,
       playTimeMin: 34,
       sweetMaxP: 5,

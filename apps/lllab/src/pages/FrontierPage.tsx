@@ -15,6 +15,13 @@ import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getFrontierQuery } from '~/lib/client/queries';
+import {
+  AudienceLensSchema,
+  BoardFilterSchema,
+  readRulesViewPrefs,
+  writeRulesViewPrefs,
+  type BoardFilterValue,
+} from '~/lib/client/rulesViewPrefs';
 import { BayesianRunBanner } from '~/lib/components/BayesianRunBanner';
 import { ConfigDossier } from '~/lib/components/ConfigDossier';
 import { ParetoScatter } from '~/lib/components/ParetoScatter';
@@ -28,7 +35,6 @@ import {
   classifyConfidence,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
-  type AiMetricMode,
   type AudienceLensKey,
 } from '~/lib/domain/landscape';
 import { BOARD_OPTIONS, formatAxisValue, isZeroTensionHazard } from '~/lib/domain/ruleset';
@@ -43,24 +49,7 @@ import styles from './FrontierPage.module.css';
 
 const STORAGE_KEY = 'lllab-frontier-state-v1';
 
-const BoardFilterSchema = v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0']);
-type BoardFilterValue = v.InferOutput<typeof BoardFilterSchema>;
-
-const AudienceLensSchema = v.picklist([
-  'coalition',
-  'cqrBgg',
-  'probBgg750',
-  'coreBgg',
-  'strategy24p',
-  'social46p',
-  'buyerBgg',
-  'negChurn',
-]);
-
 const FrontierStorageSchema = v.object({
-  boardFilter: v.optional(BoardFilterSchema),
-  aiMode: v.optional(v.picklist(['eb246', 'eb5', 'raw'])),
-  audienceLens: v.optional(AudienceLensSchema),
   selectedKey: v.optional(v.string()),
 });
 
@@ -70,21 +59,13 @@ export default function FrontierPage() {
   const data = createDeferred(() => getFrontierQuery(requestedEpoch()));
 
   // URL searchParams are the single source of truth so browser Back/Forward works natively.
-  const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'open');
-  const aiMode = createMemo<AiMetricMode>(() => searchParams.ai ?? 'eb246');
+  const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'all');
   const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'cqrBgg');
   const urlSelectedKey = createMemo(() => searchParams.key ?? '');
   const [hydrated, setHydrated] = createSignal(false);
 
   function setBoardFilter(next: BoardFilterValue) {
-    setSearchParams(
-      { board: next === 'open' ? undefined : next },
-      { replace: true, scroll: false },
-    );
-  }
-
-  function setAiMode(next: AiMetricMode) {
-    setSearchParams({ ai: next === 'eb246' ? undefined : next }, { replace: true, scroll: false });
+    setSearchParams({ board: next === 'all' ? undefined : next }, { replace: true, scroll: false });
   }
 
   function setAudienceLens(next: AudienceLensKey) {
@@ -100,39 +81,33 @@ export default function FrontierPage() {
 
   onSettled(() => {
     const d = data();
+    const sharedPrefs = readRulesViewPrefs();
     const saved = readStorage(STORAGE_KEY, v.nullable(FrontierStorageSchema), null);
-    if (saved) {
-      const patch: {
-        board?: BoardFilterValue;
-        ai?: AiMetricMode;
-        lens?: AudienceLensKey;
-        key?: string;
-      } = {};
-      let hasPatch = false;
-      if (!searchParams.board && saved.boardFilter && saved.boardFilter !== 'open') {
-        patch.board = saved.boardFilter;
-        hasPatch = true;
-      }
-      if (!searchParams.ai && saved.aiMode && saved.aiMode !== 'eb246') {
-        patch.ai = saved.aiMode;
-        hasPatch = true;
-      }
-      if (!searchParams.lens && saved.audienceLens && saved.audienceLens !== 'cqrBgg') {
-        patch.lens = saved.audienceLens;
-        hasPatch = true;
-      }
-      if (
-        !searchParams.key &&
-        saved.selectedKey &&
-        d.ready &&
-        d.records.some((r) => r.key === saved.selectedKey)
-      ) {
-        patch.key = saved.selectedKey;
-        hasPatch = true;
-      }
-      if (hasPatch) {
-        setSearchParams(patch, { replace: true, scroll: false });
-      }
+    const patch: {
+      board?: BoardFilterValue;
+      lens?: AudienceLensKey;
+      key?: string;
+    } = {};
+    let hasPatch = false;
+    if (!searchParams.board && sharedPrefs.boardFilter !== 'all') {
+      patch.board = sharedPrefs.boardFilter;
+      hasPatch = true;
+    }
+    if (!searchParams.lens && sharedPrefs.audienceLens !== 'cqrBgg') {
+      patch.lens = sharedPrefs.audienceLens;
+      hasPatch = true;
+    }
+    if (
+      !searchParams.key &&
+      saved?.selectedKey &&
+      d.ready &&
+      d.records.some((r) => r.key === saved.selectedKey)
+    ) {
+      patch.key = saved.selectedKey;
+      hasPatch = true;
+    }
+    if (hasPatch) {
+      setSearchParams(patch, { replace: true, scroll: false });
     }
     setHydrated(true);
   });
@@ -141,13 +116,13 @@ export default function FrontierPage() {
     () => ({
       h: hydrated(),
       boardFilter: boardFilter(),
-      aiMode: aiMode(),
       audienceLens: audienceLens(),
       selectedKey: urlSelectedKey(),
     }),
-    ({ h, ...state }) => {
+    ({ h, boardFilter: bf, audienceLens: lens, selectedKey }) => {
       if (!h) return;
-      writeStorage(STORAGE_KEY, state);
+      writeRulesViewPrefs({ boardFilter: bf, audienceLens: lens });
+      writeStorage(STORAGE_KEY, { selectedKey });
     },
   );
 
@@ -180,7 +155,7 @@ export default function FrontierPage() {
         r.okAll &&
         !isZeroTensionHazard(r.axes.hazards),
     );
-    return computeParetoFrontier(pool, audienceLens(), aiMode());
+    return computeParetoFrontier(pool, audienceLens());
   });
 
   const hasDecoupledTargets = createMemo(() =>
@@ -288,7 +263,7 @@ export default function FrontierPage() {
                   key,
                 };
                 if (topRec && boardFilter() !== 'all' && boardFilter() !== topRec.axes.board) {
-                  patch.board = 'all';
+                  patch.board = undefined;
                 }
                 setSearchParams(patch, { replace: false, scroll: false });
               }}
@@ -317,10 +292,10 @@ export default function FrontierPage() {
                           if (parsed.success) setBoardFilter(parsed.output);
                         }}
                       >
+                        <option value="all">All boards</option>
                         <For each={BOARD_OPTIONS}>
                           {(b) => <option value={b.value}>{b.label}</option>}
                         </For>
-                        <option value="all">All boards</option>
                       </select>
                       <select
                         id="frontier-audience-lens"
@@ -337,32 +312,6 @@ export default function FrontierPage() {
                           {(lens) => <option value={lens.key}>{lens.label}</option>}
                         </For>
                       </select>
-                      <div class={styles.segToggle} role="group" aria-label="AI score mode">
-                        <button
-                          type="button"
-                          class={cx(styles.segOpt, aiMode() === 'eb246' && styles.isOn)}
-                          onClick={() => setAiMode('eb246')}
-                          title="Sample-size-adjusted AI balance across 2, 4, and 6 players"
-                        >
-                          2·4·6P
-                        </button>
-                        <button
-                          type="button"
-                          class={cx(styles.segOpt, aiMode() === 'eb5' && styles.isOn)}
-                          onClick={() => setAiMode('eb5')}
-                          title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
-                        >
-                          2–6P
-                        </button>
-                        <button
-                          type="button"
-                          class={cx(styles.segOpt, aiMode() === 'raw' && styles.isOn)}
-                          onClick={() => setAiMode('raw')}
-                          title="Unadjusted average AI score (can be noisy on low game counts)"
-                        >
-                          Raw
-                        </button>
-                      </div>
                     </>
                   }
                 />
@@ -373,7 +322,6 @@ export default function FrontierPage() {
                   selectedKey={selectedRecord()?.key ?? ''}
                   baselineKey={baselineRecord()?.key ?? null}
                   filter={filter()}
-                  aiMode={aiMode()}
                   audienceLens={audienceLens()}
                   height="460px"
                   onSelect={setSelectedKey}
@@ -399,9 +347,8 @@ export default function FrontierPage() {
                     <span class="eyebrow">Sample Size</span>
                     <p>
                       Early scout runs (<span class="mono">24–36 games</span>) can spike from luck,
-                      while finalists run <span class="mono">180 games</span>. Compare adjusted
-                      scores (<span class="mono">2·4·6P</span> / <span class="mono">2–6P</span>)
-                      before locking a rule.
+                      while finalists run <span class="mono">180 games</span>. All scores use
+                      sample-size-adjusted <span class="mono">2–6P</span> balance.
                     </p>
                   </div>
                   <Show when={hasDecoupledTargets()}>
@@ -509,32 +456,16 @@ export default function FrontierPage() {
                       </Show>
                       <th
                         class="num"
-                        title={
-                          aiMode() === 'eb5'
-                            ? 'Adjusted AI balance across all five player counts (2P–6P)'
-                            : aiMode() === 'raw'
-                              ? 'Unadjusted average AI score'
-                              : 'Adjusted AI balance across 2, 4, and 6 players'
-                        }
+                        title="Sample-size-adjusted AI balance across all five player counts (2P–6P)"
                       >
-                        {aiMode() === 'eb5'
-                          ? 'AI (2–6P)'
-                          : aiMode() === 'raw'
-                            ? 'AI (Raw)'
-                            : 'AI (2·4·6P)'}
+                        AI (2–6P)
                       </th>
                       <th class="num">Games</th>
                       <th
                         class="num"
-                        title="Recalibrated coalition BGG score across player cohorts"
+                        title="Standalone BGG forecast (calibrated CQR sign-constrained Ridge + monotone residual GBDT)"
                       >
                         BGG
-                      </th>
-                      <th
-                        class="num"
-                        title="CQR v3 standalone BGG forecast (sign-constrained Ridge + monotone residual GBDT + per-tail CQR)"
-                      >
-                        Recal. BGG
                       </th>
                       <th class="num" title="Probability of clearing BGG ≥ 7.50 breakout threshold">
                         P(≥7.5)
@@ -554,7 +485,6 @@ export default function FrontierPage() {
                             epoch: searchParams.epoch,
                             board: searchParams.board,
                             lens: searchParams.lens,
-                            ai: searchParams.ai,
                           });
                         return (
                           <tr
@@ -601,7 +531,7 @@ export default function FrontierPage() {
                               </td>
                             </Show>
                             <td class="num">
-                              <strong>{aiMetricValue(r(), aiMode()).toFixed(2)}</strong>
+                              <strong>{aiMetricValue(r()).toFixed(2)}</strong>
                             </td>
                             <td class="num">
                               <Show
@@ -622,12 +552,9 @@ export default function FrontierPage() {
                                 {r().ai.avgN}
                               </Show>
                             </td>
-                            <td class="num">{r().audience.coalition.toFixed(3)}</td>
                             <td class="num">
                               <strong>
-                                {r().audience.cqrBgg !== undefined
-                                  ? r().audience.cqrBgg!.toFixed(3)
-                                  : '—'}
+                                {(r().audience.cqrBgg ?? r().audience.coalition).toFixed(3)}
                               </strong>
                             </td>
                             <td class="num">
