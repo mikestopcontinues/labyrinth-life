@@ -22,11 +22,10 @@ pub enum BoardId {
     Open,
     Pm18,
     Pm9,
-    Pm0,
 }
 
 impl BoardId {
-    pub const ALL: [Self; 4] = [Self::Open, Self::Pm18, Self::Pm9, Self::Pm0];
+    pub const ALL: [Self; 3] = [Self::Open, Self::Pm18, Self::Pm9];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -34,7 +33,6 @@ impl BoardId {
             Self::Open => "open",
             Self::Pm18 => "pm18",
             Self::Pm9 => "pm9",
-            Self::Pm0 => "pm0",
         }
     }
 
@@ -44,7 +42,6 @@ impl BoardId {
             Self::Open => "Open",
             Self::Pm18 => "PM18",
             Self::Pm9 => "PM9",
-            Self::Pm0 => "PM0",
         }
     }
 
@@ -54,7 +51,6 @@ impl BoardId {
             "open" => Some(Self::Open),
             "pm18" => Some(Self::Pm18),
             "pm9" => Some(Self::Pm9),
-            "pm0" => Some(Self::Pm0),
             _ => None,
         }
     }
@@ -296,12 +292,8 @@ pub fn effective_deck_exhaustion(deck: &str) -> &'static str {
 }
 
 #[must_use]
-pub fn effective_move_steps(ms: &str) -> &'static str {
-    match ms {
-        "6" => "6",
-        "7" => "7",
-        _ => "5",
-    }
+pub fn effective_move_steps(_ms: &str) -> &'static str {
+    "5"
 }
 
 #[must_use]
@@ -336,10 +328,7 @@ pub fn effective_goal_swap(void_rule: &str, gs: &str) -> &'static str {
 
 #[must_use]
 pub fn is_zero_void_hazard(hazards: &str) -> bool {
-    matches!(
-        hazards,
-        "canonical" | "mismatch-only" | "dead-end-only" | "zero-stakes"
-    )
+    matches!(hazards, "canonical" | "mismatch-only")
 }
 
 #[must_use]
@@ -370,7 +359,6 @@ pub fn semantic_cell_key(axes: &V7Axes, players: usize, target: i16) -> String {
 pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i16; 7] {
     let to_enum = match turn_order {
         "move-first" => TurnOrderMode::MoveThenPlay,
-        "play-move-power" => TurnOrderMode::PlayMovePower,
         "play-then-move" => TurnOrderMode::PlayThenMove,
         _ => TurnOrderMode::ChoicePerTurn,
     };
@@ -378,10 +366,6 @@ pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i1
         "physical-only" => (0, -1, -1),
         "mismatch-only" => (-1, 0, 0),
         "all-three" => (-1, -1, -1),
-        "dead-end-only" => (0, -1, 0),
-        "mismatch-void" => (-1, 0, -1),
-        "void-only" => (0, 0, -1),
-        "zero-stakes" => (0, 0, 0),
         _ => (-1, -1, 0),
     };
     let max_t = if offset > 0 { 20 } else { 18 };
@@ -389,7 +373,7 @@ pub fn resolve_auto_targets(turn_order: &str, hazards: &str, offset: i16) -> [i1
     for (p, slot) in out.iter_mut().enumerate().skip(2) {
         let vel_adj: i16 = match (turn_order, p) {
             ("move-first", 6) => 1,
-            ("move-first", 5) | ("play-move-power", 4) => -1,
+            ("move-first", 5) => -1,
             ("move-first", _) => -2,
             ("choice", 6) => 3,
             ("choice", _) => 2,
@@ -1519,10 +1503,7 @@ impl CartesianSpace {
         // Fail closed at the config boundary: validate every axis string upfront so an invalid
         // Sweep Designer edit is cleanly rejected by `maybe_reload` instead of panicking downstream!
         for t in &turns {
-            if !matches!(
-                t.as_str(),
-                "move-first" | "play-move-power" | "play-then-move" | "choice"
-            ) {
+            if !matches!(t.as_str(), "move-first" | "play-then-move" | "choice") {
                 return Err(format!("unknown turn_order: {t}"));
             }
         }
@@ -1540,19 +1521,7 @@ impl CartesianSpace {
             }
         }
         for c in &cmds {
-            if !matches!(
-                c.as_str(),
-                "canon5"
-                    | "canon3"
-                    | "pos3"
-                    | "pos5"
-                    | "target5"
-                    | "target3"
-                    | "target-pos3"
-                    | "target-pos5"
-                    | "hijack3"
-                    | "hijack4"
-            ) {
+            if !matches!(c.as_str(), "canon5" | "canon3" | "pos3" | "pos5" | "hijack3") {
                 return Err(format!("unknown command: {c}"));
             }
         }
@@ -1565,18 +1534,11 @@ impl CartesianSpace {
             vec!["5".to_owned()]
         } else {
             for s in &sweep_cfg.axes.move_steps {
-                if !matches!(s.as_str(), "" | "5" | "6" | "7") {
+                if !matches!(s.as_str(), "" | "5") {
                     return Err(format!("unknown move_steps: {s}"));
                 }
             }
-            dedup_strings(
-                &sweep_cfg
-                    .axes
-                    .move_steps
-                    .iter()
-                    .map(|s| effective_move_steps(s).to_owned())
-                    .collect::<Vec<_>>(),
-            )
+            vec!["5".to_owned()]
         };
         let power_uses: Vec<String> = if sweep_cfg.axes.power_use.is_empty() {
             vec!["mandatory".to_owned()]
@@ -1647,14 +1609,7 @@ impl CartesianSpace {
         for hazards in dedup_strings(&sweep_cfg.axes.hazards) {
             if !matches!(
                 hazards.as_str(),
-                "canonical"
-                    | "all-three"
-                    | "mismatch-only"
-                    | "physical-only"
-                    | "dead-end-only"
-                    | "mismatch-void"
-                    | "void-only"
-                    | "zero-stakes"
+                "canonical" | "all-three" | "mismatch-only" | "physical-only"
             ) {
                 return Err(format!("unknown hazards: {hazards}"));
             }
@@ -4754,7 +4709,7 @@ mod tests {
             sanctuary_mode: "self-or-perim".to_owned(),
             command: "hijack3".to_owned(),
             deck_exhaustion: "no-reshuffle-sd".to_owned(),
-            move_steps: "6".to_owned(),
+            move_steps: "5".to_owned(),
             power_use: "optional".to_owned(),
             fresh_hex: "once-per-turn".to_owned(),
             goal_swap: "draw2-pick1".to_owned(),

@@ -812,7 +812,7 @@ fn advance_forced_child(parent_state: &GameState, action: GameAction) -> (GameSt
                 let ma = crate::heuristic::count_board_matches_for_card(&next_state, a);
                 let mb = crate::heuristic::count_board_matches_for_card(&next_state, b);
                 ma.cmp(&mb).then_with(|| {
-                    let steps = next_state.ruleset.steps_per_move;
+                    let steps = labyrinth_rules::types::STEPS_PER_MOVE;
                     let ex_opt = next_state.players[player_id as usize].explorer;
                     let oa = ex_opt
                         .and_then(|ex| {

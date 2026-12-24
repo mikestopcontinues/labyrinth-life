@@ -112,11 +112,7 @@ export type AiDifficulty =
 export type PlayerControl = 'human' | AiDifficulty;
 
 export type AvatarAbility = 'quick-step' | 'free-reorient' | 'cycle-hand' | 'ward';
-export type TurnOrderMode =
-  | 'move-then-play'
-  | 'play-then-move'
-  | 'play-move-power'
-  | 'choice-per-turn';
+export type TurnOrderMode = 'move-then-play' | 'play-then-move' | 'choice-per-turn';
 export type TurnOrderChoice = 'move-first' | 'play-first';
 export type BoardModifyScope = 'any-board' | 'adjacent-to-any-player' | 'adjacent-to-self';
 export type SanctuaryMode =
@@ -346,8 +342,6 @@ export type RulesetConfig = {
   readonly id: string;
   readonly name: string;
   readonly description: string;
-  readonly stepsPerMove: number;
-  readonly gustoSteps: number;
   readonly commandSteps: number;
   readonly matchPoints: number;
   readonly mismatchPoints: number;
@@ -372,8 +366,6 @@ export type RulesetConfig = {
    */
   readonly powerChainMode: 'no-repeat-source' | 'no-repeat-power' | 'max-depth';
   readonly maxChainDepth: number | null;
-  /** Who chooses intersections and dead-end/void reorientations during COMMAND. */
-  readonly commandController: 'active-player' | 'target-player';
   /** Whether reaching targetPoints during someone else's COMMAND immediately wins the game. */
   readonly commandCanWinOnOtherTurn: boolean;
   /** Whether STEALTH scores every card crossed through white space or only the landing card. */
@@ -413,8 +405,8 @@ export type RulesetConfig = {
    * and 6 corner dead-end caps, replacing uninhabited cards to the discard pile when full.
    */
   readonly infinitePlaymat: boolean;
-  /** Rim loop density on the 37-hex Play Mat (`full18-loops`, `half9-loops`, `six-loops`, `no-loops`). */
-  readonly playmatRimMode?: 'full18-loops' | 'half9-loops' | 'six-loops' | 'no-loops';
+  /** Rim loop density on the 37-hex Play Mat (`full18-loops`, `half9-loops`, `six-loops`). */
+  readonly playmatRimMode?: 'full18-loops' | 'half9-loops' | 'six-loops';
   /** Endgame acceleration triggered on first deck reshuffle (`none`, `bonus-match-point`, `lower-target-by-two`). */
   readonly overdriveMode?: 'none' | 'bonus-match-point' | 'lower-target-by-two';
   readonly devianceMode?: 'swap-cards' | 'sanctuary';

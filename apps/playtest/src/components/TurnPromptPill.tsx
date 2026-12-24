@@ -261,8 +261,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
 
                 <Show when={props.state.phase.kind === 'choose-turn-order'}>
                   <span>
-                    <strong>Your turn</strong> — move {props.state.ruleset.stepsPerMove} steps or
-                    place a card.
+                    <strong>Your turn</strong> — move 5 steps or place a card.
                   </span>
                   <div class={styles.btnRow}>
                     <button
@@ -459,7 +458,7 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                             class={styles.pillPrimaryBtn}
                             onClick={() => props.onDispatch({ type: 'power-gusto' })}
                           >
-                            Move +{props.state.ruleset.gustoSteps}
+                            Move +5
                           </button>
                         </Show>
 

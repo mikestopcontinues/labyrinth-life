@@ -246,12 +246,11 @@ pub fn run_training(cfg: &TrainConfig) {
         if let Some(ref init_path) = cfg.init_checkpoint {
             if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
                 println!(
-                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (zeroing reclaimed v10 FiLM + hijack input columns)...",
+                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving all trained v10 FiLM + action features)...",
                     init_path.display()
                 );
                 let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
-                let mut init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
-                zero_v10_reclaimed_warmstart_columns(&mut init_fast);
+                let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
                 model = model.load_from_fast_net(&init_fast, &device);
             } else {
                 println!(
@@ -876,27 +875,6 @@ fn train_step_packed(
     *model = optim.step(lr, model.clone(), grads);
 
     (v_loss, p_loss, aux_loss)
-}
-
-/// Zeroes legacy v5/v6 weights on reclaimed v10 `FiLM` input columns (`[14, 33, 34, 36, 37]`)
-/// and newly populated hijack/mover state slots (`224..=231`) so warm-starting from v9 preserves
-/// 100% identical v9 behavior while starting every new v10 feature at true zero perturbation!
-pub fn zero_v10_reclaimed_warmstart_columns(net: &mut FastNet) {
-    const RECLAIMED_RULE_COLS: [usize; 5] = [14, 33, 34, 36, 37];
-    const HIJACK_STATE_COLS: [usize; 8] = [224, 225, 226, 227, 228, 229, 230, 231];
-    let zero_cols = |lin: &mut labyrinth_ai::fast_net::FastLinear, cols: &[usize]| {
-        for o in 0..lin.out_dim {
-            let row = o * lin.in_dim;
-            for &c in cols {
-                if c < lin.in_dim {
-                    lin.w_t[row + c] = 0.0;
-                }
-            }
-        }
-    };
-    zero_cols(&mut net.rule_fc, &RECLAIMED_RULE_COLS);
-    zero_cols(&mut net.in_fc, &RECLAIMED_RULE_COLS);
-    zero_cols(&mut net.in_fc, &HIJACK_STATE_COLS);
 }
 
 #[allow(clippy::too_many_arguments)]

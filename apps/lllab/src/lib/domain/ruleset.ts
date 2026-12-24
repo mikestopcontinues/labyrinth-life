@@ -60,7 +60,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Board',
     shortLabel: 'Board',
     group: 'structure',
-    description: 'Open unbounded table vs. 37-hex Play Mat with 18, 9, or 0 rim U-turn loops.',
+    description: 'Open unbounded table vs. 37-hex Play Mat with 18 or 9 rim U-turn loops.',
   },
   {
     key: 'turn_order',
@@ -74,7 +74,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Move steps',
     shortLabel: 'Steps',
     group: 'structure',
-    description: 'Base steps per Move action (and Gusto move steps): 5, 6, or 7.',
+    description: 'Base steps per Move action (and Gusto move steps): fixed at 5.',
   },
   {
     key: 'power_use',
@@ -181,18 +181,14 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     open: 'Open table',
     pm18: 'Play Mat · 18 loops',
     pm9: 'Play Mat · 9 loops',
-    pm0: 'Play Mat · 0 loops',
   },
   turn_order: {
     choice: 'Choice per turn',
     'move-first': 'Move first',
-    'play-move-power': 'Play · Move · Power',
     'play-then-move': 'Play · Power · Move',
   },
   move_steps: {
     '5': '5 steps',
-    '6': '6 steps',
-    '7': '7 steps',
   },
   power_use: {
     mandatory: 'mandatory',
@@ -202,11 +198,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'physical-only': 'Physical-only (0/−1/−1)',
     canonical: 'Canonical (−1/−1/0)',
     'mismatch-only': 'Mismatch-only (−1/0/0)',
-    'dead-end-only': 'Dead-end-only (0/−1/0)',
-    'void-only': 'Void-only (0/0/−1)',
-    'mismatch-void': 'Mismatch + Void (−1/0/−1)',
     'all-three': 'All three (−1/−1/−1)',
-    'zero-stakes': 'Zero stakes (0/0/0)',
   },
   void_rule: {
     'auto-replace': 'auto-replace goal',
@@ -251,11 +243,6 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     canon3: 'canonical (3)',
     pos5: 'positional (5)',
     pos3: 'positional (3)',
-    target5: 'target picks (5)',
-    target3: 'target picks (3)',
-    'target-pos5': 'target positional (5)',
-    'target-pos3': 'target positional (3)',
-    hijack4: 'hijack walk (4)',
     hijack3: 'hijack walk (3)',
   },
   know_how_override: {
@@ -273,7 +260,6 @@ export const BOARD_OPTIONS: readonly { readonly value: string; readonly label: s
   { value: 'open', label: 'Open table' },
   { value: 'pm18', label: 'Play Mat · 18 loops' },
   { value: 'pm9', label: 'Play Mat · 9 loops' },
-  { value: 'pm0', label: 'Play Mat · 0 loops' },
 ];
 
 export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> = {
@@ -310,7 +296,7 @@ export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?
     case 'turn_order':
       return axes.turn_order;
     case 'move_steps':
-      return axes.move_steps === '6' || axes.move_steps === '7' ? axes.move_steps : '5';
+      return '5';
     case 'power_use':
       return axes.power_use === 'optional' ? 'optional' : 'mandatory';
     case 'hazards':
@@ -407,11 +393,7 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
       'physical-only': '0/−1/−1',
       canonical: '−1/−1/0',
       'mismatch-only': '−1/0/0',
-      'dead-end-only': '0/−1/0',
-      'void-only': '0/0/−1',
-      'mismatch-void': '−1/0/−1',
       'all-three': '−1/−1/−1',
-      'zero-stakes': '0/0/0',
     };
     return short[raw] ?? raw;
   }
@@ -434,8 +416,8 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
   return raw;
 }
 
-export function isZeroTensionHazard(hazards: string): boolean {
-  return hazards === 'zero-stakes' || hazards === 'void-only';
+export function isZeroTensionHazard(_hazards: string): boolean {
+  return false;
 }
 
 export interface MetricGuideItem {

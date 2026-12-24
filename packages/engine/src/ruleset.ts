@@ -26,8 +26,6 @@ export const rulesetSchema = v.object({
   id: v.string(),
   name: v.string(),
   description: v.string(),
-  stepsPerMove: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(12)),
-  gustoSteps: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(12)),
   commandSteps: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(12)),
   matchPoints: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10)),
   mismatchPoints: v.pipe(v.number(), v.integer(), v.minValue(-5), v.maxValue(0)),
@@ -39,7 +37,6 @@ export const rulesetSchema = v.object({
   reorientMustFlip: v.boolean(),
   powerChainMode: v.picklist(['no-repeat-source', 'no-repeat-power', 'max-depth']),
   maxChainDepth: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(20))),
-  commandController: v.picklist(['active-player', 'target-player']),
   commandCanWinOnOtherTurn: v.boolean(),
   stealthScoring: v.picklist(['all-entered', 'destination-only']),
   stealthAllowRevisitCard: v.boolean(),
@@ -56,7 +53,7 @@ export const rulesetSchema = v.object({
   deadlockMode: v.picklist(['draw-tie', 'fallback-place']),
   placementOverflowMode: v.picklist(['replace-to-discard', 'stack']),
   infinitePlaymat: v.boolean(),
-  playmatRimMode: v.optional(v.picklist(['full18-loops', 'half9-loops', 'six-loops', 'no-loops'])),
+  playmatRimMode: v.optional(v.picklist(['full18-loops', 'half9-loops', 'six-loops'])),
   overdriveMode: v.optional(v.picklist(['none', 'bonus-match-point', 'lower-target-by-two'])),
   devianceMode: v.optional(v.picklist(['swap-cards', 'sanctuary'])),
   knowHowMode: v.optional(v.picklist(['remove-only', 'remove-and-draw', 'sanctuary'])),
@@ -81,9 +78,7 @@ export const rulesetSchema = v.object({
   disabledPowers: v.array(v.picklist(POWER_NAMES)),
   voidPoints: v.optional(v.pipe(v.number(), v.integer(), v.minValue(-5), v.maxValue(5))),
   luckDrawCount: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(7))),
-  turnOrderMode: v.optional(
-    v.picklist(['move-then-play', 'play-then-move', 'play-move-power', 'choice-per-turn']),
-  ),
+  turnOrderMode: v.optional(v.picklist(['move-then-play', 'play-then-move', 'choice-per-turn'])),
   boardModifyScope: v.optional(
     v.picklist(['any-board', 'adjacent-to-any-player', 'adjacent-to-self']),
   ),
@@ -103,8 +98,6 @@ export const CANONICAL_RULESET: RulesetConfig = {
   name: 'Canonical',
   description:
     'Updated canonical Labyrinth Life rules: score floor 0, non-repeating power chains, unlimited GREED, reshuffle discard then Sudden Death on exhaustion, deadlock = tie, replacement overflow, islands allowed.',
-  stepsPerMove: 5,
-  gustoSteps: 5,
   commandSteps: 5,
   matchPoints: 2,
   mismatchPoints: -1,
@@ -116,7 +109,6 @@ export const CANONICAL_RULESET: RulesetConfig = {
   reorientMustFlip: true,
   powerChainMode: 'no-repeat-power',
   maxChainDepth: null,
-  commandController: 'active-player',
   commandCanWinOnOtherTurn: true,
   stealthScoring: 'all-entered',
   stealthAllowRevisitCard: true,
@@ -151,7 +143,6 @@ const V8_BASE_KIT: RulesetConfig = {
   voidBehavior: 'optional-swap',
   hazardMoveMode: 'stop-on-hazard',
   commandMode: 'canonical',
-  commandController: 'target-player',
 };
 
 export const CANONICAL_ONLINE_RULESET: RulesetConfig = {
@@ -255,11 +246,10 @@ export const RULESET_PRESETS: readonly RulesetConfig[] = [
   },
   {
     ...CANONICAL_RULESET,
-    id: 'nerf-gusto-command-4',
-    name: 'Gusto & Command = 4 Steps',
-    description: 'Dials back GUSTO and COMMAND from 5 tiles to 4 tiles to test power parity.',
-    gustoSteps: 4,
-    commandSteps: 4,
+    id: 'nerf-command-3',
+    name: 'Command = 3 Steps',
+    description: 'Dials back COMMAND from 5 tiles to 3 tiles to test power parity.',
+    commandSteps: 3,
   },
   {
     ...CANONICAL_RULESET,

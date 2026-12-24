@@ -71,7 +71,7 @@ describe('targetOverrides live recomputation & helpers', () => {
 
   it('recomputes record + dossier metrics live when overriding a player count target', () => {
     const rec: JointRecord = {
-      key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only||opt',
+      key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||opt',
       id: 'v9-1',
       label: 'open · choice · T* 24/20/18/16/15',
       tags: ['v9'],
@@ -86,7 +86,7 @@ describe('targetOverrides live recomputation & helpers', () => {
         luck: 'draw3-keep3',
         sanctuary_slot: 'deviance',
         sanctuary_mode: 'perim-inhab',
-        command: 'target5',
+        command: 'canon5',
         rules_weight: 5,
         know_how_override: 'remove-only',
       },
@@ -191,20 +191,20 @@ describe('targetOverrides live recomputation & helpers', () => {
     expect(applied.detail?.cells[0]?.t).toBe(22);
     expect(applied.detail?.poll[0]?.min).toBeLessThan(30);
     expect(semanticPriorityCellKey(rec.axes, 2, 22)).toBe(
-      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only|reshuffle|5|mandatory|off|blind-top|2|22',
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only|reshuffle|5|mandatory|off|blind-top|2|22',
     );
     const canon = canonicalizeAxesForPriorityQueue({
       ...rec.axes,
       know_how_override: undefined,
       deck_exhaustion: undefined,
-      move_steps: '7',
+      move_steps: '5',
       power_use: 'optional',
       fresh_hex: 'once-per-turn',
       goal_swap: 'draw2-pick1',
     });
     expect(Object.values(canon).every((val) => val !== undefined)).toBe(true);
     expect(semanticPriorityCellKey(canon, 2, 22)).toBe(
-      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-and-draw|reshuffle|7|optional|once-per-turn|draw2-pick1|2|22',
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-and-draw|reshuffle|5|optional|once-per-turn|draw2-pick1|2|22',
     );
   });
 });

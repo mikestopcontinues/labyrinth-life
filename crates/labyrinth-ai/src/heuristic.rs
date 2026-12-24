@@ -902,7 +902,7 @@ pub fn evaluate_state_for_player(
     }
 
     let my_runway_steps = if is_hard {
-        state.ruleset.steps_per_move
+        labyrinth_rules::types::STEPS_PER_MOVE
     } else if is_med {
         3
     } else {
@@ -913,13 +913,13 @@ pub fn evaluate_state_for_player(
             state,
             player_id,
             ex,
-            state.ruleset.steps_per_move,
+            labyrinth_rules::types::STEPS_PER_MOVE,
             true,
             my_runway_steps,
         );
         value += outlook * if is_hard { 5.4 } else { 4.2 };
         if is_hard || is_med {
-            let imm_runway = measure_safe_runway(state, ex, state.ruleset.steps_per_move);
+            let imm_runway = measure_safe_runway(state, ex, labyrinth_rules::types::STEPS_PER_MOVE);
             if imm_runway < 2 {
                 value -= if is_hard { 8.5 } else { 4.5 };
             }
@@ -938,7 +938,7 @@ pub fn evaluate_state_for_player(
             state,
             p.id,
             ex,
-            state.ruleset.steps_per_move,
+            labyrinth_rules::types::STEPS_PER_MOVE,
             true,
             if is_hard { 2 } else { 0 },
         );
@@ -1168,7 +1168,7 @@ fn evaluate_state_after_resolution(
                 return base;
             };
             let runway = if difficulty == AiDifficulty::Hard {
-                state.ruleset.steps_per_move
+                labyrinth_rules::types::STEPS_PER_MOVE
             } else {
                 3
             };
@@ -1268,7 +1268,7 @@ pub fn choose_ai_action(
             let is_hijack = scorer_id != mv.target_player_id;
             let maximize = mv.controller_player_id == scorer_id;
             let runway = if difficulty == AiDifficulty::Hard {
-                state.ruleset.steps_per_move
+                labyrinth_rules::types::STEPS_PER_MOVE
             } else {
                 3
             };
@@ -1378,7 +1378,7 @@ pub fn choose_ai_action(
             let cap = if difficulty == AiDifficulty::Hard { 80 } else { 40 };
             let sample = prune_candidate_actions(state, actions, cap, rng_state, actor_id);
             let runway = if difficulty == AiDifficulty::Hard {
-                state.ruleset.steps_per_move
+                labyrinth_rules::types::STEPS_PER_MOVE
             } else {
                 3
             };
@@ -1397,7 +1397,7 @@ pub fn choose_ai_action(
                         state,
                         actor_id,
                         ExplorerState { pos, facing },
-                        state.ruleset.steps_per_move,
+                        labyrinth_rules::types::STEPS_PER_MOVE,
                         true,
                         runway,
                     )

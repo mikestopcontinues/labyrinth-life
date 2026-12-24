@@ -8,7 +8,7 @@ use labyrinth_ai::heuristic::AiDifficulty;
 use labyrinth_ai::mcts::MctsConfig;
 use labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode,
+    BoardModifyScope, CommandMode, DeckExhaustionMode, DevianceMode,
     FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode,
     RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
@@ -544,10 +544,10 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
         ("1. Canonical Baseline (T=7)", 7, RulesetConfig::canonical()),
         ("2. Open · Move-First · Canon (-1/-1/0)", 11, mk(|_| {})),
         (
-            "3. Open · PlayMovePower · Physical (0/-1/-1)",
+            "3. Open · PlayThenMove · Physical (0/-1/-1)",
             14,
             mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayMovePower;
+                r.turn_order_mode = TurnOrderMode::PlayThenMove;
                 r.mismatch_points = 0;
                 r.dead_end_penalty = -1;
                 r.void_points = -1;
@@ -585,15 +585,15 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
             }),
         ),
         (
-            "7. Sanc(Perim+Inhab)→Dev · KH Draw1 · Luck D3K3 · Cmd Target5",
+            "7. Sanc(Perim+Inhab)→Dev · KH Draw1 · Luck D3K3 · Cmd Pos5",
             13,
             mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayMovePower;
+                r.turn_order_mode = TurnOrderMode::PlayThenMove;
                 r.deviance_mode = DevianceMode::Sanctuary;
                 r.know_how_mode = KnowHowMode::RemoveAndDraw;
                 r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
                 r.luck_mode = LuckMode::Draw3Keep3;
-                r.command_controller = CommandController::TargetPlayer;
+                r.command_mode = CommandMode::PositionalOnly;
             }),
         ),
         (
@@ -616,22 +616,13 @@ pub fn run_v7_calibration(net: &FastNet, games: usize) {
             }),
         ),
         (
-            "10. Play Mat 18-Loop (PlayMovePower)",
+            "10. Play Mat 18-Loop (PlayThenMove)",
             13,
             mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayMovePower;
+                r.turn_order_mode = TurnOrderMode::PlayThenMove;
                 r.infinite_playmat = true;
                 r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
                 r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-            }),
-        ),
-        (
-            "11. Play Mat 0-Loop Open Rim (Move-First)",
-            9,
-            mk(|r| {
-                r.infinite_playmat = true;
-                r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                r.playmat_rim_mode = PlaymatRimMode::NoLoops;
             }),
         ),
     ];
@@ -671,7 +662,6 @@ struct V7Spec {
 fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
     let turn_order = match to {
         "move-first" => TurnOrderMode::MoveThenPlay,
-        "play-move-power" => TurnOrderMode::PlayMovePower,
         "play-then-move" => TurnOrderMode::PlayThenMove,
         _ => TurnOrderMode::ChoicePerTurn,
     };
@@ -679,22 +669,14 @@ fn schedule_targets(to: &str, hz: &str, target_offset: i16) -> [i16; 7] {
         "physical-only" => (0, -1, -1),
         "mismatch-only" => (-1, 0, 0),
         "all-three" => (-1, -1, -1),
-        "dead-end-only" => (0, -1, 0),
-        "mismatch-void" => (-1, 0, -1),
-        "void-only" => (0, 0, -1),
-        "zero-stakes" => (0, 0, 0),
         _ => (-1, -1, 0),
     };
     let max_t = if target_offset > 0 { 20 } else { 18 };
-    // Empirical velocity calibration within self-play's trained [-2, +2] target jitter:
-    // - Move-First: -2 on 2P..4P, -1 on 5P (7/8/9/10), +1 on 6P (8/8/9/10) so 5P/6P clear rpp_gate cleanly!
-    // - PlayMovePower: -1 on 4P (fixing Wave 1A's 60.3t/21.6% SD outlier -> ~48t/<10% SD)!
-    // - Choice: +2 extra (2P..5P), +3 on 6P (12/13/14/15 -> ~34t / 5.6 rpp)!
     let mut out = [0i16; 7];
     for (p, slot) in out.iter_mut().enumerate().skip(2) {
         let vel_adj: i16 = match (to, p) {
             ("move-first", 6) => 1,
-            ("move-first", 5) | ("play-move-power", 4) => -1,
+            ("move-first", 5) => -1,
             ("move-first", _) => -2,
             ("choice", 6) => 3,
             ("choice", _) => 2,
@@ -713,7 +695,6 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
     r.board_modify_scope = BoardModifyScope::AnyBoard;
     r.turn_order_mode = match axes.turn_order.as_str() {
         "move-first" => TurnOrderMode::MoveThenPlay,
-        "play-move-power" => TurnOrderMode::PlayMovePower,
         "play-then-move" => TurnOrderMode::PlayThenMove,
         "choice" => TurnOrderMode::ChoicePerTurn,
         other => return Err(format!("unknown turn_order: {other}")),
@@ -723,10 +704,6 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         "all-three" => { r.mismatch_points = -1; r.dead_end_penalty = -1; r.void_points = -1; }
         "mismatch-only" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = 0; }
         "physical-only" => { r.mismatch_points = 0; r.dead_end_penalty = -1; r.void_points = -1; }
-        "dead-end-only" => { r.mismatch_points = 0; r.dead_end_penalty = -1; r.void_points = 0; }
-        "mismatch-void" => { r.mismatch_points = -1; r.dead_end_penalty = 0; r.void_points = -1; }
-        "void-only" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = -1; }
-        "zero-stakes" => { r.mismatch_points = 0; r.dead_end_penalty = 0; r.void_points = 0; }
         other => return Err(format!("unknown hazards: {other}")),
     }
     r.void_behavior = match axes.void_rule.as_str() {
@@ -813,31 +790,9 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
             r.command_mode = CommandMode::PositionalOnly;
             r.command_steps = 5;
         }
-        "target5" => {
-            r.command_controller = CommandController::TargetPlayer;
-            r.command_steps = 5;
-        }
-        "target3" => {
-            r.command_controller = CommandController::TargetPlayer;
-            r.command_steps = 3;
-        }
-        "target-pos3" => {
-            r.command_controller = CommandController::TargetPlayer;
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 3;
-        }
-        "target-pos5" => {
-            r.command_controller = CommandController::TargetPlayer;
-            r.command_mode = CommandMode::PositionalOnly;
-            r.command_steps = 5;
-        }
         "hijack3" => {
             r.command_mode = CommandMode::HijackScore;
             r.command_steps = 3;
-        }
-        "hijack4" => {
-            r.command_mode = CommandMode::HijackScore;
-            r.command_steps = 4;
         }
         other => return Err(format!("unknown command: {other}")),
     }
@@ -849,18 +804,7 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
         other => return Err(format!("unknown deck_exhaustion: {other}")),
     }
     match axes.move_steps.as_str() {
-        "" | "5" => {
-            r.steps_per_move = 5;
-            r.gusto_steps = 5;
-        }
-        "6" => {
-            r.steps_per_move = 6;
-            r.gusto_steps = 6;
-        }
-        "7" => {
-            r.steps_per_move = 7;
-            r.gusto_steps = 7;
-        }
+        "" | "5" => {}
         other => return Err(format!("unknown move_steps: {other}")),
     }
     match axes.power_use.as_str() {
@@ -895,11 +839,6 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
             r.infinite_playmat = true;
             r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
             r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-        }
-        "pm0" => {
-            r.infinite_playmat = true;
-            r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-            r.playmat_rim_mode = PlaymatRimMode::NoLoops;
         }
         other => return Err(format!("unknown board: {other}")),
     }
@@ -1028,10 +967,10 @@ pub fn run_v7_lab(
                 ("deviance", "perim-inhab"),
                 ("deviance", "self-and-perim"),
             ];
-            for &to in &["move-first", "play-move-power", "choice"] {
+            for &to in &["move-first", "play-then-move", "choice"] {
                 for &luck in &["replace-hand", "draw2-keep3", "draw3-keep3"] {
                     for &(slot, sm) in sanc_states {
-                        for &cmd in &["canon5", "pos3", "target5"] {
+                        for &cmd in &["canon5", "pos3", "hijack3"] {
                             let mut ax = V7Axes {
                                 board: "open".into(),
                                 turn_order: to.into(),
@@ -1073,7 +1012,7 @@ pub fn run_v7_lab(
                     ("draw2-keep3".into(), "deviance".into(), "perim-only".into(), "pos3".into()),
                 ]
             };
-            for &to in &["move-first", "play-move-power", "choice"] {
+            for &to in &["move-first", "play-then-move", "choice"] {
                 for &hz in &["canonical", "all-three", "mismatch-only", "physical-only"] {
                     for &vd in &["auto-replace", "optional-swap"] {
                         for &hm in &["stop", "ricochet"] {
@@ -1108,10 +1047,10 @@ pub fn run_v7_lab(
             let prev_rows: Vec<V7LabRow> = serde_json::from_str(&raw).expect("parse prev wave JSON");
             let promoted = select_promoted_axes(&prev_rows, wave);
             let ch_cnt = promoted.iter().filter(|a| a.turn_order == "choice").count();
-            let pmp_cnt = promoted.iter().filter(|a| a.turn_order == "play-move-power").count();
+            let ptm_cnt = promoted.iter().filter(|a| a.turn_order == "play-then-move").count();
             let mf_cnt = promoted.iter().filter(|a| a.turn_order == "move-first").count();
             println!(
-                "  Promoted {} Open-Table configs to Wave {wave} (choice={ch_cnt}, play-move-power={pmp_cnt}, move-first={mf_cnt})",
+                "  Promoted {} Open-Table configs to Wave {wave} (choice={ch_cnt}, play-then-move={ptm_cnt}, move-first={mf_cnt})",
                 promoted.len()
             );
             if wave == 3 {
@@ -1134,7 +1073,7 @@ pub fn run_v7_lab(
             let boards: &[&str] = if wave == 2 {
                 &["open"]
             } else {
-                &["open", "pm9", "pm18", "pm0"]
+                &["open", "pm9", "pm18"]
             };
             for base_ax in promoted {
                 for &bd in boards {
@@ -1186,10 +1125,10 @@ pub fn run_v7_lab(
             };
 
             // 4 core archetypes (Kit 2, Kit 1, Kit 3, Kit 4)
-            let kit2 = ("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5");
+            let kit2 = ("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3");
             let kit1 = ("choice", "canonical", "auto-replace", "stop", "draw2-keep3", "deviance", "perim-inhab", "pos3");
-            let kit3 = ("choice", "mismatch-only", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "target5");
-            let kit4 = ("move-first", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "target5");
+            let kit3 = ("choice", "mismatch-only", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3");
+            let kit4 = ("move-first", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3");
             let arch4 = [kit2, kit1, kit3, kit4];
             let arch3 = [kit2, kit1, kit3];
 
@@ -1197,12 +1136,12 @@ pub fn run_v7_lab(
             for (to, hz, vr, _, lk, ss, sm, cmd) in arch4 {
                 push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
             }
-            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 0));
-            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 0));
+            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 0));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet-walls-stop-void", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 0));
 
-            // 1B. Decoupled Command (Controller x Scoring x Steps) across top 3 Choice archetypes
+            // 1B. Decoupled Command across top 3 Choice archetypes
             for (to, hz, vr, hm, lk, ss, sm, _) in arch3 {
-                for cmd in ["target-pos3", "target-pos5", "target3", "canon3", "pos5"] {
+                for cmd in ["canon5", "canon3", "pos5", "pos3", "hijack3"] {
                     push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 0));
                 }
             }
@@ -1219,22 +1158,22 @@ pub fn run_v7_lab(
                 push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", -2));
                 push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "", 2));
             }
-            push_unique(make_ax("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 1));
-            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", -2));
-            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "", 2));
+            push_unique(make_ax("choice", "physical-only", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 1));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", -2));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "", 2));
 
             // 1E. No-Reshuffle Deck Exhaustion (SuddenDeathOnly) across 8 contexts
             for (to, hz, vr, hm, lk, ss, sm, cmd) in arch4 {
                 push_unique(make_ax(to, hz, vr, hm, lk, ss, sm, cmd, "", "no-reshuffle-sd", 0));
             }
-            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
-            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
-            push_unique(make_ax("play-move-power", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
-            push_unique(make_ax("move-first", "canonical", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "target5", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("choice", "physical-only", "auto-replace", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("choice", "all-three", "optional-swap", "ricochet", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("play-then-move", "physical-only", "optional-swap", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
+            push_unique(make_ax("move-first", "canonical", "auto-replace", "stop", "replace-hand", "know-how", "self-and-perim", "hijack3", "", "no-reshuffle-sd", 0));
 
-            // 1F. High-value cross-interactions (Wall-Ricochet/Void-Stop x Decoupled Command; No-Reshuffle x T-2)
+            // 1F. High-value cross-interactions
             for (to, hz, vr, _, lk, ss, sm, _) in [kit2, kit1] {
-                for cmd in ["target-pos3", "target-pos5", "target3"] {
+                for cmd in ["canon3", "pos5", "hijack3"] {
                     push_unique(make_ax(to, hz, vr, "ricochet-walls-stop-void", lk, ss, sm, cmd, "", "", 0));
                 }
             }
@@ -1243,10 +1182,10 @@ pub fn run_v7_lab(
             }
         }
         12 => {
-            // Gap 2: All 4 Missing Hazard-Cube Corners on Standard Play (192 configs = 4 Hz x 3 TO x 2 VR x 2 HM x 4 Pkgs)
+            // Gap 2: All 4 Active Hazard Corners on Standard Play
             let pkgs = default_top4_power_pkgs(top_power_pkgs_csv);
-            for &to in &["move-first", "play-move-power", "choice"] {
-                for &hz in &["dead-end-only", "mismatch-void", "void-only", "zero-stakes"] {
+            for &to in &["move-first", "play-then-move", "choice"] {
+                for &hz in &["physical-only", "canonical", "mismatch-only", "all-three"] {
                     for &vd in &["auto-replace", "optional-swap"] {
                         for &hm in &["stop", "ricochet"] {
                             for (luck, slot, sm, cmd) in &pkgs {
@@ -1285,7 +1224,7 @@ pub fn run_v7_lab(
             let mut seen_open = std::collections::HashSet::new();
             for r in &prev_rows {
                 if r.axes.board == "open" && !w3_ids.contains(&r.id) && seen_open.insert(r.id.clone()) {
-                    for &bd in &["pm9", "pm18", "pm0"] {
+                    for &bd in &["pm9", "pm18"] {
                         let mut ax = r.axes.clone();
                         ax.board = bd.into();
                         specs.push(make_spec(ax));
@@ -1322,7 +1261,7 @@ pub fn run_v7_lab(
                 for &hm in &["stop", "ricochet"] {
                     for &luck in &["replace-hand", "draw2-keep3", "draw3-keep3"] {
                         for &(slot, sm) in sanc_states {
-                            for &cmd in &["canon5", "pos3", "target5"] {
+                            for &cmd in &["canon5", "pos3", "hijack3"] {
                                 let mut ax = V7Axes {
                                     board: "open".into(),
                                     turn_order: "choice".into(),
@@ -1371,13 +1310,13 @@ pub fn run_v7_lab(
                 ("deviance", "perim-inhab"),
                 ("deviance", "self-and-perim"),
             ];
-            for &to in &["choice", "play-move-power", "move-first"] {
+            for &to in &["choice", "play-then-move", "move-first"] {
                 for &hz in &["physical-only", "canonical", "mismatch-only", "all-three"] {
                     for &vr in &["auto-replace", "optional-swap"] {
                         for &hm in &["stop", "ricochet"] {
                             for &luck in &["replace-hand", "draw2-keep3", "draw3-keep3"] {
                                 for &(slot, sm) in sanc_states {
-                                    for &cmd in &["canon5", "pos3", "target5"] {
+                                    for &cmd in &["canon5", "pos3", "hijack3"] {
                                         let mut ax = V7Axes {
                                             board: "open".into(),
                                             turn_order: to.into(),
@@ -1597,10 +1536,7 @@ fn effective_cell_games(ax: &V7Axes, games: usize, incoherent_games: Option<usiz
 
 fn is_coherent_void(ax: &V7Axes) -> bool {
     !(ax.void_rule == "optional-swap"
-        && matches!(
-            ax.hazards.as_str(),
-            "canonical" | "mismatch-only" | "dead-end-only" | "zero-stakes"
-        ))
+        && matches!(ax.hazards.as_str(), "canonical" | "mismatch-only"))
 }
 
 /// Promotes Open-Table configs to Wave 2 (`36`: `20 Choice + 8 Play-Move-Power + 8 Move-First`)
@@ -1667,9 +1603,9 @@ fn select_promoted_axes(prev_rows: &[V7LabRow], wave: u8) -> Vec<V7Axes> {
     });
 
     let quotas: &[(&str, usize)] = if wave == 2 {
-        &[("choice", 20), ("play-move-power", 8), ("move-first", 8)]
+        &[("choice", 20), ("play-then-move", 8), ("move-first", 8)]
     } else {
-        &[("choice", 4), ("play-move-power", 2), ("move-first", 2)]
+        &[("choice", 4), ("play-then-move", 2), ("move-first", 2)]
     };
     let keep_k: usize = quotas.iter().map(|(_, q)| *q).sum();
 
@@ -1734,8 +1670,8 @@ fn default_top4_power_pkgs(
             .collect()
     } else {
         vec![
-            ("replace-hand".into(), "know-how".into(), "self-and-perim".into(), "target5".into()),
-            ("draw2-keep3".into(), "deviance".into(), "self-and-perim".into(), "target5".into()),
+            ("replace-hand".into(), "know-how".into(), "self-and-perim".into(), "pos5".into()),
+            ("draw2-keep3".into(), "deviance".into(), "self-and-perim".into(), "hijack3".into()),
             ("draw2-keep3".into(), "deviance".into(), "perim-inhab".into(), "pos3".into()),
             ("draw2-keep3".into(), "know-how".into(), "perim-inhab".into(), "canon5".into()),
         ]
@@ -1952,9 +1888,6 @@ fn bgg_proxy_score(arr: &[V7LabRow], a: &V7Axes) -> f32 {
     let mut score = 93.8f32;
     if a.turn_order != "choice" {
         score -= 1.8;
-    }
-    if a.hazards == "dead-end-only" {
-        score -= 0.7;
     }
     if a.luck == "draw2-keep3" || a.luck == "draw3-keep3" {
         score += 1.0;
@@ -2555,7 +2488,7 @@ mod tests {
             luck: "replace-hand".into(),
             sanctuary_slot: "know-how".into(),
             sanctuary_mode: "self-and-perim".into(),
-            command: "target5".into(),
+            command: "hijack3".into(),
             rules_weight: 2,
             know_how_override: String::new(),
             deck_exhaustion: String::new(),
@@ -2581,7 +2514,7 @@ mod tests {
             luck: "replace-hand".into(),
             sanctuary_slot: "know-how".into(),
             sanctuary_mode: "self-and-perim".into(),
-            command: "target5".into(),
+            command: "hijack3".into(),
             rules_weight: 6,
             know_how_override: String::new(),
             deck_exhaustion: String::new(),
@@ -2589,7 +2522,7 @@ mod tests {
             ..Default::default()
         };
         let open_t = make_spec(base.clone()).targets_by_p;
-        for bd in ["pm9", "pm18", "pm0"] {
+        for bd in ["pm9", "pm18"] {
             let mut ax = base.clone();
             ax.board = bd.into();
             assert_eq!(make_spec(ax).targets_by_p, open_t, "board {bd} must match Open Table targets");
@@ -2607,7 +2540,7 @@ mod tests {
             luck: "replace-hand".into(),
             sanctuary_slot: "deviance".into(),
             sanctuary_mode: "self-and-perim".into(),
-            command: "target-pos3".into(),
+            command: "pos3".into(),
             rules_weight: 6,
             know_how_override: "remove-only".into(),
             deck_exhaustion: "no-reshuffle-sd".into(),
@@ -2616,7 +2549,6 @@ mod tests {
         };
         let sp = make_spec(ax);
         assert_eq!(sp.ruleset.hazard_move_mode, HazardMoveMode::RicochetWallsStopVoid);
-        assert_eq!(sp.ruleset.command_controller, CommandController::TargetPlayer);
         assert_eq!(sp.ruleset.command_mode, CommandMode::PositionalOnly);
         assert_eq!(sp.ruleset.command_steps, 3);
         assert_eq!(sp.ruleset.deviance_mode, DevianceMode::Sanctuary);
@@ -2717,14 +2649,14 @@ mod tests {
                 "board": "open", "turn_order": "choice", "hazards": "physical-only",
                 "void_rule": "optional-swap", "hazard_move": "ricochet",
                 "luck": "draw2-keep3", "sanctuary_slot": "deviance",
-                "sanctuary_mode": "perim-inhab", "command": "target5", "rules_weight": 5
+                "sanctuary_mode": "perim-inhab", "command": "hijack3", "rules_weight": 5
             },
             {
                 "axes": {
                     "board": "open", "turn_order": "choice", "hazards": "physical-only",
                     "void_rule": "optional-swap", "hazard_move": "ricochet",
                     "luck": "replace-hand", "sanctuary_slot": "know-how",
-                    "sanctuary_mode": "self-and-perim", "command": "target5", "rules_weight": 5
+                    "sanctuary_mode": "self-and-perim", "command": "hijack3", "rules_weight": 5
                 },
                 "targets_override": { "2": 18, "4": 16, "6": 15 }
             }
@@ -2746,7 +2678,7 @@ mod tests {
             luck: "draw3-keep3".to_string(),
             sanctuary_slot: slot.to_string(),
             sanctuary_mode: mode.to_string(),
-            command: "target5".to_string(),
+            command: "hijack3".to_string(),
             rules_weight: 0,
             know_how_override: kh_ov.to_string(),
             deck_exhaustion: String::new(),
@@ -2796,7 +2728,7 @@ mod tests {
             luck: "draw3-keep3".to_string(),
             sanctuary_slot: "deviance".to_string(),
             sanctuary_mode: "typo-mode".to_string(),
-            command: "target5".to_string(),
+            command: "hijack3".to_string(),
             rules_weight: 0,
             know_how_override: "remove-only".to_string(),
             deck_exhaustion: String::new(),

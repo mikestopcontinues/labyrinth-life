@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { readStorage, writeStorage } from './persisted';
 
-export const BoardFilterSchema = v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0']);
+export const BoardFilterSchema = v.picklist(['all', 'open', 'pm18', 'pm9']);
 export type BoardFilterValue = v.InferOutput<typeof BoardFilterSchema>;
 
 export const AudienceLensSchema = v.picklist(['cqrBgg', 'probBgg750']);

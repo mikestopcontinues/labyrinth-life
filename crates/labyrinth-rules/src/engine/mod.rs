@@ -13,7 +13,7 @@ use crate::types::{
     ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase,
     GameState, GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, PendingPowerContext,
     PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power, PowerSourceKey,
-    RulesetConfig, TurnOrderChoice, TurnOrderMode, VoidBehavior,
+    RulesetConfig, TurnOrderChoice, VoidBehavior,
 };
 use actions::{can_use_avatar_ability, validate_single_placement};
 use labyrinth_deck::{hash_seed, shuffle_with_rng, CardId, DeckGenerationConfig, EdgeIdx};
@@ -922,26 +922,12 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             state.telemetry.hand_cards_played[played_powers[0].index()] += 1;
             state.telemetry.hand_cards_played[played_powers[1].index()] += 1;
             state.turn_played_card = true;
-            if state.ruleset.turn_order_mode == TurnOrderMode::PlayMovePower
-                && !is_greed_bonus
-                && !state.turn_moved
-            {
-                start_move_for_active(
-                    state,
-                    AfterMove::ChoosePower {
-                        played_card_id: card_id,
-                        is_greed_bonus,
-                        greed_depth,
-                    },
-                );
-            } else {
-                state.phase = GamePhase::ChoosePower {
-                    played_card_id: card_id,
-                    is_greed_bonus,
-                    greed_depth,
-                    luck_chain: None,
-                };
-            }
+            state.phase = GamePhase::ChoosePower {
+                played_card_id: card_id,
+                is_greed_bonus,
+                greed_depth,
+                luck_chain: None,
+            };
             Ok(())
         }
         GamePhase::ChoosePower {

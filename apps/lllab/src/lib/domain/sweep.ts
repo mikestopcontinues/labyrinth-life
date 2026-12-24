@@ -1,24 +1,15 @@
 import * as v from 'valibot';
 import { POWER_HUES } from './ruleset';
 
-export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9', 'pm0'] as const;
-export const SWEEP_TURN_ORDER_VALUES = [
-  'choice',
-  'move-first',
-  'play-move-power',
-  'play-then-move',
-] as const;
-export const SWEEP_MOVE_STEPS_VALUES = ['5', '6', '7'] as const;
+export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9'] as const;
+export const SWEEP_TURN_ORDER_VALUES = ['choice', 'move-first', 'play-then-move'] as const;
+export const SWEEP_MOVE_STEPS_VALUES = ['5'] as const;
 export const SWEEP_POWER_USE_VALUES = ['mandatory', 'optional'] as const;
 export const SWEEP_HAZARD_VALUES = [
   'physical-only',
   'canonical',
   'mismatch-only',
-  'dead-end-only',
-  'void-only',
-  'mismatch-void',
   'all-three',
-  'zero-stakes',
 ] as const;
 export const SWEEP_VOID_RULE_VALUES = ['optional-swap', 'auto-replace'] as const;
 export const SWEEP_GOAL_SWAP_VALUES = ['blind-top', 'draw2-pick1', 'crossroads3'] as const;
@@ -39,26 +30,10 @@ export const SWEEP_SANCTUARY_MODE_VALUES = [
   'self-or-perim',
 ] as const;
 export const SWEEP_KNOW_HOW_VALUES = ['remove-only', 'remove-and-draw'] as const;
-export const SWEEP_COMMAND_VALUES = [
-  'canon5',
-  'pos5',
-  'target5',
-  'target-pos5',
-  'canon3',
-  'pos3',
-  'target3',
-  'target-pos3',
-  'hijack4',
-  'hijack3',
-] as const;
+export const SWEEP_COMMAND_VALUES = ['canon5', 'pos5', 'canon3', 'pos3', 'hijack3'] as const;
 export const SWEEP_DECK_EXHAUSTION_VALUES = ['reshuffle', 'no-reshuffle-sd'] as const;
 
-export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set([
-  'canonical',
-  'mismatch-only',
-  'dead-end-only',
-  'zero-stakes',
-]);
+export const ZERO_PT_VOID_HAZARDS: ReadonlySet<string> = new Set(['canonical', 'mismatch-only']);
 
 export const WARN_YELLOW_CONFIGS = 5_000;
 export const WARN_ORANGE_CONFIGS = 15_000;
@@ -259,7 +234,7 @@ export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
   updatedAt: '2026-12-22T00:22:00.000Z',
   updatedBy: 'initial-4board-default',
   axes: {
-    board: ['open', 'pm18', 'pm9', 'pm0'],
+    board: ['open', 'pm18', 'pm9'],
     turn_order: ['choice'],
     hazards: ['physical-only'],
     void_rule: ['optional-swap', 'auto-replace'],
@@ -268,7 +243,7 @@ export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
     sanctuary_slot: ['none', 'know-how', 'deviance'],
     sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-only'],
     know_how_override: ['remove-only', 'remove-and-draw'],
-    command: ['target5', 'pos5', 'canon5'],
+    command: ['pos5', 'canon5', 'hijack3'],
     deck_exhaustion: ['reshuffle'],
     move_steps: ['5'],
     power_use: ['mandatory'],
@@ -311,12 +286,11 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     group: 'structure',
     label: 'Board Surface',
     description: '',
-    coreValues: ['open', 'pm18', 'pm9', 'pm0'],
+    coreValues: ['open', 'pm18', 'pm9'],
     options: [
       { value: 'open', label: 'Open table', hint: 'unbounded hex grid' },
       { value: 'pm18', label: 'Play Mat · 18 loops', hint: '37 hexes · 18 rim U-turns' },
       { value: 'pm9', label: 'Play Mat · 9 loops', hint: '37 hexes · 9 alternating U-turns' },
-      { value: 'pm0', label: 'Play Mat · 0 loops', hint: '37 hexes · hard border walls' },
     ],
   },
   {
@@ -328,20 +302,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     options: [
       { value: 'choice', label: 'Choice per turn', hint: 'pick phase order each turn' },
       { value: 'move-first', label: 'Move first', hint: 'Move → Play → Power' },
-      { value: 'play-move-power', label: 'Play · Move · Power', hint: 'Play → Move → Power' },
       { value: 'play-then-move', label: 'Play · Power · Move', hint: 'Play → Power → Move' },
-    ],
-  },
-  {
-    key: 'move_steps',
-    group: 'structure',
-    label: 'Move Steps',
-    description: '',
-    coreValues: ['5'],
-    options: [
-      { value: '5', label: '5 steps', hint: '5 hexes per Move' },
-      { value: '6', label: '6 steps', hint: '6 hexes per Move' },
-      { value: '7', label: '7 steps', hint: '7 hexes per Move' },
     ],
   },
   {
@@ -365,11 +326,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
       { value: 'physical-only', label: 'Walls + Void', hint: '−1 wall · −1 Void · 0 mismatch' },
       { value: 'canonical', label: 'Mismatch + wall', hint: '−1 mismatch · −1 wall · 0 Void' },
       { value: 'mismatch-only', label: 'Mismatch only', hint: '−1 mismatch · 0 wall · 0 Void' },
-      { value: 'dead-end-only', label: 'Walls only', hint: '0 mismatch · −1 wall · 0 Void' },
-      { value: 'void-only', label: 'Void only', hint: '0 mismatch · 0 wall · −1 Void' },
-      { value: 'mismatch-void', label: 'Mismatch + Void', hint: '−1 mismatch · 0 wall · −1 Void' },
       { value: 'all-three', label: 'All three', hint: '−1 mismatch · −1 wall · −1 Void' },
-      { value: 'zero-stakes', label: 'No penalties', hint: '0 mismatch · 0 wall · 0 Void' },
     ],
   },
   {
@@ -522,7 +479,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     group: 'powers',
     label: 'Command Rule',
     description: '',
-    coreValues: ['target5', 'pos5', 'canon5'],
+    coreValues: ['pos5', 'canon5', 'hijack3'],
     options: [
       {
         value: 'canon5',
@@ -537,18 +494,6 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         swatch: POWER_HUES.command,
       },
       {
-        value: 'target5',
-        label: 'Target picks (5)',
-        hint: 'target picks forks · up to 5',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'target-pos5',
-        label: 'Target positional (5)',
-        hint: 'target picks · fixed path · 5',
-        swatch: POWER_HUES.command,
-      },
-      {
         value: 'canon3',
         label: 'Caster picks (3)',
         hint: 'caster picks forks · up to 3',
@@ -558,24 +503,6 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
         value: 'pos3',
         label: 'Positional (3)',
         hint: 'caster picks · fixed path · 3',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'target3',
-        label: 'Target picks (3)',
-        hint: 'target picks forks · up to 3',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'target-pos3',
-        label: 'Target positional (3)',
-        hint: 'target picks · fixed path · 3',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'hijack4',
-        label: 'Hijack walk (4)',
-        hint: 'move opponent 4 · caster scores',
         swatch: POWER_HUES.command,
       },
       {
@@ -845,9 +772,9 @@ export interface SweepPreset {
 
 export const SWEEP_PRESETS: readonly SweepPreset[] = [
   {
-    id: 'core-4board',
-    label: '4-Board Core',
-    description: 'Baseline 4-board search across Open Table and Play Mat 18/9/0 loops (10–30 pts).',
+    id: 'core-3board',
+    label: '3-Board Core',
+    description: 'Baseline 3-board search across Open Table and Play Mat 18/9 loops (10–30 pts).',
     apply: (current) => ({
       ...current,
       axes: { ...DEFAULT_SWEEP_CONFIG.axes },
@@ -859,20 +786,20 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
     id: 'broad-discovery',
     label: 'Broad Discovery',
     description:
-      'Adds Canonical & Dead-end hazards, Move-first, self-or-perim Sanctuary, and auto-optimized 10–30 pt targets.',
+      'Adds Canonical & Mismatch-only hazards, Move-first, self-or-perim Sanctuary, and auto-optimized 10–30 pt targets.',
     apply: (current) => ({
       ...current,
       axes: {
-        board: ['open', 'pm18', 'pm9', 'pm0'],
+        board: ['open', 'pm18', 'pm9'],
         turn_order: ['choice', 'move-first'],
-        hazards: ['physical-only', 'canonical', 'dead-end-only'],
+        hazards: ['physical-only', 'canonical', 'mismatch-only'],
         void_rule: ['optional-swap', 'auto-replace'],
         hazard_move: ['stop', 'ricochet-walls-stop-void'],
         luck: ['draw3-keep3', 'draw2-keep3'],
         sanctuary_slot: ['none', 'know-how', 'deviance'],
         sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim', 'self-or-perim'],
         know_how_override: ['remove-only', 'remove-and-draw'],
-        command: ['canon5', 'target5'],
+        command: ['canon5', 'pos5', 'hijack3'],
         deck_exhaustion: ['reshuffle'],
         move_steps: ['5'],
         power_use: ['mandatory'],
@@ -887,11 +814,11 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
     id: 'all-hazards-targets',
     label: 'All Hazards & Wide Targets',
     description:
-      'Explores all 8 hazard profiles across all 4 boards with a wider 8–36 pt target range.',
+      'Explores all 4 hazard profiles across all 3 boards with a wider 8–36 pt target range.',
     apply: (current) => ({
       ...current,
       axes: {
-        board: ['open', 'pm18', 'pm9', 'pm0'],
+        board: ['open', 'pm18', 'pm9'],
         turn_order: ['choice'],
         hazards: [...SWEEP_HAZARD_VALUES],
         void_rule: ['optional-swap', 'auto-replace'],
@@ -900,7 +827,7 @@ export const SWEEP_PRESETS: readonly SweepPreset[] = [
         sanctuary_slot: ['none', 'know-how', 'deviance'],
         sanctuary_mode: ['perim-only', 'perim-inhab', 'self-and-perim'],
         know_how_override: ['remove-only', 'remove-and-draw'],
-        command: ['canon5', 'target5'],
+        command: ['canon5', 'pos5', 'hijack3'],
         deck_exhaustion: ['reshuffle'],
         move_steps: ['5'],
         power_use: ['mandatory'],

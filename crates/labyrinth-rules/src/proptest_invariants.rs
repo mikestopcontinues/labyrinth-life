@@ -1,8 +1,8 @@
 use crate::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use crate::types::{
-    CardDef, CommandController, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode,
-    GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig,
-    SanctuaryMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
+    CardDef, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase, GoalSwapMode,
+    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
+    TurnOrderMode, VoidBehavior, default_canonical_deck,
 };
 use labyrinth_deck::DeckGenerationConfig;
 use proptest::prelude::*;
@@ -23,7 +23,6 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
         prop_oneof![
             Just(TurnOrderMode::MoveThenPlay),
             Just(TurnOrderMode::PlayThenMove),
-            Just(TurnOrderMode::PlayMovePower),
             Just(TurnOrderMode::ChoicePerTurn),
         ],
         prop_oneof![
@@ -31,7 +30,6 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             Just((-1, -1, 0)),
             Just((-1, -1, -1)),
             Just((-1, 0, 0)),
-            Just((0, -1, 0)),
         ],
         prop_oneof![
             Just(VoidBehavior::ReplaceGoal),
@@ -69,10 +67,11 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             Just(SanctuaryMode::SelfOrPerimeter),
         ],
         prop_oneof![
-            Just((CommandMode::Canonical, CommandController::ActivePlayer, 5u8)),
-            Just((CommandMode::PositionalOnly, CommandController::ActivePlayer, 3u8)),
-            Just((CommandMode::HijackScore, CommandController::ActivePlayer, 4u8)),
-            Just((CommandMode::Canonical, CommandController::TargetPlayer, 5u8)),
+            Just((CommandMode::Canonical, 5u8)),
+            Just((CommandMode::Canonical, 3u8)),
+            Just((CommandMode::PositionalOnly, 5u8)),
+            Just((CommandMode::PositionalOnly, 3u8)),
+            Just((CommandMode::HijackScore, 3u8)),
         ],
         prop_oneof![
             Just(DeckExhaustionMode::ReshuffleDiscard),
@@ -84,12 +83,12 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             Just(FreshHexMode::OncePerTurn),
             Just(FreshHexMode::ExcludeTurnStart),
         ],
-        (any::<bool>(), any::<bool>(), 5u8..=7u8),
+        (any::<bool>(), any::<bool>()),
     );
     (part1, part2).prop_map(
         |(
             (turn_order, (mm, de, vp), void_behavior, goal_swap, hazard_move, luck),
-            ((kh, dev), sanc_mode, (cmd_mode, cmd_ctrl, cmd_steps), deck_mode, fresh_hex, (opt_pow, playmat, steps)),
+            ((kh, dev), sanc_mode, (cmd_mode, cmd_steps), deck_mode, fresh_hex, (opt_pow, playmat)),
         )| {
             RulesetConfig {
                 turn_order_mode: turn_order,
@@ -105,13 +104,10 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 deviance_mode: dev,
                 sanctuary_mode: sanc_mode,
                 command_mode: cmd_mode,
-                command_controller: cmd_ctrl,
                 command_steps: cmd_steps,
                 deck_exhaustion_mode: deck_mode,
                 fresh_hex_mode: fresh_hex,
                 optional_power: opt_pow,
-                steps_per_move: steps,
-                gusto_steps: steps,
                 infinite_playmat: playmat,
                 playmat_rim_mode: if playmat {
                     PlaymatRimMode::Half9Loops

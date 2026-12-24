@@ -313,17 +313,17 @@ describe('cqrRuntimeScorer (CQR v3 thin server adapter)', () => {
 
   it('computes nested CQR v3 intervals, updates CQR-aligned JointScore, and fails loudly on malformed model files', () => {
     const healthy = makeFixtureRecord();
-    const toothlessSlog = makeFixtureRecord({
-      hazards: 'zero-stakes',
+    const punishingSlog = makeFixtureRecord({
+      hazards: 'mismatch-only',
       turnOrder: 'move-first',
-      turns: 115,
-      sdPct: 58,
-      lossPct: 42,
+      turns: 125,
+      sdPct: 72,
+      lossPct: 52,
     });
     const surrogate = makeFixtureRecord({ avgN: 0, surrogate: true });
 
     const hEval = scoreJointRecordCqr(healthy, MOCK_V3);
-    const sEval = scoreJointRecordCqr(toothlessSlog, MOCK_V3);
+    const sEval = scoreJointRecordCqr(punishingSlog, MOCK_V3);
     const uEval = scoreJointRecordCqr(surrogate, MOCK_V3);
 
     expect(hEval.cqr90[0]).toBeLessThan(hEval.cqr80[0]);

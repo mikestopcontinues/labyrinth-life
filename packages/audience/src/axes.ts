@@ -1,24 +1,10 @@
 import * as v from 'valibot';
 
-export const BOARD_AXES = ['open', 'pm18', 'pm9', 'pm0'] as const;
-export const TURN_ORDER_AXES = [
-  'choice',
-  'move-first',
-  'play-move-power',
-  'play-then-move',
-] as const;
-export const MOVE_STEPS_AXES = ['5', '6', '7'] as const;
+export const BOARD_AXES = ['open', 'pm18', 'pm9'] as const;
+export const TURN_ORDER_AXES = ['choice', 'move-first', 'play-then-move'] as const;
+export const MOVE_STEPS_AXES = ['5'] as const;
 export const POWER_USE_AXES = ['mandatory', 'optional'] as const;
-export const HAZARDS_AXES = [
-  'physical-only',
-  'canonical',
-  'mismatch-only',
-  'dead-end-only',
-  'void-only',
-  'mismatch-void',
-  'all-three',
-  'zero-stakes',
-] as const;
+export const HAZARDS_AXES = ['physical-only', 'canonical', 'mismatch-only', 'all-three'] as const;
 export const VOID_RULE_AXES = ['auto-replace', 'optional-swap'] as const;
 export const GOAL_SWAP_AXES = ['blind-top', 'draw2-pick1', 'crossroads3'] as const;
 export const FRESH_HEX_AXES = ['off', 'once-per-turn', 'exclude-turn-start'] as const;
@@ -33,18 +19,7 @@ export const SANCTUARY_MODE_AXES = [
   'perim-inhab',
   'self-or-perim',
 ] as const;
-export const COMMAND_AXES = [
-  'canon5',
-  'canon3',
-  'pos5',
-  'pos3',
-  'target5',
-  'target3',
-  'target-pos5',
-  'target-pos3',
-  'hijack4',
-  'hijack3',
-] as const;
+export const COMMAND_AXES = ['canon5', 'canon3', 'pos5', 'pos3', 'hijack3'] as const;
 export const KNOW_HOW_OVERRIDE_AXES = ['default', 'remove-only', 'remove-and-draw'] as const;
 export const DECK_EXHAUSTION_AXES = [
   'reshuffle',
@@ -227,14 +202,6 @@ export function resolveHazardChannels(hazards: HazardsAxis): HazardChannels {
       return { negMismatch: 1, negDeadEnd: 0, negVoid: 0 };
     case 'physical-only':
       return { negMismatch: 0, negDeadEnd: 1, negVoid: 1 };
-    case 'dead-end-only':
-      return { negMismatch: 0, negDeadEnd: 1, negVoid: 0 };
-    case 'mismatch-void':
-      return { negMismatch: 1, negDeadEnd: 0, negVoid: 1 };
-    case 'void-only':
-      return { negMismatch: 0, negDeadEnd: 0, negVoid: 1 };
-    case 'zero-stakes':
-      return { negMismatch: 0, negDeadEnd: 0, negVoid: 0 };
   }
   return hazards satisfies never;
 }

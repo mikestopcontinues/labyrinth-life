@@ -453,7 +453,7 @@ pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
             mv.controller_player_id == state.active_player_index
                 && mv.target_player_id == state.active_player_index
                 && !matches!(mv.after_move, AfterMove::FinishPower { .. })
-                && mv.steps_remaining == state.ruleset.steps_per_move
+                && mv.steps_remaining == crate::types::STEPS_PER_MOVE
         }
         GamePhase::SetupGoal { .. }
         | GamePhase::SetupPlace { .. }

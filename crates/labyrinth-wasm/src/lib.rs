@@ -658,7 +658,6 @@ fn parse_playmat_spec(
         None | Some("" | "full18-loops") => labyrinth_rules::types::PlaymatRimMode::Full18Loops,
         Some("half9-loops") => labyrinth_rules::types::PlaymatRimMode::Half9Loops,
         Some("six-loops") => labyrinth_rules::types::PlaymatRimMode::SixLoops,
-        Some("no-loops") => labyrinth_rules::types::PlaymatRimMode::NoLoops,
         Some(other) => {
             return Err(JsValue::from_str(&format!(
                 "unknown playmatRimMode: {other}"

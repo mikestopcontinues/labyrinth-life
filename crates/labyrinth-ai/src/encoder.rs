@@ -20,7 +20,7 @@ use labyrinth_rules::hex::{
     ALL_EDGES, INFINITE_PLAYMAT_RADIUS, hex_distance, neighbor_coord, world_to_local_edge,
 };
 use labyrinth_rules::types::{
-    AvatarAbility, BoardModifyScope, CommandController, CommandMode, ConnectivityMode,
+    AvatarAbility, BoardModifyScope, CommandMode, ConnectivityMode,
     DeadlockMode, DeckExhaustionMode, DevianceMode, ExhaustionResume, ExplorerState, Facing,
     FreshHexMode, GameAction, GamePhase, GameState, GoalSwapMode, GoalSwapSource, HazardMoveMode,
     HexCoord, KnowHowMode, LuckMode, OverdriveMode, PlayerId, PlaymatRimMode, Power,
@@ -186,7 +186,7 @@ impl EncodedContext {
         let actor_id = get_acting_player_index(state).unwrap_or(state.active_player_index);
         let me = &state.players[actor_id as usize];
         let (t1_opt, t2_opt) = find_top_threats(state, actor_id);
-        let steps = state.ruleset.steps_per_move;
+        let steps = labyrinth_rules::types::STEPS_PER_MOVE;
 
         // Precompute active goal power masks once, then compute BOTH per-player board goal matches
         // AND seen card power histograms in ONE single board scan!
@@ -382,8 +382,8 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     // Extend target cap smoothly from 30 -> 45 (bit-identical to v9 for target <= 30!)
     f[idx] = (target / 15.0).clamp(0.0, 3.0);
     f[idx + 1] = (1.0 / target).clamp(0.0, 1.0);
-    f[idx + 2] = (rs.steps_per_move as f32) / 5.0;
-    f[idx + 3] = (rs.gusto_steps as f32) / 5.0;
+    f[idx + 2] = f32::from(labyrinth_rules::types::STEPS_PER_MOVE) / 5.0;
+    f[idx + 3] = f32::from(labyrinth_rules::types::STEPS_PER_MOVE) / 5.0;
     f[idx + 4] = (rs.command_steps as f32) / 5.0;
     f[idx + 5] = (state.effective_match_points() as f32) / 2.0;
     f[idx + 6] = (rs.mismatch_points as f32) / 2.0;
@@ -452,7 +452,7 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     };
     f[idx + 4] = if rs.stealth_scoring == StealthScoring::DestinationOnly { 1.0 } else { 0.0 };
     f[idx + 5] = if rs.stealth_allow_revisit_card { 1.0 } else { 0.0 };
-    f[idx + 6] = if rs.command_controller == CommandController::TargetPlayer { 1.0 } else { 0.0 };
+    f[idx + 6] = 0.0;
     f[idx + 7] = if rs.deadlock_mode == DeadlockMode::DrawTie { 1.0 } else { 0.0 };
     f[idx + 8] = match rs.void_on_empty_deck {
         VoidOnEmptyDeck::KeepGoal => 0.0,
@@ -470,7 +470,6 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
         TurnOrderMode::MoveThenPlay => f[idx] = 1.0,
         TurnOrderMode::PlayThenMove => f[idx + 1] = 1.0,
         TurnOrderMode::ChoicePerTurn => f[idx + 2] = 1.0,
-        TurnOrderMode::PlayMovePower => f[idx + 3] = 1.0,
     }
     // Gated SanctuaryMode one-hot (48..53): strictly 0.0 when Sanctuary is inactive!
     let sanc_active = rs.deviance_mode == DevianceMode::Sanctuary
@@ -507,9 +506,8 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             PlaymatRimMode::Full18Loops => 1.0,
             PlaymatRimMode::Half9Loops => 0.5,
             PlaymatRimMode::SixLoops => 0.33,
-            PlaymatRimMode::NoLoops => 0.0,
         };
-        f[idx + 8] = if rs.playmat_rim_mode == PlaymatRimMode::NoLoops { 1.0 } else { 0.0 };
+        f[idx + 8] = 0.0;
     }
     idx += 9;
     debug_assert_eq!(idx, RULE_DIM);
@@ -528,7 +526,7 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
         GamePhase::ChooseTurnOrder => (3, 0.0, 0.0, 0.0),
         GamePhase::Move(mv) => (
             4,
-            (mv.steps_remaining as f32) / (rs.steps_per_move.max(1) as f32),
+            (mv.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE),
             0.0,
             0.0,
         ),
@@ -563,13 +561,13 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
         GamePhase::DrawExhausted { .. } | GamePhase::GameOver { .. } => (8, 0.0, 0.0, 0.0),
         GamePhase::ChooseVoidGoal { mv, .. } => (
             9,
-            (mv.steps_remaining as f32) / (rs.steps_per_move.max(1) as f32),
+            (mv.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE),
             0.0,
             0.0,
         ),
         GamePhase::SelectSwappedGoal { mv, .. } => (
             7,
-            (mv.steps_remaining as f32) / (rs.steps_per_move.max(1) as f32),
+            (mv.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE),
             0.0,
             0.0,
         ),
@@ -638,7 +636,7 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
                 let void_or_dead = matches!(step, StepOutcome::Void | StepOutcome::DeadEnd);
                 let on_rim = hex_distance(HexCoord::ORIGIN, ex.pos.coord) >= INFINITE_PLAYMAT_RADIUS;
                 f[idx + 8] = (outlook / 5.0).clamp(-1.5, 2.0);
-                f[idx + 9] = runway / (rs.steps_per_move.max(1) as f32);
+                f[idx + 9] = runway / f32::from(labyrinth_rules::types::STEPS_PER_MOVE);
                 f[idx + 10] = if void_or_dead { 1.0 } else { 0.0 };
                 f[idx + 11] = if on_rim { 1.0 } else { 0.0 };
                 if rel > 0 && outlook > max_opp_outlook {
@@ -1255,7 +1253,7 @@ fn encode_actions_with_ctx_inner(
     let me = &state.players[actor_id as usize];
     let (t1_opt, t2_opt) = (ctx.t1_opt, ctx.t2_opt);
     let target = (state.effective_target_points().max(1)) as f32;
-    let steps = state.ruleset.steps_per_move;
+    let steps = labyrinth_rules::STEPS_PER_MOVE;
     let rs = &state.ruleset;
     let board_denom = (state.board.len().max(1)) as f32;
 

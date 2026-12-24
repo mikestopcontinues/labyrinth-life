@@ -127,9 +127,7 @@ export function effectiveDeckExhaustion(deck?: string): string {
   return deck === 'no-reshuffle-sd' ? 'no-reshuffle-sd' : 'reshuffle';
 }
 
-export function effectiveMoveSteps(ms?: string): '5' | '6' | '7' {
-  if (ms === '6') return '6';
-  if (ms === '7') return '7';
+export function effectiveMoveSteps(_ms?: string): '5' {
   return '5';
 }
 

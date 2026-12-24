@@ -45,7 +45,7 @@ describe('v9 Streaming Bayesian & v7 Archive Valibot schema contract', () => {
             luck: 'draw3-keep3',
             sanctuary_slot: 'know-how',
             sanctuary_mode: 'self-only',
-            command: 'target5',
+            command: 'canon5',
             rules_weight: 2,
             know_how_override: '',
             deck_exhaustion: 'reshuffle',

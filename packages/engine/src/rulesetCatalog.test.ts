@@ -73,7 +73,7 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
       optionalPower: true,
       freshHexMode: 'once-per-turn',
       goalSwapMode: 'crossroads3',
-      stepsPerMove: 6,
+      commandSteps: 3,
       disabledPowers: ['charm', 'greed'],
     });
 
@@ -88,7 +88,7 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     expect(getEffectiveRulesetValue(decoded.ruleset, 'optionalPower')).toBe(true);
     expect(getEffectiveRulesetValue(decoded.ruleset, 'freshHexMode')).toBe('once-per-turn');
     expect(getEffectiveRulesetValue(decoded.ruleset, 'goalSwapMode')).toBe('crossroads3');
-    expect(getEffectiveRulesetValue(decoded.ruleset, 'stepsPerMove')).toBe(6);
+    expect(getEffectiveRulesetValue(decoded.ruleset, 'commandSteps')).toBe(3);
     expect(getEffectiveRulesetValue(decoded.ruleset, 'disabledPowers')).toEqual(['charm', 'greed']);
     expect(getEffectiveRulesetValue(decoded.ruleset, 'infinitePlaymat')).toBe(true);
     expect(getEffectiveRulesetValue(decoded.ruleset, 'playmatRimMode')).toBe('half9-loops');
@@ -96,10 +96,10 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
 
   it('reports invalid override tokens without throwing and diffs cleanly against legacy canonical', () => {
     const decoded = decodeRulesetOverridesParam(
-      'unknownKey:1,stepsPerMove:999,optionalPower:true',
+      'unknownKey:1,commandSteps:999,optionalPower:true',
       CANONICAL_ONLINE_RULESET,
     );
-    expect(decoded.invalidTokens).toEqual(['unknownKey:1', 'stepsPerMove:999']);
+    expect(decoded.invalidTokens).toEqual(['unknownKey:1', 'commandSteps:999']);
     expect(getEffectiveRulesetValue(decoded.ruleset, 'optionalPower')).toBe(true);
 
     const legacyDiff = diffRulesetFromBase(CANONICAL_RULESET, CANONICAL_ONLINE_RULESET);
@@ -121,18 +121,18 @@ describe('rulesetCatalog & ONLINE_RULESET_POLICY', () => {
     expect(getOptionDisabledReason('optionalPower', 'true')).toBeUndefined();
 
     const parsed = decodeRulesetOverridesParam(
-      'optionalPower:1,infinitePlaymat:0,boardRadiusLimit:null,boardRadiusLimit:3,stepsPerMove:4,disabledPowers:none,badToken,unknownKey:1,stepsPerMove:99,boardRadiusLimit:99,voidBehavior:bogus,disabledPowers:notapower,optionalPower:maybe',
+      'optionalPower:1,infinitePlaymat:0,boardRadiusLimit:null,boardRadiusLimit:3,commandSteps:3,disabledPowers:none,badToken,unknownKey:1,commandSteps:99,boardRadiusLimit:99,voidBehavior:bogus,disabledPowers:notapower,optionalPower:maybe',
       CANONICAL_ONLINE_RULESET,
     );
     expect(parsed.ruleset.optionalPower).toBe(true);
     expect(parsed.ruleset.infinitePlaymat).toBe(false);
     expect(parsed.ruleset.boardRadiusLimit).toBe(3);
-    expect(parsed.ruleset.stepsPerMove).toBe(4);
+    expect(parsed.ruleset.commandSteps).toBe(3);
     expect(parsed.ruleset.disabledPowers).toEqual([]);
     expect(parsed.invalidTokens).toEqual([
       'badToken',
       'unknownKey:1',
-      'stepsPerMove:99',
+      'commandSteps:99',
       'boardRadiusLimit:99',
       'voidBehavior:bogus',
       'disabledPowers:notapower',

@@ -67,10 +67,10 @@ describe('everystate formal TLA+ verification', () => {
       { seed: 'conform-playmat', playerCount: 2, ruleset: playmatPreset, targetPoints: 12 },
       { seed: 'conform-classic', playerCount: 2, ruleset: pdfClassicPreset, targetPoints: 12 },
       {
-        seed: 'conform-v7-play-move-power',
+        seed: 'conform-v7-play-then-move',
         playerCount: 2,
         ruleset: {
-          turnOrderMode: 'play-move-power' as const,
+          turnOrderMode: 'play-then-move' as const,
           luckMode: 'draw2-keep3' as const,
           matchPoints: 3,
         },
@@ -84,8 +84,6 @@ describe('everystate formal TLA+ verification', () => {
           luckMode: 'top-deck-power' as const,
           commandMode: 'hijack-score' as const,
           commandSteps: 3,
-          stepsPerMove: 6,
-          gustoSteps: 6,
           optionalPower: true,
           voidBehavior: 'optional-swap' as const,
           goalSwapMode: 'draw2-pick1' as const,
@@ -135,7 +133,7 @@ describe('everystate formal TLA+ verification', () => {
         seed: 'conform-4p-sanctuary-deviance',
         playerCount: 4,
         ruleset: {
-          turnOrderMode: 'play-move-power' as const,
+          turnOrderMode: 'play-then-move' as const,
           devianceMode: 'sanctuary' as const,
           sanctuaryMode: 'self-and-perimeter' as const,
           knowHowMode: 'remove-and-draw' as const,

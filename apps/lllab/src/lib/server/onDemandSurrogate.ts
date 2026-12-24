@@ -570,14 +570,6 @@ function hazardPenalties(hazards: string): { mp: number; de: number; vp: number 
       return { mp: -1, de: 0, vp: 0 };
     case 'physical-only':
       return { mp: 0, de: -1, vp: -1 };
-    case 'dead-end-only':
-      return { mp: 0, de: -1, vp: 0 };
-    case 'mismatch-void':
-      return { mp: -1, de: 0, vp: -1 };
-    case 'void-only':
-      return { mp: 0, de: 0, vp: -1 };
-    case 'zero-stakes':
-      return { mp: 0, de: 0, vp: 0 };
     default:
       return { mp: -1, de: -1, vp: 0 };
   }
@@ -589,12 +581,7 @@ export function resolveAutoTargets(
   offset: number,
 ): Record<number, number> {
   const { mp, de, vp } = hazardPenalties(hazards);
-  const turnAdj =
-    turnOrder === 'move-first'
-      ? -2
-      : turnOrder === 'play-move-power' || turnOrder === 'play-then-move'
-        ? 0
-        : 1;
+  const turnAdj = turnOrder === 'move-first' ? -2 : turnOrder === 'play-then-move' ? 0 : 1;
   const hazAdj = (mp === 0 ? 2 : vp < 0 ? -1 : 0) + (de === 0 ? 1 : 0);
   const maxT = offset > 0 ? 20 : 18;
   const baseByP: Record<number, number> = { 2: 14, 3: 13, 4: 12, 5: 11, 6: 9 };
@@ -603,7 +590,6 @@ export function resolveAutoTargets(
     const v7t = clamp(baseByP[p]! + turnAdj + hazAdj, 7, 18);
     let velAdj = 0;
     if (turnOrder === 'move-first') velAdj = p === 6 ? 1 : p === 5 ? -1 : -2;
-    else if (turnOrder === 'play-move-power') velAdj = p === 4 ? -1 : 0;
     else if (turnOrder === 'choice') velAdj = p === 6 ? 3 : 2;
     const baseT = clamp(v7t + velAdj, 7, 18);
     out[p] = clamp(baseT + offset, 7, maxT);
@@ -725,7 +711,6 @@ export function parseConfigKey(
       : 0) +
     (command !== 'canon5' ? 1 : 0) +
     (deck_exhaustion === 'no-reshuffle-sd' ? 1 : 0) +
-    (move_steps !== '5' ? 1 : 0) +
     (power_use === 'optional' ? 1 : 0) +
     (fresh_hex !== 'off' ? 1 : 0) +
     (void_rule === 'optional-swap' && goal_swap !== 'blind-top' ? 1 : 0);
@@ -1141,12 +1126,10 @@ function buildConfigLabel(parsed: ParsedConfigKey): string {
       : `Sanc:${axes.sanctuary_slot}/${axes.sanctuary_mode}`;
   const kh = axes.know_how_override ? ` · KH:${axes.know_how_override}` : '';
   const deck = axes.deck_exhaustion ? ` · ${axes.deck_exhaustion}` : '';
-  const effMs = effectiveMoveSteps(axes.move_steps);
   const effPu = effectivePowerUse(axes.power_use);
   const effFh = effectiveFreshHex(axes.fresh_hex);
   const effGs = effectiveGoalSwap(axes.void_rule, axes.goal_swap);
   const v10Extras = [
-    effMs !== '5' ? `${effMs}st` : '',
     effPu === 'optional' ? 'opt-pow' : '',
     effFh !== 'off' ? effFh : '',
     axes.void_rule === 'optional-swap' && effGs !== 'blind-top' ? effGs : '',

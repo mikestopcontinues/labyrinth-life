@@ -455,7 +455,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
         }),
         (6, {
             let mut r = RulesetConfig::infinite_playmat();
-            r.playmat_rim_mode = PlaymatRimMode::NoLoops;
+            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
             r.turn_order_mode = TurnOrderMode::PlayThenMove;
             r.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
             r
@@ -495,7 +495,7 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                 // Verify PlayCard (empty hex) and PowerLogic fast-paths match unpruned board-clone reference bit-for-bit!
                 let actor_id =
                     get_acting_player_index(&state).unwrap_or(state.active_player_index);
-                let steps = state.ruleset.steps_per_move;
+                let steps = labyrinth_rules::types::STEPS_PER_MOVE;
                 let mut out_before = [0.0f32; 6];
                 let mut rw_before = [0.0f32; 6];
                 let mut opp_w = [0.0f32; 6];
@@ -810,7 +810,7 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                 //    full `apply_action` clone reference within < 1e-6 on `a[50..64]`!
                 let actor_id =
                     get_acting_player_index(&state).unwrap_or(state.active_player_index);
-                let steps = state.ruleset.steps_per_move;
+                let steps = labyrinth_rules::types::STEPS_PER_MOVE;
                 let my_score = state.players[actor_id as usize].score;
                 let mut out_before = [0.0f32; 6];
                 let mut rw_before = [0.0f32; 6];
@@ -1272,8 +1272,6 @@ fn probe_mcts_transposition_and_clinch() {
     rs.dead_end_penalty = -1;
     rs.void_points = -1;
     rs.turn_order_mode = TurnOrderMode::PlayThenMove;
-    rs.steps_per_move = 6;
-    rs.gusto_steps = 6;
     rs.optional_power = true;
     rs.void_behavior = VoidBehavior::OptionalSwap;
     rs.goal_swap_mode = GoalSwapMode::Draw2Pick1;
@@ -1472,7 +1470,7 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
         let mut r = RulesetConfig::canonical();
         r.match_points = 3;
         r.deadlock_mode = DeadlockMode::DrawTie;
-        r.turn_order_mode = TurnOrderMode::PlayMovePower;
+        r.turn_order_mode = TurnOrderMode::PlayThenMove;
         r.know_how_mode = KnowHowMode::RemoveAndDraw;
         r.infinite_playmat = true;
         r.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
@@ -1559,7 +1557,7 @@ fn wave3_encoder_fast_paths_bit_exact_and_illegal_action_oracle() {
                     }
                 }
                 let enc = enc_pub;
-                let steps = state.ruleset.steps_per_move;
+                let steps = labyrinth_rules::types::STEPS_PER_MOVE;
                 let target = state.effective_target_points().max(1) as f32;
                 let mut scores_before = [0i16; 6];
                 let mut outlook_before = [0.0f32; 6];

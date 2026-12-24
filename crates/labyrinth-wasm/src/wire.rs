@@ -2,8 +2,8 @@ use labyrinth_deck::{
     CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
 };
 use labyrinth_rules::types::{
-    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandController,
-    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
+    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandMode,
+    ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
     ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FreshHexMode, GameAction,
     GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapMode, GoalSwapSource,
     HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext,
@@ -283,8 +283,6 @@ pub struct WireRulesetConfig {
     pub id: String,
     pub name: String,
     pub description: String,
-    pub steps_per_move: u8,
-    pub gusto_steps: u8,
     pub command_steps: u8,
     pub match_points: i16,
     pub mismatch_points: i16,
@@ -300,7 +298,6 @@ pub struct WireRulesetConfig {
     pub reorient_must_flip: bool,
     pub power_chain_mode: PowerChainMode,
     pub max_chain_depth: Option<u8>,
-    pub command_controller: CommandController,
     pub command_can_win_on_other_turn: bool,
     pub stealth_scoring: StealthScoring,
     pub stealth_allow_revisit_card: bool,
@@ -357,8 +354,6 @@ impl WireRulesetConfig {
             disabled_mask |= p.bit();
         }
         RulesetConfig {
-            steps_per_move: self.steps_per_move,
-            gusto_steps: self.gusto_steps,
             command_steps: self.command_steps,
             match_points: self.match_points,
             mismatch_points: self.mismatch_points,
@@ -371,7 +366,6 @@ impl WireRulesetConfig {
             reorient_must_flip: self.reorient_must_flip,
             power_chain_mode: self.power_chain_mode,
             max_chain_depth: self.max_chain_depth,
-            command_controller: self.command_controller,
             command_can_win_on_other_turn: self.command_can_win_on_other_turn,
             stealth_scoring: self.stealth_scoring,
             stealth_allow_revisit_card: self.stealth_allow_revisit_card,

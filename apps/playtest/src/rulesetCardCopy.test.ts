@@ -15,7 +15,7 @@ describe('rulesetCardCopy', () => {
     expect(getPowerPillLabel('know-how', CANONICAL_RULESET)).toBeUndefined();
   });
 
-  it('maps v8 Kit 1 (Double-Crown) Deviance->Sanctuary, Luck D3K3, and Command target-picks', () => {
+  it('maps v8 Kit 1 (Double-Crown) Deviance->Sanctuary and Luck D3K3', () => {
     const kit1 = RULESET_PRESETS.find((r) => r.id === 'v8-kit1-double-crown')!;
     const overrides = getCardFacePowerOverrides(kit1);
 
@@ -23,7 +23,6 @@ describe('rulesetCardCopy', () => {
     expect(overrides.blurbOverrides).toEqual({
       deviance: 'shield ring + foes',
       luck: 'draw 3, keep 3',
-      command: 'other picks forks',
     });
     expect(getPowerPillLabel('deviance', kit1)).toBe('SANCTUARY');
     expect(getPowerPillLabel('know-how', kit1)).toBeUndefined();
@@ -60,12 +59,11 @@ describe('rulesetCardCopy', () => {
     expect(overrides.blurbOverrides.deviance).toBe('shield ring + foes');
   });
 
-  it('maps custom ruleset tweaks (remove-and-draw, draw2-keep3, positional command, gusto steps)', () => {
+  it('maps custom ruleset tweaks (remove-and-draw, draw2-keep3, positional command)', () => {
     const custom = createRuleset({
       knowHowMode: 'remove-and-draw',
       luckMode: 'draw2-keep3',
       commandMode: 'positional-only',
-      gustoSteps: 4,
     });
     const overrides = getCardFacePowerOverrides(custom);
 
@@ -74,9 +72,7 @@ describe('rulesetCardCopy', () => {
       'know-how': 'remove & draw 1',
       luck: 'draw 2, keep 3',
       command: 'move other (safe)',
-      gusto: 'move 4 steps',
     });
-    expect(getActivePowerCopy('gusto', custom).blurb).toBe('Move +4 steps');
     expect(getActivePowerCopy('command', custom).blurb).toContain('no hazard penalties');
   });
 });

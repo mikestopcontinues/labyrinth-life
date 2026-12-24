@@ -15,7 +15,7 @@ use crate::graph::{
     get_candidate_placement_coords, get_stealth_shortcuts, is_board_connectivity_valid,
 };
 use crate::types::{
-    ActiveMoveContext, AfterMove, CommandController, DevianceMode, EngineError, ExhaustionResume,
+    ActiveMoveContext, AfterMove, DevianceMode, EngineError, ExhaustionResume, STEPS_PER_MOVE,
     ExplorerState, GameAction, GameOverReason, GamePhase, GameState, HexCoord, KnowHowMode,
     LuckMode, PendingPowerContext, Power, PowerSourceKey, SanctuaryMode, StealthScoring,
 };
@@ -259,7 +259,7 @@ fn apply_power_action_inner(
             }
             super::scoring::start_move_for_active_steps(
                 state,
-                state.ruleset.gusto_steps,
+                STEPS_PER_MOVE,
                 AfterMove::FinishPower { is_greed_bonus },
             );
             Ok(())
@@ -281,13 +281,9 @@ fn apply_power_action_inner(
                 let n = state.players.len() as u32;
                 state.players[t_idx].sabotage_immune_until_turn = state.turn + cd * n;
             }
-            let controller = match state.ruleset.command_controller {
-                CommandController::ActivePlayer => state.active_player_index,
-                CommandController::TargetPlayer => target_player_id,
-            };
             state.phase = GamePhase::Move(ActiveMoveContext {
                 target_player_id,
-                controller_player_id: controller,
+                controller_player_id: state.active_player_index,
                 steps_remaining: state.ruleset.command_steps,
                 after_move: AfterMove::FinishPower { is_greed_bonus },
             });

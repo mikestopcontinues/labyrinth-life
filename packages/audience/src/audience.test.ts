@@ -471,7 +471,7 @@ describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invari
           turn_order: u1 > 0.5 ? 'choice' : 'move-first',
           move_steps: '5',
           power_use: 'optional',
-          hazards: u1 > 0.2 ? 'physical-only' : 'zero-stakes',
+          hazards: u1 > 0.2 ? 'physical-only' : 'all-three',
           void_rule: 'optional-swap',
           goal_swap: 'draw2-pick1',
           fresh_hex: 'once-per-turn',

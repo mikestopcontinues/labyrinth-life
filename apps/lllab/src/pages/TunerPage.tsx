@@ -59,13 +59,7 @@ import styles from './TunerPage.module.css';
 
 const STORAGE_KEY = 'lllab-tuner-state-v1';
 
-const TurnSearchSchema = v.picklist([
-  'all',
-  'choice',
-  'play-move-power',
-  'play-then-move',
-  'move-first',
-]);
+const TurnSearchSchema = v.picklist(['all', 'choice', 'play-then-move', 'move-first']);
 
 const TunerStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
@@ -691,7 +685,6 @@ export default function TunerPage() {
                 <option value="open">{formatAxisValue('board', 'open')}</option>
                 <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
                 <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
-                <option value="pm0">{formatAxisValue('board', 'pm0')}</option>
               </Select>
               <Select
                 id="tuner-turn-order-filter"
@@ -710,7 +703,6 @@ export default function TunerPage() {
               >
                 <option value="all">All turn orders</option>
                 <option value="choice">Choice</option>
-                <option value="play-move-power">Play·Move·Power</option>
                 <option value="play-then-move">Play·Power·Move</option>
                 <option value="move-first">Move-first</option>
               </Select>

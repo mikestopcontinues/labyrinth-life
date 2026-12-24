@@ -44,7 +44,7 @@ describe('onDemandSurrogate math & key parsing', () => {
 
   it('parses fixed and auto target ladder keys and enumerates active 1-edit neighbors', () => {
     const fixedKey =
-      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only||0-to-2p24-3p20-4p18-5p16-6p15';
+      'open|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||0-to-2p24-3p20-4p18-5p16-6p15';
     const parsedFixed = parseConfigKey(fixedKey, DEFAULT_SWEEP_CONFIG);
     expect(parsedFixed?.ladderId).toBe('2p24-3p20-4p18-5p16-6p15');
     expect(parsedFixed?.targetsByP).toEqual({ 2: 24, 3: 20, 4: 18, 5: 16, 6: 15 });
@@ -57,10 +57,9 @@ describe('onDemandSurrogate math & key parsing', () => {
     expect(parsedAuto?.coherent).toBe(false);
 
     const neighbors = enumerateActiveOneEditKeys(fixedKey, DEFAULT_SWEEP_CONFIG);
-    // Should include pm18, pm9, pm0 board swaps, auto-replace, bounce modes, luck modes, etc.
+    // Should include pm18, pm9 board swaps, auto-replace, bounce modes, luck modes, etc.
     expect(neighbors.some((k) => k.startsWith('pm18|'))).toBe(true);
     expect(neighbors.some((k) => k.startsWith('pm9|'))).toBe(true);
-    expect(neighbors.some((k) => k.startsWith('pm0|'))).toBe(true);
     expect(neighbors.length).toBeGreaterThan(10);
   });
 
@@ -105,7 +104,7 @@ describe('onDemandSurrogate math & key parsing', () => {
     };
 
     const key =
-      'pm9|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only||0-to-2p24-3p20-4p18-5p16-6p15';
+      'pm9|choice|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||0-to-2p24-3p20-4p18-5p16-6p15';
     const sparse = evalFeatureSparse(
       featurePlan,
       parseConfigKey(key, DEFAULT_SWEEP_CONFIG)!.axes,
@@ -151,7 +150,7 @@ describe('onDemandSurrogate math & key parsing', () => {
     };
 
     const optKey =
-      'pm9|move-first|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|target5|remove-only||opt';
+      'pm9|move-first|physical-only|optional-swap|stop|draw3-keep3|deviance|perim-inhab|canon5|remove-only||opt';
     const parsed = parseConfigKey(optKey, DEFAULT_SWEEP_CONFIG)!;
     expect(parsed.targetSeg).toBe('opt');
     expect(parsed.ladderId).toBe('opt');
@@ -238,8 +237,8 @@ describe('onDemandSurrogate math & key parsing', () => {
         ...DEFAULT_SWEEP_CONFIG.axes,
         turn_order: ['choice', 'play-then-move'] as ('choice' | 'play-then-move')[],
         luck: ['draw3-keep3', 'top-deck-power'] as ('draw3-keep3' | 'top-deck-power')[],
-        command: ['canon5', 'hijack4', 'hijack3'] as ('canon5' | 'hijack4' | 'hijack3')[],
-        move_steps: ['5', '6', '7'] as ('5' | '6' | '7')[],
+        command: ['canon5', 'pos5', 'hijack3'] as ('canon5' | 'pos5' | 'hijack3')[],
+        move_steps: ['5'] as '5'[],
         power_use: ['mandatory', 'optional'] as ('mandatory' | 'optional')[],
         fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'] as (
           | 'off'
@@ -255,13 +254,13 @@ describe('onDemandSurrogate math & key parsing', () => {
     };
 
     const v10Key =
-      'pm9|play-then-move|physical-only|optional-swap|stop|top-deck-power|deviance|perim-inhab|hijack4|remove-only||6|optional|once-per-turn|draw2-pick1|opt';
+      'pm9|play-then-move|physical-only|optional-swap|stop|top-deck-power|deviance|perim-inhab|hijack3|remove-only||5|optional|once-per-turn|draw2-pick1|opt';
     const parsed = parseConfigKey(v10Key, v10Sweep)!;
     expect(parsed.isV10Key).toBe(true);
     expect(parsed.axes.turn_order).toBe('play-then-move');
     expect(parsed.axes.luck).toBe('top-deck-power');
-    expect(parsed.axes.command).toBe('hijack4');
-    expect(parsed.axes.move_steps).toBe('6');
+    expect(parsed.axes.command).toBe('hijack3');
+    expect(parsed.axes.move_steps).toBe('5');
     expect(parsed.axes.power_use).toBe('optional');
     expect(parsed.axes.fresh_hex).toBe('once-per-turn');
     expect(parsed.axes.goal_swap).toBe('draw2-pick1');
@@ -269,7 +268,7 @@ describe('onDemandSurrogate math & key parsing', () => {
 
     // Goal swap collapses to blind-top under auto-replace
     const autoReplaceKey =
-      'pm9|play-then-move|physical-only|auto-replace|stop|top-deck-power|deviance|perim-inhab|hijack3|remove-only||7|mandatory|exclude-turn-start|crossroads3|opt';
+      'pm9|play-then-move|physical-only|auto-replace|stop|top-deck-power|deviance|perim-inhab|hijack3|remove-only||5|mandatory|exclude-turn-start|crossroads3|opt';
     const parsedAuto = parseConfigKey(autoReplaceKey, v10Sweep)!;
     expect(parsedAuto.axes.goal_swap).toBe('blind-top');
 
@@ -283,11 +282,11 @@ describe('onDemandSurrogate math & key parsing', () => {
     expect(parsedLegacy.axes.fresh_hex).toBe('off');
     expect(parsedLegacy.axes.goal_swap).toBe('blind-top');
 
-    // Exact column order: [0] intercept, [1] boards, [2] moveSteps, [3] powerUses, [4] freshHexes, [5] goalSwaps, [6] z_p, [7] interaction
+    // Exact column order: [0] intercept, [1] boards, [2] powerUses, [3] freshHexes, [4] goalSwaps, [5] z_p, [6] interaction
     const v10Plan: FeaturePlanSpec = {
       version: 2,
-      dim: 8,
-      mainEnd: 7,
+      dim: 7,
+      mainEnd: 6,
       boards: ['pm9'],
       turns: [],
       hazards: [],
@@ -298,7 +297,7 @@ describe('onDemandSurrogate math & key parsing', () => {
       cmds: [],
       decks: [],
       ladders: [],
-      moveSteps: ['6'],
+      moveSteps: [],
       powerUses: ['optional'],
       freshHexes: ['once-per-turn'],
       goalSwaps: ['draw2-pick1'],
@@ -309,26 +308,28 @@ describe('onDemandSurrogate math & key parsing', () => {
       targetMax: 22,
       targetRbfKnots: [],
       targetRbfLengthScale: 4.0,
-      interactions: [{ aAxis: 'move_steps', aVal: '6', bAxis: 'fresh_hex', bVal: 'once-per-turn' }],
+      interactions: [
+        { aAxis: 'power_use', aVal: 'optional', bAxis: 'fresh_hex', bVal: 'once-per-turn' },
+      ],
       targetSlopeInteractions: [],
     };
 
     const row = evalFeatureSparseForCell(v10Plan, parsed.axes, 4, 18);
-    expect(Array.from(row.idx)).toEqual([0, 1, 2, 3, 4, 5, 7]);
+    expect(Array.from(row.idx)).toEqual([0, 1, 2, 3, 4, 6]);
 
     const neighbors = enumerateActiveOneEditKeys(v10Key, v10Sweep);
     expect(neighbors.every((k) => k.split('|').length === 16)).toBe(true);
-    expect(neighbors.some((k) => k.includes('|7|optional|once-per-turn|draw2-pick1|opt'))).toBe(
+    expect(neighbors.some((k) => k.includes('|5|mandatory|once-per-turn|draw2-pick1|opt'))).toBe(
       true,
     );
-    expect(neighbors.some((k) => k.includes('|6|optional|once-per-turn|crossroads3|opt'))).toBe(
+    expect(neighbors.some((k) => k.includes('|5|optional|once-per-turn|crossroads3|opt'))).toBe(
       true,
     );
     // Flipping void_rule -> auto-replace must collapse goal_swap -> blind-top
     expect(
       neighbors.some(
         (k) =>
-          k.includes('|auto-replace|') && k.endsWith('|6|optional|once-per-turn|blind-top|opt'),
+          k.includes('|auto-replace|') && k.endsWith('|5|optional|once-per-turn|blind-top|opt'),
       ),
     ).toBe(true);
   });

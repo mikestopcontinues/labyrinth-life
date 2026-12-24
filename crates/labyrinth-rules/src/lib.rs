@@ -14,10 +14,10 @@ pub use labyrinth_deck::{
 };
 pub use types::{
     default_canonical_deck, resolve_deck_cards, ActiveMoveContext, AfterMove, BoardMap, CardDef,
-    CommandController, CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode,
-    DevianceMode, EngineError, ExhaustionChoice, ExhaustionResume, ExplorerState, Facing,
-    GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord,
-    KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode,
-    PlayerId, PlayerState, PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec,
-    RulesetConfig, SanctuaryMode, StealthScoring, TilePos, VoidBehavior, VoidOnEmptyDeck,
+    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode, EngineError,
+    ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason,
+    GamePhase, GameState, GameTelemetry, HazardMoveMode, HexCoord, KnowHowMode, LuckMode,
+    OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState,
+    PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec, RulesetConfig,
+    SanctuaryMode, StealthScoring, TilePos, VoidBehavior, VoidOnEmptyDeck, STEPS_PER_MOVE,
 };

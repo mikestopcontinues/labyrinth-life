@@ -167,10 +167,7 @@ fn best_safe_full_path_delta(
 }
 
 pub(super) fn start_move_for_active(state: &mut GameState, after_move: AfterMove) {
-    let steps = state
-        .ruleset
-        .steps_per_move
-        .saturating_add(state.bonus_move_steps);
+    let steps = crate::types::STEPS_PER_MOVE.saturating_add(state.bonus_move_steps);
     state.bonus_move_steps = 0;
     start_move_for_active_steps(state, steps, after_move);
 }
@@ -237,7 +234,7 @@ pub(super) fn start_active_turn(state: &mut GameState) {
         TurnOrderMode::MoveThenPlay => {
             start_move_for_active(state, AfterMove::PlayCard);
         }
-        TurnOrderMode::PlayThenMove | TurnOrderMode::PlayMovePower => {
+        TurnOrderMode::PlayThenMove => {
             let hand = state.players[active_idx].hand.clone();
             if !hand.is_empty() && has_any_placement_for_hand(state, &hand) {
                 state.phase = GamePhase::PlayCard {

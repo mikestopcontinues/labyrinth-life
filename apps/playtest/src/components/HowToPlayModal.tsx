@@ -16,8 +16,6 @@ export function HowToPlayModal(props: HowToPlayModalProps) {
         return 'Each turn, choose whether to Move first or Play a Card first — just tap your explorer to move or lift a hand card to place.';
       case 'play-then-move':
         return 'Each turn, place a card and use one of its powers first, then move your explorer.';
-      case 'play-move-power':
-        return 'Each turn, place a card, move your explorer, then resolve one power from the card you played.';
       default:
         return 'Each turn, move your explorer first, then place a card and trigger one of its powers.';
     }
@@ -70,8 +68,8 @@ export function HowToPlayModal(props: HowToPlayModalProps) {
             <div>
               <h3>Movement, scoring &amp; hazards</h3>
               <p>
-                Walk <strong>{props.ruleset.stepsPerMove} steps</strong> along continuous gray
-                corridors. Entering a card sharing either of your Goal powers scores{' '}
+                Walk <strong>5 steps</strong> along continuous gray corridors. Entering a card
+                sharing either of your Goal powers scores{' '}
                 <strong>+{props.ruleset.matchPoints}</strong>
                 {props.ruleset.mismatchPoints !== 0
                   ? ` (non-match ${props.ruleset.mismatchPoints})`

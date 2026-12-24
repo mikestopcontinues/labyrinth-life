@@ -35,7 +35,7 @@ const V10_AXES: ConfigAxes = {
   rules_weight: 6,
   know_how_override: undefined,
   deck_exhaustion: undefined,
-  move_steps: '7',
+  move_steps: '5',
   power_use: 'optional',
   fresh_hex: 'once-per-turn',
   goal_swap: 'draw2-pick1',
@@ -107,7 +107,7 @@ describe('priorityRequestsStore', () => {
 
     const loaded = loadPriorityRequests(dir);
     expect(loaded).toHaveLength(3);
-    expect(loaded[0]?.axes.move_steps).toBe('7');
+    expect(loaded[0]?.axes.move_steps).toBe('5');
     expect(loaded[0]?.axes.power_use).toBe('optional');
     expect(loaded[0]?.axes.fresh_hex).toBe('once-per-turn');
     expect(loaded[0]?.axes.goal_swap).toBe('draw2-pick1');

@@ -320,7 +320,7 @@ describe('v9SqliteLoader (WAL reader + on-demand neighborhood)', () => {
     try {
       const snap = loadV9SqliteSnapshot(dbPath)!;
       const base = snap.summaryRecords[0]!;
-      const boards = ['open', 'pm18', 'pm9', 'pm0'] as const;
+      const boards = ['open', 'pm18', 'pm9'] as const;
       const many = Array.from({ length: 4_000 }, (_, i) => ({
         ...base,
         key: `k-${i}`,

@@ -572,12 +572,14 @@ pub struct PlayerState {
     pub perimeter_protects_inhabitants: bool,
 }
 
+/// Canonical movement budget (always 5 steps for both normal movement and Gusto).
+pub const STEPS_PER_MOVE: u8 = 5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnOrderMode {
     MoveThenPlay,
     PlayThenMove,
-    PlayMovePower,
     ChoicePerTurn,
 }
 
@@ -610,13 +612,6 @@ pub enum PowerChainMode {
     NoRepeatSource,
     NoRepeatPower,
     MaxDepth,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CommandController {
-    ActivePlayer,
-    TargetPlayer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -665,7 +660,6 @@ pub enum PlaymatRimMode {
     Full18Loops,
     Half9Loops,
     SixLoops,
-    NoLoops,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -760,8 +754,6 @@ pub struct PlaymatSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesetConfig {
-    pub steps_per_move: u8,
-    pub gusto_steps: u8,
     pub command_steps: u8,
     pub match_points: i16,
     pub mismatch_points: i16,
@@ -774,7 +766,6 @@ pub struct RulesetConfig {
     pub reorient_must_flip: bool,
     pub power_chain_mode: PowerChainMode,
     pub max_chain_depth: Option<u8>,
-    pub command_controller: CommandController,
     pub command_can_win_on_other_turn: bool,
     pub stealth_scoring: StealthScoring,
     pub stealth_allow_revisit_card: bool,
@@ -812,8 +803,6 @@ pub struct RulesetConfig {
 impl RulesetConfig {
     pub fn canonical() -> Self {
         Self {
-            steps_per_move: 5,
-            gusto_steps: 5,
             command_steps: 5,
             match_points: 2,
             mismatch_points: -1,
@@ -826,7 +815,6 @@ impl RulesetConfig {
             reorient_must_flip: true,
             power_chain_mode: PowerChainMode::NoRepeatPower,
             max_chain_depth: None,
-            command_controller: CommandController::ActivePlayer,
             command_can_win_on_other_turn: true,
             stealth_scoring: StealthScoring::AllEntered,
             stealth_allow_revisit_card: true,
@@ -879,7 +867,7 @@ impl RulesetConfig {
 
     #[inline]
     pub fn effective_playmat_spec(&self) -> Option<PlaymatSpec> {
-        if self.infinite_playmat && self.playmat_rim_mode != PlaymatRimMode::NoLoops {
+        if self.infinite_playmat {
             Some(PlaymatSpec {
                 radius: self.board_radius_limit.unwrap_or(crate::hex::INFINITE_PLAYMAT_RADIUS),
                 rim_mode: self.playmat_rim_mode,

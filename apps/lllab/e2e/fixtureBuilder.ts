@@ -69,23 +69,23 @@ interface FixtureConfigSpec {
 
 export const FIXTURE_KEYS = {
   globalBest:
-    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
   bestAi:
-    'pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|7|optional|once-per-turn|blind-top|opt',
+    'pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|opt',
   bestBgg:
     'pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|mandatory|off|draw2-pick1|opt',
   neighborMoveFirst:
-    'open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
-  neighborMoveSteps7:
-    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||7|optional|once-per-turn|crossroads3|opt',
+    'open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
+  neighborPowerMandatory:
+    'open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|opt',
   neighborStopHit:
-    'open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
-  pm0Config:
-    'pm0|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|opt',
+    'open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
+  pm9Secondary:
+    'pm9|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|opt',
   highSampleOpen:
-    'open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||6|optional|once-per-turn|crossroads3|opt',
+    'open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|opt',
   unmeasuredV10:
-    'pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack4||reshuffle|5|optional|exclude-turn-start|crossroads3|opt',
+    'pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3||reshuffle|5|optional|exclude-turn-start|crossroads3|opt',
 } as const;
 
 const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
@@ -105,7 +105,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'hijack3',
     knowHowOverride: 'remove-only',
     deckExhaustion: '',
-    moveSteps: '6',
+    moveSteps: '5',
     powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'crossroads3',
@@ -142,7 +142,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'canon3',
     knowHowOverride: 'remove-only',
     deckExhaustion: 'no-reshuffle-sd',
-    moveSteps: '7',
+    moveSteps: '5',
     powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'blind-top',
@@ -216,7 +216,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'hijack3',
     knowHowOverride: 'remove-only',
     deckExhaustion: '',
-    moveSteps: '6',
+    moveSteps: '5',
     powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'crossroads3',
@@ -232,9 +232,9 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     optimalTargets: [32, 26, 22, 20, 18],
   },
   {
-    key: FIXTURE_KEYS.neighborMoveSteps7,
-    id: 'e2e-open-ms7',
-    label: 'Open · choice · physical-only · optional-swap · 7 steps · T* 36/30/25/22/20',
+    key: FIXTURE_KEYS.neighborPowerMandatory,
+    id: 'e2e-open-pow-mand',
+    label: 'Open · choice · physical-only · optional-swap · mandatory power · T* 34/28/24/21/19',
     tags: ['v9'],
     board: 'open',
     turnOrder: 'choice',
@@ -247,11 +247,11 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'hijack3',
     knowHowOverride: 'remove-only',
     deckExhaustion: '',
-    moveSteps: '7',
-    powerUse: 'optional',
+    moveSteps: '5',
+    powerUse: 'mandatory',
     freshHex: 'once-per-turn',
     goalSwap: 'crossroads3',
-    rulesWeight: 6,
+    rulesWeight: 5,
     eb246: 87.2,
     eb5: 87.8,
     rawAi: 88.1,
@@ -260,7 +260,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     jointScore5p: 90.5,
     avgN: 12,
     pareto: false,
-    optimalTargets: [36, 30, 25, 22, 20],
+    optimalTargets: [34, 28, 24, 21, 19],
   },
   {
     key: FIXTURE_KEYS.neighborStopHit,
@@ -278,7 +278,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'hijack3',
     knowHowOverride: 'remove-only',
     deckExhaustion: '',
-    moveSteps: '6',
+    moveSteps: '5',
     powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'crossroads3',
@@ -294,11 +294,11 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     optimalTargets: [33, 27, 23, 20, 18],
   },
   {
-    key: FIXTURE_KEYS.pm0Config,
-    id: 'e2e-pm0-base',
-    label: 'PM0 · choice · physical-only · optional-swap · hijack3 · T* 26/22/19/17/15',
+    key: FIXTURE_KEYS.pm9Secondary,
+    id: 'e2e-pm9-sec',
+    label: 'PM9 · choice · physical-only · optional-swap · hijack3 · T* 26/22/19/17/15',
     tags: ['v9'],
-    board: 'pm0',
+    board: 'pm9',
     turnOrder: 'choice',
     hazards: 'physical-only',
     voidRule: 'optional-swap',
@@ -340,7 +340,7 @@ const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     command: 'hijack3',
     knowHowOverride: 'remove-only',
     deckExhaustion: '',
-    moveSteps: '6',
+    moveSteps: '5',
     powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'crossroads3',
@@ -470,9 +470,9 @@ function buildFixtureSqlite(dbPath: string): void {
   const nowIso = '2026-12-23T08:00:00.000Z';
   const featurePlan = {
     version: 2,
-    dim: 5,
-    mainEnd: 5,
-    boards: ['pm18', 'pm9', 'pm0'],
+    dim: 4,
+    mainEnd: 4,
+    boards: ['pm18', 'pm9'],
     turns: [],
     hazards: [],
     voids: [],

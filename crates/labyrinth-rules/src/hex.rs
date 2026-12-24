@@ -77,23 +77,18 @@ pub struct PlaymatRimExit {
 /// - `Full18Loops`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
 /// - `Half9Loops`: 9 evenly-alternating rim U-turn loops around the perimeter.
 /// - `SixLoops`: 6 centered side-boundary U-turn loops (1 per hex side).
-/// - `NoLoops`: all outer edges exit into open voids (`None`).
 #[inline]
 pub fn get_playmat_rim_exit_with_spec(
     coord: HexCoord,
     edge: EdgeIdx,
     spec: PlaymatSpec,
 ) -> Option<PlaymatRimExit> {
-    if spec.rim_mode == PlaymatRimMode::NoLoops {
-        return None;
-    }
     let exit = get_playmat_rim_exit(coord, edge, spec.radius)?;
     let o = exit.out_coord;
     let ring = spec.radius + 1;
     let s = -o.q - o.r;
     match spec.rim_mode {
         PlaymatRimMode::Full18Loops => Some(exit),
-        PlaymatRimMode::NoLoops => None,
         PlaymatRimMode::SixLoops => {
             // Centered slot on each side of the hex ring has two cube coords with |c| == ring / 2
             let half = ring / 2;

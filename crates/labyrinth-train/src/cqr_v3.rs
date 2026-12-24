@@ -677,10 +677,6 @@ fn resolve_hazard_channels(hazards: &str) -> Result<(u8, u8, u8)> {
         "all-three" => Ok((1, 1, 1)),
         "mismatch-only" => Ok((1, 0, 0)),
         "physical-only" => Ok((0, 1, 1)),
-        "dead-end-only" => Ok((0, 1, 0)),
-        "mismatch-void" => Ok((1, 0, 1)),
-        "void-only" => Ok((0, 0, 1)),
-        "zero-stakes" => Ok((0, 0, 0)),
         other => bail!("Invalid hazards axis value: \"{other}\""),
     }
 }
@@ -709,7 +705,6 @@ fn project_ruleset_internal(
 ) -> Result<([f64; 76], HashSet<&'static str>, ExecutionDiagnostics)> {
     let (is_choice, base_sec_4p, turn_agency, turn_teach, turn_crisp) = match axes.turn_order.as_str() {
         "choice" => (true, 43.0, 0.02, 0.45, 0.06),
-        "play-move-power" => (false, 37.0, 0.01, 0.1, 0.02),
         "play-then-move" => (false, 36.0, 0.005, 0.05, 0.0),
         "move-first" => (false, 35.0, 0.0, 0.0, -0.05),
         other => bail!("Invalid turn_order axis value: \"{other}\""),
@@ -722,8 +717,6 @@ fn project_ruleset_internal(
     };
     let (steps_sec, steps_spatial, steps_chaos) = match move_steps_str {
         "5" => (0.0, 0.0, 0.0),
-        "6" => (1.8, 0.008, 0.006),
-        "7" => (3.6, 0.01, 0.016),
         other => bail!("Invalid move_steps axis value: \"{other}\""),
     };
 
@@ -773,11 +766,6 @@ fn project_ruleset_internal(
             "canon3" => (0.25, 0.025, 1.12, 0.0),
             "pos5" => (0.15, 0.02, 1.05, 0.08),
             "pos3" => (0.13, 0.0, 0.96, 0.08),
-            "target5" => (0.2, 0.015, 0.92, 0.06),
-            "target3" => (0.18, 0.0, 0.85, 0.06),
-            "target-pos5" => (0.12, 0.0, 0.85, 0.12),
-            "target-pos3" => (0.11, 0.0, 0.82, 0.12),
-            "hijack4" => (0.23, 0.022, 1.16, 0.18),
             "hijack3" => (0.21, 0.012, 1.06, 0.18),
             other => bail!("Invalid command axis value: \"{other}\""),
         };
@@ -806,7 +794,6 @@ fn project_ruleset_internal(
             "open" => (false, 0.94, 0.0, 0.0),
             "pm18" => (true, 0.91, 0.03, 0.1),
             "pm9" => (true, 0.93, 0.03, 0.12),
-            "pm0" => (true, 0.89, 0.025, 0.1),
             other => bail!("Invalid board axis value: \"{other}\""),
         };
 

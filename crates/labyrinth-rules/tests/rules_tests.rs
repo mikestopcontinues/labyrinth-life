@@ -181,7 +181,6 @@ fn playmat_rim_modes_and_overdrive_behave_cleanly() {
         (PlaymatRimMode::Full18Loops, 18usize),
         (PlaymatRimMode::Half9Loops, 9usize),
         (PlaymatRimMode::SixLoops, 6usize),
-        (PlaymatRimMode::NoLoops, 0usize),
     ] {
         let spec = PlaymatSpec {
             radius: 3,
@@ -280,9 +279,9 @@ fn v6_sanctuary_modes_and_know_how_3_card_cap_preserve_all_invariants() {
             r.luck_mode = LuckMode::Draw2Keep3;
             r
         }),
-        ("luck-draw3-keep3-play-move-power", {
+        ("luck-draw3-keep3-play-then-move", {
             let mut r = RulesetConfig::canonical();
-            r.turn_order_mode = TurnOrderMode::PlayMovePower;
+            r.turn_order_mode = TurnOrderMode::PlayThenMove;
             r.luck_mode = LuckMode::Draw3Keep3;
             r.match_points = 3;
             r.mismatch_points = 0;
@@ -597,9 +596,8 @@ fn board_map_matches_btreemap_oracle_and_compact_placed_card() {
 #[test]
 fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
     use labyrinth_rules::types::{
-        BoardModifyScope, CommandController, CommandMode, DevianceMode, HazardMoveMode,
-        KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode,
-        VoidBehavior,
+        BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
+        PlaymatRimMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
     };
 
     let lucks = [
@@ -629,7 +627,7 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
         rs.board_modify_scope = BoardModifyScope::AnyBoard;
         rs.turn_order_mode = match case % 3 {
             0 | 1 => TurnOrderMode::ChoicePerTurn,
-            _ => TurnOrderMode::PlayMovePower,
+            _ => TurnOrderMode::PlayThenMove,
         };
         rs.void_behavior = if case % 2 == 0 {
             VoidBehavior::OptionalSwap
@@ -662,8 +660,8 @@ fn multi_ruleset_fuzz_preserves_all_invariants_and_rejects_disabled_powers() {
         }
         match case % 3 {
             0 => {
-                rs.command_controller = CommandController::TargetPlayer;
-                rs.command_steps = 5;
+                rs.command_mode = CommandMode::HijackScore;
+                rs.command_steps = 3;
             }
             1 => {
                 rs.command_mode = CommandMode::PositionalOnly;
@@ -744,8 +742,6 @@ fn v10_new_rules_invariants_and_semantics() {
     rs.dead_end_penalty = -1;
     rs.void_points = -1;
     rs.turn_order_mode = TurnOrderMode::PlayThenMove;
-    rs.steps_per_move = 6;
-    rs.gusto_steps = 6;
     rs.command_mode = CommandMode::HijackScore;
     rs.command_steps = 3;
     rs.luck_mode = LuckMode::TopDeckPower;

@@ -119,7 +119,7 @@ function buildSharedRulesScatterPool(
   const pinnedKeys = new Set<string>();
   for (const lens of ['cqrBgg', 'probBgg750'] as const) {
     for (const r of computeParetoFrontier(passingRecords, lens)) pinnedKeys.add(r.key);
-    for (const boardVal of ['open', 'pm18', 'pm9', 'pm0'] as const) {
+    for (const boardVal of ['open', 'pm18', 'pm9'] as const) {
       const bPool = passingRecords.filter((r) => r.axes.board === boardVal);
       for (const r of computeParetoFrontier(bPool, lens)) pinnedKeys.add(r.key);
     }

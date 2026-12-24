@@ -58,7 +58,6 @@ test('Top Rulesets (/rules/top), /api/manifest, filters, migrated CQR studies, a
     'Open table',
     'Play Mat · 18 loops',
     'Play Mat · 9 loops',
-    'Play Mat · 0 loops',
   ]);
   await expect(page.locator('#frontier-board-filter')).toHaveValue('all');
 
@@ -239,9 +238,9 @@ test('Sweep Designer (/rules/sweep) is decluttered, expands #05 by default, and 
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
 
-  const moveStepsChip = page.getByRole('checkbox', { name: /7 steps/i }).first();
-  await expect(moveStepsChip).toBeVisible();
-  await moveStepsChip.click();
+  const optionalPowerChip = page.getByRole('checkbox', { name: /Optional/i }).first();
+  await expect(optionalPowerChip).toBeVisible();
+  await optionalPowerChip.click();
   await saveBtn.click();
   await expect(page.getByText(/Saved .* rulesets/i)).toBeVisible({ timeout: 10_000 });
   const raw = v.parse(SweepConfigSchema, JSON.parse(readFileSync(sweepPath, 'utf8')));

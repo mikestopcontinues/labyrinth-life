@@ -64,9 +64,9 @@ describe('Rust -> SQLite -> LLLab cross-boundary contract parity', () => {
     });
     expect('issues' in parsedHigh && parsedHigh.issues).toBeFalsy();
 
-    // rulesWeight includes move_steps != '5' and power_use == 'optional'
+    // rulesWeight includes power_use == 'optional' and fresh_hex != 'off'
     const key =
-      'open|move-first|canonical|auto-replace|stop|replace-hand|none|none|canon5|remove-only|reshuffle|6|optional|off|blind-top|opt';
+      'open|move-first|canonical|auto-replace|stop|replace-hand|none|none|canon5|remove-only|reshuffle|5|optional|once-per-turn|blind-top|opt';
     const parsed = parseConfigKey(key, null)!;
     expect(parsed.axes.rules_weight).toBe(2);
 

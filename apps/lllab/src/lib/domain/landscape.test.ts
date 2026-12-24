@@ -51,7 +51,7 @@ function makeRecord(overrides: {
       luck: 'replace-hand',
       sanctuary_slot: 'know-how',
       sanctuary_mode: 'self-and-perim',
-      command: 'target5',
+      command: 'canon5',
       rules_weight: 4,
     },
     ai: {
@@ -101,10 +101,10 @@ describe('landscape domain analytics', () => {
     makeRecord({ key: 'base', eb246: 82.0, coalition: 7.75 }),
     makeRecord({ key: 'rico', hazard_move: 'ricochet', eb246: 82.8, coalition: 7.72 }),
     makeRecord({ key: 'pm9', board: 'pm9', eb246: 81.2, coalition: 7.79 }),
-    makeRecord({ key: 'zero', hazards: 'zero-stakes', eb246: 80.1, coalition: 7.83 }),
+    makeRecord({ key: 'canon', hazards: 'canonical', eb246: 80.1, coalition: 7.83 }),
     makeRecord({
       key: 'incoh',
-      hazards: 'zero-stakes',
+      hazards: 'canonical',
       void_rule: 'optional-swap',
       eb246: 79.0,
       coalition: 7.85,
@@ -115,7 +115,7 @@ describe('landscape domain analytics', () => {
   it('finds exact observed 1-edit neighbors and skips multi-axis jumps', () => {
     const idx = buildLandscapeIndex(sample);
     const edges = getOneEditNeighbors(idx, sample[0]!);
-    expect(edges.map((e) => e.target.key).toSorted()).toEqual(['pm9', 'rico', 'zero']);
+    expect(edges.map((e) => e.target.key).toSorted()).toEqual(['canon', 'pm9', 'rico']);
     const rico = edges.find((e) => e.target.key === 'rico')!;
     expect(rico.axis).toBe('hazard_move');
     expect(rico.dEb5).toBeCloseTo(0.8);
@@ -135,15 +135,14 @@ describe('landscape domain analytics', () => {
   it('computes the non-dominated Pareto step frontier ordered by 2–6P AI playability', () => {
     const eligible = sample.filter((r) => !classifyEligibility(r, DEFAULT_ELIGIBILITY).excluded);
     const frontier = computeParetoFrontier(eligible);
-    expect(frontier.map((r) => r.key)).toEqual(['pm9', 'base', 'rico']);
+    expect(frontier.map((r) => r.key)).toEqual(['canon', 'pm9', 'base', 'rico']);
     expect(AUDIENCE_LENSES.map((l) => l.key)).toEqual(['cqrBgg', 'probBgg750']);
   });
 
-  it('flags incoherent and zero-tension configs explicitly', () => {
+  it('flags incoherent configs explicitly', () => {
     expect(classifyEligibility(sample[4]!, DEFAULT_ELIGIBILITY).excluded).toBe(true);
     const res = classifyEligibility(sample[3]!, DEFAULT_ELIGIBILITY);
-    expect(res.excluded).toBe(true);
-    expect(res.reasons).toContain('no hazard stakes');
+    expect(res.excluded).toBe(false);
   });
 
   it('detects local EB246 peaks and diffs changed axes', () => {
@@ -169,17 +168,17 @@ describe('landscape domain analytics', () => {
 
   it('distinguishes custom -to- target ladders from numeric target_offset=0 as 1-edit neighbors', () => {
     const t0 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0',
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0',
       eb246: 80.5,
       coalition: 7.72,
     });
     const t191714 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p14',
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0-to-2p19-4p17-6p14',
       eb246: 81.2,
       coalition: 7.75,
     });
     const t191715 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|target5|||0-to-2p19-4p17-6p15',
+      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0-to-2p19-4p17-6p15',
       eb246: 82.3,
       coalition: 7.78,
     });
@@ -271,13 +270,8 @@ describe('landscape domain analytics', () => {
     });
 
     const idx = buildLandscapeIndex([openRec, estPm9, lowPm18]);
-    expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18', 'pm9', 'pm0']);
-    expect(idx.axisDomain.get('turn_order')).toEqual([
-      'choice',
-      'move-first',
-      'play-move-power',
-      'play-then-move',
-    ]);
+    expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18', 'pm9']);
+    expect(idx.axisDomain.get('turn_order')).toEqual(['choice', 'move-first', 'play-then-move']);
 
     expect(classifyConfidence(null)).toBe('untested');
     expect(classifyConfidence(estPm9)).toBe('estimated');
@@ -290,7 +284,6 @@ describe('landscape domain analytics', () => {
       ['open', 'confident'],
       ['pm18', 'low'],
       ['pm9', 'estimated'],
-      ['pm0', 'untested'],
     ]);
     expect(boardRow.bestEdge?.toValue).toBe('pm18');
   });

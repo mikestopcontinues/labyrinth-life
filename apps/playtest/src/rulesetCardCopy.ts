@@ -112,20 +112,6 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetConfig): ActiveP
         description: `Move another player ${rs.commandSteps} steps without hazard penalties (matches still score).`,
       };
     }
-    if (rs.commandController === 'target-player') {
-      return {
-        label: base.name.toUpperCase(),
-        blurb: `Move foe ${rs.commandSteps} (target picks forks)`,
-        description: `Choose an opponent to move ${rs.commandSteps} steps; they choose their own turns at forks.`,
-      };
-    }
-  }
-  if (power === 'gusto' && rs.gustoSteps !== 5) {
-    return {
-      label: base.name.toUpperCase(),
-      blurb: `Move +${rs.gustoSteps} steps`,
-      description: `Move your explorer up to ${rs.gustoSteps} additional tiles.`,
-    };
   }
   return {
     label: base.name.toUpperCase(),
@@ -167,14 +153,8 @@ export const getCardFacePowerOverrides = (rs: RulesetConfig): CardFacePowerOverr
     blurbOverrides.command = `hijack ${rs.commandSteps} (you score)`;
   } else if (rs.commandMode === 'positional-only') {
     blurbOverrides.command = 'move other (safe)';
-  } else if (rs.commandController === 'target-player') {
-    blurbOverrides.command = 'other picks forks';
   } else if (rs.commandSteps !== 5) {
     blurbOverrides.command = `move other ${rs.commandSteps}`;
-  }
-
-  if (rs.gustoSteps !== 5) {
-    blurbOverrides.gusto = `move ${rs.gustoSteps} steps`;
   }
 
   return { titleOverrides, blurbOverrides };

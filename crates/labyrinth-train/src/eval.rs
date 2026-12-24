@@ -11,9 +11,9 @@ use labyrinth_rules::engine::{
     apply_action, apply_action_mut, create_game, get_acting_player_index, get_legal_actions,
 };
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandController, CommandMode, DeckExhaustionMode, DevianceMode,
-    FreshHexMode, GameAction, GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode,
-    PlaymatRimMode, Power, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardModifyScope, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GameAction,
+    GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power,
+    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior, STEPS_PER_MOVE,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -737,7 +737,7 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                         &state,
                         actor as u8,
                         ex,
-                        state.ruleset.steps_per_move,
+                        STEPS_PER_MOVE,
                         true,
                         0,
                     )
@@ -757,7 +757,7 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                             &state,
                             oid,
                             ex,
-                            state.ruleset.steps_per_move,
+                            STEPS_PER_MOVE,
                             true,
                             0,
                         )
@@ -786,7 +786,7 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                         &state,
                         actor as u8,
                         ex,
-                        state.ruleset.steps_per_move,
+                        STEPS_PER_MOVE,
                         true,
                         0,
                     )
@@ -798,7 +798,7 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
                             &state,
                             oid,
                             ex,
-                            state.ruleset.steps_per_move,
+                            STEPS_PER_MOVE,
                             true,
                             0,
                         )
@@ -1154,7 +1154,7 @@ pub fn run_arena_match(
                                 &state,
                                 actor as u8,
                                 ex,
-                                state.ruleset.steps_per_move,
+                                STEPS_PER_MOVE,
                                 true,
                                 0,
                             )
@@ -1174,7 +1174,7 @@ pub fn run_arena_match(
                                     &state,
                                     oid,
                                     ex,
-                                    state.ruleset.steps_per_move,
+                                    STEPS_PER_MOVE,
                                     true,
                                     0,
                                 )
@@ -1203,7 +1203,7 @@ pub fn run_arena_match(
                                 &state,
                                 actor as u8,
                                 ex,
-                                state.ruleset.steps_per_move,
+                                STEPS_PER_MOVE,
                                 true,
                                 0,
                             )
@@ -1215,7 +1215,7 @@ pub fn run_arena_match(
                                     &state,
                                     oid,
                                     ex,
-                                    state.ruleset.steps_per_move,
+                                    STEPS_PER_MOVE,
                                     true,
                                     0,
                                 )
@@ -1539,78 +1539,122 @@ pub fn evaluate_round_suite(
     let hard = AsyncSeatAgent::Heuristic(AiDifficulty::Hard);
 
     let canon = RulesetConfig::canonical();
-    // Stratified v10 Anchor Suite covering all new v10 rules + Sanctuary + Playmat
-    let mut v10_ptm6 = RulesetConfig::canonical();
-    v10_ptm6.match_points = 3;
-    v10_ptm6.mismatch_points = 0;
-    v10_ptm6.dead_end_penalty = -1;
-    v10_ptm6.void_points = -1;
-    v10_ptm6.turn_order_mode = TurnOrderMode::PlayThenMove;
-    v10_ptm6.steps_per_move = 6;
-    v10_ptm6.gusto_steps = 6;
-    v10_ptm6.optional_power = true;
-    v10_ptm6.void_behavior = VoidBehavior::OptionalSwap;
-    v10_ptm6.hazard_move_mode = HazardMoveMode::Ricochet;
-    v10_ptm6.luck_mode = LuckMode::TopDeckPower;
-    v10_ptm6.command_mode = CommandMode::HijackScore;
-    v10_ptm6.command_steps = 3;
+    // Stratified v11 Broad Anchor Suite covering ALL 5 player counts (2P..6P), Open + PM9 + PM18,
+    // and every previously starved active axis (pos3/5, self-or-perim, mismatch-only, move-first, no-reshuffle-sd)!
+    let mut v11_open_ch = RulesetConfig::canonical();
+    v11_open_ch.match_points = 3;
+    v11_open_ch.mismatch_points = 0;
+    v11_open_ch.dead_end_penalty = -1;
+    v11_open_ch.void_points = -1;
+    v11_open_ch.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v11_open_ch.optional_power = true;
+    v11_open_ch.void_behavior = VoidBehavior::OptionalSwap;
+    v11_open_ch.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    v11_open_ch.fresh_hex_mode = FreshHexMode::OncePerTurn;
+    v11_open_ch.hazard_move_mode = HazardMoveMode::Ricochet;
+    v11_open_ch.luck_mode = LuckMode::TopDeckPower;
+    v11_open_ch.command_mode = CommandMode::HijackScore;
+    v11_open_ch.command_steps = 3;
 
-    let mut v10_ch7 = RulesetConfig::canonical();
-    v10_ch7.match_points = 3;
-    v10_ch7.mismatch_points = 0;
-    v10_ch7.dead_end_penalty = -1;
-    v10_ch7.void_points = -1;
-    v10_ch7.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    v10_ch7.steps_per_move = 7;
-    v10_ch7.gusto_steps = 7;
-    v10_ch7.optional_power = true;
-    v10_ch7.void_behavior = VoidBehavior::OptionalSwap;
-    v10_ch7.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
-    v10_ch7.luck_mode = LuckMode::Draw2Keep3;
-    v10_ch7.command_mode = CommandMode::HijackScore;
-    v10_ch7.command_steps = 3;
+    let mut v11_pos_sanc = RulesetConfig::canonical();
+    v11_pos_sanc.match_points = 3;
+    v11_pos_sanc.mismatch_points = -1;
+    v11_pos_sanc.dead_end_penalty = -1;
+    v11_pos_sanc.void_points = 0;
+    v11_pos_sanc.turn_order_mode = TurnOrderMode::PlayThenMove;
+    v11_pos_sanc.optional_power = true;
+    v11_pos_sanc.void_behavior = VoidBehavior::ReplaceGoal;
+    v11_pos_sanc.hazard_move_mode = HazardMoveMode::StopOnHazard;
+    v11_pos_sanc.luck_mode = LuckMode::Draw2Keep3;
+    v11_pos_sanc.know_how_mode = KnowHowMode::Sanctuary;
+    v11_pos_sanc.sanctuary_mode = SanctuaryMode::SelfOrPerimeter;
+    v11_pos_sanc.command_mode = CommandMode::PositionalOnly;
+    v11_pos_sanc.command_steps = 3;
 
-    let mut v10_pm9 = v10_ptm6.clone();
-    v10_pm9.infinite_playmat = true;
-    v10_pm9.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
-    v10_pm9.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+    let mut v11_pm9_3p = RulesetConfig::canonical();
+    v11_pm9_3p.match_points = 3;
+    v11_pm9_3p.mismatch_points = 0;
+    v11_pm9_3p.dead_end_penalty = -1;
+    v11_pm9_3p.void_points = -1;
+    v11_pm9_3p.infinite_playmat = true;
+    v11_pm9_3p.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+    v11_pm9_3p.playmat_rim_mode = PlaymatRimMode::Half9Loops;
+    v11_pm9_3p.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v11_pm9_3p.optional_power = true;
+    v11_pm9_3p.void_behavior = VoidBehavior::OptionalSwap;
+    v11_pm9_3p.goal_swap_mode = GoalSwapMode::Crossroads3;
+    v11_pm9_3p.fresh_hex_mode = FreshHexMode::ExcludeTurnStart;
+    v11_pm9_3p.hazard_move_mode = HazardMoveMode::RicochetWallsStopVoid;
+    v11_pm9_3p.deviance_mode = DevianceMode::Sanctuary;
+    v11_pm9_3p.know_how_mode = KnowHowMode::RemoveOnly;
+    v11_pm9_3p.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
+    v11_pm9_3p.command_mode = CommandMode::PositionalOnly;
+    v11_pm9_3p.command_steps = 5;
+    v11_pm9_3p.luck_mode = LuckMode::Draw3Keep3;
 
-    let mut v10_ch_fh_gs = v10_ptm6.clone();
-    v10_ch_fh_gs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    v10_ch_fh_gs.fresh_hex_mode = FreshHexMode::OncePerTurn;
-    v10_ch_fh_gs.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    let mut v11_mm_mf_4p = RulesetConfig::canonical();
+    v11_mm_mf_4p.match_points = 3;
+    v11_mm_mf_4p.mismatch_points = -1;
+    v11_mm_mf_4p.dead_end_penalty = 0;
+    v11_mm_mf_4p.void_points = 0;
+    v11_mm_mf_4p.turn_order_mode = TurnOrderMode::MoveThenPlay;
+    v11_mm_mf_4p.void_behavior = VoidBehavior::ReplaceGoal;
+    v11_mm_mf_4p.hazard_move_mode = HazardMoveMode::StopOnHazard;
+    v11_mm_mf_4p.luck_mode = LuckMode::DiscardAndDraw;
+    v11_mm_mf_4p.know_how_mode = KnowHowMode::RemoveAndDraw;
+    v11_mm_mf_4p.command_mode = CommandMode::Canonical;
+    v11_mm_mf_4p.command_steps = 3;
+    v11_mm_mf_4p.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
 
-    let mut v10_pm0_tc = RulesetConfig::canonical();
-    v10_pm0_tc.match_points = 3;
-    v10_pm0_tc.infinite_playmat = true;
-    v10_pm0_tc.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
-    v10_pm0_tc.playmat_rim_mode = PlaymatRimMode::NoLoops;
-    v10_pm0_tc.command_controller = CommandController::TargetPlayer;
-    v10_pm0_tc.void_behavior = VoidBehavior::OptionalSwap;
-    v10_pm0_tc.know_how_mode = KnowHowMode::RemoveAndDraw;
+    let mut v11_pm18_3p = RulesetConfig::canonical();
+    v11_pm18_3p.match_points = 3;
+    v11_pm18_3p.mismatch_points = -1;
+    v11_pm18_3p.dead_end_penalty = -1;
+    v11_pm18_3p.void_points = -1;
+    v11_pm18_3p.infinite_playmat = true;
+    v11_pm18_3p.board_radius_limit = Some(labyrinth_rules::hex::INFINITE_PLAYMAT_RADIUS);
+    v11_pm18_3p.playmat_rim_mode = PlaymatRimMode::Full18Loops;
+    v11_pm18_3p.turn_order_mode = TurnOrderMode::PlayThenMove;
+    v11_pm18_3p.void_behavior = VoidBehavior::OptionalSwap;
+    v11_pm18_3p.hazard_move_mode = HazardMoveMode::Ricochet;
+    v11_pm18_3p.know_how_mode = KnowHowMode::Sanctuary;
+    v11_pm18_3p.sanctuary_mode = SanctuaryMode::PerimeterOnly;
+    v11_pm18_3p.command_mode = CommandMode::Canonical;
+    v11_pm18_3p.command_steps = 5;
+    v11_pm18_3p.luck_mode = LuckMode::Draw2Keep3;
 
-    let mut v10_sanc_kh = RulesetConfig::canonical();
-    v10_sanc_kh.match_points = 3;
-    v10_sanc_kh.mismatch_points = -1;
-    v10_sanc_kh.dead_end_penalty = -1;
-    v10_sanc_kh.void_points = -1;
-    v10_sanc_kh.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    v10_sanc_kh.void_behavior = VoidBehavior::OptionalSwap;
-    v10_sanc_kh.hazard_move_mode = HazardMoveMode::Ricochet;
-    v10_sanc_kh.know_how_mode = KnowHowMode::Sanctuary;
-    v10_sanc_kh.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
-    v10_sanc_kh.command_mode = CommandMode::PositionalOnly;
-    v10_sanc_kh.command_steps = 3;
-    v10_sanc_kh.luck_mode = LuckMode::Draw2Keep3;
+    let mut v11_all3_5p = RulesetConfig::canonical();
+    v11_all3_5p.match_points = 3;
+    v11_all3_5p.mismatch_points = -1;
+    v11_all3_5p.dead_end_penalty = -1;
+    v11_all3_5p.void_points = -1;
+    v11_all3_5p.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v11_all3_5p.optional_power = true;
+    v11_all3_5p.void_behavior = VoidBehavior::OptionalSwap;
+    v11_all3_5p.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    v11_all3_5p.hazard_move_mode = HazardMoveMode::Ricochet;
+    v11_all3_5p.know_how_mode = KnowHowMode::Sanctuary;
+    v11_all3_5p.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
+    v11_all3_5p.command_mode = CommandMode::PositionalOnly;
+    v11_all3_5p.command_steps = 3;
+    v11_all3_5p.luck_mode = LuckMode::Draw2Keep3;
 
-    let mut v10_dev_sanc = RulesetConfig::canonical();
-    v10_dev_sanc.match_points = 3;
-    v10_dev_sanc.turn_order_mode = TurnOrderMode::PlayMovePower;
-    v10_dev_sanc.deviance_mode = DevianceMode::Sanctuary;
-    v10_dev_sanc.know_how_mode = KnowHowMode::RemoveAndDraw;
-    v10_dev_sanc.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
-    v10_dev_sanc.command_controller = CommandController::TargetPlayer;
-    v10_dev_sanc.luck_mode = LuckMode::Draw3Keep3;
+    let mut v11_dev_6p = RulesetConfig::canonical();
+    v11_dev_6p.match_points = 3;
+    v11_dev_6p.mismatch_points = 0;
+    v11_dev_6p.dead_end_penalty = -1;
+    v11_dev_6p.void_points = -1;
+    v11_dev_6p.turn_order_mode = TurnOrderMode::ChoicePerTurn;
+    v11_dev_6p.optional_power = true;
+    v11_dev_6p.void_behavior = VoidBehavior::OptionalSwap;
+    v11_dev_6p.goal_swap_mode = GoalSwapMode::Draw2Pick1;
+    v11_dev_6p.deviance_mode = DevianceMode::Sanctuary;
+    v11_dev_6p.know_how_mode = KnowHowMode::RemoveAndDraw;
+    v11_dev_6p.sanctuary_mode = SanctuaryMode::SelfOnly;
+    v11_dev_6p.command_mode = CommandMode::HijackScore;
+    v11_dev_6p.command_steps = 3;
+    v11_dev_6p.luck_mode = LuckMode::Draw3Keep3;
+    v11_dev_6p.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
 
     // Run ALL 13–14 round-eval matches concurrently in ONE Multi-Model Native Metal FP16 pass!
     let games_4p = games_per_match.div_ceil(4) * 4;
@@ -1624,13 +1668,13 @@ pub fn evaluate_round_suite(
         (3, "eval-4m", vec![az, med, med, med], 7, canon.clone(), games_4p),
         (4, "eval-4h", vec![az, hard, hard, hard], 7, canon.clone(), games_4p),
         (5, "eval-5h", vec![az, hard, hard, hard, hard], 7, canon, games_5p),
-        (6, "v10-ptm6-2p", vec![az, hard], 26, v10_ptm6.clone(), ood_games),
-        (7, "v10-ch7-2p", vec![az, hard], 28, v10_ch7, ood_games),
-        (8, "v10-pm9-3p", vec![az, hard, hard], 22, v10_pm9, ood_games),
-        (9, "v10-fhgs-4p", vec![az, hard, hard, hard], 20, v10_ch_fh_gs, ood_games),
-        (10, "v10-pm0-3p", vec![az, hard, hard], 14, v10_pm0_tc, ood_games),
-        (11, "v10-sanc-2p", vec![az, hard], 18, v10_sanc_kh, ood_games),
-        (12, "v10-dev-4p", vec![az, hard, hard, hard], 16, v10_dev_sanc, ood_games),
+        (6, "v11-open-ch-2p", vec![az, hard], 30, v11_open_ch.clone(), ood_games),
+        (7, "v11-pos-sanc-2p", vec![az, hard], 28, v11_pos_sanc, ood_games),
+        (8, "v11-pm9-3p", vec![az, hard, hard], 22, v11_pm9_3p, ood_games),
+        (9, "v11-mm-mf-4p", vec![az, hard, hard, hard], 18, v11_mm_mf_4p, ood_games),
+        (10, "v11-pm18-3p", vec![az, hard, hard], 22, v11_pm18_3p, ood_games),
+        (11, "v11-all3-5p", vec![az, hard, hard, hard, hard], 18, v11_all3_5p, ood_games),
+        (12, "v11-dev-6p", vec![az, hard, hard, hard, hard, hard], 17, v11_dev_6p, ood_games),
     ];
 
     let mut jobs: Vec<EvalSuiteJob> = Vec::with_capacity(320);
@@ -1652,8 +1696,8 @@ pub fn evaluate_round_suite(
                 match_id: 13,
                 label: "eval-prev",
                 agents: vec![az, pb_agent],
-                target: 26,
-                ruleset: v10_ptm6.clone(),
+                target: 30,
+                ruleset: v11_open_ch.clone(),
                 game_idx: g,
             });
         }
@@ -1719,17 +1763,17 @@ pub fn evaluate_round_suite(
     let elo_pm = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(8), 3);
     let elo_sd = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(9), 4);
     let elo_sky = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(10), 3);
-    let elo_ca = ANCHOR_HARD_ELO + win_rate_to_elo_delta(wr(11));
-    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(12), 4);
-    let ood_elo = 0.20 * elo_suba
-        + 0.10 * elo_subb
-        + 0.18 * elo_pm
-        + 0.18 * elo_sd
-        + 0.12 * elo_sky
-        + 0.12 * elo_ca
-        + 0.10 * elo_av;
+    let elo_ca = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(11), 5);
+    let elo_av = ANCHOR_HARD_ELO + multiplayer_win_rate_to_elo_delta(wr(12), 6);
+    let ood_elo = 0.15 * elo_suba
+        + 0.15 * elo_subb
+        + 0.14 * elo_pm
+        + 0.14 * elo_sd
+        + 0.14 * elo_sky
+        + 0.14 * elo_ca
+        + 0.14 * elo_av;
 
-    let combined_elo = 0.35 * canon_elo + 0.65 * ood_elo;
+    let combined_elo = 0.15 * canon_elo + 0.85 * ood_elo;
 
     RoundEvalReport {
         canon_2p_vs_easy: wr(0),
@@ -2783,7 +2827,7 @@ pub fn run_balance_lab(
             ] {
                 for &(hz_id, hz_lbl, mis, de, vp) in &[
                     ("mismatch-only", "Mismatch -1 Only", -1i16, 0i16, 0i16),
-                    ("void-only", "Void -1 Only", 0, 0, -1),
+                    ("physical-only", "Physical Only (0/-1/-1)", 0, -1, -1),
                     ("canonical", "Canonical (-1/-1/0)", -1, -1, 0),
                     ("all-three", "All Three -1 (-1/-1/-1)", -1, -1, -1),
                 ] {

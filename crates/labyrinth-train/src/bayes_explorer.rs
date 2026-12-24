@@ -3242,14 +3242,13 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
         let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={pool_len}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{} PM0:{}) | games={total_games} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
+            "[iter {iteration}] RUST sqlite publish #{seq} ({status}, {}, pool={pool_len}, rows={}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{}) | games={total_games} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
             if is_lazy_mode { "LAZY" } else { "EXACT" },
             sqlite_config_rows.len(),
             surrogate_rows.len(),
             measured_by_board[&BoardId::Open],
             measured_by_board[&BoardId::Pm18],
             measured_by_board[&BoardId::Pm9],
-            measured_by_board[&BoardId::Pm0],
             headline_board.label(),
             best_j_ci90[0],
             best_j_ci90[1],
@@ -4264,12 +4263,11 @@ fn build_batch_from_plan(
         String::new()
     };
     let summary = format!(
-        "Batch #{batch_num}: {} cells{prio_tag} ({planned_eff_games} eff-games: O:{} PM18:{} PM9:{} PM0:{})",
+        "Batch #{batch_num}: {} cells{prio_tag} ({planned_eff_games} eff-games: O:{} PM18:{} PM9:{})",
         tasks.len(),
         picked_by_board[&BoardId::Open],
         picked_by_board[&BoardId::Pm18],
-        picked_by_board[&BoardId::Pm9],
-        picked_by_board[&BoardId::Pm0]
+        picked_by_board[&BoardId::Pm9]
     );
     BuiltBatch {
         tasks,
@@ -4468,7 +4466,7 @@ mod tests {
             updated_by: None,
             axes: SweepAxesConfig {
                 board: vec!["open".to_owned()],
-                turn_order: vec!["choice".to_owned(), "play-move-power".to_owned()],
+                turn_order: vec!["choice".to_owned(), "play-then-move".to_owned()],
                 hazards: vec!["physical-only".to_owned()],
                 void_rule: vec!["optional-swap".to_owned()],
                 hazard_move: vec!["ricochet".to_owned()],

@@ -270,7 +270,6 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
       ['full18-loops', 18],
       ['half9-loops', 9],
       ['six-loops', 6],
-      ['no-loops', 0],
     ];
 
     for (const [mode, expectedLoopCount] of expectedCounts) {

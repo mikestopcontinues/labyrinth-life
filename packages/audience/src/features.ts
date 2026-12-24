@@ -408,7 +408,6 @@ export function buildLabyrinthLifeTagSet(
       break;
     case 'pm18':
     case 'pm9':
-    case 'pm0':
       break;
     default:
       board satisfies never;
@@ -473,14 +472,6 @@ function turnOrderMetrics(turnOrder: TurnOrderAxis): {
         teachTaxMin: 0.45,
         crispDelta: 0.06,
       };
-    case 'play-move-power':
-      return {
-        isChoice: false,
-        baseSec4P: 37,
-        agencyDelta: 0.01,
-        teachTaxMin: 0.1,
-        crispDelta: 0.02,
-      };
     case 'play-then-move':
       return {
         isChoice: false,
@@ -509,10 +500,6 @@ function moveStepsMetrics(moveSteps: MoveStepsAxis): {
   switch (moveSteps) {
     case '5':
       return { extraSecPerTurn: 0, spatialReachDelta: 0, crowdBranchChaos: 0 };
-    case '6':
-      return { extraSecPerTurn: 1.8, spatialReachDelta: 0.008, crowdBranchChaos: 0.006 };
-    case '7':
-      return { extraSecPerTurn: 3.6, spatialReachDelta: 0.01, crowdBranchChaos: 0.016 };
   }
   return moveSteps satisfies never;
 }
@@ -621,16 +608,6 @@ function commandMetrics(command: CommandAxis): {
       return { sharpness: 0.15, activeChaosTax: 0.02, crowdChaosFactor: 1.05, teachTaxMin: 0.08 };
     case 'pos3':
       return { sharpness: 0.13, activeChaosTax: 0, crowdChaosFactor: 0.96, teachTaxMin: 0.08 };
-    case 'target5':
-      return { sharpness: 0.2, activeChaosTax: 0.015, crowdChaosFactor: 0.92, teachTaxMin: 0.06 };
-    case 'target3':
-      return { sharpness: 0.18, activeChaosTax: 0, crowdChaosFactor: 0.85, teachTaxMin: 0.06 };
-    case 'target-pos5':
-      return { sharpness: 0.12, activeChaosTax: 0, crowdChaosFactor: 0.85, teachTaxMin: 0.12 };
-    case 'target-pos3':
-      return { sharpness: 0.11, activeChaosTax: 0, crowdChaosFactor: 0.82, teachTaxMin: 0.12 };
-    case 'hijack4':
-      return { sharpness: 0.23, activeChaosTax: 0.022, crowdChaosFactor: 1.16, teachTaxMin: 0.18 };
     case 'hijack3':
       return { sharpness: 0.21, activeChaosTax: 0.012, crowdChaosFactor: 1.06, teachTaxMin: 0.18 };
   }
@@ -684,8 +661,6 @@ function boardSpatialBase(board: BoardAxis): {
       return { infinitePlaymat: true, spatialBase: 0.91, tableBonus: 0.03, teachTaxMin: 0.1 };
     case 'pm9':
       return { infinitePlaymat: true, spatialBase: 0.93, tableBonus: 0.03, teachTaxMin: 0.12 };
-    case 'pm0':
-      return { infinitePlaymat: true, spatialBase: 0.89, tableBonus: 0.025, teachTaxMin: 0.1 };
   }
   return board satisfies never;
 }

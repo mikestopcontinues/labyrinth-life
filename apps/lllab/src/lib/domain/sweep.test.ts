@@ -15,16 +15,14 @@ import {
 } from './sweep';
 
 describe('sweep domain math & schemas', () => {
-  it('computes exact 2,160 configs for the default 4-board config', () => {
+  it('computes exact configs for the default 3-board config', () => {
     const parsed = v.parse(SweepConfigSchema, DEFAULT_SWEEP_CONFIG);
     const stats = computeSweepStats(parsed);
-    // 4 boards × 1 turn × 2 (hazards×void) × 3 move × 3 luck × (2 + 4 + 8 = 14) sanctuary × 3 command × 1 deck × 1 ladder = 3,024?
-    // Wait: let's check exact product: 4 * 1 * 2 * 3 * 3 * 14 * 3 * 1 * 1 = 3024!
-    // Wait — check formula: none -> 2, know-how -> 4, deviance -> 4 * 2 = 8 => 2 + 4 + 8 = 14!
+    // 3 boards × 1 turn × 2 (hazards×void) × 3 move × 3 luck × (2 + 4 + 8 = 14) sanctuary × 3 command × 1 deck × 1 ladder
     expect(stats.sanctuaryComboCount).toBe(14);
     expect(stats.hazardVoidPairs).toBe(2);
     expect(stats.excludedIncoherentPairs).toBe(0);
-    expect(stats.totalConfigs).toBe(4 * 1 * 2 * 3 * 3 * 14 * 3 * 1 * 1);
+    expect(stats.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1 * 1);
     expect(stats.totalCells).toBe(stats.totalConfigs * 5);
     expect(stats.guardrail).toBe('ok');
     expect(stats.validationErrors).toEqual([]);
@@ -40,15 +38,15 @@ describe('sweep domain math & schemas', () => {
       constraints: { requireCoherent: true },
     };
     const coherentStats = computeSweepStats(withAllHazards);
-    expect(coherentStats.excludedIncoherentPairs).toBe(4);
-    expect(coherentStats.hazardVoidPairs).toBe(12);
+    expect(coherentStats.excludedIncoherentPairs).toBe(2);
+    expect(coherentStats.hazardVoidPairs).toBe(6);
 
     const relaxedStats = computeSweepStats({
       ...withAllHazards,
       constraints: { requireCoherent: false },
     });
     expect(relaxedStats.excludedIncoherentPairs).toBe(0);
-    expect(relaxedStats.hazardVoidPairs).toBe(16);
+    expect(relaxedStats.hazardVoidPairs).toBe(8);
   });
 
   it('allows uncapped massive grids in Lazy Bayesian Surrogate mode without blocking', () => {
@@ -56,19 +54,12 @@ describe('sweep domain math & schemas', () => {
       ...DEFAULT_SWEEP_CONFIG,
       axes: {
         ...DEFAULT_SWEEP_CONFIG.axes,
-        turn_order: ['choice', 'move-first', 'play-move-power'] as const,
+        turn_order: ['choice', 'move-first', 'play-then-move'] as const,
         hazards: [...SWEEP_HAZARD_VALUES],
-        command: [
-          'canon5',
-          'pos5',
-          'target5',
-          'target-pos5',
-          'canon3',
-          'pos3',
-          'target3',
-          'target-pos3',
-        ] as const,
+        command: ['canon5', 'pos5', 'canon3', 'pos3', 'hijack3'] as const,
         deck_exhaustion: ['reshuffle', 'no-reshuffle-sd'] as const,
+        power_use: ['mandatory', 'optional'] as const,
+        fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'] as const,
       },
     };
     const stats = computeSweepStats({
@@ -79,6 +70,8 @@ describe('sweep domain math & schemas', () => {
         hazards: [...huge.axes.hazards],
         command: [...huge.axes.command],
         deck_exhaustion: [...huge.axes.deck_exhaustion],
+        power_use: [...huge.axes.power_use],
+        fresh_hex: [...huge.axes.fresh_hex],
       },
     });
     expect(stats.totalConfigs).toBeGreaterThan(LAZY_SURROGATE_THRESHOLD);
@@ -101,15 +94,15 @@ describe('sweep domain math & schemas', () => {
     });
     expect(valid.validationErrors).toEqual([]);
     // 1 row = 1 unique ruleset (no target ladder cartesian multiplier)
-    expect(valid.totalConfigs).toBe(4 * 1 * 2 * 3 * 3 * 14 * 3 * 1);
+    expect(valid.totalConfigs).toBe(3 * 1 * 2 * 3 * 3 * 14 * 3 * 1);
   });
 
   it('computes board weight splits and coverage timelines cleanly', () => {
-    const split = computeBoardWeightSplit(['open', 'pm18', 'pm9', 'pm0'], 0.52);
-    expect(split[0]).toEqual({ board: 'open', pct: 52 });
-    expect(split[1]?.pct).toBeCloseTo(16, 4);
+    const split = computeBoardWeightSplit(['open', 'pm18', 'pm9'], 0.8);
+    expect(split[0]).toEqual({ board: 'open', pct: 80 });
+    expect(split[1]?.pct).toBeCloseTo(10, 4);
 
-    const pmOnly = computeBoardWeightSplit(['pm18', 'pm9'], 0.52);
+    const pmOnly = computeBoardWeightSplit(['pm18', 'pm9'], 0.8);
     expect(pmOnly.map((s) => s.pct)).toEqual([50, 50]);
 
     const timeline = estimateCoverageTimeline(2160, 180, 10);
@@ -125,8 +118,8 @@ describe('sweep domain math & schemas', () => {
         ...DEFAULT_SWEEP_CONFIG.axes,
         turn_order: ['choice', 'play-then-move'],
         luck: ['draw3-keep3', 'top-deck-power'],
-        command: ['canon5', 'hijack4', 'hijack3'],
-        move_steps: ['5', '6', '7'],
+        command: ['canon5', 'pos5', 'hijack3'],
+        move_steps: ['5'],
         power_use: ['mandatory', 'optional'],
         fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'],
         goal_swap: ['blind-top', 'draw2-pick1', 'crossroads3'],
@@ -138,7 +131,7 @@ describe('sweep domain math & schemas', () => {
     expect(stats.hazardVoidPairs).toBe(4);
     expect(stats.validationErrors).toEqual([]);
     expect(stats.totalConfigs).toBe(
-      4 * // board
+      3 * // board
         2 * // turn_order
         4 * // hazardVoidPairs (3 optional-swap + 1 auto-replace)
         3 * // hazard_move
@@ -146,7 +139,7 @@ describe('sweep domain math & schemas', () => {
         14 * // sanctuaryComboCount
         3 * // command
         1 * // deck_exhaustion
-        3 * // move_steps
+        1 * // move_steps
         2 * // power_use
         3, // fresh_hex
     );

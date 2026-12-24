@@ -24,7 +24,7 @@ const UNMEASURED_V10_AXES: ConfigAxes = {
   luck: 'top-deck-power',
   sanctuary_slot: 'none',
   sanctuary_mode: 'none',
-  command: 'hijack4',
+  command: 'hijack3',
   rules_weight: 7,
   know_how_override: undefined,
   deck_exhaustion: undefined,

@@ -56,7 +56,7 @@ enum Commands {
         eval_sims: usize,
         #[arg(long, default_value_t = 20)]
         eval_games: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v10-film")]
+        #[arg(long, default_value = "checkpoints/generalist-v11-film")]
         checkpoint_dir: PathBuf,
         #[arg(long)]
         init_checkpoint: Option<PathBuf>,
@@ -218,7 +218,7 @@ enum Commands {
     BayesExplore {
         #[arg(long)]
         checkpoint: PathBuf,
-        #[arg(long, default_value = "alphazero-generalist-v10.laz")]
+        #[arg(long, default_value = "alphazero-generalist-v11.laz")]
         model_label: String,
         #[arg(long)]
         state_dir: PathBuf,

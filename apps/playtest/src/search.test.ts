@@ -27,7 +27,7 @@ describe('playtest URL search schemas & helpers', () => {
     const valid = v.parse(playSearchSchema, {
       seed: '  deck-42  ',
       kit: 'v8-kit3-max-bgg-open',
-      rules: 'optionalPower:true,stepsPerMove:6',
+      rules: 'optionalPower:true,commandSteps:3',
       playmat: '1',
       players: '4',
       ai: 'az-club',
@@ -39,7 +39,7 @@ describe('playtest URL search schemas & helpers', () => {
     expect(valid).toEqual({
       seed: 'deck-42',
       kit: 'v8-kit3-max-bgg-open',
-      rules: 'optionalPower:true,stepsPerMove:6',
+      rules: 'optionalPower:true,commandSteps:3',
       playmat: true,
       players: 4,
       ai: 'az-club',

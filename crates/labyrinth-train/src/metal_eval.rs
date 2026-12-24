@@ -3194,7 +3194,7 @@ mod tests {
         let mut rulesets = Vec::new();
         for r in 0..12usize {
             let mut rs = RulesetConfig::canonical();
-            rs.steps_per_move = 5 + (r % 3) as u8;
+            rs.command_steps = if (r % 2) == 0 { 5 } else { 3 };
             rs.optional_power = (r & 1) != 0;
             rs.match_points = if (r & 2) != 0 { 3 } else { 1 };
             rs.dead_end_penalty = if (r & 4) != 0 { -1 } else { 0 };

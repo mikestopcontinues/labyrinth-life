@@ -128,11 +128,6 @@ export const RULESET_VARIATION_CATALOG = {
         label: 'Play then Move',
         description: 'Place a card and resolve its power before moving your explorer.',
       },
-      {
-        value: 'play-move-power',
-        label: 'Play, Move, then Power',
-        description: 'Place a card first, move your explorer, then resolve the card power.',
-      },
     ],
   },
   initialHandSize: {
@@ -151,16 +146,6 @@ export const RULESET_VARIATION_CATALOG = {
     label: 'Optional power activation',
     description: 'Allow declining both powers on a played card instead of being forced to use one.',
     control: 'boolean',
-  },
-  stepsPerMove: {
-    key: 'stepsPerMove',
-    group: 'movement-hazards',
-    label: 'Move steps',
-    description: 'Stepping-stone tiles your explorer moves on a standard Move action.',
-    control: 'number',
-    min: 1,
-    max: 12,
-    unit: 'steps',
   },
   hazardMoveMode: {
     key: 'hazardMoveMode',
@@ -406,25 +391,6 @@ export const RULESET_VARIATION_CATALOG = {
       },
     ],
   },
-  commandController: {
-    key: 'commandController',
-    group: 'powers',
-    label: 'Command fork control',
-    description: 'Who picks intersections when an opponent is moved by Command.',
-    control: 'select',
-    options: [
-      {
-        value: 'target-player',
-        label: 'Target picks forks',
-        description: 'The pushed player chooses their own turns at forks.',
-      },
-      {
-        value: 'active-player',
-        label: 'Caster picks forks',
-        description: 'The player who used Command steers the target through forks.',
-      },
-    ],
-  },
   commandSteps: {
     key: 'commandSteps',
     group: 'powers',
@@ -441,16 +407,6 @@ export const RULESET_VARIATION_CATALOG = {
     label: 'Command can trigger win',
     description: 'A pushed player reaching target points during Command wins immediately.',
     control: 'boolean',
-  },
-  gustoSteps: {
-    key: 'gustoSteps',
-    group: 'powers',
-    label: 'Gusto steps',
-    description: 'Bonus tiles moved when activating Gusto.',
-    control: 'number',
-    min: 1,
-    max: 12,
-    unit: 'steps',
   },
   stealthScoring: {
     key: 'stealthScoring',
@@ -740,11 +696,6 @@ export const RULESET_VARIATION_CATALOG = {
         value: 'six-loops',
         label: '6 centered loops',
         description: '1 centered rim U-turn loop on each side of the mat.',
-      },
-      {
-        value: 'no-loops',
-        label: '0 loops (open rim)',
-        description: 'Bounded 37-hex mat with open voids along the entire perimeter.',
       },
     ],
   },

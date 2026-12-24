@@ -30,7 +30,7 @@ const DELTA_METRIC_VALUES = [
 const FrontierSearchSchema = v.object({
   key: v.optional(v.string()),
   epoch: v.optional(v.picklist(['v9', 'v7'])),
-  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
+  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
 });
 
@@ -40,10 +40,8 @@ const TunerSearchSchema = v.object({
   epoch: v.optional(v.picklist(['v9', 'v7'])),
   lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
-  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9', 'pm0'])),
-  turn: v.optional(
-    v.picklist(['all', 'choice', 'play-move-power', 'play-then-move', 'move-first']),
-  ),
+  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
+  turn: v.optional(v.picklist(['all', 'choice', 'play-then-move', 'move-first'])),
   minN: v.optional(v.string()),
   targets: v.optional(v.string()),
 });

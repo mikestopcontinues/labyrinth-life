@@ -122,7 +122,7 @@ const clockwiseAngleFromNorth = (c: HexCoord): number => {
 
 const SIDE_LOOP_COLOR_CYCLE: readonly PlaymatColorIndex[] = [1, 2, 3, 5, 6, 7];
 
-export type PlaymatRimMode = 'full18-loops' | 'half9-loops' | 'six-loops' | 'no-loops';
+export type PlaymatRimMode = 'full18-loops' | 'half9-loops' | 'six-loops';
 
 const resolveRawPlaymatRimExit = (
   coord: HexCoord,
@@ -157,7 +157,6 @@ const resolveRawPlaymatRimExit = (
  * - `'full18-loops'`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
  * - `'half9-loops'`: 9 evenly-alternating rim U-turn loops + 15 open rim voids.
  * - `'six-loops'`: 6 centered side-boundary U-turn loops (1 per hex side).
- * - `'no-loops'`: all outer edges exit into open voids (`null`).
  */
 export const getPlaymatRimExit = (
   coord: HexCoord,
@@ -165,9 +164,6 @@ export const getPlaymatRimExit = (
   radius: number = INFINITE_PLAYMAT_RADIUS,
   rimMode: PlaymatRimMode = 'full18-loops',
 ): PlaymatRimExit | null => {
-  if (rimMode === 'no-loops') {
-    return null;
-  }
   const exit = resolveRawPlaymatRimExit(coord, edge, radius);
   if (!exit) {
     return null;
@@ -226,9 +222,6 @@ export const getPlaymatRimFeatures = (
 ): {
   readonly loops: readonly PlaymatRimLoop[];
 } => {
-  if (rimMode === 'no-loops') {
-    return { loops: [] };
-  }
   const rawLoops: Array<Omit<PlaymatRimLoop, 'colorIndex'>> = [];
   const seenOut = new Set<CoordKey>();
 

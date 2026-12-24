@@ -4,7 +4,7 @@
 //! telemetry slices (including `scoring_turn_rate`) without inflated hardcoded rule flags.
 
 use labyrinth_rules::types::{
-    BoardModifyScope, CommandController, CommandMode, DevianceMode, FreshHexMode, GoalSwapMode,
+    BoardModifyScope, CommandMode, DevianceMode, FreshHexMode, GoalSwapMode,
     HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig, TurnOrderMode,
     VoidBehavior,
 };
@@ -169,7 +169,6 @@ fn compute_playmat_profile(ruleset: &RulesetConfig) -> &'static str {
         PlaymatRimMode::Full18Loops => "pm18_forgiving",
         PlaymatRimMode::Half9Loops => "pm9_balanced",
         PlaymatRimMode::SixLoops => "pm6_taut",
-        PlaymatRimMode::NoLoops => "pm0_brutal",
     }
 }
 
@@ -218,10 +217,7 @@ pub fn compute_deduction_and_teach_diagnostics(
     } else {
         1.0
     };
-    let involuntary_push_amplifier = if ruleset.command_controller
-        == CommandController::ActivePlayer
-        && ruleset.command_mode == CommandMode::Canonical
-    {
+    let involuntary_push_amplifier = if ruleset.command_mode == CommandMode::Canonical {
         1.22
     } else {
         1.0
@@ -400,12 +396,10 @@ pub fn predict_bgg_player_count_poll(
             let two_player_solitaire_tax = if p_count == 2 { 0.11 } else { 0.0 };
             let crowd_chaos_tax = if p_count >= 5 {
                 0.12 * ((p_count - 4) as f64)
-                    * if ruleset.command_controller == CommandController::ActivePlayer
-                        && ruleset.command_mode != CommandMode::PositionalOnly
-                    {
-                        1.25
-                    } else {
+                    * if ruleset.command_mode == CommandMode::PositionalOnly {
                         0.85
+                    } else {
+                        1.25
                     }
             } else {
                 0.0
@@ -727,10 +721,8 @@ pub fn translate_telemetry_to_design_profile(
         0.14
     } else if ruleset.command_mode == CommandMode::HijackScore {
         0.22
-    } else if ruleset.command_controller == CommandController::ActivePlayer {
-        0.28
     } else {
-        0.2
+        0.28
     };
     let theft_sharpness = if is_disabled(Power::Charm) { 0.0 } else { 0.12 }
         + if is_disabled(Power::Lust) { 0.0 } else { 0.08 }
@@ -786,9 +778,7 @@ pub fn translate_telemetry_to_design_profile(
         0.0
     } else if ruleset.command_mode == CommandMode::HijackScore {
         0.015
-    } else if ruleset.command_controller == CommandController::ActivePlayer
-        && ruleset.command_mode == CommandMode::Canonical
-    {
+    } else if ruleset.command_mode == CommandMode::Canonical {
         0.02 * f64::from(ruleset.command_steps.saturating_sub(2))
     } else {
         0.0
