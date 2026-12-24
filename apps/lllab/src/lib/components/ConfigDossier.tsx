@@ -218,7 +218,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
               </span>
             </Show>
             <Show when={readRecordAxisValue(props.record, 'power_use') === 'optional'}>
-              <span>opt-power</span>
+              <span>Optional power</span>
             </Show>
             <Show when={readRecordAxisValue(props.record, 'fresh_hex') !== 'off'}>
               <span>
