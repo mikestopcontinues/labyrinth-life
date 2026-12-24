@@ -8,7 +8,7 @@ import {
 import { createAiWorkerHandler } from './handler';
 import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
 
-const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v10.laz';
+const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v11.laz';
 
 let readyPromise: Promise<void> | null = null;
 
