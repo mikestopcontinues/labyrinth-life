@@ -14,7 +14,7 @@ import { getOverviewQuery } from '~/lib/client/queries';
 import { PlayerCountStrip } from '~/lib/components/PlayerCountStrip';
 import { aiMetricValue, jointScoreValue } from '~/lib/domain/landscape';
 import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
-import { formatAxisValue, formatCompactAxisValue, readRecordAxisValue } from '~/lib/domain/ruleset';
+import { formatAxisValue, formatCompactAxisValue, formatRulesetLines } from '~/lib/domain/ruleset';
 import { computeSweepStats, resolveTargetRange } from '~/lib/domain/sweep';
 import { formatTargetVector, targetsEqual } from '~/lib/domain/targetOverrides';
 import { paths } from '~/router';
@@ -33,6 +33,7 @@ import {
   PlateBody,
   PlateFooter,
   PlateHeader,
+  PowerSwatch,
   Stack,
 } from '~/ui';
 import styles from './OverviewPage.module.css';
@@ -248,26 +249,9 @@ export default function OverviewPage() {
                 }
                 return `${rec().audience.teachMin.toFixed(1)}m teach · ${rec().audience.playTimeMin}m play`;
               };
-              const ruleChips = () => {
-                const r = rec();
-                const chips: string[] = [
-                  formatCompactAxisValue('hazards', r.axes.hazards),
-                  formatAxisValue('void_rule', r.axes.void_rule),
-                  formatCompactAxisValue('hazard_move', r.axes.hazard_move),
-                  `Luck: ${formatCompactAxisValue('luck', r.axes.luck)}`,
-                  `Command: ${formatCompactAxisValue('command', r.axes.command)}`,
-                ];
-                if (r.axes.sanctuary_slot !== 'none') {
-                  chips.push(
-                    `Sanctuary: ${formatAxisValue('sanctuary_slot', r.axes.sanctuary_slot)}`,
-                  );
-                }
-                const ms = readRecordAxisValue(r, 'move_steps');
-                if (ms !== '5') chips.push(formatCompactAxisValue('move_steps', ms));
-                if (readRecordAxisValue(r, 'power_use') === 'optional') {
-                  chips.push('Optional power');
-                }
-                return chips;
+              const ruleTokens = () => {
+                const lines = formatRulesetLines(rec().axes);
+                return [...lines.turn.slice(2), ...lines.hazardsVoid, ...lines.powersEndgame];
               };
 
               return (
@@ -283,7 +267,14 @@ export default function OverviewPage() {
                       </Show>
                     </div>
                     <Cluster gap="xs">
-                      <For each={ruleChips()}>{(chip) => <Badge>{chip}</Badge>}</For>
+                      <For each={ruleTokens()} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+                        {(tok) => (
+                          <Badge>
+                            <Show when={tok().swatch}>{(sw) => <PowerSwatch color={sw()} />}</Show>
+                            {tok().text}
+                          </Badge>
+                        )}
+                      </For>
                     </Cluster>
                   </Stack>
 

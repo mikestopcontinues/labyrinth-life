@@ -5,6 +5,7 @@ import {
   HAZARD_PENALTY_DISPLAY,
   POWER_HUES,
   SANCTUARY_MODE_DISPLAY,
+  type RuleCategoryKey,
 } from './ruleset';
 
 export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9'] as const;
@@ -287,7 +288,7 @@ export type NonTargetSweepAxisKey = Exclude<keyof SweepAxes, 'target_ladders'>;
 
 export interface SweepAxisMeta {
   readonly key: NonTargetSweepAxisKey;
-  readonly group: 'structure' | 'hazards' | 'powers' | 'pacing';
+  readonly group: RuleCategoryKey;
   readonly label: string;
   readonly description: string;
   readonly coreValues: readonly string[];
@@ -297,7 +298,7 @@ export interface SweepAxisMeta {
 export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   {
     key: 'board',
-    group: 'structure',
+    group: 'turn',
     label: 'Board Surface',
     description: '',
     coreValues: ['open', 'pm18', 'pm9'],
@@ -309,7 +310,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   },
   {
     key: 'turn_order',
-    group: 'structure',
+    group: 'turn',
     label: 'Turn Order',
     description: '',
     coreValues: ['choice'],
@@ -333,13 +334,33 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   },
   {
     key: 'power_use',
-    group: 'structure',
+    group: 'turn',
     label: 'Power Activation',
     description: '',
     coreValues: ['mandatory'],
     options: [
       { value: 'mandatory', label: 'Mandatory', hint: 'must activate when legal' },
       { value: 'optional', label: 'Optional', hint: 'may skip activation' },
+    ],
+  },
+  {
+    key: 'fresh_hex',
+    group: 'turn',
+    label: 'Fresh-Hex Scoring',
+    description: '',
+    coreValues: ['off'],
+    options: [
+      { value: 'off', label: formatAxisValue('fresh_hex', 'off'), hint: 'hexes may re-score' },
+      {
+        value: 'once-per-turn',
+        label: formatAxisValue('fresh_hex', 'once-per-turn'),
+        hint: 'max 1 score per hex/turn',
+      },
+      {
+        value: 'exclude-turn-start',
+        label: formatAxisValue('fresh_hex', 'exclude-turn-start'),
+        hint: 'starting hex cannot score',
+      },
     ],
   },
   {
@@ -357,8 +378,20 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ),
   },
   {
-    key: 'void_rule',
+    key: 'hazard_move',
     group: 'hazards',
+    label: 'Hazard Movement',
+    description: '',
+    coreValues: ['stop', 'ricochet-walls-stop-void', 'ricochet'],
+    options: (['stop', 'ricochet-walls-stop-void', 'ricochet'] as const).map((value) => ({
+      value,
+      label: HAZARD_MOVE_DISPLAY[value]!.label,
+      hint: HAZARD_MOVE_DISPLAY[value]!.vector,
+    })),
+  },
+  {
+    key: 'void_rule',
+    group: 'void',
     label: 'Void Goal Rule',
     description: '',
     coreValues: ['optional-swap', 'auto-replace'],
@@ -377,7 +410,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   },
   {
     key: 'goal_swap',
-    group: 'hazards',
+    group: 'void',
     label: 'Void Goal Swap Mode',
     description: '',
     coreValues: ['blind-top'],
@@ -400,41 +433,9 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ],
   },
   {
-    key: 'fresh_hex',
-    group: 'hazards',
-    label: 'Fresh-Hex Scoring',
-    description: '',
-    coreValues: ['off'],
-    options: [
-      { value: 'off', label: formatAxisValue('fresh_hex', 'off'), hint: 'hexes may re-score' },
-      {
-        value: 'once-per-turn',
-        label: formatAxisValue('fresh_hex', 'once-per-turn'),
-        hint: 'max 1 score per hex/turn',
-      },
-      {
-        value: 'exclude-turn-start',
-        label: formatAxisValue('fresh_hex', 'exclude-turn-start'),
-        hint: 'starting hex cannot score',
-      },
-    ],
-  },
-  {
-    key: 'hazard_move',
-    group: 'hazards',
-    label: 'Hazard Movement',
-    description: '',
-    coreValues: ['stop', 'ricochet-walls-stop-void', 'ricochet'],
-    options: (['stop', 'ricochet-walls-stop-void', 'ricochet'] as const).map((value) => ({
-      value,
-      label: HAZARD_MOVE_DISPLAY[value]!.label,
-      hint: HAZARD_MOVE_DISPLAY[value]!.vector,
-    })),
-  },
-  {
     key: 'luck',
     group: 'powers',
-    label: 'Luck Rework',
+    label: 'Luck',
     description: '',
     coreValues: ['draw3-keep3', 'draw2-keep3', 'replace-hand'],
     options: [
@@ -465,13 +466,56 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ],
   },
   {
+    key: 'command',
+    group: 'powers',
+    label: 'Command',
+    description: '',
+    coreValues: ['pos5', 'canon5', 'hijack3'],
+    options: [
+      {
+        value: 'canon5',
+        label: formatAxisValue('command', 'canon5'),
+        hint: 'caster picks forks · up to 5',
+        swatch: POWER_HUES.command,
+      },
+      {
+        value: 'pos5',
+        label: formatAxisValue('command', 'pos5'),
+        hint: 'fixed path · 5',
+        swatch: POWER_HUES.command,
+      },
+      {
+        value: 'canon3',
+        label: formatAxisValue('command', 'canon3'),
+        hint: 'caster picks forks · up to 3',
+        swatch: POWER_HUES.command,
+      },
+      {
+        value: 'pos3',
+        label: formatAxisValue('command', 'pos3'),
+        hint: 'fixed path · 3',
+        swatch: POWER_HUES.command,
+      },
+      {
+        value: 'hijack3',
+        label: formatAxisValue('command', 'hijack3'),
+        hint: 'move opponent 3 · caster scores',
+        swatch: POWER_HUES.command,
+      },
+    ],
+  },
+  {
     key: 'sanctuary_slot',
     group: 'powers',
-    label: 'Sanctuary Slot',
+    label: 'Sanctuary',
     description: '',
     coreValues: ['none', 'know-how', 'deviance'],
     options: [
-      { value: 'none', label: 'None', hint: 'keep all 16 base powers' },
+      {
+        value: 'none',
+        label: formatAxisValue('sanctuary_slot', 'none'),
+        hint: 'keep all 16 base powers',
+      },
       {
         value: 'know-how',
         label: 'Replaces Know-How',
@@ -519,7 +563,7 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
   {
     key: 'know_how_override',
     group: 'powers',
-    label: 'Know-How Rule',
+    label: 'Know-How',
     description: '',
     coreValues: ['remove-only', 'remove-and-draw'],
     options: [
@@ -538,48 +582,9 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     ],
   },
   {
-    key: 'command',
-    group: 'powers',
-    label: 'Command Rule',
-    description: '',
-    coreValues: ['pos5', 'canon5', 'hijack3'],
-    options: [
-      {
-        value: 'canon5',
-        label: formatAxisValue('command', 'canon5'),
-        hint: 'caster picks forks · up to 5',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'pos5',
-        label: formatAxisValue('command', 'pos5'),
-        hint: 'fixed path · 5',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'canon3',
-        label: formatAxisValue('command', 'canon3'),
-        hint: 'caster picks forks · up to 3',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'pos3',
-        label: formatAxisValue('command', 'pos3'),
-        hint: 'fixed path · 3',
-        swatch: POWER_HUES.command,
-      },
-      {
-        value: 'hijack3',
-        label: formatAxisValue('command', 'hijack3'),
-        hint: 'move opponent 3 · caster scores',
-        swatch: POWER_HUES.command,
-      },
-    ],
-  },
-  {
     key: 'deck_exhaustion',
-    group: 'pacing',
-    label: 'Empty Deck Rule',
+    group: 'endgame',
+    label: 'Empty Deck',
     description: '',
     coreValues: ['reshuffle'],
     options: [

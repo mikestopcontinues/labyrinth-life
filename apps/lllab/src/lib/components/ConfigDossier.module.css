@@ -24,14 +24,27 @@
 
 .dosIdentity {
   display: grid;
-  gap: 6px;
+  gap: 5px;
 }
 
-.isWide .dosIdentity {
+.dosHeadlineRow {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 4px 8px;
+}
+
+.dosInlineTokens {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.dosSep {
+  color: var(--border-strong);
 }
 
 .dosActions {

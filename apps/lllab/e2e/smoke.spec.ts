@@ -73,11 +73,21 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
   await expect(page.locator('#rules-audience-lens')).toHaveValue('cqrBgg');
 
-  // Canonical row formatting: zero raw backend slugs in Top Trade-Off Rulesets
-  const tradeOffRowText = await page.locator('table tbody tr a').first().innerText();
+  // Canonical 5-category selector bar in exact order, pure value names (no selector prefixes)
+  const controlsSection = page.getByLabel('Active ruleset controls');
+  const categoryLabels = await controlsSection.locator('.eyebrow').allTextContents();
+  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void', 'Powers', 'Endgame']);
+
+  // Canonical multi-line formatting: 3 lines per trade-off row, zero raw slugs or selector prefixes
+  const firstTradeOffLink = page.locator('table tbody tr a').first();
+  const tradeOffRowText = await firstTradeOffLink.innerText();
   expect(tradeOffRowText).not.toContain('physical-only');
   expect(tradeOffRowText).not.toContain('canon3');
   expect(tradeOffRowText).not.toContain('draw3-keep3');
+  expect(tradeOffRowText).not.toContain('Luck:');
+  expect(tradeOffRowText).not.toContain('Command:');
+  expect(tradeOffRowText).not.toContain('Sanctuary:');
+  await expect(firstTradeOffLink.locator('[data-rule-line]')).toHaveCount(3);
 
   const bestAiBtn = page.getByRole('button', { name: /Best AI score/ });
   const bestPlayerBtn = page.getByRole('button', { name: /Best BGG Rating/ });
@@ -155,7 +165,7 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   const prioPath = path.join(E2E_DATA_DIR, 'priority-requests.json');
 
   await page.goto(`/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV10)}`);
-  await expect(page.getByRole('button', { name: /Board Play Mat · 18 loops/ })).toBeVisible({
+  await expect(page.getByRole('button', { name: /Board: Play Mat · 18 loops/ })).toBeVisible({
     timeout: 15_000,
   });
 
@@ -201,6 +211,17 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
 
   // Convergence figure kept; legacy loop logs and Live Data Files removed
   await expect(page.getByRole('heading', { level: 2, name: /Data Files/ })).toHaveCount(0);
+
+  // Canonical 5-category Sweep sections in exact order (#02–#07; #01 Convergence shown when >=2 points)
+  const progressHeadings = await page.locator('main h2').allTextContents();
+  expect(progressHeadings.filter((h) => h !== 'Search Convergence')).toEqual([
+    'Board & Turn',
+    'Hazards',
+    'Void',
+    'Powers',
+    'Endgame',
+    'Sampler & GPU Budget',
+  ]);
 
   // Declutter checks: no Presets, no Estimated Coverage, no coherence checkbox, no Batch Size, #06 expanded
   await expect(page.getByText('Presets', { exact: true })).toHaveCount(0);

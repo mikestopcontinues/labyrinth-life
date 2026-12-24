@@ -41,7 +41,13 @@ import {
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import { formatAxisValue, formatRulesetRowLabel, type EditableAxisKey } from '~/lib/domain/ruleset';
+import {
+  formatAxisValue,
+  formatRulesetLines,
+  formatRulesetRowLabel,
+  type EditableAxisKey,
+  type RulesetDisplayToken,
+} from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   applyTargetOverrides,
@@ -65,6 +71,7 @@ import {
   PageShell,
   Plate,
   PlateHeader,
+  PowerSwatch,
   Select,
   TableScroll,
 } from '~/ui';
@@ -112,6 +119,28 @@ function scrollToTargetCurves() {
 function formatLensScore(val: number, lens: AudienceLensKey): string {
   if (lens === 'probBgg750') return `${val.toFixed(0)}%`;
   return val.toFixed(3);
+}
+
+function RulesetTokenLine(props: { tokens: readonly RulesetDisplayToken[]; primary?: boolean }) {
+  return (
+    <span data-rule-line="" class={cx(styles.ruleLine, props.primary && styles.ruleLinePrimary)}>
+      <For each={props.tokens} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+        {(tok, idx) => (
+          <>
+            <Show when={idx() > 0}>
+              <span class={styles.ruleSep} aria-hidden="true">
+                ·
+              </span>
+            </Show>
+            <span class={styles.ruleTok}>
+              <Show when={tok().swatch}>{(sw) => <PowerSwatch color={sw()} />}</Show>
+              <span>{tok().text}</span>
+            </span>
+          </>
+        )}
+      </For>
+    </span>
+  );
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -701,10 +730,10 @@ export default function RulesPage() {
             >
               <option value="all">All turn orders</option>
               <option value="choice">{formatAxisValue('turn_order', 'choice')}</option>
+              <option value="move-first">{formatAxisValue('turn_order', 'move-first')}</option>
               <option value="play-then-move">
                 {formatAxisValue('turn_order', 'play-then-move')}
               </option>
-              <option value="move-first">{formatAxisValue('turn_order', 'move-first')}</option>
             </Select>
             <Select
               id="rules-min-n-filter"
@@ -830,17 +859,26 @@ export default function RulesPage() {
                       >
                         <td class="mono">{i() + 1}</td>
                         <td>
-                          <a
-                            href={hrefForKey(r().key)}
-                            class={styles.rowLink}
-                            onClick={(ev) => {
-                              if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-                              ev.preventDefault();
-                              selectKey(r().key);
-                            }}
-                          >
-                            {formatRulesetRowLabel(r().axes)}
-                          </a>
+                          {(() => {
+                            const lines = createMemo(() => formatRulesetLines(r().axes));
+                            return (
+                              <a
+                                href={hrefForKey(r().key)}
+                                class={styles.rowLink}
+                                onClick={(ev) => {
+                                  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                                  ev.preventDefault();
+                                  selectKey(r().key);
+                                }}
+                              >
+                                <span class={styles.ruleLines}>
+                                  <RulesetTokenLine tokens={lines().turn} primary />
+                                  <RulesetTokenLine tokens={lines().hazardsVoid} />
+                                  <RulesetTokenLine tokens={lines().powersEndgame} />
+                                </span>
+                              </a>
+                            );
+                          })()}
                         </td>
                         <Show when={hasDecoupledTargets()}>
                           <td class="num mono">

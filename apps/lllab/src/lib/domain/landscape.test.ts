@@ -188,7 +188,7 @@ describe('landscape domain analytics', () => {
     expect(edges.map((e) => e.toValue)).toEqual(['2p19-4p17-6p14', '2p19-4p17-6p15']);
     const diffs = diffAxes(t0, t191715);
     expect(diffs).toEqual([
-      { axis: 'target_offset', label: 'Target score', baseVal: '0', candVal: '2p19-4p17-6p15' },
+      { axis: 'target_offset', label: 'Point targets', baseVal: '0', candVal: '2p19-4p17-6p15' },
     ]);
   });
 

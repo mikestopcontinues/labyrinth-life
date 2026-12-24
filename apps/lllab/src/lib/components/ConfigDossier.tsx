@@ -13,8 +13,8 @@ import {
 import {
   formatAxisValue,
   formatCompactAxisValue,
+  formatRulesetLines,
   isZeroTensionHazard,
-  POWER_HUES,
   readRecordAxisValue,
 } from '~/lib/domain/ruleset';
 import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
@@ -128,6 +128,8 @@ export function ConfigDossier(props: ConfigDossierProps) {
   const confidence = createMemo(() => classifyConfidence(props.record));
   const isLowConf = createMemo(() => confidence() !== 'confident');
   const frictions = createMemo(() => displayDetail()?.frictions ?? props.record.audience.frictions);
+  const ruleLines = createMemo(() => formatRulesetLines(props.record.axes));
+  const extraTurnTokens = createMemo(() => ruleLines().turn.slice(2));
 
   const actionControls = () => (
     <div class={styles.dosActions}>
@@ -201,90 +203,88 @@ export function ConfigDossier(props: ConfigDossierProps) {
         </div>
 
         <div class={styles.dosIdentity}>
-          <h3 class={styles.dosTitle}>
-            {formatAxisValue('board', props.record.axes.board)} ·{' '}
-            {formatAxisValue('turn_order', props.record.axes.turn_order)}
-          </h3>
+          <div class={styles.dosHeadlineRow}>
+            <h3 class={styles.dosTitle}>
+              {formatAxisValue('board', props.record.axes.board)} ·{' '}
+              {formatAxisValue('turn_order', props.record.axes.turn_order)}
+            </h3>
+            <Show when={extraTurnTokens().length > 0}>
+              <span class={`${styles.dosInlineTokens} mono`}>
+                <For each={extraTurnTokens()} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+                  {(tok) => (
+                    <>
+                      <span class={styles.dosSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{tok().text}</span>
+                    </>
+                  )}
+                </For>
+              </span>
+            </Show>
+          </div>
           <div class={`${styles.dosRuleSummary} mono`}>
-            <span>{formatCompactAxisValue('hazards', props.record.axes.hazards)}</span>
-            <span>{formatAxisValue('void_rule', props.record.axes.void_rule)}</span>
-            <span>{formatCompactAxisValue('hazard_move', props.record.axes.hazard_move)}</span>
-            <Show when={readRecordAxisValue(props.record, 'move_steps') !== '5'}>
-              <span>
-                {formatCompactAxisValue(
-                  'move_steps',
-                  readRecordAxisValue(props.record, 'move_steps'),
-                )}
-              </span>
-            </Show>
-            <Show when={readRecordAxisValue(props.record, 'power_use') === 'optional'}>
-              <span>Optional power</span>
-            </Show>
-            <Show when={readRecordAxisValue(props.record, 'fresh_hex') !== 'off'}>
-              <span>
-                {formatCompactAxisValue(
-                  'fresh_hex',
-                  readRecordAxisValue(props.record, 'fresh_hex'),
-                )}
-              </span>
-            </Show>
-            <Show
-              when={
-                props.record.axes.void_rule === 'optional-swap' &&
-                readRecordAxisValue(props.record, 'goal_swap') !== 'blind-top'
-              }
-            >
-              <span>
-                {formatCompactAxisValue(
-                  'goal_swap',
-                  readRecordAxisValue(props.record, 'goal_swap'),
-                )}
-              </span>
-            </Show>
+            <For each={ruleLines().hazardsVoid} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+              {(tok, idx) => (
+                <>
+                  <Show when={idx() > 0}>
+                    <span class={styles.dosSep} aria-hidden="true">
+                      ·
+                    </span>
+                  </Show>
+                  <span>{tok().text}</span>
+                </>
+              )}
+            </For>
+          </div>
+
+          <div class={styles.dosPowers}>
+            <For each={ruleLines().powersEndgame} keyed={(t) => `${t.text}:${t.swatch ?? ''}`}>
+              {(tok, idx) => (
+                <>
+                  <Show when={idx() > 0}>
+                    <span class={styles.dosSep} aria-hidden="true">
+                      ·
+                    </span>
+                  </Show>
+                  <span class={styles.powItem}>
+                    <Show when={tok().swatch}>{(sw) => <PowerSwatch color={sw()} />}</Show>
+                    <span>{tok().text}</span>
+                  </span>
+                </>
+              )}
+            </For>
             <Show
               when={targetOpt()}
               fallback={
                 <Show when={targetVal() !== '0'}>
-                  <span>{formatCompactAxisValue('target_offset', targetVal())}</span>
+                  <span class={styles.dosSep} aria-hidden="true">
+                    ·
+                  </span>
+                  <span class="mono">{formatCompactAxisValue('target_offset', targetVal())}</span>
                 </Show>
               }
             >
               {(opt) => (
-                <span
-                  title={`Per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
-                >
-                  {props.targetOverrideSummary
-                    ? `Custom T ${formatTargetVector(props.targetOverrideSummary.activeTargets)}`
-                    : `T* ${formatTargetVector(opt().optimal)}`}
-                  <Show when={!props.targetOverrideSummary && opt().atBounds.some(Boolean)}>
-                    {' '}
-                    <Badge tone="caution">bound</Badge>
-                  </Show>
-                </span>
+                <>
+                  <span class={styles.dosSep} aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    class="mono"
+                    title={`Per-player-count point targets (2P–6P) over ${opt().range[0]}–${opt().range[1]} pts`}
+                  >
+                    {props.targetOverrideSummary
+                      ? `Custom T ${formatTargetVector(props.targetOverrideSummary.activeTargets)}`
+                      : `T* ${formatTargetVector(opt().optimal)}`}
+                    <Show when={!props.targetOverrideSummary && opt().atBounds.some(Boolean)}>
+                      {' '}
+                      <Badge tone="caution">bound</Badge>
+                    </Show>
+                  </span>
+                </>
               )}
             </Show>
-            <Show when={props.record.axes.know_how_override}>{(kh) => <span>KH:{kh()}</span>}</Show>
-          </div>
-
-          <div class={styles.dosPowers}>
-            <Show when={props.record.axes.sanctuary_slot !== 'none'}>
-              <span class={styles.powItem}>
-                <PowerSwatch
-                  color={POWER_HUES[props.record.axes.sanctuary_slot] ?? 'transparent'}
-                />
-                <span>
-                  Sanctuary: {formatAxisValue('sanctuary_slot', props.record.axes.sanctuary_slot)}
-                </span>
-              </span>
-            </Show>
-            <span class={styles.powItem}>
-              <PowerSwatch color={POWER_HUES.luck ?? 'transparent'} />
-              <span>Luck: {formatAxisValue('luck', props.record.axes.luck)}</span>
-            </span>
-            <span class={styles.powItem}>
-              <PowerSwatch color={POWER_HUES.command ?? 'transparent'} />
-              <span>Command: {formatAxisValue('command', props.record.axes.command)}</span>
-            </span>
           </div>
         </div>
 

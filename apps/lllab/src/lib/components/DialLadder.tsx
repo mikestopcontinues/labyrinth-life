@@ -2,7 +2,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import type { DeltaMetricKey, DialLadderRow } from '~/lib/domain/landscape';
 import { classifyConfidence, formatSigned } from '~/lib/domain/landscape';
-import { formatCompactAxisValue } from '~/lib/domain/ruleset';
+import { formatCompactAxisValue, RULE_CATEGORIES } from '~/lib/domain/ruleset';
 import { LowConfMark } from '~/ui';
 import styles from './DialLadder.module.css';
 
@@ -38,6 +38,17 @@ export function DialLadder(props: DialLadderProps) {
       return true;
     }),
   );
+
+  const groupedRows = createMemo(() => {
+    const byAxis = new Map(visibleRows().map((r) => [r.axis, r]));
+    return RULE_CATEGORIES.map((cat) => ({
+      key: cat.key,
+      label: cat.label,
+      rows: cat.axes
+        .map((axis) => byAxis.get(axis))
+        .filter((r): r is DialLadderRow => r !== undefined),
+    })).filter((g) => g.rows.length > 0);
+  });
 
   const extent = createMemo(() => {
     let maxAbs =
@@ -97,193 +108,204 @@ export function DialLadder(props: DialLadderProps) {
         <span class={styles.axisBest}>Best swap</span>
       </div>
 
-      <For each={visibleRows()} keyed={(r) => r.axis}>
-        {(row) => {
-          const activeCount = createMemo(() => row().values.filter((v) => v.observed).length);
-          const missingValues = createMemo(() => row().values.filter((v) => !v.observed));
-          const missingCount = () => missingValues().length;
-          const hasAlternatives = createMemo(() =>
-            row().values.some((v) => !v.isCurrent && v.observed),
-          );
-          const yOffsets = createMemo(() => dodgeOffsets(row().values));
+      <For each={groupedRows()} keyed={(g) => g.key}>
+        {(group) => (
+          <>
+            <div class={`eyebrow ${styles.catHeader}`}>{group().label}</div>
+            <For each={group().rows} keyed={(r) => r.axis}>
+              {(row) => {
+                const activeCount = createMemo(() => row().values.filter((v) => v.observed).length);
+                const missingValues = createMemo(() => row().values.filter((v) => !v.observed));
+                const missingCount = () => missingValues().length;
+                const hasAlternatives = createMemo(() =>
+                  row().values.some((v) => !v.isCurrent && v.observed),
+                );
+                const yOffsets = createMemo(() => dodgeOffsets(row().values));
 
-          const bestDelta = createMemo(() => {
-            const be = row().bestEdge;
-            if (!be) return 0;
-            switch (props.metric) {
-              case 'eb5':
-                return be.dEb5;
-              case 'cqrBgg':
-                return be.dCqrBgg;
-              case 'probBgg750':
-                return be.dProbBgg750;
-              case 'lossPct':
-                return be.dLoss;
-              case 'teachMin':
-                return be.dTeach;
-              case 'jointScore':
-                return be.dJoint;
-              default: {
-                const exhaustive: never = props.metric;
-                return exhaustive;
-              }
-            }
-          });
+                const bestDelta = createMemo(() => {
+                  const be = row().bestEdge;
+                  if (!be) return 0;
+                  switch (props.metric) {
+                    case 'eb5':
+                      return be.dEb5;
+                    case 'cqrBgg':
+                      return be.dCqrBgg;
+                    case 'probBgg750':
+                      return be.dProbBgg750;
+                    case 'lossPct':
+                      return be.dLoss;
+                    case 'teachMin':
+                      return be.dTeach;
+                    case 'jointScore':
+                      return be.dJoint;
+                    default: {
+                      const exhaustive: never = props.metric;
+                      return exhaustive;
+                    }
+                  }
+                });
 
-          return (
-            <div class={cx(styles.ladderRow, !hasAlternatives() && styles.isSparse)}>
-              <div class={styles.rowLabel}>
-                <span>{row().shortLabel}</span>
-                <Show when={missingCount() > 0}>
-                  <span
-                    class={`${styles.sparseCount} mono`}
-                    title={`${missingCount()} untested options`}
-                  >
-                    {activeCount()}/{row().values.length}
-                  </span>
-                </Show>
-              </div>
+                return (
+                  <div class={cx(styles.ladderRow, !hasAlternatives() && styles.isSparse)}>
+                    <div class={styles.rowLabel}>
+                      <span>{row().shortLabel}</span>
+                      <Show when={missingCount() > 0}>
+                        <span
+                          class={`${styles.sparseCount} mono`}
+                          title={`${missingCount()} untested options`}
+                        >
+                          {activeCount()}/{row().values.length}
+                        </span>
+                      </Show>
+                    </div>
 
-              <div class={`${styles.rowCur} mono`}>
-                {formatCompactAxisValue(row().axis, row().currentValue)}
-              </div>
+                    <div class={`${styles.rowCur} mono`}>
+                      {formatCompactAxisValue(row().axis, row().currentValue)}
+                    </div>
 
-              <div class={styles.rowTrack}>
-                <div class={styles.zeroLine} />
+                    <div class={styles.rowTrack}>
+                      <div class={styles.zeroLine} />
 
-                <Show when={missingCount() > 0}>
-                  <span
-                    class={styles.unsimTicks}
-                    aria-label={`${missingCount()} unsimulated values`}
-                  >
-                    <For each={missingValues()} keyed={(mv) => mv.value}>
-                      {(mv) => (
-                        <i
-                          class={styles.emptyTick}
-                          title={`Not tested: ${row().label} → ${formatCompactAxisValue(row().axis, mv().value)}`}
-                        />
-                      )}
-                    </For>
-                  </span>
-                </Show>
+                      <Show when={missingCount() > 0}>
+                        <span
+                          class={styles.unsimTicks}
+                          aria-label={`${missingCount()} unsimulated values`}
+                        >
+                          <For each={missingValues()} keyed={(mv) => mv.value}>
+                            {(mv) => (
+                              <i
+                                class={styles.emptyTick}
+                                title={`Not tested: ${row().label} → ${formatCompactAxisValue(row().axis, mv().value)}`}
+                              />
+                            )}
+                          </For>
+                        </span>
+                      </Show>
 
-                <span
-                  class={`${styles.dot} ${styles.dotOrigin}`}
-                  style={{ left: '50%' }}
-                  title={`Current: ${row().label} = ${row().currentValue}`}
-                />
+                      <span
+                        class={`${styles.dot} ${styles.dotOrigin}`}
+                        style={{ left: '50%' }}
+                        title={`Current: ${row().label} = ${row().currentValue}`}
+                      />
 
-                <For each={row().values} keyed={(v) => v.value}>
-                  {(item) => {
-                    const visibleItem = () => {
-                      const cur = item();
-                      return !cur.isCurrent && cur.observed && cur.record && cur.delta !== null
-                        ? cur
-                        : null;
-                    };
-                    return (
-                      <Show when={visibleItem()}>
-                        {(it) => {
-                          const delta = () => it().delta!;
-                          const rec = () => it().record!;
-                          const pos = () => isPositiveDelta(delta());
-                          const good = () => Math.abs(delta()) > 0.001 && pos();
-                          const bad = () => Math.abs(delta()) > 0.001 && !pos();
-                          const isEstimated = () => it().confidence === 'estimated';
-                          const isLow = () => it().confidence === 'low';
-                          const isLowConf = () => isEstimated() || isLow();
-                          const op = () => (isLowConf() ? 0.95 : rec().ai.avgN >= 120 ? 1 : 0.85);
-                          const isGhost = () => !rec().coherent || !rec().okAll;
-                          const isBest = () => row().bestEdge?.toValue === it().value;
-                          const confNote = () =>
-                            isEstimated()
-                              ? 'low confidence · predicted (0 games)'
-                              : isLow()
-                                ? `low confidence · ${rec().ai.avgN} games`
-                                : `${rec().ai.avgN} games`;
+                      <For each={row().values} keyed={(v) => v.value}>
+                        {(item) => {
+                          const visibleItem = () => {
+                            const cur = item();
+                            return !cur.isCurrent &&
+                              cur.observed &&
+                              cur.record &&
+                              cur.delta !== null
+                              ? cur
+                              : null;
+                          };
+                          return (
+                            <Show when={visibleItem()}>
+                              {(it) => {
+                                const delta = () => it().delta!;
+                                const rec = () => it().record!;
+                                const pos = () => isPositiveDelta(delta());
+                                const good = () => Math.abs(delta()) > 0.001 && pos();
+                                const bad = () => Math.abs(delta()) > 0.001 && !pos();
+                                const isEstimated = () => it().confidence === 'estimated';
+                                const isLow = () => it().confidence === 'low';
+                                const isLowConf = () => isEstimated() || isLow();
+                                const op = () =>
+                                  isLowConf() ? 0.95 : rec().ai.avgN >= 120 ? 1 : 0.85;
+                                const isGhost = () => !rec().coherent || !rec().okAll;
+                                const isBest = () => row().bestEdge?.toValue === it().value;
+                                const confNote = () =>
+                                  isEstimated()
+                                    ? 'low confidence · predicted (0 games)'
+                                    : isLow()
+                                      ? `low confidence · ${rec().ai.avgN} games`
+                                      : `${rec().ai.avgN} games`;
+                                return (
+                                  <button
+                                    type="button"
+                                    class={cx(
+                                      styles.dot,
+                                      styles.dotBtn,
+                                      !isLowConf() && good() && styles.isGood,
+                                      !isLowConf() && bad() && styles.isBad,
+                                      isLowConf() && styles.isLowConf,
+                                      isGhost() && styles.isGhost,
+                                      isBest() && styles.isBest,
+                                    )}
+                                    style={{
+                                      left: `${xPct(delta())}%`,
+                                      top: `calc(50% + ${yOffsets().get(it().value) ?? 0}px)`,
+                                      opacity: op(),
+                                    }}
+                                    title={`${row().label} → ${formatCompactAxisValue(row().axis, it().value)} (${formatSigned(delta(), decimals())}, ${confNote()}${isGhost() ? ', filtered out' : ''})`}
+                                    onClick={() => props.onSelect(rec().key)}
+                                    onMouseEnter={() => props.onHover?.(rec().key)}
+                                    onMouseLeave={() => props.onHover?.(null)}
+                                  >
+                                    <span class={styles.srOnly}>
+                                      Set {row().label} to {it().value}
+                                    </span>
+                                  </button>
+                                );
+                              }}
+                            </Show>
+                          );
+                        }}
+                      </For>
+                    </div>
+
+                    <div class={styles.rowBest}>
+                      <Show
+                        when={row().bestEdge}
+                        fallback={<span class={`mono ${styles.mutedDash}`}>—</span>}
+                      >
+                        {(be) => {
+                          const conf = () => classifyConfidence(be().target);
                           return (
                             <button
                               type="button"
-                              class={cx(
-                                styles.dot,
-                                styles.dotBtn,
-                                !isLowConf() && good() && styles.isGood,
-                                !isLowConf() && bad() && styles.isBad,
-                                isLowConf() && styles.isLowConf,
-                                isGhost() && styles.isGhost,
-                                isBest() && styles.isBest,
-                              )}
-                              style={{
-                                left: `${xPct(delta())}%`,
-                                top: `calc(50% + ${yOffsets().get(it().value) ?? 0}px)`,
-                                opacity: op(),
-                              }}
-                              title={`${row().label} → ${formatCompactAxisValue(row().axis, it().value)} (${formatSigned(delta(), decimals())}, ${confNote()}${isGhost() ? ', filtered out' : ''})`}
-                              onClick={() => props.onSelect(rec().key)}
-                              onMouseEnter={() => props.onHover?.(rec().key)}
-                              onMouseLeave={() => props.onHover?.(null)}
+                              class={styles.bestLink}
+                              title={
+                                conf() === 'estimated'
+                                  ? 'Low confidence — predicted from similar rulesets (0 games tested yet)'
+                                  : conf() === 'low'
+                                    ? `Low confidence — only ${be().target.ai.avgN} games tested so far`
+                                    : undefined
+                              }
+                              onClick={() => props.onSelect(be().target.key)}
                             >
-                              <span class={styles.srOnly}>
-                                Set {row().label} to {it().value}
+                              <span class={styles.bestVal}>
+                                {formatCompactAxisValue(row().axis, be().toValue)}
+                              </span>
+                              <span class={styles.bestNumWrap}>
+                                <Show when={conf() !== 'confident'}>
+                                  <LowConfMark />
+                                </Show>
+                                <span
+                                  class={cx(
+                                    'mono',
+                                    isPositiveDelta(bestDelta()) &&
+                                      Math.abs(bestDelta()) > 0.001 &&
+                                      'delta-pos',
+                                    !isPositiveDelta(bestDelta()) &&
+                                      Math.abs(bestDelta()) > 0.001 &&
+                                      'delta-neg',
+                                  )}
+                                >
+                                  {formatSigned(bestDelta(), decimals())}
+                                </span>
                               </span>
                             </button>
                           );
                         }}
                       </Show>
-                    );
-                  }}
-                </For>
-              </div>
-
-              <div class={styles.rowBest}>
-                <Show
-                  when={row().bestEdge}
-                  fallback={<span class={`mono ${styles.mutedDash}`}>—</span>}
-                >
-                  {(be) => {
-                    const conf = () => classifyConfidence(be().target);
-                    return (
-                      <button
-                        type="button"
-                        class={styles.bestLink}
-                        title={
-                          conf() === 'estimated'
-                            ? 'Low confidence — predicted from similar rulesets (0 games tested yet)'
-                            : conf() === 'low'
-                              ? `Low confidence — only ${be().target.ai.avgN} games tested so far`
-                              : undefined
-                        }
-                        onClick={() => props.onSelect(be().target.key)}
-                      >
-                        <span class={styles.bestVal}>
-                          {formatCompactAxisValue(row().axis, be().toValue)}
-                        </span>
-                        <span class={styles.bestNumWrap}>
-                          <Show when={conf() !== 'confident'}>
-                            <LowConfMark />
-                          </Show>
-                          <span
-                            class={cx(
-                              'mono',
-                              isPositiveDelta(bestDelta()) &&
-                                Math.abs(bestDelta()) > 0.001 &&
-                                'delta-pos',
-                              !isPositiveDelta(bestDelta()) &&
-                                Math.abs(bestDelta()) > 0.001 &&
-                                'delta-neg',
-                            )}
-                          >
-                            {formatSigned(bestDelta(), decimals())}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  }}
-                </Show>
-              </div>
-            </div>
-          );
-        }}
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </>
+        )}
       </For>
     </div>
   );

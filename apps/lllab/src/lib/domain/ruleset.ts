@@ -27,11 +27,13 @@ export const PLAYER_COUNT_COLORS: Record<number, string> = {
   6: 'var(--pcount-6)',
 };
 
+export type RuleCategoryKey = 'turn' | 'hazards' | 'void' | 'powers' | 'endgame';
+
 export interface AxisDescriptor {
   readonly key: EditableAxisKey;
   readonly label: string;
   readonly shortLabel: string;
-  readonly group: 'structure' | 'hazards' | 'powers' | 'pacing';
+  readonly group: RuleCategoryKey;
   readonly description: string;
   readonly powerSwatch?: (value: string) => string | null;
 }
@@ -41,96 +43,120 @@ export type EditableAxisKey =
   | 'turn_order'
   | 'move_steps'
   | 'power_use'
+  | 'fresh_hex'
   | 'hazards'
+  | 'hazard_move'
   | 'void_rule'
   | 'goal_swap'
-  | 'fresh_hex'
-  | 'hazard_move'
   | 'luck'
+  | 'command'
   | 'sanctuary_slot'
   | 'sanctuary_mode'
-  | 'command'
   | 'know_how_override'
   | 'deck_exhaustion'
   | 'target_offset';
+
+export const RULE_CATEGORIES: readonly {
+  readonly key: RuleCategoryKey;
+  readonly label: string;
+  readonly axes: readonly EditableAxisKey[];
+}[] = [
+  { key: 'turn', label: 'Board & Turn', axes: ['board', 'turn_order', 'power_use', 'fresh_hex'] },
+  { key: 'hazards', label: 'Hazards', axes: ['hazards', 'hazard_move'] },
+  { key: 'void', label: 'Void', axes: ['void_rule', 'goal_swap'] },
+  {
+    key: 'powers',
+    label: 'Powers',
+    axes: ['luck', 'command', 'sanctuary_slot', 'sanctuary_mode', 'know_how_override'],
+  },
+  { key: 'endgame', label: 'Endgame', axes: ['deck_exhaustion', 'target_offset'] },
+];
 
 export const EDITABLE_AXES: readonly AxisDescriptor[] = [
   {
     key: 'board',
     label: 'Board',
     shortLabel: 'Board',
-    group: 'structure',
+    group: 'turn',
     description: 'Open unbounded table vs. 37-hex Play Mat with 18 or 9 rim U-turn loops.',
   },
   {
     key: 'turn_order',
     label: 'Turn order',
     shortLabel: 'Turn',
-    group: 'structure',
+    group: 'turn',
     description: 'Whether players pick phase order each turn or follow a fixed sequence.',
-  },
-  {
-    key: 'move_steps',
-    label: 'Move steps',
-    shortLabel: 'Steps',
-    group: 'structure',
-    description: 'Base steps per Move action (and Gusto move steps): fixed at 5.',
   },
   {
     key: 'power_use',
     label: 'Power activation',
     shortLabel: 'Power',
-    group: 'structure',
+    group: 'turn',
     description: 'Whether activating a power each turn is mandatory or optional (may decline).',
+  },
+  {
+    key: 'fresh_hex',
+    label: 'Fresh-hex scoring',
+    shortLabel: 'Fresh hex',
+    group: 'turn',
+    description:
+      'Whether each hex can score repeatedly, once per turn, or excluding your turn-start tile.',
+  },
+  {
+    key: 'move_steps',
+    label: 'Move steps',
+    shortLabel: 'Steps',
+    group: 'turn',
+    description: 'Base steps per Move action (and Gusto move steps): fixed at 5.',
   },
   {
     key: 'hazards',
     label: 'Hazard penalties',
     shortLabel: 'Hazards',
     group: 'hazards',
-    description: 'Which hazards cost −1 point: symbol mismatch, dead-end wall, and/or Void.',
+    description: 'Which hazards cost −1 point: Mismatch, Walls, and/or Void.',
+  },
+  {
+    key: 'hazard_move',
+    label: 'Hazard movement',
+    shortLabel: 'Movement',
+    group: 'hazards',
+    description: 'Stop on hazard, bounce walls and stop in Void, or bounce both.',
   },
   {
     key: 'void_rule',
     label: 'Void goal rule',
     shortLabel: 'Void',
-    group: 'hazards',
+    group: 'void',
     description: 'Forced goal replacement vs. optional swap when landing in a Void.',
   },
   {
     key: 'goal_swap',
-    label: 'Void goal draw',
+    label: 'Void goal swap',
     shortLabel: 'Goal swap',
-    group: 'hazards',
+    group: 'void',
     description:
       'Under optional goal swap: blind top card, draw 2 pick 1, or Crossroads (pick 1 of 3).',
   },
   {
-    key: 'fresh_hex',
-    label: 'Fresh-hex scoring',
-    shortLabel: 'Fresh hex',
-    group: 'hazards',
-    description:
-      'Whether each hex can score repeatedly, once per turn, or excluding your turn-start tile.',
-  },
-  {
-    key: 'hazard_move',
-    label: 'Hazard movement',
-    shortLabel: 'Bounce',
-    group: 'hazards',
-    description: 'Stop on hazard, ricochet off all hazards, or bounce walls and stop on Void.',
-  },
-  {
     key: 'luck',
-    label: 'Luck rework',
+    label: 'Luck',
     shortLabel: 'Luck',
     group: 'powers',
     description: 'Card draw & 3-card trim rule for the Luck power.',
     powerSwatch: () => POWER_HUES.luck ?? null,
   },
   {
+    key: 'command',
+    label: 'Command',
+    shortLabel: 'Command',
+    group: 'powers',
+    description: 'Who picks forks and max movement steps when pushing with Command.',
+    powerSwatch: () => POWER_HUES.command ?? null,
+  },
+  {
     key: 'sanctuary_slot',
-    label: 'Sanctuary slot',
+    label: 'Sanctuary',
     shortLabel: 'Sanctuary',
     group: 'powers',
     description: 'Which power slot Sanctuary replaces (or none).',
@@ -141,20 +167,11 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
     label: 'Sanctuary scope',
     shortLabel: 'Scope',
     group: 'powers',
-    description:
-      'What Sanctuary protects: perimeter only, self only, self + perimeter, or perimeter + players.',
-  },
-  {
-    key: 'command',
-    label: 'Command rule',
-    shortLabel: 'Command',
-    group: 'powers',
-    description: 'Who picks forks and max movement steps when pushing with Command.',
-    powerSwatch: () => POWER_HUES.command ?? null,
+    description: 'What Sanctuary protects: Self, Ring, and/or Pawns.',
   },
   {
     key: 'know_how_override',
-    label: 'Know-How rule',
+    label: 'Know-How',
     shortLabel: 'Know-How',
     group: 'powers',
     description: 'Standard remove-and-draw vs. strict remove-only variant.',
@@ -162,17 +179,17 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
   },
   {
     key: 'deck_exhaustion',
-    label: 'Empty deck rule',
-    shortLabel: 'Endgame',
-    group: 'pacing',
+    label: 'Empty deck',
+    shortLabel: 'Empty deck',
+    group: 'endgame',
     description: 'Reshuffle discard pile vs. Sudden Death once the 120-card deck runs dry.',
   },
   {
     key: 'target_offset',
-    label: 'Target score',
-    shortLabel: 'Target',
-    group: 'pacing',
-    description: 'Point target curve by player count (e.g., 24/20/18/16/15 across 2P–6P).',
+    label: 'Point targets',
+    shortLabel: 'Targets',
+    group: 'endgame',
+    description: 'Point target curve by player count (2P–6P).',
   },
 ];
 
@@ -219,8 +236,8 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     '5': '5 steps',
   },
   power_use: {
-    mandatory: 'Mandatory',
-    optional: 'Optional',
+    mandatory: 'Mandatory power',
+    optional: 'Optional power',
   },
   hazards: {
     'physical-only': `${HAZARD_PENALTY_DISPLAY['physical-only']!.label} (${HAZARD_PENALTY_DISPLAY['physical-only']!.vector})`,
@@ -238,7 +255,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     crossroads3: 'Crossroads (3)',
   },
   fresh_hex: {
-    off: 'Off',
+    off: 'Re-score hexes',
     'once-per-turn': 'Once / turn',
     'exclude-turn-start': 'Exclude start',
   },
@@ -254,7 +271,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     'top-deck-power': 'Top-deck power',
   },
   sanctuary_slot: {
-    none: 'None',
+    none: 'No Sanctuary',
     'know-how': 'Know-How',
     deviance: 'Deviance',
   },
@@ -421,36 +438,76 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
   return VALUE_LABELS[key]?.[raw] ?? raw;
 }
 
-export function formatRulesetRowLabel(axes: ConfigAxes): string {
-  const parts: string[] = [
-    formatCompactAxisValue('board', axes.board),
-    formatAxisValue('turn_order', axes.turn_order),
-    formatCompactAxisValue('hazards', axes.hazards),
-    formatAxisValue('void_rule', axes.void_rule),
-    HAZARD_MOVE_DISPLAY[axes.hazard_move]?.label ?? axes.hazard_move,
-    formatAxisValue('luck', axes.luck),
-    formatAxisValue('command', axes.command),
+export interface RulesetDisplayToken {
+  readonly text: string;
+  readonly swatch?: string;
+}
+
+export interface RulesetDisplayLines {
+  readonly turn: readonly RulesetDisplayToken[];
+  readonly hazardsVoid: readonly RulesetDisplayToken[];
+  readonly powersEndgame: readonly RulesetDisplayToken[];
+}
+
+export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
+  const turn: RulesetDisplayToken[] = [
+    { text: formatCompactAxisValue('board', axes.board) },
+    { text: formatAxisValue('turn_order', axes.turn_order) },
+    {
+      text: formatAxisValue('power_use', axes.power_use === 'optional' ? 'optional' : 'mandatory'),
+    },
+  ];
+  if (axes.fresh_hex && axes.fresh_hex !== 'off') {
+    turn.push({ text: formatAxisValue('fresh_hex', axes.fresh_hex) });
+  }
+
+  const hazardsVoid: RulesetDisplayToken[] = [
+    { text: formatCompactAxisValue('hazards', axes.hazards) },
+    { text: formatCompactAxisValue('hazard_move', axes.hazard_move) },
+    { text: formatAxisValue('void_rule', axes.void_rule) },
+  ];
+  if (axes.void_rule === 'optional-swap') {
+    hazardsVoid.push({
+      text: formatAxisValue('goal_swap', axes.goal_swap ?? 'blind-top'),
+    });
+  }
+
+  const powersEndgame: RulesetDisplayToken[] = [
+    { text: formatAxisValue('luck', axes.luck), swatch: POWER_HUES.luck },
+    { text: formatAxisValue('command', axes.command), swatch: POWER_HUES.command },
   ];
   if (axes.sanctuary_slot !== 'none') {
     const scope =
       axes.sanctuary_mode && axes.sanctuary_mode !== 'none'
-        ? ` (${SANCTUARY_MODE_DISPLAY[axes.sanctuary_mode] ?? axes.sanctuary_mode})`
+        ? ` · ${SANCTUARY_MODE_DISPLAY[axes.sanctuary_mode] ?? axes.sanctuary_mode}`
         : '';
-    parts.push(`Sanctuary: ${formatAxisValue('sanctuary_slot', axes.sanctuary_slot)}${scope}`);
+    powersEndgame.push({
+      text: `${formatAxisValue('sanctuary_slot', axes.sanctuary_slot)}${scope}`,
+      swatch: POWER_HUES[axes.sanctuary_slot],
+    });
   }
-  if (axes.power_use === 'optional') {
-    parts.push('Optional power');
+  if (
+    axes.sanctuary_slot !== 'know-how' &&
+    axes.know_how_override &&
+    axes.know_how_override !== 'default'
+  ) {
+    powersEndgame.push({
+      text: formatAxisValue('know_how_override', axes.know_how_override),
+      swatch: POWER_HUES['know-how'],
+    });
   }
-  if (axes.fresh_hex && axes.fresh_hex !== 'off') {
-    parts.push(`Fresh hex: ${formatAxisValue('fresh_hex', axes.fresh_hex)}`);
-  }
-  if (axes.void_rule === 'optional-swap' && axes.goal_swap && axes.goal_swap !== 'blind-top') {
-    parts.push(formatAxisValue('goal_swap', axes.goal_swap));
-  }
-  if (axes.deck_exhaustion === 'no-reshuffle-sd') {
-    parts.push('Sudden Death');
-  }
-  return parts.join(' · ');
+  powersEndgame.push({
+    text: formatAxisValue('deck_exhaustion', axes.deck_exhaustion || 'reshuffle'),
+  });
+
+  return { turn, hazardsVoid, powersEndgame };
+}
+
+export function formatRulesetRowLabel(axes: ConfigAxes): string {
+  const lines = formatRulesetLines(axes);
+  return [...lines.turn, ...lines.hazardsVoid, ...lines.powersEndgame]
+    .map((t) => t.text)
+    .join(' · ');
 }
 
 export function isZeroTensionHazard(_hazards: string): boolean {

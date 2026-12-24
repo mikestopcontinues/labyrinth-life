@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
+import { EDITABLE_AXES, formatRulesetLines, RULE_CATEGORIES } from './ruleset';
 import {
   computeBoardWeightSplit,
   computeSweepStats,
@@ -8,6 +9,7 @@ import {
   estimateCoverageTimeline,
   LAZY_SURROGATE_THRESHOLD,
   resolveTargetRange,
+  SWEEP_AXIS_META,
   SWEEP_HAZARD_VALUES,
   SWEEP_PRESETS,
   SweepConfigSchema,
@@ -180,5 +182,52 @@ describe('sweep domain math & schemas', () => {
     });
     expect(parsed.status).toBe('running');
     expect(parsed.activeGridSize).toBe(2160);
+  });
+
+  it('keeps SWEEP_AXIS_META and EDITABLE_AXES strictly aligned with RULE_CATEGORIES order', () => {
+    const canonicalAxes = RULE_CATEGORIES.flatMap((c) => c.axes);
+    const editableWithoutMoveSteps = EDITABLE_AXES.map((a) => a.key).filter(
+      (k) => k !== 'move_steps',
+    );
+    expect(editableWithoutMoveSteps).toEqual(canonicalAxes);
+
+    const sweepAxes = SWEEP_AXIS_META.map((a) => a.key);
+    expect(sweepAxes).toEqual(canonicalAxes.filter((k) => k !== 'target_offset'));
+
+    const lines = formatRulesetLines({
+      board: 'open',
+      turn_order: 'choice',
+      power_use: 'optional',
+      fresh_hex: 'exclude-turn-start',
+      hazards: 'physical-only',
+      hazard_move: 'ricochet-walls-stop-void',
+      void_rule: 'optional-swap',
+      goal_swap: 'crossroads3',
+      luck: 'draw3-keep3',
+      command: 'canon3',
+      sanctuary_slot: 'know-how',
+      sanctuary_mode: 'self-and-perim',
+      know_how_override: '',
+      deck_exhaustion: 'reshuffle',
+      rules_weight: 2.35,
+    });
+    expect(lines.turn.map((t) => t.text)).toEqual([
+      'Open',
+      'Choice',
+      'Optional power',
+      'Exclude start',
+    ]);
+    expect(lines.hazardsVoid.map((t) => t.text)).toEqual([
+      '0 / −1 / −1',
+      'Bounce / Stop',
+      'Optional swap',
+      'Crossroads (3)',
+    ]);
+    expect(lines.powersEndgame.map((t) => t.text)).toEqual([
+      'Draw 3, keep 3',
+      'Free Path (3)',
+      'Know-How · Self & Ring',
+      'Reshuffle',
+    ]);
   });
 });

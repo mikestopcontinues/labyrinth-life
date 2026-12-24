@@ -41,9 +41,10 @@ const AXIS_GROUPS: readonly {
   readonly num: string;
   readonly title: string;
 }[] = [
-  { key: 'structure', num: '#02', title: 'Board & Turn Structure' },
-  { key: 'hazards', num: '#03', title: 'Hazards, Voids & Movement' },
-  { key: 'powers', num: '#04', title: 'Power Variants' },
+  { key: 'turn', num: '#02', title: 'Board & Turn' },
+  { key: 'hazards', num: '#03', title: 'Hazards' },
+  { key: 'void', num: '#04', title: 'Void' },
+  { key: 'powers', num: '#05', title: 'Powers' },
 ];
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
@@ -478,8 +479,8 @@ export default function ProgressPage() {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#05</span>
-          <h2>Pacing &amp; Point Target Search</h2>
+          <span class={`mono ${styles.groupNum}`}>#06</span>
+          <h2>Endgame</h2>
         </div>
 
         <div class={styles.pacingGrid}>
@@ -563,7 +564,7 @@ export default function ProgressPage() {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#06</span>
+          <span class={`mono ${styles.groupNum}`}>#07</span>
           <h2>Sampler &amp; GPU Budget</h2>
         </div>
 

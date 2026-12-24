@@ -10,7 +10,7 @@ import {
   type AudienceLensKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
-import { formatRulesetRowLabel, isZeroTensionHazard } from '~/lib/domain/ruleset';
+import { formatRulesetLines, isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { formatTargetVector } from '~/lib/domain/targetOverrides';
 import { EChart } from './EChart';
@@ -212,10 +212,17 @@ export function ParetoScatter(props: ParetoScatterProps) {
           if (!rec.okAll) flags.push('failed check');
           if (isZeroTensionHazard(rec.axes.hazards)) flags.push('no hazard stakes');
           const tOpt = rec.bayes?.targetOpt;
-          const titleLabel = formatRulesetRowLabel(rec.axes);
+          const lines = formatRulesetLines(rec.axes);
+          const turnLine = lines.turn.map((t) => t.text).join(' · ');
+          const hzLine = lines.hazardsVoid.map((t) => t.text).join(' · ');
+          const powLine = lines.powersEndgame.map((t) => t.text).join(' · ');
           const cqrBgg = rec.audience.cqrBgg ?? rec.audience.coalition;
           return [
-            `<div style="max-width:300px;white-space:normal;font-family:Avenir,sans-serif;font-weight:600;margin-bottom:4px;">${titleLabel}</div>`,
+            `<div style="max-width:320px;white-space:normal;font-family:Avenir,sans-serif;margin-bottom:5px;line-height:1.35;">`,
+            `<div style="font-weight:600;color:#1a1e1d;">${turnLine}</div>`,
+            `<div style="font-size:10.5px;color:#5a605e;">${hzLine}</div>`,
+            `<div style="font-size:10.5px;color:#5a605e;">${powLine}</div>`,
+            `</div>`,
             tOpt
               ? `Targets (2P–6P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',

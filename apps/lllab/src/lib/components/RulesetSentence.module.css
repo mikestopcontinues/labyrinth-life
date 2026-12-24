@@ -7,21 +7,29 @@
   gap: 8px;
 }
 
-.clauseGrid {
-  display: grid;
-  gap: 6px;
+.categoryWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 18px;
 }
 
-.clauseRow {
+.catGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.catLabel {
+  line-height: 1;
+}
+
+.catChips {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.rowTag {
-  width: 66px;
-  flex: none;
+  gap: 5px;
 }
 
 .clauseBtn {
@@ -237,11 +245,5 @@
 @media (max-width: 900px) {
   .sentenceBar {
     position: static;
-  }
-}
-
-@media (max-width: 640px) {
-  .rowTag {
-    width: 100%;
   }
 }

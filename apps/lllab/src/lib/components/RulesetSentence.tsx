@@ -128,9 +128,9 @@ export function RulesetSentence(props: RulesetSentenceProps) {
       <Popover.Root open={open()} onOpenChange={setOpen} placement="bottom-start" gutter={6}>
         <Popover.Trigger
           class={cx(styles.clauseBtn, isOverridden() && styles.clauseBtnOverridden)}
+          aria-label={`Point targets: ${formatTargetVector(activeVec())}`}
           title="Per-player-count point targets (2P–6P) — click to inspect or override independently"
         >
-          <span class={styles.clausePre}>Targets</span>
           <span class="mono">{formatTargetVector(activeVec())}</span>
           <Show when={anyAtBound()}>
             <span
@@ -238,29 +238,26 @@ export function RulesetSentence(props: RulesetSentenceProps) {
     );
   }
 
-  function ClauseEditor(clauseProps: {
-    axis: EditableAxisKey;
-    prefix?: string;
-    compact?: boolean;
-  }) {
+  function ClauseEditor(clauseProps: { axis: EditableAxisKey; compact?: boolean }) {
     const [open, setOpen] = createSignal(false);
     const row = () => rowByAxis().get(clauseProps.axis);
     const val = () => readRecordAxisValue(props.record, clauseProps.axis);
     const descriptor = EDITABLE_AXES.find((a) => a.key === clauseProps.axis);
     const swatch = () => descriptor?.powerSwatch?.(val()) ?? null;
+    const displayText = () =>
+      clauseProps.compact
+        ? formatCompactAxisValue(clauseProps.axis, val())
+        : formatAxisValue(clauseProps.axis, val());
 
     return (
       <Popover.Root open={open()} onOpenChange={setOpen} placement="bottom-start" gutter={6}>
-        <Popover.Trigger class={styles.clauseBtn} title={descriptor?.description}>
-          <Show when={clauseProps.prefix}>
-            {(pre) => <span class={styles.clausePre}>{pre()}</span>}
-          </Show>
+        <Popover.Trigger
+          class={styles.clauseBtn}
+          aria-label={`${descriptor?.label ?? clauseProps.axis}: ${displayText()}`}
+          title={`${descriptor?.label ?? clauseProps.axis} — ${descriptor?.description ?? ''}`}
+        >
           <Show when={swatch()}>{(sw) => <PowerSwatch color={sw()} />}</Show>
-          <span>
-            {clauseProps.compact
-              ? formatCompactAxisValue(clauseProps.axis, val())
-              : formatAxisValue(clauseProps.axis, val())}
-          </span>
+          <span>{displayText()}</span>
           <ChevronDown size={11} strokeWidth={1.9} />
         </Popover.Trigger>
         <Popover.Portal>
@@ -354,32 +351,61 @@ export function RulesetSentence(props: RulesetSentenceProps) {
 
   return (
     <Plate class={styles.sentenceBar} aria-label="Active ruleset controls">
-      <div class={styles.clauseGrid}>
-        <div class={styles.clauseRow}>
-          <span class={`eyebrow ${styles.rowTag}`}>Structure</span>
-          <ClauseEditor axis="board" prefix="Board" />
-          <ClauseEditor axis="turn_order" prefix="Turn" />
-          <ClauseEditor axis="power_use" prefix="Power" compact />
-          <ClauseEditor axis="hazards" prefix="Hazards" compact />
-          <ClauseEditor axis="void_rule" prefix="Void" />
-          <ClauseEditor axis="goal_swap" prefix="Swap" compact />
-          <ClauseEditor axis="fresh_hex" prefix="Fresh hex" compact />
-          <ClauseEditor axis="hazard_move" prefix="Hit" />
+      <div class={styles.categoryWrap}>
+        <div class={styles.catGroup}>
+          <span class={`eyebrow ${styles.catLabel}`}>Board &amp; Turn</span>
+          <div class={styles.catChips}>
+            <ClauseEditor axis="board" />
+            <ClauseEditor axis="turn_order" />
+            <ClauseEditor axis="power_use" />
+            <ClauseEditor axis="fresh_hex" />
+          </div>
         </div>
-        <div class={styles.clauseRow}>
-          <span class={`eyebrow ${styles.rowTag}`}>Powers</span>
-          <ClauseEditor axis="luck" prefix="Luck" />
-          <ClauseEditor axis="sanctuary_slot" prefix="Sanctuary" />
-          <ClauseEditor axis="sanctuary_mode" prefix="Scope" />
-          <ClauseEditor axis="command" prefix="Command" />
-          <ClauseEditor axis="know_how_override" prefix="Know-How" />
-          <ClauseEditor axis="deck_exhaustion" prefix="Deck" />
-          <Show
-            when={decoupledTargets()}
-            fallback={<ClauseEditor axis="target_offset" prefix="Target" compact />}
-          >
-            <TargetChipEditor />
-          </Show>
+
+        <div class={styles.catGroup}>
+          <span class={`eyebrow ${styles.catLabel}`}>Hazards</span>
+          <div class={styles.catChips}>
+            <ClauseEditor axis="hazards" compact />
+            <ClauseEditor axis="hazard_move" compact />
+          </div>
+        </div>
+
+        <div class={styles.catGroup}>
+          <span class={`eyebrow ${styles.catLabel}`}>Void</span>
+          <div class={styles.catChips}>
+            <ClauseEditor axis="void_rule" />
+            <Show when={props.record.axes.void_rule === 'optional-swap'}>
+              <ClauseEditor axis="goal_swap" />
+            </Show>
+          </div>
+        </div>
+
+        <div class={styles.catGroup}>
+          <span class={`eyebrow ${styles.catLabel}`}>Powers</span>
+          <div class={styles.catChips}>
+            <ClauseEditor axis="luck" />
+            <ClauseEditor axis="command" />
+            <ClauseEditor axis="sanctuary_slot" />
+            <Show when={props.record.axes.sanctuary_slot !== 'none'}>
+              <ClauseEditor axis="sanctuary_mode" />
+            </Show>
+            <Show when={props.record.axes.sanctuary_slot !== 'know-how'}>
+              <ClauseEditor axis="know_how_override" />
+            </Show>
+          </div>
+        </div>
+
+        <div class={styles.catGroup}>
+          <span class={`eyebrow ${styles.catLabel}`}>Endgame</span>
+          <div class={styles.catChips}>
+            <ClauseEditor axis="deck_exhaustion" />
+            <Show
+              when={decoupledTargets()}
+              fallback={<ClauseEditor axis="target_offset" compact />}
+            >
+              <TargetChipEditor />
+            </Show>
+          </div>
         </div>
       </div>
 
