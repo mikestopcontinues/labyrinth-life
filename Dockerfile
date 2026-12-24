@@ -7,6 +7,7 @@ WORKDIR /build
 RUN npm install -g --no-audit --no-fund pnpm@11
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.json vite.config.ts ./
+COPY packages/audience/package.json packages/audience/
 COPY packages/engine/package.json packages/engine/
 COPY packages/ui/package.json packages/ui/
 COPY apps/playtest/package.json apps/playtest/
@@ -20,7 +21,7 @@ COPY packages/ui/ packages/ui/
 COPY apps/playtest/ apps/playtest/
 
 RUN pnpm --filter @labyrinth-life/playtest build \
- && rm -rf node_modules packages/engine/node_modules packages/ui/node_modules apps/playtest/node_modules apps/lllab/node_modules \
+ && rm -rf node_modules packages/audience/node_modules packages/engine/node_modules packages/ui/node_modules apps/playtest/node_modules apps/lllab/node_modules \
  && pnpm_config_node_linker=hoisted pnpm install --prod --frozen-lockfile --ignore-scripts
 
 
@@ -28,14 +29,16 @@ FROM node:26-trixie-slim AS runtime
 
 ENV NODE_ENV=production \
     TZ=America/Chicago \
+    HOME=/tmp \
+    TMPDIR=/tmp \
     PLAYTEST_HOST=0.0.0.0 \
     PLAYTEST_API_PORT=4175 \
     PLAYTEST_STATIC_DIR=/app/apps/playtest/dist \
     DB_URL=file:/data/decks.db
 
-# Match Cosmo's butler service account (UID/GID 2000:2000, D42)
+# Match Cosmo's butler service account (UID/GID 2000:2000, D42) with /tmp home for read_only + tmpfs
 RUN groupadd -g 2000 butler \
- && useradd -u 2000 -g 2000 -m -d /tmp/butler -s /usr/sbin/nologin butler \
+ && useradd -u 2000 -g 2000 -M -d /tmp -s /usr/sbin/nologin butler \
  && mkdir -p /data \
  && chown 2000:2000 /data
 
