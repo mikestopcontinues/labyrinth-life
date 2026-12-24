@@ -15,14 +15,14 @@ import {
   hasFull5PlayerCounts,
   jointScoreValue,
 } from './landscape';
-import type { JointRecord } from './schemas';
+import type { ConfigAxes, JointRecord } from './schemas';
 
 function makeRecord(overrides: {
   key: string;
-  board?: string;
-  hazards?: string;
-  void_rule?: string;
-  hazard_move?: string;
+  board?: ConfigAxes['board'];
+  hazards?: ConfigAxes['hazards'];
+  void_rule?: ConfigAxes['void_rule'];
+  hazard_move?: ConfigAxes['hazard_move'];
   eb246: number;
   raw?: number;
   avgN?: number;

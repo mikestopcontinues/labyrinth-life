@@ -1657,14 +1657,16 @@ pub fn evaluate_round_suite(
     v11_dev_6p.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
 
     // Run ALL 13–14 round-eval matches concurrently in ONE Multi-Model Native Metal FP16 pass!
+    let games_2p = games_per_match.max(2).div_ceil(2) * 2;
     let games_4p = games_per_match.div_ceil(4) * 4;
     let games_5p = games_per_match.max(15).div_ceil(5) * 5;
     let ood_games = (games_per_match * 3 / 4).max(12).div_ceil(12) * 12;
+    let ood_games_5p = (games_per_match * 3 / 4).max(15).div_ceil(5) * 5;
 
     let match_defs: Vec<EvalMatchDef> = vec![
-        (0, "eval-2e", vec![az, easy], 7, canon.clone(), games_per_match),
-        (1, "eval-2m", vec![az, med], 7, canon.clone(), games_per_match),
-        (2, "eval-2h", vec![az, hard], 7, canon.clone(), games_per_match),
+        (0, "eval-2e", vec![az, easy], 7, canon.clone(), games_2p),
+        (1, "eval-2m", vec![az, med], 7, canon.clone(), games_2p),
+        (2, "eval-2h", vec![az, hard], 7, canon.clone(), games_2p),
         (3, "eval-4m", vec![az, med, med, med], 7, canon.clone(), games_4p),
         (4, "eval-4h", vec![az, hard, hard, hard], 7, canon.clone(), games_4p),
         (5, "eval-5h", vec![az, hard, hard, hard, hard], 7, canon, games_5p),
@@ -1673,7 +1675,7 @@ pub fn evaluate_round_suite(
         (8, "v11-pm9-3p", vec![az, hard, hard], 22, v11_pm9_3p, ood_games),
         (9, "v11-mm-mf-4p", vec![az, hard, hard, hard], 18, v11_mm_mf_4p, ood_games),
         (10, "v11-pm18-3p", vec![az, hard, hard], 22, v11_pm18_3p, ood_games),
-        (11, "v11-all3-5p", vec![az, hard, hard, hard, hard], 18, v11_all3_5p, ood_games),
+        (11, "v11-all3-5p", vec![az, hard, hard, hard, hard], 18, v11_all3_5p, ood_games_5p),
         (12, "v11-dev-6p", vec![az, hard, hard, hard, hard, hard], 17, v11_dev_6p, ood_games),
     ];
 
@@ -1691,7 +1693,7 @@ pub fn evaluate_round_suite(
         }
     }
     if prev_best.is_some() {
-        for g in 0..games_per_match {
+        for g in 0..games_2p {
             jobs.push(EvalSuiteJob {
                 match_id: 13,
                 label: "eval-prev",

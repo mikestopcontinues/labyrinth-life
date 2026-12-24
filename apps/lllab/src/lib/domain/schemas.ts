@@ -1,26 +1,43 @@
+import {
+  BoardAxisSchema,
+  CommandAxisSchema,
+  DeckExhaustionAxisSchema,
+  FreshHexAxisSchema,
+  GoalSwapAxisSchema,
+  HazardMoveAxisSchema,
+  HazardsAxisSchema,
+  KnowHowOverrideAxisSchema,
+  LuckAxisSchema,
+  MoveStepsAxisSchema,
+  PowerUseAxisSchema,
+  SanctuaryModeAxisSchema,
+  SanctuarySlotAxisSchema,
+  TurnOrderAxisSchema,
+  VoidRuleAxisSchema,
+} from '@labyrinth-life/audience';
 import * as v from 'valibot';
 
 export const DatasetEpochSchema = v.picklist(['v9', 'v7']);
 export type DatasetEpoch = v.InferOutput<typeof DatasetEpochSchema>;
 
 export const AxesSchema = v.object({
-  board: v.string(),
-  turn_order: v.string(),
-  hazards: v.string(),
-  void_rule: v.string(),
-  hazard_move: v.string(),
-  luck: v.string(),
-  sanctuary_slot: v.string(),
-  sanctuary_mode: v.string(),
-  command: v.string(),
+  board: BoardAxisSchema,
+  turn_order: TurnOrderAxisSchema,
+  hazards: HazardsAxisSchema,
+  void_rule: VoidRuleAxisSchema,
+  hazard_move: HazardMoveAxisSchema,
+  luck: LuckAxisSchema,
+  sanctuary_slot: SanctuarySlotAxisSchema,
+  sanctuary_mode: SanctuaryModeAxisSchema,
+  command: CommandAxisSchema,
   rules_weight: v.number(),
-  know_how_override: v.optional(v.string()),
+  know_how_override: v.optional(v.union([KnowHowOverrideAxisSchema, v.literal('')])),
   target_offset: v.optional(v.number()),
-  deck_exhaustion: v.optional(v.string()),
-  move_steps: v.optional(v.string()),
-  power_use: v.optional(v.string()),
-  fresh_hex: v.optional(v.string()),
-  goal_swap: v.optional(v.string()),
+  deck_exhaustion: v.optional(v.union([DeckExhaustionAxisSchema, v.literal('')])),
+  move_steps: v.optional(MoveStepsAxisSchema),
+  power_use: v.optional(PowerUseAxisSchema),
+  fresh_hex: v.optional(FreshHexAxisSchema),
+  goal_swap: v.optional(GoalSwapAxisSchema),
 });
 
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;

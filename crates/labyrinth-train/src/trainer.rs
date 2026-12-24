@@ -245,10 +245,20 @@ pub fn run_training(cfg: &TrainConfig) {
         // Fresh Round 0 initialization (supports both native Burn .bpk and cross-version .laz warm-start)!
         if let Some(ref init_path) = cfg.init_checkpoint {
             if init_path.extension().and_then(|e| e.to_str()) == Some("laz") {
-                println!(
-                    "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving all trained v10 FiLM + action features)...",
-                    init_path.display()
-                );
+                let sibling_bpk = init_path.with_file_name("best.bpk");
+                if sibling_bpk.exists() {
+                    println!(
+                        "Pre-seeding aux heads from sibling {} before overlaying LAZ4 {}...",
+                        sibling_bpk.display(),
+                        init_path.display()
+                    );
+                    model = model.load_file(&sibling_bpk);
+                } else {
+                    println!(
+                        "Warm-starting Round 00 Burn weights directly from LAZ4 {} (preserving all trained FiLM + action features)...",
+                        init_path.display()
+                    );
+                }
                 let bytes = std::fs::read(init_path).expect("read init LAZ checkpoint");
                 let init_fast = FastNet::from_bytes(&bytes).expect("parse init LAZ weights");
                 model = model.load_from_fast_net(&init_fast, &device);
@@ -335,18 +345,20 @@ pub fn run_training(cfg: &TrainConfig) {
         );
 
         println!(
-            "Round 00 (Tabula Rasa baseline) | Eval {:>4.1}s | Canon Elo {:>5.0} (2P E:{:>4.0}% M:{:>4.0}% H:{:>4.0}% | 4P M:{:>4.0}% H:{:>4.0}%) | OOD Elo {:>5.0} (SubA:{:>4.0}% SubB:{:>4.0}% PM:{:>4.0}%) | Combined {:>5.0} [BEST]",
+            "Round 00 (Warm-start baseline) | Eval {:>4.1}s | Canon {:>4.0} (2P H:{:>3.0}% 4P H:{:>3.0}% 5P H:{:>3.0}%) | v11 OOD {:>4.0} (Op2:{:>3.0}% Pos2:{:>3.0}% PM9-3:{:>3.0}% MM4:{:>3.0}% PM18-3:{:>3.0}% A3-5:{:>3.0}% Dev6:{:>3.0}%) | Comb {:>4.0} [BEST]",
             eval_sec,
             r0_eval.canon_elo,
-            r0_eval.canon_2p_vs_easy * 100.0,
-            r0_eval.canon_2p_vs_med * 100.0,
             r0_eval.canon_2p_vs_hard * 100.0,
-            r0_eval.canon_4p_vs_med * 100.0,
             r0_eval.canon_4p_vs_hard * 100.0,
+            r0_eval.canon_5p_vs_hard * 100.0,
             r0_eval.ood_elo,
             r0_eval.ood_sub_a_2p_vs_hard * 100.0,
             r0_eval.ood_sub_b_2p_vs_hard * 100.0,
             r0_eval.ood_playmat_3p_vs_hard * 100.0,
+            r0_eval.ood_sd_4p_vs_med * 100.0,
+            r0_eval.ood_skyscraper_3p_vs_med * 100.0,
+            r0_eval.ood_choice_adj_2p_vs_hard * 100.0,
+            r0_eval.ood_avatar_3p_vs_hard * 100.0,
             r0_eval.combined_elo,
         );
         1
@@ -462,9 +474,9 @@ pub fn run_training(cfg: &TrainConfig) {
             * (0.12 + 0.88 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
 
         let tr_t0 = Instant::now();
-        // Scale optimization steps proportionally to replay buffer size so Round 1 never overfits
-        // a small 1-round buffer, and apply linear LR warmup on Round 1 when warm-starting!
-        let max_steps_for_buf = ((replay.len() / cfg.batch_size.max(1)) * 3 / 4).max(80);
+        // Scale optimization steps proportionally to replay buffer size (~1.25 passes on Round 1)
+        // and apply linear LR warmup on Round 1 when warm-starting!
+        let max_steps_for_buf = ((replay.len() / cfg.batch_size.max(1)) * 5 / 4).max(80);
         let steps_run = if replay.len() >= cfg.batch_size {
             cfg.train_steps_per_round.min(max_steps_for_buf)
         } else {
@@ -505,7 +517,7 @@ pub fn run_training(cfg: &TrainConfig) {
             std::fs::write(&gen1_laz, &round_laz_bytes).expect("write gen1.laz");
             println!("  >>> Exported Staged Gen-1 model -> {}", gen1_laz.display());
         }
-        let (norm_ent, max_p, v_spread) = measure_network_health(&new_fast);
+        let (norm_ent, _max_p, v_spread) = measure_network_health(&new_fast);
         let prev_best_net = if best_bpk.exists() {
             Some(load_fast_net_from_checkpoint(&best_bpk))
         } else {
@@ -562,40 +574,38 @@ pub fn run_training(cfg: &TrainConfig) {
             .vs_prev_best_2p.map_or_else(|| "  -- ".to_string(), |w| format!("{:>4.0}%", w * 100.0));
 
         println!(
-            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {} pol, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s (v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} maxP:{:.2} |V|:{:.2}) | \
-             Eval {:>4.1}s | Canon {:>4.0} (2P E:{:>3.0}% M:{:>3.0}% H:{:>3.0}% Prev:{}) | \
-             OOD {:>4.0} (SubA:{:>3.0}% SubB:{:>3.0}% PM:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}, plat {}/{}) | tot {:>5.0}s{}",
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s ({}st v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} |V|:{:.2}) | \
+             Eval {:>4.1}s | Canon {:>4.0} (Prev:{}) | \
+             v11 OOD {:>4.0} (Op2:{:>3.0}% Pos2:{:>3.0}% PM9:{:>3.0}% MM4:{:>3.0}% PM18:{:>3.0}% A3-5:{:>3.0}% Dev6:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}) | tot {:>5.0}s{}",
             round,
             target_end_round,
             sp_sec,
             sp.completed,
             new_samples,
-            sp.full_policy_samples,
             sp.avg_turns,
             val_v_loss,
             val_brier,
             gpu_sec,
+            steps_run,
             avg_vl,
             avg_pl,
             avg_al,
             lr,
             norm_ent,
-            max_p,
             v_spread,
             eval_sec,
             eval.canon_elo,
-            eval.canon_2p_vs_easy * 100.0,
-            eval.canon_2p_vs_med * 100.0,
-            eval.canon_2p_vs_hard * 100.0,
             prev_str,
             eval.ood_elo,
             eval.ood_sub_a_2p_vs_hard * 100.0,
             eval.ood_sub_b_2p_vs_hard * 100.0,
             eval.ood_playmat_3p_vs_hard * 100.0,
+            eval.ood_sd_4p_vs_med * 100.0,
+            eval.ood_skyscraper_3p_vs_med * 100.0,
+            eval.ood_choice_adj_2p_vs_hard * 100.0,
+            eval.ood_avatar_3p_vs_hard * 100.0,
             eval.combined_elo,
             elo_gain,
-            tr_state.plateau_streak,
-            cfg.plateau_patience,
             total_t0.elapsed().as_secs_f32(),
             best_tag,
         );

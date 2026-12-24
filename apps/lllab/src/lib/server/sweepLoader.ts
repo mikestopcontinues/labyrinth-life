@@ -1,4 +1,5 @@
 import 'server-only';
+import { existsSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as v from 'valibot';
@@ -30,6 +31,12 @@ export async function loadSweepData(): Promise<LoadedSweepData> {
     cfgPath ? readCachedJson(cfgPath, (raw) => v.parse(SweepConfigSchema, raw)) : null,
     statusPath ? readCachedJson(statusPath, (raw) => v.parse(SweepStatusSchema, raw)) : null,
   ]);
+  const rawConfigFileExists = cfgPath !== null && existsSync(cfgPath);
+  if (rawConfigFileExists && cfgRes === null) {
+    console.error(
+      `[sweepLoader] sweep-config.json exists at ${cfgPath} but failed SweepConfigSchema validation (falling back to DEFAULT_SWEEP_CONFIG).`,
+    );
+  }
 
   return {
     config: cfgRes?.data ?? DEFAULT_SWEEP_CONFIG,

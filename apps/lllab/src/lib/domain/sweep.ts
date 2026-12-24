@@ -107,19 +107,27 @@ export const SweepAxesSchema = v.object({
 
 export type SweepAxes = v.InferOutput<typeof SweepAxesSchema>;
 
-export function resolveSweepMoveSteps(axes: Pick<SweepAxes, 'move_steps'>): readonly string[] {
+export function resolveSweepMoveSteps(
+  axes: Pick<SweepAxes, 'move_steps'>,
+): readonly (typeof SWEEP_MOVE_STEPS_VALUES)[number][] {
   return axes.move_steps && axes.move_steps.length > 0 ? axes.move_steps : ['5'];
 }
 
-export function resolveSweepPowerUse(axes: Pick<SweepAxes, 'power_use'>): readonly string[] {
+export function resolveSweepPowerUse(
+  axes: Pick<SweepAxes, 'power_use'>,
+): readonly (typeof SWEEP_POWER_USE_VALUES)[number][] {
   return axes.power_use && axes.power_use.length > 0 ? axes.power_use : ['mandatory'];
 }
 
-export function resolveSweepFreshHex(axes: Pick<SweepAxes, 'fresh_hex'>): readonly string[] {
+export function resolveSweepFreshHex(
+  axes: Pick<SweepAxes, 'fresh_hex'>,
+): readonly (typeof SWEEP_FRESH_HEX_VALUES)[number][] {
   return axes.fresh_hex && axes.fresh_hex.length > 0 ? axes.fresh_hex : ['off'];
 }
 
-export function resolveSweepGoalSwap(axes: Pick<SweepAxes, 'goal_swap'>): readonly string[] {
+export function resolveSweepGoalSwap(
+  axes: Pick<SweepAxes, 'goal_swap'>,
+): readonly (typeof SWEEP_GOAL_SWAP_VALUES)[number][] {
   return axes.goal_swap && axes.goal_swap.length > 0 ? axes.goal_swap : ['blind-top'];
 }
 
@@ -257,7 +265,7 @@ export const DEFAULT_SWEEP_CONFIG: SweepConfig = {
   sampler: {
     maxCellN: 180,
     frontierAlpha: 0.55,
-    openWeight: 0.52,
+    openWeight: 0.8,
     batchGames: 1900,
   },
 };

@@ -172,13 +172,13 @@ function buildDeterministicV3FixtureModel(): SerializedBggCqrModelV3 {
 }
 
 function makeFixtureRecord(overrides?: {
-  board?: string;
-  hazards?: string;
-  turnOrder?: string;
-  goalSwap?: string;
-  freshHex?: string;
-  moveSteps?: string;
-  powerUse?: string;
+  board?: JointRecord['axes']['board'];
+  hazards?: JointRecord['axes']['hazards'];
+  turnOrder?: JointRecord['axes']['turn_order'];
+  goalSwap?: JointRecord['axes']['goal_swap'];
+  freshHex?: JointRecord['axes']['fresh_hex'];
+  moveSteps?: JointRecord['axes']['move_steps'];
+  powerUse?: JointRecord['axes']['power_use'];
   turns?: number;
   sdPct?: number;
   lossPct?: number;

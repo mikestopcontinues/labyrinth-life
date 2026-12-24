@@ -225,14 +225,12 @@ async function fileExists(fullPath: string | null): Promise<boolean> {
 
 export async function listAvailableEpochs(): Promise<DatasetEpoch[]> {
   const dir = getDataDir();
-  const [hasV9Sqlite, hasV9Json, hasV7] = await Promise.all([
+  const [hasV9Sqlite, hasV9Json] = await Promise.all([
     fileExists(safeResolve(dir, V9_SQLITE_FILENAME)),
     fileExists(safeResolve(dir, V9_JOINT_FILENAME)),
-    fileExists(safeResolve(dir, V7_JOINT_FILENAME)),
   ]);
   const epochs: DatasetEpoch[] = [];
   if (hasV9Sqlite || hasV9Json) epochs.push('v9');
-  if (hasV7) epochs.push('v7');
   return epochs;
 }
 

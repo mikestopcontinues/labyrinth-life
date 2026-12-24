@@ -299,6 +299,14 @@ function parseSummaryRow(row: RawSummaryRow): JointRecord {
   };
 }
 
+function tryParseSummaryRow(row: RawSummaryRow): JointRecord | null {
+  try {
+    return parseSummaryRow(row);
+  } catch {
+    return null;
+  }
+}
+
 function parseDetailJson(key: string, detailJson: string): JointConfigDetail | null {
   try {
     const parsed = v.safeParse(ConfigDetailPayloadSchema, JSON.parse(detailJson));
@@ -565,6 +573,7 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
   // CQR enrichment is applied lazily only to the bounded UI subset (~800 records) and on-demand neighbors.
   const summaryRecords: JointRecord[] = [];
   const liveKeys = new Set<string>();
+  let skippedInvalidRows = 0;
   for (const row of summaryRows) {
     liveKeys.add(row.key);
     const sig = `${row.coherent}|${row.ok_all}|${row.joint_pareto_std}|${row.joint_score}|${row.joint_score_5p}|${row.tags_json}|${row.ai_json}|${row.audience_summary_json}|${row.bayes_json}`;
@@ -573,9 +582,18 @@ export function loadV9SqliteSnapshot(dbPathOverride?: string): LoadedV9SqliteSna
       summaryRecords.push(hit.rec);
       continue;
     }
-    const parsed = parseSummaryRow(row);
+    const parsed = tryParseSummaryRow(row);
+    if (!parsed) {
+      skippedInvalidRows += 1;
+      continue;
+    }
     parsedRowCache.set(row.key, { sig, rec: parsed });
     summaryRecords.push(parsed);
+  }
+  if (skippedInvalidRows > 0) {
+    console.warn(
+      `[v9SqliteLoader] Skipped ${String(skippedInvalidRows)} legacy SQLite rows with pruned/invalid axis values.`,
+    );
   }
   if (parsedRowCache.size > MAX_UI_SUMMARY_RECORDS * 2) {
     for (const k of parsedRowCache.keys()) {
@@ -800,8 +818,9 @@ export function fetchV9SqliteTunerNeighborhood(
   const foundKeys = new Set<string>();
 
   for (const row of rows) {
+    const parsed = tryParseSummaryRow(row);
+    if (!parsed) continue;
     foundKeys.add(row.key);
-    const parsed = parseSummaryRow(row);
     const hasCompleteCqr =
       parsed.audience.cqrBgg !== undefined &&
       parsed.audience.cqr80 !== undefined &&

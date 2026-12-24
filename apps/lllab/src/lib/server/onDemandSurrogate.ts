@@ -1,12 +1,14 @@
 import 'server-only';
-import type {
-  ConfigAxes,
-  JointConfigDetail,
-  JointRecord,
-  PlayerCell,
-  PollEntry,
-  TargetCurvePoint,
-  TargetOpt,
+import { safeParse } from 'valibot';
+import {
+  AxesSchema,
+  type ConfigAxes,
+  type JointConfigDetail,
+  type JointRecord,
+  type PlayerCell,
+  type PollEntry,
+  type TargetCurvePoint,
+  type TargetOpt,
 } from '~/lib/domain/schemas';
 import {
   DEFAULT_TARGET_RANGE,
@@ -715,7 +717,7 @@ export function parseConfigKey(
     (fresh_hex !== 'off' ? 1 : 0) +
     (void_rule === 'optional-swap' && goal_swap !== 'blind-top' ? 1 : 0);
 
-  const axes: ConfigAxes = {
+  const parsedAxes = safeParse(AxesSchema, {
     board,
     turn_order,
     hazards,
@@ -733,7 +735,9 @@ export function parseConfigKey(
     power_use,
     fresh_hex,
     goal_swap,
-  };
+  });
+  if (!parsedAxes.success) return null;
+  const axes: ConfigAxes = parsedAxes.output;
 
   const coherent = !(void_rule === 'optional-swap' && ZERO_PT_VOID_HAZARDS.has(hazards));
 

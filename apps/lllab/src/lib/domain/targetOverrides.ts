@@ -117,13 +117,16 @@ export function serializeTargetsParam(
   return anyDiff ? nums.join(',') : undefined;
 }
 
-export function effectiveKnowHow(slot: string, khOv?: string): string {
+export function effectiveKnowHow(
+  slot: string,
+  khOv?: string,
+): '' | 'remove-only' | 'remove-and-draw' {
   if (slot === 'know-how') return '';
   if (slot === 'deviance') return khOv === 'remove-only' ? 'remove-only' : 'remove-and-draw';
   return khOv === 'remove-and-draw' ? 'remove-and-draw' : 'remove-only';
 }
 
-export function effectiveDeckExhaustion(deck?: string): string {
+export function effectiveDeckExhaustion(deck?: string): 'reshuffle' | 'no-reshuffle-sd' {
   return deck === 'no-reshuffle-sd' ? 'no-reshuffle-sd' : 'reshuffle';
 }
 

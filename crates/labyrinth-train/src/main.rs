@@ -331,13 +331,15 @@ fn main() {
                     r.canon_4p_vs_hard * 100.0,
                 );
                 println!(
-                    "  OOD Elo      : {:>5.0} | 12P-SubA(H) {:>5.1}% | 12P-SubB(H) {:>5.1}% | Playmat3(H) {:>5.1}% | SD4(M) {:>5.1}% | Sky3(M) {:>5.1}%",
+                    "  v11 OOD Elo  : {:>5.0} | Open2P(H) {:>5.1}% | PosSanc2P(H) {:>5.1}% | PM9-3P(H) {:>5.1}% | MM-MF-4P(H) {:>5.1}% | PM18-3P(H) {:>5.1}% | All3-5P(H) {:>5.1}% | Dev-6P(H) {:>5.1}%",
                     r.ood_elo,
                     r.ood_sub_a_2p_vs_hard * 100.0,
                     r.ood_sub_b_2p_vs_hard * 100.0,
                     r.ood_playmat_3p_vs_hard * 100.0,
                     r.ood_sd_4p_vs_med * 100.0,
                     r.ood_skyscraper_3p_vs_med * 100.0,
+                    r.ood_choice_adj_2p_vs_hard * 100.0,
+                    r.ood_avatar_3p_vs_hard * 100.0,
                 );
                 if let Some(wp) = r.vs_prev_best_2p {
                     println!("  vs Previous  : {:>5.1}%", wp * 100.0);
