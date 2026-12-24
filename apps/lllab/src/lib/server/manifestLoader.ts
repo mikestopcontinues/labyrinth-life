@@ -234,10 +234,9 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     ),
     ...pickAudience(TUNER_AUDIENCE_FILES),
   ];
-  const loopsParts = pickRoot(new Set(['loops.json']));
-  const sweepParts = [
+  const progressParts = [
     ...(sqlitePart ? [sqlitePart] : []),
-    ...pickRoot(new Set(['sweep-status.json', 'sweep-config.json'])),
+    ...pickRoot(new Set(['loops.json', 'sweep-status.json', 'sweep-config.json'])),
   ];
   const rolesParts = pickAudience(ROLE_STUDIO_FILES);
   const roleRateParts = pickAudience(ROLE_RATE_FILES);
@@ -251,8 +250,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     overview: overviewParts.join('|') || 'empty',
     frontier: frontierParts.join('|') || 'empty',
     tuner: tunerParts.join('|') || 'empty',
-    loops: loopsParts.join('|') || 'empty',
-    sweep: sweepParts.join('|') || 'empty',
+    progress: progressParts.join('|') || 'empty',
     roles: rolesParts.join('|') || 'empty',
     roleRate: roleRateParts.join('|') || 'empty',
     icons: iconsParts.join('|') || 'empty',

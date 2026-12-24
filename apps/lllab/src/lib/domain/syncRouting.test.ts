@@ -5,8 +5,7 @@ const BASE_FPS: ScreenFingerprints = {
   overview: 'o1',
   frontier: 'f1',
   tuner: 't1',
-  loops: 'l1',
-  sweep: 'sw1',
+  progress: 'p1',
   roles: 'r1',
   roleRate: 'rr1',
   icons: 'i1',
@@ -25,12 +24,8 @@ describe('syncRouting', () => {
       queryKeys: ['lllab:tuner'],
     });
     expect(getRouteSyncTarget('/rules/progress')).toEqual({
-      screen: 'loops',
-      queryKeys: ['lllab:loops'],
-    });
-    expect(getRouteSyncTarget('/rules/sweep')).toEqual({
-      screen: 'sweep',
-      queryKeys: ['lllab:sweep'],
+      screen: 'progress',
+      queryKeys: ['lllab:loops', 'lllab:sweep'],
     });
     expect(getRouteSyncTarget('/roles/cards')).toEqual({
       screen: 'roles',
@@ -76,12 +71,18 @@ describe('syncRouting', () => {
       overview: 'o2',
       frontier: 'f2',
       tuner: 't2',
-      sweep: 'sw2',
+      progress: 'p2',
     };
     const diff = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
     expect(diff.revalidateNow).toEqual([]);
     expect(diff.markStaleForLater).toEqual(
-      expect.arrayContaining(['lllab:overview', 'lllab:frontier', 'lllab:tuner', 'lllab:sweep']),
+      expect.arrayContaining([
+        'lllab:overview',
+        'lllab:frontier',
+        'lllab:tuner',
+        'lllab:loops',
+        'lllab:sweep',
+      ]),
     );
     expect(diff.markStaleForLater).not.toContain('lllab:roles');
     expect(diff.markStaleForLater).not.toContain('lllab:manifest');

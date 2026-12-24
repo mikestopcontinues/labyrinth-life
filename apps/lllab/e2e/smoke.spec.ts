@@ -224,20 +224,33 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   inv.assertClean();
 });
 
-test('Sweep Designer (/rules/sweep) is decluttered, expands #05 by default, and saves updated grid to disk', async ({
+test('Progress (/rules/progress) combines convergence chart with Sweep config, uses canonical hazard labels, and saves updated grid to disk', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
   const sweepPath = path.join(E2E_DATA_DIR, 'sweep-config.json');
 
-  await page.goto('/rules/sweep');
-  await expect(page.getByRole('heading', { level: 1, name: 'Sweep Designer' })).toBeVisible();
+  await page.goto('/rules/progress');
+  await expect(page.getByRole('heading', { level: 1, name: 'Progress' })).toBeVisible();
 
-  // Declutter checks: no Presets, no All/Core/Only 1 quick buttons, #05 always expanded
+  // Convergence figure kept; legacy loop logs and Live Data Files removed
+  await expect(page.getByRole('heading', { level: 2, name: /Data Files/ })).toHaveCount(0);
+
+  // Declutter checks: no Presets, no All/Core/Only 1 quick buttons, #06 always expanded
   await expect(page.getByText('Presets', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Only 1', exact: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'Sampler & GPU Budget' })).toBeVisible();
   await expect(page.locator('#sweep-max-cell-n')).toBeVisible();
+
+  // Canonical hazard penalty order (Mismatch, Walls, & Void) + consistent vector order
+  await expect(page.getByRole('checkbox', { name: /Walls & Void.*0 \/ −1 \/ −1/ })).toBeVisible();
+  await expect(
+    page.getByRole('checkbox', { name: /Mismatch & Walls.*−1 \/ −1 \/ 0/ }),
+  ).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Mismatch.*−1 \/ 0 \/ 0/ })).toBeVisible();
+  await expect(
+    page.getByRole('checkbox', { name: /Mismatch, Walls, & Void.*−1 \/ −1 \/ −1/ }),
+  ).toBeVisible();
 
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
@@ -274,7 +287,9 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/rules/top');
   await visitHop('/rules/tuner');
   await visitHop('/rules/progress');
-  await visitHop('/rules/sweep');
+  await expect(
+    page.locator('aside[aria-label="Primary navigation"] a[href="/rules/sweep"]'),
+  ).toHaveCount(0);
 
   // Roles -> Cards (120): no Deck Health tab, no calibration studies
   await visitHop('/roles/cards');

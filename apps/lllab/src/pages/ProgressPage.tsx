@@ -1,8 +1,10 @@
 import { revalidate } from '@solidjs/router';
+import type { EChartsCoreOption } from 'echarts/core';
 import { AlertTriangle, Check, Cpu, RotateCcw, Save } from '@lucide/solid';
 import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import { getSweepQuery } from '~/lib/client/queries';
+import { getLoopsQuery, getSweepQuery } from '~/lib/client/queries';
+import { EChart } from '~/lib/components/EChart';
 import { formatCompactAxisValue } from '~/lib/domain/ruleset';
 import {
   computeBoardWeightSplit,
@@ -23,17 +25,26 @@ import {
   type SweepConfig,
 } from '~/lib/domain/sweep';
 import { saveSweepConfig } from '~/lib/server/rpc';
-import { Badge, type BadgeTone, Button, Plate, PowerSwatch } from '~/ui';
-import styles from './SweepPage.module.css';
+import {
+  Badge,
+  type BadgeTone,
+  Button,
+  PageHeader,
+  PageShell,
+  Plate,
+  PlateHeader,
+  PowerSwatch,
+} from '~/ui';
+import styles from './ProgressPage.module.css';
 
 const AXIS_GROUPS: readonly {
   readonly key: SweepAxisMeta['group'];
   readonly num: string;
   readonly title: string;
 }[] = [
-  { key: 'structure', num: '#01', title: 'Board & Turn Structure' },
-  { key: 'hazards', num: '#02', title: 'Hazards, Voids & Movement' },
-  { key: 'powers', num: '#03', title: 'Power Variants' },
+  { key: 'structure', num: '#02', title: 'Board & Turn Structure' },
+  { key: 'hazards', num: '#03', title: 'Hazards, Voids & Movement' },
+  { key: 'powers', num: '#04', title: 'Power Variants' },
 ];
 
 const CAP_PRESETS = [36, 60, 120, 180, 240] as const;
@@ -46,16 +57,86 @@ function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): readonly 
   return axes[axis];
 }
 
-export default function SweepPage() {
-  const data = createDeferred(() => getSweepQuery());
+export default function ProgressPage() {
+  const loopsData = createDeferred(() => getLoopsQuery());
+  const sweepData = createDeferred(() => getSweepQuery());
 
   const [localDraft, setLocalDraft] = createSignal<SweepConfig | null>(null);
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
 
-  const serverConfig = createMemo(() => data().config);
-  const status = createMemo(() => data().status);
+  const activeConvergenceLoop = createMemo(() => {
+    const loops = loopsData().loops;
+    if (!loops) return null;
+    const sorted = loops.loops.toSorted((a, b) => b.loop - a.loop);
+    return sorted.find((l) => l.convergenceHistory && l.convergenceHistory.length >= 2) ?? null;
+  });
+
+  const convergenceOption = createMemo<EChartsCoreOption | null>(() => {
+    const loop = activeConvergenceLoop();
+    const history = loop?.convergenceHistory;
+    if (!history || history.length < 2) return null;
+    const xLabels = history.map((pt) => `#${pt.iteration}`);
+    return {
+      animation: false,
+      grid: { left: 54, right: 54, top: 20, bottom: 38 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#ffffff',
+        borderColor: '#1a1e1d',
+        borderWidth: 1,
+        textStyle: { color: '#1a1e1d', fontFamily: 'ui-monospace, monospace', fontSize: 11 },
+      },
+      xAxis: {
+        type: 'category',
+        name: 'Round',
+        nameLocation: 'middle',
+        nameGap: 24,
+        nameTextStyle: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#5a605e' },
+        data: xLabels,
+        axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#5a605e' },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'Coverage',
+          splitLine: { lineStyle: { color: '#ecefed' } },
+          axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#1b5e7a' },
+        },
+        {
+          type: 'value',
+          name: 'Combined',
+          scale: true,
+          splitLine: { show: false },
+          axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
+        },
+      ],
+      series: [
+        {
+          name: 'Coverage',
+          type: 'line',
+          yAxisIndex: 0,
+          data: history.map((pt) => Number(pt.paretoHypervolume.toFixed(2))),
+          symbolSize: 5,
+          lineStyle: { color: '#1b5e7a', width: 2 },
+          itemStyle: { color: '#1b5e7a' },
+        },
+        {
+          name: 'Combined',
+          type: 'line',
+          yAxisIndex: 1,
+          data: history.map((pt) => Number(pt.topJoint5.toFixed(2))),
+          symbolSize: 5,
+          lineStyle: { color: '#8a4f1f', width: 2 },
+          itemStyle: { color: '#8a4f1f' },
+        },
+      ],
+    };
+  });
+
+  const serverConfig = createMemo(() => sweepData().config);
+  const status = createMemo(() => sweepData().status);
   const draft = createMemo(() => localDraft() ?? serverConfig());
   const targetRange = createMemo(() => resolveTargetRange(draft()));
 
@@ -317,15 +398,28 @@ export default function SweepPage() {
   }
 
   return (
-    <div class={styles.sweepPage}>
-      <header class={styles.pageHead}>
-        <div class={styles.headLeft}>
-          <h1 class={styles.pageTitle}>Sweep Designer</h1>
+    <PageShell>
+      <PageHeader
+        title="Progress"
+        actions={
           <Badge tone={syncBadge().badgeTone} title={syncBadge().detail}>
             {syncBadge().label}
           </Badge>
-        </div>
-      </header>
+        }
+      />
+
+      <Show when={activeConvergenceLoop() && convergenceOption()}>
+        <Plate>
+          <PlateHeader number="#01" title="Search Convergence" />
+          <div class={styles.chartPad}>
+            <EChart
+              option={convergenceOption()!}
+              height="260px"
+              ariaLabel="Search convergence chart showing frontier coverage and combined score over rounds"
+            />
+          </div>
+        </Plate>
+      </Show>
 
       <Plate class={styles.impactBar} aria-label="Live sweep impact summary">
         <div class={styles.impactMain}>
@@ -460,7 +554,7 @@ export default function SweepPage() {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#04</span>
+          <span class={`mono ${styles.groupNum}`}>#05</span>
           <h2>Pacing &amp; Point Target Search</h2>
         </div>
 
@@ -545,7 +639,7 @@ export default function SweepPage() {
 
       <section class={styles.groupSection}>
         <div class={styles.groupHead}>
-          <span class={`mono ${styles.groupNum}`}>#05</span>
+          <span class={`mono ${styles.groupNum}`}>#06</span>
           <h2>Sampler &amp; GPU Budget</h2>
         </div>
 
@@ -681,6 +775,6 @@ export default function SweepPage() {
           </Plate>
         </div>
       </section>
-    </div>
+    </PageShell>
   );
 }

@@ -8,7 +8,6 @@ import {
   FileText,
   FolderOpen,
   GitBranch,
-  Layers,
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
@@ -163,28 +162,12 @@ export function Sidebar(props: SidebarProps) {
                 isActive('/rules/progress') && styles.isActive,
               )}
               aria-current={isActive('/rules/progress') ? 'page' : undefined}
-              title="Research Progress"
+              title="Progress & Sweep Configuration"
               onClick={handleNavClick}
             >
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Progress</span>
-              </Show>
-            </a>
-            <a
-              href={paths.rules.sweep()}
-              class={cx(
-                styles.navItem,
-                showLabels() && styles.isChild,
-                isActive('/rules/sweep') && styles.isActive,
-              )}
-              aria-current={isActive('/rules/sweep') ? 'page' : undefined}
-              title="Sweep Designer — choose ruleset options for live GPU search"
-              onClick={handleNavClick}
-            >
-              <Layers size={15} strokeWidth={1.75} />
-              <Show when={showLabels()}>
-                <span>Sweep</span>
               </Show>
             </a>
           </div>

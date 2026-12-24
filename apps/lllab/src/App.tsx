@@ -87,6 +87,7 @@ function AppShell(props: { children?: JSX.Element }) {
     const saved = readStorage(LAST_ROUTE_KEY, v.nullable(v.string()), null);
     const isValidSavedRoute =
       typeof saved === 'string' &&
+      !saved.startsWith('/rules/sweep') &&
       (saved.startsWith('/rules/') ||
         saved.startsWith('/roles/') ||
         saved.startsWith('/style/') ||

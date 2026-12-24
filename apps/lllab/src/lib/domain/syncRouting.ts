@@ -4,8 +4,7 @@ export const SCREEN_KEYS = [
   'overview',
   'frontier',
   'tuner',
-  'loops',
-  'sweep',
+  'progress',
   'roles',
   'roleRate',
   'icons',
@@ -18,8 +17,7 @@ export const ScreenFingerprintsSchema = v.object({
   overview: v.string(),
   frontier: v.string(),
   tuner: v.string(),
-  loops: v.string(),
-  sweep: v.string(),
+  progress: v.string(),
   roles: v.string(),
   roleRate: v.string(),
   icons: v.string(),
@@ -31,8 +29,7 @@ export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>
   overview: ['lllab:overview'],
   frontier: ['lllab:frontier'],
   tuner: ['lllab:tuner'],
-  loops: ['lllab:loops'],
-  sweep: ['lllab:sweep'],
+  progress: ['lllab:loops', 'lllab:sweep'],
   roles: ['lllab:roles'],
   roleRate: ['lllab:role-rate'],
   icons: ['lllab:icons'],
@@ -49,8 +46,9 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/') return { screen: 'overview', queryKeys: ['lllab:overview'] };
   if (clean === '/rules/top') return { screen: 'frontier', queryKeys: ['lllab:frontier'] };
   if (clean === '/rules/tuner') return { screen: 'tuner', queryKeys: ['lllab:tuner'] };
-  if (clean === '/rules/progress') return { screen: 'loops', queryKeys: ['lllab:loops'] };
-  if (clean === '/rules/sweep') return { screen: 'sweep', queryKeys: ['lllab:sweep'] };
+  if (clean === '/rules/progress') {
+    return { screen: 'progress', queryKeys: ['lllab:loops', 'lllab:sweep'] };
+  }
   if (clean === '/roles/cards' || clean === '/roles/health') {
     return { screen: 'roles', queryKeys: ['lllab:roles'] };
   }

@@ -1,26 +1,5 @@
-.sweepPage {
-  display: grid;
-  gap: 18px;
-}
-
-.pageHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.headLeft {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pageTitle {
-  font-size: clamp(22px, 2.3vw, 28px);
-  line-height: 1.15;
+.chartPad {
+  padding: 12px 14px 10px;
 }
 
 .impactBar {

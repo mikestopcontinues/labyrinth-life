@@ -363,14 +363,9 @@ export default function OverviewPage() {
           <PlateHeader
             title="Active Sweep"
             controls={
-              <>
-                <LinkButton href={paths.rules.progress()} variant="quiet">
-                  Progress
-                </LinkButton>
-                <LinkButton href={paths.rules.sweep()}>
-                  Configure <ArrowRight size={12} strokeWidth={1.8} />
-                </LinkButton>
-              </>
+              <LinkButton href={paths.rules.progress()}>
+                Configure <ArrowRight size={12} strokeWidth={1.8} />
+              </LinkButton>
             }
           />
 

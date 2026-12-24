@@ -176,6 +176,16 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = [
   },
 ];
 
+export const HAZARD_PENALTY_DISPLAY: Record<
+  string,
+  { readonly label: string; readonly vector: string }
+> = {
+  'physical-only': { label: 'Walls & Void', vector: '0 / −1 / −1' },
+  canonical: { label: 'Mismatch & Walls', vector: '−1 / −1 / 0' },
+  'mismatch-only': { label: 'Mismatch', vector: '−1 / 0 / 0' },
+  'all-three': { label: 'Mismatch, Walls, & Void', vector: '−1 / −1 / −1' },
+};
+
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
   board: {
     open: 'Open table',
@@ -195,10 +205,10 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
     optional: 'optional (may decline)',
   },
   hazards: {
-    'physical-only': 'Physical-only (0/−1/−1)',
-    canonical: 'Canonical (−1/−1/0)',
-    'mismatch-only': 'Mismatch-only (−1/0/0)',
-    'all-three': 'All three (−1/−1/−1)',
+    'physical-only': `${HAZARD_PENALTY_DISPLAY['physical-only']!.label} (${HAZARD_PENALTY_DISPLAY['physical-only']!.vector})`,
+    canonical: `${HAZARD_PENALTY_DISPLAY.canonical!.label} (${HAZARD_PENALTY_DISPLAY.canonical!.vector})`,
+    'mismatch-only': `${HAZARD_PENALTY_DISPLAY['mismatch-only']!.label} (${HAZARD_PENALTY_DISPLAY['mismatch-only']!.vector})`,
+    'all-three': `${HAZARD_PENALTY_DISPLAY['all-three']!.label} (${HAZARD_PENALTY_DISPLAY['all-three']!.vector})`,
   },
   void_rule: {
     'auto-replace': 'auto-replace goal',
@@ -389,13 +399,7 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
     return nums.join('/');
   }
   if (key === 'hazards') {
-    const short: Record<string, string> = {
-      'physical-only': '0/−1/−1',
-      canonical: '−1/−1/0',
-      'mismatch-only': '−1/0/0',
-      'all-three': '−1/−1/−1',
-    };
-    return short[raw] ?? raw;
+    return HAZARD_PENALTY_DISPLAY[raw]?.vector ?? raw;
   }
   if (key === 'board') return raw === 'open' ? 'Open' : raw.toUpperCase();
   if (key === 'move_steps') return `${raw} steps`;

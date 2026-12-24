@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { POWER_HUES } from './ruleset';
+import { HAZARD_PENALTY_DISPLAY, POWER_HUES } from './ruleset';
 
 export const SWEEP_BOARD_VALUES = ['open', 'pm18', 'pm9'] as const;
 export const SWEEP_TURN_ORDER_VALUES = ['choice', 'move-first', 'play-then-move'] as const;
@@ -330,12 +330,13 @@ export const SWEEP_AXIS_META: readonly SweepAxisMeta[] = [
     label: 'Hazard Penalties',
     description: '',
     coreValues: ['physical-only'],
-    options: [
-      { value: 'physical-only', label: 'Walls + Void', hint: '−1 wall · −1 Void · 0 mismatch' },
-      { value: 'canonical', label: 'Mismatch + wall', hint: '−1 mismatch · −1 wall · 0 Void' },
-      { value: 'mismatch-only', label: 'Mismatch only', hint: '−1 mismatch · 0 wall · 0 Void' },
-      { value: 'all-three', label: 'All three', hint: '−1 mismatch · −1 wall · −1 Void' },
-    ],
+    options: (['physical-only', 'canonical', 'mismatch-only', 'all-three'] as const).map(
+      (value) => ({
+        value,
+        label: HAZARD_PENALTY_DISPLAY[value]!.label,
+        hint: HAZARD_PENALTY_DISPLAY[value]!.vector,
+      }),
+    ),
   },
   {
     key: 'void_rule',

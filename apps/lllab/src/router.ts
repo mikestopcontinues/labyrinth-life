@@ -117,15 +117,9 @@ export const Router = createRouter({
       path: '/rules/progress',
       preload: () => {
         void getLoopsQuery();
-      },
-      component: lazy(() => import('./pages/LoopsPage')),
-    },
-    {
-      path: '/rules/sweep',
-      preload: () => {
         void getSweepQuery();
       },
-      component: lazy(() => import('./pages/SweepPage')),
+      component: lazy(() => import('./pages/ProgressPage')),
     },
     {
       path: '/roles/cards',
