@@ -128,6 +128,7 @@ pub enum SoloPhase {
         after: AfterSoloMove,
         start_coord: HexCoord,
         hit_hazard_this_move: bool,
+        entered_other_hex_this_move: bool,
     },
     ChooseSwapGoal {
         after: AfterSoloMove,
@@ -317,6 +318,7 @@ pub struct HunterPawn {
     pub pos: ExplorerState,
     pub triggered_devour: bool,
     pub moved_last_turn: bool,
+    pub idle_turns: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +423,8 @@ pub struct SoloTelemetry {
     pub total_steps: u32,
     pub total_move_phases: u32,
     pub zero_exit_move_phases: u32,
+    /// True Engine Law #2 rotary stall: ended on `start_coord` without entering any neighbor OR hitting a hazard.
+    pub pure_rotary_move_phases: u32,
     pub dead_ends: u32,
     pub voids: u32,
     pub scoring_entries: u32,
@@ -475,6 +479,8 @@ pub struct SoloState {
     pub turn_scored_coords: Vec<HexCoord>,
     /// Persists across turns until Pawn exits this hex (`WakeCollapse`, fixes C5!).
     pub primary_triggered_hex: Option<HexCoord>,
+    pub primary_idle_turns: u8,
+    pub partner_idle_turns: u8,
     pub sanctuary_active_turn: Option<u32>,
     /// Global 1-turn cooldown (`sanctuary_last_turn + 1 < turn`, fixes H2!).
     pub sanctuary_last_turn: Option<u32>,

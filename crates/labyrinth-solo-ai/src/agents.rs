@@ -121,36 +121,60 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
             if ob.circuit_complete {
                 1.0
             } else {
-                // Observable connectivity + board coverage around the 3 gates.
-                let mut near_gates = 0usize;
-                for &g in &ob.gate_coords {
-                    if let Some(p) = state.board.get(&g) {
-                        let mask = labyrinth_solo::card_exit_mask(p, &state.cards, 0)
-                            | labyrinth_solo::card_exit_mask(p, &state.cards, 1)
-                            | labyrinth_solo::card_exit_mask(p, &state.cards, 2);
-                        if mask != 0 {
-                            near_gates += 1;
+                // Exact observable Gate-to-Gate connectivity via `card_exit_mask` BFS!
+                let playmat = state.config.common.board.playmat_spec();
+                let mut connected_pairs = 0u8;
+                let mut total_reached = 0usize;
+                for (gi, &g_start) in ob.gate_coords.iter().enumerate() {
+                    let Some(gp) = state.board.get(&g_start) else {
+                        continue;
+                    };
+                    let mut visited: Vec<labyrinth_rules::types::HexCoord> = Vec::with_capacity(24);
+                    let mut stack: Vec<(labyrinth_rules::types::HexCoord, u8)> = Vec::with_capacity(24);
+                    for e in labyrinth_rules::hex::ALL_EDGES {
+                        let m = labyrinth_solo::card_exit_mask(gp, &state.cards, e);
+                        if m != 0 {
+                            stack.push((g_start, m));
                         }
                     }
+                    visited.push(g_start);
+                    let mut seen_gates = 0u8;
+                    while let Some((curr, exit_mask)) = stack.pop() {
+                        if visited.len() > 28 {
+                            break;
+                        }
+                        for we in labyrinth_rules::hex::ALL_EDGES {
+                            if (exit_mask & (1u8 << we)) == 0 {
+                                continue;
+                            }
+                            let (nc, ee) = labyrinth_rules::graph::resolve_outer_neighbor(
+                                curr, we, playmat,
+                            );
+                            let Some(np) = state.board.get(&nc) else {
+                                continue;
+                            };
+                            let nm = labyrinth_solo::card_exit_mask(np, &state.cards, ee);
+                            if nm == 0 {
+                                continue;
+                            }
+                            for (gj, &gt) in ob.gate_coords.iter().enumerate() {
+                                if gj > gi && nc == gt {
+                                    seen_gates |= 1u8 << gj;
+                                }
+                            }
+                            if !visited.contains(&nc) {
+                                visited.push(nc);
+                                stack.push((nc, nm));
+                            }
+                        }
+                    }
+                    connected_pairs += seen_gates.count_ones() as u8;
+                    total_reached += visited.len().min(12);
                 }
-                let gate_adj: usize = ob
-                    .gate_coords
-                    .iter()
-                    .map(|&g| {
-                        labyrinth_rules::hex::ALL_EDGES
-                            .iter()
-                            .filter(|&&e| {
-                                state
-                                    .board
-                                    .contains_key(&labyrinth_rules::hex::neighbor_coord(g, e))
-                            })
-                            .count()
-                    })
-                    .sum();
-                let score = (gate_adj as f32 / 12.0).min(0.6)
-                    + (near_gates as f32 / 3.0) * 0.2
-                    + (state.telemetry.scoring_entries as f32 / 10.0).min(0.2);
-                score.clamp(0.0, 0.95)
+                let score = (f32::from(connected_pairs) / 3.0) * 0.65
+                    + (total_reached as f32 / 36.0) * 0.20
+                    + (state.telemetry.scoring_entries as f32 / 10.0).min(0.10);
+                score.clamp(0.0, 0.90)
             }
         }
         _ => 0.0,
@@ -322,10 +346,11 @@ pub fn choose_action_with_policy(
         }
         SoloAgentTier::Ismcts32 | SoloAgentTier::Ismcts128 | SoloAgentTier::Oracle384 => {
             let (sims, rollout_cap, oracle) = match cfg.tier {
-                SoloAgentTier::Ismcts32 => (32usize, 10usize, false),
-                SoloAgentTier::Ismcts128 => (128usize, 16usize, false),
-                SoloAgentTier::Oracle384 => (384usize, 22usize, true),
-                SoloAgentTier::Random | SoloAgentTier::Greedy => (32, 10, false),
+                SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
+                SoloAgentTier::Oracle384 => (384usize, 28usize, true),
+                SoloAgentTier::Ismcts32 | SoloAgentTier::Random | SoloAgentTier::Greedy => {
+                    (32usize, 14usize, false)
+                }
             };
             run_so_ismcts(state, sims, rollout_cap, cfg.c_puct, oracle, rng)
         }

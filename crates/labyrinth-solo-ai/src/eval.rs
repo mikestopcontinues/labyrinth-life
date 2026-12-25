@@ -18,6 +18,7 @@ pub struct SoloGameResult {
     pub steps: u32,
     pub progress_norm: f32,
     pub zero_exit_rate: f32,
+    pub pure_rotary_rate: f32,
     pub unique_coord_ratio: f32,
     pub charm_cmd_offered: u32,
     pub charm_cmd_picked: u32,
@@ -42,6 +43,7 @@ pub struct SoloEvalSummary {
     pub avg_turns: f32,
     pub avg_progress_norm: f32,
     pub zero_exit_rate: f32,
+    pub pure_rotary_rate: f32,
     pub unique_coord_ratio: f32,
     pub charm_cmd_pick_rate: f32,
     pub charm_cmd_offer_rate: f32,
@@ -151,6 +153,11 @@ fn extract_game_result(
     } else {
         0.0
     };
+    let pure_rotary_rate = if state.telemetry.total_move_phases > 0 {
+        state.telemetry.pure_rotary_move_phases as f32 / state.telemetry.total_move_phases as f32
+    } else {
+        0.0
+    };
     let unique_coord_ratio = if state.telemetry.scoring_entries > 0 {
         state.telemetry.unique_scored_coords.len() as f32 / state.telemetry.scoring_entries as f32
     } else {
@@ -227,6 +234,7 @@ fn extract_game_result(
         steps: state.telemetry.total_steps,
         progress_norm: is_progress_value(state),
         zero_exit_rate,
+        pure_rotary_rate,
         unique_coord_ratio,
         charm_cmd_offered: cc_off,
         charm_cmd_picked: cc_pick,
@@ -251,6 +259,7 @@ pub fn summarize_results(
     let mut turns_sum = 0.0f32;
     let mut prog_sum = 0.0f32;
     let mut zero_sum = 0.0f32;
+    let mut rotary_sum = 0.0f32;
     let mut uniq_sum = 0.0f32;
     let mut cc_off = 0u32;
     let mut cc_pick = 0u32;
@@ -274,6 +283,7 @@ pub fn summarize_results(
         turns_sum += r.turns as f32;
         prog_sum += r.progress_norm;
         zero_sum += r.zero_exit_rate;
+        rotary_sum += r.pure_rotary_rate;
         uniq_sum += r.unique_coord_ratio;
         cc_off += r.charm_cmd_offered;
         cc_pick += r.charm_cmd_picked;
@@ -319,6 +329,7 @@ pub fn summarize_results(
         avg_turns: turns_sum / n,
         avg_progress_norm: prog_sum / n,
         zero_exit_rate: zero_sum / n,
+        pure_rotary_rate: rotary_sum / n,
         unique_coord_ratio: uniq_sum / n,
         charm_cmd_pick_rate: if cc_off > 0 {
             cc_pick as f32 / cc_off as f32
@@ -417,9 +428,9 @@ pub fn compute_solo_score(
     let wd_score = (1.0 - best.walking_dead_frac).clamp(0.0, 1.0) * 25.0;
     let tn = (w_score + turn_score + wd_score).clamp(0.0, 1.0 * 100.0);
 
-    // AE (15%): unique scored coords >= 65%, zero_exit <= 5%, no stalling.
+    // AE (15%): unique scored coords >= 65%, true pure_rotary_rate <= 5%, no stalling.
     let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 45.0;
-    let rotary_score = (1.0 - (best.zero_exit_rate / 0.20).clamp(0.0, 1.0)) * 35.0;
+    let rotary_score = (1.0 - (best.pure_rotary_rate / 0.15).clamp(0.0, 1.0)) * 35.0;
     let stall_score = (1.0 - (best.avg_max_no_progress / 8.0).clamp(0.0, 1.0)) * 20.0;
     let ae = (uniq_score + rotary_score + stall_score).clamp(0.0, 100.0);
 
@@ -430,7 +441,7 @@ pub fn compute_solo_score(
     let mn = ablate_jsd.map_or(50.0, |j| (j / 0.12).clamp(0.0, 1.0) * 100.0);
 
     let total = 0.25 * sk + 0.20 * dr + 0.20 * tn + 0.15 * ae + 0.10 * sf + 0.10 * mn;
-    let pass_phase0 = best.avg_progress_norm > 0.25 && best.zero_exit_rate <= 0.25 && rnd.win_rate <= 0.35;
+    let pass_phase0 = best.avg_progress_norm > 0.25 && best.pure_rotary_rate <= 0.15 && rnd.win_rate <= 0.35;
     let notes = if exp.is_none() {
         "phase0: SK uses Rnd->Grd->Clb32 (neural Pol & Oracle384 pending Phase-1/2)".into()
     } else {

@@ -37,6 +37,21 @@ enum Command {
         #[arg(long, default_value = "phase0")]
         run_prefix: String,
     },
+    /// Run Phase-1 calibrated sweep (all 7 archetypes, Rnd/Grd/Clb32/Exp128 + pure rotary metric).
+    Phase1Sweep {
+        #[arg(long, default_value = "lllab-data/solo-sweep.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        threads: usize,
+        #[arg(long, default_value_t = 32)]
+        games_per_tier: u32,
+        #[arg(long, default_value_t = true)]
+        include_exp128: bool,
+        #[arg(long, default_value_t = false)]
+        include_oracle384: bool,
+        #[arg(long, default_value = "phase1")]
+        run_prefix: String,
+    },
     /// Print top-ranked configs stored in `solo-sweep.sqlite`.
     Summary {
         #[arg(long, default_value = "lllab-data/solo-sweep.sqlite")]
@@ -83,95 +98,37 @@ async fn main() -> Result<()> {
             include_exp128,
             run_prefix,
         } => {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads.max(1))
-                .build_global()
-                .context("configure rayon thread pool")?;
-
-            let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
-                .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
-            let matrix = matrix::build_phase0_matrix();
-            for cfg in &matrix {
-                cfg.validate()
-                    .map_err(|e| anyhow::anyhow!("invalid config {}: {e}", cfg.label))?;
-            }
-
-            let now = Timestamp::now().to_string();
-            let run_id = format!("{run_prefix}-{}", Timestamp::now().as_second());
-            let host = std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("HOST"))
-                .unwrap_or_else(|_| "unknown".into());
-            let pool = store::open_solo_db(&db).await?;
-            store::insert_run(
-                &pool,
-                &run_id,
-                &now,
-                "feat/labyrinth-solo",
-                &host,
-                i64::from(games_per_tier),
+            run_sweep(
+                db,
+                threads,
+                games_per_tier,
+                include_exp128,
+                false,
+                run_prefix,
+                matrix::build_phase0_matrix(),
                 "Phase-0 broad 7-archetype sweep (Rnd/Grd/Clb32)",
             )
             .await?;
-
-            let t0 = Instant::now();
-            println!(
-                "=== Labyrinth Solo Phase-0 Sweep | run_id={run_id} | configs={} | games/tier={games_per_tier} | threads={threads} ===",
-                matrix.len()
-            );
-
-            for (idx, cfg) in matrix.iter().enumerate() {
-                let ct0 = Instant::now();
-                store::upsert_config(&pool, cfg).await?;
-
-                let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p0")?;
-                let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p0")?;
-                let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p0")?;
-                let exp = if include_exp128 {
-                    Some(eval_tier_parallel(
-                        cfg,
-                        &cards,
-                        SoloAgentTier::Ismcts128,
-                        games_per_tier,
-                        "p0",
-                    )?)
-                } else {
-                    None
-                };
-
-                store::insert_eval(&pool, &run_id, &rnd).await?;
-                store::insert_eval(&pool, &run_id, &grd).await?;
-                store::insert_eval(&pool, &run_id, &clb).await?;
-                if let Some(ref e) = exp {
-                    store::insert_eval(&pool, &run_id, e).await?;
-                }
-
-                let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), None);
-                store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
-
-                println!(
-                    "[{:>2}/{}] {:<36} | W(rnd/grd/clb)={:>4.0}%/{:>4.0}%/{:>4.0}% | P={:.2}/{:.2}/{:.2} | 0x={:>4.0}% | CC={:>4.0}% | Solo={:>5.1} | {:.1}s",
-                    idx + 1,
-                    matrix.len(),
-                    cfg.label,
-                    rnd.win_rate * 100.0,
-                    grd.win_rate * 100.0,
-                    clb.win_rate * 100.0,
-                    rnd.avg_progress_norm,
-                    grd.avg_progress_norm,
-                    clb.avg_progress_norm,
-                    clb.zero_exit_rate * 100.0,
-                    clb.charm_cmd_pick_rate * 100.0,
-                    score.total,
-                    ct0.elapsed().as_secs_f32()
-                );
-            }
-
-            store::checkpoint_and_close(pool).await?;
-            println!(
-                "=== Done in {:.1}s -> {} ===",
-                t0.elapsed().as_secs_f32(),
-                db.display()
-            );
+        }
+        Command::Phase1Sweep {
+            db,
+            threads,
+            games_per_tier,
+            include_exp128,
+            include_oracle384,
+            run_prefix,
+        } => {
+            run_sweep(
+                db,
+                threads,
+                games_per_tier,
+                include_exp128,
+                include_oracle384,
+                run_prefix,
+                matrix::build_phase1_matrix(),
+                "Phase-1 calibrated 7-archetype sweep (pure rotary + Gate BFS + 2-turn idle hunger/restless)",
+            )
+            .await?;
         }
         Command::Summary { db } => {
             let pool = store::open_solo_db(&db).await?;
@@ -195,5 +152,121 @@ async fn main() -> Result<()> {
             store::checkpoint_and_close(pool).await?;
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sweep(
+    db: PathBuf,
+    threads: usize,
+    games_per_tier: u32,
+    include_exp128: bool,
+    include_oracle384: bool,
+    run_prefix: String,
+    matrix: Vec<SoloConfig>,
+    notes: &str,
+) -> Result<()> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build_global()
+        .context("configure rayon thread pool")?;
+
+    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
+        .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
+    for cfg in &matrix {
+        cfg.validate()
+            .map_err(|e| anyhow::anyhow!("invalid config {}: {e}", cfg.label))?;
+    }
+
+    let now = Timestamp::now().to_string();
+    let run_id = format!("{run_prefix}-{}", Timestamp::now().as_second());
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("HOST"))
+        .unwrap_or_else(|_| "unknown".into());
+    let pool = store::open_solo_db(&db).await?;
+    store::insert_run(
+        &pool,
+        &run_id,
+        &now,
+        "feat/labyrinth-solo",
+        &host,
+        i64::from(games_per_tier),
+        notes,
+    )
+    .await?;
+
+    let t0 = Instant::now();
+    println!(
+        "=== Labyrinth Solo Sweep | run_id={run_id} | configs={} | games/tier={games_per_tier} | threads={threads} | exp128={include_exp128} | orc384={include_oracle384} ===",
+        matrix.len()
+    );
+
+    for (idx, cfg) in matrix.iter().enumerate() {
+        let ct0 = Instant::now();
+        store::upsert_config(&pool, cfg).await?;
+
+        let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p1")?;
+        let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p1")?;
+        let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p1")?;
+        let exp = if include_exp128 {
+            Some(eval_tier_parallel(
+                cfg,
+                &cards,
+                SoloAgentTier::Ismcts128,
+                games_per_tier,
+                "p1",
+            )?)
+        } else {
+            None
+        };
+        let orc = if include_oracle384 {
+            Some(eval_tier_parallel(
+                cfg,
+                &cards,
+                SoloAgentTier::Oracle384,
+                (games_per_tier / 2).max(8),
+                "p1",
+            )?)
+        } else {
+            None
+        };
+
+        store::insert_eval(&pool, &run_id, &rnd).await?;
+        store::insert_eval(&pool, &run_id, &grd).await?;
+        store::insert_eval(&pool, &run_id, &clb).await?;
+        if let Some(ref e) = exp {
+            store::insert_eval(&pool, &run_id, e).await?;
+        }
+        if let Some(ref o) = orc {
+            store::insert_eval(&pool, &run_id, o).await?;
+        }
+
+        let best = exp.as_ref().unwrap_or(&clb);
+        let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), None);
+        store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
+
+        println!(
+            "[{:>2}/{}] {:<36} | W(r/g/c/e)={:>3.0}/{:>3.0}/{:>3.0}/{:>3.0}% | rot={:>3.0}% | CC={:>3.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            idx + 1,
+            matrix.len(),
+            cfg.label,
+            rnd.win_rate * 100.0,
+            grd.win_rate * 100.0,
+            clb.win_rate * 100.0,
+            exp.as_ref().map_or(-1.0, |e| e.win_rate * 100.0),
+            best.pure_rotary_rate * 100.0,
+            best.charm_cmd_pick_rate * 100.0,
+            best.avg_turns,
+            score.total,
+            ct0.elapsed().as_secs_f32()
+        );
+    }
+
+    store::checkpoint_and_close(pool).await?;
+    println!(
+        "=== Done in {:.1}s -> {} ===",
+        t0.elapsed().as_secs_f32(),
+        db.display()
+    );
     Ok(())
 }

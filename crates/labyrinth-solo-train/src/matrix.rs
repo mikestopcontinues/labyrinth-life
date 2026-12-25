@@ -390,3 +390,187 @@ pub fn build_phase0_matrix() -> Vec<SoloConfig> {
 
     cfgs
 }
+
+/// Phase-1 calibrated follow-up matrix informed by Cosmo Phase-0 empirical diagnostics:
+/// - **The Other You:** calibrated quota (`3/4` goals × `2` entries), `deck=42/48`, `lives=4/5`,
+///   and 2-consecutive-pure-rotary restless check vs `restless-off`.
+/// - **Shadow Hunt:** 2-consecutive-idle `hunger_ambush`, `5/7` & `4/6` Hunter steps (Law #1!),
+///   `target_points=12/15`, `deck=42`, `WallPhaseHalfPerTurn`, `2-hunters`.
+/// - **Devil's Arithmetic:** deeper `instant-overpay`, `split-2-4-6`, `contradiction-rotate`,
+///   `erosion=WakeCollapse` vs `None`, `StripDeck91` control.
+/// - **No Honor Among Thieves:** `bank=6/7/8`, `escapes=3/4`, `lives=3`, `deck=36`,
+///   `OriginReturn` vs `VoidLeap`, `AbyssalWager` `bank=8/10/12`.
+/// - **Usurper's Wake:** top Phase-0 rules (`cap-1`, `rival-double-steal`, `sanc-freeze`,
+///   `rival-cycle`, `base`, `erosion-none`, `StripDeck91` control).
+/// - **The Ferryman:** `quota=3/4`, `Open` vs `PM9`, `sep=2/3`, `StripDeck91` control.
+/// - **Ouroboros-Hex:** tested with Gate-to-Gate BFS heuristic across `R2`, `R2Midpoints`, `R3`,
+///   plus `reward-none` and `allow-revisit-no-filter`.
+pub fn build_phase1_matrix() -> Vec<SoloConfig> {
+    let mut cfgs = Vec::with_capacity(48);
+
+    // 1. The Other You
+    for (label, deck, quota, entries, lives, restless, cadence, tether) in [
+        ("other-you/p1-q3-e2-l4-d42", 42, 3, 2, 4, true, DualCadence::Both5, Some(4)),
+        ("other-you/p1-q4-e2-l5-d48", 48, 4, 2, 5, true, DualCadence::Both5, Some(4)),
+        ("other-you/p1-alt-q3-e2-l4-d42", 42, 3, 2, 4, true, DualCadence::Alternate, Some(4)),
+        ("other-you/p1-restless-off-q3-e2-l3", 42, 3, 2, 3, false, DualCadence::Both5, Some(4)),
+        ("other-you/p1-strip91-q3-e2-l4-d42", 42, 3, 2, 4, true, DualCadence::Both5, Some(4)),
+        ("other-you/p1-q3-e2-l4-tether3", 42, 3, 2, 4, true, DualCadence::Both5, Some(3)),
+    ] {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = label.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = restless;
+        if label.contains("strip91") {
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::StripDeck91;
+        }
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            cadence: cd,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives: lv,
+            ..
+        } = &mut c.archetype
+        {
+            *tether_radius = tether;
+            *cd = cadence;
+            *goal_entries_to_bank = entries;
+            *goal_quota_each = quota;
+            *lv = lives;
+        }
+        cfgs.push(c);
+    }
+
+    // 2. Shadow Hunt (hunger_ambush now waits 2 consecutive idle turns!)
+    for (label, count, motion, target, entries, deck, hunger, board, strip) in [
+        ("shadow-hunt/p1-3-5-t12-e2-d42", 1, HunterMotion::PathFollow { quiet_steps: 3, surge_steps: 5 }, 12, 2, 42, true, BoardGeometry::OpenTable, false),
+        ("shadow-hunt/p1-4-6-t12-e2-d42", 1, HunterMotion::PathFollow { quiet_steps: 4, surge_steps: 6 }, 12, 2, 42, true, BoardGeometry::OpenTable, false),
+        ("shadow-hunt/p1-5-7-t12-e2-d42", 1, HunterMotion::PathFollow { quiet_steps: 5, surge_steps: 7 }, 12, 2, 42, true, BoardGeometry::OpenTable, false),
+        ("shadow-hunt/p1-2h-t12-e2-d42", 2, HunterMotion::PathFollow { quiet_steps: 3, surge_steps: 5 }, 12, 2, 42, true, BoardGeometry::OpenTable, false),
+        ("shadow-hunt/p1-wallhalf-t12-e2-d42", 1, HunterMotion::WallPhaseHalfPerTurn, 12, 2, 42, true, BoardGeometry::OpenTable, false),
+        ("shadow-hunt/p1-pm9-3-5-t12-e2-d42", 1, HunterMotion::PathFollow { quiet_steps: 3, surge_steps: 5 }, 12, 2, 42, true, BoardGeometry::PlaymatR3Pm9, false),
+        ("shadow-hunt/p1-strip91-3-5-t12-e2", 1, HunterMotion::PathFollow { quiet_steps: 3, surge_steps: 5 }, 12, 2, 42, true, BoardGeometry::OpenTable, true),
+        ("shadow-hunt/p1-hunger-off-t12-e2", 1, HunterMotion::PathFollow { quiet_steps: 3, surge_steps: 5 }, 12, 2, 42, false, BoardGeometry::OpenTable, false),
+    ] {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = label.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.board = board;
+        if strip {
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::StripDeck91;
+        }
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            target_points,
+            goal_entries_to_bank,
+            ..
+        } = &mut c.archetype
+        {
+            *hunter_count = count;
+            *hunter_motion = motion;
+            *hunger_ambush = hunger;
+            *target_points = target;
+            *goal_entries_to_bank = entries;
+        }
+        cfgs.push(c);
+    }
+
+    // 3. Devil's Arithmetic + Contradiction Engine
+    for label in [
+        "devils-arith/instant-overpay",
+        "devils-arith/split-2-4-6",
+        "devils-arith/contradiction-rotate",
+        "devils-arith/philo-permute",
+        "devils-arithmetic/base",
+        "devils-arith/erosion-none",
+        "devils-arith/strip91-ctrl",
+    ] {
+        if let Some(c) = build_phase0_matrix().into_iter().find(|x| x.label == label) {
+            cfgs.push(c);
+        }
+    }
+
+    // 4. No Honor Among Thieves + Abyssal Wager
+    for (label, sub, bank, esc, lives, deck, zone, strip) in [
+        ("no-honor/p1-bank6-e3-l3-d36", HeistSubMode::HaulExtraction, 6, 3, 3, 36, ExtractionZone::VoidLeap, false),
+        ("no-honor/p1-bank7-e3-l3-d36", HeistSubMode::HaulExtraction, 7, 3, 3, 36, ExtractionZone::VoidLeap, false),
+        ("no-honor/p1-bank8-e4-l3-d36", HeistSubMode::HaulExtraction, 8, 4, 3, 36, ExtractionZone::VoidLeap, false),
+        ("no-honor/p1-origin-b7-e3-l3-d36", HeistSubMode::HaulExtraction, 7, 3, 3, 36, ExtractionZone::OriginReturn, false),
+        ("no-honor/p1-abyssal-b8-e3-l3-d40", HeistSubMode::AbyssalWager, 8, 3, 3, 40, ExtractionZone::OriginReturn, false),
+        ("no-honor/p1-abyssal-b10-e3-l3-d40", HeistSubMode::AbyssalWager, 10, 3, 3, 40, ExtractionZone::OriginReturn, false),
+        ("no-honor/p1-strip91-b7-e3-l3-d36", HeistSubMode::HaulExtraction, 7, 3, 3, 36, ExtractionZone::VoidLeap, true),
+    ] {
+        let mut c = SoloConfig::no_honor_baseline();
+        c.label = label.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if strip {
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::StripDeck91;
+        }
+        if let SoloArchetypeConfig::NoHonorAmongThieves {
+            sub_mode,
+            bank_target,
+            escapes,
+            lives: lv,
+            extraction_zone,
+            ..
+        } = &mut c.archetype
+        {
+            *sub_mode = sub;
+            *bank_target = bank;
+            *escapes = esc;
+            *lv = lives;
+            *extraction_zone = zone;
+        }
+        cfgs.push(c);
+    }
+
+    // 5. Usurper's Wake
+    for label in [
+        "usurpers-wake/cap-1",
+        "usurpers-wake/rival-double-steal",
+        "usurpers-wake/rival-cycle",
+        "usurpers-wake/sanc-freeze",
+        "usurpers-wake/base",
+        "usurpers-wake/erosion-none",
+        "usurpers-wake/strip91-ctrl",
+    ] {
+        if let Some(c) = build_phase0_matrix().into_iter().find(|x| x.label == label) {
+            cfgs.push(c);
+        }
+    }
+
+    // 6. The Ferryman
+    for label in [
+        "ferryman/quota-3",
+        "ferryman/base",
+        "ferryman/pm9",
+        "ferryman/sep-3",
+        "ferryman/strip91-ctrl",
+    ] {
+        if let Some(c) = build_phase0_matrix().into_iter().find(|x| x.label == label) {
+            cfgs.push(c);
+        }
+    }
+
+    // 7. Ouroboros-Hex (now using Gate-to-Gate BFS progress heuristic!)
+    for label in [
+        "ouroboros/r2-midpoints-max-12",
+        "ouroboros/base",
+        "ouroboros/r2-max-16",
+        "ouroboros/r3-pm9-max-21",
+        "ouroboros/allow-revisit-no-filter",
+        "ouroboros/strip91-ctrl",
+    ] {
+        if let Some(c) = build_phase0_matrix().into_iter().find(|x| x.label == label) {
+            cfgs.push(c);
+        }
+    }
+
+    cfgs
+}

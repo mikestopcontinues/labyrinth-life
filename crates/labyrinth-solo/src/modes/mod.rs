@@ -70,6 +70,7 @@ pub fn setup_archetype(
             after: AfterSoloMove::PlayCard,
             start_coord: default_explorer.pos.coord,
             hit_hazard_this_move: false,
+            entered_other_hex_this_move: false,
         },
         labyrinth_rules::types::TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
             is_greed_bonus: false,
@@ -112,6 +113,7 @@ pub fn setup_archetype(
                     },
                     start_coord: exp_a.pos.coord,
                     hit_hazard_this_move: false,
+                    entered_other_hex_this_move: false,
                 };
             }
             Ok((
@@ -148,6 +150,7 @@ pub fn setup_archetype(
                 pos: h0_pos,
                 triggered_devour: false,
                 moved_last_turn: false,
+                idle_turns: 0,
             });
             if *hunter_count >= 2 {
                 let h1_coord = neighbor_coord(HexCoord::ORIGIN, 3);
@@ -157,6 +160,7 @@ pub fn setup_archetype(
                     pos: h1_pos,
                     triggered_devour: false,
                     moved_last_turn: false,
+                    idle_turns: 0,
                 });
             }
             Ok((
@@ -1850,30 +1854,62 @@ fn run_hunter_phase(
                 }
 
                 if hit_explorer {
+                    if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                        sh.hunters[hi].idle_turns = 0;
+                    }
                     apply_hunter_strike(state, hi, severity);
                     if matches!(state.phase, SoloPhase::GameOver { .. }) {
                         return true;
                     }
-                } else if voided || (hunger_ambush && !exited_any) {
-                    state.telemetry.hunter_ambushes += 1;
-                    let goal_mask = active_goal_power_mask(state);
-                    let cur_coord = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
-                        sh.hunters[hi].pos.pos.coord
-                    } else {
-                        return false;
-                    };
-                    let mut others = occupied_or_pinned_coords(state);
-                    others.push(cur_coord);
-                    if let Some(new_pos) =
-                        find_hunter_relocation(state, state.explorer.pos.coord, goal_mask, &others, false)
-                    {
+                } else {
+                    let trigger_ambush = if voided {
+                        true
+                    } else if exited_any {
                         if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
-                            sh.hunters[hi].pos = new_pos;
+                            sh.hunters[hi].idle_turns = 0;
                         }
-                        let warded = sanc && hex_distance(cur_coord, state.explorer.pos.coord) <= 1;
-                        let other_on_cur = occupied_or_pinned_coords(state).contains(&cur_coord);
-                        if !other_on_cur && !warded && discard_hex_with_stack(state, cur_coord) {
-                            state.telemetry.hunter_devours += 1;
+                        false
+                    } else {
+                        let idle = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                            sh.hunters[hi].idle_turns = sh.hunters[hi].idle_turns.saturating_add(1);
+                            sh.hunters[hi].idle_turns
+                        } else {
+                            0
+                        };
+                        hunger_ambush && idle >= 2
+                    };
+                    if trigger_ambush {
+                        if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                            sh.hunters[hi].idle_turns = 0;
+                        }
+                        state.telemetry.hunter_ambushes += 1;
+                        let goal_mask = active_goal_power_mask(state);
+                        let cur_coord = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
+                            sh.hunters[hi].pos.pos.coord
+                        } else {
+                            return false;
+                        };
+                        let mut others = occupied_or_pinned_coords(state);
+                        others.push(cur_coord);
+                        if let Some(new_pos) = find_hunter_relocation(
+                            state,
+                            state.explorer.pos.coord,
+                            goal_mask,
+                            &others,
+                            false,
+                        ) {
+                            if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                                sh.hunters[hi].pos = new_pos;
+                            }
+                            let warded =
+                                sanc && hex_distance(cur_coord, state.explorer.pos.coord) <= 1;
+                            let other_on_cur = occupied_or_pinned_coords(state).contains(&cur_coord);
+                            if !other_on_cur
+                                && !warded
+                                && discard_hex_with_stack(state, cur_coord)
+                            {
+                                state.telemetry.hunter_devours += 1;
+                            }
                         }
                     }
                 }

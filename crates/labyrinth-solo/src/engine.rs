@@ -87,6 +87,8 @@ pub fn create_solo_game(
         turn_score_gained: 0,
         turn_scored_coords: Vec::new(),
         primary_triggered_hex: None,
+        primary_idle_turns: 0,
+        partner_idle_turns: 0,
         sanctuary_active_turn: None,
         sanctuary_last_turn: None,
         phase,
@@ -861,6 +863,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 after,
                 start_coord,
                 hit_hazard_this_move,
+                entered_other_hex_this_move,
             } = state.phase
             {
                 let exp = get_actor_explorer_mut(&mut state, actor);
@@ -875,6 +878,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                     after,
                     start_coord,
                     hit_hazard_this_move,
+                    entered_other_hex_this_move,
                 };
             } else {
                 return Err("SplitPivot not legal here".into());
@@ -1149,6 +1153,7 @@ fn apply_power_resolution(
                 },
                 start_coord: get_actor_explorer(state, lead_actor(state)).pos.coord,
                 hit_hazard_this_move: false,
+                entered_other_hex_this_move: false,
             };
         }
         SoloAction::PowerCommandPawn { target } => {
@@ -1170,6 +1175,7 @@ fn apply_power_resolution(
                 },
                 start_coord: get_actor_explorer(state, target).pos.coord,
                 hit_hazard_this_move: false,
+                entered_other_hex_this_move: false,
             };
         }
         SoloAction::PowerCommandSplitMove => {
@@ -1186,6 +1192,7 @@ fn apply_power_resolution(
                 },
                 start_coord: state.explorer.pos.coord,
                 hit_hazard_this_move: false,
+                entered_other_hex_this_move: false,
             };
         }
         SoloAction::PowerCommandSwapGateTaboo => {
@@ -1217,6 +1224,7 @@ fn apply_power_resolution(
                 },
                 start_coord: state.explorer.pos.coord,
                 hit_hazard_this_move: false,
+                entered_other_hex_this_move: false,
             };
         }
         SoloAction::PowerCommandRivalPlace { slot, swap_others } => {
@@ -1522,6 +1530,7 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
         after,
         start_coord,
         hit_hazard_this_move: mut hit_hazard,
+        entered_other_hex_this_move: entered_other,
     } = state.phase
     else {
         return Err("not in Move".into());
@@ -1565,7 +1574,7 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
                 state.phase = SoloPhase::ChooseSwapGoal { after };
                 return Ok(());
             }
-            finish_move(state, actor, kind, after, start_coord, hit_hazard);
+            finish_move(state, actor, kind, after, start_coord, hit_hazard, entered_other);
         }
         StepOutcome::Move {
             next,
@@ -1582,6 +1591,7 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
                 after,
                 start_coord,
                 hit_hazard,
+                entered_other,
             );
         }
         StepOutcome::Choice { options } => {
@@ -1606,6 +1616,7 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
                 after,
                 start_coord,
                 hit_hazard,
+                entered_other,
             );
         }
     }
@@ -1624,10 +1635,14 @@ fn apply_single_step_dest(
     after: AfterSoloMove,
     start_coord: HexCoord,
     hit_hazard: bool,
+    mut entered_other: bool,
 ) {
     *get_actor_explorer_mut(state, actor) = next;
 
     if let Some(ec) = entered_coord {
+        if ec != start_coord {
+            entered_other = true;
+        }
         // WakeCollapse triggers the moment ANY pawn leaves its previously triggered hex (fixes C5!).
         match actor {
             SoloActor::Primary => {
@@ -1685,7 +1700,7 @@ fn apply_single_step_dest(
     }
 
     if steps_remaining <= 1 {
-        finish_move(state, actor, kind, after, start_coord, hit_hazard);
+        finish_move(state, actor, kind, after, start_coord, hit_hazard, entered_other);
     } else {
         state.phase = SoloPhase::Move {
             actor,
@@ -1694,6 +1709,7 @@ fn apply_single_step_dest(
             after,
             start_coord,
             hit_hazard_this_move: hit_hazard,
+            entered_other_hex_this_move: entered_other,
         };
     }
 }
@@ -1705,17 +1721,50 @@ fn finish_move(
     after: AfterSoloMove,
     start_coord: HexCoord,
     hit_hazard: bool,
+    entered_other: bool,
 ) {
     if matches!(kind, MoveKind::Normal) && !matches!(actor, SoloActor::Hunter(_)) {
         state.telemetry.total_move_phases += 1;
         let end_coord = get_actor_explorer(state, actor).pos.coord;
         if end_coord == start_coord {
             state.telemetry.zero_exit_move_phases += 1;
-            if !hit_hazard {
-                on_restless_violation(state);
-                if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                    return;
+            if !entered_other && !hit_hazard {
+                state.telemetry.pure_rotary_move_phases += 1;
+                let idle = match actor {
+                    SoloActor::Primary => {
+                        state.primary_idle_turns = state.primary_idle_turns.saturating_add(1);
+                        state.primary_idle_turns
+                    }
+                    SoloActor::Partner => {
+                        state.partner_idle_turns = state.partner_idle_turns.saturating_add(1);
+                        state.partner_idle_turns
+                    }
+                    SoloActor::Hunter(_) => 0,
+                };
+                // Only penalize on 2+ consecutive pure-rotary moves (avoids punishing 6/8-step crossings!).
+                if idle >= 2 {
+                    match actor {
+                        SoloActor::Primary => state.primary_idle_turns = 0,
+                        SoloActor::Partner => state.partner_idle_turns = 0,
+                        SoloActor::Hunter(_) => {}
+                    }
+                    on_restless_violation(state);
+                    if matches!(state.phase, SoloPhase::GameOver { .. }) {
+                        return;
+                    }
                 }
+            } else {
+                match actor {
+                    SoloActor::Primary => state.primary_idle_turns = 0,
+                    SoloActor::Partner => state.partner_idle_turns = 0,
+                    SoloActor::Hunter(_) => {}
+                }
+            }
+        } else {
+            match actor {
+                SoloActor::Primary => state.primary_idle_turns = 0,
+                SoloActor::Partner => state.partner_idle_turns = 0,
+                SoloActor::Hunter(_) => {}
             }
         }
         state.turn_moved = true;
@@ -1757,6 +1806,7 @@ fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
                 after: AfterSoloMove::EndTurn,
                 start_coord: start,
                 hit_hazard_this_move: false,
+                entered_other_hex_this_move: false,
             };
         }
         AfterSoloMove::EndTurn => {
@@ -1853,6 +1903,7 @@ fn begin_primary_move_phase(state: &SoloState, after: AfterSoloMove) -> SoloPhas
         after: next_after,
         start_coord: get_actor_explorer(state, lead).pos.coord,
         hit_hazard_this_move: false,
+        entered_other_hex_this_move: false,
     }
 }
 
