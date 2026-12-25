@@ -1,4 +1,4 @@
-use crate::encoder::MAX_CANDIDATE_ACTIONS;
+use crate::encoder::{quick_play_card_score, MAX_CANDIDATE_ACTIONS};
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_solo::cards::determinize_hidden_cards;
 use labyrinth_solo::config::{HeistSubMode, SoloArchetypeConfig};
@@ -322,9 +322,9 @@ impl IsmctsNode {
     }
 }
 
-/// Selects an action using `Ismcts128` and returns a **Q-sharpened** imitation policy
-/// (`0.65 * one_hot(best_act) + 0.35 * softmax(Q / 0.08)`) rather than raw `visits / sims`
-/// (which has ~4.11 nats near-uniform entropy when `K = 64` and `sims = 128`).
+/// Selects an action using Top-16 progressively widened `Ismcts128` (`8..28` rollouts per
+/// candidate instead of `2.0`) and returns a pure multi-visit Q-sharpened imitation policy
+/// (`softmax((Q - Q_max) / 0.05)` over `visits >= 2` candidates; zero noisy `0.65` one-hot spike!).
 pub fn choose_action_with_q_policy(
     state: &SoloState,
     cfg: SoloAgentConfig,
@@ -340,6 +340,84 @@ pub fn choose_action_with_q_policy(
         | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
     };
     run_so_ismcts_inner(state, sims, rollout_cap, cfg.c_puct, oracle, true, rng)
+}
+
+/// Top-12 progressive widening candidate pre-filter for warm-start teacher search when `K > 12`.
+/// Uses fast spatial/5-step lookahead for `PlayCard` (stratified to keep top 3 per hand card so
+/// no hand card is starved!) + `greedy_action_score` elsewhere, keeping 10 scored + 2 random.
+fn select_widened_root_candidates(
+    state: &SoloState,
+    legal: &[SoloAction],
+    rng: &mut SplitMix64,
+) -> Vec<SoloAction> {
+    const TARGET_K: usize = 12;
+    const TOP_SCORED: usize = 10;
+    if legal.len() <= TARGET_K {
+        return legal.to_vec();
+    }
+    let mut scored: Vec<(usize, SoloAction, f32)> = legal
+        .iter()
+        .enumerate()
+        .map(|(idx, &a)| {
+            let sc = if let SoloAction::PlayCard {
+                card_id,
+                coord,
+                rotation,
+            } = a
+            {
+                quick_play_card_score(state, card_id, coord, rotation)
+            } else {
+                greedy_action_score(state, a)
+            };
+            (idx, a, sc)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut chosen_mask = vec![false; legal.len()];
+    let mut out = Vec::with_capacity(TARGET_K);
+
+    // For PlayCard, guarantee up to top 3 placements from each hand card before filling remaining slots!
+    if matches!(state.phase, SoloPhase::PlayCard { .. }) {
+        for &hc in &state.hand {
+            let mut per_card = 0usize;
+            for &(idx, act, _) in &scored {
+                if chosen_mask[idx] {
+                    continue;
+                }
+                if matches!(act, SoloAction::PlayCard { card_id, .. } if card_id == hc) {
+                    chosen_mask[idx] = true;
+                    out.push(act);
+                    per_card += 1;
+                    if per_card >= 3 || out.len() >= TOP_SCORED {
+                        break;
+                    }
+                }
+            }
+            if out.len() >= TOP_SCORED {
+                break;
+            }
+        }
+    }
+
+    for &(idx, act, _) in &scored {
+        if out.len() >= TOP_SCORED {
+            break;
+        }
+        if !chosen_mask[idx] {
+            chosen_mask[idx] = true;
+            out.push(act);
+        }
+    }
+
+    // Add 2 uniformly sampled remaining actions for exploration diversity!
+    let mut remaining: Vec<usize> = (0..legal.len()).filter(|&i| !chosen_mask[i]).collect();
+    while out.len() < TARGET_K && !remaining.is_empty() {
+        let pick = rng.gen_range_usize(remaining.len());
+        let idx = remaining.swap_remove(pick);
+        out.push(legal[idx]);
+    }
+    out
 }
 
 /// Selects an action and returns `(chosen_action, root_policy_dist, q_gap, est_p_win)`.
@@ -409,12 +487,17 @@ fn run_so_ismcts_inner(
     q_sharpened_dist: bool,
     rng: &mut SplitMix64,
 ) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
-    let root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
-    if root_legal.len() == 1 {
-        let a = root_legal[0];
+    let all_root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
+    if all_root_legal.len() == 1 {
+        let a = all_root_legal[0];
         let q = evaluate_state_lexicographic(root_state);
         return (a, vec![(a, 1.0)], 0.0, f32::midpoint(q, 1.0).clamp(0.0, 1.0));
     }
+    let root_legal = if q_sharpened_dist && all_root_legal.len() > 12 {
+        select_widened_root_candidates(root_state, &all_root_legal, rng)
+    } else {
+        all_root_legal
+    };
 
     let mut arena: Vec<IsmctsNode> = Vec::with_capacity(sims + 1);
     arena.push(IsmctsNode::new());
@@ -554,19 +637,21 @@ fn run_so_ismcts_inner(
     let q_gap = (q_best - q_2nd).max(0.0);
     let p_win = f32::midpoint(q_best, 1.0).clamp(0.0, 1.0);
     let dist = if q_sharpened_dist {
+        let has_multi = ranked.iter().any(|x| x.1 >= 2);
+        let min_visits = if has_multi { 2 } else { 1 };
         let max_q = ranked
             .iter()
-            .filter(|x| x.1 > 0)
+            .filter(|x| x.1 >= min_visits)
             .map(|x| x.2)
             .fold(f32::NEG_INFINITY, f32::max);
         let mut exps: Vec<(SoloAction, f32)> = ranked
             .iter()
-            .filter(|x| x.1 > 0)
-            .map(|&(a, _, q)| (a, ((q - max_q) / 0.08).exp()))
+            .filter(|x| x.1 >= min_visits)
+            .map(|&(a, v, q)| (a, (v as f32).powf(1.25) * ((q - max_q) / 0.04).exp()))
             .collect();
         let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
-        for (a, p) in &mut exps {
-            *p = 0.35 * (*p / sum_e) + if *a == best_act { 0.65 } else { 0.0 };
+        for (_, p) in &mut exps {
+            *p /= sum_e;
         }
         exps
     } else {

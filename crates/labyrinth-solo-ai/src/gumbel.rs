@@ -234,8 +234,8 @@ fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
 
 #[inline]
 fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
-    // Calibrated for V_mcts in [-1.0, +1.0]: (50 + N_max) * 0.16 * delta_q!
-    (50.0 + max_visit as f32) * 0.16 * delta_q
+    // Calibrated for V_mcts in [-1.0, +1.0] and 32–128 sim solo search: (16 + N_max) * 0.18 * delta_q.
+    (16.0 + max_visit as f32) * 0.18 * delta_q
 }
 
 struct ObsEdge {
@@ -370,10 +370,10 @@ pub fn run_solo_gumbel_mcts(
         vec![0.0f32; k]
     };
 
-    // Cap `m_init` to `sims / 3` so low-budget searches (24-32 sims) get real multi-visit depth!
+    // Cap `m_init` to `sims / 4` so low-budget searches (32-48 sims) get real multi-visit depth!
     let m_init = k
         .min(cfg.gumbel_top_k.max(2))
-        .min((cfg.sims / 3).max(2));
+        .min((cfg.sims / 4).max(2));
     let mut active: Vec<usize> = (0..k).collect();
     active.sort_by(|&a, &b| {
         (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))

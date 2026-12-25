@@ -1,10 +1,10 @@
 use labyrinth_deck::TileType;
 use labyrinth_rules::graph::{
-    card_outer_portal_mask, rotate_portal_mask, step_explorer_with_overlay2, BoardOverlay2,
-    BoardOverlayEntry, StepOutcome,
+    card_outer_portal_mask, resolve_outer_neighbor, rotate_portal_mask,
+    step_explorer_with_overlay2, BoardOverlay2, BoardOverlayEntry, StepOutcome,
 };
 use labyrinth_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
-use labyrinth_rules::types::{ExplorerState, HexCoord, Power};
+use labyrinth_rules::types::{CardId, ExplorerState, HexCoord, Power};
 use labyrinth_solo::config::{
     ArithmeticPhilosophyMode, ArithmeticSubMode, BoardGeometry, CasingBonus, CharmCommandTreatment,
     ClockCoupling, DefenseSlot, DualCadence, ErosionRule, ExtractionZone, FerryValidation,
@@ -12,11 +12,12 @@ use labyrinth_solo::config::{
     RivalMotion, RivalSanctuaryMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
     StrikeSeverity,
 };
-use labyrinth_solo::engine::get_actor_explorer;
+use labyrinth_solo::engine::{get_actor_explorer, is_power_live};
 use labyrinth_solo::modes::{lead_actor, objective_anchors};
 use labyrinth_solo::types::{
     ArchetypeState, MarketTarget, MoveKind, SoloAction, SoloActor, SoloPhase, SoloState,
 };
+use std::collections::VecDeque;
 
 /// Fixed tensor dimensions matching 2P–6P `labyrinth-ai` / Metal GPU `FastNet`.
 pub const RULE_DIM: usize = 64;
@@ -335,6 +336,342 @@ fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
     }
 }
 
+/// Returns the primary geometric navigation destination for spatial solo archetypes.
+fn primary_nav_target(state: &SoloState) -> Option<HexCoord> {
+    match (&state.config.archetype, &state.mode) {
+        (_, ArchetypeState::Ferryman(f)) => Some(if f.carrying {
+            f.dest_coord
+        } else {
+            f.passenger_coord
+        }),
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                extraction_zone: ExtractionZone::OriginReturn,
+                ..
+            },
+            ArchetypeState::NoHonor(_),
+        ) => Some(HexCoord::ORIGIN),
+        (_, ArchetypeState::OtherYou(oy)) => Some(oy.partner.pos.coord),
+        (_, ArchetypeState::Ouroboros(ob)) => ob
+            .gate_coords
+            .iter()
+            .copied()
+            .min_by_key(|&g| hex_distance(state.explorer.pos.coord, g)),
+        (
+            _,
+            ArchetypeState::ShadowHunt(_)
+            | ArchetypeState::DevilsArithmetic(_)
+            | ArchetypeState::UsurpersWake(_)
+            | ArchetypeState::NoHonor(_),
+        ) => None,
+    }
+}
+
+/// Counts outer portals on `coord` (with rotated outer portal mask `wmask`) that face an empty,
+/// in-bounds neighbor cell (open expandable maze frontier!).
+fn open_frontier_portals_on(state: &SoloState, coord: HexCoord, wmask: u8) -> u8 {
+    let playmat = state.config.common.board.playmat_spec();
+    let radius = state.config.common.board.board_radius_limit();
+    let mut open = 0u8;
+    for e in ALL_EDGES {
+        if (wmask & (1u8 << e)) == 0 {
+            continue;
+        }
+        let (nc, _) = resolve_outer_neighbor(coord, e, playmat);
+        if !state.board.contains_key(&nc)
+            && radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, nc) <= r)
+        {
+            open += 1;
+        }
+    }
+    open
+}
+
+/// Computes global maze health across the entire board:
+/// `(open_frontier_portals, connected_portal_pairs, goal_matching_cards, poison_matching_cards)`.
+fn compute_board_maze_health(
+    state: &SoloState,
+    pos_mask: u16,
+    poison_mask: u16,
+) -> (u16, u16, u16, u16) {
+    let playmat = state.config.common.board.playmat_spec();
+    let radius = state.config.common.board.board_radius_limit();
+    let mut open_frontier = 0u16;
+    let mut connected_dir_edges = 0u16;
+    let mut goal_cards = 0u16;
+    let mut poison_cards = 0u16;
+    for placed in state.board.values() {
+        let cm = state.card(placed.card_id).power_mask();
+        if (cm & pos_mask) != 0 {
+            goal_cards += 1;
+        }
+        if (cm & poison_mask) != 0 {
+            poison_cards += 1;
+        }
+        let wmask =
+            rotate_portal_mask(card_outer_portal_mask(&state.cards, placed.card_id), placed.rotation);
+        for e in ALL_EDGES {
+            if (wmask & (1u8 << e)) == 0 {
+                continue;
+            }
+            let (nc, opp_e) = resolve_outer_neighbor(placed.coord, e, playmat);
+            if let Some(nbr) = state.board.get(&nc) {
+                let nmask = rotate_portal_mask(
+                    card_outer_portal_mask(&state.cards, nbr.card_id),
+                    nbr.rotation,
+                );
+                if (nmask & (1u8 << opp_e)) != 0 {
+                    connected_dir_edges += 1;
+                }
+            } else if radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, nc) <= r) {
+                open_frontier += 1;
+            }
+        }
+    }
+    (open_frontier, connected_dir_edges / 2, goal_cards, poison_cards)
+}
+
+/// Fast bounded BFS (`d <= 12`) over placed board cards through matching outer portal pairs.
+fn board_bfs_portal_dist(state: &SoloState, src: HexCoord, dst: HexCoord) -> Option<u8> {
+    if src == dst {
+        return Some(0);
+    }
+    if !state.board.contains_key(&src) || !state.board.contains_key(&dst) {
+        return None;
+    }
+    let playmat = state.config.common.board.playmat_spec();
+    let mut visited: Vec<HexCoord> = Vec::with_capacity(state.board.len().min(48));
+    let mut queue: VecDeque<(HexCoord, u8)> = VecDeque::with_capacity(32);
+    visited.push(src);
+    queue.push_back((src, 0));
+    while let Some((curr, d)) = queue.pop_front() {
+        if d >= 12 {
+            continue;
+        }
+        let Some(placed) = state.board.get(&curr) else {
+            continue;
+        };
+        let wmask =
+            rotate_portal_mask(card_outer_portal_mask(&state.cards, placed.card_id), placed.rotation);
+        for e in ALL_EDGES {
+            if (wmask & (1u8 << e)) == 0 {
+                continue;
+            }
+            let (nc, opp_e) = resolve_outer_neighbor(curr, e, playmat);
+            if visited.contains(&nc) {
+                continue;
+            }
+            let Some(nbr) = state.board.get(&nc) else {
+                continue;
+            };
+            let nmask = rotate_portal_mask(
+                card_outer_portal_mask(&state.cards, nbr.card_id),
+                nbr.rotation,
+            );
+            if (nmask & (1u8 << opp_e)) == 0 {
+                continue;
+            }
+            if nc == dst {
+                return Some(d + 1);
+            }
+            visited.push(nc);
+            queue.push_back((nc, d + 1));
+        }
+    }
+    None
+}
+
+/// Minimum hex distance from any open expandable frontier empty cell to `target`.
+fn min_open_frontier_dist_to(state: &SoloState, target: HexCoord) -> u8 {
+    let playmat = state.config.common.board.playmat_spec();
+    let radius = state.config.common.board.board_radius_limit();
+    let mut best = 12i16;
+    for placed in state.board.values() {
+        let wmask =
+            rotate_portal_mask(card_outer_portal_mask(&state.cards, placed.card_id), placed.rotation);
+        for e in ALL_EDGES {
+            if (wmask & (1u8 << e)) == 0 {
+                continue;
+            }
+            let (nc, _) = resolve_outer_neighbor(placed.coord, e, playmat);
+            if !state.board.contains_key(&nc)
+                && radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, nc) <= r)
+            {
+                best = best.min(hex_distance(nc, target));
+            }
+        }
+    }
+    best.clamp(0, 12) as u8
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlacementGeom {
+    pub wmask: u8,
+    pub edge_scores: [f32; 6],
+    pub net_open_frontier_delta: i16,
+    pub connected_bridges: u8,
+    pub blocked_junctions: u8,
+}
+
+/// Computes rotated world outer portals, per-edge junction quality, and exact open-frontier delta
+/// for placing `card_id` at `(coord, rotation)` (handles both empty-cell `PlayCard` and in-place
+/// `PowerLogic`/`PowerCreativity`/`OuroborosFreeRotate` replacements).
+pub(crate) fn compute_placement_geom(
+    state: &SoloState,
+    card_id: CardId,
+    coord: HexCoord,
+    rotation: u8,
+) -> PlacementGeom {
+    let playmat = state.config.common.board.playmat_spec();
+    let radius = state.config.common.board.board_radius_limit();
+    let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rotation);
+    let existing_old_open = state.board.get(&coord).map(|old| {
+        let old_wmask =
+            rotate_portal_mask(card_outer_portal_mask(&state.cards, old.card_id), old.rotation);
+        open_frontier_portals_on(state, coord, old_wmask)
+    });
+
+    let mut edge_scores = [0.0f32; 6];
+    let mut connected_bridges = 0u8;
+    let mut blocked_junctions = 0u8;
+    let mut added_open = 0u8;
+    let mut consumed_open = 0u8;
+
+    for e in ALL_EDGES {
+        let has_p = (wmask & (1u8 << e)) != 0;
+        let (nc, opp_e) = resolve_outer_neighbor(coord, e, playmat);
+        if nc != coord
+            && let Some(nbr) = state.board.get(&nc)
+        {
+            let nmask = rotate_portal_mask(
+                card_outer_portal_mask(&state.cards, nbr.card_id),
+                nbr.rotation,
+            );
+            let nbr_has_p = (nmask & (1u8 << opp_e)) != 0;
+            if has_p && nbr_has_p {
+                edge_scores[e as usize] = 1.0;
+                connected_bridges += 1;
+            } else if has_p != nbr_has_p {
+                edge_scores[e as usize] = -0.5;
+                blocked_junctions += 1;
+            }
+            if existing_old_open.is_none() && nbr_has_p {
+                consumed_open += 1;
+            }
+        } else {
+            let in_bounds = radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, nc) <= r);
+            if has_p && in_bounds {
+                edge_scores[e as usize] = 0.5;
+                added_open += 1;
+            } else if has_p {
+                edge_scores[e as usize] = -0.25;
+            }
+        }
+    }
+
+    let net_open_frontier_delta = match existing_old_open {
+        Some(old_open) => i16::from(added_open) - i16::from(old_open),
+        None => i16::from(added_open) - i16::from(consumed_open),
+    };
+
+    PlacementGeom {
+        wmask,
+        edge_scores,
+        net_open_frontier_delta,
+        connected_bridges,
+        blocked_junctions,
+    }
+}
+
+/// Fast observable spatial + 5-step lookahead pre-scorer used by Top-16 progressive widening in
+/// `choose_action_with_q_policy` so `PlayCard` candidate selection never collapses to arbitrary ties.
+pub(crate) fn quick_play_card_score(
+    state: &SoloState,
+    card_id: CardId,
+    coord: HexCoord,
+    rotation: u8,
+) -> f32 {
+    let geom = compute_placement_geom(state, card_id, coord, rotation);
+    let (pos_mask, poison_mask, sec_mask) = observable_target_masks(state);
+    let anchors = objective_anchors(state);
+    let nav_target = primary_nav_target(state);
+    let lead = lead_actor(state);
+    let lead_exp = get_actor_explorer(state, lead);
+    let (lead_pos, lead_poison) = match lead {
+        SoloActor::Partner => (sec_mask, 0),
+        SoloActor::Primary | SoloActor::Hunter(_) => (pos_mask, poison_mask),
+    };
+    let ov = BoardOverlay2::single_placed(coord, card_id, rotation);
+    let base_o = compute_5step_outlook(
+        state,
+        lead_exp,
+        BoardOverlay2::None,
+        lead_pos,
+        lead_poison,
+        &anchors,
+        nav_target,
+    );
+    let next_o = compute_5step_outlook(
+        state,
+        lead_exp,
+        ov,
+        lead_pos,
+        lead_poison,
+        &anchors,
+        nav_target,
+    );
+
+    let wants_void = matches!(
+        (&state.config.archetype, &state.mode),
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                extraction_zone: ExtractionZone::VoidLeap,
+                ..
+            },
+            ArchetypeState::NoHonor(nh),
+        ) if nh.haul.len() >= 3 || nh.delve >= 3
+    );
+
+    let mut s = 0.0f32;
+    s += 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits));
+    s -= 0.30 * (f32::from(next_o.poison_hits) - f32::from(base_o.poison_hits));
+    s += 0.14 * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start));
+    s += 0.08 * (f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end));
+    let void_delta = f32::from(next_o.hits_void) - f32::from(base_o.hits_void);
+    s += if wants_void { 0.12 * void_delta } else { -0.05 * void_delta };
+    s += 0.08 * (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps)) / 5.0;
+    s += 0.12 * f32::from(base_o.min_nav_dist - next_o.min_nav_dist);
+    s += 0.08 * f32::from(geom.net_open_frontier_delta.clamp(-3, 3));
+    s += 0.05 * f32::from(geom.connected_bridges) - 0.04 * f32::from(geom.blocked_junctions);
+
+    let cm = state.card(card_id).power_mask();
+    if (cm & pos_mask) != 0 {
+        s += 0.06;
+    }
+    if (cm & poison_mask) != 0 {
+        s -= 0.06;
+    }
+    if let Some(t) = nav_target {
+        s += 0.08 / (1.0 + f32::from(hex_distance(coord, t)));
+    } else if hex_distance(coord, state.explorer.pos.coord) == 1 {
+        s += 0.04;
+    }
+    if state
+        .card(card_id)
+        .powers
+        .iter()
+        .any(|&p| {
+            matches!(
+                p,
+                Power::Greed | Power::Gusto | Power::Stealth | Power::Logic | Power::Creativity
+            ) && is_power_live(state, p)
+        })
+    {
+        s += 0.03;
+    }
+    s
+}
+
 #[derive(Default, Clone, Copy)]
 struct LookaheadOutlook {
     max_safe_steps: u8,
@@ -345,11 +682,13 @@ struct LookaheadOutlook {
     leaves_start: bool,
     reaches_anchor: bool,
     reaches_origin: bool,
+    min_nav_dist: i16,
 }
 
 /// Zero-alloc bounded 5-step path lookahead using `step_explorer_with_overlay2`.
 /// Explores up to 16 branch states (sufficient for 5 steps with <=2 forks) so `FastNet`
-/// directly observes path connectivity, goal hits, poison hits, and Void/DeadEnd hazards!
+/// directly observes path connectivity, goal hits, poison hits, nav progress, and hazards!
+#[allow(clippy::too_many_arguments)]
 fn compute_5step_outlook(
     state: &SoloState,
     start: ExplorerState,
@@ -357,9 +696,13 @@ fn compute_5step_outlook(
     pos_mask: u16,
     poison_mask: u16,
     anchors: &[HexCoord],
+    nav_target: Option<HexCoord>,
 ) -> LookaheadOutlook {
     let playmat = state.config.common.board.playmat_spec();
-    let mut out = LookaheadOutlook::default();
+    let mut out = LookaheadOutlook {
+        min_nav_dist: nav_target.map_or(0, |t| hex_distance(start.pos.coord, t)),
+        ..LookaheadOutlook::default()
+    };
     let mut stack = [(start, 0u8, 0u8, 0u8); 24];
     stack[0] = (start, 0, 0, 0);
     let mut sp = 1usize;
@@ -390,6 +733,7 @@ fn compute_5step_outlook(
                     pos_mask,
                     poison_mask,
                     anchors,
+                    nav_target,
                     &mut out,
                 );
                 if sp < stack.len() {
@@ -407,6 +751,7 @@ fn compute_5step_outlook(
                         pos_mask,
                         poison_mask,
                         anchors,
+                        nav_target,
                         &mut out,
                     );
                     if sp < stack.len() {
@@ -434,6 +779,7 @@ fn score_entered_coord(
     pos_mask: u16,
     poison_mask: u16,
     anchors: &[HexCoord],
+    nav_target: Option<HexCoord>,
     out: &mut LookaheadOutlook,
 ) -> (u8, u8) {
     let Some(ec) = entered else {
@@ -447,6 +793,9 @@ fn score_entered_coord(
     }
     if anchors.contains(&ec) && ec != start_coord {
         out.reaches_anchor = true;
+    }
+    if let Some(t) = nav_target {
+        out.min_nav_dist = out.min_nav_dist.min(hex_distance(ec, t));
     }
     let Some((cid, _)) = overlay.resolve(&state.board, ec) else {
         return (0, 0);
@@ -668,10 +1017,10 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[164] = f32::from(uw.claims_this_turn) / 3.0;
             out[165] = f32::from(uw.rival_embargoed_this_turn);
             out[166] = f32::from(uw.rival_frozen_this_turn);
-            out[168 + (uw.rival_slot as usize).min(3)] = 1.0;
+            out[167] = f32::from(uw.rival_slot) / 3.0;
             for i in 0..uw.slots.len().min(4) {
-                out[172 + i] = f32::from(uw.slots[i].is_some());
-                out[176 + i] = f32::from(uw.protected_this_turn[i]);
+                out[168 + i] = f32::from(uw.slots[i].is_some());
+                out[172 + i] = f32::from(uw.protected_this_turn[i]);
             }
         }
         ArchetypeState::Ferryman(f) => {
@@ -694,6 +1043,25 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             }
             out[169] = f32::from(ob.lives) / 4.0;
             out[170] = f32::from(ob.reward_available);
+        }
+    }
+
+    // [176..180] + [190..192]: uniform `last_placed_coord` context across ALL 7 archetypes
+    // (eliminates 100% of Depth-1 `ChoosePower` cache collisions on dist >= 2 placements/rotations!).
+    let nav_target = primary_nav_target(state);
+    if let Some(lp) = state.last_placed_coord {
+        out[176] = f32::from(lp.q) / 6.0;
+        out[177] = f32::from(lp.r) / 6.0;
+        let ref_coord = nav_target.unwrap_or(state.explorer.pos.coord);
+        out[178] = 1.0 / (1.0 + f32::from(hex_distance(lp, ref_coord)));
+        if let Some(placed) = state.board.get(&lp) {
+            let wm = rotate_portal_mask(
+                card_outer_portal_mask(&state.cards, placed.card_id),
+                placed.rotation,
+            );
+            out[179] = f32::from(open_frontier_portals_on(state, lp, wm)) / 4.0;
+            out[190] = f32::from(placed.rotation) / 5.0;
+            out[191] = f32::from(wm) / 63.0;
         }
     }
 
@@ -788,7 +1156,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         out[base + 19] = f32::from(hex_distance(coord, HexCoord::ORIGIN)) / 6.0;
     }
 
-    // [348..384] (36 dims): exact 5-step lookahead for Explorer, flipped Explorer, and Partner!
+    // [348..384] (36 dims): exact 5-step lookahead + archetype spatial/BFS + global maze health!
     let fwd = compute_5step_outlook(
         state,
         state.explorer,
@@ -796,6 +1164,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         pos_mask,
         poison_mask,
         &anchors,
+        nav_target,
     );
     write_outlook_slice(&mut out[348..356], fwd);
 
@@ -808,6 +1177,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         pos_mask,
         poison_mask,
         &anchors,
+        nav_target,
     );
     write_outlook_slice(&mut out[356..364], rev);
 
@@ -820,6 +1190,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 sec_mask,
                 0,
                 &anchors,
+                Some(state.explorer.pos.coord),
             );
             write_outlook_slice(&mut out[364..372], p_out);
             let mut p_flip = oy.partner;
@@ -831,6 +1202,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 sec_mask,
                 0,
                 &anchors,
+                Some(state.explorer.pos.coord),
             );
             write_outlook_slice(&mut out[372..380], p_rev);
         }
@@ -873,8 +1245,76 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 }
             }
         }
+        (
+            SoloArchetypeConfig::TheFerryman { min_separation, .. },
+            ArchetypeState::Ferryman(f),
+        ) => {
+            let exp_c = state.explorer.pos.coord;
+            let active_target = if f.carrying {
+                f.dest_coord
+            } else {
+                f.passenger_coord
+            };
+            out[364] = board_bfs_portal_dist(state, exp_c, f.passenger_coord)
+                .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+            out[365] = board_bfs_portal_dist(state, exp_c, f.dest_coord)
+                .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+            out[366] = board_bfs_portal_dist(state, f.passenger_coord, f.dest_coord)
+                .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+            out[367] = 1.0 / (1.0 + f32::from(min_open_frontier_dist_to(state, active_target)));
+            out[368] = f32::from(
+                f.last_placed_coord
+                    .is_some_and(|c| hex_distance(c, f.dest_coord) >= *min_separation),
+            );
+            out[369] = f32::from(
+                f.prev_turn_placed_coord
+                    .is_some_and(|c| hex_distance(c, f.dest_coord) >= *min_separation),
+            );
+            out[370] = f32::from(f.delivered_this_turn);
+            out[371] = f32::from(f.last_placed_coord.is_some());
+            out[372] = 1.0 / (1.0 + f32::from(hex_distance(exp_c, active_target)));
+            out[373] = f32::from(f.carrying && f.validation_mask == 0b11);
+            out[374] = f32::from((f.validation_mask & 0b01) != 0);
+            out[375] = f32::from((f.validation_mask & 0b10) != 0);
+        }
+        (_, ArchetypeState::NoHonor(nh)) => {
+            let exp_c = state.explorer.pos.coord;
+            out[364] = board_bfs_portal_dist(state, exp_c, HexCoord::ORIGIN)
+                .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+            out[365] = 1.0 / (1.0 + f32::from(min_open_frontier_dist_to(state, HexCoord::ORIGIN)));
+            out[366] = f32::from(fwd.hits_void || rev.hits_void);
+            out[367] = f32::from(fwd.reaches_origin || rev.reaches_origin);
+            out[368] = f32::from(nh.concealed_power.is_some());
+            out[369] = nh.busts as f32 / 4.0;
+        }
+        (_, ArchetypeState::ShadowHunt(sh)) => {
+            if let Some(h0) = sh.hunters.first() {
+                let h_out = compute_5step_outlook(
+                    state,
+                    h0.pos,
+                    BoardOverlay2::None,
+                    0,
+                    0,
+                    &[state.explorer.pos.coord],
+                    Some(state.explorer.pos.coord),
+                );
+                write_outlook_slice(&mut out[364..372], h_out);
+                out[372] = 1.0 / (1.0 + f32::from(h_out.min_nav_dist));
+                out[373] =
+                    board_bfs_portal_dist(state, h0.pos.pos.coord, state.explorer.pos.coord)
+                        .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+            }
+        }
         _ => {}
     }
+
+    // [380..384]: global maze health across ALL 7 archetypes (anti-MazeSealed & board density!)
+    let (open_fr, conn_pairs, goal_cnt, poison_cnt) =
+        compute_board_maze_health(state, pos_mask, poison_mask);
+    out[380] = (f32::from(open_fr) / 24.0).clamp(0.0, 2.0);
+    out[381] = (f32::from(conn_pairs) / 36.0).clamp(0.0, 2.0);
+    out[382] = (f32::from(goal_cnt) / 12.0).clamp(0.0, 2.0);
+    out[383] = (f32::from(poison_cnt) / 12.0).clamp(0.0, 2.0);
 
     out
 }
@@ -895,12 +1335,92 @@ const fn encode_market_target_scalar(target: MarketTarget) -> f32 {
     }
 }
 
-/// Fixed `ACTION_DIM = 112` GPU-ready action encoding with zero-alloc `BoardOverlay2` 5-step
-/// move-outlook deltas (`[80..112]`) and `ChooseCasingTheft` bust features!
+/// Writes rotated world portals (`[35..41]`), per-edge junction scores (`[41..47]`),
+/// `net_open_frontier_delta` (`[47]`), tile counts (`[64..68]`), live power bits (`[68..72]`),
+/// and navigation/bridge/safety geometry (`[72..78]`) into an `ACTION_DIM` vector.
+fn write_placement_action_geometry(
+    out: &mut [f32; ACTION_DIM],
+    state: &SoloState,
+    card_id: CardId,
+    coord: HexCoord,
+    rotation: u8,
+    nav_target: Option<HexCoord>,
+) {
+    let geom = compute_placement_geom(state, card_id, coord, rotation);
+    for e in ALL_EDGES {
+        out[35 + e as usize] = f32::from((geom.wmask & (1u8 << e)) != 0);
+        out[41 + e as usize] = geom.edge_scores[e as usize];
+    }
+    out[47] = (f32::from(geom.net_open_frontier_delta) / 4.0).clamp(-1.5, 1.5);
+
+    let card = state.card(card_id);
+    let mut walls = 0u8;
+    let mut loops = 0u8;
+    let mut bends = 0u8;
+    let mut forks = 0u8;
+    for t in card.tiles {
+        match t {
+            TileType::Wall => walls += 1,
+            TileType::Loop => loops += 1,
+            TileType::East | TileType::West => bends += 1,
+            TileType::Fork => forks += 1,
+        }
+    }
+    out[64] = f32::from(walls) / 6.0;
+    out[65] = f32::from(loops) / 6.0;
+    out[66] = f32::from(bends) / 6.0;
+    out[67] = f32::from(forks) / 6.0;
+
+    let live0 = is_power_live(state, card.powers[0]);
+    let live1 = is_power_live(state, card.powers[1]);
+    out[68] = f32::from(live0);
+    out[69] = f32::from(live1);
+    out[70] = f32::from(live0 || live1);
+    out[71] = f32::from(
+        (live0
+            && matches!(
+                card.powers[0],
+                Power::Greed | Power::Gusto | Power::Stealth | Power::Logic | Power::Creativity
+            ))
+            || (live1
+                && matches!(
+                    card.powers[1],
+                    Power::Greed | Power::Gusto | Power::Stealth | Power::Logic | Power::Creativity
+                )),
+    );
+
+    out[72] = nav_target.map_or(0.0, |t| 1.0 / (1.0 + f32::from(hex_distance(coord, t))));
+    out[74] = f32::from(geom.connected_bridges) / 4.0;
+    out[75] = f32::from(geom.blocked_junctions) / 4.0;
+    out[76] = match (&state.config.archetype, &state.mode) {
+        (SoloArchetypeConfig::TheFerryman { min_separation, .. }, ArchetypeState::Ferryman(f)) => {
+            f32::from(hex_distance(coord, f.dest_coord) >= *min_separation)
+        }
+        (_, ArchetypeState::ShadowHunt(sh)) => sh
+            .hunters
+            .iter()
+            .map(|h| hex_distance(coord, h.pos.pos.coord))
+            .min()
+            .map_or(1.0, |d| f32::from(d) / 6.0),
+        (_, ArchetypeState::OtherYou(oy)) => {
+            1.0 / (1.0 + f32::from(hex_distance(coord, oy.partner.pos.coord)))
+        }
+        (_, ArchetypeState::NoHonor(_)) => {
+            1.0 / (1.0 + f32::from(hex_distance(coord, HexCoord::ORIGIN)))
+        }
+        _ => 1.0 / (1.0 + f32::from(hex_distance(coord, state.explorer.pos.coord))),
+    };
+    out[77] = f32::from(hex_distance(coord, HexCoord::ORIGIN)) / 6.0;
+}
+
+/// Fixed `ACTION_DIM = 112` GPU-ready action encoding with rotated portal/junction/frontier
+/// geometry (`[35..48]`, `[64..80]`), zero-alloc `BoardOverlay2` 5-step move-outlook deltas
+/// (`[80..112]`), and `ChooseCasingTheft` bust features!
 pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f32; ACTION_DIM] {
     let mut out = [0.0f32; ACTION_DIM];
     let (pos_mask, poison_mask, sec_mask) = observable_target_masks(state);
     let anchors = objective_anchors(state);
+    let nav_target = primary_nav_target(state);
     let lead = lead_actor(state);
     let lead_exp = get_actor_explorer(state, lead);
     let (lead_pos_mask, lead_poison_mask) = match lead {
@@ -934,6 +1454,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             for p in state.card(card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            write_placement_action_geometry(&mut out, state, card_id, coord, rotation, nav_target);
             out[88] = f32::from((cm & pos_mask) != 0);
             out[89] = f32::from((cm & poison_mask) != 0);
             out[90] = f32::from(hex_distance(coord, state.explorer.pos.coord)) / 6.0;
@@ -1016,8 +1537,13 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
                         actor_pos,
                         actor_poison,
                         &anchors,
+                        nav_target,
                     );
                     write_outlook_slice(&mut out[96..104], after_step);
+                    out[73] = nav_target.map_or(0.0, |t| {
+                        f32::from(hex_distance(step_exp.pos.coord, t) - after_step.min_nav_dist)
+                            / 4.0
+                    });
                 }
             }
         }
@@ -1077,6 +1603,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&coord) {
+                write_placement_action_geometry(&mut out, state, p.card_id, coord, rotation, nav_target);
                 overlay = Some(BoardOverlay2::single_placed(coord, p.card_id, rotation));
             }
         }
@@ -1196,6 +1723,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
                 lead_pos_mask,
                 lead_poison_mask,
                 &anchors,
+                nav_target,
             );
             let next_o = compute_5step_outlook(
                 state,
@@ -1204,8 +1732,10 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
                 lead_pos_mask,
                 lead_poison_mask,
                 &anchors,
+                nav_target,
             );
             write_outlook_slice(&mut out[96..104], next_o);
+            out[73] = f32::from(base_o.min_nav_dist - next_o.min_nav_dist) / 4.0;
             out[104] = (f32::from(next_o.score_hits) - f32::from(base_o.score_hits)) / 3.0;
             out[105] = (f32::from(base_o.poison_hits) - f32::from(next_o.poison_hits)) / 2.0;
             out[106] = (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps)) / 5.0;
@@ -1219,6 +1749,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&coord) {
+                write_placement_action_geometry(&mut out, state, p.card_id, coord, rotation, nav_target);
                 overlay = Some(BoardOverlay2::single_placed(coord, p.card_id, rotation));
             }
         }
@@ -1278,6 +1809,14 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             for p in state.card(hand_card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            write_placement_action_geometry(
+                &mut out,
+                state,
+                hand_card_id,
+                target,
+                rotation,
+                nav_target,
+            );
             overlay = Some(BoardOverlay2::single_placed(target, hand_card_id, rotation));
         }
         SoloAction::PowerKnowHow { coord } => {
@@ -1359,7 +1898,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
         }
     }
 
-    // Zero-alloc BoardOverlay2 5-step move-outlook features in [96..112]!
+    // Zero-alloc BoardOverlay2 5-step move-outlook features in [96..112] + nav/flipped deltas!
     if let Some(ov) = overlay {
         let base_o = compute_5step_outlook(
             state,
@@ -1368,16 +1907,50 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             lead_pos_mask,
             lead_poison_mask,
             &anchors,
+            nav_target,
         );
-        let next_o =
-            compute_5step_outlook(state, lead_exp, ov, lead_pos_mask, lead_poison_mask, &anchors);
+        let next_o = compute_5step_outlook(
+            state,
+            lead_exp,
+            ov,
+            lead_pos_mask,
+            lead_poison_mask,
+            &anchors,
+            nav_target,
+        );
         write_outlook_slice(&mut out[96..104], next_o);
+        out[73] = f32::from(base_o.min_nav_dist - next_o.min_nav_dist) / 4.0;
         out[104] = (f32::from(next_o.score_hits) - f32::from(base_o.score_hits)) / 3.0;
         out[105] = (f32::from(base_o.poison_hits) - f32::from(next_o.poison_hits)) / 2.0;
         out[106] = (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps)) / 5.0;
         out[107] = f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start);
         out[108] = f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end);
         out[109] = f32::from(base_o.hits_void) - f32::from(next_o.hits_void);
+
+        // Flipped-facing 5-step synergy deltas (Curiosity / Charm self-flip lookahead!).
+        let mut lead_flip = lead_exp;
+        lead_flip.facing = lead_flip.facing.flip();
+        let base_flip = compute_5step_outlook(
+            state,
+            lead_flip,
+            BoardOverlay2::None,
+            lead_pos_mask,
+            lead_poison_mask,
+            &anchors,
+            nav_target,
+        );
+        let next_flip = compute_5step_outlook(
+            state,
+            lead_flip,
+            ov,
+            lead_pos_mask,
+            lead_poison_mask,
+            &anchors,
+            nav_target,
+        );
+        out[78] = (f32::from(next_flip.score_hits) - f32::from(base_flip.score_hits)) / 3.0;
+        out[79] = f32::from(next_flip.leaves_start) - f32::from(base_flip.leaves_start);
+
         if let ArchetypeState::OtherYou(oy) = &state.mode {
             let other_exp = if matches!(lead, SoloActor::Partner) {
                 state.explorer
@@ -1389,6 +1962,11 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             } else {
                 sec_mask
             };
+            let other_target = if matches!(lead, SoloActor::Partner) {
+                Some(oy.partner.pos.coord)
+            } else {
+                Some(state.explorer.pos.coord)
+            };
             let ob = compute_5step_outlook(
                 state,
                 other_exp,
@@ -1396,8 +1974,17 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
                 other_mask,
                 0,
                 &anchors,
+                other_target,
             );
-            let on = compute_5step_outlook(state, other_exp, ov, other_mask, 0, &anchors);
+            let on = compute_5step_outlook(
+                state,
+                other_exp,
+                ov,
+                other_mask,
+                0,
+                &anchors,
+                other_target,
+            );
             out[110] = (f32::from(on.score_hits) - f32::from(ob.score_hits)) / 3.0;
             out[111] = f32::from(on.leaves_start) - f32::from(ob.leaves_start);
         }

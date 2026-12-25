@@ -100,16 +100,31 @@ enum Command {
         #[arg(long, default_value = "phase2")]
         run_prefix: String,
     },
-    /// Generate a stratified Round-00 `Ismcts128` warm-start `.slrb` shard on CPU (zero Burn required!).
+    /// Generate a stratified Round-00 widened `Ismcts128` + off-policy negative warm-start `.slrb` shard on CPU.
     Warmstart {
-        #[arg(long, default_value = "checkpoints/solo-v1/replay-r00.slrb")]
+        #[arg(long, default_value = "checkpoints/solo-v4/replay-r00.slrb")]
         out: PathBuf,
-        #[arg(long, default_value_t = 240)]
+        #[arg(long, default_value_t = 3000)]
         games: usize,
         #[arg(long, default_value_t = 10)]
         threads: usize,
         #[arg(long, default_value_t = 101)]
         seed_base: u64,
+    },
+    /// Diagnose an `SLZ1` checkpoint's per-bucket policy accuracy, value calibration, and defeat reasons.
+    Diagnose {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        shard_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        max_round: usize,
+        #[arg(long, default_value_t = 16)]
+        games: u32,
+        #[arg(long, default_value_t = 0)]
+        az_sims: usize,
+        #[arg(long, default_value_t = 10)]
+        threads: usize,
     },
     /// Average multiple `SLZ1` checkpoints in f32 into one SWA `.slz` file.
     Swa {
@@ -121,21 +136,27 @@ enum Command {
     /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
     #[cfg(feature = "metal-train")]
     Train {
-        #[arg(long, default_value = "checkpoints/solo-v1")]
+        #[arg(long, default_value = "checkpoints/solo-v4")]
         checkpoint_dir: PathBuf,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, default_value_t = 8)]
         rounds: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
-        #[arg(long, default_value_t = 360)]
-        games_per_round: usize,
-        #[arg(long, default_value_t = 24)]
-        fast_sims: usize,
-        #[arg(long, default_value_t = 96)]
-        full_sims: usize,
+        #[arg(long, default_value_t = false)]
+        round0_only: bool,
         #[arg(long, default_value_t = 240)]
+        games_per_round: usize,
+        #[arg(long, default_value_t = 32)]
+        fast_sims: usize,
+        #[arg(long, default_value_t = 128)]
+        full_sims: usize,
+        #[arg(long, default_value_t = 48)]
+        eval_sims: usize,
+        #[arg(long, default_value_t = 1.2e-4)]
+        lr: f64,
+        #[arg(long, default_value_t = 3000)]
         warmstart_games: usize,
-        #[arg(long, default_value_t = 320)]
+        #[arg(long, default_value_t = 600)]
         warmstart_steps: usize,
         #[arg(long)]
         init_slz: Option<PathBuf>,
@@ -284,6 +305,20 @@ async fn main() -> Result<()> {
                 t0.elapsed().as_secs_f32()
             );
         }
+        Command::Diagnose {
+            model,
+            shard_dir,
+            max_round,
+            games,
+            az_sims,
+            threads,
+        } => {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.max(1))
+                .build_global()
+                .context("configure rayon thread pool")?;
+            run_diagnose(&model, shard_dir.as_deref(), max_round, games, az_sims)?;
+        }
         Command::Swa { out, inputs } => {
             let mut nets = Vec::with_capacity(inputs.len());
             for p in &inputs {
@@ -311,9 +346,12 @@ async fn main() -> Result<()> {
             checkpoint_dir,
             rounds,
             resume,
+            round0_only,
             games_per_round,
             fast_sims,
             full_sims,
+            eval_sims,
+            lr,
             warmstart_games,
             warmstart_steps,
             init_slz,
@@ -326,9 +364,12 @@ async fn main() -> Result<()> {
             let mut cfg = trainer::SoloTrainConfig {
                 rounds,
                 resume,
+                round0_only,
                 games_per_round,
                 fast_sims,
                 full_sims,
+                eval_sims,
+                learning_rate: lr,
                 warmstart_games,
                 warmstart_steps,
                 init_slz,
@@ -763,6 +804,158 @@ async fn run_eval_nn(
         "=== Neural Eval Done in {:.1}s -> {} ===",
         t0.elapsed().as_secs_f32(),
         db.display()
+    );
+    Ok(())
+}
+
+fn run_diagnose(
+    model_path: &std::path::Path,
+    shard_dir: Option<&std::path::Path>,
+    max_round: usize,
+    games: u32,
+    az_sims: usize,
+) -> Result<()> {
+    let bytes = std::fs::read(model_path)?;
+    let net = SoloFastNet::from_bytes(&bytes).map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(sdir) = shard_dir {
+        let samples = selfplay::load_solo_replay_shards(sdir, max_round, 50_000)?;
+        let mut small_n = 0u32;
+        let mut small_top1 = 0u32;
+        let mut small_ce = 0.0f64;
+        let mut large_n = 0u32;
+        let mut large_top1 = 0u32;
+        let mut large_top3 = 0u32;
+        let mut large_ce = 0.0f64;
+        let mut z_mse = 0.0f64;
+        let mut brier = 0.0f64;
+        let mut mean_pwin = 0.0f64;
+        let mut mean_win = 0.0f64;
+
+        let step = (samples.len() / 2000).max(1);
+        let mut probed = 0u32;
+        for s in samples.iter().step_by(step) {
+            let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
+            let k = s.action_feats.len();
+            if k == 0 {
+                continue;
+            }
+            if s.policy_weight > 0.5 {
+                let target_arg = s
+                    .policy_target
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map_or(0, |(i, _)| i);
+                let mut pred_order: Vec<usize> = (0..k).collect();
+                pred_order.sort_by(|&a, &b| ev.priors[b].total_cmp(&ev.priors[a]));
+                let ce: f64 = s
+                    .policy_target
+                    .iter()
+                    .zip(&ev.priors)
+                    .map(|(&t, &p)| -f64::from(t) * f64::from(p.max(1e-8)).ln())
+                    .sum();
+                if k <= 8 {
+                    small_n += 1;
+                    if pred_order[0] == target_arg {
+                        small_top1 += 1;
+                    }
+                    small_ce += ce;
+                } else {
+                    large_n += 1;
+                    if pred_order[0] == target_arg {
+                        large_top1 += 1;
+                    }
+                    if pred_order.iter().take(3).any(|&i| i == target_arg) {
+                        large_top3 += 1;
+                    }
+                    large_ce += ce;
+                }
+            }
+            z_mse += f64::from((ev.val_z - s.z_target).powi(2));
+            brier += f64::from((ev.val_pwin - s.win_target).powi(2));
+            mean_pwin += f64::from(ev.val_pwin);
+            mean_win += f64::from(s.win_target);
+            probed += 1;
+        }
+        let pd = f64::from(probed.max(1));
+        println!(
+            "=== Diagnose {} on {} ({probed} probed of {} samples) ===",
+            model_path.display(),
+            sdir.display(),
+            samples.len()
+        );
+        println!(
+            "Small K<=8 (n={small_n}): top1={:.1}% ce={:.3} | Large K>8 (n={large_n}): top1={:.1}% top3={:.1}% ce={:.3}",
+            100.0 * f64::from(small_top1) / f64::from(small_n.max(1)),
+            small_ce / f64::from(small_n.max(1)),
+            100.0 * f64::from(large_top1) / f64::from(large_n.max(1)),
+            100.0 * f64::from(large_top3) / f64::from(large_n.max(1)),
+            large_ce / f64::from(large_n.max(1)),
+        );
+        println!(
+            "Value: z_mse={:.4} brier={:.4} mean_pwin={:.3} vs true_win={:.3}",
+            z_mse / pd,
+            brier / pd,
+            mean_pwin / pd,
+            mean_win / pd
+        );
+    } else {
+        println!(
+            "=== Diagnose {} (games={games}, az_sims={az_sims}) ===",
+            model_path.display()
+        );
+    }
+
+    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
+        .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
+    let mut mean_w = 0.0f64;
+    let search_cfg = if az_sims > 0 {
+        SoloGumbelConfig::eval_az(az_sims)
+    } else {
+        SoloGumbelConfig::policy_only()
+    };
+    let tier = if az_sims > 0 {
+        SoloAgentTier::AlphaZero
+    } else {
+        SoloAgentTier::NeuralPolicy
+    };
+    let tag = if az_sims > 0 {
+        format!("AZ({az_sims})")
+    } else {
+        "Pol   ".to_string()
+    };
+    for (ai, cfg) in selfplay::wave1_eval_configs() {
+        let res: Result<Vec<_>, String> = (0..games)
+            .into_par_iter()
+            .map(|i| {
+                play_solo_game_with_net(
+                    &format!("diag:{ai}:{i}"),
+                    cfg.clone(),
+                    cards.clone(),
+                    &net,
+                    search_cfg,
+                    0x9001_u64.wrapping_add(u64::from(i) * 97 + u64::from(ai) * 17),
+                )
+            })
+            .collect();
+        let res = res.map_err(|e| anyhow::anyhow!(e))?;
+        let sum = summarize_results(&cfg, tier, &res);
+        mean_w += f64::from(sum.win_rate);
+        println!(
+            "  {tag} {:<14} | W={:>4.0}% prog={:.2} T={:>4.1} stall={:>3.0}% rot={:>3.0}% CC={:>3.0}% defeats={:?}",
+            selfplay::WAVE1_ARCHETYPE_NAMES[ai as usize],
+            sum.win_rate * 100.0,
+            sum.avg_progress_norm,
+            sum.avg_turns,
+            sum.stall_rotary_rate * 100.0,
+            sum.pure_rotary_rate * 100.0,
+            sum.charm_cmd_pick_rate * 100.0,
+            sum.defeat_reasons
+        );
+    }
+    println!(
+        "  >>> Mean {tag} win across 6 Wave-1 finalists: {:.1}%",
+        100.0 * mean_w / selfplay::WAVE1_ARCHETYPE_COUNT as f64
     );
     Ok(())
 }

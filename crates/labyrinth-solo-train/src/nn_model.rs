@@ -115,7 +115,7 @@ impl SoloNet {
             res_blocks,
             trunk_ln: LayerNormConfig::new(d).init(device),
             val_fc1: LinearConfig::new(d, ad).init(device),
-            val_dropout: DropoutConfig::new(0.10).init(),
+            val_dropout: DropoutConfig::new(0.25).init(),
             val_fc2: LinearConfig::new(ad, 2).init(device),
             state_to_act: LinearConfig::new(d, ad).init(device),
             act_fc1: LinearConfig::new(config.action_dim, ad).init(device),
@@ -205,7 +205,7 @@ impl SoloNet {
         self.act_out.forward(score_h).reshape([batch, k])
     }
 
-    /// Training forward pass with `val_dropout(0.10)` and training-only aux heads.
+    /// Training forward pass with `val_dropout(0.25)` and training-only aux heads.
     /// Returns `(val_z [B,1], pwin_logit [B,1], p_log_probs [B,K], aux_prog [B,1], aux_turns [B,1])`.
     pub fn forward_train_with_aux(
         &self,

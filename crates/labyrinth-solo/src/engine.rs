@@ -86,6 +86,7 @@ pub fn create_solo_game(
         turn_loud: false,
         turn_score_gained: 0,
         turn_scored_coords: Vec::new(),
+        last_placed_coord: None,
         primary_triggered_hex: None,
         primary_idle_turns: 0,
         partner_idle_turns: 0,
@@ -342,7 +343,7 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
     out
 }
 
-fn is_power_live(state: &SoloState, p: Power) -> bool {
+pub fn is_power_live(state: &SoloState, p: Power) -> bool {
     is_power_live_inner(state, p, 0)
 }
 
@@ -784,6 +785,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             state.telemetry.peak_board_cards =
                 state.telemetry.peak_board_cards.max(state.board.len() as u16);
             state.turn_played_card = true;
+            state.last_placed_coord = Some(coord);
 
             if let ArchetypeState::Ferryman(f) = &mut state.mode {
                 let keep_farther = matches!(
@@ -2076,6 +2078,7 @@ fn finish_turn_rollover(state: &mut SoloState) {
     state.turn_loud = false;
     state.turn_score_gained = 0;
     state.turn_scored_coords.clear();
+    state.last_placed_coord = None;
     state.sanctuary_active_turn = None;
     state.telemetry.made_progress_this_turn = false;
 

@@ -487,6 +487,8 @@ pub struct SoloState {
     pub turn_loud: bool,
     pub turn_score_gained: i16,
     pub turn_scored_coords: Vec<HexCoord>,
+    /// Coordinate of the card most recently placed this turn (cleared on turn rollover).
+    pub last_placed_coord: Option<HexCoord>,
     /// Persists across turns until Pawn exits this hex (`WakeCollapse`, fixes C5!).
     pub primary_triggered_hex: Option<HexCoord>,
     pub primary_idle_turns: u8,

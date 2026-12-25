@@ -311,4 +311,74 @@ mod tests {
         .expect("gumbel game");
         assert!(res.turns >= 1);
     }
+
+    #[test]
+    fn depth1_choose_power_has_zero_cache_collision_and_play_card_encodes_spatial_geometry() {
+        use labyrinth_rules::hex::hex_distance;
+        use labyrinth_solo::types::{SoloAction, SoloPhase};
+
+        let (cards, _) =
+            default_canonical_deck("solo-depth1-test", DeckGenerationConfig::default())
+                .expect("deck");
+        let cfg = SoloConfig::ferryman_baseline();
+        let st = labyrinth_solo::create_solo_game("d1-0", cfg, cards).expect("state");
+        let legal = labyrinth_solo::get_legal_actions(&st, 64);
+
+        // Verify PlayCard actions encode rotated world portals [35..41], junction scores [41..47],
+        // tile counts [64..68], and nav proximity [72].
+        let first_play = legal
+            .iter()
+            .copied()
+            .find(|a| matches!(a, SoloAction::PlayCard { .. }))
+            .expect("play card");
+        let a_feat = encode_solo_action_features(&st, first_play);
+        assert!(
+            a_feat[35..41].iter().any(|&v| v > 0.5),
+            "PlayCard must encode rotated world outer portals in [35..41]"
+        );
+        assert!(
+            a_feat[41..47].iter().any(|&v| v.abs() > 0.0),
+            "PlayCard must encode per-edge junction scores in [41..47]"
+        );
+        assert!(
+            a_feat[64..68].iter().sum::<f32>() > 0.99,
+            "PlayCard must encode normalized 6-tile counts in [64..68]"
+        );
+        assert!(
+            a_feat[72] > 0.0,
+            "Ferryman PlayCard must encode nav-target proximity in [72]"
+        );
+
+        // Find two distinct dist >= 2 placements of the same card (or distinct coords) and verify
+        // their Depth-1 ChoosePower encoded state vectors are strictly distinct!
+        let far_plays: Vec<SoloAction> = legal
+            .iter()
+            .copied()
+            .filter(|a| {
+                matches!(
+                    *a,
+                    SoloAction::PlayCard { coord, .. }
+                        if hex_distance(coord, st.explorer.pos.coord) >= 2
+                )
+            })
+            .collect();
+        if far_plays.len() >= 2 {
+            let a0 = far_plays[0];
+            let a1 = far_plays
+                .iter()
+                .copied()
+                .find(|&a| a != a0)
+                .expect("distinct far play");
+            let s0 = labyrinth_solo::apply_action(&st, a0).expect("apply a0");
+            let s1 = labyrinth_solo::apply_action(&st, a1).expect("apply a1");
+            assert!(matches!(s0.phase, SoloPhase::ChoosePower { .. }));
+            assert!(matches!(s1.phase, SoloPhase::ChoosePower { .. }));
+            let e0 = encode_solo_input(&s0);
+            let e1 = encode_solo_input(&s1);
+            assert_ne!(
+                e0, e1,
+                "Depth-1 ChoosePower states collided for distinct dist >= 2 PlayCard placements!"
+            );
+        }
+    }
 }

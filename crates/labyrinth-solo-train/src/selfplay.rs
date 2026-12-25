@@ -11,23 +11,19 @@ use labyrinth_solo::config::{
 use labyrinth_solo::engine::{apply_action, create_solo_game, get_legal_actions};
 use labyrinth_solo::types::{SoloOutcome, SoloPhase, SplitMix64};
 use labyrinth_solo_ai::{
-    choose_action_with_q_policy, encode_solo_state_and_actions, evaluate_state_lexicographic,
-    f32_to_f16, is_progress_value, SoloAgentConfig, SoloAgentTier, ACTION_DIM, INPUT_DIM,
-    MAX_CANDIDATE_ACTIONS,
+    choose_action_with_policy, choose_action_with_q_policy, encode_solo_state_and_actions,
+    evaluate_state_lexicographic, f16_to_f32, f32_to_f16, is_progress_value, SoloAgentConfig,
+    SoloAgentTier, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS,
 };
 #[cfg(any(feature = "metal-train", test))]
-use labyrinth_solo_ai::{f16_to_f32, run_solo_gumbel_mcts, SoloFastNet, SoloGumbelConfig};
+use labyrinth_solo_ai::{run_solo_gumbel_mcts, SoloFastNet, SoloGumbelConfig};
 use rayon::prelude::*;
-#[cfg(any(feature = "metal-train", test))]
 use std::collections::VecDeque;
-#[cfg(any(feature = "metal-train", test))]
-use std::io::Read;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 pub const WAVE1_ARCHETYPE_COUNT: usize = 6;
-#[cfg(any(feature = "metal-train", test))]
 pub const WAVE1_ARCHETYPE_NAMES: [&str; WAVE1_ARCHETYPE_COUNT] = [
     "shadow-hunt",
     "usurpers-wake",
@@ -39,6 +35,7 @@ pub const WAVE1_ARCHETYPE_NAMES: [&str; WAVE1_ARCHETYPE_COUNT] = [
 
 const MAX_FULL_PER_GAME: usize = 24;
 const MAX_FAST_PER_GAME: usize = 12;
+const MAX_OFFPOLICY_PER_GAME: usize = 8;
 const SLRB_MAGIC: &[u8; 4] = b"SLRB";
 
 #[derive(Clone)]
@@ -71,9 +68,9 @@ pub struct SoloSelfPlayConfig {
 impl Default for SoloSelfPlayConfig {
     fn default() -> Self {
         Self {
-            games_per_round: 360,
-            fast_sims: 24,
-            full_sims: 96,
+            games_per_round: 240,
+            fast_sims: 32,
+            full_sims: 128,
             full_prob: 0.35,
             max_steps_per_game: 650,
             temp_drop_turn: 10,
@@ -92,7 +89,6 @@ pub struct SoloSelfPlayBatch {
 }
 
 /// Canonical 6-archetype Wave-1 benchmark configs (exact finalists aligned with Phase-1.5b + Sims!).
-#[cfg(any(feature = "metal-train", test))]
 pub fn wave1_eval_configs() -> Vec<(u8, SoloConfig)> {
     let mut out = Vec::with_capacity(WAVE1_ARCHETYPE_COUNT);
 
@@ -384,6 +380,7 @@ fn finalize_game_records(
     final_prog: f32,
     arch_idx: u8,
     blend_root_pwin: bool,
+    max_fast_cap: usize,
 ) -> Vec<SoloTrainingSample> {
     let mut full_recs = Vec::new();
     let mut fast_recs = Vec::new();
@@ -395,7 +392,7 @@ fn finalize_game_records(
         }
     }
 
-    let mut out = Vec::with_capacity(MAX_FULL_PER_GAME + MAX_FAST_PER_GAME);
+    let mut out = Vec::with_capacity(MAX_FULL_PER_GAME + max_fast_cap);
     let mut push_spaced = |recs: Vec<PendingRec>, cap: usize| {
         if recs.is_empty() || cap == 0 {
             return;
@@ -452,23 +449,161 @@ fn finalize_game_records(
         }
     };
     push_spaced(full_recs, MAX_FULL_PER_GAME);
-    push_spaced(fast_recs, MAX_FAST_PER_GAME);
+    push_spaced(fast_recs, max_fast_cap);
     out
 }
 
-/// Round-0 stratified `Ismcts128` warm-start (`40 × 6 = 240` games default) supervised on smoothed
-/// visit distributions (`0.92 * dist + 0.08 / K`) and **TRUE terminal game outcomes** `(z_term, won_01)`!
+/// Round-0 stratified Top-16 widened `Ismcts128` warm-start (`600` expert games default) PLUS
+/// `420` (`0.7 * games`) fast off-policy negative games (half `Greedy`, half 25%-perturbed `Ismcts32`,
+/// `policy_weight = 0.0`, `8` spaced value-only states/game) to eliminate value optimism collapse!
+/// Orders games as `[first 90% expert + first 90% off-policy || last 10% expert + last 10% off-policy]`
+/// so the tail 10% of `replay-r00.slrb` is a leakage-free held-out validation split covering both!
 pub fn run_warmstart_ismcts128_batch(games: usize, seed_base: u64) -> Result<SoloSelfPlayBatch> {
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128);
+    let neg_games = (games * 7) / 10;
 
-    let per_game: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..games)
+    let mut exp_games: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..games)
         .into_par_iter()
         .map(|g| play_warmstart_game(g, seed_base, &cards, agent))
         .collect();
 
-    Ok(aggregate_batch(games, per_game))
+    let mut off_games: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..neg_games)
+        .into_par_iter()
+        .map(|g| play_off_policy_negative_game(g, seed_base, &cards))
+        .collect();
+
+    // Print separate expert vs off-policy win rates for immediate sanity inspection.
+    let exp_wins = per_arch_win_rates(&exp_games);
+    let off_wins = per_arch_win_rates(&off_games);
+    println!(
+        "  Warm-start expert ({games}g) arch wins:    {:?}",
+        exp_wins.map(|w| (w * 100.0).round() / 100.0)
+    );
+    println!(
+        "  Warm-start off-policy ({neg_games}g) arch wins: {:?}",
+        off_wins.map(|w| (w * 100.0).round() / 100.0)
+    );
+
+    // Order [90% train expert || 90% train off-policy || 10% val expert || 10% val off-policy].
+    let exp_split = (games * 9) / 10;
+    let off_split = (neg_games * 9) / 10;
+    let exp_val = exp_games.split_off(exp_split);
+    let off_val = off_games.split_off(off_split);
+
+    let mut combined = Vec::with_capacity(games + neg_games);
+    combined.extend(exp_games);
+    combined.extend(off_games);
+    combined.extend(exp_val);
+    combined.extend(off_val);
+
+    Ok(aggregate_batch(games + neg_games, combined))
+}
+
+fn per_arch_win_rates(
+    per_game: &[(u8, bool, bool, u32, Vec<SoloTrainingSample>)],
+) -> [f32; WAVE1_ARCHETYPE_COUNT] {
+    let mut g_cnt = [0u32; WAVE1_ARCHETYPE_COUNT];
+    let mut w_cnt = [0u32; WAVE1_ARCHETYPE_COUNT];
+    for (ai, _, won, _, _) in per_game {
+        let i = (*ai as usize).min(WAVE1_ARCHETYPE_COUNT - 1);
+        g_cnt[i] += 1;
+        if *won {
+            w_cnt[i] += 1;
+        }
+    }
+    let mut out = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    for i in 0..WAVE1_ARCHETYPE_COUNT {
+        if g_cnt[i] > 0 {
+            out[i] = w_cnt[i] as f32 / g_cnt[i] as f32;
+        }
+    }
+    out
+}
+
+fn play_off_policy_negative_game(
+    g: usize,
+    seed_base: u64,
+    cards: &Arc<[CardDef]>,
+) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
+    let (arch_idx, cfg) = sample_wave1_solo_config(1000, g);
+    let seed = format!("solo-ws-neg-{seed_base}-g{g}");
+    let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
+        return (arch_idx, false, false, 0, Vec::new());
+    };
+    let mut rng = SplitMix64::new(
+        seed_base
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            .wrapping_add(g as u64 * 257 + 73),
+    );
+    let use_greedy = (g / WAVE1_ARCHETYPE_COUNT).is_multiple_of(2);
+    let agent = if use_greedy {
+        SoloAgentConfig::for_tier(SoloAgentTier::Greedy)
+    } else {
+        SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32)
+    };
+    let mut pending = Vec::with_capacity(48);
+
+    for _ in 0..650 {
+        if matches!(state.phase, SoloPhase::GameOver { .. }) {
+            break;
+        }
+        let legal = get_legal_actions(&state, MAX_CANDIDATE_ACTIONS);
+        if legal.is_empty() {
+            break;
+        }
+        if legal.len() == 1 {
+            if let Ok(next) = apply_action(&state, legal[0]) {
+                state = next;
+                continue;
+            }
+            break;
+        }
+        let (act, p_win) = if !use_greedy && rng.gen_range_usize(4) == 0 {
+            (legal[rng.gen_range_usize(legal.len())], 0.35)
+        } else {
+            let (a, _, _, pw) = choose_action_with_policy(&state, agent, &mut rng);
+            (a, pw)
+        };
+        let k = legal.len();
+        let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
+        let policy_target = vec![1.0 / k as f32; k];
+        pending.push(PendingRec {
+            input_feat,
+            action_feats,
+            policy_target,
+            policy_weight: 0.0,
+            root_pwin: p_win,
+            turn: state.turn,
+        });
+        let Ok(next) = apply_action(&state, act) else {
+            break;
+        };
+        state = next;
+    }
+
+    let completed = matches!(state.phase, SoloPhase::GameOver { .. });
+    let won = matches!(
+        state.phase,
+        SoloPhase::GameOver {
+            outcome: SoloOutcome::Victory
+        }
+    );
+    let won_01 = if won { 1.0 } else { 0.0 };
+    let z_term = evaluate_state_lexicographic(&state);
+    let final_prog = is_progress_value(&state);
+    let samples = finalize_game_records(
+        pending,
+        state.turn,
+        z_term,
+        won_01,
+        final_prog,
+        arch_idx,
+        false,
+        MAX_OFFPOLICY_PER_GAME,
+    );
+    (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
 }
 
 fn play_warmstart_game(
@@ -549,6 +684,7 @@ fn play_warmstart_game(
         final_prog,
         arch_idx,
         false,
+        MAX_FAST_PER_GAME,
     );
     (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
 }
@@ -647,6 +783,7 @@ fn play_selfplay_game(
         final_prog,
         arch_idx,
         sp_cfg.blend_root_pwin,
+        MAX_FAST_PER_GAME,
     );
     (arch_idx, completed, won, state.telemetry.turns.max(1), samples)
 }
@@ -737,7 +874,6 @@ pub fn save_solo_replay_shard(samples: &[SoloTrainingSample], path: &Path) -> Re
 }
 
 /// Loads all saved `replay-rNN.slrb` shards up to `up_to_round` into a bounded `VecDeque`.
-#[cfg(any(feature = "metal-train", test))]
 pub fn load_solo_replay_shards(
     dir: &Path,
     up_to_round: usize,
@@ -762,7 +898,6 @@ pub fn load_solo_replay_shards(
     Ok(buf)
 }
 
-#[cfg(any(feature = "metal-train", test))]
 fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
     if raw.len() < 8 || &raw[0..4] != SLRB_MAGIC {
         anyhow::bail!("invalid SLRB shard header");
@@ -813,7 +948,6 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
     Ok(out)
 }
 
-#[cfg(any(feature = "metal-train", test))]
 fn read_u16_le(cur: &mut &[u8]) -> Result<u16> {
     if cur.len() < 2 {
         anyhow::bail!("unexpected EOF reading u16");
@@ -823,7 +957,6 @@ fn read_u16_le(cur: &mut &[u8]) -> Result<u16> {
     Ok(v)
 }
 
-#[cfg(any(feature = "metal-train", test))]
 fn read_u32_be_or_le(cur: &mut &[u8]) -> Result<u32> {
     if cur.len() < 4 {
         anyhow::bail!("unexpected EOF reading u32");
@@ -833,7 +966,6 @@ fn read_u32_be_or_le(cur: &mut &[u8]) -> Result<u32> {
     Ok(v)
 }
 
-#[cfg(any(feature = "metal-train", test))]
 fn read_f32_le(cur: &mut &[u8]) -> Result<f32> {
     Ok(f32::from_bits(read_u32_be_or_le(cur)?))
 }
