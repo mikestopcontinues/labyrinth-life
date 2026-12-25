@@ -19,6 +19,10 @@ export function getSoloDataDir(): string {
   return env.LLLAB_SOLO_DATA_DIR;
 }
 
+export function getSoloBggStudyFile(): string {
+  return env.LLLAB_SOLO_BGG_STUDY_FILE;
+}
+
 /** Rejects path traversal attempts and ensures resolved file stays inside rootDir. */
 export function safeResolve(rootDir: string, relativePath: string): string | null {
   if (!relativePath || relativePath.includes('\0')) return null;

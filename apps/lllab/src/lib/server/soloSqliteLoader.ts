@@ -1,5 +1,6 @@
 import 'server-only';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
 import {
@@ -7,13 +8,15 @@ import {
   SOLO_DATASET_META,
   sortSoloTiers,
   type SoloAblationEntry,
+  type SoloAudienceCohortScore,
+  type SoloAudienceModeOverlay,
   type SoloConfigEntry,
   type SoloDatasetKey,
   type SoloDatasetPayload,
   type SoloRunMeta,
   type SoloTierEval,
 } from '~/lib/domain/solo';
-import { getSoloDataDir, safeResolve } from './dataRoot';
+import { getDataDir, getSoloBggStudyFile, getSoloDataDir, safeResolve } from './dataRoot';
 
 const RunRowSchema = v.object({
   run_id: v.string(),
@@ -61,6 +64,8 @@ const EvalRowSchema = v.object({
   avg_max_no_progress: v.number(),
   min_power_pick_rate: v.number(),
   defeat_reasons_json: v.string(),
+  power_offered_json: v.optional(v.string(), '[]'),
+  power_picked_json: v.optional(v.string(), '[]'),
   mode_metrics_json: v.string(),
 });
 
@@ -75,6 +80,27 @@ const AblationRowSchema = v.object({
 });
 
 const NumberMapSchema = v.record(v.string(), v.number());
+const NumberArraySchema = v.array(v.number());
+
+const AudienceCohortSchema = v.object({
+  score1To5: v.number(),
+  actionApp: v.number(),
+});
+
+const AudienceRankedModeSchema = v.object({
+  id: v.string(),
+  archetype: v.string(),
+  unifiedSoloBgg: v.number(),
+  quantSoloCqrBgg: v.number(),
+  quantCqr80: v.optional(v.tuple([v.number(), v.number()])),
+  unified1PApprovalPct: v.number(),
+  topChoiceSharePct: v.number(),
+  byCohort: v.optional(v.record(v.string(), AudienceCohortSchema), {}),
+});
+
+const AudienceStudyFileSchema = v.object({
+  rankedSoloModes: v.array(AudienceRankedModeSchema),
+});
 
 function parseNumberMap(rawJson: string): Readonly<Record<string, number>> {
   try {
@@ -86,11 +112,124 @@ function parseNumberMap(rawJson: string): Readonly<Record<string, number>> {
   }
 }
 
+function parseNumberArray(rawJson: string): readonly number[] {
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    const res = v.safeParse(NumberArraySchema, parsed);
+    return res.success ? res.output : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseJsonSafe(rawJson: string): unknown {
   try {
     return JSON.parse(rawJson);
   } catch {
     return null;
+  }
+}
+
+let audienceOverlayCache: {
+  path: string;
+  mtimeMs: number;
+  byArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
+} | null = null;
+
+function loadSoloAudienceOverlay(
+  candidatePaths: readonly string[],
+): Readonly<Record<string, SoloAudienceModeOverlay>> {
+  for (const p of candidatePaths) {
+    if (!p || !existsSync(p)) continue;
+    try {
+      const st = statSync(p);
+      if (!st.isFile()) continue;
+      if (
+        audienceOverlayCache &&
+        audienceOverlayCache.path === p &&
+        audienceOverlayCache.mtimeMs === st.mtimeMs
+      ) {
+        return audienceOverlayCache.byArchetype;
+      }
+      const raw: unknown = JSON.parse(readFileSync(p, 'utf8'));
+      const parsed = v.safeParse(AudienceStudyFileSchema, raw);
+      if (!parsed.success) continue;
+      const byArchetype: Record<string, SoloAudienceModeOverlay> = {};
+      for (const m of parsed.output.rankedSoloModes) {
+        const prev = byArchetype[m.archetype];
+        if (!prev || m.unifiedSoloBgg > prev.unifiedSoloBgg) {
+          const cohorts: Record<string, SoloAudienceCohortScore> = {};
+          for (const [ck, cv] of Object.entries(m.byCohort)) {
+            cohorts[ck] = { score1To5: cv.score1To5, actionApp: cv.actionApp };
+          }
+          byArchetype[m.archetype] = {
+            archetype: m.archetype,
+            variantId: m.id,
+            unifiedSoloBgg: m.unifiedSoloBgg,
+            quantSoloCqrBgg: m.quantSoloCqrBgg,
+            quantCqr80: m.quantCqr80 ?? null,
+            unified1PApprovalPct: m.unified1PApprovalPct,
+            topChoiceSharePct: m.topChoiceSharePct,
+            byCohort: cohorts,
+          };
+        }
+      }
+      audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, byArchetype };
+      return byArchetype;
+    } catch {
+      continue;
+    }
+  }
+  return {};
+}
+
+function resolveSoloDbPaths(
+  dirs: readonly string[],
+): Readonly<Record<SoloDatasetKey, string | null>> {
+  const result: Record<SoloDatasetKey, string | null> = { phase1: null, phase0: null };
+  for (const key of ['phase1', 'phase0'] as const) {
+    const filename = SOLO_DATASET_META[key].filename;
+    for (const dir of dirs) {
+      const abs = safeResolve(dir, filename);
+      if (abs && existsSync(abs)) {
+        result[key] = abs;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function describeSweepDatasetLabel(key: SoloDatasetKey, dbPath: string | null): string {
+  if (!dbPath) return SOLO_DATASET_META[key].label;
+  try {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const tiers = db
+        .prepare('SELECT DISTINCT agent_tier FROM solo_evaluations')
+        .all()
+        .map((r) =>
+          typeof r === 'object' &&
+          r !== null &&
+          'agent_tier' in r &&
+          typeof r.agent_tier === 'string'
+            ? r.agent_tier
+            : '',
+        )
+        .filter(Boolean);
+      const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+      if (key === 'phase1') {
+        return `Phase 1 · Calibrated (${tiers.length} tiers)`;
+      }
+      if (hasNeural || tiers.length >= 5) {
+        return `Phase 2 · Live Sweep (${tiers.length} tiers)`;
+      }
+      return `Phase 0 · Broad Archive (${tiers.length} tiers)`;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return SOLO_DATASET_META[key].label;
   }
 }
 
@@ -120,10 +259,13 @@ function statSqliteWithWal(absPath: string): { size: number; mtimeMs: number } |
   }
 }
 
-export function getSoloFingerprint(soloDir = getSoloDataDir()): string {
+export function getSoloFingerprint(
+  dirs: readonly string[] = [getDataDir(), getSoloDataDir()],
+): string {
+  const resolved = resolveSoloDbPaths(dirs);
   const parts: string[] = [];
   for (const key of ['phase1', 'phase0'] as const) {
-    const abs = safeResolve(soloDir, SOLO_DATASET_META[key].filename);
+    const abs = resolved[key];
     if (!abs) continue;
     const st = statSqliteWithWal(abs);
     if (st) parts.push(`${key}:${st.size}:${Math.floor(st.mtimeMs)}`);
@@ -131,38 +273,47 @@ export function getSoloFingerprint(soloDir = getSoloDataDir()): string {
   return parts.join('|') || 'empty';
 }
 
-export function loadSoloDatasetFromDir(
-  soloDir: string,
+export function loadSoloDatasetFromDirs(
+  dirs: readonly string[],
   requested?: SoloDatasetKey | null,
+  audienceStudyPaths: readonly string[] = [],
 ): SoloDatasetPayload {
+  const resolved = resolveSoloDbPaths(dirs);
   const available: SoloDatasetKey[] = [];
   for (const key of ['phase1', 'phase0'] as const) {
-    const abs = safeResolve(soloDir, SOLO_DATASET_META[key].filename);
-    if (abs && existsSync(abs)) available.push(key);
+    if (resolved[key]) available.push(key);
   }
+
+  const datasetLabels: Record<SoloDatasetKey, string> = {
+    phase1: describeSweepDatasetLabel('phase1', resolved.phase1),
+    phase0: describeSweepDatasetLabel('phase0', resolved.phase0),
+  };
 
   const chosen: SoloDatasetKey =
     requested && available.includes(requested)
       ? requested
       : (available[0] ?? requested ?? 'phase1');
   const filename = SOLO_DATASET_META[chosen].filename;
-  const dbPath = safeResolve(soloDir, filename);
+  const dbPath = resolved[chosen];
+  const audienceByArchetype = loadSoloAudienceOverlay(audienceStudyPaths);
 
   if (!dbPath || !available.includes(chosen)) {
     return {
       ready: false,
       dataset: chosen,
       availableDatasets: available,
+      datasetLabels,
       sourceFile: filename,
       updatedAt: null,
       run: null,
       configs: [],
       ablations: [],
+      audienceByArchetype,
     };
   }
 
   const st = statSqliteWithWal(dbPath);
-  const cacheKey = `${dbPath}|${available.join(',')}`;
+  const cacheKey = `${dbPath}|${available.join(',')}|${Object.keys(audienceByArchetype).join(',')}`;
   const fp = st ? `${st.size}:${Math.floor(st.mtimeMs)}` : '0';
   const hit = soloCache.get(cacheKey);
   if (hit && hit.fingerprint === fp) {
@@ -233,7 +384,7 @@ export function loadSoloDatasetFromDir(
                     zero_exit_rate, ${rotarySelect}, unique_coord_ratio,
                     charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate,
                     clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress,
-                    min_power_pick_rate, defeat_reasons_json, mode_metrics_json
+                    min_power_pick_rate, defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json
              FROM solo_evaluations`;
 
     const evalRowsRaw = targetRunId
@@ -263,6 +414,8 @@ export function loadSoloDatasetFromDir(
         avgMaxNoProgress: r.avg_max_no_progress,
         minPowerPickRate: r.min_power_pick_rate,
         defeatReasons: parseNumberMap(r.defeat_reasons_json),
+        powerOffered: parseNumberArray(r.power_offered_json),
+        powerPicked: parseNumberArray(r.power_picked_json),
         modeMetrics: parseNumberMap(r.mode_metrics_json),
       };
       const list = evalsByConfig.get(r.config_id);
@@ -336,11 +489,13 @@ export function loadSoloDatasetFromDir(
       ready: configs.length > 0,
       dataset: chosen,
       availableDatasets: available,
+      datasetLabels,
       sourceFile: filename,
       updatedAt: st ? new Date(st.mtimeMs).toISOString() : null,
       run,
       configs,
       ablations,
+      audienceByArchetype,
     };
 
     soloCache.set(cacheKey, { fingerprint: fp, payload });
@@ -350,6 +505,16 @@ export function loadSoloDatasetFromDir(
   }
 }
 
+export function loadSoloDatasetFromDir(
+  soloDir: string,
+  requested?: SoloDatasetKey | null,
+): SoloDatasetPayload {
+  return loadSoloDatasetFromDirs([soloDir], requested, []);
+}
+
 export function loadSoloDataset(requested?: SoloDatasetKey | null): SoloDatasetPayload {
-  return loadSoloDatasetFromDir(getSoloDataDir(), requested);
+  return loadSoloDatasetFromDirs([getDataDir(), getSoloDataDir()], requested, [
+    path.join(getDataDir(), 'audience', 'solo_bgg_dual_process_study.json'),
+    getSoloBggStudyFile(),
+  ]);
 }

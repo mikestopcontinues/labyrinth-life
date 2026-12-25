@@ -9,6 +9,7 @@ import {
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
+  mapControlsByArchetype,
   pickArchetypeChampions,
 } from '~/lib/domain/solo';
 import { getSoloFingerprint, loadSoloDatasetFromDir } from './soloSqliteLoader';
@@ -180,7 +181,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(res.ready).toBe(false);
     expect(res.availableDatasets).toEqual([]);
     expect(res.configs).toEqual([]);
-    expect(getSoloFingerprint(dir)).toBe('empty');
+    expect(getSoloFingerprint([dir])).toBe('empty');
   });
 
   it('loads configs, sorts tiers canonically, extracts human chips, and picks non-control champions', () => {
@@ -196,6 +197,8 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     const champs = pickArchetypeChampions(res.configs);
     expect(champs).toHaveLength(1);
     expect(champs[0]?.configId).toBe('cfg-uw-1'); // prefers non-control over higher-scoring control
+    const ctrls = mapControlsByArchetype(res.configs);
+    expect(ctrls.get('usurpers-wake')?.configId).toBe('cfg-uw-ctrl');
 
     const tiers = champs[0]!.tiers;
     expect(tiers.map((t) => t.agentTier)).toEqual(['rnd', 'exp128', 'orc384']);
@@ -209,7 +212,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     ).toEqual(['Open table', 'Restless Labyrinth']);
     expect(champs[0]!.commonAxes).toContain('42-card deck clock');
     expect(champs[0]!.commonAxes).toContain('Wake collapse');
-    expect(getSoloFingerprint(dir)).toContain('phase1:');
+    expect(getSoloFingerprint([dir])).toContain('phase1:');
   });
 
   it('loads Phase-0 solo-sweep.sqlite archives that predate the pure_rotary_rate column', () => {

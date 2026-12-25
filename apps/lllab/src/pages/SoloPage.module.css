@@ -58,7 +58,8 @@
 }
 
 .legendWin,
-.legendProg {
+.legendProg,
+.legendCtrl {
   display: inline-block;
   width: 14px;
   height: 0;
@@ -70,6 +71,84 @@
 
 .legendProg {
   border-top: 2px dashed #2b7a5b;
+}
+
+.legendCtrl {
+  border-top: 2px dotted #8a9498;
+}
+
+.powerGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.powerCell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  font-size: 11px;
+  min-width: 0;
+}
+
+.powerName {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+}
+
+.audMeta {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.cohortList {
+  display: grid;
+  gap: 6px;
+}
+
+.cohortRow {
+  display: grid;
+  grid-template-columns: 112px minmax(60px, 1fr) 92px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.cohortLabel {
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cohortTrack {
+  height: 7px;
+  border-radius: 1px;
+  background: var(--board-bg);
+  overflow: hidden;
+}
+
+.cohortFill {
+  display: block;
+  height: 100%;
+  background: var(--accent-select);
+}
+
+.cohortScore {
+  text-align: right;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .subMetricsGrid {

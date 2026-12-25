@@ -6,11 +6,11 @@ export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
-  phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated (5 tiers)' },
-  phase0: { filename: 'solo-sweep.sqlite', label: 'Phase 0 · Broad Archive (3 tiers)' },
+  phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
+  phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
 
-export const SOLO_TIER_ORDER = ['rnd', 'grd', 'clb32', 'exp128', 'orc384'] as const;
+export const SOLO_TIER_ORDER = ['rnd', 'grd', 'clb32', 'exp128', 'orc384', 'pol', 'az'] as const;
 export type SoloTierKey = (typeof SOLO_TIER_ORDER)[number];
 
 export const SOLO_TIER_LABELS: Readonly<
@@ -21,7 +21,37 @@ export const SOLO_TIER_LABELS: Readonly<
   clb32: { short: 'Clb32', full: 'Club (32)' },
   exp128: { short: 'Exp128', full: 'Expert (128)' },
   orc384: { short: 'Orc384', full: 'Oracle (384)' },
+  pol: { short: 'Pol', full: 'Neural Policy' },
+  az: { short: 'AZ', full: 'AlphaZero' },
 };
+
+/** Exact Rust `Power::ALL` 16-power index order from `crates/labyrinth-rules/src/types.rs`. */
+export const SOLO_POWER_ORDER = [
+  'deviance',
+  'charm',
+  'philosophy',
+  'brawn',
+  'logic',
+  'creativity',
+  'wit',
+  'greed',
+  'luck',
+  'gusto',
+  'know-how',
+  'command',
+  'stealth',
+  'faith',
+  'curiosity',
+  'lust',
+] as const;
+
+export const SOLO_COHORT_ORDER = [
+  { key: 'S1_brisk_spatial_solitaire_addicts', label: 'Brisk Solitaire' },
+  { key: 'S2_tactical_combo_threat_battlers', label: 'Tactical Battlers' },
+  { key: 'S3_euro_contract_deduction_optimizers', label: 'Euro Optimizers' },
+  { key: 'S4_push_your_luck_emergent_delvers', label: 'Push-Your-Luck' },
+  { key: 'S5_multiplayer_box_solo_skeptics', label: 'Solo Skeptics' },
+] as const;
 
 export const SOLO_ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
   'usurpers-wake': "Usurper's Wake",
@@ -41,12 +71,12 @@ export const SOLO_PILLARS: readonly {
   readonly label: string;
   readonly weightPct: number;
 }[] = [
-  { key: 'sk', short: 'SK', label: 'Skill Gap', weightPct: 25 },
-  { key: 'dr', short: 'DR', label: 'Decisions', weightPct: 20 },
+  { key: 'sk', short: 'SK', label: 'Skill', weightPct: 25 },
+  { key: 'dr', short: 'DR', label: 'Deck Reuse', weightPct: 20 },
   { key: 'tn', short: 'TN', label: 'Tension', weightPct: 20 },
   { key: 'ae', short: 'AE', label: 'Anti-Exploit', weightPct: 15 },
-  { key: 'sf', short: 'SF', label: 'Solvability', weightPct: 10 },
-  { key: 'mn', short: 'MN', label: 'Necessity', weightPct: 10 },
+  { key: 'sf', short: 'SF', label: 'Spatial Flow', weightPct: 10 },
+  { key: 'mn', short: 'MN', label: 'Meaningfulness', weightPct: 10 },
 ];
 
 export interface SoloRunMeta {
@@ -76,7 +106,25 @@ export interface SoloTierEval {
   readonly avgMaxNoProgress: number;
   readonly minPowerPickRate: number;
   readonly defeatReasons: Readonly<Record<string, number>>;
+  readonly powerOffered: readonly number[];
+  readonly powerPicked: readonly number[];
   readonly modeMetrics: Readonly<Record<string, number>>;
+}
+
+export interface SoloAudienceCohortScore {
+  readonly score1To5: number;
+  readonly actionApp: number;
+}
+
+export interface SoloAudienceModeOverlay {
+  readonly archetype: string;
+  readonly variantId: string;
+  readonly unifiedSoloBgg: number;
+  readonly quantSoloCqrBgg: number;
+  readonly quantCqr80: readonly [number, number] | null;
+  readonly unified1PApprovalPct: number;
+  readonly topChoiceSharePct: number;
+  readonly byCohort: Readonly<Record<string, SoloAudienceCohortScore>>;
 }
 
 export interface SoloScoreBreakdown {
@@ -115,11 +163,13 @@ export interface SoloDatasetPayload {
   readonly ready: boolean;
   readonly dataset: SoloDatasetKey;
   readonly availableDatasets: readonly SoloDatasetKey[];
+  readonly datasetLabels: Readonly<Record<SoloDatasetKey, string>>;
   readonly sourceFile: string;
   readonly updatedAt: string | null;
   readonly run: SoloRunMeta | null;
   readonly configs: readonly SoloConfigEntry[];
   readonly ablations: readonly SoloAblationEntry[];
+  readonly audienceByArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
 }
 
 export function humanSoloArchetype(slug: string): string {
@@ -142,6 +192,8 @@ const SOLO_TIER_RANK: Readonly<Record<string, number>> = {
   clb32: 2,
   exp128: 3,
   orc384: 4,
+  pol: 5,
+  az: 6,
 };
 
 export function sortSoloTiers<T extends { readonly agentTier: string }>(
@@ -172,6 +224,21 @@ export function getPrimaryEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval
 
 export function getOracleEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
   return tiers.find((t) => t.agentTier === 'orc384') ?? null;
+}
+
+/** Returns the top-scoring control (`isControl === true`) config per archetype (`strip91` baseline). */
+export function mapControlsByArchetype(
+  configs: readonly SoloConfigEntry[],
+): ReadonlyMap<string, SoloConfigEntry> {
+  const out = new Map<string, SoloConfigEntry>();
+  for (const cfg of configs) {
+    if (!cfg.isControl) continue;
+    const prev = out.get(cfg.archetype);
+    if (!prev || cfg.score.total > prev.score.total) {
+      out.set(cfg.archetype, cfg);
+    }
+  }
+  return out;
 }
 
 /** Returns the top-scoring non-control config per archetype (falling back to control if none). */

@@ -13,12 +13,16 @@ import {
   humanModeMetricKey,
   humanSoloArchetype,
   humanSoloTier,
+  mapControlsByArchetype,
   pickArchetypeChampions,
+  SOLO_COHORT_ORDER,
   SOLO_DATASET_META,
   SOLO_PILLARS,
+  SOLO_POWER_ORDER,
   SoloDatasetKeySchema,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
+import { POWER_HUES } from '~/lib/domain/ruleset';
 import { paths } from '~/router';
 import {
   Badge,
@@ -34,6 +38,7 @@ import {
   Plate,
   PlateBody,
   PlateHeader,
+  PowerSwatch,
   Select,
   TableScroll,
 } from '~/ui';
@@ -45,6 +50,10 @@ function pct(val: number): string {
 
 function pct1(val: number): string {
   return `${(val * 100).toFixed(1)}%`;
+}
+
+function signed1(val: number): string {
+  return `${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(1)}`;
 }
 
 export default function SoloPage() {
@@ -63,6 +72,9 @@ export default function SoloPage() {
   });
 
   const champions = createMemo(() => pickArchetypeChampions(data().configs));
+  const controlsByArchetype = createMemo(() => mapControlsByArchetype(data().configs));
+  const hasControls = createMemo(() => controlsByArchetype().size > 0);
+  const hasAudienceOverlay = createMemo(() => Object.keys(data().audienceByArchetype).length > 0);
 
   const filteredConfigs = createMemo(() => {
     const arch = archetypeFilter();
@@ -98,12 +110,32 @@ export default function SoloPage() {
     return data().ablations.filter((a) => a.baseConfigId === sel.configId);
   });
 
+  const selectedControl = createMemo(() => {
+    const sel = selectedConfig();
+    if (!sel || sel.isControl) return null;
+    return controlsByArchetype().get(sel.archetype) ?? null;
+  });
+
+  const selectedAudience = createMemo(() => {
+    const sel = selectedConfig();
+    if (!sel) return null;
+    return data().audienceByArchetype[sel.archetype] ?? null;
+  });
+
   const skillChartOption = createMemo<EChartsCoreOption>(() => {
     const sel = selectedConfig();
+    const ctrl = selectedControl();
     const tiers = sel?.tiers ?? [];
     const labels = tiers.map((t) => humanSoloTier(t.agentTier));
     const winSeries = tiers.map((t) => Number((t.winRate * 100).toFixed(1)));
     const progSeries = tiers.map((t) => Number((t.avgProgressNorm * 100).toFixed(1)));
+    const ctrlByTier = new Map((ctrl?.tiers ?? []).map((t) => [t.agentTier, t]));
+    const ctrlWinSeries = ctrl
+      ? tiers.map((t) => {
+          const hit = ctrlByTier.get(t.agentTier);
+          return hit ? Number((hit.winRate * 100).toFixed(1)) : null;
+        })
+      : null;
 
     return {
       animation: false,
@@ -163,6 +195,19 @@ export default function SoloPage() {
           lineStyle: { color: '#2b7a5b', width: 2, type: 'dashed' },
           itemStyle: { color: '#2b7a5b' },
         },
+        ...(ctrlWinSeries
+          ? [
+              {
+                name: 'Control Win%',
+                type: 'line',
+                data: ctrlWinSeries,
+                smooth: 0.15,
+                symbolSize: 6,
+                lineStyle: { color: '#8a9498', width: 1.7, type: 'dotted' },
+                itemStyle: { color: '#8a9498' },
+              },
+            ]
+          : []),
       ],
     };
   });
@@ -196,7 +241,11 @@ export default function SoloPage() {
               }}
             >
               <For each={data().availableDatasets} keyed={(k) => k}>
-                {(k) => <option value={k()}>{SOLO_DATASET_META[k()].label}</option>}
+                {(k) => (
+                  <option value={k()}>
+                    {data().datasetLabels[k()] ?? SOLO_DATASET_META[k()].label}
+                  </option>
+                )}
               </For>
             </Select>
           </Show>
@@ -229,6 +278,20 @@ export default function SoloPage() {
             const tier = primaryTier();
             if (!tier) return [];
             return Object.entries(tier.modeMetrics).toSorted((a, b) => a[0].localeCompare(b[0]));
+          });
+          const powerPickEntries = createMemo(() => {
+            const tier = primaryTier();
+            if (!tier || tier.powerOffered.length < 16 || tier.powerPicked.length < 16) return [];
+            return SOLO_POWER_ORDER.map((power, i) => {
+              const offered = tier.powerOffered[i] ?? 0;
+              const picked = tier.powerPicked[i] ?? 0;
+              return {
+                power,
+                offered,
+                picked,
+                rate: offered > 0 ? picked / offered : 0,
+              };
+            });
           });
 
           return (
@@ -288,10 +351,23 @@ export default function SoloPage() {
                         <th>Archetype</th>
                         <th>Champion</th>
                         <th class="num">SoloScore</th>
-                        <th class="num" title="Skill Gap (25%)">
+                        <Show when={hasControls()}>
+                          <th class="num" title="Champion SoloScore minus strip91 control">
+                            vs Ctrl
+                          </th>
+                        </Show>
+                        <Show when={hasAudienceOverlay()}>
+                          <th class="num" title="Phase-1 calibrated 1P BGG forecast">
+                            1P BGG
+                          </th>
+                          <th class="num" title="Phase-1 calibrated 1P approval share">
+                            1P Ok
+                          </th>
+                        </Show>
+                        <th class="num" title="Skill (25%)">
                           SK
                         </th>
-                        <th class="num" title="Decisions (20%)">
+                        <th class="num" title="Deck Reuse (20%)">
                           DR
                         </th>
                         <th class="num" title="Tension (20%)">
@@ -300,10 +376,10 @@ export default function SoloPage() {
                         <th class="num" title="Anti-Exploit (15%)">
                           AE
                         </th>
-                        <th class="num" title="Solvability (10%)">
+                        <th class="num" title="Spatial Flow (10%)">
                           SF
                         </th>
-                        <th class="num" title="Necessity (10%)">
+                        <th class="num" title="Meaningfulness (10%)">
                           MN
                         </th>
                         <th class="num">Win%</th>
@@ -319,6 +395,15 @@ export default function SoloPage() {
                         {(champ) => {
                           const pTier = createMemo(() => getPrimaryEvalTier(champ().tiers));
                           const orc = createMemo(() => getOracleEvalTier(champ().tiers));
+                          const ctrl = createMemo(
+                            () => controlsByArchetype().get(champ().archetype) ?? null,
+                          );
+                          const ctrlDelta = createMemo(() =>
+                            ctrl() ? champ().score.total - ctrl()!.score.total : null,
+                          );
+                          const aud = createMemo(
+                            () => data().audienceByArchetype[champ().archetype] ?? null,
+                          );
                           return (
                             <tr
                               class={cx(champ().configId === sel().configId && 'is-selected')}
@@ -331,6 +416,23 @@ export default function SoloPage() {
                               <td class="num">
                                 <strong>{champ().score.total.toFixed(2)}</strong>
                               </td>
+                              <Show when={hasControls()}>
+                                <td class="num">
+                                  <Show when={ctrlDelta() !== null} fallback="—">
+                                    <span class={ctrlDelta()! >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                      {signed1(ctrlDelta()!)}
+                                    </span>
+                                  </Show>
+                                </td>
+                              </Show>
+                              <Show when={hasAudienceOverlay()}>
+                                <td class="num">
+                                  <strong>{aud() ? aud()!.unifiedSoloBgg.toFixed(2) : '—'}</strong>
+                                </td>
+                                <td class="num">
+                                  {aud() ? `${Math.round(aud()!.unified1PApprovalPct)}%` : '—'}
+                                </td>
+                              </Show>
                               <td class="num">{champ().score.sk.toFixed(1)}</td>
                               <td class="num">{champ().score.dr.toFixed(1)}</td>
                               <td class="num">{champ().score.tn.toFixed(1)}</td>
@@ -359,6 +461,24 @@ export default function SoloPage() {
                   controls={
                     <Cluster gap="xs">
                       <Badge tone="accent">SoloScore {sel().score.total.toFixed(2)}</Badge>
+                      <Show when={selectedControl()}>
+                        {(ctrl) => {
+                          const delta = () => sel().score.total - ctrl().score.total;
+                          return (
+                            <Badge tone={delta() >= 0 ? 'accent' : 'caution'}>
+                              {signed1(delta())} vs strip91
+                            </Badge>
+                          );
+                        }}
+                      </Show>
+                      <Show when={selectedAudience()}>
+                        {(aud) => (
+                          <Badge>
+                            1P BGG {aud().unifiedSoloBgg.toFixed(2)} ·{' '}
+                            {Math.round(aud().unified1PApprovalPct)}% ok
+                          </Badge>
+                        )}
+                      </Show>
                       <Show when={sel().isControl}>
                         <Badge tone="caution">Control</Badge>
                       </Show>
@@ -402,6 +522,11 @@ export default function SoloPage() {
                           <span class={styles.legendItem}>
                             <i class={styles.legendProg} /> Progress
                           </span>
+                          <Show when={selectedControl()}>
+                            <span class={styles.legendItem}>
+                              <i class={styles.legendCtrl} /> strip91 Win%
+                            </span>
+                          </Show>
                         </div>
                       </div>
                       <EChart
@@ -492,6 +617,87 @@ export default function SoloPage() {
                     </div>
                   </Show>
 
+                  <Show when={powerPickEntries().length > 0 || selectedAudience()}>
+                    <div class={styles.subMetricsGrid}>
+                      <Show when={powerPickEntries().length > 0}>
+                        <div class={styles.subBlock}>
+                          <span class="eyebrow">
+                            16-Power Pick Rate ({humanSoloTier(primaryTier()!.agentTier)})
+                          </span>
+                          <div class={styles.powerGrid}>
+                            <For each={powerPickEntries()} keyed={(p) => p.power}>
+                              {(entry) => (
+                                <div
+                                  class={styles.powerCell}
+                                  title={`${entry().power}: picked ${entry().picked} / offered ${entry().offered}`}
+                                >
+                                  <span class={styles.powerName}>
+                                    <PowerSwatch color={POWER_HUES[entry().power] ?? '#ccc'} />
+                                    <span>{entry().power}</span>
+                                  </span>
+                                  <span class="mono">{pct(entry().rate)}</span>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      </Show>
+
+                      <Show when={selectedAudience()}>
+                        {(aud) => (
+                          <div class={styles.subBlock}>
+                            <div class={styles.chartHead}>
+                              <span class="eyebrow">Phase-1 1P Audience (5 Cohorts)</span>
+                              <span class={`mono ${styles.audMeta}`}>
+                                BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
+                                <Show when={aud().quantCqr80}>
+                                  {(ci) => (
+                                    <>
+                                      {' '}
+                                      · 80% [{ci()[0].toFixed(2)}, {ci()[1].toFixed(2)}]
+                                    </>
+                                  )}
+                                </Show>
+                                {' · '}
+                                {Math.round(aud().topChoiceSharePct)}% #1 pick
+                              </span>
+                            </div>
+                            <div class={styles.cohortList}>
+                              <For each={SOLO_COHORT_ORDER} keyed={(c) => c.key}>
+                                {(cohort) => {
+                                  const score = () => aud().byCohort[cohort().key];
+                                  return (
+                                    <Show when={score()}>
+                                      {(sc) => {
+                                        const widthPct = () =>
+                                          Math.max(4, Math.min(100, (sc().score1To5 / 5) * 100));
+                                        return (
+                                          <div class={styles.cohortRow}>
+                                            <span class={styles.cohortLabel}>{cohort().label}</span>
+                                            <div class={styles.cohortTrack}>
+                                              <span
+                                                class={styles.cohortFill}
+                                                style={{ width: `${widthPct()}%` }}
+                                              />
+                                            </div>
+                                            <span class={`mono ${styles.cohortScore}`}>
+                                              <strong>{sc().score1To5.toFixed(2)}</strong>/5 ·{' '}
+                                              {Math.round(sc().actionApp)}%
+                                            </span>
+                                          </div>
+                                        );
+                                      }}
+                                    </Show>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </div>
+                        )}
+                      </Show>
+                    </div>
+                  </Show>
+
                   <Show when={selectedAblations().length > 0}>
                     <div class={styles.subBlock}>
                       <span class="eyebrow">Mechanism Ablations</span>
@@ -536,6 +742,9 @@ export default function SoloPage() {
                         <th>Archetype</th>
                         <th>Variant</th>
                         <th class="num">SoloScore</th>
+                        <Show when={hasControls()}>
+                          <th class="num">vs Ctrl</th>
+                        </Show>
                         <th class="num">SK</th>
                         <th class="num">DR</th>
                         <th class="num">TN</th>
@@ -571,6 +780,25 @@ export default function SoloPage() {
                               <td class="num">
                                 <strong>{cfg().score.total.toFixed(2)}</strong>
                               </td>
+                              <Show when={hasControls()}>
+                                <td class="num">
+                                  <Show
+                                    when={
+                                      !cfg().isControl && controlsByArchetype().get(cfg().archetype)
+                                    }
+                                    fallback="—"
+                                  >
+                                    {(ctrl) => {
+                                      const delta = () => cfg().score.total - ctrl().score.total;
+                                      return (
+                                        <span class={delta() >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                          {signed1(delta())}
+                                        </span>
+                                      );
+                                    }}
+                                  </Show>
+                                </td>
+                              </Show>
                               <td class="num">{cfg().score.sk.toFixed(1)}</td>
                               <td class="num">{cfg().score.dr.toFixed(1)}</td>
                               <td class="num">{cfg().score.tn.toFixed(1)}</td>

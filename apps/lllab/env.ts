@@ -14,6 +14,15 @@ const defaultDataDir = path.join(
 );
 const defaultAudienceWorktree = path.resolve(appDir, '../../../labyrinth-life-audience');
 const defaultSoloDataDir = path.resolve(appDir, '../../../labyrinth-life-solo/lllab-data');
+const defaultSoloBggStudyFile = path.join(
+  os.homedir(),
+  '.gemini',
+  'antigravity',
+  'brain',
+  '3ad82ad2-1db0-4b42-95f1-b86cfaaa2e67',
+  'scratch',
+  'solo_bgg_dual_process_study.json',
+);
 
 const optionalDir = (fallback: string) =>
   v.pipe(
@@ -30,6 +39,7 @@ export default {
     LLLAB_AUDIENCE_WORKTREE: optionalDir(defaultAudienceWorktree),
     LLLAB_AUDIENCE_DATA_DIR: optionalDir(path.join(defaultAudienceWorktree, 'data', 'audience')),
     LLLAB_SOLO_DATA_DIR: optionalDir(defaultSoloDataDir),
+    LLLAB_SOLO_BGG_STUDY_FILE: optionalDir(defaultSoloBggStudyFile),
   },
   client: {},
 };
