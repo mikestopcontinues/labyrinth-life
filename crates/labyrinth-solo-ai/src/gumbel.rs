@@ -41,7 +41,8 @@ pub struct SoloGumbelConfig {
     pub sims: usize,
     pub gumbel_top_k: usize,
     pub c_puct: f32,
-    pub add_gumbel_noise: bool,
+    /// Scale multiplier on root Gumbel(0, 1) noise (`0.0` for deterministic eval, `0.20..0.45` for self-play).
+    pub gumbel_noise_scale: f32,
     pub sample_from_improved_policy: bool,
     pub oracle_perfect_info: bool,
 }
@@ -52,7 +53,7 @@ impl SoloGumbelConfig {
             sims: 0,
             gumbel_top_k: 16,
             c_puct: 1.25,
-            add_gumbel_noise: false,
+            gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
         }
@@ -63,18 +64,18 @@ impl SoloGumbelConfig {
             sims,
             gumbel_top_k: 16,
             c_puct: 1.25,
-            add_gumbel_noise: false,
+            gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
         }
     }
 
-    pub const fn selfplay(sims: usize, add_noise: bool) -> Self {
+    pub const fn selfplay(sims: usize, noise_scale: f32) -> Self {
         Self {
             sims,
             gumbel_top_k: 16,
             c_puct: 1.25,
-            add_gumbel_noise: add_noise,
+            gumbel_noise_scale: noise_scale,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
         }
@@ -361,13 +362,18 @@ pub fn run_solo_gumbel_mcts(
     });
 
     // Gumbel Top-K Sequential Halving schedule at root!
-    let gumbels: Vec<f32> = if cfg.add_gumbel_noise {
-        (0..k).map(|_| sample_gumbel(rng)).collect()
+    let gumbels: Vec<f32> = if cfg.gumbel_noise_scale > 0.0 {
+        (0..k)
+            .map(|_| sample_gumbel(rng) * cfg.gumbel_noise_scale)
+            .collect()
     } else {
         vec![0.0f32; k]
     };
 
-    let m_init = k.min(cfg.gumbel_top_k.max(2)).min(cfg.sims.max(2));
+    // Cap `m_init` to `sims / 3` so low-budget searches (24-32 sims) get real multi-visit depth!
+    let m_init = k
+        .min(cfg.gumbel_top_k.max(2))
+        .min((cfg.sims / 3).max(2));
     let mut active: Vec<usize> = (0..k).collect();
     active.sort_by(|&a, &b| {
         (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))

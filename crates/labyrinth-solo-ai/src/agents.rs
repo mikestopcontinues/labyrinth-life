@@ -322,6 +322,26 @@ impl IsmctsNode {
     }
 }
 
+/// Selects an action using `Ismcts128` and returns a **Q-sharpened** imitation policy
+/// (`0.65 * one_hot(best_act) + 0.35 * softmax(Q / 0.08)`) rather than raw `visits / sims`
+/// (which has ~4.11 nats near-uniform entropy when `K = 64` and `sims = 128`).
+pub fn choose_action_with_q_policy(
+    state: &SoloState,
+    cfg: SoloAgentConfig,
+    rng: &mut SplitMix64,
+) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
+    let (sims, rollout_cap, oracle) = match cfg.tier {
+        SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
+        SoloAgentTier::Oracle384 => (384usize, 28usize, true),
+        SoloAgentTier::Ismcts32
+        | SoloAgentTier::Random
+        | SoloAgentTier::Greedy
+        | SoloAgentTier::NeuralPolicy
+        | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
+    };
+    run_so_ismcts_inner(state, sims, rollout_cap, cfg.c_puct, oracle, true, rng)
+}
+
 /// Selects an action and returns `(chosen_action, root_policy_dist, q_gap, est_p_win)`.
 pub fn choose_action_with_policy(
     state: &SoloState,
@@ -370,7 +390,7 @@ pub fn choose_action_with_policy(
                 | SoloAgentTier::NeuralPolicy
                 | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
             };
-            run_so_ismcts(state, sims, rollout_cap, cfg.c_puct, oracle, rng)
+            run_so_ismcts_inner(state, sims, rollout_cap, cfg.c_puct, oracle, false, rng)
         }
     }
 }
@@ -380,12 +400,13 @@ pub fn choose_action_with_policy(
 ///   `tribute_piles`) at every root simulation unless `oracle_perfect_info == true`.
 /// - Filters UCT selection strictly to edges legal in the CURRENT determinization.
 /// - Tracks per-edge `avail_visits` so rarely-drawn `CardId`s don't get unbounded exploration bonus.
-fn run_so_ismcts(
+fn run_so_ismcts_inner(
     root_state: &SoloState,
     sims: usize,
     rollout_cap: usize,
     c_puct: f32,
     oracle_perfect_info: bool,
+    q_sharpened_dist: bool,
     rng: &mut SplitMix64,
 ) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
     let root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
@@ -532,11 +553,29 @@ fn run_so_ismcts(
     let q_2nd = ranked[1].2;
     let q_gap = (q_best - q_2nd).max(0.0);
     let p_win = f32::midpoint(q_best, 1.0).clamp(0.0, 1.0);
-    let dist = ranked
-        .into_iter()
-        .filter(|x| x.1 > 0)
-        .map(|(a, v, _)| (a, v as f32 / total_visits))
-        .collect();
+    let dist = if q_sharpened_dist {
+        let max_q = ranked
+            .iter()
+            .filter(|x| x.1 > 0)
+            .map(|x| x.2)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut exps: Vec<(SoloAction, f32)> = ranked
+            .iter()
+            .filter(|x| x.1 > 0)
+            .map(|&(a, _, q)| (a, ((q - max_q) / 0.08).exp()))
+            .collect();
+        let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+        for (a, p) in &mut exps {
+            *p = 0.35 * (*p / sum_e) + if *a == best_act { 0.65 } else { 0.0 };
+        }
+        exps
+    } else {
+        ranked
+            .into_iter()
+            .filter(|x| x.1 > 0)
+            .map(|(a, v, _)| (a, v as f32 / total_visits))
+            .collect()
+    };
 
     (best_act, dist, q_gap, p_win)
 }

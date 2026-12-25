@@ -52,21 +52,21 @@ pub struct SoloTrainConfig {
 impl Default for SoloTrainConfig {
     fn default() -> Self {
         Self {
-            rounds: 12,
+            rounds: 10,
             resume: false,
-            games_per_round: 360,
+            games_per_round: 240,
             fast_sims: 24,
             full_sims: 96,
             full_prob: 0.35,
             batch_size: 256,
             train_steps_per_round: 220,
-            replay_capacity: 160_000,
-            learning_rate: 2.0e-4,
+            replay_capacity: 120_000,
+            learning_rate: 2.5e-4,
             weight_decay: 1e-3,
             eval_sims: 32,
             eval_games_per_arch: 16,
-            warmstart_games: 240,
-            warmstart_steps: 320,
+            warmstart_games: 600,
+            warmstart_steps: 300,
             init_slz: None,
             checkpoint_dir: PathBuf::from("checkpoints/solo-v1"),
         }
@@ -438,13 +438,14 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
 
         let tag = if is_new_best { " [BEST]" } else { "" };
         println!(
-            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t) | GPU {:>4.1}s (p:{:.3} bce:{:.3} z:{:.3} aux:{:.3} lr:{:.1e}) | Eval {:>4.1}s | Mean AZ {:>4.1}% | tot {:>5.0}s{}",
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t, spW:{:>4.1}%) | GPU {:>4.1}s (p:{:.3} bce:{:.3} z:{:.3} aux:{:.3} lr:{:.1e}) | Eval {:>4.1}s | Pol {:>4.1}% | AZ {:>4.1}% | tot {:>5.0}s{}",
             round,
             cfg.rounds,
             sp_sec,
             sp.completed,
             new_samples,
             sp.avg_turns,
+            (sp.win_rates_by_arch.iter().sum::<f32>() / WAVE1_ARCHETYPE_COUNT as f32) * 100.0,
             gpu_sec,
             pl,
             bce,
@@ -452,10 +453,12 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             aux,
             lr,
             eval_sec,
+            (pol_w.iter().sum::<f32>() / WAVE1_ARCHETYPE_COUNT as f32) * 100.0,
             mean_az * 100.0,
             total_t0.elapsed().as_secs_f32(),
             tag
         );
+        print_arch_line("  SP ", &sp.win_rates_by_arch);
         print_arch_line("  Pol", &pol_w);
         print_arch_line("  AZ ", &az_w);
         print_arch_line("  Br ", &oos_brier);

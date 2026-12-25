@@ -7,8 +7,8 @@ pub mod fast_net;
 pub mod gumbel;
 
 pub use agents::{
-    choose_action_with_policy, evaluate_state_lexicographic, is_progress_value, SoloAgentConfig,
-    SoloAgentTier,
+    choose_action_with_policy, choose_action_with_q_policy, evaluate_state_lexicographic,
+    is_progress_value, SoloAgentConfig, SoloAgentTier,
 };
 pub use encoder::{
     encode_solo_action_features, encode_solo_input, encode_solo_rule_features,

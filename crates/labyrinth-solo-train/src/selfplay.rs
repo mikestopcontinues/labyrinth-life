@@ -11,7 +11,7 @@ use labyrinth_solo::config::{
 use labyrinth_solo::engine::{apply_action, create_solo_game, get_legal_actions};
 use labyrinth_solo::types::{SoloOutcome, SoloPhase, SplitMix64};
 use labyrinth_solo_ai::{
-    choose_action_with_policy, encode_solo_state_and_actions, evaluate_state_lexicographic,
+    choose_action_with_q_policy, encode_solo_state_and_actions, evaluate_state_lexicographic,
     f32_to_f16, is_progress_value, SoloAgentConfig, SoloAgentTier, ACTION_DIM, INPUT_DIM,
     MAX_CANDIDATE_ACTIONS,
 };
@@ -504,14 +504,13 @@ fn play_warmstart_game(
             }
             break;
         }
-        let (act, dist, _, p_win) = choose_action_with_policy(&state, agent, &mut rng);
+        let (act, dist, _, p_win) = choose_action_with_q_policy(&state, agent, &mut rng);
         let k = legal.len();
         let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
-        let unif = 0.08 / (k as f32);
-        let mut policy_target = vec![unif; k];
+        let mut policy_target = vec![0.0f32; k];
         for (a, prob) in dist {
             if let Some(pos) = legal.iter().position(|&x| x == a) {
-                policy_target[pos] += 0.92 * prob;
+                policy_target[pos] = prob;
             }
         }
         let psum: f32 = policy_target.iter().sum::<f32>().max(1e-8);
@@ -602,14 +601,14 @@ fn play_selfplay_game(
         } else {
             sp_cfg.fast_sims
         };
-        let search_cfg = SoloGumbelConfig {
-            sims,
-            gumbel_top_k: 16,
-            c_puct: 1.25,
-            add_gumbel_noise: state.turn <= sp_cfg.temp_drop_turn || is_full,
-            sample_from_improved_policy: false,
-            oracle_perfect_info: false,
+        let noise_scale = if is_full {
+            0.45
+        } else if state.turn <= sp_cfg.temp_drop_turn {
+            0.20
+        } else {
+            0.0
         };
+        let search_cfg = SoloGumbelConfig::selfplay(sims, noise_scale);
         let out = run_solo_gumbel_mcts(&state, net, search_cfg, &mut rng);
         if !out.is_forced
             && let Some(input_feat) = out.input_feat
