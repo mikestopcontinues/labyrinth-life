@@ -1211,3 +1211,297 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
 
     (cfgs, ablations)
 }
+
+/// Focused Wave-2.5 calibration micro-screen (`16` tuned Top-4 finalist cells + matched 120-card
+/// CRN `#dead-cc` ablations) to lock exact Rung-2 default + 3-rung difficulty ladders BEFORE
+/// training the focused 4-mode `solo-v5` specialist:
+/// - **Usurper's Wake (4):** `FixedRedirectDenyStun` x `{SimpleCoup(10,+6), ConfirmedMargin(4,2)}` x `rival_starting_claims = {1, 2}` (`d48`).
+/// - **Shadow Hunt (4):** `TheGaze + Dare` raised to `target = 10` (`d26/d28`, `3/2` Torches) + `BloodScentProwl` Rung-3 `2`-Torch check.
+/// - **Devil's Arithmetic (4):** `LowestMonopoly + SoftReopen` (`d26`, `3/4/5` Rung 1, `LockPowerAndTransferTribute` combo) + `FinePrint + Transfer` (`2/4/6 d26`).
+/// - **The Other You (4):** Raised to `goal_quota_each = 4, lives = 3` across calibrated control + all 3 positive Twin synergies (`InHarmony+Swap`, `HarmonicOrbit`, `BandEcho`).
+pub fn build_wave25_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let mut cfgs = Vec::with_capacity(16);
+    let mut ablations = Vec::with_capacity(16);
+
+    // 1. THE USURPER'S WAKE (4 cells)
+    let wake_mk = |lbl: &str, coup: UsurperCoupRule, rival_start: u8| -> SoloConfig {
+        let mut c = SoloConfig::usurpers_wake_baseline();
+        c.label = lbl.into();
+        if let SoloArchetypeConfig::UsurpersWake {
+            obsession,
+            coup: cp,
+            rival_starting_claims,
+            ..
+        } = &mut c.archetype
+        {
+            *obsession = UsurperObsession::FixedRedirectDenyStun;
+            *cp = coup;
+            *rival_starting_claims = rival_start;
+        }
+        c
+    };
+    cfgs.push(wake_mk(
+        "wake-w25/obs-simple-r1-d48",
+        UsurperCoupRule::SimpleCoup {
+            target: 10,
+            margin: 6,
+        },
+        1,
+    ));
+    cfgs.push(wake_mk(
+        "wake-w25/obs-simple-r2-d48",
+        UsurperCoupRule::SimpleCoup {
+            target: 10,
+            margin: 6,
+        },
+        2,
+    ));
+    cfgs.push(wake_mk(
+        "wake-w25/obs-margin-r1-d48",
+        UsurperCoupRule::ConfirmedMargin {
+            margin: 4,
+            turns: 2,
+        },
+        1,
+    ));
+    cfgs.push(wake_mk(
+        "wake-w25/obs-margin-r2-d48",
+        UsurperCoupRule::ConfirmedMargin {
+            margin: 4,
+            turns: 2,
+        },
+        2,
+    ));
+
+    // 2. SHADOW HUNT (4 cells)
+    let shadow_mk = |lbl: &str,
+                     deck: u8,
+                     target: i16,
+                     torches: u8,
+                     reloc: HunterRelocation,
+                     pred: ShadowPredatorMode,
+                     dare: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            strike_severity,
+            torches: t,
+            target_points,
+            goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
+        } = &mut c.archetype
+        {
+            *hunter_count = 1;
+            *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+            *hunger_ambush = false;
+            *strike_severity = StrikeSeverity::OneTorchBurn2Cards;
+            *t = torches;
+            *target_points = target;
+            *goal_entries_to_bank = 2;
+            *strike_relocation = reloc;
+            *stalker_signature = true;
+            *predator_mode = pred;
+            *dare_bonus = dare;
+        }
+        c
+    };
+    cfgs.push(shadow_mk(
+        "shadow-w25/gaze-dare-t10-d26-l3",
+        26,
+        10,
+        3,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-w25/gaze-dare-t10-d28-l3",
+        28,
+        10,
+        3,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-w25/gaze-dare-t10-d28-l2",
+        28,
+        10,
+        2,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-w25/blood-prowl-t8-d26-l2",
+        26,
+        8,
+        2,
+        HunterRelocation::ClosestMinDist3,
+        ShadowPredatorMode::BloodScentGoalProwl,
+        false,
+    ));
+
+    // 3. THE DEVIL'S ARITHMETIC (4 cells)
+    let devil_mk = |lbl: &str,
+                    deck: u8,
+                    split: [u8; 3],
+                    overpay: OverpayPenalty,
+                    law: ArithmeticContractLaw,
+                    verbs: ArithmeticVerbSet|
+     -> SoloConfig {
+        let mut c = SoloConfig::devils_arithmetic_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        c.common.erosion = ErosionRule::WakeCollapse;
+        if let SoloArchetypeConfig::DevilsArithmetic {
+            sub_mode,
+            tribute_split,
+            overpay_penalty,
+            lives,
+            philosophy_mode,
+            contract_law,
+            verb_set,
+            seal_dividend,
+            ..
+        } = &mut c.archetype
+        {
+            *sub_mode = ArithmeticSubMode::ExactTribute;
+            *tribute_split = split;
+            *overpay_penalty = overpay;
+            *lives = 3;
+            *philosophy_mode = ArithmeticPhilosophyMode::SwapWithHandKeepCount;
+            *contract_law = law;
+            *verb_set = verbs;
+            *seal_dividend = false;
+        }
+        c
+    };
+    cfgs.push(devil_mk(
+        "devil-w25/monopoly-reopen-246-d26",
+        26,
+        [2, 4, 6],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::MuteAndSwapContracts,
+    ));
+    cfgs.push(devil_mk(
+        "devil-w25/monopoly-transfer-246-d24",
+        24,
+        [2, 4, 6],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::LockPowerAndTransferTribute,
+    ));
+    cfgs.push(devil_mk(
+        "devil-w25/monopoly-reopen-345-d26",
+        26,
+        [3, 4, 5],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::MuteAndSwapContracts,
+    ));
+    cfgs.push(devil_mk(
+        "devil-w25/fine-print-transfer-246-d26",
+        26,
+        [2, 4, 6],
+        OverpayPenalty::OneLife,
+        ArithmeticContractLaw::FinePrint,
+        ArithmeticVerbSet::LockPowerAndTransferTribute,
+    ));
+
+    // 4. THE OTHER YOU (4 cells — raised to `goal_quota_each = 4, lives = 3`)
+    let oy_mk = |lbl: &str,
+                 deck: u8,
+                 tether: Option<u8>,
+                 choose: bool,
+                 syn: OtherYouSynergy,
+                 coll: TwinCollisionRule|
+     -> SoloConfig {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            cadence,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives,
+            choose_lead,
+            synergy,
+            collision_rule,
+        } = &mut c.archetype
+        {
+            *tether_radius = tether;
+            *max_sync_gap = Some(1);
+            *cadence = DualCadence::Both5;
+            *goal_entries_to_bank = 2;
+            *goal_quota_each = 4;
+            *lives = 3;
+            *choose_lead = choose;
+            *synergy = syn;
+            *collision_rule = coll;
+        }
+        c
+    };
+    cfgs.push(oy_mk(
+        "other-w25/ctrl-q4-l3-d38",
+        38,
+        Some(4),
+        false,
+        OtherYouSynergy::None,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-w25/lead-inharmony-swap-q4-l3-d36",
+        36,
+        Some(4),
+        true,
+        OtherYouSynergy::InHarmony,
+        TwinCollisionRule::SwapGoals,
+    ));
+    cfgs.push(oy_mk(
+        "other-w25/lead-harmonic-orbit-q4-l3-d32",
+        32,
+        None,
+        true,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-w25/lead-band-echo-q4-l3-d36",
+        36,
+        None,
+        true,
+        OtherYouSynergy::BandEcho,
+        TwinCollisionRule::LoseLife,
+    ));
+
+    let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
+    for lbl in &labels {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == *lbl).cloned() {
+            c.label = format!("{lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: lbl.clone(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
+    }
+
+    (cfgs, ablations)
+}

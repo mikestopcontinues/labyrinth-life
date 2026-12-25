@@ -1049,9 +1049,14 @@ mod tests {
 
     #[test]
     fn wave2_matrix_has_zero_rule_collisions_and_zero_hidden_leaks() {
-        let (cfgs, abls) = crate::matrix::build_wave2_matrix();
-        assert_eq!(cfgs.len(), 30);
-        assert_eq!(abls.len(), 30);
+        let (cfgs2, abls2) = crate::matrix::build_wave2_matrix();
+        let (cfgs25, abls25) = crate::matrix::build_wave25_matrix();
+        assert_eq!(cfgs2.len(), 30);
+        assert_eq!(abls2.len(), 30);
+        assert_eq!(cfgs25.len(), 16);
+        assert_eq!(abls25.len(), 16);
+        let cfgs: Vec<SoloConfig> = cfgs2.into_iter().chain(cfgs25).collect();
+        let abls: Vec<_> = abls2.into_iter().chain(abls25).collect();
 
         let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
         for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {

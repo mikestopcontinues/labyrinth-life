@@ -85,7 +85,7 @@ enum Command {
         include_oracle384: bool,
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
-        /// Matrix selector: `phase15` (all 7 archetypes) or `wave2` (Top-4 orthogonal Wave-2 screen).
+        /// Matrix selector: `phase15` (all 7 archetypes), `wave2` (30-cell Top-4 screen), or `wave25` (16-cell calibration screen).
         #[arg(long, default_value = "phase15")]
         matrix: String,
     },
@@ -259,20 +259,31 @@ async fn main() -> Result<()> {
             run_prefix,
             matrix,
         } => {
-            let (cfgs, ablations, notes) = if matrix == "wave2" {
-                let (c, a) = matrix::build_wave2_matrix();
-                (
-                    c,
-                    a,
-                    "Wave-2 Top-4 orthogonal CRN screen + Persona identity JSD + 120-card CRN ablations",
-                )
-            } else {
-                let (c, a) = matrix::build_phase15_matrix();
-                (
-                    c,
-                    a,
-                    "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations",
-                )
+            let (cfgs, ablations, notes) = match matrix.as_str() {
+                "wave2" => {
+                    let (c, a) = matrix::build_wave2_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-2 Top-4 orthogonal CRN screen + Persona identity JSD + 120-card CRN ablations",
+                    )
+                }
+                "wave25" => {
+                    let (c, a) = matrix::build_wave25_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-2.5 Top-4 calibration micro-screen (16 finalist/ladder cells + 120-card CRN ablations)",
+                    )
+                }
+                _ => {
+                    let (c, a) = matrix::build_phase15_matrix();
+                    (
+                        c,
+                        a,
+                        "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations",
+                    )
+                }
             };
             run_sweep(
                 db,
