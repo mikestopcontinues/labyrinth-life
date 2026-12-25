@@ -813,11 +813,13 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(wake_base(
+    let mut wake_ctrl = wake_base(
         "wake-w2/ctrl-d48",
         UsurperObsession::None,
         UsurperCoupRule::None,
-    ));
+    );
+    wake_ctrl.is_control = true;
+    cfgs.push(wake_ctrl);
     cfgs.push(wake_base(
         "wake-w2/living-obsession",
         UsurperObsession::LivingObsession,
@@ -911,7 +913,7 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(shadow_mk(
+    let mut sh_ctrl = shadow_mk(
         "shadow-w2/ctrl-d26-min3",
         26,
         false,
@@ -920,7 +922,9 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         false,
         ShadowPredatorMode::Classic,
         false,
-    ));
+    );
+    sh_ctrl.is_control = true;
+    cfgs.push(sh_ctrl);
     cfgs.push(shadow_mk(
         "shadow-w2/minimal-stalker-d26",
         26,
@@ -1029,7 +1033,7 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(devil_mk(
+    let mut da_ctrl = devil_mk(
         "devil-w2/ctrl-345-d24",
         24,
         [3, 4, 5],
@@ -1037,7 +1041,9 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         ArithmeticContractLaw::Standard,
         ArithmeticVerbSet::LegacySwapAndSplit,
         false,
-    ));
+    );
+    da_ctrl.is_control = true;
+    cfgs.push(da_ctrl);
     cfgs.push(devil_mk(
         "devil-w2/fine-print-transfer-d24",
         24,
@@ -1130,7 +1136,7 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(oy_mk(
+    let mut oy_ctrl42 = oy_mk(
         "other-w2/ctrl-d42",
         42,
         Some(4),
@@ -1138,8 +1144,10 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         false,
         OtherYouSynergy::None,
         TwinCollisionRule::LoseLife,
-    ));
-    cfgs.push(oy_mk(
+    );
+    oy_ctrl42.is_control = true;
+    cfgs.push(oy_ctrl42);
+    let mut oy_ctrl38 = oy_mk(
         "other-w2/ctrl-d38",
         38,
         Some(4),
@@ -1147,7 +1155,9 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         false,
         OtherYouSynergy::None,
         TwinCollisionRule::LoseLife,
-    ));
+    );
+    oy_ctrl38.is_control = true;
+    cfgs.push(oy_ctrl38);
     cfgs.push(oy_mk(
         "other-w2/t9-tether-only-d38",
         38,
@@ -1456,14 +1466,16 @@ pub fn build_wave25_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
         c
     };
-    cfgs.push(oy_mk(
+    let mut oy25_ctrl = oy_mk(
         "other-w25/ctrl-q4-l3-d38",
         38,
         Some(4),
         false,
         OtherYouSynergy::None,
         TwinCollisionRule::LoseLife,
-    ));
+    );
+    oy25_ctrl.is_control = true;
+    cfgs.push(oy25_ctrl);
     cfgs.push(oy_mk(
         "other-w25/lead-inharmony-swap-q4-l3-d36",
         36,
@@ -1561,12 +1573,14 @@ pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         simple_coup,
         4,
     ));
-    cfgs.push(wake_mk(
+    let mut wake_fin_ctrl = wake_mk(
         "wake-final/ctrl-d48",
         UsurperObsession::None,
         UsurperCoupRule::None,
         0,
-    ));
+    );
+    wake_fin_ctrl.is_control = true;
+    cfgs.push(wake_fin_ctrl);
 
     // 2. SHADOW HUNT (6 configs: Gaze+Dare 3-rung ladder + t9 check + BloodScentGoalProwl co-finalists)
     let shadow_mk = |lbl: &str,
@@ -1732,14 +1746,16 @@ pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         ArithmeticContractLaw::LowestMonopoly,
         ArithmeticVerbSet::MuteAndSwapContracts,
     ));
-    cfgs.push(devil_mk(
+    let mut devil_fin_ctrl = devil_mk(
         "devil-final/ctrl-345-d24",
         24,
         [3, 4, 5],
         OverpayPenalty::OneLife,
         ArithmeticContractLaw::Standard,
         ArithmeticVerbSet::LegacySwapAndSplit,
-    ));
+    );
+    devil_fin_ctrl.is_control = true;
+    cfgs.push(devil_fin_ctrl);
 
     // 4. THE OTHER YOU (5 configs: HarmonicOrbit 3-rung ladder + BandEcho + InHarmony+Swap)
     let oy_mk = |lbl: &str,

@@ -504,7 +504,7 @@ async fn run_sweep(
 
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p15")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p15")?;
-        let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
+        let mut clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
         let mut exp = if include_exp128 {
             Some(eval_tier_parallel(
                 cfg,
@@ -551,6 +551,9 @@ async fn run_sweep(
             .map_err(|e| anyhow::anyhow!("identity JSD error on {}: {e}", cfg.label))?;
             if let Some(ref mut e) = exp {
                 e.mode_metrics
+                    .insert("identity_policy_jsd".into(), f64::from(v));
+            } else {
+                clb.mode_metrics
                     .insert("identity_policy_jsd".into(), f64::from(v));
             }
             Some(v)
@@ -676,19 +679,20 @@ async fn run_sweep(
 
     // Recompute `solo_scores` with measured mean `MN` across ALL ablations and print ranked leaderboard!
     let mut ranked = Vec::new();
-    for (lbl, sigs) in signals_by_label {
-        if let Some(b) = base_evals.get(&lbl) {
-            let score = compute_solo_score(
-                &b.rnd,
-                &b.grd,
-                &b.clb,
-                b.exp.as_ref(),
-                b.orc.as_ref(),
-                &sigs,
-            );
+    for (lbl, b) in &base_evals {
+        let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
+        let score = compute_solo_score(
+            &b.rnd,
+            &b.grd,
+            &b.clb,
+            b.exp.as_ref(),
+            b.orc.as_ref(),
+            sigs,
+        );
+        if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
-            ranked.push((lbl, score, b));
         }
+        ranked.push((lbl.clone(), score, b));
     }
     ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
     if !ranked.is_empty() {
@@ -978,19 +982,20 @@ async fn run_eval_nn(
     }
 
     let mut ranked = Vec::new();
-    for (lbl, sigs) in signals_by_label {
-        if let Some(b) = base_evals.get(&lbl) {
-            let score = compute_solo_score(
-                &b.rnd,
-                &b.grd,
-                &b.clb,
-                b.exp.as_ref(),
-                b.orc.as_ref(),
-                &sigs,
-            );
+    for (lbl, b) in &base_evals {
+        let sigs = signals_by_label.get(lbl).map_or(&[][..], Vec::as_slice);
+        let score = compute_solo_score(
+            &b.rnd,
+            &b.grd,
+            &b.clb,
+            b.exp.as_ref(),
+            b.orc.as_ref(),
+            sigs,
+        );
+        if !sigs.is_empty() {
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
-            ranked.push((lbl, score, b));
         }
+        ranked.push((lbl.clone(), score, b));
     }
     ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
     if !ranked.is_empty() {

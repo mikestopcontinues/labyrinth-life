@@ -550,15 +550,11 @@ pub fn sample_solo_v5_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                     if let SoloArchetypeConfig::TheOtherYou {
                         choose_lead,
                         synergy,
-                        tether_radius,
-                        max_sync_gap,
                         ..
                     } = &mut ablated.archetype
                     {
                         *choose_lead = false;
                         *synergy = OtherYouSynergy::None;
-                        *tether_radius = None;
-                        *max_sync_gap = None;
                     }
                 }
             }

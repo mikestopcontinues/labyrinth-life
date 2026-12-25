@@ -575,10 +575,15 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 println!("=== Stopping after Round 00 (--round0-only) ===");
                 return Ok(());
             }
-            if gate.large_n >= 20 && gate.large_top1 < 0.12 {
+            if gate.large_n >= 20
+                && ((gate.large_top1 < 0.08 && gate.large_top3 < 0.22)
+                    || gate.large_kl > 1.60
+                    || gate.brier > 0.26)
+            {
                 anyhow::bail!(
-                    "Round-00 held-out gate FAILED (Large K top1 {:.1}% < 12.0%, ce {:.3}, KL {:.3}, OOS brier {:.4}); aborting before self-play!",
+                    "Round-00 held-out gate FAILED (Large K top1 {:.1}%, top3 {:.1}%, ce {:.3}, KL {:.3}, OOS brier {:.4}); aborting before self-play!",
                     gate.large_top1 * 100.0,
+                    gate.large_top3 * 100.0,
                     gate.large_ce,
                     gate.large_kl,
                     gate.brier

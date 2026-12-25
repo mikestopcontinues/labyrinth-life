@@ -358,17 +358,27 @@ fn swap_persona_in_place(s_cf: &mut SoloState) -> bool {
             },
             ArchetypeState::ShadowHunt(sh),
         ) => {
-            if let Some(cur) = sh.stalker_persona
-                && let Some(pos) = res_vec.iter().position(|&c| {
-                    (s_cf.cards[(c as usize) - 1].power_mask()
-                        & s_cf.cards[(cur as usize) - 1].power_mask())
-                        == 0
-                })
-            {
-                let alt = res_vec[pos];
-                if let Some(old) = sh.stalker_persona.replace(alt) {
-                    res_vec[pos] = old;
-                    swapped = true;
+            if let Some(cur) = sh.stalker_persona {
+                let cur_mask = s_cf.cards[(cur as usize) - 1].power_mask();
+                let goal_mask = sh
+                    .goal
+                    .map_or(0u16, |g| s_cf.cards[(g as usize) - 1].power_mask());
+                let pos_opt = res_vec
+                    .iter()
+                    .position(|&c| {
+                        (s_cf.cards[(c as usize) - 1].power_mask() & (cur_mask | goal_mask)) == 0
+                    })
+                    .or_else(|| {
+                        res_vec.iter().position(|&c| {
+                            (s_cf.cards[(c as usize) - 1].power_mask() & cur_mask) == 0
+                        })
+                    });
+                if let Some(pos) = pos_opt {
+                    let alt = res_vec[pos];
+                    if let Some(old) = sh.stalker_persona.replace(alt) {
+                        res_vec[pos] = old;
+                        swapped = true;
+                    }
                 }
             }
         }
