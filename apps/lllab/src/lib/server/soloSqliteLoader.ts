@@ -469,6 +469,8 @@ function resolveSoloDbPaths(
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
     phase2: null,
+    wave25: null,
+    wave2: null,
     phase15: null,
     phase1: null,
     phase0: null,
@@ -533,6 +535,12 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSumma
   const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
   if (key === 'phase2') {
     return `Phase 2 · AlphaZero (${tiers.length} tiers)`;
+  }
+  if (key === 'wave25') {
+    return `Wave 2.5 · Refined (${tiers.length} tiers)`;
+  }
+  if (key === 'wave2') {
+    return `Wave 2 · Enhanced (${tiers.length} tiers)`;
   }
   if (key === 'phase15') {
     return `Phase 1.5 · Ablated (${tiers.length} tiers)`;
@@ -606,6 +614,8 @@ export function loadSoloDatasetFromDirs(
   const resolved = resolveSoloDbPaths(dirs);
   const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
     phase2: inspectSoloSqliteSummary(resolved.phase2),
+    wave25: inspectSoloSqliteSummary(resolved.wave25),
+    wave2: inspectSoloSqliteSummary(resolved.wave2),
     phase15: inspectSoloSqliteSummary(resolved.phase15),
     phase1: inspectSoloSqliteSummary(resolved.phase1),
     phase0: inspectSoloSqliteSummary(resolved.phase0),
@@ -624,6 +634,8 @@ export function loadSoloDatasetFromDirs(
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
     phase2: describeSweepDatasetLabel('phase2', summaries.phase2),
+    wave25: describeSweepDatasetLabel('wave25', summaries.wave25),
+    wave2: describeSweepDatasetLabel('wave2', summaries.wave2),
     phase15: describeSweepDatasetLabel('phase15', summaries.phase15),
     phase1: describeSweepDatasetLabel('phase1', summaries.phase1),
     phase0: describeSweepDatasetLabel('phase0', summaries.phase0),

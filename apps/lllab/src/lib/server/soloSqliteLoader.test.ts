@@ -5,13 +5,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   extractCommonSoloChips,
+  formatSoloModeMetric,
   formatSoloVariantLabel,
   getOracleEvalTier,
   getPrimaryEvalTier,
+  humanModeMetricKey,
   humanSoloArchetype,
+  humanSoloTier,
+  isSoloOracleTier,
   mapAblationSummariesByConfig,
   mapControlsByArchetype,
   pickArchetypeChampions,
+  sortSoloTiers,
 } from '~/lib/domain/solo';
 import {
   getSoloFingerprint,
@@ -542,5 +547,51 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(wakeRival?.isFinalistUnified).toBe(false);
     expect(wakeRival?.unifiedSoloBgg).toBeCloseTo(7.46, 3);
     expect(wakeRival?.unified1PApprovalPct).toBeCloseTo(77.4, 1);
+  });
+
+  it('supports matched-budget az_orc & orc128 Oracle tiers, wave2/wave25 DBs, and new mode metrics formatting', () => {
+    const dir = createTempSoloDir();
+    writePhase2Db(path.join(dir, 'solo-wave25.sqlite'), 'wave25-run-1');
+    writePhase2Db(path.join(dir, 'solo-wave2.sqlite'), 'wave2-run-1');
+
+    const res = loadSoloDatasetFromDir(dir);
+    expect(res.ready).toBe(true);
+    expect(res.dataset).toBe('wave25');
+    expect(res.availableDatasets).toEqual(['wave25', 'wave2']);
+    expect(res.datasetLabels.wave25).toBe('Wave 2.5 · Refined (5 tiers)');
+    expect(res.datasetLabels.wave2).toBe('Wave 2 · Enhanced (5 tiers)');
+
+    const sampleTiers = [
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'az_orc', winRate: 0.91 },
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'az', winRate: 0.78 },
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'pol', winRate: 0.55 },
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'clb32', winRate: 0.4 },
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'rnd', winRate: 0.05 },
+    ];
+    const sorted = sortSoloTiers(sampleTiers);
+    expect(sorted.map((t) => t.agentTier)).toEqual(['rnd', 'clb32', 'pol', 'az', 'az_orc']);
+    expect(getPrimaryEvalTier(sorted)?.agentTier).toBe('az');
+    expect(getOracleEvalTier(sorted)?.agentTier).toBe('az_orc');
+    expect(humanSoloTier('az_orc')).toBe('AZ-Orc');
+    expect(humanSoloTier('orc128')).toBe('Orc128');
+    expect(isSoloOracleTier('az_orc')).toBe(true);
+    expect(isSoloOracleTier('orc128')).toBe(true);
+    expect(isSoloOracleTier('az')).toBe(false);
+
+    // CPU Wave-2.5 tiers: exp128 primary + orc128 matched-budget oracle
+    const cpuTiers = [
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'orc128', winRate: 0.84 },
+      { ...res.configs[0]!.tiers[0]!, agentTier: 'exp128', winRate: 0.66 },
+    ];
+    expect(getPrimaryEvalTier(cpuTiers)?.agentTier).toBe('exp128');
+    expect(getOracleEvalTier(cpuTiers)?.agentTier).toBe('orc128');
+
+    // Mode metrics formatting
+    expect(humanModeMetricKey('identity_policy_jsd')).toBe('Identity Policy JSD');
+    expect(formatSoloModeMetric('identity_policy_jsd', 0.0342)).toBe('0.0342');
+    expect(formatSoloModeMetric('avg_q_consequence', 0.1456)).toBe('0.146');
+    expect(formatSoloModeMetric('live_finish_rate', 0.625)).toBe('62.5%');
+    expect(formatSoloModeMetric('victory_lap_frac', 0.042)).toBe('4.2%');
+    expect(formatSoloModeMetric('dares_scored', 3.4)).toBe('3.40');
   });
 });

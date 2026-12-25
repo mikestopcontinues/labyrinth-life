@@ -59,7 +59,8 @@
 
 .legendWin,
 .legendProg,
-.legendCtrl {
+.legendCtrl,
+.legendOracle {
   display: inline-block;
   width: 14px;
   height: 0;
@@ -75,6 +76,10 @@
 
 .legendCtrl {
   border-top: 2px dotted #8a9498;
+}
+
+.legendOracle {
+  border-top: 1.6px dashed #9c5221;
 }
 
 .powerGrid {

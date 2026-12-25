@@ -6,6 +6,7 @@ import { cx } from '~/lib/client/cx';
 import { getSoloQuery } from '~/lib/client/queries';
 import { EChart } from '~/lib/components/EChart';
 import {
+  formatSoloModeMetric,
   formatSoloVariantLabel,
   getOracleEvalTier,
   getPrimaryEvalTier,
@@ -14,6 +15,7 @@ import {
   humanModeMetricKey,
   humanSoloArchetype,
   humanSoloTier,
+  isSoloOracleTier,
   mapAblationSummariesByConfig,
   mapControlsByArchetype,
   pickArchetypeChampions,
@@ -110,8 +112,16 @@ export default function SoloPage() {
   });
 
   const hasOracleTier = createMemo(() =>
-    data().configs.some((c) => c.tiers.some((t) => t.agentTier === 'orc384')),
+    data().configs.some((c) => c.tiers.some((t) => isSoloOracleTier(t.agentTier))),
   );
+
+  const oracleTierColLabel = createMemo(() => {
+    for (const c of data().configs) {
+      const orc = getOracleEvalTier(c.tiers);
+      if (orc) return humanSoloTier(orc.agentTier);
+    }
+    return 'Oracle';
+  });
 
   const hasStallRotary = createMemo(() =>
     data().configs.some((c) => c.tiers.some((t) => t.stallRotaryRate !== null)),
@@ -167,10 +177,17 @@ export default function SoloPage() {
     return configIdByLabel().get(fin.engineLabel) ?? null;
   });
 
+  const selectedOracleTier = createMemo(() => {
+    const sel = selectedConfig();
+    return sel ? getOracleEvalTier(sel.tiers) : null;
+  });
+
   const skillChartOption = createMemo<EChartsCoreOption>(() => {
     const sel = selectedConfig();
     const ctrl = selectedControl();
-    const tiers = sel?.tiers ?? [];
+    const oracle = selectedOracleTier();
+    const imperfectTiers = (sel?.tiers ?? []).filter((t) => !isSoloOracleTier(t.agentTier));
+    const tiers = imperfectTiers.length > 0 ? imperfectTiers : (sel?.tiers ?? []);
     const labels = tiers.map((t) => humanSoloTier(t.agentTier));
     const winSeries = tiers.map((t) => Number((t.winRate * 100).toFixed(1)));
     const progSeries = tiers.map((t) => Number((t.avgProgressNorm * 100).toFixed(1)));
@@ -181,6 +198,10 @@ export default function SoloPage() {
           return hit ? Number((hit.winRate * 100).toFixed(1)) : null;
         })
       : null;
+    const oracleCeilingSeries =
+      oracle && labels.length > 0
+        ? labels.map(() => Number((oracle.winRate * 100).toFixed(1)))
+        : null;
 
     return {
       animation: false,
@@ -250,6 +271,18 @@ export default function SoloPage() {
                 symbolSize: 6,
                 lineStyle: { color: '#8a9498', width: 1.7, type: 'dotted' },
                 itemStyle: { color: '#8a9498' },
+              },
+            ]
+          : []),
+        ...(oracleCeilingSeries && oracle
+          ? [
+              {
+                name: `${humanSoloTier(oracle.agentTier)} Ceiling`,
+                type: 'line',
+                data: oracleCeilingSeries,
+                symbol: 'none',
+                lineStyle: { color: '#9c5221', width: 1.6, type: 'dashed' },
+                itemStyle: { color: '#9c5221' },
               },
             ]
           : []),
@@ -451,7 +484,9 @@ export default function SoloPage() {
                           </th>
                         </Show>
                         <Show when={hasOracleTier()}>
-                          <th class="num">Orc384</th>
+                          <th class="num" title="Matched-budget omniscient Oracle ceiling win rate">
+                            {oracleTierColLabel()}
+                          </th>
                         </Show>
                         <th class="num">Turns</th>
                         <th class="num" title="Single-hex rotary turn rate">
@@ -572,7 +607,7 @@ export default function SoloPage() {
                           const delta = () => sel().score.total - ctrl().score.total;
                           return (
                             <Badge tone={delta() >= 0 ? 'accent' : 'caution'}>
-                              {signed1(delta())} vs strip91
+                              {signed1(delta())} vs {formatSoloVariantLabel(ctrl().label)}
                             </Badge>
                           );
                         }}
@@ -630,8 +665,16 @@ export default function SoloPage() {
                           </span>
                           <Show when={selectedControl()}>
                             <span class={styles.legendItem}>
-                              <i class={styles.legendCtrl} /> strip91 Win%
+                              <i class={styles.legendCtrl} /> Control Win%
                             </span>
+                          </Show>
+                          <Show when={selectedOracleTier()}>
+                            {(orc) => (
+                              <span class={styles.legendItem}>
+                                <i class={styles.legendOracle} /> {humanSoloTier(orc().agentTier)}{' '}
+                                {pct(orc().winRate)}
+                              </span>
+                            )}
                           </Show>
                         </div>
                       </div>
@@ -725,7 +768,9 @@ export default function SoloPage() {
                             <For each={modeMetricEntries()} keyed={(e) => e[0]}>
                               {(entry) => (
                                 <DefinitionItem label={humanModeMetricKey(entry()[0])}>
-                                  <span class="mono">{entry()[1].toFixed(2)}</span>
+                                  <span class="mono">
+                                    {formatSoloModeMetric(entry()[0], entry()[1])}
+                                  </span>
                                 </DefinitionItem>
                               )}
                             </For>
@@ -1141,7 +1186,9 @@ export default function SoloPage() {
                           </th>
                         </Show>
                         <Show when={hasOracleTier()}>
-                          <th class="num">Orc384</th>
+                          <th class="num" title="Matched-budget omniscient Oracle ceiling win rate">
+                            {oracleTierColLabel()}
+                          </th>
                         </Show>
                         <th class="num">Turns</th>
                         <th class="num" title="Single-hex rotary turn rate">

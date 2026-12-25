@@ -1,10 +1,19 @@
 import * as v from 'valibot';
 
-export const SoloDatasetKeySchema = v.picklist(['phase2', 'phase15', 'phase1', 'phase0']);
+export const SoloDatasetKeySchema = v.picklist([
+  'phase2',
+  'wave25',
+  'wave2',
+  'phase15',
+  'phase1',
+  'phase0',
+]);
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
 export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
   'phase2',
+  'wave25',
+  'wave2',
   'phase15',
   'phase1',
   'phase0',
@@ -14,12 +23,30 @@ export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
   phase2: { filename: 'solo-phase2.sqlite', label: 'Phase 2 · AlphaZero' },
+  wave25: { filename: 'solo-wave25.sqlite', label: 'Wave 2.5 · Refined' },
+  wave2: { filename: 'solo-wave2.sqlite', label: 'Wave 2 · Enhanced' },
   phase15: { filename: 'solo-phase15.sqlite', label: 'Phase 1.5 · Ablated' },
   phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
 
-export const SOLO_TIER_ORDER = ['rnd', 'grd', 'clb32', 'exp128', 'orc384', 'pol', 'az'] as const;
+export const SOLO_ORACLE_TIERS = ['az_orc', 'orc128', 'orc384'] as const;
+
+export function isSoloOracleTier(tier: string): boolean {
+  return tier === 'az_orc' || tier === 'orc128' || tier === 'orc384';
+}
+
+export const SOLO_TIER_ORDER = [
+  'rnd',
+  'grd',
+  'clb32',
+  'exp128',
+  'pol',
+  'az',
+  'orc128',
+  'orc384',
+  'az_orc',
+] as const;
 export type SoloTierKey = (typeof SOLO_TIER_ORDER)[number];
 
 export const SOLO_TIER_LABELS: Readonly<
@@ -29,9 +56,11 @@ export const SOLO_TIER_LABELS: Readonly<
   grd: { short: 'Grd', full: 'Greedy' },
   clb32: { short: 'Clb32', full: 'Club (32)' },
   exp128: { short: 'Exp128', full: 'Expert (128)' },
-  orc384: { short: 'Orc384', full: 'Oracle (384)' },
   pol: { short: 'Pol', full: 'Neural Policy' },
   az: { short: 'AZ', full: 'AlphaZero' },
+  orc128: { short: 'Orc128', full: 'Oracle (128)' },
+  orc384: { short: 'Orc384', full: 'Oracle (384)' },
+  az_orc: { short: 'AZ-Orc', full: 'AlphaZero Oracle' },
 };
 
 /** Exact Rust `Power::ALL` 16-power index order from `crates/labyrinth-rules/src/types.rs`. */
@@ -278,9 +307,11 @@ const SOLO_TIER_RANK: Readonly<Record<string, number>> = {
   grd: 1,
   clb32: 2,
   exp128: 3,
-  orc384: 4,
-  pol: 5,
-  az: 6,
+  pol: 4,
+  az: 5,
+  orc128: 6,
+  orc384: 7,
+  az_orc: 8,
 };
 
 export function sortSoloTiers<T extends { readonly agentTier: string }>(
@@ -299,14 +330,26 @@ export function formatSoloVariantLabel(label: string): string {
   return slash >= 0 ? label.slice(slash + 1) : label;
 }
 
-/** Picks the highest-strength primary evaluation tier (`az` → `pol` → `exp128` → `clb32` → last). */
+/** Picks the highest-strength imperfect-info evaluation tier (`az` → `pol` → `exp128` → `clb32` → last non-oracle). */
 export function getPrimaryEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
+  const imperfect = tiers.filter((t) => !isSoloOracleTier(t.agentTier));
   return (
-    tiers.find((t) => t.agentTier === 'az') ??
-    tiers.find((t) => t.agentTier === 'pol') ??
-    tiers.find((t) => t.agentTier === 'exp128') ??
-    tiers.find((t) => t.agentTier === 'clb32') ??
+    imperfect.find((t) => t.agentTier === 'az') ??
+    imperfect.find((t) => t.agentTier === 'pol') ??
+    imperfect.find((t) => t.agentTier === 'exp128') ??
+    imperfect.find((t) => t.agentTier === 'clb32') ??
+    imperfect[imperfect.length - 1] ??
     tiers[tiers.length - 1] ??
+    null
+  );
+}
+
+/** Picks the matched-budget (or legacy) omniscient Oracle evaluation tier (`az_orc` → `orc128` → `orc384`). */
+export function getOracleEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
+  return (
+    tiers.find((t) => t.agentTier === 'az_orc') ??
+    tiers.find((t) => t.agentTier === 'orc128') ??
+    tiers.find((t) => t.agentTier === 'orc384') ??
     null
   );
 }
@@ -354,11 +397,7 @@ export function mapAblationSummariesByConfig(
   return out;
 }
 
-export function getOracleEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
-  return tiers.find((t) => t.agentTier === 'orc384') ?? null;
-}
-
-/** Returns the top-scoring control (`isControl === true`) config per archetype (`strip91` baseline). */
+/** Returns the top-scoring control (`isControl === true`) config per archetype, preferring baselines over `#` ablations. */
 export function mapControlsByArchetype(
   configs: readonly SoloConfigEntry[],
 ): ReadonlyMap<string, SoloConfigEntry> {
@@ -366,7 +405,16 @@ export function mapControlsByArchetype(
   for (const cfg of configs) {
     if (!cfg.isControl) continue;
     const prev = out.get(cfg.archetype);
-    if (!prev || cfg.score.total > prev.score.total) {
+    if (!prev) {
+      out.set(cfg.archetype, cfg);
+      continue;
+    }
+    const prevIsAblation = prev.label.includes('#');
+    const curIsAblation = cfg.label.includes('#');
+    if (
+      (prevIsAblation && !curIsAblation) ||
+      (prevIsAblation === curIsAblation && cfg.score.total > prev.score.total)
+    ) {
       out.set(cfg.archetype, cfg);
     }
   }
@@ -487,11 +535,44 @@ export function humanDefeatReason(reason: string): string {
     .trim();
 }
 
+const MODE_METRIC_LABELS: Readonly<Record<string, string>> = {
+  identity_policy_jsd: 'Identity Policy JSD',
+  victory_lap_frac: 'Victory Lap',
+  live_finish_rate: 'Live Finish',
+  late_reversal_rate: 'Late Reversal',
+  close_defeat_rate: 'Close Defeat',
+  worst3_power_pick_rate: 'Worst-3 Power Pick',
+  avg_q_consequence: 'Avg Q-Consequence',
+  ended_by_coup: 'Ended by Coup',
+  dares_scored: 'Dares Scored',
+  gaze_strikes: 'Gaze Strikes',
+  blood_scent_strikes: 'Blood Scent Strikes',
+  synergy_triggers: 'Synergy Triggers',
+  goal_swaps: 'Goal Swaps',
+};
+
 export function humanModeMetricKey(key: string): string {
-  return key
-    .split('_')
-    .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
-    .join(' ');
+  return (
+    MODE_METRIC_LABELS[key] ??
+    key
+      .split('_')
+      .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
+      .join(' ')
+  );
+}
+
+/** Formats mode-specific telemetry values cleanly (percentages for rates/fractions, 4dp for JSD, 3dp for Q). */
+export function formatSoloModeMetric(key: string, value: number): string {
+  if (key.endsWith('_jsd')) return value.toFixed(4);
+  if (key.includes('_q_') || key.endsWith('_q')) return value.toFixed(3);
+  if (
+    key.endsWith('_rate') ||
+    key.endsWith('_frac') ||
+    (key === 'ended_by_coup' && value >= 0 && value <= 1)
+  ) {
+    return `${(value * 100).toFixed(1)}%`;
+  }
+  return value.toFixed(2);
 }
 
 const ABLATION_LABELS: Readonly<Record<string, string>> = {
