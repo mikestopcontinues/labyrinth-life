@@ -8,7 +8,7 @@ pub mod gumbel;
 
 pub use agents::{
     choose_action_with_policy, choose_action_with_q_policy, evaluate_state_lexicographic,
-    is_progress_value, SoloAgentConfig, SoloAgentTier,
+    is_progress_value, SoloActionDecision, SoloAgentConfig, SoloAgentTier,
 };
 pub use encoder::{
     encode_solo_action_features, encode_solo_input, encode_solo_rule_features,
@@ -18,15 +18,16 @@ pub use encoder::{
 pub use eval::{
     compute_policy_jsd, compute_solo_score, measure_paired_crn_policy_jsd,
     measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
-    summarize_results, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
+    summarize_results, SoloAblationSignal, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
 };
 pub use fast_net::{
     f16_to_f32, f32_to_f16, SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock,
-    SoloNetEval, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM,
-    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
+    SoloFastWorkspace, SoloNetEval, SoloRuleCache, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS,
+    SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
 };
 pub use gumbel::{
-    active_obs_hash, advance_forced_solo_child, mcts_value_from_heads, run_solo_gumbel_mcts,
+    active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut,
+    mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
     terminal_mcts_value, SoloGumbelConfig, SoloSearchOutcome,
 };
 
@@ -380,5 +381,141 @@ mod tests {
                 "Depth-1 ChoosePower states collided for distinct dist >= 2 PlayCard placements!"
             );
         }
+    }
+
+    #[test]
+    fn hoisted_action_encoder_is_bit_for_bit_identical_across_all_7_archetypes() {
+        use labyrinth_solo::types::{SoloPhase, SplitMix64};
+
+        let (cards, _) =
+            default_canonical_deck("solo-hoist-parity", DeckGenerationConfig::default())
+                .expect("deck");
+        let configs = [
+            SoloConfig::other_you_baseline(),
+            SoloConfig::shadow_hunt_baseline(),
+            SoloConfig::devils_arithmetic_baseline(),
+            SoloConfig::no_honor_baseline(),
+            SoloConfig::usurpers_wake_baseline(),
+            SoloConfig::ferryman_baseline(),
+            SoloConfig::ouroboros_baseline(),
+        ];
+        let mut rng = SplitMix64::new(987_654);
+        for cfg in configs {
+            let mut st = labyrinth_solo::create_solo_game("hoist-0", cfg.clone(), cards.clone())
+                .expect("state");
+            for step in 0..18 {
+                if matches!(st.phase, SoloPhase::GameOver { .. }) {
+                    break;
+                }
+                let legal = labyrinth_solo::get_legal_actions(&st, MAX_CANDIDATE_ACTIONS);
+                let (_, hoisted) = encode_solo_state_and_actions(&st, &legal);
+                for (i, &act) in legal.iter().enumerate() {
+                    let single = encode_solo_action_features(&st, act);
+                    assert_eq!(
+                        hoisted[i], single,
+                        "hoisted encoder mismatch on {} step {step} action {act:?}",
+                        cfg.label
+                    );
+                }
+                let act = legal[rng.gen_range_usize(legal.len())];
+                st = labyrinth_solo::apply_action(&st, act).expect("step");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_cache_workspace_parity_and_from_bytes_rejects_bad_dims() {
+        let (cards, _) =
+            default_canonical_deck("solo-rc-parity", DeckGenerationConfig::default())
+                .expect("deck");
+        let net = SoloFastNet::deterministic_random(1337);
+        let cfg = SoloConfig::devils_arithmetic_baseline();
+        let st = labyrinth_solo::create_solo_game("rc-0", cfg.clone(), cards).expect("state");
+        let legal = labyrinth_solo::get_legal_actions(&st, 32);
+        let (inp, acts) = encode_solo_state_and_actions(&st, &legal);
+        let direct = net.evaluate_with_logits(&inp, &acts);
+        let rc = net.prepare_rule_cache(&encode_solo_rule_features(&cfg));
+        let mut ws = SoloFastWorkspace::new();
+        let cached = net.evaluate_with_rule_cache_ws(&inp, &acts, &rc, &mut ws);
+        assert!((direct.val_z - cached.val_z).abs() < 1e-6);
+        assert!((direct.val_pwin - cached.val_pwin).abs() < 1e-6);
+        for (a, b) in direct.logits.iter().zip(&cached.logits) {
+            assert!((a - b).abs() < 1e-5, "logit drift {a} vs {b}");
+        }
+
+        // Corrupt rule_fc1 out_dim in serialized bytes -> from_bytes MUST return Err (no panic)!
+        let mut bad = net.to_bytes();
+        // Bytes 0..4 magic, 4..8 num_blocks, 8..12 rule_fc1.in_dim, 12..16 rule_fc1.out_dim
+        bad[12..16].copy_from_slice(&999u32.to_le_bytes());
+        assert!(SoloFastNet::from_bytes(&bad).is_err());
+    }
+
+    #[test]
+    fn active_obs_hash_separates_abyssal_bust_and_usurpers_rival_and_clutch_not_tautological() {
+        use labyrinth_solo::config::{ExtractionZone, HeistSubMode, SoloArchetypeConfig};
+        use labyrinth_solo::types::ArchetypeState;
+
+        let (cards, _) =
+            default_canonical_deck("solo-audit-ai", DeckGenerationConfig::default()).expect("deck");
+
+        // 1. AbyssalWager bust vs safe must produce distinct active_obs_hash AND expose poison_mask!
+        let mut nh_cfg = SoloConfig::no_honor_baseline();
+        if let SoloArchetypeConfig::NoHonorAmongThieves {
+            sub_mode,
+            extraction_zone,
+            ..
+        } = &mut nh_cfg.archetype
+        {
+            *sub_mode = HeistSubMode::AbyssalWager;
+            *extraction_zone = ExtractionZone::OriginReturn;
+        }
+        let mut s_safe =
+            labyrinth_solo::create_solo_game("ab-0", nh_cfg, cards.clone()).expect("abyssal");
+        if let ArchetypeState::NoHonor(nh) = &mut s_safe.mode {
+            nh.delve = 4;
+            nh.lives = 3;
+        }
+        let mut s_bust = s_safe.clone();
+        if let ArchetypeState::NoHonor(nh) = &mut s_bust.mode {
+            nh.delve = 0;
+            nh.lives = 2;
+        }
+        assert_ne!(
+            active_obs_hash(&s_safe),
+            active_obs_hash(&s_bust),
+            "AbyssalWager safe vs bust must NOT alias in active_obs_hash!"
+        );
+        let feat_safe = encode_solo_state_features(&s_safe);
+        assert!(
+            feat_safe[144..160].iter().any(|&v| v > 0.5),
+            "AbyssalWager with delve >= 3 must populate poison_mask [144..160]!"
+        );
+
+        // 2. UsurpersWake losing state must NOT saturate is_progress_value at 1.0, and Greedy must record non-zero avg_q_gap!
+        let uw_cfg = SoloConfig::usurpers_wake_baseline();
+        let mut uw = labyrinth_solo::create_solo_game("uw-p", uw_cfg.clone(), cards.clone())
+            .expect("uw");
+        if let ArchetypeState::UsurpersWake(u) = &mut uw.mode {
+            u.player_claimed = vec![1; 12];
+            u.rival_claimed = vec![2; 15];
+        }
+        assert!(
+            is_progress_value(&uw) < 0.90,
+            "UsurpersWake losing state must stay below 0.90 progress, got {}",
+            is_progress_value(&uw)
+        );
+        let g_res = play_solo_game(
+            "uw-grd-qgap",
+            uw_cfg,
+            cards,
+            SoloAgentConfig::for_tier(SoloAgentTier::Greedy),
+            42,
+        )
+        .expect("greedy game");
+        assert!(
+            g_res.avg_q_gap > 0.0,
+            "Greedy must record non-zero avg_q_gap, got {}",
+            g_res.avg_q_gap
+        );
     }
 }

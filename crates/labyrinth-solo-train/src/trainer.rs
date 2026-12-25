@@ -24,9 +24,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Solo K-bucket threshold (`K <= 8` catches `ChoosePower`, `LuckDiscard`, `AssignTributes`,
-/// `CommandRivalPlace`, `CharmHunterDir`, `CharmConcealPower`; `K <= 64` handles `PlayCard`/`Creativity`).
+/// 4 K-buckets (`<= 8`, `<= 24`, `<= 40`, `<= 64`) cut wasted `O(K^2)` attention padding on GPU!
 const SMALL_K_BUCKET_MAX: usize = 8;
+const K_BUCKET_CAPS: [usize; 4] = [8, 24, 40, MAX_CANDIDATE_ACTIONS];
 
 #[derive(Debug, Clone)]
 pub struct SoloTrainConfig {
@@ -272,44 +272,50 @@ fn evaluate_six_archetypes(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let eval_cfgs = wave1_eval_configs();
-    let mut pol_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
-    let mut az_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
-
-    for (arch_idx, cfg) in &eval_cfgs {
-        let ai = *arch_idx as usize;
-        let pol_wins: u32 = (0..games_per_arch)
-            .into_par_iter()
-            .map(|i| {
-                let seed = format!("solo-eval-pol:{ai}:{i}");
-                let res = play_solo_game_with_net(
-                    &seed,
-                    cfg.clone(),
-                    cards.clone(),
-                    net,
-                    SoloGumbelConfig::policy_only(),
-                    0x2001_u64.wrapping_add(u64::from(i) * 97 + ai as u64 * 17),
-                );
-                u32::from(res.is_ok_and(|r| r.won))
-            })
-            .sum();
-        let az_wins: u32 = (0..games_per_arch)
-            .into_par_iter()
-            .map(|i| {
-                let seed = format!("solo-eval-az:{ai}:{i}");
-                let res = play_solo_game_with_net(
-                    &seed,
-                    cfg.clone(),
-                    cards.clone(),
-                    net,
+    let jobs: Vec<(usize, bool, u32)> = eval_cfgs
+        .iter()
+        .flat_map(|&(arch_idx, _)| {
+            let ai = arch_idx as usize;
+            (0..games_per_arch).flat_map(move |i| [(ai, false, i), (ai, true, i)])
+        })
+        .collect();
+    let outcomes: Vec<(usize, bool, u32)> = jobs
+        .into_par_iter()
+        .map(|(ai, is_az, i)| {
+            let cfg = &eval_cfgs[ai].1;
+            let (seed, search_cfg, act_seed) = if is_az {
+                (
+                    format!("solo-eval-az:{ai}:{i}"),
                     SoloGumbelConfig::eval_az(eval_sims),
                     0x4001_u64.wrapping_add(u64::from(i) * 97 + ai as u64 * 17),
-                );
-                u32::from(res.is_ok_and(|r| r.won))
-            })
-            .sum();
-        let denom = games_per_arch.max(1) as f32;
-        pol_w[ai] = pol_wins as f32 / denom;
-        az_w[ai] = az_wins as f32 / denom;
+                )
+            } else {
+                (
+                    format!("solo-eval-pol:{ai}:{i}"),
+                    SoloGumbelConfig::policy_only(),
+                    0x2001_u64.wrapping_add(u64::from(i) * 97 + ai as u64 * 17),
+                )
+            };
+            let res = play_solo_game_with_net(&seed, cfg.clone(), cards.clone(), net, search_cfg, act_seed);
+            (ai, is_az, u32::from(res.is_ok_and(|r| r.won)))
+        })
+        .collect();
+
+    let mut pol_wins = [0u32; WAVE1_ARCHETYPE_COUNT];
+    let mut az_wins = [0u32; WAVE1_ARCHETYPE_COUNT];
+    for (ai, is_az, w) in outcomes {
+        if is_az {
+            az_wins[ai] += w;
+        } else {
+            pol_wins[ai] += w;
+        }
+    }
+    let denom = games_per_arch.max(1) as f32;
+    let mut pol_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    let mut az_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    for i in 0..WAVE1_ARCHETYPE_COUNT {
+        pol_w[i] = pol_wins[i] as f32 / denom;
+        az_w[i] = az_wins[i] as f32 / denom;
     }
     Ok((pol_w, az_w))
 }
@@ -453,6 +459,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                     &mut optim,
                     &replay,
                     val_start.max(1),
+                    None,
                     cfg.batch_size.min(val_start.max(1)),
                     this_steps,
                     if steps_done == 0 { 40.min(this_steps) } else { 0 },
@@ -614,11 +621,13 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         let warmup_steps = if round == 1 { 30 } else { 0 };
 
         let tr_t0 = Instant::now();
+        let recent_start = replay.len().saturating_sub(new_samples);
         let (pl, bce, zm, aux) = run_gpu_train_epoch(
             &mut model,
             &mut optim,
             &replay,
             replay.len(),
+            Some(recent_start),
             cfg.batch_size.min(replay.len()),
             steps_run,
             warmup_steps,
@@ -751,48 +760,80 @@ struct PackedSoloBatch {
     action_flat: Vec<f32>,
     action_mask_flat: Vec<f32>,
     policy_target_flat: Vec<f32>,
-    policy_weight_flat: Vec<f32>,
-    z_target_flat: Vec<f32>,
-    win_target_flat: Vec<f32>,
-    prog_target_flat: Vec<f32>,
-    turns_target_flat: Vec<f32>,
+    /// Packed `[B, 5]` scalar targets: `[policy_weight, z_target, win_target, prog_target, turns_target]`.
+    scalars_flat: Vec<f32>,
+}
+
+fn bucket_for_k(k: usize) -> usize {
+    if k <= K_BUCKET_CAPS[0] {
+        0
+    } else if k <= K_BUCKET_CAPS[1] {
+        1
+    } else if k <= K_BUCKET_CAPS[2] {
+        2
+    } else {
+        3
+    }
 }
 
 fn pack_bucketed_solo_batch(
     replay: &VecDeque<SoloTrainingSample>,
-    small_indices: &[usize],
-    large_indices: &[usize],
+    all_buckets: &[Vec<usize>; 4],
+    recent_buckets: Option<&[Vec<usize>; 4]>,
     batch_size: usize,
     rng: &mut StdRng,
 ) -> PackedSoloBatch {
-    // Explicit 55% Large-K / 45% Small-K bucket sampling so `PlayCard` (K > 8) gets 55% of all
-    // gradient updates instead of starving at its ~28% natural frequency!
-    let use_small = !small_indices.is_empty()
-        && (large_indices.is_empty() || rng.random_range(0.0f64..1.0f64) < 0.45);
-    let pool = if use_small { small_indices } else { large_indices };
-    let k_pad = if use_small {
-        SMALL_K_BUCKET_MAX
+    // 45% Small-K (<=8) / 55% Large-K (split proportionally across <=24, <=40, <=64 buckets!).
+    let large_total: usize = all_buckets[1..].iter().map(Vec::len).sum();
+    let bucket_idx = if !all_buckets[0].is_empty()
+        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.45)
+    {
+        0usize
+    } else if large_total > 0 {
+        let mut r = rng.random_range(0..large_total);
+        let mut chosen = 3usize;
+        for (b, bucket) in all_buckets.iter().enumerate().skip(1) {
+            if r < bucket.len() {
+                chosen = b;
+                break;
+            }
+            r -= bucket.len();
+        }
+        chosen
     } else {
-        MAX_CANDIDATE_ACTIONS
+        0usize
     };
 
+    let pool = &all_buckets[bucket_idx];
+    let recent_pool = recent_buckets.map(|rb| &rb[bucket_idx]);
+    let k_pad = K_BUCKET_CAPS[bucket_idx];
     let n_pool = pool.len();
+
     let mut input_flat = vec![0.0f32; batch_size * INPUT_DIM];
     let mut action_flat = vec![0.0f32; batch_size * k_pad * ACTION_DIM];
     let mut action_mask_flat = vec![0.0f32; batch_size * k_pad];
     let mut policy_target_flat = vec![0.0f32; batch_size * k_pad];
-    let mut policy_weight_flat = vec![0.0f32; batch_size];
-    let mut z_target_flat = vec![0.0f32; batch_size];
-    let mut win_target_flat = vec![0.0f32; batch_size];
-    let mut prog_target_flat = vec![0.0f32; batch_size];
-    let mut turns_target_flat = vec![0.0f32; batch_size];
+    let mut scalars_flat = vec![0.0f32; batch_size * 5];
     let mut pw_sum = 0.0f32;
 
     for b in 0..batch_size {
-        let u: f64 = rng.random_range(0.0f64..1.0f64);
-        let biased = 1.0 - (1.0 - u).powf(1.10);
-        let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
-        let s = &replay[pool[p_idx]];
+        // Round-0 warm-start (`recent_pool == None`): strictly UNIFORM sampling (zero tail skew!).
+        // Self-play rounds (`recent_pool == Some(rp)`): 40% fresh round / 60% replay!
+        let sample_idx = if let Some(rp) = recent_pool
+            && !rp.is_empty()
+            && rng.random_range(0.0f64..1.0f64) < 0.40
+        {
+            rp[rng.random_range(0..rp.len())]
+        } else if recent_pool.is_some() {
+            let u: f64 = rng.random_range(0.0f64..1.0f64);
+            let biased = 1.0 - (1.0 - u).powf(1.10);
+            let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
+            pool[p_idx]
+        } else {
+            pool[rng.random_range(0..n_pool)]
+        };
+
+        let s = &replay[sample_idx];
         input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
 
         let k = s.action_feats.len().min(k_pad);
@@ -802,12 +843,13 @@ fn pack_bucketed_solo_batch(
             action_mask_flat[b * k_pad + a] = 1.0;
             policy_target_flat[b * k_pad + a] = s.policy_target[a];
         }
-        policy_weight_flat[b] = s.policy_weight;
+        let sb = b * 5;
+        scalars_flat[sb] = s.policy_weight;
+        scalars_flat[sb + 1] = s.z_target;
+        scalars_flat[sb + 2] = s.win_target;
+        scalars_flat[sb + 3] = s.prog_target;
+        scalars_flat[sb + 4] = s.rem_turns_target;
         pw_sum += s.policy_weight;
-        z_target_flat[b] = s.z_target;
-        win_target_flat[b] = s.win_target;
-        prog_target_flat[b] = s.prog_target;
-        turns_target_flat[b] = s.rem_turns_target;
     }
 
     PackedSoloBatch {
@@ -818,11 +860,7 @@ fn pack_bucketed_solo_batch(
         action_flat,
         action_mask_flat,
         policy_target_flat,
-        policy_weight_flat,
-        z_target_flat,
-        win_target_flat,
-        prog_target_flat,
-        turns_target_flat,
+        scalars_flat,
     }
 }
 
@@ -832,6 +870,7 @@ fn run_gpu_train_epoch(
     optim: &mut ModuleOptimizer,
     replay: &VecDeque<SoloTrainingSample>,
     train_limit: usize,
+    recent_start: Option<usize>,
     batch_size: usize,
     steps_run: usize,
     warmup_steps: usize,
@@ -846,26 +885,28 @@ fn run_gpu_train_epoch(
     if steps_run == 0 || limit == 0 || batch_size == 0 {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    let mut small_indices = Vec::with_capacity(limit);
-    let mut large_indices = Vec::with_capacity(limit / 2);
+    let mut all_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut rec_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for (i, s) in replay.iter().take(limit).enumerate() {
-        if s.action_feats.len() <= SMALL_K_BUCKET_MAX {
-            small_indices.push(i);
-        } else {
-            large_indices.push(i);
+        let bi = bucket_for_k(s.action_feats.len());
+        all_buckets[bi].push(i);
+        if let Some(rs) = recent_start
+            && i >= rs
+        {
+            rec_buckets[bi].push(i);
         }
     }
+    let has_recent = recent_start.is_some();
 
     let seed_prefetch: u64 = rng.random();
     let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
-        let small_ref = &small_indices;
-        let large_ref = &large_indices;
+        let all_ref = &all_buckets;
+        let rec_ref = has_recent.then_some(&rec_buckets);
         scope.spawn(move || {
             let mut prng = StdRng::seed_from_u64(seed_prefetch);
             for _ in 0..steps_run {
-                let batch =
-                    pack_bucketed_solo_batch(replay, small_ref, large_ref, batch_size, &mut prng);
+                let batch = pack_bucketed_solo_batch(replay, all_ref, rec_ref, batch_size, &mut prng);
                 if tx.send(batch).is_err() {
                     break;
                 }
@@ -969,16 +1010,12 @@ fn train_step_packed(
         .reshape([bs, k_pad]);
     let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
         .reshape([bs, k_pad]);
-    let policy_weight_t =
-        Tensor::<1>::from_floats(batch.policy_weight_flat.as_slice(), device).reshape([bs, 1]);
-    let z_target_t =
-        Tensor::<1>::from_floats(batch.z_target_flat.as_slice(), device).reshape([bs, 1]);
-    let win_target_t =
-        Tensor::<1>::from_floats(batch.win_target_flat.as_slice(), device).reshape([bs, 1]);
-    let prog_target_t =
-        Tensor::<1>::from_floats(batch.prog_target_flat.as_slice(), device).reshape([bs, 1]);
-    let turns_target_t =
-        Tensor::<1>::from_floats(batch.turns_target_flat.as_slice(), device).reshape([bs, 1]);
+    let scalars_t = Tensor::<1>::from_floats(batch.scalars_flat.as_slice(), device).reshape([bs, 5]);
+    let policy_weight_t = scalars_t.clone().slice([0..bs, 0..1]);
+    let z_target_t = scalars_t.clone().slice([0..bs, 1..2]);
+    let win_target_t = scalars_t.clone().slice([0..bs, 2..3]);
+    let prog_target_t = scalars_t.clone().slice([0..bs, 3..4]);
+    let turns_target_t = scalars_t.slice([0..bs, 4..5]);
 
     let (val_z, pwin_logit, p_log_probs, aux_prog, aux_turns) =
         model.forward_train_with_aux(inputs_t, actions_t, action_mask_t);

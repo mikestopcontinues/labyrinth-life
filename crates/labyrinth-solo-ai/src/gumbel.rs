@@ -1,17 +1,18 @@
 use crate::agents::evaluate_state_lexicographic;
 use crate::encoder::{
-    encode_solo_state_and_actions, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS,
+    encode_solo_rule_features, encode_solo_state_and_actions, ACTION_DIM, INPUT_DIM,
+    MAX_CANDIDATE_ACTIONS,
 };
-use crate::fast_net::{SoloFastNet, SoloNetEval};
+use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
 use labyrinth_solo::cards::determinize_hidden_cards;
-use labyrinth_solo::engine::{apply_action, get_legal_actions};
-use labyrinth_solo::types::{ArchetypeState, SoloAction, SoloOutcome, SoloPhase, SoloState, SplitMix64};
+use labyrinth_solo::engine::{apply_action_mut, get_legal_actions};
+use labyrinth_solo::types::{
+    ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState, SplitMix64,
+};
 use std::collections::HashMap;
 
 /// Exact blended MCTS leaf & terminal value target in `[-1.0, +1.0]`:
 /// `V_mcts = 0.65 * (2 * p_win - 1) + 0.35 * val_z`.
-/// Keeps leaves and terminals on the exact same linear scale while dropping the lexicographic
-/// expectation crossover from 14.3% to <4.6% and preserving a smooth progress gradient at 0% win!
 #[inline]
 pub fn mcts_value_from_heads(val_z: f32, val_pwin: f32) -> f32 {
     (0.65 * (2.0 * val_pwin - 1.0) + 0.35 * val_z).clamp(-1.0, 1.0)
@@ -37,7 +38,7 @@ pub fn terminal_mcts_value(state: &SoloState) -> (f32, f32, f32) {
 /// Configuration for Observation-Keyed Single-Observer Gumbel-16 MCTS.
 #[derive(Debug, Clone, Copy)]
 pub struct SoloGumbelConfig {
-    /// `0` = raw neural policy (`pol`), `16..=96` = Gumbel Sequential Halving + Observation-Keyed PUCT.
+    /// `0` = raw neural policy (`pol`), `16..=128` = Gumbel Sequential Halving + Observation-Keyed PUCT.
     pub sims: usize,
     pub gumbel_top_k: usize,
     pub c_puct: f32,
@@ -45,6 +46,10 @@ pub struct SoloGumbelConfig {
     pub gumbel_noise_scale: f32,
     pub sample_from_improved_policy: bool,
     pub oracle_perfect_info: bool,
+    /// Skip returning 29 KB feature buffers during pure eval/benchmarks (`true` only in self-play).
+    pub record_features: bool,
+    /// Optional per-sim CRN base seed so paired counterfactual JSD sims draw identical hidden decks.
+    pub crn_base_seed: Option<u64>,
 }
 
 impl SoloGumbelConfig {
@@ -56,6 +61,8 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
+            record_features: false,
+            crn_base_seed: None,
         }
     }
 
@@ -67,6 +74,21 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: 0.0,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
+            record_features: false,
+            crn_base_seed: None,
+        }
+    }
+
+    pub const fn eval_az_oracle(sims: usize) -> Self {
+        Self {
+            sims,
+            gumbel_top_k: 16,
+            c_puct: 1.25,
+            gumbel_noise_scale: 0.0,
+            sample_from_improved_policy: false,
+            oracle_perfect_info: true,
+            record_features: false,
+            crn_base_seed: None,
         }
     }
 
@@ -78,6 +100,8 @@ impl SoloGumbelConfig {
             gumbel_noise_scale: noise_scale,
             sample_from_improved_policy: false,
             oracle_perfect_info: false,
+            record_features: true,
+            crn_base_seed: None,
         }
     }
 }
@@ -87,8 +111,14 @@ impl SoloGumbelConfig {
 pub struct SoloSearchOutcome {
     pub action: SoloAction,
     pub improved_policy: Vec<(SoloAction, f32)>,
+    /// `Q_best - Q_2nd` over visited actions (preferring `visits >= 2`).
     pub q_gap: f32,
+    /// `Q_best - Q_median` over all root actions using completed Q values (decision consequence!).
+    pub q_consequence: f32,
+    /// Search-backed root win probability (`pwin_mix` for `sims > 0`, raw `val_pwin` for `sims == 0`).
     pub est_p_win: f32,
+    /// Unsearched raw prior `val_pwin` from the root neural evaluation.
+    pub root_prior_pwin: f32,
     pub root_val_z: f32,
     /// `true` when `root_legal.len() == 1` (forced hallway / single-target step; skipped from replay!).
     pub is_forced: bool,
@@ -96,21 +126,26 @@ pub struct SoloSearchOutcome {
     pub action_feats: Vec<[f32; ACTION_DIM]>,
 }
 
-/// Applies `action` and auto-forwards up to 16 forced `K == 1` steps (`StepMove { branch: None }`,
-/// single-target `PowerGusto` / `PowerSanctuary`, etc.) so 24–64 sim neural trees always reach
-/// `end_turn` consequences (Hunter strikes, Rival steals, Tether/Sync, Heist flips)!
-pub fn advance_forced_solo_child(state: &SoloState, action: SoloAction) -> Result<SoloState, String> {
-    let mut cur = apply_action(state, action)?;
+/// In-place zero-clone forced-child advancement (`K == 1` hallway / single-target steps).
+pub fn advance_forced_solo_child_mut(state: &mut SoloState, action: SoloAction) -> Result<(), String> {
+    apply_action_mut(state, action)?;
     for _ in 0..16 {
-        if matches!(cur.phase, SoloPhase::GameOver { .. }) {
+        if matches!(state.phase, SoloPhase::GameOver { .. }) {
             break;
         }
-        let legal = get_legal_actions(&cur, 2);
+        let legal = get_legal_actions(state, 2);
         if legal.len() != 1 {
             break;
         }
-        cur = apply_action(&cur, legal[0])?;
+        apply_action_mut(state, legal[0])?;
     }
+    Ok(())
+}
+
+/// Pure cloning wrapper around `advance_forced_solo_child_mut`.
+pub fn advance_forced_solo_child(state: &SoloState, action: SoloAction) -> Result<SoloState, String> {
+    let mut cur = state.clone();
+    advance_forced_solo_child_mut(&mut cur, action)?;
     Ok(cur)
 }
 
@@ -121,43 +156,108 @@ fn fnv_mix(mut h: u64, v: u64) -> u64 {
     h
 }
 
+#[inline]
+fn mix_coord(h: u64, c: labyrinth_rules::types::HexCoord) -> u64 {
+    fnv_mix(h, ((u64::from(c.q as u16)) << 16) | u64::from(c.r as u16))
+}
+
+#[inline]
+fn mix_explorer(mut h: u64, e: labyrinth_rules::types::ExplorerState) -> u64 {
+    h = mix_coord(h, e.pos.coord);
+    fnv_mix(
+        h,
+        u64::from(e.pos.world_edge)
+            | ((e.pos.portal as u64) << 4)
+            | ((e.facing as u64) << 8),
+    )
+}
+
 /// Fast `u64` observation hash keying child nodes under stochastic hidden draws.
-/// Deliberately EXCLUDES `discard_pile` so deterministic `DevilsArithmetic` tribute pops stay merged,
-/// while distinct blind draws (`hand`, `draw_pile[..kt]`, `ChooseCasingTheft`, `ChoosePeekOrder`,
-/// active goals/contracts/market slots) separate cleanly with zero `[Safe, Bust]` aliasing!
+/// Captures ALL observable game state (explorer/partner/hunter positions, board size,
+/// `last_placed_coord`, `crossroads_cards`, `hand`, peeked deck prefix, `greed_depth`,
+/// and all mode scalars/markers) while deliberately EXCLUDING `discard_pile` and unseen deck
+/// permutations so deterministic transitions stay merged and `[Safe, Bust]` never aliases!
 pub fn active_obs_hash(state: &SoloState) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let actor_tag = |a: SoloActor| -> u64 {
+        match a {
+            SoloActor::Primary => 1,
+            SoloActor::Partner => 2,
+            SoloActor::Hunter(i) => 3 + u64::from(i),
+        }
+    };
     let phase_tag: u64 = match state.phase {
         SoloPhase::SetupAssignTributes => 1,
         SoloPhase::ChooseTurnOrder => 2,
-        SoloPhase::PlayCard { .. } => 3,
-        SoloPhase::ChoosePower { played_card_id, .. } => 4 ^ (u64::from(played_card_id) << 8),
-        SoloPhase::ResolvePower { power, .. } => 5 ^ (u64::from(power.index() as u16) << 8),
-        SoloPhase::Move { actor, steps_remaining, .. } => {
-            6 ^ (u64::from(steps_remaining) << 8)
-                ^ (match actor {
-                    labyrinth_solo::types::SoloActor::Primary => 1,
-                    labyrinth_solo::types::SoloActor::Partner => 2,
-                    labyrinth_solo::types::SoloActor::Hunter(i) => 3 + u64::from(i),
-                } << 16)
+        SoloPhase::PlayCard {
+            is_greed_bonus,
+            greed_depth,
+        } => 3 | (u64::from(is_greed_bonus) << 8) | (u64::from(greed_depth) << 12),
+        SoloPhase::ChoosePower {
+            played_card_id,
+            is_greed_bonus,
+            greed_depth,
+        } => {
+            4 | (u64::from(played_card_id) << 8)
+                | (u64::from(is_greed_bonus) << 24)
+                | (u64::from(greed_depth) << 28)
         }
-        SoloPhase::ChooseSwapGoal { .. } => 7,
-        SoloPhase::ChooseLuckDiscard { discard_remaining, .. } => {
-            8 ^ (u64::from(discard_remaining) << 8)
+        SoloPhase::ResolvePower {
+            power,
+            source_card_id,
+            is_greed_bonus,
+            greed_depth,
+        } => {
+            5 | (u64::from(power.index() as u16) << 8)
+                | (u64::from(source_card_id) << 16)
+                | (u64::from(is_greed_bonus) << 32)
+                | (u64::from(greed_depth) << 36)
+        }
+        SoloPhase::Move {
+            actor,
+            steps_remaining,
+            ..
+        } => 6 | (u64::from(steps_remaining) << 8) | (actor_tag(actor) << 16),
+        SoloPhase::ChooseSwapGoal { actor, .. } => 7 | (actor_tag(actor) << 8),
+        SoloPhase::ChooseLuckDiscard {
+            discard_remaining,
+            is_greed_bonus,
+            greed_depth,
+        } => {
+            8 | (u64::from(discard_remaining) << 8)
+                | (u64::from(is_greed_bonus) << 16)
+                | (u64::from(greed_depth) << 20)
         }
         SoloPhase::ChooseOuroborosRewardRotate => 9,
         SoloPhase::ChooseCasingTheft { options } => {
-            0x0a ^ (u64::from(options[0]) << 8) ^ (u64::from(options[1]) << 24)
+            0x0a | (u64::from(options[0]) << 8) | (u64::from(options[1]) << 24)
         }
         SoloPhase::ChoosePeekOrder { top_two } => {
-            0x0b ^ (u64::from(top_two[0]) << 8) ^ (u64::from(top_two[1]) << 24)
+            0x0b | (u64::from(top_two[0]) << 8) | (u64::from(top_two[1]) << 24)
         }
         SoloPhase::GameOver { .. } => 12,
     };
     h = fnv_mix(h, phase_tag);
     h = fnv_mix(h, u64::from(state.turn));
+    h = fnv_mix(h, state.board.len() as u64);
+    h = fnv_mix(
+        h,
+        u64::from(state.turn_played_card)
+            | (u64::from(state.turn_moved) << 1)
+            | (u64::from(state.turn_loud) << 2)
+            | (u64::from(state.is_sanctuary_active()) << 3)
+            | (u64::from(state.turn_chain_powers_mask) << 8),
+    );
+    h = mix_explorer(h, state.explorer);
+    if let Some(lp) = state.last_placed_coord {
+        h = mix_coord(h, lp);
+    }
     h = fnv_mix(h, state.hand.len() as u64);
     for &c in &state.hand {
+        h = fnv_mix(h, u64::from(c));
+    }
+    h = fnv_mix(h, state.crossroads_cards.len() as u64);
+    for &c in &state.crossroads_cards {
         h = fnv_mix(h, u64::from(c));
     }
     let kt = state.known_top_deck_count.min(state.draw_pile.len());
@@ -167,34 +267,108 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     }
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
+            h = mix_explorer(h, oy.partner);
             h = fnv_mix(h, u64::from(oy.goal_a.unwrap_or(0)));
             h = fnv_mix(h, u64::from(oy.goal_b.unwrap_or(0)));
+            h = fnv_mix(
+                h,
+                u64::from(oy.hits_a)
+                    | (u64::from(oy.hits_b) << 4)
+                    | ((oy.banked_a.len() as u64) << 8)
+                    | ((oy.banked_b.len() as u64) << 12)
+                    | (u64::from(oy.lives) << 16)
+                    | (u64::from(oy.lead_is_a) << 20)
+                    | (u64::from(oy.pending_bank_a) << 21)
+                    | (u64::from(oy.pending_bank_b) << 22),
+            );
         }
         ArchetypeState::ShadowHunt(sh) => {
             h = fnv_mix(h, u64::from(sh.goal.unwrap_or(0)));
+            h = fnv_mix(
+                h,
+                u64::from(sh.points as u16)
+                    | (u64::from(sh.torches) << 16)
+                    | (u64::from(sh.goal_hits) << 24)
+                    | (u64::from(sh.wall_phase_parity) << 32),
+            );
+            for hunter in &sh.hunters {
+                h = mix_explorer(h, hunter.pos);
+                h = fnv_mix(
+                    h,
+                    u64::from(hunter.idle_turns)
+                        | (u64::from(hunter.mislead_edge.unwrap_or(7)) << 8)
+                        | (u64::from(hunter.command_moved_this_turn) << 12),
+                );
+            }
         }
         ArchetypeState::DevilsArithmetic(da) => {
-            for &c in &da.contracts {
-                h = fnv_mix(h, u64::from(c));
+            for i in 0..3 {
+                h = fnv_mix(
+                    h,
+                    u64::from(da.contracts[i])
+                        | (u64::from(da.tribute_counts[i]) << 16)
+                        | (u64::from(da.contradiction_scores[i]) << 24),
+                );
             }
+            h = fnv_mix(h, u64::from(da.lives) | (u64::from(da.role_offset) << 8));
         }
         ArchetypeState::NoHonor(nh) => {
             h = fnv_mix(h, u64::from(nh.goal.unwrap_or(0)));
-            h = fnv_mix(h, nh.haul.len() as u64);
+            h = fnv_mix(
+                h,
+                (nh.haul.len() as u64)
+                    | ((nh.bank.len() as u64) << 6)
+                    | (u64::from(nh.delve) << 12)
+                    | (u64::from(nh.bank_points) << 18)
+                    | (u64::from(nh.escapes_remaining) << 24)
+                    | (u64::from(nh.lives) << 28)
+                    | (u64::from(nh.cased_this_turn) << 32)
+                    | (u64::from(nh.escaped_this_turn) << 33)
+                    | (u64::from(nh.concealed_power.map_or(31, |p| p.index() as u8)) << 36),
+            );
             for &c in &nh.haul {
                 h = fnv_mix(h, u64::from(c));
             }
         }
         ArchetypeState::UsurpersWake(uw) => {
-            for s in &uw.slots {
-                h = fnv_mix(h, u64::from(s.unwrap_or(0)));
+            for (i, s) in uw.slots.iter().enumerate() {
+                h = fnv_mix(
+                    h,
+                    u64::from(s.unwrap_or(0)) | (u64::from(uw.protected_this_turn[i]) << 16),
+                );
             }
+            h = fnv_mix(
+                h,
+                u64::from(uw.rival_slot)
+                    | (u64::from(uw.rival_dir_right) << 4)
+                    | ((uw.player_claimed.len() as u64) << 8)
+                    | ((uw.rival_claimed.len() as u64) << 16)
+                    | (u64::from(uw.hazard_debt as u16) << 24)
+                    | (u64::from(uw.claims_this_turn) << 40)
+                    | (u64::from(uw.rival_frozen_this_turn) << 44)
+                    | (u64::from(uw.rival_embargoed_this_turn) << 45),
+            );
         }
         ArchetypeState::Ferryman(f) => {
             h = fnv_mix(h, u64::from(f.goal.unwrap_or(0)));
+            h = mix_coord(h, f.passenger_coord);
+            h = mix_coord(h, f.dest_coord);
+            h = fnv_mix(
+                h,
+                u64::from(f.carrying)
+                    | (u64::from(f.validation_mask) << 2)
+                    | ((f.delivered_fares.len() as u64) << 6)
+                    | (u64::from(f.travel_allowance) << 12),
+            );
         }
         ArchetypeState::Ouroboros(ob) => {
             h = fnv_mix(h, u64::from(ob.goal.unwrap_or(0)));
+            h = fnv_mix(
+                h,
+                u64::from(ob.lives)
+                    | (u64::from(ob.reward_available) << 8)
+                    | (u64::from(ob.reward_used_this_turn) << 9),
+            );
         }
     }
     h
@@ -234,7 +408,6 @@ fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
 
 #[inline]
 fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
-    // Calibrated for V_mcts in [-1.0, +1.0] and 32–128 sim solo search: (16 + N_max) * 0.18 * delta_q.
     (16.0 + max_visit as f32) * 0.18 * delta_q
 }
 
@@ -243,19 +416,21 @@ struct ObsEdge {
     prior: f32,
     visits: u32,
     value_sum: f32,
-    /// Children keyed by `active_obs_hash(next_state)` (len == 1 for all deterministic transitions!).
+    pwin_sum: f32,
     children: Vec<(u64, usize)>,
 }
 
 struct ObsNode {
     v_eval: f32,
+    pwin_eval: f32,
     visits: u32,
     edges: Vec<ObsEdge>,
 }
 
-/// Evaluates `state` via `net` with per-search 128-bit transposition cache.
 fn eval_cached(
     net: &SoloFastNet,
+    rule_cache: &SoloRuleCache,
+    ws: &mut SoloFastWorkspace,
     state: &SoloState,
     legal: &[SoloAction],
     cache: &mut HashMap<u128, SoloNetEval>,
@@ -265,16 +440,31 @@ fn eval_cached(
     if let Some(hit) = cache.get(&key) {
         return (hit.clone(), input, actions);
     }
-    let ev = net.evaluate_with_logits(&input, &actions);
+    let ev = net.evaluate_with_rule_cache_ws(&input, &actions, rule_cache, ws);
     cache.insert(key, ev.clone());
     (ev, input, actions)
 }
 
-/// Runs Observation-Keyed Single-Observer Gumbel-16 MCTS (or raw policy when `cfg.sims == 0`).
-/// Immediately fast-paths `root_legal.len() == 1` without feature encoding or neural eval!
+/// Convenience wrapper that builds a local `SoloRuleCache` + `SoloFastWorkspace`.
 pub fn run_solo_gumbel_mcts(
     root_state: &SoloState,
     net: &SoloFastNet,
+    cfg: SoloGumbelConfig,
+    rng: &mut SplitMix64,
+) -> SoloSearchOutcome {
+    let rule_feat = encode_solo_rule_features(&root_state.config);
+    let rule_cache = net.prepare_rule_cache(&rule_feat);
+    let mut ws = SoloFastWorkspace::new();
+    run_solo_gumbel_mcts_with_cache(root_state, net, &rule_cache, &mut ws, cfg, rng)
+}
+
+/// Runs Observation-Keyed Single-Observer Gumbel-16 MCTS (or raw policy when `cfg.sims == 0`),
+/// reusing a per-game `SoloRuleCache` and `SoloFastWorkspace`!
+pub fn run_solo_gumbel_mcts_with_cache(
+    root_state: &SoloState,
+    net: &SoloFastNet,
+    rule_cache: &SoloRuleCache,
+    ws: &mut SoloFastWorkspace,
     cfg: SoloGumbelConfig,
     rng: &mut SplitMix64,
 ) -> SoloSearchOutcome {
@@ -284,7 +474,9 @@ pub fn run_solo_gumbel_mcts(
             action: SoloAction::DeclinePower,
             improved_policy: Vec::new(),
             q_gap: 0.0,
+            q_consequence: 0.0,
             est_p_win: 0.0,
+            root_prior_pwin: 0.0,
             root_val_z: -1.0,
             is_forced: true,
             input_feat: None,
@@ -297,7 +489,9 @@ pub fn run_solo_gumbel_mcts(
             action: a,
             improved_policy: vec![(a, 1.0)],
             q_gap: 0.0,
+            q_consequence: 0.0,
             est_p_win: 0.5,
+            root_prior_pwin: 0.5,
             root_val_z: 0.0,
             is_forced: true,
             input_feat: None,
@@ -306,7 +500,8 @@ pub fn run_solo_gumbel_mcts(
     }
 
     let mut cache: HashMap<u128, SoloNetEval> = HashMap::with_capacity(cfg.sims.max(4) * 2);
-    let (root_ev, root_input, root_actions) = eval_cached(net, root_state, &root_legal, &mut cache);
+    let (root_ev, root_input, root_actions) =
+        eval_cached(net, rule_cache, ws, root_state, &root_legal, &mut cache);
     let root_v = mcts_value_from_heads(root_ev.val_z, root_ev.val_pwin);
     let k = root_legal.len();
 
@@ -324,6 +519,9 @@ pub fn run_solo_gumbel_mcts(
                 second_p = p;
             }
         }
+        let mut sorted_p = root_ev.priors.clone();
+        sorted_p.sort_by(f32::total_cmp);
+        let med_p = sorted_p[sorted_p.len() / 2];
         let policy: Vec<(SoloAction, f32)> = root_legal
             .iter()
             .copied()
@@ -333,11 +531,17 @@ pub fn run_solo_gumbel_mcts(
             action: root_legal[best_i],
             improved_policy: policy,
             q_gap: (best_p - second_p).max(0.0),
+            q_consequence: (best_p - med_p).max(0.0),
             est_p_win: root_ev.val_pwin,
+            root_prior_pwin: root_ev.val_pwin,
             root_val_z: root_ev.val_z,
             is_forced: false,
-            input_feat: Some(root_input),
-            action_feats: root_actions,
+            input_feat: cfg.record_features.then_some(root_input),
+            action_feats: if cfg.record_features {
+                root_actions
+            } else {
+                Vec::new()
+            },
         };
     }
 
@@ -352,11 +556,13 @@ pub fn run_solo_gumbel_mcts(
             prior,
             visits: 0,
             value_sum: 0.0,
+            pwin_sum: 0.0,
             children: Vec::new(),
         })
         .collect();
     arena.push(ObsNode {
         v_eval: root_v,
+        pwin_eval: root_ev.val_pwin,
         visits: 1,
         edges: root_edges,
     });
@@ -370,7 +576,6 @@ pub fn run_solo_gumbel_mcts(
         vec![0.0f32; k]
     };
 
-    // Cap `m_init` to `sims / 4` so low-budget searches (32-48 sims) get real multi-visit depth!
     let m_init = k
         .min(cfg.gumbel_top_k.max(2))
         .min((cfg.sims / 4).max(2));
@@ -390,6 +595,7 @@ pub fn run_solo_gumbel_mcts(
     }
     let phases = phases.max(1);
     let mut sims_left = cfg.sims;
+    let mut sim_counter = 0u64;
     let mut path: Vec<(usize, usize)> = Vec::with_capacity(24);
 
     for phase_idx in 0..phases {
@@ -410,16 +616,27 @@ pub fn run_solo_gumbel_mcts(
                     break;
                 }
                 sims_left -= 1;
+                sim_counter += 1;
+                let mut local_crn_rng;
+                let sim_rng: &mut SplitMix64 = if let Some(base) = cfg.crn_base_seed {
+                    local_crn_rng =
+                        SplitMix64::new(base ^ sim_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    &mut local_crn_rng
+                } else {
+                    &mut *rng
+                };
                 simulate_from_root_edge(
                     root_state,
                     root_ei,
                     net,
+                    rule_cache,
+                    ws,
                     cfg.c_puct,
                     cfg.oracle_perfect_info,
                     &mut arena,
                     &mut cache,
                     &mut path,
-                    rng,
+                    sim_rng,
                 );
             }
             if sims_left == 0 {
@@ -442,41 +659,65 @@ pub fn run_solo_gumbel_mcts(
         }
     }
 
-    // Drain any residual simulations into the surviving leader(s).
     while sims_left > 0 && !active.is_empty() {
         let root_ei = active[sims_left % active.len()];
         sims_left -= 1;
+        sim_counter += 1;
+        let mut local_crn_rng;
+        let sim_rng: &mut SplitMix64 = if let Some(base) = cfg.crn_base_seed {
+            local_crn_rng = SplitMix64::new(base ^ sim_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            &mut local_crn_rng
+        } else {
+            &mut *rng
+        };
         simulate_from_root_edge(
             root_state,
             root_ei,
             net,
+            rule_cache,
+            ws,
             cfg.c_puct,
             cfg.oracle_perfect_info,
             &mut arena,
             &mut cache,
             &mut path,
-            rng,
+            sim_rng,
         );
     }
 
-    // Compute Danihelka et al. (2022) improved policy `softmax(logits + sigma(completedQ - v_mix))`!
+    // Danihelka et al. (2022) improved policy + standardized Q stats + search-backed est_p_win!
     let max_v = arena[0].edges.iter().map(|e| e.visits).max().unwrap_or(1);
     let v_mix = compute_v_mix(root_v, &arena[0].edges);
+    let pwin_mix = compute_pwin_mix(root_ev.val_pwin, &arena[0].edges);
+
     let mut imp_logits = Vec::with_capacity(k);
     let mut max_il = f32::NEG_INFINITY;
-    let mut best_q = f32::NEG_INFINITY;
-    let mut second_q = f32::NEG_INFINITY;
+    let mut best_q_v2 = f32::NEG_INFINITY;
+    let mut second_q_v2 = f32::NEG_INFINITY;
+    let mut best_q_v1 = f32::NEG_INFINITY;
+    let mut second_q_v1 = f32::NEG_INFINITY;
+    let mut completed_qs = Vec::with_capacity(k);
     let mut best_action_idx = active.first().copied().unwrap_or(0);
     let mut best_score = f32::NEG_INFINITY;
 
     for i in 0..k {
-        let q = edge_completed_q(&arena[0].edges[i], v_mix);
-        if arena[0].edges[i].visits > 0 {
-            if q > best_q {
-                second_q = best_q;
-                best_q = q;
-            } else if q > second_q {
-                second_q = q;
+        let e = &arena[0].edges[i];
+        let q = edge_completed_q(e, v_mix);
+        completed_qs.push(q);
+        if e.visits >= 2 {
+            if q > best_q_v2 {
+                second_q_v2 = best_q_v2;
+                best_q_v2 = q;
+            } else if q > second_q_v2 {
+                second_q_v2 = q;
+            }
+        }
+        if e.visits >= 1 {
+            if q > best_q_v1 {
+                second_q_v1 = best_q_v1;
+                best_q_v1 = q;
+            } else if q > second_q_v1 {
+                second_q_v1 = q;
             }
         }
         let il = root_ev.logits[i] + gumbel_sigma(q - v_mix, max_v);
@@ -523,21 +764,41 @@ pub fn run_solo_gumbel_mcts(
         .copied()
         .zip(imp_probs)
         .collect();
-    let q_gap = if second_q.is_finite() {
-        (best_q - second_q).max(0.0)
+    let q_gap = if second_q_v2.is_finite() {
+        (best_q_v2 - second_q_v2).max(0.0)
+    } else if second_q_v1.is_finite() {
+        (best_q_v1 - second_q_v1).max(0.0)
     } else {
         0.0
+    };
+    completed_qs.sort_by(f32::total_cmp);
+    let med_q = completed_qs[completed_qs.len() / 2];
+    let top_q = *completed_qs.last().unwrap_or(&v_mix);
+    let q_consequence = (top_q - med_q).max(0.0);
+
+    // Search-backed root win probability: prefer best action's backed-up mean p_win blended with pwin_mix!
+    let best_edge = &arena[0].edges[best_action_idx];
+    let est_p_win = if best_edge.visits >= 2 {
+        (0.75 * (best_edge.pwin_sum / best_edge.visits as f32) + 0.25 * pwin_mix).clamp(0.0, 1.0)
+    } else {
+        pwin_mix.clamp(0.0, 1.0)
     };
 
     SoloSearchOutcome {
         action: root_legal[best_action_idx],
         improved_policy,
         q_gap,
-        est_p_win: root_ev.val_pwin,
+        q_consequence,
+        est_p_win,
+        root_prior_pwin: root_ev.val_pwin,
         root_val_z: root_ev.val_z,
         is_forced: false,
-        input_feat: Some(root_input),
-        action_feats: root_actions,
+        input_feat: cfg.record_features.then_some(root_input),
+        action_feats: if cfg.record_features {
+            root_actions
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -569,11 +830,32 @@ fn compute_v_mix(root_v: f32, edges: &[ObsEdge]) -> f32 {
     }
 }
 
+fn compute_pwin_mix(root_pwin: f32, edges: &[ObsEdge]) -> f32 {
+    let mut sum_n = 0.0f32;
+    let mut sum_p = 0.0f32;
+    let mut sum_pw = 0.0f32;
+    for e in edges {
+        if e.visits > 0 {
+            let n = e.visits as f32;
+            sum_n += n;
+            sum_p += e.prior;
+            sum_pw += e.prior * (e.pwin_sum / n);
+        }
+    }
+    if sum_p > 1e-8 {
+        (root_pwin + sum_n * (sum_pw / sum_p)) / (1.0 + sum_n)
+    } else {
+        root_pwin
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn simulate_from_root_edge(
     root_state: &SoloState,
     root_ei: usize,
     net: &SoloFastNet,
+    rule_cache: &SoloRuleCache,
+    ws: &mut SoloFastWorkspace,
     c_puct: f32,
     oracle_perfect_info: bool,
     arena: &mut Vec<ObsNode>,
@@ -591,17 +873,17 @@ fn simulate_from_root_edge(
     let mut chosen_ei = root_ei;
     let mut depth = 0usize;
 
-    let leaf_v = loop {
+    let (leaf_v, leaf_pwin) = loop {
         path.push((node_idx, chosen_ei));
         let act = arena[node_idx].edges[chosen_ei].action;
-        let Ok(next) = advance_forced_solo_child(&det, act) else {
-            break -1.0;
-        };
-        det = next;
+        if advance_forced_solo_child_mut(&mut det, act).is_err() {
+            break (-1.0, 0.0);
+        }
         depth += 1;
 
         if matches!(det.phase, SoloPhase::GameOver { .. }) {
-            break terminal_mcts_value(&det).0;
+            let (tv, _, tp) = terminal_mcts_value(&det);
+            break (tv, tp);
         }
 
         let obs_key = active_obs_hash(&det);
@@ -613,10 +895,9 @@ fn simulate_from_root_edge(
 
         if let Some(child_idx) = existing_child {
             if depth >= 18 || arena[child_idx].edges.is_empty() {
-                break arena[child_idx].v_eval;
+                break (arena[child_idx].v_eval, arena[child_idx].pwin_eval);
             }
             node_idx = child_idx;
-            // Internal PUCT with mild FPU reduction (`v_eval - 0.10`).
             let parent_sqrt = (arena[node_idx].visits.max(1) as f32).sqrt();
             let fpu = (arena[node_idx].v_eval - 0.10).clamp(-1.0, 1.0);
             let mut best_ei = 0usize;
@@ -638,10 +919,12 @@ fn simulate_from_root_edge(
         } else {
             let legal = get_legal_actions(&det, MAX_CANDIDATE_ACTIONS);
             if legal.is_empty() {
-                break terminal_mcts_value(&det).0;
+                let (tv, _, tp) = terminal_mcts_value(&det);
+                break (tv, tp);
             }
-            let (ev, _, _) = eval_cached(net, &det, &legal, cache);
+            let (ev, _, _) = eval_cached(net, rule_cache, ws, &det, &legal, cache);
             let v = mcts_value_from_heads(ev.val_z, ev.val_pwin);
+            let pw = ev.val_pwin;
             let edges = legal
                 .into_iter()
                 .zip(ev.priors)
@@ -650,19 +933,21 @@ fn simulate_from_root_edge(
                     prior,
                     visits: 0,
                     value_sum: 0.0,
+                    pwin_sum: 0.0,
                     children: Vec::new(),
                 })
                 .collect();
             let child_idx = arena.len();
             arena.push(ObsNode {
                 v_eval: v,
+                pwin_eval: pw,
                 visits: 1,
                 edges,
             });
             arena[node_idx].edges[chosen_ei]
                 .children
                 .push((obs_key, child_idx));
-            break v;
+            break (v, pw);
         }
     };
 
@@ -671,5 +956,6 @@ fn simulate_from_root_edge(
         let e = &mut arena[ni].edges[ei];
         e.visits += 1;
         e.value_sum += leaf_v;
+        e.pwin_sum += leaf_pwin;
     }
 }

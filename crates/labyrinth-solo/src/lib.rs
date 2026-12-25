@@ -12,7 +12,7 @@ pub mod types;
 
 pub use board::{
     card_exit_mask, compute_card_reachability, gate_has_usable_through_route,
-    verify_ouroboros_circuit,
+    verify_ouroboros_circuit, CoordSet8,
 };
 pub use cards::determinize_hidden_cards;
 pub use config::{
@@ -23,7 +23,8 @@ pub use config::{
     SoloConfig, SoloLuckMode, StrikeSeverity,
 };
 pub use engine::{
-    apply_action, create_solo_game, get_all_legal_actions, get_legal_actions, is_power_live,
+    apply_action, apply_action_mut, create_solo_game, get_all_legal_actions, get_legal_actions,
+    is_power_live,
 };
 pub use invariants::assert_solo_invariants;
 pub use types::{

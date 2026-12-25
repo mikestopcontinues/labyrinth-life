@@ -4,11 +4,11 @@ use anyhow::{Context, Result};
 use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::{default_canonical_deck, CardDef};
 use labyrinth_solo::config::{
-    ArithmeticSubMode, BoardGeometry, CasingBonus, ClockCoupling, DualCadence, ExtractionZone,
-    HeistSubMode, HunterMotion, OverpayPenalty, RivalSanctuaryMode, SoloArchetypeConfig,
-    SoloConfig,
+    ArithmeticSubMode, BoardGeometry, CasingBonus, CharmCommandTreatment, ClockCoupling,
+    DualCadence, ErosionRule, ExtractionZone, HeistSubMode, HunterMotion, OverpayPenalty,
+    RivalSanctuaryMode, SoloArchetypeConfig, SoloConfig,
 };
-use labyrinth_solo::engine::{apply_action, create_solo_game, get_legal_actions};
+use labyrinth_solo::engine::{apply_action_mut, create_solo_game, get_legal_actions};
 use labyrinth_solo::types::{SoloOutcome, SoloPhase, SplitMix64};
 use labyrinth_solo_ai::{
     choose_action_with_policy, choose_action_with_q_policy, encode_solo_state_and_actions,
@@ -16,7 +16,10 @@ use labyrinth_solo_ai::{
     SoloAgentTier, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS,
 };
 #[cfg(any(feature = "metal-train", test))]
-use labyrinth_solo_ai::{run_solo_gumbel_mcts, SoloFastNet, SoloGumbelConfig};
+use labyrinth_solo_ai::{
+    encode_solo_rule_features, run_solo_gumbel_mcts_with_cache, SoloFastNet, SoloFastWorkspace,
+    SoloGumbelConfig,
+};
 use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -360,6 +363,32 @@ pub fn sample_wave1_solo_config(round: usize, game_idx: usize) -> (u8, SoloConfi
         }
     }
 
+    // 12% counterfactual ablation calibration (DeadCharmCommand, Erosion::None, restless=false,
+    // tether=None) so FiLM columns stay well-calibrated during paired CRN neural ablations!
+    let abl_roll = rng.gen_range_usize(100);
+    if abl_roll < 12 {
+        let mut ablated = cfg.clone();
+        if abl_roll < 6 {
+            ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+        } else {
+            match arch_idx {
+                1 => ablated.common.erosion = ErosionRule::None,
+                2 => ablated.common.restless_labyrinth = false,
+                3 => {
+                    if let SoloArchetypeConfig::TheOtherYou { tether_radius, .. } =
+                        &mut ablated.archetype
+                    {
+                        *tether_radius = None;
+                    }
+                }
+                _ => ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand,
+            }
+        }
+        if ablated.validate().is_ok() {
+            cfg = ablated;
+        }
+    }
+
     (arch_idx, cfg)
 }
 
@@ -486,15 +515,27 @@ pub fn run_warmstart_ismcts128_batch(games: usize, seed_base: u64) -> Result<Sol
         off_wins.map(|w| (w * 100.0).round() / 100.0)
     );
 
-    // Order [90% train expert || 90% train off-policy || 10% val expert || 10% val off-policy].
+    // Interleave train expert & train off-policy games cleanly (zero tail skew!) and place
+    // the held-out 10% (both expert and off-policy) strictly at the end for leakage-free gating.
     let exp_split = (games * 9) / 10;
     let off_split = (neg_games * 9) / 10;
     let exp_val = exp_games.split_off(exp_split);
     let off_val = off_games.split_off(off_split);
 
     let mut combined = Vec::with_capacity(games + neg_games);
-    combined.extend(exp_games);
-    combined.extend(off_games);
+    let mut ei = exp_games.into_iter();
+    let mut oi = off_games.into_iter();
+    loop {
+        match (ei.next(), oi.next()) {
+            (Some(e), Some(o)) => {
+                combined.push(e);
+                combined.push(o);
+            }
+            (Some(e), None) => combined.push(e),
+            (None, Some(o)) => combined.push(o),
+            (None, None) => break,
+        }
+    }
     combined.extend(exp_val);
     combined.extend(off_val);
 
@@ -554,8 +595,7 @@ fn play_off_policy_negative_game(
             break;
         }
         if legal.len() == 1 {
-            if let Ok(next) = apply_action(&state, legal[0]) {
-                state = next;
+            if apply_action_mut(&mut state, legal[0]).is_ok() {
                 continue;
             }
             break;
@@ -563,8 +603,8 @@ fn play_off_policy_negative_game(
         let (act, p_win) = if !use_greedy && rng.gen_range_usize(4) == 0 {
             (legal[rng.gen_range_usize(legal.len())], 0.35)
         } else {
-            let (a, _, _, pw) = choose_action_with_policy(&state, agent, &mut rng);
-            (a, pw)
+            let dec = choose_action_with_policy(&state, agent, &mut rng);
+            (dec.action, dec.est_p_win)
         };
         let k = legal.len();
         let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
@@ -577,10 +617,9 @@ fn play_off_policy_negative_game(
             root_pwin: p_win,
             turn: state.turn,
         });
-        let Ok(next) = apply_action(&state, act) else {
+        if apply_action_mut(&mut state, act).is_err() {
             break;
-        };
-        state = next;
+        }
     }
 
     let completed = matches!(state.phase, SoloPhase::GameOver { .. });
@@ -633,17 +672,16 @@ fn play_warmstart_game(
             break;
         }
         if legal.len() == 1 {
-            if let Ok(next) = apply_action(&state, legal[0]) {
-                state = next;
+            if apply_action_mut(&mut state, legal[0]).is_ok() {
                 continue;
             }
             break;
         }
-        let (act, dist, _, p_win) = choose_action_with_q_policy(&state, agent, &mut rng);
+        let dec = choose_action_with_q_policy(&state, agent, &mut rng);
         let k = legal.len();
         let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
         let mut policy_target = vec![0.0f32; k];
-        for (a, prob) in dist {
+        for (a, prob) in dec.policy {
             if let Some(pos) = legal.iter().position(|&x| x == a) {
                 policy_target[pos] = prob;
             }
@@ -657,13 +695,12 @@ fn play_warmstart_game(
             action_feats,
             policy_target,
             policy_weight: 1.0,
-            root_pwin: p_win,
+            root_pwin: dec.est_p_win,
             turn: state.turn,
         });
-        let Ok(next) = apply_action(&state, act) else {
+        if apply_action_mut(&mut state, dec.action).is_err() {
             break;
-        };
-        state = next;
+        }
     }
 
     let completed = matches!(state.phase, SoloPhase::GameOver { .. });
@@ -716,6 +753,8 @@ fn play_selfplay_game(
     cards: &Arc<[CardDef]>,
 ) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
     let (arch_idx, cfg) = sample_wave1_solo_config(round, g);
+    let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(&cfg));
+    let mut ws = SoloFastWorkspace::new();
     let seed = format!("solo-sp-r{round}-g{g}");
     let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
         return (arch_idx, false, false, 0, Vec::new());
@@ -745,7 +784,8 @@ fn play_selfplay_game(
             0.0
         };
         let search_cfg = SoloGumbelConfig::selfplay(sims, noise_scale);
-        let out = run_solo_gumbel_mcts(&state, net, search_cfg, &mut rng);
+        let out =
+            run_solo_gumbel_mcts_with_cache(&state, net, &rule_cache, &mut ws, search_cfg, &mut rng);
         if !out.is_forced
             && let Some(input_feat) = out.input_feat
         {
@@ -759,10 +799,9 @@ fn play_selfplay_game(
                 turn: state.turn,
             });
         }
-        let Ok(next) = apply_action(&state, out.action) else {
+        if apply_action_mut(&mut state, out.action).is_err() {
             break;
-        };
-        state = next;
+        }
     }
 
     let completed = matches!(state.phase, SoloPhase::GameOver { .. });

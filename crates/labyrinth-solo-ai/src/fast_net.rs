@@ -112,6 +112,226 @@ const CBLAS_NO_TRANS: i32 = 111;
 #[cfg(target_os = "macos")]
 const CBLAS_TRANS: i32 = 112;
 
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_avx2_fma() -> bool {
+    static DETECTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
+        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
+        _mm_shuffle_ps,
+    };
+    unsafe {
+        let len = a.len();
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
+        let mut acc0 = _mm256_setzero_ps();
+        let mut acc1 = _mm256_setzero_ps();
+        let mut acc2 = _mm256_setzero_ps();
+        let mut acc3 = _mm256_setzero_ps();
+        let mut i = 0usize;
+        while i + 32 <= len {
+            acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(i)), _mm256_loadu_ps(pb.add(i)), acc0);
+            acc1 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 8)),
+                _mm256_loadu_ps(pb.add(i + 8)),
+                acc1,
+            );
+            acc2 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 16)),
+                _mm256_loadu_ps(pb.add(i + 16)),
+                acc2,
+            );
+            acc3 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(pa.add(i + 24)),
+                _mm256_loadu_ps(pb.add(i + 24)),
+                acc3,
+            );
+            i += 32;
+        }
+        while i + 8 <= len {
+            acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(i)), _mm256_loadu_ps(pb.add(i)), acc0);
+            i += 8;
+        }
+        let sum256 = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
+        let lo = _mm256_castps256_ps128(sum256);
+        let hi = _mm256_extractf128_ps::<1>(sum256);
+        let sum128 = _mm_add_ps(lo, hi);
+        let shuf = _mm_movehl_ps(sum128, sum128);
+        let sums = _mm_add_ps(sum128, shuf);
+        let shuf2 = _mm_shuffle_ps::<0x55>(sums, sums);
+        let mut total = _mm_cvtss_f32(_mm_add_ss(sums, shuf2));
+        while i < len {
+            total += *pa.add(i) * *pb.add(i);
+            i += 1;
+        }
+        total
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn matvec_4row_avx2_fma(
+    w_t: &[f32],
+    b: &[f32],
+    x: &[f32],
+    out: &mut [f32],
+    in_dim: usize,
+    out_dim: usize,
+) {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
+        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
+        _mm_shuffle_ps,
+    };
+    #[inline(always)]
+    unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
+        unsafe {
+            let lo = _mm256_castps256_ps128(v);
+            let hi = _mm256_extractf128_ps::<1>(v);
+            let s1 = _mm_add_ps(lo, hi);
+            let s2 = _mm_add_ps(s1, _mm_movehl_ps(s1, s1));
+            _mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<0x55>(s2, s2)))
+        }
+    }
+    unsafe {
+        let px = x.as_ptr();
+        let pw = w_t.as_ptr();
+        let mut o = 0usize;
+        while o + 4 <= out_dim {
+            let r0 = pw.add(o * in_dim);
+            let r1 = pw.add((o + 1) * in_dim);
+            let r2 = pw.add((o + 2) * in_dim);
+            let r3 = pw.add((o + 3) * in_dim);
+            let mut a0 = _mm256_setzero_ps();
+            let mut a1 = _mm256_setzero_ps();
+            let mut a2 = _mm256_setzero_ps();
+            let mut a3 = _mm256_setzero_ps();
+            let mut i = 0usize;
+            while i + 8 <= in_dim {
+                let vx = _mm256_loadu_ps(px.add(i));
+                a0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0.add(i)), vx, a0);
+                a1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1.add(i)), vx, a1);
+                a2 = _mm256_fmadd_ps(_mm256_loadu_ps(r2.add(i)), vx, a2);
+                a3 = _mm256_fmadd_ps(_mm256_loadu_ps(r3.add(i)), vx, a3);
+                i += 8;
+            }
+            let mut s0 = hsum256(a0);
+            let mut s1 = hsum256(a1);
+            let mut s2 = hsum256(a2);
+            let mut s3 = hsum256(a3);
+            while i < in_dim {
+                let xv = *px.add(i);
+                s0 += *r0.add(i) * xv;
+                s1 += *r1.add(i) * xv;
+                s2 += *r2.add(i) * xv;
+                s3 += *r3.add(i) * xv;
+                i += 1;
+            }
+            out[o] = b[o] + s0;
+            out[o + 1] = b[o + 1] + s1;
+            out[o + 2] = b[o + 2] + s2;
+            out[o + 3] = b[o + 3] + s3;
+            o += 4;
+        }
+        while o < out_dim {
+            let row = &w_t[o * in_dim..(o + 1) * in_dim];
+            out[o] = b[o] + dot_f32_avx2_fma(row, x);
+            o += 1;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn sgemm_4row_avx2_fma<const IN: usize, const OUT: usize>(
+    xs: &[[f32; IN]],
+    w_t: &[f32],
+    b: &[f32],
+    outs: &mut [[f32; OUT]],
+) {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
+        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
+        _mm_shuffle_ps,
+    };
+    #[inline(always)]
+    unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
+        unsafe {
+            let lo = _mm256_castps256_ps128(v);
+            let hi = _mm256_extractf128_ps::<1>(v);
+            let s1 = _mm_add_ps(lo, hi);
+            let s2 = _mm_add_ps(s1, _mm_movehl_ps(s1, s1));
+            _mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<0x55>(s2, s2)))
+        }
+    }
+    unsafe {
+        let k = xs.len();
+        let pw = w_t.as_ptr();
+        let mut o = 0usize;
+        // Outer loop over 4 weight rows keeps those 4 rows L1-resident across all K action tokens!
+        while o + 4 <= OUT {
+            let r0 = pw.add(o * IN);
+            let r1 = pw.add((o + 1) * IN);
+            let r2 = pw.add((o + 2) * IN);
+            let r3 = pw.add((o + 3) * IN);
+            let b0 = b[o];
+            let b1 = b[o + 1];
+            let b2 = b[o + 2];
+            let b3 = b[o + 3];
+            for t in 0..k {
+                let px = xs[t].as_ptr();
+                let mut a0 = _mm256_setzero_ps();
+                let mut a1 = _mm256_setzero_ps();
+                let mut a2 = _mm256_setzero_ps();
+                let mut a3 = _mm256_setzero_ps();
+                let mut i = 0usize;
+                while i + 8 <= IN {
+                    let vx = _mm256_loadu_ps(px.add(i));
+                    a0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0.add(i)), vx, a0);
+                    a1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1.add(i)), vx, a1);
+                    a2 = _mm256_fmadd_ps(_mm256_loadu_ps(r2.add(i)), vx, a2);
+                    a3 = _mm256_fmadd_ps(_mm256_loadu_ps(r3.add(i)), vx, a3);
+                    i += 8;
+                }
+                let mut s0 = hsum256(a0);
+                let mut s1 = hsum256(a1);
+                let mut s2 = hsum256(a2);
+                let mut s3 = hsum256(a3);
+                while i < IN {
+                    let xv = *px.add(i);
+                    s0 += *r0.add(i) * xv;
+                    s1 += *r1.add(i) * xv;
+                    s2 += *r2.add(i) * xv;
+                    s3 += *r3.add(i) * xv;
+                    i += 1;
+                }
+                outs[t][o] = b0 + s0;
+                outs[t][o + 1] = b1 + s1;
+                outs[t][o + 2] = b2 + s2;
+                outs[t][o + 3] = b3 + s3;
+            }
+            o += 4;
+        }
+        while o < OUT {
+            let row = &w_t[o * IN..(o + 1) * IN];
+            let bo = b[o];
+            for t in 0..k {
+                outs[t][o] = bo + dot_f32_avx2_fma(row, &xs[t]);
+            }
+            o += 1;
+        }
+    }
+}
+
 #[inline]
 fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
@@ -120,7 +340,15 @@ fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
         // SAFETY: NEON is mandatory on all aarch64 targets.
         unsafe { dot_f32_neon(a, b) }
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2_fma() {
+            // SAFETY: runtime-checked AVX2 + FMA above.
+            return unsafe { dot_f32_avx2_fma(a, b) };
+        }
+        dot_f32_scalar(a, b)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
         dot_f32_scalar(a, b)
     }
@@ -258,6 +486,14 @@ impl SoloFastLinear {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2_fma() {
+                // SAFETY: runtime-checked AVX2 + FMA above.
+                unsafe {
+                    matvec_4row_avx2_fma(&self.w_t, &self.b, x, out, self.in_dim, self.out_dim);
+                }
+                return;
+            }
             let in_dim = self.in_dim;
             for o in 0..self.out_dim {
                 let row = &self.w_t[o * in_dim..(o + 1) * in_dim];
@@ -304,6 +540,14 @@ impl SoloFastLinear {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2_fma() {
+                // SAFETY: runtime-checked AVX2 + FMA above.
+                unsafe {
+                    sgemm_4row_avx2_fma::<IN, OUT>(xs, &self.w_t, &self.b, &mut outs[..k]);
+                }
+                return;
+            }
             for t in 0..k {
                 self.forward(&xs[t], &mut outs[t]);
             }
@@ -477,6 +721,27 @@ pub struct SoloFastResBlock {
 
 impl SoloFastResBlock {
     #[inline]
+    pub fn forward_with_film(
+        &self,
+        x: &[f32; SOLO_HIDDEN_DIM],
+        film: &[f32; SOLO_HIDDEN_DIM * 2],
+        out: &mut [f32; SOLO_HIDDEN_DIM],
+        s1: &mut [f32; SOLO_HIDDEN_DIM],
+        s2: &mut [f32; SOLO_HIDDEN_DIM],
+    ) {
+        self.ln1.forward_to(x, s1);
+        self.fc1.forward(s1, s2);
+        self.ln2.forward_in_place(s2);
+        for i in 0..SOLO_HIDDEN_DIM {
+            s2[i] = fast_gelu(s2[i] * (1.0 + film[i]) + film[SOLO_HIDDEN_DIM + i]);
+        }
+        self.fc2.forward(s2, out);
+        for i in 0..SOLO_HIDDEN_DIM {
+            out[i] += x[i];
+        }
+    }
+
+    #[inline]
     pub fn forward(
         &self,
         x: &[f32; SOLO_HIDDEN_DIM],
@@ -486,17 +751,8 @@ impl SoloFastResBlock {
         s2: &mut [f32; SOLO_HIDDEN_DIM],
         film: &mut [f32; SOLO_HIDDEN_DIM * 2],
     ) {
-        self.ln1.forward_to(x, s1);
-        self.fc1.forward(s1, s2);
-        self.ln2.forward_in_place(s2);
         self.film_fc.forward(rule_emb, film);
-        for i in 0..SOLO_HIDDEN_DIM {
-            s2[i] = fast_gelu(s2[i] * (1.0 + film[i]) + film[SOLO_HIDDEN_DIM + i]);
-        }
-        self.fc2.forward(s2, out);
-        for i in 0..SOLO_HIDDEN_DIM {
-            out[i] += x[i];
-        }
+        self.forward_with_film(x, film, out, s1, s2);
     }
 
     fn write_bytes_f16(&self, buf: &mut Vec<u8>) {
@@ -530,6 +786,60 @@ impl SoloFastResBlock {
             film_fc: SoloFastLinear::average(&films)?,
             fc2: SoloFastLinear::average(&fc2s)?,
         })
+    }
+}
+
+/// Precomputed rule embedding & `FiLM` modulation tensors for a fixed `SoloConfig`.
+/// Eliminates ~14% of trunk MACs per evaluation across an entire search tree or game!
+#[derive(Clone, Debug)]
+pub struct SoloRuleCache {
+    pub block_films: [[f32; SOLO_HIDDEN_DIM * 2]; SOLO_NUM_RES_BLOCKS],
+    pub act_film: [f32; SOLO_ACTION_HIDDEN_DIM * 2],
+}
+
+/// Reusable scratch workspace for `SoloFastNet` evaluations (avoids zeroing ~272 KB on stack per call).
+#[derive(Clone, Debug)]
+pub struct SoloFastWorkspace {
+    ha: [f32; SOLO_HIDDEN_DIM],
+    hb: [f32; SOLO_HIDDEN_DIM],
+    s1: [f32; SOLO_HIDDEN_DIM],
+    s2: [f32; SOLO_HIDDEN_DIM],
+    vh: [f32; SOLO_ACTION_HIDDEN_DIM],
+    s_proj: [f32; SOLO_ACTION_HIDDEN_DIM],
+    tokens: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+    ln_tokens: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+    qkv_buf: [[f32; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS],
+    attn_concat: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+    attn_proj: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+    ffn_h: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+    score_h: [[f32; 64]; MAX_CANDIDATE_ACTIONS],
+    scores: [f32; MAX_CANDIDATE_ACTIONS],
+}
+
+impl Default for SoloFastWorkspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoloFastWorkspace {
+    pub fn new() -> Self {
+        Self {
+            ha: [0.0; SOLO_HIDDEN_DIM],
+            hb: [0.0; SOLO_HIDDEN_DIM],
+            s1: [0.0; SOLO_HIDDEN_DIM],
+            s2: [0.0; SOLO_HIDDEN_DIM],
+            vh: [0.0; SOLO_ACTION_HIDDEN_DIM],
+            s_proj: [0.0; SOLO_ACTION_HIDDEN_DIM],
+            tokens: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+            ln_tokens: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+            qkv_buf: [[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS],
+            attn_concat: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+            attn_proj: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+            ffn_h: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
+            score_h: [[0.0; 64]; MAX_CANDIDATE_ACTIONS],
+            scores: [0.0; MAX_CANDIDATE_ACTIONS],
+        }
     }
 }
 
@@ -645,47 +955,62 @@ impl SoloFastNet {
         }
     }
 
-    /// Evaluates `(val_z, val_pwin, logits, priors)` for a single state and up to `64` actions.
-    pub fn evaluate_with_logits(
-        &self,
-        input: &[f32; INPUT_DIM],
-        action_feats: &[[f32; ACTION_DIM]],
-    ) -> SoloNetEval {
-        // 1. 2-layer Rule MLP: rule_fc1(64->64) -> GELU -> rule_fc2(64->64) -> GELU
+    /// Precomputes the rule MLP + all 4 `ResBlock` `FiLM` vectors + Action-`FiLM` vector once per config!
+    pub fn prepare_rule_cache(&self, rule_feat: &[f32; RULE_DIM]) -> SoloRuleCache {
         let mut r1 = [0.0f32; SOLO_RULE_HIDDEN_DIM];
         let mut rule_emb = [0.0f32; SOLO_RULE_HIDDEN_DIM];
-        self.rule_fc1.forward(&input[0..RULE_DIM], &mut r1);
+        self.rule_fc1.forward(rule_feat, &mut r1);
         gelu_in_place(&mut r1);
         self.rule_fc2.forward(&r1, &mut rule_emb);
         gelu_in_place(&mut rule_emb);
 
-        // 2. FiLM-conditioned Pre-LN Residual Trunk
-        let mut ha = [0.0f32; SOLO_HIDDEN_DIM];
-        let mut hb = [0.0f32; SOLO_HIDDEN_DIM];
-        let mut s1 = [0.0f32; SOLO_HIDDEN_DIM];
-        let mut s2 = [0.0f32; SOLO_HIDDEN_DIM];
-        let mut film = [0.0f32; SOLO_HIDDEN_DIM * 2];
-
-        self.in_fc.forward(input, &mut ha);
-        self.in_ln.forward_in_place(&mut ha);
-        gelu_in_place(&mut ha);
-
-        for blk in &self.res_blocks {
-            blk.forward(&ha, &rule_emb, &mut hb, &mut s1, &mut s2, &mut film);
-            std::mem::swap(&mut ha, &mut hb);
+        let mut block_films = [[0.0f32; SOLO_HIDDEN_DIM * 2]; SOLO_NUM_RES_BLOCKS];
+        for (b, blk) in self.res_blocks.iter().enumerate().take(SOLO_NUM_RES_BLOCKS) {
+            blk.film_fc.forward(&rule_emb, &mut block_films[b]);
         }
-        self.trunk_ln.forward_in_place(&mut ha);
+        let mut act_film = [0.0f32; SOLO_ACTION_HIDDEN_DIM * 2];
+        self.act_film_fc.forward(&rule_emb, &mut act_film);
+        SoloRuleCache {
+            block_films,
+            act_film,
+        }
+    }
 
-        // 3. Dual 1P Value Head: [z_raw, pwin_logit]
-        let mut vh = [0.0f32; SOLO_ACTION_HIDDEN_DIM];
+    /// Evaluates `(val_z, val_pwin, logits, priors)` using a precomputed `SoloRuleCache` and
+    /// reusable `SoloFastWorkspace` (zero redundant `FiLM` projections & zero 272 KB stack clears!).
+    pub fn evaluate_with_rule_cache_ws(
+        &self,
+        input: &[f32; INPUT_DIM],
+        action_feats: &[[f32; ACTION_DIM]],
+        rule_cache: &SoloRuleCache,
+        ws: &mut SoloFastWorkspace,
+    ) -> SoloNetEval {
+        // 1. FiLM-conditioned Pre-LN Residual Trunk
+        self.in_fc.forward(input, &mut ws.ha);
+        self.in_ln.forward_in_place(&mut ws.ha);
+        gelu_in_place(&mut ws.ha);
+
+        for (b, blk) in self.res_blocks.iter().enumerate() {
+            blk.forward_with_film(
+                &ws.ha,
+                &rule_cache.block_films[b],
+                &mut ws.hb,
+                &mut ws.s1,
+                &mut ws.s2,
+            );
+            std::mem::swap(&mut ws.ha, &mut ws.hb);
+        }
+        self.trunk_ln.forward_in_place(&mut ws.ha);
+
+        // 2. Dual 1P Value Head: [z_raw, pwin_logit]
         let mut v_raw = [0.0f32; 2];
-        self.val_fc1.forward(&ha, &mut vh);
-        gelu_in_place(&mut vh);
-        self.val_fc2.forward(&vh, &mut v_raw);
+        self.val_fc1.forward(&ws.ha, &mut ws.vh);
+        gelu_in_place(&mut ws.vh);
+        self.val_fc2.forward(&ws.vh, &mut v_raw);
         let val_z = v_raw[0].tanh();
         let val_pwin = fast_sigmoid(v_raw[1]);
 
-        // 4. Action-FiLM + 4-Head Action-Set Self-Attention Policy Head
+        // 3. Action-FiLM + 4-Head Action-Set Self-Attention Policy Head
         let k = action_feats.len().min(MAX_CANDIDATE_ACTIONS);
         if k == 0 {
             return SoloNetEval {
@@ -696,63 +1021,59 @@ impl SoloFastNet {
             };
         }
 
-        let mut s_proj = [0.0f32; SOLO_ACTION_HIDDEN_DIM];
-        self.state_to_act.forward(&ha, &mut s_proj);
-        let mut act_film = [0.0f32; SOLO_ACTION_HIDDEN_DIM * 2];
-        self.act_film_fc.forward(&rule_emb, &mut act_film);
+        self.state_to_act.forward(&ws.ha, &mut ws.s_proj);
+        let act_film = &rule_cache.act_film;
 
-        let mut tokens = [[0.0f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         self.act_fc1
-            .forward_batch::<ACTION_DIM, SOLO_ACTION_HIDDEN_DIM>(&action_feats[..k], &mut tokens[..k]);
+            .forward_batch::<ACTION_DIM, SOLO_ACTION_HIDDEN_DIM>(
+                &action_feats[..k],
+                &mut ws.tokens[..k],
+            );
         for i in 0..k {
-            self.act_ln1.forward_in_place(&mut tokens[i]);
+            self.act_ln1.forward_in_place(&mut ws.tokens[i]);
             for j in 0..SOLO_ACTION_HIDDEN_DIM {
-                let a_mod = tokens[i][j] * (1.0 + act_film[j])
+                let a_mod = ws.tokens[i][j] * (1.0 + act_film[j])
                     + act_film[SOLO_ACTION_HIDDEN_DIM + j];
-                tokens[i][j] = fast_gelu(s_proj[j] + a_mod);
+                ws.tokens[i][j] = fast_gelu(ws.s_proj[j] + a_mod);
             }
         }
 
-        let mut ln_tokens = [[0.0f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         for i in 0..k {
-            self.attn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
+            self.attn_ln.forward_to(&ws.tokens[i], &mut ws.ln_tokens[i]);
         }
-        let mut qkv_buf = [[0.0f32; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS];
         self.attn_qkv
             .forward_batch::<SOLO_ACTION_HIDDEN_DIM, { SOLO_ACTION_HIDDEN_DIM * 3 }>(
-                &ln_tokens[..k],
-                &mut qkv_buf[..k],
+                &ws.ln_tokens[..k],
+                &mut ws.qkv_buf[..k],
             );
 
         let inv_sqrt_d = 1.0 / (SOLO_ATTN_HEAD_DIM as f32).sqrt();
-        let mut attn_concat = [[0.0f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
-        let mut scores = [0.0f32; MAX_CANDIDATE_ACTIONS];
-
         for i in 0..k {
+            ws.attn_concat[i].fill(0.0);
             for h in 0..SOLO_ATTN_HEADS {
                 let h_off = h * SOLO_ATTN_HEAD_DIM;
-                let q = &qkv_buf[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
+                let q = &ws.qkv_buf[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
                 let mut smax = f32::NEG_INFINITY;
                 for j in 0..k {
-                    let k_vec = &qkv_buf[j][SOLO_ACTION_HIDDEN_DIM + h_off
+                    let k_vec = &ws.qkv_buf[j][SOLO_ACTION_HIDDEN_DIM + h_off
                         ..SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
                     let sc = dot_f32(q, k_vec) * inv_sqrt_d;
-                    scores[j] = sc;
+                    ws.scores[j] = sc;
                     if sc > smax {
                         smax = sc;
                     }
                 }
                 let mut ssum = 0.0f32;
                 for j in 0..k {
-                    let e = (scores[j] - smax).exp();
-                    scores[j] = e;
+                    let e = (ws.scores[j] - smax).exp();
+                    ws.scores[j] = e;
                     ssum += e;
                 }
                 let inv_s = 1.0 / ssum.max(1e-12);
-                let out_slice = &mut attn_concat[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
+                let out_slice = &mut ws.attn_concat[i][h_off..h_off + SOLO_ATTN_HEAD_DIM];
                 for j in 0..k {
-                    let w = scores[j] * inv_s;
-                    let v_vec = &qkv_buf[j][2 * SOLO_ACTION_HIDDEN_DIM + h_off
+                    let w = ws.scores[j] * inv_s;
+                    let v_vec = &ws.qkv_buf[j][2 * SOLO_ACTION_HIDDEN_DIM + h_off
                         ..2 * SOLO_ACTION_HIDDEN_DIM + h_off + SOLO_ATTN_HEAD_DIM];
                     for d in 0..SOLO_ATTN_HEAD_DIM {
                         out_slice[d] += w * v_vec[d];
@@ -761,49 +1082,47 @@ impl SoloFastNet {
             }
         }
 
-        let mut attn_proj = [[0.0f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         self.attn_out
             .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &attn_concat[..k],
-                &mut attn_proj[..k],
+                &ws.attn_concat[..k],
+                &mut ws.attn_proj[..k],
             );
         for i in 0..k {
             for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                tokens[i][d] += attn_proj[i][d];
+                ws.tokens[i][d] += ws.attn_proj[i][d];
             }
-            self.act_ffn_ln.forward_to(&tokens[i], &mut ln_tokens[i]);
+            self.act_ffn_ln
+                .forward_to(&ws.tokens[i], &mut ws.ln_tokens[i]);
         }
 
-        let mut ffn_h = [[0.0f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS];
         self.act_ffn1
             .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &ln_tokens[..k],
-                &mut ffn_h[..k],
+                &ws.ln_tokens[..k],
+                &mut ws.ffn_h[..k],
             );
         for i in 0..k {
-            gelu_in_place(&mut ffn_h[i]);
+            gelu_in_place(&mut ws.ffn_h[i]);
         }
         self.act_ffn2
             .forward_batch::<SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM>(
-                &ffn_h[..k],
-                &mut attn_proj[..k],
+                &ws.ffn_h[..k],
+                &mut ws.attn_proj[..k],
             );
         for i in 0..k {
             for d in 0..SOLO_ACTION_HIDDEN_DIM {
-                tokens[i][d] += attn_proj[i][d];
+                ws.tokens[i][d] += ws.attn_proj[i][d];
             }
         }
 
-        let mut score_h = [[0.0f32; 64]; MAX_CANDIDATE_ACTIONS];
         self.act_score
-            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(&tokens[..k], &mut score_h[..k]);
+            .forward_batch::<SOLO_ACTION_HIDDEN_DIM, 64>(&ws.tokens[..k], &mut ws.score_h[..k]);
         let mut logits = Vec::with_capacity(k);
         let mut p_max = f32::NEG_INFINITY;
-        let mut out_scalar = [0.0f32; 1];
+        let act_out_b = self.act_out.b[0];
+        let act_out_w = &self.act_out.w_t;
         for i in 0..k {
-            gelu_in_place(&mut score_h[i]);
-            self.act_out.forward(&score_h[i], &mut out_scalar);
-            let l = out_scalar[0];
+            gelu_in_place(&mut ws.score_h[i]);
+            let l = act_out_b + dot_f32(act_out_w, &ws.score_h[i]);
             if l > p_max {
                 p_max = l;
             }
@@ -828,6 +1147,19 @@ impl SoloFastNet {
             logits,
             priors,
         }
+    }
+
+    /// Evaluates `(val_z, val_pwin, logits, priors)` for a single state and up to `64` actions.
+    pub fn evaluate_with_logits(
+        &self,
+        input: &[f32; INPUT_DIM],
+        action_feats: &[[f32; ACTION_DIM]],
+    ) -> SoloNetEval {
+        let mut rule_feat = [0.0f32; RULE_DIM];
+        rule_feat.copy_from_slice(&input[0..RULE_DIM]);
+        let rule_cache = self.prepare_rule_cache(&rule_feat);
+        let mut ws = SoloFastWorkspace::new();
+        self.evaluate_with_rule_cache_ws(input, action_feats, &rule_cache, &mut ws)
     }
 
     /// Serializes weights to compact `SLZ1` (`f16` matrices + `f32` biases/LayerNorms, ~3.7 MB).
@@ -901,6 +1233,65 @@ impl SoloFastNet {
         if !cursor.is_empty() {
             return Err(format!("trailing bytes in SLZ1: {}", cursor.len()));
         }
+        let check_lin = |name: &str, l: &SoloFastLinear, exp_in: usize, exp_out: usize| -> Result<(), String> {
+            if l.in_dim != exp_in || l.out_dim != exp_out {
+                return Err(format!(
+                    "SLZ1 layer {name} dim mismatch: expected ({exp_in}, {exp_out}), got ({}, {})",
+                    l.in_dim, l.out_dim
+                ));
+            }
+            Ok(())
+        };
+        let check_ln = |name: &str, ln: &SoloFastLayerNorm, exp: usize| -> Result<(), String> {
+            if ln.gamma.len() != exp || ln.beta.len() != exp {
+                return Err(format!(
+                    "SLZ1 layernorm {name} dim mismatch: expected {exp}, got {}",
+                    ln.gamma.len()
+                ));
+            }
+            Ok(())
+        };
+        check_lin("rule_fc1", &rule_fc1, RULE_DIM, SOLO_RULE_HIDDEN_DIM)?;
+        check_lin("rule_fc2", &rule_fc2, SOLO_RULE_HIDDEN_DIM, SOLO_RULE_HIDDEN_DIM)?;
+        check_lin("in_fc", &in_fc, INPUT_DIM, SOLO_HIDDEN_DIM)?;
+        check_ln("in_ln", &in_ln, SOLO_HIDDEN_DIM)?;
+        for (i, blk) in res_blocks.iter().enumerate() {
+            check_ln(&format!("res[{i}].ln1"), &blk.ln1, SOLO_HIDDEN_DIM)?;
+            check_lin(&format!("res[{i}].fc1"), &blk.fc1, SOLO_HIDDEN_DIM, SOLO_HIDDEN_DIM)?;
+            check_ln(&format!("res[{i}].ln2"), &blk.ln2, SOLO_HIDDEN_DIM)?;
+            check_lin(
+                &format!("res[{i}].film_fc"),
+                &blk.film_fc,
+                SOLO_RULE_HIDDEN_DIM,
+                SOLO_HIDDEN_DIM * 2,
+            )?;
+            check_lin(&format!("res[{i}].fc2"), &blk.fc2, SOLO_HIDDEN_DIM, SOLO_HIDDEN_DIM)?;
+        }
+        check_ln("trunk_ln", &trunk_ln, SOLO_HIDDEN_DIM)?;
+        check_lin("val_fc1", &val_fc1, SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin("val_fc2", &val_fc2, SOLO_ACTION_HIDDEN_DIM, 2)?;
+        check_lin("state_to_act", &state_to_act, SOLO_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin("act_fc1", &act_fc1, ACTION_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_ln("act_ln1", &act_ln1, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin(
+            "act_film_fc",
+            &act_film_fc,
+            SOLO_RULE_HIDDEN_DIM,
+            SOLO_ACTION_HIDDEN_DIM * 2,
+        )?;
+        check_ln("attn_ln", &attn_ln, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin(
+            "attn_qkv",
+            &attn_qkv,
+            SOLO_ACTION_HIDDEN_DIM,
+            SOLO_ACTION_HIDDEN_DIM * 3,
+        )?;
+        check_lin("attn_out", &attn_out, SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_ln("act_ffn_ln", &act_ffn_ln, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin("act_ffn1", &act_ffn1, SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin("act_ffn2", &act_ffn2, SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
+        check_lin("act_score", &act_score, SOLO_ACTION_HIDDEN_DIM, 64)?;
+        check_lin("act_out", &act_out, 64, 1)?;
         Ok(Self {
             rule_fc1,
             rule_fc2,

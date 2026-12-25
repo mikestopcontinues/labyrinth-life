@@ -36,8 +36,18 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
             Just(BoardGeometry::PlaymatR3Pm9),
         ],
         prop_oneof![Just(0u8), Just(1u8), Just(2u8)],
+        prop_oneof![
+            Just(labyrinth_rules::types::TurnOrderMode::PlayThenMove),
+            Just(labyrinth_rules::types::TurnOrderMode::MoveThenPlay),
+            Just(labyrinth_rules::types::TurnOrderMode::ChoicePerTurn),
+        ],
+        prop_oneof![
+            Just(crate::config::SoloLuckMode::Draw2Keep3ReturnBottom),
+            Just(crate::config::SoloLuckMode::TopDeckPower),
+            Just(crate::config::SoloLuckMode::DiscardAndDraw),
+        ],
     )
-        .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl)| {
+        .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl, turn_order, luck_mode)| {
             let mut cfg = match arch_idx {
                 0 => SoloConfig::other_you_baseline(),
                 1 => SoloConfig::shadow_hunt_baseline(),
@@ -88,6 +98,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
             cfg.common.erosion = erosion;
             cfg.common.defense_slot = defense;
             cfg.common.board = board;
+            cfg.common.turn_order = turn_order;
+            cfg.common.luck_mode = luck_mode;
             if cc_ctrl == 1 {
                 cfg.common.charm_command = CharmCommandTreatment::StripDeck91;
             } else if cc_ctrl == 2 {
@@ -98,7 +110,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
     fn random_solo_games_preserve_120_card_conservation_and_invariants(
@@ -220,11 +232,11 @@ fn strip_deck_91_excludes_exact_29_charm_command_cards_and_keeps_120_conservatio
     cfg.common.charm_command = CharmCommandTreatment::StripDeck91;
     let state = create_solo_game("strip91-test", cfg, deck).expect("create strip91");
     assert_eq!(state.stripped_reserve.len(), 29);
-    for &cid in &state.stripped_reserve {
+    for &cid in state.stripped_reserve.iter() {
         let c = state.card(cid);
         assert!(c.has_power(Power::Charm) || c.has_power(Power::Command));
     }
-    for &cid in state.draw_pile.iter().chain(&state.hand).chain(&state.unseen_reserve) {
+    for &cid in state.draw_pile.iter().chain(&state.hand).chain(state.unseen_reserve.iter()) {
         let c = state.card(cid);
         assert!(!c.has_power(Power::Charm) && !c.has_power(Power::Command));
     }
@@ -420,4 +432,279 @@ fn devils_arithmetic_step_move_precedes_split_pivot_and_charm_drops_equal_swaps(
             SoloAction::PowerCharmSwapTributes { slot_a: 1, slot_b: 2 },
         ]
     );
+}
+
+#[test]
+fn usurpers_wake_turn1_charm_bounce_reflects_and_command_skips_noop_and_philosophy_guards_empty() {
+    use crate::engine::get_legal_actions;
+    use crate::types::{ArchetypeState, SoloAction, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let cfg = SoloConfig::usurpers_wake_baseline();
+    let mut state = create_solo_game("uw-audit1", cfg, deck).expect("create uw");
+
+    // Turn 1: rival starts at slot 0 moving right. Charm bounce MUST reflect to slot 1!
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Charm,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let after = apply_action(&state, SoloAction::PowerCharmRivalBounce).expect("bounce");
+    if let ArchetypeState::UsurpersWake(uw) = &after.mode {
+        assert_eq!(uw.rival_slot, 1, "Turn-1 Charm bounce must move Rival from 0 -> 1");
+        assert!(uw.rival_dir_right, "after reflection at 0, direction must point right");
+    } else {
+        panic!("expected UsurpersWake");
+    }
+
+    // Command must NOT emit no-op (slot == rival_slot, swap_others == false).
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Command,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let cmd_actions = get_legal_actions(&state, 16);
+    assert!(
+        !cmd_actions.contains(&SoloAction::PowerCommandRivalPlace {
+            slot: 0,
+            swap_others: false,
+        }),
+        "Command must filter out pure no-op on current rival_slot"
+    );
+    assert!(cmd_actions.contains(&SoloAction::PowerCommandRivalPlace {
+        slot: 0,
+        swap_others: true,
+    }));
+
+    // Philosophy must NOT swap into an empty already-claimed rival slot!
+    if let ArchetypeState::UsurpersWake(uw) = &mut state.mode
+        && let Some(c) = uw.slots[0].take()
+    {
+        uw.player_claimed.push(c);
+    }
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Philosophy,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let phil = get_legal_actions(&state, 16);
+    assert_eq!(phil, vec![SoloAction::PowerFizzle]);
+}
+
+#[test]
+fn indirect_faith_and_wit_chains_set_turn_loud_and_track_sanctuary_and_chains() {
+    use crate::types::{SoloAction, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let cfg = SoloConfig::shadow_hunt_baseline();
+    let mut state = create_solo_game("sh-indirect-loud", cfg, deck).expect("create sh");
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Faith,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let s1 = apply_action(&state, SoloAction::PowerFaith { power: Power::Gusto }).expect("faith->gusto");
+    assert!(s1.turn_loud, "Faith -> Gusto MUST trigger turn_loud in ShadowHunt!");
+    assert_eq!(
+        s1.telemetry.two_power_chain_counts,
+        vec![(Power::Faith.index() as u8, Power::Gusto.index() as u8)]
+    );
+
+    let s2 = apply_action(&state, SoloAction::PowerFaith { power: Power::KnowHow }).expect("faith->sanc");
+    assert_eq!(s2.telemetry.sanctuary_uses, 1, "Faith -> Sanctuary MUST increment sanctuary_uses");
+}
+
+#[test]
+fn shadow_hunt_sanctuary_prevents_colocation_and_command_only_skips_commanded_hunter() {
+    use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let mut cfg = SoloConfig::shadow_hunt_baseline();
+    if let crate::config::SoloArchetypeConfig::ShadowHunt {
+        hunter_count,
+        hunter_motion,
+        ..
+    } = &mut cfg.archetype
+    {
+        *hunter_count = 2;
+        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+    }
+    let mut state = create_solo_game("sh-2h-cmd", cfg, deck).expect("create 2h sh");
+    // Command Hunter 0 -> only Hunter 0 gets command_moved_this_turn = true.
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Command,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let after_cmd = apply_action(
+        &state,
+        SoloAction::PowerCommandPawn {
+            target: SoloActor::Hunter(0),
+        },
+    )
+    .expect("cmd h0");
+    if let ArchetypeState::ShadowHunt(sh) = &after_cmd.mode {
+        assert!(sh.hunters[0].command_moved_this_turn);
+        assert!(!sh.hunters[1].command_moved_this_turn);
+    }
+
+    // Sanctuary active when 1-hex stalker tries to step onto Explorer must NOT co-locate!
+    let mut s_sanc = state.clone();
+    s_sanc.sanctuary_active_turn = Some(s_sanc.turn);
+    s_sanc.turn_loud = true;
+    let ended = crate::modes::apply_end_of_turn_archetype(&mut s_sanc);
+    assert!(!ended);
+    if let ArchetypeState::ShadowHunt(sh) = &s_sanc.mode {
+        for h in &sh.hunters {
+            assert_ne!(
+                h.pos.pos.coord, s_sanc.explorer.pos.coord,
+                "Sanctuary must never leave Hunter co-located with Explorer"
+            );
+        }
+    }
+    assert_eq!(assert_solo_invariants(&s_sanc), [] as [String; 0]);
+}
+
+#[test]
+fn other_you_move_then_play_both5_runs_both_twins_then_play_card_and_void_swaps_actor_goal() {
+    use crate::types::{AfterSoloMove, ArchetypeState, SoloAction, SoloActor, SoloPhase};
+    use labyrinth_rules::types::TurnOrderMode;
+
+    let deck = shared_deck();
+    let mut cfg = SoloConfig::other_you_baseline();
+    cfg.common.turn_order = TurnOrderMode::MoveThenPlay;
+    let mut state = create_solo_game("oy-mtp", cfg, deck).expect("create oy mtp");
+    assert!(matches!(
+        state.phase,
+        SoloPhase::Move {
+            actor: SoloActor::Primary,
+            after: AfterSoloMove::SecondExplorerMove {
+                actor: SoloActor::Partner,
+                then_play_card: true,
+                ..
+            },
+            ..
+        }
+    ));
+
+    // Void swap on Partner must swap goal_b (leaving goal_a intact!).
+    let orig_a = if let ArchetypeState::OtherYou(oy) = &state.mode {
+        oy.goal_a
+    } else {
+        None
+    };
+    let orig_b = if let ArchetypeState::OtherYou(oy) = &state.mode {
+        oy.goal_b
+    } else {
+        None
+    };
+    state.phase = SoloPhase::ChooseSwapGoal {
+        actor: SoloActor::Partner,
+        after: AfterSoloMove::EndTurn,
+    };
+    let picked = state.crossroads_cards[0];
+    let after = apply_action(
+        &state,
+        SoloAction::ChooseSwapGoal {
+            swap: true,
+            card_id: Some(picked),
+        },
+    )
+    .expect("swap partner goal");
+    if let ArchetypeState::OtherYou(oy) = &after.mode {
+        assert_eq!(oy.goal_a, orig_a, "Partner void swap must not alter Twin A's goal");
+        assert_eq!(oy.goal_b, Some(picked), "Partner void swap must replace Twin B's goal");
+        assert_ne!(oy.goal_b, orig_b);
+    }
+    assert_eq!(assert_solo_invariants(&after), [] as [String; 0]);
+}
+
+#[test]
+fn greed_on_last_deck_card_and_top_deck_power_work_cleanly() {
+    use crate::config::SoloLuckMode;
+    use crate::types::{SoloAction, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let mut cfg = SoloConfig::devils_arithmetic_baseline();
+    cfg.common.luck_mode = SoloLuckMode::TopDeckPower;
+    let mut state = create_solo_game("greed-luck-edge", cfg, deck).expect("create");
+
+    // 1. TopDeckPower discards top card and enters ChoosePower on that top card.
+    let top = state.draw_pile[0];
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Luck,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let after_luck = apply_action(&state, SoloAction::PowerLuck).expect("top deck power");
+    assert!(matches!(
+        after_luck.phase,
+        SoloPhase::ChoosePower {
+            played_card_id,
+            ..
+        } if played_card_id == top
+    ));
+    assert!(after_luck.discard_pile.contains(&top));
+    assert_eq!(assert_solo_invariants(&after_luck), [] as [String; 0]);
+
+    // 2. Greed when draw_pile has exactly 1 card left MUST still enter bonus PlayCard!
+    let keep = state.draw_pile.drain(1..).collect::<Vec<_>>();
+    state.discard_pile.extend(keep);
+    assert_eq!(state.draw_pile.len(), 1);
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Greed,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let after_greed = apply_action(&state, SoloAction::PowerGreed).expect("greed last card");
+    assert!(
+        matches!(
+            after_greed.phase,
+            SoloPhase::PlayCard {
+                is_greed_bonus: true,
+                greed_depth: 1
+            }
+        ),
+        "Greed on last deck card must still award bonus PlayCard, got {:?}",
+        after_greed.phase
+    );
+    assert_eq!(assert_solo_invariants(&after_greed), [] as [String; 0]);
+}
+
+#[test]
+fn apply_action_mut_matches_apply_action_bit_for_bit() {
+    use crate::engine::apply_action_mut;
+
+    let deck = shared_deck();
+    let cfg = SoloConfig::usurpers_wake_baseline();
+    let mut s_clone = create_solo_game("mut-parity", cfg.clone(), deck.clone()).expect("s1");
+    let mut s_mut = create_solo_game("mut-parity", cfg, deck).expect("s2");
+    let mut rng = SplitMix64::new(12345);
+    for _ in 0..200 {
+        if matches!(s_clone.phase, SoloPhase::GameOver { .. }) {
+            break;
+        }
+        let legal = get_all_legal_actions(&s_clone);
+        let act = legal[rng.gen_range_usize(legal.len())];
+        s_clone = apply_action(&s_clone, act).expect("clone");
+        apply_action_mut(&mut s_mut, act).expect("mut");
+        assert_eq!(s_clone.phase, s_mut.phase);
+        assert_eq!(s_clone.board, s_mut.board);
+        assert_eq!(s_clone.hand, s_mut.hand);
+        assert_eq!(s_clone.draw_pile, s_mut.draw_pile);
+        assert_eq!(s_clone.discard_pile, s_mut.discard_pile);
+        assert_eq!(s_clone.telemetry, s_mut.telemetry);
+        assert_eq!(s_clone.mode, s_mut.mode);
+    }
 }

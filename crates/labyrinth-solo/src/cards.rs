@@ -1,6 +1,7 @@
 use crate::config::CharmCommandTreatment;
 use crate::types::{ArchetypeState, SoloState, SplitMix64};
 use labyrinth_rules::types::{CardDef, CardId, Power};
+use std::sync::Arc;
 
 /// Draws the top card from `draw_pile`, updating `known_top_deck_count` and
 /// `known_bottom_deck_count` cleanly.
@@ -50,7 +51,7 @@ pub fn prepare_initial_pool(
     cards: &[CardDef],
     treatment: CharmCommandTreatment,
     rng: &mut SplitMix64,
-) -> (Vec<CardId>, Vec<CardId>) {
+) -> (Vec<CardId>, Arc<[CardId]>) {
     let mut playable = Vec::with_capacity(cards.len());
     let mut stripped = Vec::new();
     for c in cards {
@@ -63,10 +64,11 @@ pub fn prepare_initial_pool(
         }
     }
     rng.shuffle(&mut playable);
-    (playable, stripped)
+    (playable, Arc::from(stripped))
 }
 
 /// Honest information-set determinization for Single-Observer ISMCTS (fixes C3!).
+/// Zero-heap-allocation stack scratch buffer (`[CardId; 128]`).
 ///
 /// Pools ALL face-down unseen cards across:
 /// - `draw_pile[known_top .. len - known_bottom]`
@@ -88,29 +90,37 @@ pub fn determinize_hidden_cards(state: &mut SoloState, rng: &mut SplitMix64) {
     let reserve_len = state.unseen_reserve.len();
     let mut trib_lens = [0usize; 3];
 
-    let mut pool = Vec::with_capacity(mid_len + clock_len + reserve_len + 16);
-    pool.extend_from_slice(&state.draw_pile[kt..mid_end]);
-    pool.extend_from_slice(&state.clock_pile);
-    pool.extend_from_slice(&state.unseen_reserve);
+    let mut stack_buf = [0u16; 128];
+    let mut total = 0usize;
+    let push_slice = |buf: &mut [CardId; 128], total: &mut usize, src: &[CardId]| {
+        let end = (*total + src.len()).min(buf.len());
+        let take = end - *total;
+        buf[*total..end].copy_from_slice(&src[..take]);
+        *total = end;
+    };
+    push_slice(&mut stack_buf, &mut total, &state.draw_pile[kt..mid_end]);
+    push_slice(&mut stack_buf, &mut total, &state.clock_pile);
+    push_slice(&mut stack_buf, &mut total, &state.unseen_reserve);
 
     if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
         for (i, pile) in da.tribute_piles.iter().enumerate() {
             trib_lens[i] = pile.len();
-            pool.extend_from_slice(pile);
+            push_slice(&mut stack_buf, &mut total, pile);
         }
     }
 
-    rng.shuffle(&mut pool);
+    let pool = &mut stack_buf[..total];
+    rng.shuffle(pool);
 
     let mut cursor = 0usize;
     state.draw_pile[kt..mid_end].copy_from_slice(&pool[cursor..cursor + mid_len]);
     cursor += mid_len;
     state.clock_pile.copy_from_slice(&pool[cursor..cursor + clock_len]);
     cursor += clock_len;
-    state
-        .unseen_reserve
-        .copy_from_slice(&pool[cursor..cursor + reserve_len]);
-    cursor += reserve_len;
+    if reserve_len > 0 {
+        state.unseen_reserve = Arc::from(&pool[cursor..cursor + reserve_len]);
+        cursor += reserve_len;
+    }
 
     if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
         for (i, pile) in da.tribute_piles.iter_mut().enumerate() {

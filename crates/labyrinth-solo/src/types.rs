@@ -76,6 +76,7 @@ pub enum AfterSoloMove {
     SecondExplorerMove {
         actor: SoloActor,
         steps: u8,
+        then_play_card: bool,
     },
     EndTurn,
 }
@@ -131,6 +132,7 @@ pub enum SoloPhase {
         entered_other_hex_this_move: bool,
     },
     ChooseSwapGoal {
+        actor: SoloActor,
         after: AfterSoloMove,
     },
     ChooseLuckDiscard {
@@ -327,6 +329,8 @@ pub struct HunterPawn {
     pub idle_turns: u8,
     /// Optional Charm-steered world edge (`0..6`) overriding the Hunter's next 1-hex slide.
     pub mislead_edge: Option<EdgeIdx>,
+    /// True iff this specific Hunter was moved via `Command` this turn (skips its end-of-turn move).
+    pub command_moved_this_turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,7 +342,6 @@ pub struct ShadowHuntState {
     pub points: i16,
     pub torches: u8,
     pub wall_phase_parity: bool,
-    pub command_moved_hunter: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,9 +478,9 @@ pub struct SoloState {
     pub discard_pile: Vec<CardId>,
     pub crossroads_cards: Vec<CardId>,
     /// Publicly removed cards (29 Charm/Command cards in `StripDeck91`; empty otherwise).
-    pub stripped_reserve: Vec<CardId>,
+    pub stripped_reserve: Arc<[CardId]>,
     /// Face-down unseen box cards not dealt into setup/draw/clock (MUST be pooled in determinize!).
-    pub unseen_reserve: Vec<CardId>,
+    pub unseen_reserve: Arc<[CardId]>,
     pub known_top_deck_count: usize,
     pub known_bottom_deck_count: usize,
     pub turn: u32,
@@ -486,13 +489,16 @@ pub struct SoloState {
     pub turn_chain_powers_mask: u16,
     pub turn_loud: bool,
     pub turn_score_gained: i16,
-    pub turn_scored_coords: Vec<HexCoord>,
+    /// Per-actor scored hexes this turn so Twin A scoring on hex X never blocks Twin B.
+    pub turn_scored_coords: Vec<(SoloActor, HexCoord)>,
     /// Coordinate of the card most recently placed this turn (cleared on turn rollover).
     pub last_placed_coord: Option<HexCoord>,
     /// Persists across turns until Pawn exits this hex (`WakeCollapse`, fixes C5!).
     pub primary_triggered_hex: Option<HexCoord>,
     pub primary_idle_turns: u8,
     pub partner_idle_turns: u8,
+    pub primary_last_idle_coord: Option<HexCoord>,
+    pub partner_last_idle_coord: Option<HexCoord>,
     pub sanctuary_active_turn: Option<u32>,
     /// Global 1-turn cooldown (`sanctuary_last_turn + 1 < turn`, fixes H2!).
     pub sanctuary_last_turn: Option<u32>,
@@ -522,6 +528,16 @@ impl SoloState {
     pub fn is_sanctuary_power(&self, p: Power) -> bool {
         self.config.common.defense_slot == crate::config::DefenseSlot::Sanctuary
             && p == Power::KnowHow
+    }
+
+    #[inline]
+    pub fn has_actor_scored_coord_this_turn(&self, actor: SoloActor, coord: HexCoord) -> bool {
+        self.turn_scored_coords.contains(&(actor, coord))
+    }
+
+    #[inline]
+    pub fn has_any_scored_coord_this_turn(&self, coord: HexCoord) -> bool {
+        self.turn_scored_coords.iter().any(|&(_, c)| c == coord)
     }
 
     #[inline]

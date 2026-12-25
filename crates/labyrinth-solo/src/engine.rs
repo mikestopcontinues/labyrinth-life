@@ -19,12 +19,13 @@ use crate::types::{
 };
 use labyrinth_deck::hash_seed_64;
 use labyrinth_rules::graph::{
-    get_stealth_shortcuts, get_world_tile_type, has_any_path_connection_at, is_valid_tile_pos,
-    StepOutcome,
+    get_stealth_shortcuts, get_world_tile_type, has_any_path_connection_at,
+    is_board_connectivity_valid, is_valid_tile_pos, StepOutcome,
 };
 use labyrinth_rules::hex::{ALL_EDGES, hex_distance};
 use labyrinth_rules::types::{
-    CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, Power, TurnOrderMode,
+    CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard,
+    Power, TurnOrderMode,
 };
 use std::sync::Arc;
 
@@ -76,7 +77,7 @@ pub fn create_solo_game(
         discard_pile: Vec::new(),
         crossroads_cards,
         stripped_reserve,
-        unseen_reserve,
+        unseen_reserve: Arc::from(unseen_reserve),
         known_top_deck_count: 0,
         known_bottom_deck_count: 0,
         turn: 1,
@@ -90,11 +91,14 @@ pub fn create_solo_game(
         primary_triggered_hex: None,
         primary_idle_turns: 0,
         partner_idle_turns: 0,
+        primary_last_idle_coord: None,
+        partner_last_idle_coord: None,
         sanctuary_active_turn: None,
         sanctuary_last_turn: None,
         phase,
         mode,
         telemetry: SoloTelemetry {
+            turns: 1,
             peak_board_cards: peak_board,
             ..SoloTelemetry::default()
         },
@@ -137,9 +141,9 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
             let occupied = occupied_or_pinned_coords(state);
             let coords = prioritized_placement_coords(
                 &state.board,
-                &occupied,
+                occupied.as_slice(),
                 state.config.common.board,
-                &anchors,
+                anchors.as_slice(),
             );
             let playmat = state.config.common.board.playmat_spec();
             let hand_len = state.hand.len();
@@ -247,12 +251,12 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                 });
             }
         }
-        SoloPhase::ChooseSwapGoal { .. } => {
+        SoloPhase::ChooseSwapGoal { actor, .. } => {
             out.push(SoloAction::ChooseSwapGoal {
                 swap: false,
                 card_id: None,
             });
-            if has_swappable_goal(state) {
+            if has_swappable_goal(state, *actor) {
                 if !state.crossroads_cards.is_empty() {
                     for &cid in &state.crossroads_cards {
                         out.push(SoloAction::ChooseSwapGoal {
@@ -291,19 +295,23 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                     ..
                 }
             );
-            // Allow rotating Gates ±60° directly as well as uninhabited non-Gate cards!
+            let playmat = state.config.common.board.playmat_spec();
+            // Allow rotating Gates ±60° directly as well as uninhabited non-Gate cards (connectivity-checked!).
             for gc in gates {
                 if gc == state.explorer.pos.coord {
                     continue;
                 }
                 if let Some(placed) = state.board.get(&gc) {
                     for &delta in &[1u8, 5u8] {
-                        out.push(SoloAction::OuroborosFreeRotate {
-                            coord: placed.coord,
-                            rotation: (placed.rotation + delta) % 6,
-                        });
-                        if out.len() >= cap {
-                            return out;
+                        let rot = (placed.rotation + delta) % 6;
+                        if rotation_preserves_connectivity(state, placed.coord, rot, playmat) {
+                            out.push(SoloAction::OuroborosFreeRotate {
+                                coord: placed.coord,
+                                rotation: rot,
+                            });
+                            if out.len() >= cap {
+                                return out;
+                            }
                         }
                     }
                 }
@@ -318,12 +326,15 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                     &[1, 5]
                 };
                 for &delta in rots {
-                    out.push(SoloAction::OuroborosFreeRotate {
-                        coord: placed.coord,
-                        rotation: (placed.rotation + delta) % 6,
-                    });
-                    if out.len() >= cap {
-                        return out;
+                    let rot = (placed.rotation + delta) % 6;
+                    if rotation_preserves_connectivity(state, placed.coord, rot, playmat) {
+                        out.push(SoloAction::OuroborosFreeRotate {
+                            coord: placed.coord,
+                            rotation: rot,
+                        });
+                        if out.len() >= cap {
+                            return out;
+                        }
                     }
                 }
             }
@@ -375,7 +386,14 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
                 !state.draw_pile.is_empty()
             }
         }
-        Power::Philosophy => !state.hand.is_empty(),
+        Power::Philosophy => {
+            if state.hand.is_empty() {
+                return false;
+            }
+            let mut tmp = Vec::with_capacity(4);
+            push_philosophy_actions(state, &mut tmp);
+            !tmp.is_empty()
+        }
         Power::Faith => {
             let gm = active_goal_power_mask(state);
             Power::ALL.iter().any(|&gp| {
@@ -383,20 +401,14 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
             })
         }
         Power::Charm => {
-            if matches!(state.config.common.charm_command, CharmCommandTreatment::ModeVerb)
-                && let (
-                    SoloArchetypeConfig::DevilsArithmetic {
-                        sub_mode: crate::config::ArithmeticSubMode::ExactTribute,
-                        ..
-                    },
-                    ArchetypeState::DevilsArithmetic(da),
-                ) = (&state.config.archetype, &state.mode)
-            {
-                da.tribute_counts[0] != da.tribute_counts[1]
-                    || da.tribute_counts[0] != da.tribute_counts[2]
-            } else {
-                true
-            }
+            let mut tmp = Vec::with_capacity(4);
+            push_charm_actions(state, &mut tmp);
+            !tmp.is_empty()
+        }
+        Power::Command => {
+            let mut tmp = Vec::with_capacity(4);
+            push_command_actions(state, &mut tmp);
+            !tmp.is_empty()
         }
         Power::Wit => {
             let lead_exp = get_actor_explorer(state, lead_actor(state));
@@ -416,15 +428,16 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
                 .iter()
                 .any(|&lp| lp != Power::Lust && is_power_live_inner(state, lp, next_visited))
         }),
-        Power::Deviance
-        | Power::Brawn
-        | Power::Logic
-        | Power::Creativity
-        | Power::Gusto
-        | Power::KnowHow
-        | Power::Command
-        | Power::Stealth
-        | Power::Curiosity => true,
+        Power::Stealth => {
+            let lead_exp = get_actor_explorer(state, lead_actor(state));
+            !get_stealth_shortcuts(&state.board, &state.cards, lead_exp.pos, true).is_empty()
+        }
+        Power::Logic | Power::Brawn | Power::Deviance | Power::Creativity | Power::KnowHow => {
+            let mut tmp = Vec::with_capacity(1);
+            collect_power_targets(state, p, 0, 1, &mut tmp);
+            !tmp.is_empty()
+        }
+        Power::Gusto | Power::Curiosity => true,
     }
 }
 
@@ -460,6 +473,7 @@ fn collect_power_targets(
                 get_stealth_shortcuts(&state.board, &state.cards, lead_exp.pos, true);
             shortcuts.sort_by_key(|s| {
                 let d = anchors
+                    .as_slice()
                     .iter()
                     .map(|&a| hex_distance(s.dest.coord, a))
                     .min()
@@ -467,12 +481,14 @@ fn collect_power_targets(
                 (d, s.dest.coord.q, s.dest.coord.r, s.dest.world_edge)
             });
             for sd in shortcuts {
-                out.push(SoloAction::PowerStealth {
-                    dest: sd.dest,
-                    facing: Facing::In,
-                });
-                if out.len() >= cap {
-                    break;
+                for facing in [Facing::In, Facing::Out] {
+                    out.push(SoloAction::PowerStealth {
+                        dest: sd.dest,
+                        facing,
+                    });
+                    if out.len() >= cap {
+                        return;
+                    }
                 }
             }
         }
@@ -484,6 +500,7 @@ fn collect_power_targets(
                 .collect();
             cands.sort_by_key(|p| {
                 anchors
+                    .as_slice()
                     .iter()
                     .map(|&a| hex_distance(p.coord, a))
                     .min()
@@ -492,16 +509,7 @@ fn collect_power_targets(
             for p in cands {
                 for delta in 1..6u8 {
                     let rot = (p.rotation + delta) % 6;
-                    if has_any_path_connection_at(
-                        &state.board,
-                        &state.cards,
-                        p.card_id,
-                        p.coord,
-                        rot,
-                        None,
-                        None,
-                        playmat,
-                    ) {
+                    if rotation_preserves_connectivity(state, p.coord, rot, playmat) {
                         out.push(SoloAction::PowerLogic {
                             coord: p.coord,
                             rotation: rot,
@@ -522,15 +530,16 @@ fn collect_power_targets(
                 .collect();
             let tos = prioritized_placement_coords(
                 &state.board,
-                &protected,
+                protected.as_slice(),
                 state.config.common.board,
-                &anchors,
+                anchors.as_slice(),
             );
+            let to_limit = if cap == usize::MAX { tos.len() } else { 6.min(tos.len()) };
             for from in froms {
                 let Some(placed) = state.board.get(&from) else {
                     continue;
                 };
-                for &to in tos.iter().take(6) {
+                for &to in &tos[..to_limit] {
                     if to == from {
                         continue;
                     }
@@ -544,7 +553,8 @@ fn collect_power_targets(
                             Some(from),
                             None,
                             playmat,
-                        ) {
+                        ) && brawn_preserves_connectivity(state, from, to, rot, playmat)
+                        {
                             out.push(SoloAction::PowerBrawn {
                                 from,
                                 to,
@@ -572,14 +582,23 @@ fn collect_power_targets(
                     let (Some(pa), Some(pb)) = (state.board.get(&ca), state.board.get(&cb)) else {
                         continue;
                     };
-                    out.push(SoloAction::PowerDeviance {
-                        coord_a: ca,
-                        coord_b: cb,
-                        rotation_a: pa.rotation,
-                        rotation_b: pb.rotation,
-                    });
-                    if out.len() >= cap {
-                        return;
+                    if deviance_preserves_connectivity(
+                        state,
+                        ca,
+                        cb,
+                        pa.rotation,
+                        pb.rotation,
+                        playmat,
+                    ) {
+                        out.push(SoloAction::PowerDeviance {
+                            coord_a: ca,
+                            coord_b: cb,
+                            rotation_a: pa.rotation,
+                            rotation_b: pb.rotation,
+                        });
+                        if out.len() >= cap {
+                            return;
+                        }
                     }
                 }
             }
@@ -593,6 +612,7 @@ fn collect_power_targets(
                 .collect();
             targets.sort_by_key(|&c| {
                 anchors
+                    .as_slice()
                     .iter()
                     .map(|&a| hex_distance(c, a))
                     .min()
@@ -613,16 +633,7 @@ fn collect_power_targets(
                 let mut added = 0usize;
                 'tgt: for &t in &targets {
                     for rot in ALL_EDGES {
-                        if has_any_path_connection_at(
-                            &state.board,
-                            &state.cards,
-                            hc,
-                            t,
-                            rot,
-                            None,
-                            None,
-                            playmat,
-                        ) {
+                        if creativity_preserves_connectivity(state, hc, t, rot, playmat) {
                             out.push(SoloAction::PowerCreativity {
                                 hand_card_id: hc,
                                 target: t,
@@ -646,15 +657,18 @@ fn collect_power_targets(
                 .collect();
             targets.sort_by_key(|&c| {
                 anchors
+                    .as_slice()
                     .iter()
                     .map(|&a| hex_distance(c, a))
                     .min()
                     .unwrap_or(0)
             });
             for t in targets {
-                out.push(SoloAction::PowerKnowHow { coord: t });
-                if out.len() >= cap {
-                    break;
+                if removal_preserves_connectivity(state, t, playmat) {
+                    out.push(SoloAction::PowerKnowHow { coord: t });
+                    if out.len() >= cap {
+                        break;
+                    }
                 }
             }
         }
@@ -707,10 +721,16 @@ fn collect_power_targets(
 
 /// Applies a single legal `SoloAction` purely, returning a new `SoloState`.
 pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, String> {
-    if matches!(prev.phase, SoloPhase::GameOver { .. }) {
+    let mut state = prev.clone();
+    apply_action_mut(&mut state, action)?;
+    Ok(state)
+}
+
+/// Applies a single legal `SoloAction` in place (zero-clone hot path for MCTS/rollouts/eval!).
+pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(), String> {
+    if matches!(state.phase, SoloPhase::GameOver { .. }) {
         return Err("game is already over".into());
     }
-    let mut state = prev.clone();
     state.telemetry.actions_applied += 1;
 
     match action {
@@ -737,7 +757,9 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                     is_greed_bonus: false,
                     greed_depth: 0,
                 },
-                TurnOrderMode::MoveThenPlay => begin_primary_move_phase(&state, AfterSoloMove::PlayCard),
+                TurnOrderMode::MoveThenPlay => {
+                    begin_primary_move_phase(state, AfterSoloMove::PlayCard)
+                }
                 TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
             };
         }
@@ -751,7 +773,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                     greed_depth: 0,
                 };
             } else {
-                state.phase = begin_primary_move_phase(&state, AfterSoloMove::PlayCard);
+                state.phase = begin_primary_move_phase(state, AfterSoloMove::PlayCard);
             }
         }
         SoloAction::PlayCard {
@@ -805,14 +827,14 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 };
             }
 
-            on_post_board_change(&mut state);
+            on_post_board_change(state);
             if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                return Ok(state);
+                return Ok(());
             }
 
             // Record offered live powers for telemetry.
             for p in state.card(card_id).powers {
-                if is_power_live(&state, p) {
+                if is_power_live(state, p) {
                     state.telemetry.power_offered[p.index()] += 1;
                 }
             }
@@ -839,23 +861,10 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             else {
                 return Err("not in ChoosePower".into());
             };
-            if !is_power_live(&state, power) {
+            if !is_power_live(state, power) {
                 return Err("selected power is not live".into());
             }
-            state.telemetry.power_picked[power.index()] += 1;
-            if state.is_sanctuary_power(power) {
-                state.telemetry.sanctuary_uses += 1;
-            }
-            if power == Power::Greed {
-                state.telemetry.greed_uses += 1;
-            }
-            if power == Power::Luck {
-                state.telemetry.luck_uses += 1;
-            }
-            if matches!(power, Power::Gusto | Power::Greed | Power::Stealth) {
-                state.turn_loud = true;
-            }
-            state.turn_chain_powers_mask |= power.bit();
+            record_power_activation(state, power, None);
             state.phase = SoloPhase::ResolvePower {
                 power,
                 source_card_id: played_card_id,
@@ -866,10 +875,10 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
         SoloAction::DeclinePower => match state.phase {
             SoloPhase::ChoosePower { is_greed_bonus, .. } => {
                 state.telemetry.powers_declined += 1;
-                advance_after_power(&mut state, is_greed_bonus);
+                advance_after_power(state, is_greed_bonus);
             }
             SoloPhase::ChooseLuckDiscard { is_greed_bonus, .. } => {
-                advance_after_power(&mut state, is_greed_bonus);
+                advance_after_power(state, is_greed_bonus);
             }
             SoloPhase::SetupAssignTributes
             | SoloPhase::ChooseTurnOrder
@@ -888,10 +897,10 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             let SoloPhase::ResolvePower { is_greed_bonus, .. } = state.phase else {
                 return Err("not in ResolvePower".into());
             };
-            advance_after_power(&mut state, is_greed_bonus);
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::StepMove { branch } => {
-            resolve_step_move(&mut state, branch)?;
+            resolve_step_move(state, branch)?;
         }
         SoloAction::SplitPivot { facing } => {
             if let SoloPhase::Move {
@@ -908,7 +917,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 entered_other_hex_this_move,
             } = state.phase
             {
-                let exp = get_actor_explorer_mut(&mut state, actor);
+                let exp = get_actor_explorer_mut(state, actor);
                 exp.facing = facing;
                 state.phase = SoloPhase::Move {
                     actor,
@@ -927,23 +936,23 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             }
         }
         SoloAction::ChooseSwapGoal { swap, card_id } => {
-            let SoloPhase::ChooseSwapGoal { after } = state.phase else {
+            let SoloPhase::ChooseSwapGoal { actor, after } = state.phase else {
                 return Err("not in ChooseSwapGoal".into());
             };
-            if swap {
+            if swap && has_swappable_goal(state, actor) {
                 if let Some(cid) = card_id
                     && let Some(pos) = state.crossroads_cards.iter().position(|&c| c == cid)
                 {
                     let picked = state.crossroads_cards.remove(pos);
-                    replace_active_goal(&mut state, picked);
-                    if let Some(repl) = draw_top(&mut state) {
+                    replace_active_goal(state, actor, picked);
+                    if let Some(repl) = draw_top(state) {
                         state.crossroads_cards.push(repl);
                     }
-                } else if let Some(drawn) = draw_top(&mut state) {
-                    replace_active_goal(&mut state, drawn);
+                } else if let Some(drawn) = draw_top(state) {
+                    replace_active_goal(state, actor, drawn);
                 }
             }
-            resume_after_move(&mut state, after);
+            resume_after_move(state, after);
         }
         SoloAction::DiscardLuckCard { card_id } => {
             let SoloPhase::ChooseLuckDiscard {
@@ -964,7 +973,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 state.config.common.luck_mode,
                 SoloLuckMode::Draw2Keep3ReturnBottom
             ) {
-                push_bottom_known(&mut state, card_id);
+                push_bottom_known(state, card_id);
             } else {
                 state.discard_pile.push(card_id);
             }
@@ -985,9 +994,9 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                         ob.reward_available = false;
                         ob.reward_used_this_turn = true;
                     }
-                    end_turn(&mut state);
+                    end_turn(state);
                 } else {
-                    advance_after_power(&mut state, is_greed_bonus);
+                    advance_after_power(state, is_greed_bonus);
                 }
             } else {
                 state.phase = SoloPhase::ChooseLuckDiscard {
@@ -1007,8 +1016,8 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 (options[1], options[0])
             };
             state.discard_pile.push(drop_c);
-            if !resolve_haul_theft_card(&mut state, keep) {
-                finish_turn_rollover(&mut state);
+            if !resolve_haul_theft_card(state, keep) {
+                finish_turn_rollover(state);
             }
         }
         SoloAction::ChoosePeekOrder { swap_top_two } => {
@@ -1018,9 +1027,9 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             if swap_top_two && state.draw_pile.len() >= 2 {
                 state.draw_pile.swap(0, 1);
             }
-            if let Some(card) = draw_top(&mut state) {
-                if !resolve_haul_theft_card(&mut state, card) {
-                    finish_turn_rollover(&mut state);
+            if let Some(card) = draw_top(state) {
+                if !resolve_haul_theft_card(state, card) {
+                    finish_turn_rollover(state);
                 }
             } else {
                 state.phase = SoloPhase::GameOver {
@@ -1039,9 +1048,9 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 ob.reward_available = false;
                 ob.reward_used_this_turn = true;
             }
-            on_post_board_change(&mut state);
+            on_post_board_change(state);
             if !matches!(state.phase, SoloPhase::GameOver { .. }) {
-                end_turn(&mut state);
+                end_turn(state);
             }
         }
         SoloAction::OuroborosSkipRotate => {
@@ -1052,7 +1061,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
                 ob.reward_available = false;
                 ob.reward_used_this_turn = true;
             }
-            end_turn(&mut state);
+            end_turn(state);
         }
         // ---- Power Resolutions ----
         power_act @ (SoloAction::PowerCuriosity { .. }
@@ -1096,11 +1105,144 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
             else {
                 return Err("not in ResolvePower".into());
             };
-            apply_power_resolution(&mut state, power_act, source_card_id, is_greed_bonus, greed_depth)?;
+            apply_power_resolution(state, power_act, source_card_id, is_greed_bonus, greed_depth)?;
         }
     }
 
-    Ok(state)
+    Ok(())
+}
+
+/// Centralized side-effect/telemetry tracker for BOTH direct `ChoosePower` and indirect
+/// `Faith`/`Wit`/`Lust` chains so loudness (`ShadowHunt`), Sanctuary/Greed/Luck counts, and
+/// `two_power_chain_counts` are never bypassed!
+fn record_power_activation(state: &mut SoloState, power: Power, indirect_source: Option<Power>) {
+    if let Some(src) = indirect_source {
+        state
+            .telemetry
+            .two_power_chain_counts
+            .push((src.index() as u8, power.index() as u8));
+    } else {
+        state.telemetry.power_picked[power.index()] += 1;
+    }
+    if state.is_sanctuary_power(power) {
+        state.telemetry.sanctuary_uses += 1;
+    }
+    if power == Power::Greed {
+        state.telemetry.greed_uses += 1;
+    }
+    if power == Power::Luck {
+        state.telemetry.luck_uses += 1;
+    }
+    if matches!(power, Power::Gusto | Power::Greed | Power::Stealth) {
+        state.turn_loud = true;
+    }
+    state.turn_chain_powers_mask |= power.bit();
+}
+
+fn reset_actor_idle(state: &mut SoloState, actor: SoloActor) {
+    match actor {
+        SoloActor::Primary => {
+            state.primary_idle_turns = 0;
+            state.primary_last_idle_coord = None;
+        }
+        SoloActor::Partner => {
+            state.partner_idle_turns = 0;
+            state.partner_last_idle_coord = None;
+        }
+        SoloActor::Hunter(_) => {}
+    }
+}
+
+pub(crate) fn rotation_preserves_connectivity(
+    state: &SoloState,
+    coord: HexCoord,
+    rotation: EdgeIdx,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let mut tmp = state.board.clone();
+    if let Some(p) = tmp.get_mut(&coord) {
+        p.rotation = rotation % 6;
+    } else {
+        return false;
+    }
+    is_board_connectivity_valid(&tmp, &state.cards, &[coord], ConnectivityMode::AllCards, playmat)
+}
+
+fn brawn_preserves_connectivity(
+    state: &SoloState,
+    from: HexCoord,
+    to: HexCoord,
+    rotation: EdgeIdx,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let mut tmp = state.board.clone();
+    let Some(mut moved) = tmp.remove(&from) else {
+        return false;
+    };
+    moved.coord = to;
+    moved.rotation = rotation % 6;
+    tmp.insert(to, moved);
+    is_board_connectivity_valid(
+        &tmp,
+        &state.cards,
+        &[from, to],
+        ConnectivityMode::AllCards,
+        playmat,
+    )
+}
+
+fn deviance_preserves_connectivity(
+    state: &SoloState,
+    coord_a: HexCoord,
+    coord_b: HexCoord,
+    rotation_a: EdgeIdx,
+    rotation_b: EdgeIdx,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let mut tmp = state.board.clone();
+    let (Some(mut pa), Some(mut pb)) = (tmp.remove(&coord_a), tmp.remove(&coord_b)) else {
+        return false;
+    };
+    pa.coord = coord_b;
+    pa.rotation = rotation_a % 6;
+    pb.coord = coord_a;
+    pb.rotation = rotation_b % 6;
+    tmp.insert(coord_b, pa);
+    tmp.insert(coord_a, pb);
+    is_board_connectivity_valid(
+        &tmp,
+        &state.cards,
+        &[coord_a, coord_b],
+        ConnectivityMode::AllCards,
+        playmat,
+    )
+}
+
+fn creativity_preserves_connectivity(
+    state: &SoloState,
+    hand_card_id: CardId,
+    target: HexCoord,
+    rotation: EdgeIdx,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let mut tmp = state.board.clone();
+    if !tmp.contains_key(&target) {
+        return false;
+    }
+    tmp.insert(target, PlacedCard::new(hand_card_id, target, rotation % 6));
+    is_board_connectivity_valid(&tmp, &state.cards, &[target], ConnectivityMode::AllCards, playmat)
+}
+
+fn removal_preserves_connectivity(
+    state: &SoloState,
+    coord: HexCoord,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let mut tmp = state.board.clone();
+    if tmp.remove(&coord).is_none() {
+        return false;
+    }
+    is_board_connectivity_valid(&tmp, &state.cards, &[coord], ConnectivityMode::AllCards, playmat)
 }
 
 fn apply_power_resolution(
@@ -1159,9 +1301,17 @@ fn apply_power_resolution(
                 let w = uw.slots.len();
                 if w > 1 {
                     if uw.rival_dir_right {
-                        uw.rival_slot = ((uw.rival_slot as usize + 1).min(w - 1)) as u8;
+                        if (uw.rival_slot as usize) + 1 >= w {
+                            uw.rival_dir_right = false;
+                            uw.rival_slot = uw.rival_slot.saturating_sub(1);
+                        } else {
+                            uw.rival_slot += 1;
+                        }
+                    } else if uw.rival_slot == 0 {
+                        uw.rival_dir_right = true;
+                        uw.rival_slot += 1;
                     } else {
-                        uw.rival_slot = uw.rival_slot.saturating_sub(1);
+                        uw.rival_slot -= 1;
                     }
                 }
             }
@@ -1217,8 +1367,12 @@ fn apply_power_resolution(
                     }
                 },
                 SoloArchetypeConfig::ShadowHunt { .. } => {
-                    if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
-                        sh.command_moved_hunter = true;
+                    if let (SoloActor::Hunter(hi), ArchetypeState::ShadowHunt(sh)) =
+                        (target, &mut state.mode)
+                        && let Some(h) = sh.hunters.get_mut(hi as usize)
+                    {
+                        h.command_moved_this_turn = true;
+                        h.mislead_edge = None;
                     }
                     (5u8, false)
                 }
@@ -1327,6 +1481,7 @@ fn apply_power_resolution(
                         facing: Facing::In,
                     };
                     state.primary_triggered_hex = None;
+                    reset_actor_idle(state, SoloActor::Primary);
                 }
             }
             on_post_board_change(state);
@@ -1339,6 +1494,9 @@ fn apply_power_resolution(
             if is_valid_tile_pos(&state.board, &state.cards, dest) {
                 let prev_coord = get_actor_explorer(state, lead).pos.coord;
                 *get_actor_explorer_mut(state, lead) = ExplorerState { pos: dest, facing };
+                if prev_coord != dest.coord {
+                    reset_actor_idle(state, lead);
+                }
                 // Collapse exited triggered hex on Stealth teleport for the active lead actor!
                 let exited_trig = match lead {
                     SoloActor::Primary => state.primary_triggered_hex.take(),
@@ -1495,11 +1653,14 @@ fn apply_power_resolution(
                 }
                 SoloLuckMode::TopDeckPower => {
                     if let Some(c) = draw_top(state) {
-                        state.hand.push(c);
-                    }
-                    if state.hand.len() > 3 {
-                        state.phase = SoloPhase::ChooseLuckDiscard {
-                            discard_remaining: (state.hand.len() - 3) as u8,
+                        state.discard_pile.push(c);
+                        for p in state.card(c).powers {
+                            if is_power_live(state, p) {
+                                state.telemetry.power_offered[p.index()] += 1;
+                            }
+                        }
+                        state.phase = SoloPhase::ChoosePower {
+                            played_card_id: c,
                             is_greed_bonus,
                             greed_depth,
                         };
@@ -1528,16 +1689,19 @@ fn apply_power_resolution(
                     state.hand.push(old);
                 }
             } else if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
-                if let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id) {
+                let s = slot as usize;
+                if uw.slots.get(s).is_some_and(Option::is_some)
+                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
+                {
                     state.hand.remove(pos);
-                    let old = uw.slots[slot as usize].replace(hand_card_id);
-                    if let Some(o) = old {
+                    if let Some(o) = uw.slots[s].replace(hand_card_id) {
                         state.hand.push(o);
                     }
                 }
             } else if let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id) {
                 state.hand.remove(pos);
-                replace_active_goal(state, hand_card_id);
+                let lead = lead_actor(state);
+                replace_active_goal(state, lead, hand_card_id);
                 if let Some(c) = draw_top(state) {
                     state.hand.push(c);
                 }
@@ -1550,9 +1714,17 @@ fn apply_power_resolution(
             }
             advance_after_power(state, is_greed_bonus);
         }
-        SoloAction::PowerFaith { power }
-        | SoloAction::PowerWit { power } => {
-            state.turn_chain_powers_mask |= power.bit();
+        SoloAction::PowerFaith { power } => {
+            record_power_activation(state, power, Some(Power::Faith));
+            state.phase = SoloPhase::ResolvePower {
+                power,
+                source_card_id,
+                is_greed_bonus,
+                greed_depth,
+            };
+        }
+        SoloAction::PowerWit { power } => {
+            record_power_activation(state, power, Some(Power::Wit));
             state.phase = SoloPhase::ResolvePower {
                 power,
                 source_card_id,
@@ -1564,7 +1736,7 @@ fn apply_power_resolution(
             hand_card_id,
             power,
         } => {
-            state.turn_chain_powers_mask |= power.bit();
+            record_power_activation(state, power, Some(Power::Lust));
             state.phase = SoloPhase::ResolvePower {
                 power,
                 source_card_id: hand_card_id,
@@ -1577,7 +1749,7 @@ fn apply_power_resolution(
             if let Some(c) = draw_top(state) {
                 state.hand.push(c);
             }
-            if state.draw_pile.is_empty() {
+            if state.hand.is_empty() {
                 advance_after_power(state, is_greed_bonus);
             } else {
                 state.phase = SoloPhase::PlayCard {
@@ -1653,10 +1825,12 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
             }
             // Reverse facing on DeadEnd/Void.
             get_actor_explorer_mut(state, actor).facing = exp.facing.flip();
-            if is_void && !matches!(actor, SoloActor::Hunter(_)) && has_swappable_goal(state)
+            if is_void
+                && !matches!(actor, SoloActor::Hunter(_))
+                && has_swappable_goal(state, actor)
                 && (!state.crossroads_cards.is_empty() || !state.draw_pile.is_empty())
             {
-                state.phase = SoloPhase::ChooseSwapGoal { after };
+                state.phase = SoloPhase::ChooseSwapGoal { actor, after };
                 return Ok(());
             }
             finish_move(state, actor, kind, after, start_coord, hit_hazard, entered_other);
@@ -1727,6 +1901,7 @@ fn apply_single_step_dest(
     if let Some(ec) = entered_coord {
         if ec != start_coord {
             entered_other = true;
+            reset_actor_idle(state, actor);
         }
         // WakeCollapse triggers the moment ANY pawn leaves its previously triggered hex (fixes C5!).
         match actor {
@@ -1820,41 +1995,39 @@ fn finish_move(
                 state.telemetry.pure_rotary_move_phases += 1;
                 let idle = match actor {
                     SoloActor::Primary => {
-                        state.primary_idle_turns = state.primary_idle_turns.saturating_add(1);
+                        if state.primary_last_idle_coord == Some(end_coord) {
+                            state.primary_idle_turns = state.primary_idle_turns.saturating_add(1);
+                        } else {
+                            state.primary_idle_turns = 1;
+                            state.primary_last_idle_coord = Some(end_coord);
+                        }
                         state.primary_idle_turns
                     }
                     SoloActor::Partner => {
-                        state.partner_idle_turns = state.partner_idle_turns.saturating_add(1);
+                        if state.partner_last_idle_coord == Some(end_coord) {
+                            state.partner_idle_turns = state.partner_idle_turns.saturating_add(1);
+                        } else {
+                            state.partner_idle_turns = 1;
+                            state.partner_last_idle_coord = Some(end_coord);
+                        }
                         state.partner_idle_turns
                     }
                     SoloActor::Hunter(_) => 0,
                 };
-                // Only penalize on 2+ consecutive pure-rotary moves (avoids punishing 6/8-step crossings!).
+                // Only penalize on 2+ consecutive pure-rotary moves on the SAME hex!
                 if idle >= 2 {
                     state.telemetry.stall_rotary_move_phases += 1;
-                    match actor {
-                        SoloActor::Primary => state.primary_idle_turns = 0,
-                        SoloActor::Partner => state.partner_idle_turns = 0,
-                        SoloActor::Hunter(_) => {}
-                    }
+                    reset_actor_idle(state, actor);
                     on_restless_violation(state);
                     if matches!(state.phase, SoloPhase::GameOver { .. }) {
                         return;
                     }
                 }
             } else {
-                match actor {
-                    SoloActor::Primary => state.primary_idle_turns = 0,
-                    SoloActor::Partner => state.partner_idle_turns = 0,
-                    SoloActor::Hunter(_) => {}
-                }
+                reset_actor_idle(state, actor);
             }
         } else {
-            match actor {
-                SoloActor::Primary => state.primary_idle_turns = 0,
-                SoloActor::Partner => state.partner_idle_turns = 0,
-                SoloActor::Hunter(_) => {}
-            }
+            reset_actor_idle(state, actor);
         }
         state.turn_moved = true;
     }
@@ -1886,13 +2059,21 @@ fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
         } => {
             advance_after_power(state, is_greed_bonus);
         }
-        AfterSoloMove::SecondExplorerMove { actor, steps } => {
+        AfterSoloMove::SecondExplorerMove {
+            actor,
+            steps,
+            then_play_card,
+        } => {
             let start = get_actor_explorer(state, actor).pos.coord;
             state.phase = SoloPhase::Move {
                 actor,
                 steps_remaining: steps,
                 kind: MoveKind::Normal,
-                after: AfterSoloMove::EndTurn,
+                after: if then_play_card {
+                    AfterSoloMove::PlayCard
+                } else {
+                    AfterSoloMove::EndTurn
+                },
                 start_coord: start,
                 hit_hazard_this_move: false,
                 entered_other_hex_this_move: false,
@@ -1960,24 +2141,38 @@ fn begin_primary_move_phase(state: &SoloState, after: AfterSoloMove) -> SoloPhas
         match cadence {
             crate::config::DualCadence::Both5 => (
                 5u8,
-                if matches!(after, AfterSoloMove::EndTurn) {
-                    AfterSoloMove::SecondExplorerMove {
+                match after {
+                    AfterSoloMove::EndTurn => AfterSoloMove::SecondExplorerMove {
                         actor: crate::modes::non_lead_actor(state),
                         steps: 5,
-                    }
-                } else {
-                    after
+                        then_play_card: false,
+                    },
+                    AfterSoloMove::PlayCard => AfterSoloMove::SecondExplorerMove {
+                        actor: crate::modes::non_lead_actor(state),
+                        steps: 5,
+                        then_play_card: true,
+                    },
+                    other @ (AfterSoloMove::ChoosePower { .. }
+                    | AfterSoloMove::FinishPower { .. }
+                    | AfterSoloMove::SecondExplorerMove { .. }) => other,
                 },
             ),
             crate::config::DualCadence::Both4 => (
                 4u8,
-                if matches!(after, AfterSoloMove::EndTurn) {
-                    AfterSoloMove::SecondExplorerMove {
+                match after {
+                    AfterSoloMove::EndTurn => AfterSoloMove::SecondExplorerMove {
                         actor: crate::modes::non_lead_actor(state),
                         steps: 4,
-                    }
-                } else {
-                    after
+                        then_play_card: false,
+                    },
+                    AfterSoloMove::PlayCard => AfterSoloMove::SecondExplorerMove {
+                        actor: crate::modes::non_lead_actor(state),
+                        steps: 4,
+                        then_play_card: true,
+                    },
+                    other @ (AfterSoloMove::ChoosePower { .. }
+                    | AfterSoloMove::FinishPower { .. }
+                    | AfterSoloMove::SecondExplorerMove { .. }) => other,
                 },
             ),
             crate::config::DualCadence::Alternate => (5u8, after),
@@ -2063,15 +2258,15 @@ fn finish_turn_rollover(state: &mut SoloState) {
         state.hand.push(c);
     }
 
-    // Advance turn counters.
-    state.turn += 1;
-    state.telemetry.turns += 1;
-    if state.turn > 60 {
+    // Advance turn counters (keep telemetry.turns == state.turn!).
+    if state.turn >= 60 {
         state.phase = SoloPhase::GameOver {
             outcome: SoloOutcome::Defeat(SoloDefeatReason::StepBudgetExceeded),
         };
         return;
     }
+    state.turn += 1;
+    state.telemetry.turns = state.turn;
     state.turn_played_card = false;
     state.turn_moved = false;
     state.turn_chain_powers_mask = 0;

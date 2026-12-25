@@ -1,8 +1,10 @@
-use crate::encoder::{quick_play_card_score, MAX_CANDIDATE_ACTIONS};
+use crate::encoder::{
+    quick_play_card_score_with_ctx, SoloActionEncodeCtx, MAX_CANDIDATE_ACTIONS,
+};
 use labyrinth_rules::hex::hex_distance;
 use labyrinth_solo::cards::determinize_hidden_cards;
 use labyrinth_solo::config::{HeistSubMode, SoloArchetypeConfig};
-use labyrinth_solo::engine::{apply_action, get_all_legal_actions, get_legal_actions};
+use labyrinth_solo::engine::{apply_action, apply_action_mut, get_all_legal_actions, get_legal_actions};
 use labyrinth_solo::types::{
     ArchetypeState, SoloAction, SoloOutcome, SoloPhase, SoloState, SplitMix64,
 };
@@ -13,9 +15,12 @@ pub enum SoloAgentTier {
     Greedy,
     Ismcts32,
     Ismcts128,
-    Oracle384,
+    /// Matched-budget 128-sim perfect-information Oracle (zero 3× compute confound vs `Exp128`!).
+    Oracle128,
     NeuralPolicy,
     AlphaZero,
+    /// Matched-budget perfect-information `AlphaZero` Oracle (same `az_sims` as `AlphaZero`!).
+    AlphaZeroOracle,
 }
 
 impl SoloAgentTier {
@@ -25,9 +30,10 @@ impl SoloAgentTier {
             Self::Greedy => "grd",
             Self::Ismcts32 => "clb32",
             Self::Ismcts128 => "exp128",
-            Self::Oracle384 => "orc384",
+            Self::Oracle128 => "orc128",
             Self::NeuralPolicy => "pol",
             Self::AlphaZero => "az",
+            Self::AlphaZeroOracle => "az_orc",
         }
     }
 }
@@ -36,17 +42,48 @@ impl SoloAgentTier {
 pub struct SoloAgentConfig {
     pub tier: SoloAgentTier,
     pub c_puct: f32,
+    /// Optional per-sim CRN base seed so paired counterfactual JSD sims draw identical hidden decks.
+    pub crn_base_seed: Option<u64>,
 }
 
 impl SoloAgentConfig {
     pub const fn for_tier(tier: SoloAgentTier) -> Self {
-        Self { tier, c_puct: 1.2 }
+        Self {
+            tier,
+            c_puct: 1.2,
+            crn_base_seed: None,
+        }
     }
+
+    #[must_use]
+    pub const fn with_crn_seed(mut self, seed: u64) -> Self {
+        self.crn_base_seed = Some(seed);
+        self
+    }
+}
+
+/// Structured result from a CPU agent decision (`Random`, `Greedy`, `Ismcts32`, `Ismcts128`, `Oracle128`).
+#[derive(Debug, Clone)]
+pub struct SoloActionDecision {
+    pub action: SoloAction,
+    pub policy: Vec<(SoloAction, f32)>,
+    pub q_gap: f32,
+    pub q_consequence: f32,
+    pub est_p_win: f32,
+    pub is_forced: bool,
 }
 
 /// Normalized objective progress in `[0.0, 1.0]` used for both heuristic guidance and
 /// the smooth loss gradient inside `[-1.00, -0.75]`.
 pub fn is_progress_value(state: &SoloState) -> f32 {
+    if matches!(
+        state.phase,
+        SoloPhase::GameOver {
+            outcome: SoloOutcome::Victory
+        }
+    ) {
+        return 1.0;
+    }
     match (&state.config.archetype, &state.mode) {
         (
             SoloArchetypeConfig::TheOtherYou {
@@ -58,9 +95,10 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
         ) => {
             let denom = f32::from(*goal_quota_each) * 2.0;
             let done = (oy.banked_a.len() + oy.banked_b.len()) as f32;
-            let partial =
-                f32::from(oy.hits_a + oy.hits_b) / f32::from((*goal_entries_to_bank).max(1));
-            ((done + partial * 0.8) / denom.max(1.0)).clamp(0.0, 1.0)
+            let cap = *goal_entries_to_bank;
+            let partial = f32::from(oy.hits_a.min(cap) + oy.hits_b.min(cap))
+                / f32::from(cap.max(1));
+            ((done + partial * 0.8) / denom.max(1.0)).clamp(0.0, 0.96)
         }
         (
             SoloArchetypeConfig::ShadowHunt { target_points, .. },
@@ -97,21 +135,25 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
             HeistSubMode::HaulExtraction => {
                 let banked = nh.bank.len() as f32;
                 let haul = nh.haul.len() as f32 * 0.55;
-                ((banked + haul) / f32::from((*bank_target).max(1))).clamp(0.0, 1.0)
+                ((banked + haul) / f32::from((*bank_target).max(1))).clamp(0.0, 0.96)
             }
             HeistSubMode::AbyssalWager => {
                 let banked = f32::from(nh.bank_points);
                 let delve = f32::from(nh.delve) * 0.55;
-                ((banked + delve) / f32::from((*bank_target).max(1))).clamp(0.0, 1.0)
+                ((banked + delve) / f32::from((*bank_target).max(1))).clamp(0.0, 0.96)
             }
         },
         (
             SoloArchetypeConfig::UsurpersWake { net_target, .. },
             ArchetypeState::UsurpersWake(uw),
         ) => {
-            let net = (uw.player_claimed.len() as f32 - f32::from(uw.hazard_debt)).max(0.0);
-            let lead = (uw.player_claimed.len() as f32 - uw.rival_claimed.len() as f32) * 0.2;
-            ((net + lead) / f32::from((*net_target).max(1))).clamp(0.0, 1.0)
+            // Dual-condition progress: BOTH `net >= net_target` AND `net > rival_claimed`!
+            // Prevents losing games (e.g., player=12, rival=15) from falsely saturating at 1.0!
+            let net = uw.player_claimed.len() as f32 - f32::from(uw.hazard_debt);
+            let rival = uw.rival_claimed.len() as f32;
+            let target_prog = (net.max(0.0) / f32::from((*net_target).max(1))).clamp(0.0, 1.0);
+            let lead_prog = ((net - rival + 6.0) / 7.0).clamp(0.0, 1.0);
+            (0.55 * target_prog + 0.45 * lead_prog).clamp(0.0, 0.92)
         }
         (
             SoloArchetypeConfig::TheFerryman { delivery_quota, .. },
@@ -119,29 +161,32 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
         ) => {
             let base = f.delivered_fares.len() as f32;
             let bonus = f32::from(f.carrying) * 0.25 + (f.validation_mask.count_ones() as f32) * 0.2;
-            ((base + bonus) / f32::from((*delivery_quota).max(1))).clamp(0.0, 1.0)
+            ((base + bonus) / f32::from((*delivery_quota).max(1))).clamp(0.0, 0.96)
         }
         (SoloArchetypeConfig::OuroborosHex { .. }, ArchetypeState::Ouroboros(ob)) => {
             if ob.circuit_complete {
                 1.0
             } else {
-                // Exact FIFO BFS 3-arc Gate-pair shortest-path sum (never saturates on a star tree
-                // and stays cleanly below 0.72 so `evaluate_state_lexicographic` never clamps at +0.65!).
                 let playmat = state.config.common.board.playmat_spec();
                 let bfs_dist = |src: labyrinth_rules::types::HexCoord,
                                 dst: labyrinth_rules::types::HexCoord,
                                 forbid: labyrinth_rules::types::HexCoord|
                  -> Option<u8> {
                     let sp = state.board.get(&src)?;
-                    let mut visited: Vec<labyrinth_rules::types::HexCoord> = Vec::with_capacity(40);
-                    let mut queue = std::collections::VecDeque::with_capacity(40);
-                    visited.push(src);
+                    let mut visited = [labyrinth_rules::types::HexCoord::ORIGIN; 48];
+                    let mut vlen = 1usize;
+                    visited[0] = src;
+                    let mut queue = [(labyrinth_rules::types::HexCoord::ORIGIN, 0u8, 0u8); 48];
                     let mut init_mask = 0u8;
                     for e in labyrinth_rules::hex::ALL_EDGES {
                         init_mask |= labyrinth_solo::card_exit_mask(sp, &state.cards, e);
                     }
-                    queue.push_back((src, init_mask, 0u8));
-                    while let Some((curr, exit_mask, d)) = queue.pop_front() {
+                    queue[0] = (src, init_mask, 0u8);
+                    let mut head = 0usize;
+                    let mut tail = 1usize;
+                    while head < tail {
+                        let (curr, exit_mask, d) = queue[head];
+                        head += 1;
                         if d >= 10 {
                             continue;
                         }
@@ -161,15 +206,20 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
                                 return Some(d + 1);
                             }
                             let nm = labyrinth_solo::card_exit_mask(np, &state.cards, ee);
-                            if nm != 0 && !visited.contains(&nc) {
-                                visited.push(nc);
-                                queue.push_back((nc, nm, d + 1));
+                            if nm != 0
+                                && !visited[..vlen].contains(&nc)
+                                && vlen < visited.len()
+                                && tail < queue.len()
+                            {
+                                visited[vlen] = nc;
+                                vlen += 1;
+                                queue[tail] = (nc, nm, d + 1);
+                                tail += 1;
                             }
                         }
                     }
                     None
                 };
-                // Measure arc distance between each pair bypassing the 3rd Gate (forces real loop arcs!).
                 let pairs = [(0usize, 1usize, 2usize), (1, 2, 0), (2, 0, 1)];
                 let mut arc_score = 0.0f32;
                 for (a, b, c) in pairs {
@@ -191,10 +241,7 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
     }
 }
 
-/// Lexicographic discontinuous value target `z in [-1.0, +1.0]`:
-/// - Wins: `[+0.75, +1.00]` (`+0.75` floor + `tanh` margin bonus for spare clock/lives)
-/// - Losses: `[-1.00, -0.75]` (`-1.00 + 0.25 * progress` so hard rulesets keep clean gradients!)
-/// - Non-terminal: `(-0.65, +0.65)` heuristic evaluation strictly inside the gap.
+/// Lexicographic discontinuous value target `z in [-1.0, +1.0]`.
 pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
     if let SoloPhase::GameOver { outcome } = state.phase {
         return match outcome {
@@ -212,7 +259,6 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
     let prog = is_progress_value(state);
     let mut score = (prog - 0.35) * 1.1;
 
-    // Mode-specific tactical survival terms (strictly observable!).
     match (&state.config.archetype, &state.mode) {
         (
             SoloArchetypeConfig::TheOtherYou { tether_radius, .. },
@@ -280,13 +326,12 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
     score.clamp(-0.65, 0.65)
 }
 
-/// Immediate 1-action observable score used by `GreedyAgent` and fast rollouts.
+/// Immediate 1-action observable score used by `GreedyAgent` (for non-`PlayCard` phases) and fast rollouts.
 fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
     let Ok(next) = apply_action(state, action) else {
         return -2.0;
     };
     let mut s = evaluate_state_lexicographic(&next);
-    // Small tie-breaking reward for making a live scoring match or connecting goal-matching cards.
     if let SoloAction::PlayCard { card_id, coord, .. } = action {
         let gm = labyrinth_solo::modes::active_goal_power_mask(state);
         if (state.card(card_id).power_mask() & gm) != 0 {
@@ -309,6 +354,7 @@ struct IsmctsEdge {
     visits: u32,
     avail_visits: u32,
     value_sum: f32,
+    pwin_sum: f32,
     child: Option<usize>,
 }
 
@@ -322,29 +368,35 @@ impl IsmctsNode {
     }
 }
 
-/// Selects an action using Top-16 progressively widened `Ismcts128` (`8..28` rollouts per
-/// candidate instead of `2.0`) and returns a pure multi-visit Q-sharpened imitation policy
-/// (`softmax((Q - Q_max) / 0.05)` over `visits >= 2` candidates; zero noisy `0.65` one-hot spike!).
+/// Selects an action using Top-12 progressively widened `Ismcts128` (`8..28` rollouts per
+/// candidate) and returns a softened multi-visit Q-policy (`T = 0.08`, `sqrt(visits)` weighting).
 pub fn choose_action_with_q_policy(
     state: &SoloState,
     cfg: SoloAgentConfig,
     rng: &mut SplitMix64,
-) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
+) -> SoloActionDecision {
     let (sims, rollout_cap, oracle) = match cfg.tier {
         SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
-        SoloAgentTier::Oracle384 => (384usize, 28usize, true),
+        SoloAgentTier::Oracle128 | SoloAgentTier::AlphaZeroOracle => (128usize, 22usize, true),
         SoloAgentTier::Ismcts32
         | SoloAgentTier::Random
         | SoloAgentTier::Greedy
         | SoloAgentTier::NeuralPolicy
         | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
     };
-    run_so_ismcts_inner(state, sims, rollout_cap, cfg.c_puct, oracle, true, rng)
+    run_so_ismcts_inner(
+        state,
+        sims,
+        rollout_cap,
+        cfg.c_puct,
+        oracle,
+        true,
+        cfg.crn_base_seed,
+        rng,
+    )
 }
 
-/// Top-12 progressive widening candidate pre-filter for warm-start teacher search when `K > 12`.
-/// Uses fast spatial/5-step lookahead for `PlayCard` (stratified to keep top 3 per hand card so
-/// no hand card is starved!) + `greedy_action_score` elsewhere, keeping 10 scored + 2 random.
+/// Top-12 progressive widening candidate pre-filter using a SINGLE hoisted `SoloActionEncodeCtx`!
 fn select_widened_root_candidates(
     state: &SoloState,
     legal: &[SoloAction],
@@ -355,17 +407,22 @@ fn select_widened_root_candidates(
     if legal.len() <= TARGET_K {
         return legal.to_vec();
     }
+    let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
+    let play_ctx = is_play.then(|| SoloActionEncodeCtx::new(state));
     let mut scored: Vec<(usize, SoloAction, f32)> = legal
         .iter()
         .enumerate()
         .map(|(idx, &a)| {
-            let sc = if let SoloAction::PlayCard {
-                card_id,
-                coord,
-                rotation,
-            } = a
+            let sc = if let (
+                Some(ctx),
+                SoloAction::PlayCard {
+                    card_id,
+                    coord,
+                    rotation,
+                },
+            ) = (&play_ctx, a)
             {
-                quick_play_card_score(state, card_id, coord, rotation)
+                quick_play_card_score_with_ctx(state, ctx, card_id, coord, rotation)
             } else {
                 greedy_action_score(state, a)
             };
@@ -377,8 +434,7 @@ fn select_widened_root_candidates(
     let mut chosen_mask = vec![false; legal.len()];
     let mut out = Vec::with_capacity(TARGET_K);
 
-    // For PlayCard, guarantee up to top 3 placements from each hand card before filling remaining slots!
-    if matches!(state.phase, SoloPhase::PlayCard { .. }) {
+    if is_play {
         for &hc in &state.hand {
             let mut per_card = 0usize;
             for &(idx, act, _) in &scored {
@@ -410,7 +466,6 @@ fn select_widened_root_candidates(
         }
     }
 
-    // Add 2 uniformly sampled remaining actions for exploration diversity!
     let mut remaining: Vec<usize> = (0..legal.len()).filter(|&i| !chosen_mask[i]).collect();
     while out.len() < TARGET_K && !remaining.is_empty() {
         let pick = rng.gen_range_usize(remaining.len());
@@ -420,64 +475,124 @@ fn select_widened_root_candidates(
     out
 }
 
-/// Selects an action and returns `(chosen_action, root_policy_dist, q_gap, est_p_win)`.
+/// Selects an action and returns a structured `SoloActionDecision`.
 pub fn choose_action_with_policy(
     state: &SoloState,
     cfg: SoloAgentConfig,
     rng: &mut SplitMix64,
-) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
+) -> SoloActionDecision {
     match cfg.tier {
         SoloAgentTier::Random => {
             let legal = get_all_legal_actions(state);
+            let is_forced = legal.len() <= 1;
             let idx = rng.gen_range_usize(legal.len());
             let act = legal[idx];
             let p = 1.0 / legal.len().max(1) as f32;
-            let dist = legal.into_iter().map(|a| (a, p)).collect();
-            (act, dist, 0.0, 0.5)
+            let policy = legal.into_iter().map(|a| (a, p)).collect();
+            SoloActionDecision {
+                action: act,
+                policy,
+                q_gap: 0.0,
+                q_consequence: 0.0,
+                est_p_win: 0.5,
+                is_forced,
+            }
         }
         SoloAgentTier::Greedy => {
             let legal = get_legal_actions(state, MAX_CANDIDATE_ACTIONS);
-            if legal.len() == 1 {
-                let a = legal[0];
+            if legal.len() <= 1 {
+                let a = legal.first().copied().unwrap_or(SoloAction::DeclinePower);
                 let q = greedy_action_score(state, a);
-                return (a, vec![(a, 1.0)], 0.0, f32::midpoint(q, 1.0).clamp(0.0, 1.0));
+                return SoloActionDecision {
+                    action: a,
+                    policy: vec![(a, 1.0)],
+                    q_gap: 0.0,
+                    q_consequence: 0.0,
+                    est_p_win: f32::midpoint(q, 1.0).clamp(0.06, 0.94),
+                    is_forced: true,
+                };
             }
+            // Real 1-turn macro lookahead on `PlayCard` via hoisted `quick_play_card_score_with_ctx`!
+            let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
+            let play_ctx = is_play.then(|| SoloActionEncodeCtx::new(state));
             let mut scored: Vec<(SoloAction, f32)> = legal
                 .into_iter()
-                .map(|a| (a, greedy_action_score(state, a)))
+                .map(|a| {
+                    let s = if let (
+                        Some(ctx),
+                        SoloAction::PlayCard {
+                            card_id,
+                            coord,
+                            rotation,
+                        },
+                    ) = (&play_ctx, a)
+                    {
+                        quick_play_card_score_with_ctx(state, ctx, card_id, coord, rotation)
+                    } else {
+                        greedy_action_score(state, a)
+                    };
+                    (a, s)
+                })
                 .collect();
             scored.sort_by(|a, b| b.1.total_cmp(&a.1));
             let best_a = scored[0].0;
             let q_best = scored[0].1;
             let q_2nd = scored[1].1;
+            let q_med = scored[scored.len() / 2].1;
             let q_gap = (q_best - q_2nd).max(0.0);
-            let dist = vec![(best_a, 1.0)];
-            (best_a, dist, q_gap, f32::midpoint(q_best, 1.0).clamp(0.0, 1.0))
+            let q_consequence = (q_best - q_med).max(0.0);
+            let max_s = q_best;
+            let mut exps: Vec<(SoloAction, f32)> = scored
+                .iter()
+                .map(|&(a, s)| (a, ((s - max_s) / 0.12).exp()))
+                .collect();
+            let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+            for (_, p) in &mut exps {
+                *p /= sum_e;
+            }
+            let z = evaluate_state_lexicographic(state);
+            SoloActionDecision {
+                action: best_a,
+                policy: exps,
+                q_gap,
+                q_consequence,
+                est_p_win: ((z + 0.75) / 1.50).clamp(0.06, 0.94),
+                is_forced: false,
+            }
         }
         SoloAgentTier::Ismcts32
         | SoloAgentTier::Ismcts128
-        | SoloAgentTier::Oracle384
+        | SoloAgentTier::Oracle128
         | SoloAgentTier::NeuralPolicy
-        | SoloAgentTier::AlphaZero => {
+        | SoloAgentTier::AlphaZero
+        | SoloAgentTier::AlphaZeroOracle => {
             let (sims, rollout_cap, oracle) = match cfg.tier {
                 SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
-                SoloAgentTier::Oracle384 => (384usize, 28usize, true),
+                SoloAgentTier::Oracle128 | SoloAgentTier::AlphaZeroOracle => (128usize, 22usize, true),
                 SoloAgentTier::Ismcts32
                 | SoloAgentTier::Random
                 | SoloAgentTier::Greedy
                 | SoloAgentTier::NeuralPolicy
                 | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
             };
-            run_so_ismcts_inner(state, sims, rollout_cap, cfg.c_puct, oracle, false, rng)
+            run_so_ismcts_inner(
+                state,
+                sims,
+                rollout_cap,
+                cfg.c_puct,
+                oracle,
+                false,
+                cfg.crn_base_seed,
+                rng,
+            )
         }
     }
 }
 
-/// True Single-Observer ISMCTS (Cowling et al. 2012, fixes C4!):
-/// - Determinizes ALL hidden cards (`unseen_reserve`, `draw_pile` middle, `clock_pile`,
-///   `tribute_piles`) at every root simulation unless `oracle_perfect_info == true`.
-/// - Filters UCT selection strictly to edges legal in the CURRENT determinization.
-/// - Tracks per-edge `avail_visits` so rarely-drawn `CardId`s don't get unbounded exploration bonus.
+/// True Single-Observer ISMCTS (Cowling et al. 2012) with per-sim deterministic CRN sub-seeds,
+/// real rollout win-rate tracking (`pwin_sum`), zero-clone `apply_action_mut` rollouts, and
+/// borrowed `&root_legal`!
+#[allow(clippy::too_many_arguments)]
 fn run_so_ismcts_inner(
     root_state: &SoloState,
     sims: usize,
@@ -485,13 +600,24 @@ fn run_so_ismcts_inner(
     c_puct: f32,
     oracle_perfect_info: bool,
     q_sharpened_dist: bool,
+    crn_base_seed: Option<u64>,
     rng: &mut SplitMix64,
-) -> (SoloAction, Vec<(SoloAction, f32)>, f32, f32) {
+) -> SoloActionDecision {
     let all_root_legal = get_legal_actions(root_state, MAX_CANDIDATE_ACTIONS);
-    if all_root_legal.len() == 1 {
-        let a = all_root_legal[0];
+    if all_root_legal.len() <= 1 {
+        let a = all_root_legal
+            .first()
+            .copied()
+            .unwrap_or(SoloAction::DeclinePower);
         let q = evaluate_state_lexicographic(root_state);
-        return (a, vec![(a, 1.0)], 0.0, f32::midpoint(q, 1.0).clamp(0.0, 1.0));
+        return SoloActionDecision {
+            action: a,
+            policy: vec![(a, 1.0)],
+            q_gap: 0.0,
+            q_consequence: 0.0,
+            est_p_win: ((q + 0.75) / 1.50).clamp(0.06, 0.94),
+            is_forced: true,
+        };
     }
     let root_legal = if q_sharpened_dist && all_root_legal.len() > 12 {
         select_widened_root_candidates(root_state, &all_root_legal, rng)
@@ -507,36 +633,50 @@ fn run_so_ismcts_inner(
             visits: 0,
             avail_visits: 0,
             value_sum: 0.0,
+            pwin_sum: 0.0,
             child: None,
         });
     }
 
     let mut path: Vec<(usize, usize)> = Vec::with_capacity(24);
-    for _ in 0..sims {
+    let mut legal_edge_indices: Vec<usize> = Vec::with_capacity(MAX_CANDIDATE_ACTIONS);
+    let mut unvisited: Vec<usize> = Vec::with_capacity(MAX_CANDIDATE_ACTIONS);
+    let mut child_legal_buf: Vec<SoloAction>;
+
+    for sim_idx in 0..sims {
+        let mut local_crn_rng;
+        let sim_rng: &mut SplitMix64 = if let Some(base) = crn_base_seed {
+            local_crn_rng =
+                SplitMix64::new(base ^ ((sim_idx as u64) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            &mut local_crn_rng
+        } else {
+            &mut *rng
+        };
+
         let mut det = root_state.clone();
         if !oracle_perfect_info {
-            determinize_hidden_cards(&mut det, rng);
+            determinize_hidden_cards(&mut det, sim_rng);
         }
         path.clear();
         let mut node_idx = 0usize;
         let mut depth = 0usize;
 
-        let leaf_value = loop {
+        let (leaf_value, leaf_pwin) = loop {
             if matches!(det.phase, SoloPhase::GameOver { .. }) || depth >= 16 {
-                break evaluate_state_lexicographic(&det);
+                break rollout_eval_pair(&det);
             }
-            let legal = if node_idx == 0 {
-                root_legal.clone()
+            let legal_slice: &[SoloAction] = if node_idx == 0 {
+                &root_legal
             } else {
-                get_legal_actions(&det, MAX_CANDIDATE_ACTIONS)
+                child_legal_buf = get_legal_actions(&det, MAX_CANDIDATE_ACTIONS);
+                &child_legal_buf
             };
-            if legal.is_empty() {
-                break evaluate_state_lexicographic(&det);
+            if legal_slice.is_empty() {
+                break rollout_eval_pair(&det);
             }
 
-            // Ensure every legal action in this determinization has an edge and bump avail_visits.
-            let mut legal_edge_indices: Vec<usize> = Vec::with_capacity(legal.len());
-            for &a in &legal {
+            legal_edge_indices.clear();
+            for &a in legal_slice {
                 let ei = if let Some(pos) = arena[node_idx].edges.iter().position(|e| e.action == a)
                 {
                     pos
@@ -547,6 +687,7 @@ fn run_so_ismcts_inner(
                         visits: 0,
                         avail_visits: 0,
                         value_sum: 0.0,
+                        pwin_sum: 0.0,
                         child: None,
                     });
                     pos
@@ -555,34 +696,33 @@ fn run_so_ismcts_inner(
                 legal_edge_indices.push(ei);
             }
 
-            // Expansion: pick an unvisited legal edge if any (random tiebreak for diversity).
-            let unvisited: Vec<usize> = legal_edge_indices
-                .iter()
-                .copied()
-                .filter(|&ei| arena[node_idx].edges[ei].visits == 0)
-                .collect();
+            unvisited.clear();
+            for &ei in &legal_edge_indices {
+                if arena[node_idx].edges[ei].visits == 0 {
+                    unvisited.push(ei);
+                }
+            }
 
             if !unvisited.is_empty() {
-                let chosen_ei = unvisited[rng.gen_range_usize(unvisited.len())];
+                let chosen_ei = unvisited[sim_rng.gen_range_usize(unvisited.len())];
                 let act = arena[node_idx].edges[chosen_ei].action;
-                let Ok(next) = apply_action(&det, act) else {
-                    break evaluate_state_lexicographic(&det);
-                };
+                if apply_action_mut(&mut det, act).is_err() {
+                    break rollout_eval_pair(&det);
+                }
                 let child_idx = arena.len();
                 arena.push(IsmctsNode::new());
                 arena[node_idx].edges[chosen_ei].child = Some(child_idx);
                 path.push((node_idx, chosen_ei));
-                det = next;
-                break fast_rollout(&mut det, rollout_cap, rng);
+                break fast_rollout(&mut det, rollout_cap, sim_rng);
             }
 
-            // Selection: UCT with `avail_visits` denominator (Cowling et al. 2012).
             let mut best_ei = legal_edge_indices[0];
             let mut best_ucb = f32::NEG_INFINITY;
-            for ei in legal_edge_indices {
+            for &ei in &legal_edge_indices {
                 let e = &arena[node_idx].edges[ei];
                 let q = e.value_sum / e.visits.max(1) as f32;
-                let explore = c_puct * ((e.avail_visits.max(1) as f32).ln() / e.visits.max(1) as f32).sqrt();
+                let explore =
+                    c_puct * ((e.avail_visits.max(1) as f32).ln() / e.visits.max(1) as f32).sqrt();
                 let ucb = q + explore;
                 if ucb > best_ucb {
                     best_ucb = ucb;
@@ -591,11 +731,10 @@ fn run_so_ismcts_inner(
             }
 
             let act = arena[node_idx].edges[best_ei].action;
-            let Ok(next) = apply_action(&det, act) else {
-                break evaluate_state_lexicographic(&det);
-            };
+            if apply_action_mut(&mut det, act).is_err() {
+                break rollout_eval_pair(&det);
+            }
             path.push((node_idx, best_ei));
-            det = next;
             depth += 1;
 
             if let Some(ci) = arena[node_idx].edges[best_ei].child {
@@ -604,7 +743,7 @@ fn run_so_ismcts_inner(
                 let child_idx = arena.len();
                 arena.push(IsmctsNode::new());
                 arena[node_idx].edges[best_ei].child = Some(child_idx);
-                break fast_rollout(&mut det, rollout_cap, rng);
+                break fast_rollout(&mut det, rollout_cap, sim_rng);
             }
         };
 
@@ -612,31 +751,66 @@ fn run_so_ismcts_inner(
             let e = &mut arena[ni].edges[ei];
             e.visits += 1;
             e.value_sum += leaf_value;
+            e.pwin_sum += leaf_pwin;
         }
     }
 
-    // Aggregate visit distribution and Q gap at root.
-    let total_visits: f32 = arena[0].edges.iter().map(|e| e.visits as f32).sum::<f32>().max(1.0);
-    let mut ranked: Vec<(SoloAction, u32, f32)> = arena[0]
+    let total_visits: f32 = arena[0]
+        .edges
+        .iter()
+        .map(|e| e.visits as f32)
+        .sum::<f32>()
+        .max(1.0);
+    let mut ranked: Vec<(SoloAction, u32, f32, f32)> = arena[0]
         .edges
         .iter()
         .map(|e| {
-            let q = if e.visits > 0 {
-                e.value_sum / e.visits as f32
+            if e.visits > 0 {
+                (
+                    e.action,
+                    e.visits,
+                    e.value_sum / e.visits as f32,
+                    e.pwin_sum / e.visits as f32,
+                )
             } else {
-                -1.0
-            };
-            (e.action, e.visits, q)
+                (e.action, 0, -1.0, 0.0)
+            }
         })
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)));
 
     let best_act = ranked[0].0;
     let q_best = ranked[0].2;
-    let q_2nd = ranked[1].2;
-    let q_gap = (q_best - q_2nd).max(0.0);
-    let p_win = f32::midpoint(q_best, 1.0).clamp(0.0, 1.0);
-    let dist = if q_sharpened_dist {
+    let est_p_win = ranked[0].3.clamp(0.0, 1.0);
+    let visited_qs: Vec<f32> = ranked
+        .iter()
+        .filter(|x| x.1 >= 2)
+        .map(|x| x.2)
+        .collect();
+    let q_gap = if visited_qs.len() >= 2 {
+        let mut s = visited_qs;
+        s.sort_by(|a, b| b.total_cmp(a));
+        (s[0] - s[1]).max(0.0)
+    } else if ranked.len() >= 2 && ranked[1].1 > 0 {
+        (q_best - ranked[1].2).max(0.0)
+    } else {
+        0.0
+    };
+    let mut all_visited_qs: Vec<f32> = ranked
+        .iter()
+        .filter(|x| x.1 > 0)
+        .map(|x| x.2)
+        .collect();
+    let q_consequence = if all_visited_qs.len() >= 2 {
+        all_visited_qs.sort_by(f32::total_cmp);
+        let med = all_visited_qs[all_visited_qs.len() / 2];
+        let top = *all_visited_qs.last().unwrap_or(&q_best);
+        (top - med).max(0.0)
+    } else {
+        0.0
+    };
+
+    let policy = if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };
         let max_q = ranked
@@ -644,10 +818,11 @@ fn run_so_ismcts_inner(
             .filter(|x| x.1 >= min_visits)
             .map(|x| x.2)
             .fold(f32::NEG_INFINITY, f32::max);
+        // Calibrated softer teacher target (T = 0.08, sqrt(visits) weighting) avoids over-peaked CE!
         let mut exps: Vec<(SoloAction, f32)> = ranked
             .iter()
             .filter(|x| x.1 >= min_visits)
-            .map(|&(a, v, q)| (a, (v as f32).powf(1.25) * ((q - max_q) / 0.04).exp()))
+            .map(|&(a, v, q, _)| (a, (v as f32).sqrt() * ((q - max_q) / 0.08).exp()))
             .collect();
         let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
         for (_, p) in &mut exps {
@@ -658,14 +833,46 @@ fn run_so_ismcts_inner(
         ranked
             .into_iter()
             .filter(|x| x.1 > 0)
-            .map(|(a, v, _)| (a, v as f32 / total_visits))
+            .map(|(a, v, _, _)| (a, v as f32 / total_visits))
             .collect()
     };
 
-    (best_act, dist, q_gap, p_win)
+    SoloActionDecision {
+        action: best_act,
+        policy,
+        q_gap,
+        q_consequence,
+        est_p_win,
+        is_forced: false,
+    }
 }
 
-fn fast_rollout(state: &mut SoloState, steps: usize, rng: &mut SplitMix64) -> f32 {
+#[inline]
+fn rollout_eval_pair(state: &SoloState) -> (f32, f32) {
+    let z = evaluate_state_lexicographic(state);
+    let pwin = match state.phase {
+        SoloPhase::GameOver {
+            outcome: SoloOutcome::Victory,
+        } => 1.0,
+        SoloPhase::GameOver {
+            outcome: SoloOutcome::Defeat(_),
+        } => 0.0,
+        SoloPhase::SetupAssignTributes
+        | SoloPhase::ChooseTurnOrder
+        | SoloPhase::PlayCard { .. }
+        | SoloPhase::ChoosePower { .. }
+        | SoloPhase::ResolvePower { .. }
+        | SoloPhase::Move { .. }
+        | SoloPhase::ChooseSwapGoal { .. }
+        | SoloPhase::ChooseLuckDiscard { .. }
+        | SoloPhase::ChooseOuroborosRewardRotate
+        | SoloPhase::ChooseCasingTheft { .. }
+        | SoloPhase::ChoosePeekOrder { .. } => ((z + 0.75) / 1.50).clamp(0.06, 0.94),
+    };
+    (z, pwin)
+}
+
+fn fast_rollout(state: &mut SoloState, steps: usize, rng: &mut SplitMix64) -> (f32, f32) {
     for _ in 0..steps {
         if matches!(state.phase, SoloPhase::GameOver { .. }) {
             break;
@@ -674,7 +881,6 @@ fn fast_rollout(state: &mut SoloState, steps: usize, rng: &mut SplitMix64) -> f3
         if legal.is_empty() {
             break;
         }
-        // Sample 1-step greedy over a small subset to keep rollouts fast & smart.
         let picked = if legal.len() <= 2 {
             let a0 = legal[0];
             if legal.len() == 1 {
@@ -701,10 +907,9 @@ fn fast_rollout(state: &mut SoloState, steps: usize, rng: &mut SplitMix64) -> f3
             }
             best_a
         };
-        let Ok(next) = apply_action(state, picked) else {
+        if apply_action_mut(state, picked).is_err() {
             break;
-        };
-        *state = next;
+        }
     }
-    evaluate_state_lexicographic(state)
+    rollout_eval_pair(state)
 }

@@ -42,42 +42,88 @@ pub const fn ouroboros_r3_arm_coords() -> [HexCoord; 3] {
     ]
 }
 
+/// Fixed-capacity stack set of up to 8 hex coordinates (zero heap allocations in hot MCTS loops!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoordSet8 {
+    items: [HexCoord; 8],
+    len: u8,
+}
+
+impl Default for CoordSet8 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CoordSet8 {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            items: [HexCoord::ORIGIN; 8],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, coord: HexCoord) {
+        if !self.contains(&coord) && (self.len as usize) < 8 {
+            self.items[self.len as usize] = coord;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    pub fn extend_from_slice(&mut self, coords: &[HexCoord]) {
+        for &c in coords {
+            self.push(c);
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, coord: &HexCoord) -> bool {
+        self.as_slice().contains(coord)
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[HexCoord] {
+        &self.items[..self.len as usize]
+    }
+
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// Collects every coordinate currently protected by pawns, pinned anchors, or active markers.
-pub fn occupied_or_pinned_coords(state: &SoloState) -> Vec<HexCoord> {
-    let mut out = Vec::with_capacity(8);
+pub fn occupied_or_pinned_coords(state: &SoloState) -> CoordSet8 {
+    let mut out = CoordSet8::new();
     out.push(state.explorer.pos.coord);
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
-            if !out.contains(&oy.partner.pos.coord) {
-                out.push(oy.partner.pos.coord);
-            }
+            out.push(oy.partner.pos.coord);
         }
         ArchetypeState::ShadowHunt(sh) => {
             for h in &sh.hunters {
-                if !out.contains(&h.pos.pos.coord) {
-                    out.push(h.pos.pos.coord);
-                }
+                out.push(h.pos.pos.coord);
             }
         }
         ArchetypeState::NoHonor(_) => {
-            if !out.contains(&HexCoord::ORIGIN) {
-                out.push(HexCoord::ORIGIN);
-            }
+            out.push(HexCoord::ORIGIN);
         }
         ArchetypeState::Ferryman(f) => {
-            if !f.carrying && !out.contains(&f.passenger_coord) {
+            if !f.carrying {
                 out.push(f.passenger_coord);
             }
-            if !out.contains(&f.dest_coord) {
-                out.push(f.dest_coord);
-            }
+            out.push(f.dest_coord);
         }
         ArchetypeState::Ouroboros(ob) => {
-            for &g in &ob.gate_coords {
-                if !out.contains(&g) {
-                    out.push(g);
-                }
-            }
+            out.extend_from_slice(&ob.gate_coords);
         }
         ArchetypeState::DevilsArithmetic(_) | ArchetypeState::UsurpersWake(_) => {}
     }

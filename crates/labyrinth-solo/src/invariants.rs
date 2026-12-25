@@ -49,10 +49,10 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
     for &id in &state.crossroads_cards {
         record(id, "crossroads", &mut violations);
     }
-    for &id in &state.stripped_reserve {
+    for &id in state.stripped_reserve.iter() {
         record(id, "stripped_reserve", &mut violations);
     }
-    for &id in &state.unseen_reserve {
+    for &id in state.unseen_reserve.iter() {
         record(id, "unseen_reserve", &mut violations);
     }
 

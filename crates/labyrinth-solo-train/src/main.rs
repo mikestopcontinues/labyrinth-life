@@ -14,8 +14,8 @@ use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo_ai::{
     compute_solo_score, measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net,
-    play_solo_game, play_solo_game_with_net, summarize_results, SoloAgentConfig, SoloAgentTier,
-    SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
+    play_solo_game, play_solo_game_with_net, summarize_results, SoloAblationSignal,
+    SoloAgentConfig, SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -189,9 +189,10 @@ fn eval_tier_parallel(
                     SoloAgentTier::Greedy => 2,
                     SoloAgentTier::Ismcts32 => 3,
                     SoloAgentTier::Ismcts128 => 4,
-                    SoloAgentTier::Oracle384 => 5,
+                    SoloAgentTier::Oracle128 => 5,
                     SoloAgentTier::NeuralPolicy => 6,
                     SoloAgentTier::AlphaZero => 7,
+                    SoloAgentTier::AlphaZeroOracle => 8,
                 });
             play_solo_game(&seed, cfg.clone(), cards.clone(), agent, act_seed)
         })
@@ -481,7 +482,7 @@ async fn run_sweep(
             Some(eval_tier_parallel(
                 cfg,
                 &cards,
-                SoloAgentTier::Oracle384,
+                SoloAgentTier::Oracle128,
                 (games_per_tier / 2).max(16),
                 "p15",
             )?)
@@ -500,7 +501,7 @@ async fn run_sweep(
         }
 
         let best = exp.as_ref().unwrap_or(&clb);
-        let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), orc.as_ref(), None);
+        let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), orc.as_ref(), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
         println!(
@@ -535,7 +536,7 @@ async fn run_sweep(
     }
 
     // ---- Run paired 120-card CRN ablations & update `solo_ablations` + `MN` in `solo_scores` ----
-    let mut best_jsd_by_label: HashMap<String, f32> = HashMap::new();
+    let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
     for (ai, abl) in ablations.iter().enumerate() {
         let ct0 = Instant::now();
         store::upsert_config(&pool, &abl.ablated).await?;
@@ -555,7 +556,7 @@ async fn run_sweep(
                 &bundle.cfg,
                 &abl.ablated,
                 &cards,
-                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128),
                 24,
                 "p15-jsd",
             )
@@ -574,8 +575,15 @@ async fn run_sweep(
             )
             .await?;
 
-            let entry = best_jsd_by_label.entry(abl.base_label.clone()).or_insert(0.0);
-            *entry = entry.max(jsd);
+            signals_by_label
+                .entry(abl.base_label.clone())
+                .or_default()
+                .push(SoloAblationSignal {
+                    kind: abl.kind.clone(),
+                    win_delta,
+                    prog_delta,
+                    play_card_jsd: jsd,
+                });
 
             println!(
                 "  [ABL {:>2}/{}] {:<44} | dW={:>+5.1}pp | dP={:>+5.2} | JSD={:.3} | {:.1}s",
@@ -590,8 +598,8 @@ async fn run_sweep(
         }
     }
 
-    // Recompute `solo_scores` with measured `MN` (`ablate_jsd`) for every ablated config!
-    for (lbl, jsd) in best_jsd_by_label {
+    // Recompute `solo_scores` with measured mean `MN` across ALL ablations for every ablated config!
+    for (lbl, sigs) in signals_by_label {
         if let Some(b) = base_evals.get(&lbl) {
             let score = compute_solo_score(
                 &b.rnd,
@@ -599,7 +607,7 @@ async fn run_sweep(
                 &b.clb,
                 b.exp.as_ref(),
                 b.orc.as_ref(),
-                Some(jsd),
+                &sigs,
             );
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
         }
@@ -674,21 +682,30 @@ async fn run_eval_nn(
         abls.len()
     );
 
-    let eval_net_tier = |cfg: &SoloConfig, tier: SoloAgentTier, search_cfg: SoloGumbelConfig| -> Result<SoloEvalSummary> {
-        let results: Result<Vec<_>, String> = (0..games_per_tier)
-            .into_par_iter()
-            .map(|i| {
-                let seed = format!("p2:{i}");
-                let act_seed = 0x717C_C1B7_2722_0A95u64
-                    .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                    .wrapping_add(u64::from(search_cfg.sims as u32));
-                play_solo_game_with_net(&seed, cfg.clone(), cards.clone(), &net, search_cfg, act_seed)
-            })
-            .collect();
-        let results = results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
-        Ok(summarize_results(cfg, tier, &results))
-    };
+    let eval_net_tier =
+        |cfg: &SoloConfig, tier: SoloAgentTier, search_cfg: SoloGumbelConfig, n_games: u32| -> Result<SoloEvalSummary> {
+            let results: Result<Vec<_>, String> = (0..n_games)
+                .into_par_iter()
+                .map(|i| {
+                    let seed = format!("p2:{i}");
+                    let act_seed = 0x717C_C1B7_2722_0A95u64
+                        .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .wrapping_add(u64::from(search_cfg.sims as u32));
+                    play_solo_game_with_net(
+                        &seed,
+                        cfg.clone(),
+                        cards.clone(),
+                        &net,
+                        search_cfg,
+                        act_seed,
+                    )
+                })
+                .collect();
+            let results = results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
+            Ok(summarize_results(cfg, tier, &results))
+        };
 
+    let orc_games = (games_per_tier / 2).max(24).min(games_per_tier);
     let mut base_evals: HashMap<String, BaseEvalBundle> = HashMap::new();
     for (idx, cfg) in cfgs.iter().enumerate() {
         let ct0 = Instant::now();
@@ -696,26 +713,45 @@ async fn run_eval_nn(
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p2")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p2")?;
         let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p2")?;
-        let pol = eval_net_tier(cfg, SoloAgentTier::NeuralPolicy, SoloGumbelConfig::policy_only())?;
-        let az = eval_net_tier(cfg, SoloAgentTier::AlphaZero, SoloGumbelConfig::eval_az(az_sims))?;
+        let pol = eval_net_tier(
+            cfg,
+            SoloAgentTier::NeuralPolicy,
+            SoloGumbelConfig::policy_only(),
+            games_per_tier,
+        )?;
+        let az = eval_net_tier(
+            cfg,
+            SoloAgentTier::AlphaZero,
+            SoloGumbelConfig::eval_az(az_sims),
+            games_per_tier,
+        )?;
+        // Matched-budget perfect-information Oracle (`az_sims`, oracle=true) for true SF agency!
+        let az_orc = eval_net_tier(
+            cfg,
+            SoloAgentTier::AlphaZeroOracle,
+            SoloGumbelConfig::eval_az_oracle(az_sims),
+            orc_games,
+        )?;
 
         store::insert_eval(&pool, &run_id, &rnd).await?;
         store::insert_eval(&pool, &run_id, &grd).await?;
         store::insert_eval(&pool, &run_id, &clb).await?;
         store::insert_eval(&pool, &run_id, &pol).await?;
         store::insert_eval(&pool, &run_id, &az).await?;
+        store::insert_eval(&pool, &run_id, &az_orc).await?;
 
-        let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), None, None);
+        let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), Some(&az_orc), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
         println!(
-            "[{:>2}/{}] {:<40} | W(c32/pol/az)={:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            "[{:>2}/{}] {:<40} | W(c32/pol/az/orc)={:>3.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
             idx + 1,
             cfgs.len(),
             cfg.label,
             clb.win_rate * 100.0,
             pol.win_rate * 100.0,
             az.win_rate * 100.0,
+            az_orc.win_rate * 100.0,
             az.stall_rotary_rate * 100.0,
             az.charm_cmd_pick_rate * 100.0,
             az.avg_turns,
@@ -731,12 +767,12 @@ async fn run_eval_nn(
                 grd,
                 clb,
                 exp: Some(az),
-                orc: None,
+                orc: Some(az_orc),
             },
         );
     }
 
-    let mut best_jsd_by_label: HashMap<String, f32> = HashMap::new();
+    let mut signals_by_label: HashMap<String, Vec<SoloAblationSignal>> = HashMap::new();
     for (ai, abl) in abls.iter().enumerate() {
         let ct0 = Instant::now();
         store::upsert_config(&pool, &abl.ablated).await?;
@@ -744,6 +780,7 @@ async fn run_eval_nn(
             &abl.ablated,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(az_sims),
+            games_per_tier,
         )?;
         store::insert_eval(&pool, &run_id, &abl_eval).await?;
 
@@ -776,8 +813,15 @@ async fn run_eval_nn(
             )
             .await?;
 
-            let entry = best_jsd_by_label.entry(abl.base_label.clone()).or_insert(0.0);
-            *entry = entry.max(jsd);
+            signals_by_label
+                .entry(abl.base_label.clone())
+                .or_default()
+                .push(SoloAblationSignal {
+                    kind: abl.kind.clone(),
+                    win_delta,
+                    prog_delta,
+                    play_card_jsd: jsd,
+                });
 
             println!(
                 "  [NN-ABL {:>2}/{}] {:<44} | dW={:>+5.1}pp | dP={:>+5.2} | JSD={:.3} | {:.1}s",
@@ -792,9 +836,16 @@ async fn run_eval_nn(
         }
     }
 
-    for (lbl, jsd) in best_jsd_by_label {
+    for (lbl, sigs) in signals_by_label {
         if let Some(b) = base_evals.get(&lbl) {
-            let score = compute_solo_score(&b.rnd, &b.grd, &b.clb, b.exp.as_ref(), None, Some(jsd));
+            let score = compute_solo_score(
+                &b.rnd,
+                &b.grd,
+                &b.clb,
+                b.exp.as_ref(),
+                b.orc.as_ref(),
+                &sigs,
+            );
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
         }
     }
@@ -818,7 +869,7 @@ fn run_diagnose(
     let bytes = std::fs::read(model_path)?;
     let net = SoloFastNet::from_bytes(&bytes).map_err(|e| anyhow::anyhow!(e))?;
     if let Some(sdir) = shard_dir {
-        let samples = selfplay::load_solo_replay_shards(sdir, max_round, 50_000)?;
+        let samples = selfplay::load_solo_replay_shards(sdir, max_round, 500_000)?;
         let mut small_n = 0u32;
         let mut small_top1 = 0u32;
         let mut small_ce = 0.0f64;
