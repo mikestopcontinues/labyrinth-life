@@ -96,7 +96,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(56))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
     fn random_solo_games_preserve_120_card_conservation_and_invariants(

@@ -449,6 +449,7 @@ pub fn replace_active_goal(state: &mut SoloState, new_card_id: CardId) {
             if let Some(old) = uw.slots[s].replace(new_card_id) {
                 state.discard_pile.push(old);
             }
+            uw.pending_refill[s] = false;
         }
         ArchetypeState::Ferryman(f) => {
             if let Some(old) = f.goal.replace(new_card_id) {
@@ -1676,8 +1677,10 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
             }
             for idx in need_refill_slots {
                 if let Some(c) = draw_top(state) {
-                    if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
-                        uw.slots[idx] = Some(c);
+                    if let ArchetypeState::UsurpersWake(uw) = &mut state.mode
+                        && let Some(prev) = uw.slots[idx].replace(c)
+                    {
+                        state.discard_pile.push(prev);
                     }
                 } else {
                     deck_out = true;
