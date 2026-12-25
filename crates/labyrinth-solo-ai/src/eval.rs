@@ -19,6 +19,7 @@ pub struct SoloGameResult {
     pub progress_norm: f32,
     pub zero_exit_rate: f32,
     pub pure_rotary_rate: f32,
+    pub stall_rotary_rate: f32,
     pub unique_coord_ratio: f32,
     pub charm_cmd_offered: u32,
     pub charm_cmd_picked: u32,
@@ -44,6 +45,7 @@ pub struct SoloEvalSummary {
     pub avg_progress_norm: f32,
     pub zero_exit_rate: f32,
     pub pure_rotary_rate: f32,
+    pub stall_rotary_rate: f32,
     pub unique_coord_ratio: f32,
     pub charm_cmd_pick_rate: f32,
     pub charm_cmd_offer_rate: f32,
@@ -158,6 +160,11 @@ fn extract_game_result(
     } else {
         0.0
     };
+    let stall_rotary_rate = if state.telemetry.total_move_phases > 0 {
+        state.telemetry.stall_rotary_move_phases as f32 / state.telemetry.total_move_phases as f32
+    } else {
+        0.0
+    };
     let unique_coord_ratio = if state.telemetry.scoring_entries > 0 {
         state.telemetry.unique_scored_coords.len() as f32 / state.telemetry.scoring_entries as f32
     } else {
@@ -235,6 +242,7 @@ fn extract_game_result(
         progress_norm: is_progress_value(state),
         zero_exit_rate,
         pure_rotary_rate,
+        stall_rotary_rate,
         unique_coord_ratio,
         charm_cmd_offered: cc_off,
         charm_cmd_picked: cc_pick,
@@ -260,6 +268,7 @@ pub fn summarize_results(
     let mut prog_sum = 0.0f32;
     let mut zero_sum = 0.0f32;
     let mut rotary_sum = 0.0f32;
+    let mut stall_sum = 0.0f32;
     let mut uniq_sum = 0.0f32;
     let mut cc_off = 0u32;
     let mut cc_pick = 0u32;
@@ -284,6 +293,7 @@ pub fn summarize_results(
         prog_sum += r.progress_norm;
         zero_sum += r.zero_exit_rate;
         rotary_sum += r.pure_rotary_rate;
+        stall_sum += r.stall_rotary_rate;
         uniq_sum += r.unique_coord_ratio;
         cc_off += r.charm_cmd_offered;
         cc_pick += r.charm_cmd_picked;
@@ -309,13 +319,15 @@ pub fn summarize_results(
         .collect();
 
     let mut min_rate = 1.0f32;
+    let mut any_offered = false;
     for i in 0..16 {
         if power_offered[i] > 0 {
+            any_offered = true;
             let r = power_picked[i] as f32 / power_offered[i] as f32;
             min_rate = min_rate.min(r);
         }
     }
-    if min_rate == 1.0 && power_offered.iter().all(|&c| c == 0) {
+    if !any_offered {
         min_rate = 0.0;
     }
 
@@ -330,6 +342,7 @@ pub fn summarize_results(
         avg_progress_norm: prog_sum / n,
         zero_exit_rate: zero_sum / n,
         pure_rotary_rate: rotary_sum / n,
+        stall_rotary_rate: stall_sum / n,
         unique_coord_ratio: uniq_sum / n,
         charm_cmd_pick_rate: if cc_off > 0 {
             cc_pick as f32 / cc_off as f32
@@ -370,7 +383,7 @@ pub fn compute_policy_jsd(p: &[(SoloAction, f32)], q: &[(SoloAction, f32)]) -> f
     for a in keys {
         let pa = prob(p, a);
         let qa = prob(q, a);
-        let m = 0.5 * (pa + qa);
+        let m = f32::midpoint(pa, qa);
         if pa > 1e-8 && m > 1e-8 {
             jsd += 0.5 * pa * (pa / m).ln();
         }
@@ -381,13 +394,65 @@ pub fn compute_policy_jsd(p: &[(SoloAction, f32)], q: &[(SoloAction, f32)]) -> f
     jsd.max(0.0)
 }
 
-/// Phase-0/1 `SoloScore` in `[0, 100]` (`SK=25%, DR=20%, TN=20%, AE=15%, SF=10%, MN=10%`).
-/// Note: before Phase-2 neural `Pol`, `SK` uses `Rnd -> Grd -> Clb(32) -> Exp(128)`.
+/// Measures paired CRN root policy divergence (`JSD`) between `base` and `ablated` configs across
+/// `num_seeds` identical 120-card openings using `agent` (`Clb32` or `Exp128`).
+pub fn measure_paired_crn_policy_jsd(
+    base: &SoloConfig,
+    ablated: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    agent: SoloAgentConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    let mut jsd_sum = 0.0f32;
+    let mut samples = 0u32;
+    for i in 0..num_seeds {
+        let seed = format!("{seed_prefix}:{i}");
+        let mut s_base = create_solo_game(&seed, base.clone(), cards.clone())?;
+        let mut s_abl = create_solo_game(&seed, ablated.clone(), cards.clone())?;
+        let mut rng_b = SplitMix64::new(0x1337_u64.wrapping_add(u64::from(i) * 97));
+        let mut rng_a = SplitMix64::new(0x1337_u64.wrapping_add(u64::from(i) * 97));
+        // Advance 3 decision steps on shared prefix, sampling root JSD whenever both are non-trivial.
+        for _ in 0..6 {
+            if matches!(s_base.phase, SoloPhase::GameOver { .. })
+                || matches!(s_abl.phase, SoloPhase::GameOver { .. })
+            {
+                break;
+            }
+            let (act_b, dist_b, _, _) = choose_action_with_policy(&s_base, agent, &mut rng_b);
+            let (_, dist_a, _, _) = choose_action_with_policy(&s_abl, agent, &mut rng_a);
+            if dist_b.len() > 1 && dist_a.len() > 1 {
+                jsd_sum += compute_policy_jsd(&dist_b, &dist_a);
+                samples += 1;
+            }
+            // Step both identically along base action if legal in ablated to stay on paired states!
+            s_base = apply_action(&s_base, act_b)?;
+            if let Ok(na) = apply_action(&s_abl, act_b) {
+                s_abl = na;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(if samples > 0 {
+        jsd_sum / samples as f32
+    } else {
+        0.0
+    })
+}
+
+/// Phase-1.5 calibrated `SoloScore` in `[0, 100]` (`SK=25%, DR=20%, TN=20%, AE=15%, SF=10%, MN=10%`).
+/// Integrates Carbon High + Sims findings:
+/// - `AE` scores on `stall_rotary_rate` (`idle >= 2`, hinge above `8%`) + raw `pure_rotary_rate > 28%` guard.
+/// - `TN` applies a steep accessibility hinge when `W_clb32 < 18%`.
+/// - `SF` uses real `Orc384` solvability (penalizing both `< 45%` unsolvable and `W_orc - W_e128 > 35pp` luck gaps!).
+/// - `MN` uses paired CRN `ablate_jsd` + `win_rate_delta`.
 pub fn compute_solo_score(
     rnd: &SoloEvalSummary,
     grd: &SoloEvalSummary,
     clb: &SoloEvalSummary,
     exp: Option<&SoloEvalSummary>,
+    orc: Option<&SoloEvalSummary>,
     ablate_jsd: Option<f32>,
 ) -> SoloScoreBreakdown {
     let best = exp.unwrap_or(clb);
@@ -395,10 +460,11 @@ pub fn compute_solo_score(
     // SK (25%): skill progression gaps & low random win rate.
     let rnd_ok = (1.0 - (rnd.win_rate / 0.15).clamp(0.0, 1.0)) * 30.0;
     let grd_prog = ((grd.avg_progress_norm - rnd.avg_progress_norm) / 0.20).clamp(0.0, 1.0) * 25.0;
-    let clb_gap = ((clb.avg_progress_norm - grd.avg_progress_norm) / 0.15).clamp(0.0, 1.0) * 25.0
-        + ((clb.win_rate - grd.win_rate) / 0.20).clamp(0.0, 1.0) * 10.0;
+    let clb_gap = ((clb.avg_progress_norm - grd.avg_progress_norm) / 0.15).clamp(0.0, 1.0) * 20.0
+        + ((clb.win_rate - grd.win_rate) / 0.20).clamp(0.0, 1.0) * 15.0;
     let exp_gap = exp.map_or(10.0, |e| {
-        ((e.avg_progress_norm - clb.avg_progress_norm) / 0.10).clamp(0.0, 1.0) * 10.0
+        (((e.win_rate - clb.win_rate) / 0.15).clamp(0.0, 1.0) * 6.0)
+            + (((e.avg_progress_norm - clb.avg_progress_norm) / 0.10).clamp(0.0, 1.0) * 4.0)
     });
     let sk = (rnd_ok + grd_prog + clb_gap + exp_gap).clamp(0.0, 100.0);
 
@@ -413,39 +479,54 @@ pub fn compute_solo_score(
     let div_score = (best.min_power_pick_rate / 0.25).clamp(0.0, 1.0) * 20.0;
     let dr = (cc_score + q_score + div_score).clamp(0.0, 100.0);
 
-    // TN (20%): win-rate sweet spot [50%, 72%] (with smooth falloff), turns [12, 22], low walking-dead.
+    // TN (20%): win-rate sweet spot [45%, 75%], turns [12, 24], low walking-dead, + W_clb32 >= 18% gate.
     let w = best.win_rate;
     let w_score = if (0.45..=0.75).contains(&w) {
-        50.0
+        45.0
     } else {
-        (1.0 - ((w - 0.60).abs() - 0.15).max(0.0) / 0.45).clamp(0.0, 1.0) * 50.0
+        (1.0 - ((w - 0.60).abs() - 0.15).max(0.0) / 0.45).clamp(0.0, 1.0) * 45.0
     };
-    let turn_score = if (10.0..=24.0).contains(&best.avg_turns) {
+    let turn_score = if (11.0..=24.0).contains(&best.avg_turns) {
         25.0
     } else {
-        (1.0 - ((best.avg_turns - 17.0).abs() - 7.0).max(0.0) / 14.0).clamp(0.0, 1.0) * 25.0
+        (1.0 - ((best.avg_turns - 17.5).abs() - 6.5).max(0.0) / 14.0).clamp(0.0, 1.0) * 25.0
     };
-    let wd_score = (1.0 - best.walking_dead_frac).clamp(0.0, 1.0) * 25.0;
-    let tn = (w_score + turn_score + wd_score).clamp(0.0, 1.0 * 100.0);
+    let wd_score = (1.0 - best.walking_dead_frac).clamp(0.0, 1.0) * 15.0;
+    let club_access = (clb.win_rate / 0.18).clamp(0.0, 1.0) * 15.0;
+    let tn = (w_score + turn_score + wd_score + club_access).clamp(0.0, 100.0);
 
-    // AE (15%): unique scored coords >= 65%, true pure_rotary_rate <= 5%, no stalling.
-    let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 45.0;
-    let rotary_score = (1.0 - (best.pure_rotary_rate / 0.15).clamp(0.0, 1.0)) * 35.0;
-    let stall_score = (1.0 - (best.avg_max_no_progress / 8.0).clamp(0.0, 1.0)) * 20.0;
-    let ae = (uniq_score + rotary_score + stall_score).clamp(0.0, 100.0);
+    // AE (15%): unique scored coords >= 65%, true stall_rotary_rate <= 8%, raw pure_rotary hinge > 28%, no stalling.
+    let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 40.0;
+    let stall_rot_score = (1.0 - (best.stall_rotary_rate / 0.08).clamp(0.0, 1.0)) * 25.0;
+    let raw_rot_hinge =
+        (1.0 - ((best.pure_rotary_rate - 0.28).max(0.0) / 0.18).clamp(0.0, 1.0)) * 15.0;
+    let noprog_score = (1.0 - (best.avg_max_no_progress / 8.0).clamp(0.0, 1.0)) * 20.0;
+    let ae = (uniq_score + stall_rot_score + raw_rot_hinge + noprog_score).clamp(0.0, 100.0);
 
-    // SF (10%): Phase-0 proxy using best progress/solvability signal (Oracle runs in Phase 1).
-    let sf = (best.win_rate.max(best.avg_progress_norm) * 100.0).clamp(0.0, 100.0);
+    // SF (10%): real Orc384 solvability + blind-luck gap guard (`W_orc - W_e128 <= 35pp`).
+    let sf = if let Some(o) = orc {
+        let solv = ((o.win_rate - 0.45) / 0.45).clamp(0.0, 1.0) * 70.0;
+        let luck_gap = (o.win_rate - best.win_rate).max(0.0);
+        let agency = (1.0 - ((luck_gap - 0.35).max(0.0) / 0.30).clamp(0.0, 1.0)) * 30.0;
+        (solv + agency).clamp(0.0, 100.0)
+    } else {
+        (best.win_rate.max(best.avg_progress_norm) * 100.0).clamp(0.0, 100.0)
+    };
 
-    // MN (10%): JSD shift under ablation if available.
-    let mn = ablate_jsd.map_or(50.0, |j| (j / 0.12).clamp(0.0, 1.0) * 100.0);
+    // MN (10%): paired CRN JSD shift under ablation (target >= 0.08).
+    let mn = ablate_jsd.map_or(50.0, |j| (j / 0.10).clamp(0.0, 1.0) * 100.0);
 
     let total = 0.25 * sk + 0.20 * dr + 0.20 * tn + 0.15 * ae + 0.10 * sf + 0.10 * mn;
-    let pass_phase0 = best.avg_progress_norm > 0.25 && best.pure_rotary_rate <= 0.15 && rnd.win_rate <= 0.35;
-    let notes = if exp.is_none() {
-        "phase0: SK uses Rnd->Grd->Clb32 (neural Pol & Oracle384 pending Phase-1/2)".into()
+    let pass_phase0 = best.avg_progress_norm > 0.25
+        && best.stall_rotary_rate <= 0.08
+        && clb.win_rate >= 0.18
+        && rnd.win_rate <= 0.20;
+    let notes = if orc.is_some() && ablate_jsd.is_some() {
+        "phase1.5: calibrated SK+DR+TN+AE(stall_rotary)+SF(Orc384)+MN(CRN-JSD)".into()
+    } else if exp.is_some() {
+        "phase1: SK uses Rnd->Grd->Clb32->Exp128 (CRN ablation pending)".into()
     } else {
-        "phase1: SK uses Rnd->Grd->Clb32->Exp128 (neural Pol pending Phase-2)".into()
+        "phase0: SK uses Rnd->Grd->Clb32".into()
     };
 
     SoloScoreBreakdown {

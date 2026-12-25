@@ -121,60 +121,66 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
             if ob.circuit_complete {
                 1.0
             } else {
-                // Exact observable Gate-to-Gate connectivity via `card_exit_mask` BFS!
+                // Exact FIFO BFS 3-arc Gate-pair shortest-path sum (never saturates on a star tree
+                // and stays cleanly below 0.72 so `evaluate_state_lexicographic` never clamps at +0.65!).
                 let playmat = state.config.common.board.playmat_spec();
-                let mut connected_pairs = 0u8;
-                let mut total_reached = 0usize;
-                for (gi, &g_start) in ob.gate_coords.iter().enumerate() {
-                    let Some(gp) = state.board.get(&g_start) else {
-                        continue;
-                    };
-                    let mut visited: Vec<labyrinth_rules::types::HexCoord> = Vec::with_capacity(24);
-                    let mut stack: Vec<(labyrinth_rules::types::HexCoord, u8)> = Vec::with_capacity(24);
+                let bfs_dist = |src: labyrinth_rules::types::HexCoord,
+                                dst: labyrinth_rules::types::HexCoord,
+                                forbid: labyrinth_rules::types::HexCoord|
+                 -> Option<u8> {
+                    let sp = state.board.get(&src)?;
+                    let mut visited: Vec<labyrinth_rules::types::HexCoord> = Vec::with_capacity(40);
+                    let mut queue = std::collections::VecDeque::with_capacity(40);
+                    visited.push(src);
+                    let mut init_mask = 0u8;
                     for e in labyrinth_rules::hex::ALL_EDGES {
-                        let m = labyrinth_solo::card_exit_mask(gp, &state.cards, e);
-                        if m != 0 {
-                            stack.push((g_start, m));
-                        }
+                        init_mask |= labyrinth_solo::card_exit_mask(sp, &state.cards, e);
                     }
-                    visited.push(g_start);
-                    let mut seen_gates = 0u8;
-                    while let Some((curr, exit_mask)) = stack.pop() {
-                        if visited.len() > 28 {
-                            break;
+                    queue.push_back((src, init_mask, 0u8));
+                    while let Some((curr, exit_mask, d)) = queue.pop_front() {
+                        if d >= 10 {
+                            continue;
                         }
                         for we in labyrinth_rules::hex::ALL_EDGES {
                             if (exit_mask & (1u8 << we)) == 0 {
                                 continue;
                             }
-                            let (nc, ee) = labyrinth_rules::graph::resolve_outer_neighbor(
-                                curr, we, playmat,
-                            );
+                            let (nc, ee) =
+                                labyrinth_rules::graph::resolve_outer_neighbor(curr, we, playmat);
+                            if nc == forbid {
+                                continue;
+                            }
                             let Some(np) = state.board.get(&nc) else {
                                 continue;
                             };
+                            if nc == dst {
+                                return Some(d + 1);
+                            }
                             let nm = labyrinth_solo::card_exit_mask(np, &state.cards, ee);
-                            if nm == 0 {
-                                continue;
-                            }
-                            for (gj, &gt) in ob.gate_coords.iter().enumerate() {
-                                if gj > gi && nc == gt {
-                                    seen_gates |= 1u8 << gj;
-                                }
-                            }
-                            if !visited.contains(&nc) {
+                            if nm != 0 && !visited.contains(&nc) {
                                 visited.push(nc);
-                                stack.push((nc, nm));
+                                queue.push_back((nc, nm, d + 1));
                             }
                         }
                     }
-                    connected_pairs += seen_gates.count_ones() as u8;
-                    total_reached += visited.len().min(12);
+                    None
+                };
+                // Measure arc distance between each pair bypassing the 3rd Gate (forces real loop arcs!).
+                let pairs = [(0usize, 1usize, 2usize), (1, 2, 0), (2, 0, 1)];
+                let mut arc_score = 0.0f32;
+                for (a, b, c) in pairs {
+                    if let Some(d) = bfs_dist(ob.gate_coords[a], ob.gate_coords[b], ob.gate_coords[c]) {
+                        arc_score += (1.0 - (f32::from(d.saturating_sub(2)) / 10.0)).clamp(0.25, 1.0);
+                    }
                 }
-                let score = (f32::from(connected_pairs) / 3.0) * 0.65
-                    + (total_reached as f32 / 36.0) * 0.20
-                    + (state.telemetry.scoring_entries as f32 / 10.0).min(0.10);
-                score.clamp(0.0, 0.90)
+                let min_gate_d = ob
+                    .gate_coords
+                    .iter()
+                    .map(|&g| hex_distance(state.explorer.pos.coord, g))
+                    .min()
+                    .unwrap_or(3);
+                let exp_term = (1.0 - f32::from(min_gate_d) / 5.0).clamp(0.0, 1.0) * 0.14;
+                ((arc_score / 3.0) * 0.58 + exp_term).clamp(0.0, 0.72)
             }
         }
         _ => 0.0,
@@ -330,7 +336,7 @@ pub fn choose_action_with_policy(
             if legal.len() == 1 {
                 let a = legal[0];
                 let q = greedy_action_score(state, a);
-                return (a, vec![(a, 1.0)], 0.0, (0.5 * (q + 1.0)).clamp(0.0, 1.0));
+                return (a, vec![(a, 1.0)], 0.0, f32::midpoint(q, 1.0).clamp(0.0, 1.0));
             }
             let mut scored: Vec<(SoloAction, f32)> = legal
                 .into_iter()
@@ -342,7 +348,7 @@ pub fn choose_action_with_policy(
             let q_2nd = scored[1].1;
             let q_gap = (q_best - q_2nd).max(0.0);
             let dist = vec![(best_a, 1.0)];
-            (best_a, dist, q_gap, (0.5 * (q_best + 1.0)).clamp(0.0, 1.0))
+            (best_a, dist, q_gap, f32::midpoint(q_best, 1.0).clamp(0.0, 1.0))
         }
         SoloAgentTier::Ismcts32 | SoloAgentTier::Ismcts128 | SoloAgentTier::Oracle384 => {
             let (sims, rollout_cap, oracle) = match cfg.tier {
@@ -374,7 +380,7 @@ fn run_so_ismcts(
     if root_legal.len() == 1 {
         let a = root_legal[0];
         let q = evaluate_state_lexicographic(root_state);
-        return (a, vec![(a, 1.0)], 0.0, (0.5 * (q + 1.0)).clamp(0.0, 1.0));
+        return (a, vec![(a, 1.0)], 0.0, f32::midpoint(q, 1.0).clamp(0.0, 1.0));
     }
 
     let mut arena: Vec<IsmctsNode> = Vec::with_capacity(sims + 1);
@@ -513,7 +519,7 @@ fn run_so_ismcts(
     let q_best = ranked[0].2;
     let q_2nd = ranked[1].2;
     let q_gap = (q_best - q_2nd).max(0.0);
-    let p_win = (0.5 * (q_best + 1.0)).clamp(0.0, 1.0);
+    let p_win = f32::midpoint(q_best, 1.0).clamp(0.0, 1.0);
     let dist = ranked
         .into_iter()
         .filter(|x| x.1 > 0)

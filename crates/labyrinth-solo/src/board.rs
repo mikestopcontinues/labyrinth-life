@@ -443,6 +443,7 @@ pub fn internal_can_reach_exact(
 /// most `max_cards` distinct hex cards, and respecting `allow_single_non_gate_revisit`.
 ///
 /// Uses precomputed intra-card exit masks + Steiner distance lower-bound pruning + hard node cap.
+#[allow(clippy::items_after_statements)]
 pub fn verify_ouroboros_circuit(
     board: &BoardMap,
     cards: &[CardDef],
@@ -717,12 +718,10 @@ pub fn choose_hunter_branch(
     let c1 = neighbor_coord(options[1].next.pos.coord, options[1].next.pos.world_edge);
     let d0 = hex_distance(c0, explorer_coord);
     let d1 = hex_distance(c1, explorer_coord);
-    if d0 < d1 {
-        options[0].branch
-    } else if d1 < d0 {
-        options[1].branch
-    } else {
-        Portal::Cw
+    match d0.cmp(&d1) {
+        std::cmp::Ordering::Less => options[0].branch,
+        std::cmp::Ordering::Greater => options[1].branch,
+        std::cmp::Ordering::Equal => Portal::Cw,
     }
 }
 
@@ -767,7 +766,7 @@ pub fn find_hunter_relocation(
     let score_key = |c: HexCoord, goal_match: bool| -> (u8, i16, i16, i16) {
         let d = hex_distance(c, explorer_coord);
         let d_key = if farthest { -d } else { d };
-        let g_key = if !farthest && goal_match { 0 } else { 1 };
+        let g_key = u8::from(farthest || !goal_match);
         (g_key, d_key, c.q, c.r)
     };
 

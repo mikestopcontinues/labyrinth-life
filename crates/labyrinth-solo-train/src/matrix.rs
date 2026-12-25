@@ -574,3 +574,217 @@ pub fn build_phase1_matrix() -> Vec<SoloConfig> {
 
     cfgs
 }
+
+/// Paired CRN ablation specification: `(base_config, ablated_config, ablation_kind)`.
+pub struct AblationPair {
+    pub base_label: String,
+    pub ablated: SoloConfig,
+    pub kind: String,
+}
+
+/// Builds the focused Phase-1.5 verification matrix (`26` configs + `10` paired 120-card CRN
+/// ablations) incorporating every Carbon High & Sims 1P BGG calibration finding:
+/// - **Usurper's Wake:** `base`, `sanc-freeze`, `rival-cycle`, `cap-1`
+/// - **The Other You:** `p1-q3-e2-l4-d42` (5-step Command + flip Charm), `p1-alt-q3-e2-l4-d42`, `tether-3`
+/// - **Shadow Hunt:** `p15-loud-1hex-t12-e2-d36` (Sims synthesis!), `p15-loud-1hex-t12-e2-d40`,
+///   `p15-wallhalf-t12-e2-d36`, `p1-wallhalf-t12-e2-d42`, `p1-4-6-t12-e2-d42` (wired `command_moved_hunter`)
+/// - **Devil's Arithmetic (Restless Fix!):** `p15-restless-345-d26`, `p15-restless-345-d24`,
+///   `p15-restless-444-d26`, `p15-restless-instant-d26`, `p15-restless-contradiction-d30`
+/// - **No Honor Among Thieves:** `p1-abyssal-b8-e3-l3-d40`, `p1-bank7-e3-l3-d36`,
+///   `p15-bank7-peek2-e3-l3-d36` (Carbon High agency variant)
+/// - **The Ferryman:** `quota-3`, `p15-pm9-quota3`
+/// - **Ouroboros-Hex (Lab Verification):** `r2-max-16`, `allow-revisit-no-filter`
+pub fn build_phase15_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let p1 = build_phase1_matrix();
+    let find_p1 = |lbl: &str| -> Option<SoloConfig> { p1.iter().find(|c| c.label == lbl).cloned() };
+
+    let mut cfgs: Vec<SoloConfig> = Vec::with_capacity(32);
+
+    // 1. Usurper's Wake
+    for lbl in [
+        "usurpers-wake/base",
+        "usurpers-wake/sanc-freeze",
+        "usurpers-wake/rival-cycle",
+        "usurpers-wake/cap-1",
+    ] {
+        if let Some(c) = find_p1(lbl) {
+            cfgs.push(c);
+        }
+    }
+
+    // 2. The Other You
+    for lbl in [
+        "other-you/p1-q3-e2-l4-d42",
+        "other-you/p1-alt-q3-e2-l4-d42",
+        "other-you/p1-q3-e2-l4-tether3",
+    ] {
+        if let Some(c) = find_p1(lbl) {
+            cfgs.push(c);
+        }
+    }
+
+    // 3. Shadow Hunt (including new Loud-Triggered 1-Hex Stalker!)
+    for (label, motion, deck) in [
+        ("shadow-hunt/p15-loud-1hex-t12-e2-d36", HunterMotion::LoudTriggeredOneHex, 36),
+        ("shadow-hunt/p15-loud-1hex-t12-e2-d40", HunterMotion::LoudTriggeredOneHex, 40),
+        ("shadow-hunt/p15-wallhalf-t12-e2-d36", HunterMotion::WallPhaseHalfPerTurn, 36),
+    ] {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = label.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_motion,
+            target_points,
+            goal_entries_to_bank,
+            ..
+        } = &mut c.archetype
+        {
+            *hunter_motion = motion;
+            *target_points = 12;
+            *goal_entries_to_bank = 2;
+        }
+        cfgs.push(c);
+    }
+    for lbl in ["shadow-hunt/p1-wallhalf-t12-e2-d42", "shadow-hunt/p1-4-6-t12-e2-d42"] {
+        if let Some(c) = find_p1(lbl) {
+            cfgs.push(c);
+        }
+    }
+
+    // 4. Devil's Arithmetic (Restless Labyrinth cure for 40-44% waiting-room stall!)
+    for (label, sub, split, overpay, deck) in [
+        ("devils-arith/p15-restless-345-d26", ArithmeticSubMode::ExactTribute, [3, 4, 5], OverpayPenalty::OneLife, 26),
+        ("devils-arith/p15-restless-345-d24", ArithmeticSubMode::ExactTribute, [3, 4, 5], OverpayPenalty::OneLife, 24),
+        ("devils-arith/p15-restless-444-d26", ArithmeticSubMode::ExactTribute, [4, 4, 4], OverpayPenalty::OneLife, 26),
+        ("devils-arith/p15-restless-instant-d26", ArithmeticSubMode::ExactTribute, [3, 4, 5], OverpayPenalty::InstantLoss, 26),
+        ("devils-arith/p15-restless-contradiction-d30", ArithmeticSubMode::ContradictionRotate, [3, 4, 5], OverpayPenalty::OneLife, 30),
+    ] {
+        let mut c = SoloConfig::devils_arithmetic_baseline();
+        c.label = label.into();
+        c.common.restless_labyrinth = true;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::DevilsArithmetic {
+            sub_mode,
+            tribute_split,
+            overpay_penalty,
+            ..
+        } = &mut c.archetype
+        {
+            *sub_mode = sub;
+            *tribute_split = split;
+            *overpay_penalty = overpay;
+        }
+        cfgs.push(c);
+    }
+
+    // 5. No Honor Among Thieves
+    for lbl in ["no-honor/p1-abyssal-b8-e3-l3-d40", "no-honor/p1-bank7-e3-l3-d36"] {
+        if let Some(c) = find_p1(lbl) {
+            cfgs.push(c);
+        }
+    }
+    if let Some(mut c) = find_p1("no-honor/p1-bank7-e3-l3-d36") {
+        c.label = "no-honor/p15-bank7-peek2-e3-l3-d36".into();
+        if let SoloArchetypeConfig::NoHonorAmongThieves { casing_bonus, .. } = &mut c.archetype {
+            *casing_bonus = CasingBonus::PeekTop2Reorder;
+        }
+        cfgs.push(c);
+    }
+
+    // 6. The Ferryman
+    if let Some(c) = find_p1("ferryman/quota-3") {
+        cfgs.push(c);
+    }
+    if let Some(mut c) = find_p1("ferryman/quota-3") {
+        c.label = "ferryman/p15-pm9-quota3".into();
+        c.common.board = BoardGeometry::PlaymatR3Pm9;
+        cfgs.push(c);
+    }
+
+    // 7. Ouroboros-Hex (Lab Verification with 3-arc Gate BFS + Gate FreeRotate!)
+    for lbl in ["ouroboros/r2-max-16", "ouroboros/allow-revisit-no-filter"] {
+        if let Some(c) = find_p1(lbl) {
+            cfgs.push(c);
+        }
+    }
+
+    // ---- Unconfounded 120-card Paired CRN Ablations (exact same 120-card shuffle!) ----
+    let mut ablations = Vec::with_capacity(14);
+    let add_dead_cc = |cfgs: &[SoloConfig], ablations: &mut Vec<AblationPair>, base_lbl: &str| {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == base_lbl).cloned() {
+            c.label = format!("{base_lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: base_lbl.into(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
+    };
+
+    for lbl in [
+        "usurpers-wake/base",
+        "other-you/p1-q3-e2-l4-d42",
+        "other-you/p1-alt-q3-e2-l4-d42",
+        "shadow-hunt/p15-loud-1hex-t12-e2-d36",
+        "shadow-hunt/p1-wallhalf-t12-e2-d42",
+        "devils-arith/p15-restless-345-d26",
+        "no-honor/p1-abyssal-b8-e3-l3-d40",
+        "no-honor/p1-bank7-e3-l3-d36",
+        "ferryman/quota-3",
+        "ouroboros/r2-max-16",
+    ] {
+        add_dead_cc(&cfgs, &mut ablations, lbl);
+    }
+
+    // Signature-mechanic ablations (same 120-card shuffle!).
+    if let Some(mut c) = cfgs.iter().find(|x| x.label == "usurpers-wake/base").cloned() {
+        c.label = "usurpers-wake/base#no-erosion".into();
+        c.is_control = true;
+        c.common.erosion = ErosionRule::None;
+        ablations.push(AblationPair {
+            base_label: "usurpers-wake/base".into(),
+            ablated: c,
+            kind: "no-wake-collapse".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "devils-arith/p15-restless-345-d26")
+        .cloned()
+    {
+        c.label = "devils-arith/p15-restless-345-d26#no-restless".into();
+        c.is_control = true;
+        c.common.restless_labyrinth = false;
+        ablations.push(AblationPair {
+            base_label: "devils-arith/p15-restless-345-d26".into(),
+            ablated: c,
+            kind: "no-restless-labyrinth".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "other-you/p1-q3-e2-l4-d42")
+        .cloned()
+    {
+        c.label = "other-you/p1-q3-e2-l4-d42#no-tether-sync".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            ..
+        } = &mut c.archetype
+        {
+            *tether_radius = None;
+            *max_sync_gap = None;
+        }
+        ablations.push(AblationPair {
+            base_label: "other-you/p1-q3-e2-l4-d42".into(),
+            ablated: c,
+            kind: "no-tether-sync".into(),
+        });
+    }
+
+    (cfgs, ablations)
+}

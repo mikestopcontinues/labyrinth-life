@@ -13,8 +13,8 @@ pub use encoder::{
     MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
 };
 pub use eval::{
-    compute_policy_jsd, compute_solo_score, play_solo_game, summarize_results, SoloEvalSummary,
-    SoloGameResult, SoloScoreBreakdown,
+    compute_policy_jsd, compute_solo_score, measure_paired_crn_policy_jsd, play_solo_game,
+    summarize_results, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
 };
 
 #[cfg(test)]
@@ -69,8 +69,22 @@ mod tests {
         let e2 = encode_solo_state_features(&s2);
         assert_eq!(e1, e2, "encoder leaked hidden draw_pile order!");
         assert_eq!(encode_solo_rule_features(&cfg).len(), RULE_DIM);
+        // Verify upgraded local 7-hex neighborhood [208..348] and 5-step lookahead [348..384] are populated!
+        assert!(
+            e1[208..348].iter().any(|&v| v.abs() > 0.0),
+            "local 7-hex neighborhood features must be populated"
+        );
+        assert!(
+            e1[348..364].iter().any(|&v| v.abs() > 0.0),
+            "5-step lookahead features must be populated"
+        );
         let legal = labyrinth_solo::get_legal_actions(&s1, 4);
-        assert_eq!(encode_solo_action_features(&s1, legal[0]).len(), ACTION_DIM);
+        let a_feat = encode_solo_action_features(&s1, legal[0]);
+        assert_eq!(a_feat.len(), ACTION_DIM);
+        assert!(
+            a_feat[80..112].iter().any(|&v| v.abs() > 0.0),
+            "BoardOverlay2 action outlook features must be populated"
+        );
         let _ = &mut s1;
     }
 }

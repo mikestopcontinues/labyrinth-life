@@ -288,6 +288,23 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                     ..
                 }
             );
+            // Allow rotating Gates ±60° directly as well as uninhabited non-Gate cards!
+            for gc in gates {
+                if gc == state.explorer.pos.coord {
+                    continue;
+                }
+                if let Some(placed) = state.board.get(&gc) {
+                    for &delta in &[1u8, 5u8] {
+                        out.push(SoloAction::OuroborosFreeRotate {
+                            coord: placed.coord,
+                            rotation: (placed.rotation + delta) % 6,
+                        });
+                        if out.len() >= cap {
+                            return out;
+                        }
+                    }
+                }
+            }
             for placed in state.board.values() {
                 if protected.contains(&placed.coord) || gates.contains(&placed.coord) {
                     continue;
@@ -332,8 +349,10 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
     if (state.turn_chain_powers_mask & p.bit()) != 0 || (visited_meta & p.bit()) != 0 {
         return false;
     }
-    if state.config.common.charm_command == CharmCommandTreatment::StripDeck91
-        && matches!(p, Power::Charm | Power::Command)
+    if matches!(
+        state.config.common.charm_command,
+        CharmCommandTreatment::StripDeck91 | CharmCommandTreatment::DeadCharmCommand
+    ) && matches!(p, Power::Charm | Power::Command)
     {
         return false;
     }
@@ -1015,6 +1034,7 @@ pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, S
         // ---- Power Resolutions ----
         power_act @ (SoloAction::PowerCuriosity { .. }
         | SoloAction::PowerCharmPawn { .. }
+        | SoloAction::PowerCharmHunterDir { .. }
         | SoloAction::PowerCharmSwapTributes { .. }
         | SoloAction::PowerCharmRotateContracts { .. }
         | SoloAction::PowerCharmConcealPower { .. }
@@ -1078,6 +1098,14 @@ fn apply_power_resolution(
         SoloAction::PowerCharmPawn { target, facing } => {
             let exp = get_actor_explorer_mut(state, target);
             exp.facing = facing;
+            advance_after_power(state, is_greed_bonus);
+        }
+        SoloAction::PowerCharmHunterDir { hunter_idx, edge } => {
+            if let ArchetypeState::ShadowHunt(sh) = &mut state.mode
+                && let Some(h) = sh.hunters.get_mut(hunter_idx as usize)
+            {
+                h.mislead_edge = Some(edge % 6);
+            }
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCharmSwapTributes { slot_a, slot_b } => {
@@ -1157,16 +1185,30 @@ fn apply_power_resolution(
             };
         }
         SoloAction::PowerCommandPawn { target } => {
-            let steps = if matches!(state.mode, ArchetypeState::OtherYou(_)) {
-                3
-            } else {
-                5
+            let (steps, ignore_hazards) = match &state.config.archetype {
+                SoloArchetypeConfig::TheOtherYou { cadence, .. } => match cadence {
+                    crate::config::DualCadence::Both5 => (5u8, true),
+                    crate::config::DualCadence::Both4 | crate::config::DualCadence::Alternate => {
+                        (3u8, true)
+                    }
+                },
+                SoloArchetypeConfig::ShadowHunt { .. } => {
+                    if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                        sh.command_moved_hunter = true;
+                    }
+                    (5u8, false)
+                }
+                SoloArchetypeConfig::DevilsArithmetic { .. }
+                | SoloArchetypeConfig::NoHonorAmongThieves { .. }
+                | SoloArchetypeConfig::UsurpersWake { .. }
+                | SoloArchetypeConfig::TheFerryman { .. }
+                | SoloArchetypeConfig::OuroborosHex { .. } => (5u8, false),
             };
             state.phase = SoloPhase::Move {
                 actor: target,
                 steps_remaining: steps,
                 kind: MoveKind::Command {
-                    ignore_hazards: false,
+                    ignore_hazards,
                     split_pivot_available: false,
                 },
                 after: AfterSoloMove::FinishPower {
@@ -1667,7 +1709,10 @@ fn apply_single_step_dest(
                 }
             }
             SoloActor::Hunter(_) => {
-                if !occupied_or_pinned_coords(state).contains(&prev_coord) {
+                // Player-commanded Hunter movement does NOT devour player's board!
+                if !matches!(kind, MoveKind::Command { .. })
+                    && !occupied_or_pinned_coords(state).contains(&prev_coord)
+                {
                     let sanc = state.is_sanctuary_active()
                         && hex_distance(prev_coord, state.explorer.pos.coord) <= 1;
                     if !sanc && discard_hex_with_stack(state, prev_coord) {
@@ -1743,6 +1788,7 @@ fn finish_move(
                 };
                 // Only penalize on 2+ consecutive pure-rotary moves (avoids punishing 6/8-step crossings!).
                 if idle >= 2 {
+                    state.telemetry.stall_rotary_move_phases += 1;
                     match actor {
                         SoloActor::Primary => state.primary_idle_turns = 0,
                         SoloActor::Partner => state.partner_idle_turns = 0,

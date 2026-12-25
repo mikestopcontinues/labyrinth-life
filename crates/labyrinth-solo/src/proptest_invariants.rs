@@ -35,9 +35,9 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
             Just(BoardGeometry::ArenaR2),
             Just(BoardGeometry::PlaymatR3Pm9),
         ],
-        prop_oneof![Just(false), Just(true)],
+        prop_oneof![Just(0u8), Just(1u8), Just(2u8)],
     )
-        .prop_map(|(arch_idx, erosion, defense, board, strip91)| {
+        .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl)| {
             let mut cfg = match arch_idx {
                 0 => SoloConfig::other_you_baseline(),
                 1 => SoloConfig::shadow_hunt_baseline(),
@@ -49,8 +49,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         ..
                     } = &mut c.archetype
                     {
-                        *hunter_count = 2;
-                        *hunter_motion = HunterMotion::WallPhaseHalfPerTurn;
+                        *hunter_count = 1;
+                        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
                     }
                     c
                 }
@@ -88,8 +88,10 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
             cfg.common.erosion = erosion;
             cfg.common.defense_slot = defense;
             cfg.common.board = board;
-            if strip91 {
+            if cc_ctrl == 1 {
                 cfg.common.charm_command = CharmCommandTreatment::StripDeck91;
+            } else if cc_ctrl == 2 {
+                cfg.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
             }
             cfg
         })
@@ -149,17 +151,17 @@ fn ouroboros_r2_r2mid_r3_preserve_invariants_and_validate_triangle_inequality() 
             *max_circuit_cards = max_c;
         }
         let mut state = create_solo_game("ouro-test", cfg, deck.clone()).expect("create ouroboros");
-        assert!(assert_solo_invariants(&state).is_empty());
+        assert_eq!(assert_solo_invariants(&state), [] as [String; 0]);
         let mut rng = SplitMix64::new(42);
         for _ in 0..300 {
             if matches!(state.phase, SoloPhase::GameOver { .. }) {
                 break;
             }
             let legal = get_all_legal_actions(&state);
-            assert!(!legal.is_empty());
+            assert_ne!(legal.len(), 0);
             let act = legal[rng.gen_range_usize(legal.len())];
             state = apply_action(&state, act).expect("step");
-            assert!(assert_solo_invariants(&state).is_empty());
+            assert_eq!(assert_solo_invariants(&state), [] as [String; 0]);
         }
     }
 
@@ -258,4 +260,22 @@ fn ouroboros_rejects_disconnected_two_track_false_closure() {
     assert!(!internal_can_reach_exact(&tiles, 3, 0, Portal::Outer, Facing::In));
     assert!(internal_can_reach_exact(&tiles, 0, 1, Portal::Outer, Facing::Out));
     assert!(!internal_can_reach_exact(&tiles, 3, 1, Portal::Outer, Facing::Out));
+}
+
+#[test]
+fn dead_charm_command_preserves_exact_120_card_crn_shuffle() {
+    let deck = shared_deck();
+    let base = SoloConfig::usurpers_wake_baseline();
+    let mut ctrl = base.clone();
+    ctrl.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+
+    let s_base = create_solo_game("crn-pair-42", base, deck.clone()).expect("base");
+    let s_ctrl = create_solo_game("crn-pair-42", ctrl, deck).expect("ctrl");
+
+    assert_eq!(s_base.hand, s_ctrl.hand);
+    assert_eq!(s_base.draw_pile, s_ctrl.draw_pile);
+    assert_eq!(s_base.unseen_reserve, s_ctrl.unseen_reserve);
+    assert_eq!(s_base.board, s_ctrl.board);
+    assert_eq!(s_ctrl.stripped_reserve.len(), 0);
+    assert_eq!(assert_solo_invariants(&s_ctrl), [] as [String; 0]);
 }

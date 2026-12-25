@@ -61,6 +61,7 @@ async fn init_schema(pool: &SqlitePool) -> Result<()> {
             avg_progress_norm REAL NOT NULL,
             zero_exit_rate REAL NOT NULL,
             pure_rotary_rate REAL NOT NULL,
+            stall_rotary_rate REAL NOT NULL,
             unique_coord_ratio REAL NOT NULL,
             charm_cmd_pick_rate REAL NOT NULL,
             charm_cmd_offer_rate REAL NOT NULL,
@@ -163,16 +164,16 @@ pub async fn insert_eval(pool: &SqlitePool, run_id: &str, s: &SoloEvalSummary) -
     sqlx::query(
         "INSERT OR REPLACE INTO solo_evaluations (
             eval_id, run_id, config_id, agent_tier, num_games, win_rate, avg_turns,
-            avg_progress_norm, zero_exit_rate, pure_rotary_rate, unique_coord_ratio, charm_cmd_pick_rate,
+            avg_progress_norm, zero_exit_rate, pure_rotary_rate, stall_rotary_rate, unique_coord_ratio, charm_cmd_pick_rate,
             charm_cmd_offer_rate, sanctuary_use_rate, clutch_rate, walking_dead_frac,
             avg_q_gap, avg_max_no_progress, min_power_pick_rate,
             defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-            ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16,
-            ?17, ?18, ?19,
-            ?20, ?21, ?22, ?23
+            ?8, ?9, ?10, ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20,
+            ?21, ?22, ?23, ?24
         )",
     )
     .bind(eval_id)
@@ -185,6 +186,7 @@ pub async fn insert_eval(pool: &SqlitePool, run_id: &str, s: &SoloEvalSummary) -
     .bind(f64::from(s.avg_progress_norm))
     .bind(f64::from(s.zero_exit_rate))
     .bind(f64::from(s.pure_rotary_rate))
+    .bind(f64::from(s.stall_rotary_rate))
     .bind(f64::from(s.unique_coord_ratio))
     .bind(f64::from(s.charm_cmd_pick_rate))
     .bind(f64::from(s.charm_cmd_offer_rate))
@@ -225,6 +227,38 @@ pub async fn insert_score(
     .bind(f64::from(sc.mn))
     .bind(i64::from(sc.pass_phase0))
     .bind(&sc.notes)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Persists a paired CRN ablation comparison into `solo_ablations`.
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_ablation(
+    pool: &SqlitePool,
+    run_id: &str,
+    base_config_id: &str,
+    ablation_config_id: &str,
+    ablation_kind: &str,
+    win_rate_delta: f32,
+    progress_delta: f32,
+    policy_jsd: f32,
+    num_seeds: u32,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO solo_ablations (
+            run_id, base_config_id, ablation_config_id, ablation_kind,
+            win_rate_delta, progress_delta, policy_jsd, num_seeds
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(run_id)
+    .bind(base_config_id)
+    .bind(ablation_config_id)
+    .bind(ablation_kind)
+    .bind(f64::from(win_rate_delta))
+    .bind(f64::from(progress_delta))
+    .bind(f64::from(policy_jsd))
+    .bind(i64::from(num_seeds))
     .execute(pool)
     .await?;
     Ok(())

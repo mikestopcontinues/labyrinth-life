@@ -5,7 +5,7 @@ use labyrinth_rules::types::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Pure-Rust wasm32-safe SplitMix64 PRNG (zero `rand`/`getrandom` dependency).
+/// Pure-Rust wasm32-safe `SplitMix64` PRNG (zero `rand`/`getrandom` dependency).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitMix64 {
     state: u64,
@@ -208,6 +208,12 @@ pub enum SoloAction {
         target: SoloActor,
         facing: Facing,
     },
+    /// For 1-hex stalker Hunters (`WallPhaseHalfPerTurn` / `LoudTriggeredOneHex`): redirects the
+    /// Hunter's next 1-hex slide toward the occupied neighbor across `edge` (`CHARM: reorient other`).
+    PowerCharmHunterDir {
+        hunter_idx: u8,
+        edge: EdgeIdx,
+    },
     PowerCharmSwapTributes {
         slot_a: u8,
         slot_b: u8,
@@ -319,6 +325,8 @@ pub struct HunterPawn {
     pub triggered_devour: bool,
     pub moved_last_turn: bool,
     pub idle_turns: u8,
+    /// Optional Charm-steered world edge (`0..6`) overriding the Hunter's next 1-hex slide.
+    pub mislead_edge: Option<EdgeIdx>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,8 +431,10 @@ pub struct SoloTelemetry {
     pub total_steps: u32,
     pub total_move_phases: u32,
     pub zero_exit_move_phases: u32,
-    /// True Engine Law #2 rotary stall: ended on `start_coord` without entering any neighbor OR hitting a hazard.
+    /// Single-turn in-hex move without entering a neighbor or hitting a hazard (incl. 6/8-step transits).
     pub pure_rotary_move_phases: u32,
+    /// True Engine Law #2 rotary stall: 2+ consecutive turns staying inside `start_coord` without hazard.
+    pub stall_rotary_move_phases: u32,
     pub dead_ends: u32,
     pub voids: u32,
     pub scoring_entries: u32,

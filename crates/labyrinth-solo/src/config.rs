@@ -8,6 +8,9 @@ pub enum CharmCommandTreatment {
     VerbatimPawn,
     ModeVerb,
     CursedSelf,
+    /// Unconfounded 120-card CRN control: keeps all 120 cards in the deck (identical shuffle!)
+    /// while disabling `Charm` and `Command` power activation in `is_power_live`.
+    DeadCharmCommand,
     StripDeck91,
 }
 
@@ -133,6 +136,9 @@ pub enum HunterMotion {
     PathFollow { quiet_steps: u8, surge_steps: u8 },
     /// Moves 1 occupied hex toward Explorer every 2nd turn (0.5 hex/turn, Law #1).
     WallPhaseHalfPerTurn,
+    /// Sims + Carbon High synthesis: slides 1 occupied hex toward Explorer whenever the player's
+    /// turn is Loud (`turn_score_gained >= 1 || turn_loud`), eliminating even/odd turn memory.
+    LoudTriggeredOneHex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -387,7 +393,7 @@ impl SoloConfig {
                 contradiction_target,
                 ..
             } => {
-                if tribute_split.iter().any(|&v| v == 0) || *lives == 0 || *contradiction_target == 0 {
+                if tribute_split.contains(&0) || *lives == 0 || *contradiction_target == 0 {
                     return Err("DevilsArithmetic tribute counts, lives, and target must be >= 1".into());
                 }
             }
@@ -406,7 +412,7 @@ impl SoloConfig {
                 net_target,
                 ..
             } => {
-                if !matches!(market_width, 2 | 3 | 4) {
+                if !matches!(market_width, 2..=4) {
                     return Err(format!("market_width must be 2..=4, got {market_width}"));
                 }
                 if *net_target <= 0 {

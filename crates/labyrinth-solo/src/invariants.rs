@@ -92,6 +92,11 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                 if !is_valid_tile_pos(&state.board, &state.cards, h.pos.pos) {
                     violations.push(format!("hunter {i} on invalid pos {:?}", h.pos.pos));
                 }
+                if let Some(m) = h.mislead_edge
+                    && m >= 6
+                {
+                    violations.push(format!("hunter {i} invalid mislead_edge {m}"));
+                }
             }
             if sh.points < 0 {
                 violations.push(format!("shadow_hunt negative points {}", sh.points));

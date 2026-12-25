@@ -1,8 +1,16 @@
-use labyrinth_rules::types::Power;
-use labyrinth_solo::config::{
-    BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot, ErosionRule,
-    SoloArchetypeConfig, SoloConfig,
+use labyrinth_deck::TileType;
+use labyrinth_rules::graph::{
+    card_outer_portal_mask, rotate_portal_mask, step_explorer_with_overlay2, BoardOverlay2,
+    BoardOverlayEntry, StepOutcome,
 };
+use labyrinth_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
+use labyrinth_rules::types::{ExplorerState, HexCoord, Power};
+use labyrinth_solo::config::{
+    ArithmeticSubMode, BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot,
+    ErosionRule, ExtractionZone, GateRing, HeistSubMode, HunterMotion, SoloArchetypeConfig,
+    SoloConfig,
+};
+use labyrinth_solo::modes::objective_anchors;
 use labyrinth_solo::types::{ArchetypeState, SoloAction, SoloPhase, SoloState};
 
 /// Fixed tensor dimensions matching 2P–6P `labyrinth-ai` / Metal GPU `FastNet`.
@@ -26,54 +34,47 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
     };
     out[arch_idx] = 1.0;
 
-    // [8..12]: Charm/Command treatment
+    // [8..13]: Charm/Command treatment (5 variants incl. DeadCharmCommand)
     out[8 + match cfg.common.charm_command {
         CharmCommandTreatment::VerbatimPawn => 0,
         CharmCommandTreatment::ModeVerb => 1,
         CharmCommandTreatment::CursedSelf => 2,
-        CharmCommandTreatment::StripDeck91 => 3,
+        CharmCommandTreatment::DeadCharmCommand => 3,
+        CharmCommandTreatment::StripDeck91 => 4,
     }] = 1.0;
 
-    // [12..16]: Erosion rule
-    out[12 + match cfg.common.erosion {
+    // [13..17]: Erosion rule
+    out[13 + match cfg.common.erosion {
         ErosionRule::None => 0,
         ErosionRule::WakeCollapse => 1,
         ErosionRule::RemoveGoalMatching => 2,
         ErosionRule::RemoveAnyUninhabited => 3,
     }] = 1.0;
 
-    // [16..18]: Defense slot
-    out[16 + match cfg.common.defense_slot {
+    // [17..19]: Defense slot
+    out[17 + match cfg.common.defense_slot {
         DefenseSlot::Sanctuary => 0,
         DefenseSlot::KnowHow => 1,
     }] = 1.0;
 
-    // [18..22]: Board geometry
-    out[18 + match cfg.common.board {
+    // [19..23]: Board geometry
+    out[19 + match cfg.common.board {
         BoardGeometry::OpenTable => 0,
         BoardGeometry::ArenaR2 => 1,
         BoardGeometry::PlaymatR3Pm9 => 2,
         BoardGeometry::PlaymatR3Pm18 => 3,
     }] = 1.0;
 
-    // [22..25]: Clock & flags
-    out[22] = match cfg.common.clock {
+    // [23..28]: Clock & core flags
+    out[23] = match cfg.common.clock {
         ClockCoupling::DeckAsClock { deck_size } => f32::from(deck_size) / 60.0,
         ClockCoupling::SeparateClock { clock_turns } => f32::from(clock_turns) / 30.0,
     };
-    out[23] = if matches!(cfg.common.clock, ClockCoupling::DeckAsClock { .. }) {
-        1.0
-    } else {
-        0.0
-    };
-    out[24] = if cfg.common.restless_labyrinth {
-        1.0
-    } else {
-        0.0
-    };
-    out[25] = cfg.common.greed_chain_limit.map_or(1.0, |g| f32::from(g) / 4.0);
+    out[24] = f32::from(matches!(cfg.common.clock, ClockCoupling::DeckAsClock { .. }));
+    out[25] = f32::from(cfg.common.restless_labyrinth);
+    out[26] = cfg.common.greed_chain_limit.map_or(1.0, |g| f32::from(g) / 4.0);
 
-    // [32..40]: Key archetype scalars
+    // [32..44]: Key archetype scalars & sub-modes
     match &cfg.archetype {
         SoloArchetypeConfig::TheOtherYou {
             tether_radius,
@@ -91,6 +92,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
         }
         SoloArchetypeConfig::ShadowHunt {
             hunter_count,
+            hunter_motion,
             hunger_ambush,
             torches,
             target_points,
@@ -98,12 +100,18 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             ..
         } => {
             out[32] = f32::from(*hunter_count) / 2.0;
-            out[33] = if *hunger_ambush { 1.0 } else { 0.0 };
+            out[33] = f32::from(*hunger_ambush);
             out[34] = f32::from(*torches) / 5.0;
             out[35] = f32::from(*target_points) / 24.0;
             out[36] = f32::from(*goal_entries_to_bank) / 5.0;
+            out[37] = match hunter_motion {
+                HunterMotion::PathFollow { .. } => 0.0,
+                HunterMotion::WallPhaseHalfPerTurn => 0.5,
+                HunterMotion::LoudTriggeredOneHex => 1.0,
+            };
         }
         SoloArchetypeConfig::DevilsArithmetic {
+            sub_mode,
             tribute_split,
             lives,
             contradiction_target,
@@ -114,16 +122,21 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[34] = f32::from(tribute_split[2]) / 8.0;
             out[35] = f32::from(*lives) / 5.0;
             out[36] = f32::from(*contradiction_target) / 6.0;
+            out[37] = f32::from(*sub_mode == ArithmeticSubMode::ContradictionRotate);
         }
         SoloArchetypeConfig::NoHonorAmongThieves {
+            sub_mode,
             bank_target,
             escapes,
             lives,
+            extraction_zone,
             ..
         } => {
             out[32] = f32::from(*bank_target) / 16.0;
             out[33] = f32::from(*escapes) / 5.0;
             out[34] = f32::from(*lives) / 4.0;
+            out[35] = f32::from(*sub_mode == HeistSubMode::AbyssalWager);
+            out[36] = f32::from(*extraction_zone == ExtractionZone::OriginReturn);
         }
         SoloArchetypeConfig::UsurpersWake {
             market_width,
@@ -146,6 +159,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[34] = f32::from(*travel_allowance) / 8.0;
         }
         SoloArchetypeConfig::OuroborosHex {
+            gate_ring,
             max_circuit_cards,
             lives,
             filter_single_exit_gates,
@@ -154,18 +168,245 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
         } => {
             out[32] = f32::from(*max_circuit_cards) / 24.0;
             out[33] = f32::from(*lives) / 4.0;
-            out[34] = if *filter_single_exit_gates { 1.0 } else { 0.0 };
-            out[35] = if *allow_single_non_gate_revisit {
-                1.0
-            } else {
-                0.0
+            out[34] = f32::from(*filter_single_exit_gates);
+            out[35] = f32::from(*allow_single_non_gate_revisit);
+            out[36] = match gate_ring {
+                GateRing::Radius2 => 0.0,
+                GateRing::Radius2Midpoints => 0.5,
+                GateRing::Radius3 => 1.0,
             };
         }
     }
     out
 }
 
-/// Strictly **observable-only** state encoder (`STATE_DIM = 384`).
+/// Computes `(positive_goal_mask, hazard_poison_mask, secondary_mask)` cleanly without conflating
+/// distinct targets (fixes Carbon High's `encoder.rs` blocker!).
+fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
+    match (&state.config.archetype, &state.mode) {
+        (SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(oy)) => {
+            let ma = oy.goal_a.map_or(0, |id| state.card(id).power_mask());
+            let mb = oy.goal_b.map_or(0, |id| state.card(id).power_mask());
+            (ma, 0, mb)
+        }
+        (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(sh)) => {
+            let gm = sh.goal.map_or(0, |id| state.card(id).power_mask());
+            let xrm = state
+                .crossroads_cards
+                .iter()
+                .fold(0u16, |acc, &c| acc | state.card(c).power_mask());
+            (gm, 0, xrm)
+        }
+        (
+            SoloArchetypeConfig::DevilsArithmetic { sub_mode, .. },
+            ArchetypeState::DevilsArithmetic(da),
+        ) => match sub_mode {
+            ArithmeticSubMode::ExactTribute => {
+                let mut seek = 0u16;
+                let mut poison = 0u16;
+                for i in 0..3 {
+                    let m = state.card(da.contracts[i]).power_mask();
+                    if da.tribute_counts[i] > 0 {
+                        seek |= m;
+                    } else {
+                        poison |= m;
+                    }
+                }
+                (seek, poison, state.card(da.contracts[0]).power_mask())
+            }
+            ArithmeticSubMode::ContradictionRotate => {
+                let seek = state.card(da.contracts[da.role_offset as usize]).power_mask();
+                let gate = state
+                    .card(da.contracts[((da.role_offset + 1) % 3) as usize])
+                    .power_mask();
+                let taboo = state
+                    .card(da.contracts[((da.role_offset + 2) % 3) as usize])
+                    .power_mask();
+                (seek | gate, taboo, gate)
+            }
+        },
+        (SoloArchetypeConfig::NoHonorAmongThieves { .. }, ArchetypeState::NoHonor(nh)) => {
+            let gm = nh.goal.map_or(0, |id| state.card(id).power_mask());
+            let concealed = nh.concealed_power.map_or(0u16, Power::bit);
+            let haul_mask = nh
+                .haul
+                .iter()
+                .fold(0u16, |acc, &c| acc | state.card(c).power_mask())
+                & !concealed;
+            (gm, haul_mask, concealed)
+        }
+        (SoloArchetypeConfig::UsurpersWake { .. }, ArchetypeState::UsurpersWake(uw)) => {
+            let mut open_mask = 0u16;
+            for (i, slot) in uw.slots.iter().enumerate() {
+                if !uw.protected_this_turn[i]
+                    && let Some(cid) = slot
+                {
+                    open_mask |= state.card(*cid).power_mask();
+                }
+            }
+            let rival_mask = uw
+                .slots
+                .get(uw.rival_slot as usize)
+                .and_then(|s| *s)
+                .map_or(0, |cid| state.card(cid).power_mask());
+            (open_mask, 0, rival_mask)
+        }
+        (SoloArchetypeConfig::TheFerryman { .. }, ArchetypeState::Ferryman(f)) => {
+            let mut need = 0u16;
+            if let Some(gid) = f.goal {
+                let p = state.card(gid).powers;
+                if (f.validation_mask & 0b01) == 0 {
+                    need |= p[0].bit();
+                }
+                if (f.validation_mask & 0b10) == 0 {
+                    need |= p[1].bit();
+                }
+            }
+            let full = f.goal.map_or(0, |id| state.card(id).power_mask());
+            (need, 0, full)
+        }
+        (SoloArchetypeConfig::OuroborosHex { .. }, ArchetypeState::Ouroboros(ob)) => {
+            let gm = ob.goal.map_or(0, |id| state.card(id).power_mask());
+            (gm, 0, 0)
+        }
+        _ => (0, 0, 0),
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct LookaheadOutlook {
+    max_safe_steps: u8,
+    score_hits: u8,
+    poison_hits: u8,
+    hits_dead_end: bool,
+    hits_void: bool,
+    leaves_start: bool,
+    reaches_anchor: bool,
+    reaches_origin: bool,
+}
+
+/// Zero-alloc bounded 5-step path lookahead using `step_explorer_with_overlay2`.
+/// Explores up to 16 branch states (sufficient for 5 steps with <=2 forks) so `FastNet`
+/// directly observes path connectivity, goal hits, poison hits, and Void/DeadEnd hazards!
+fn compute_5step_outlook(
+    state: &SoloState,
+    start: ExplorerState,
+    overlay: BoardOverlay2,
+    pos_mask: u16,
+    poison_mask: u16,
+    anchors: &[HexCoord],
+) -> LookaheadOutlook {
+    let playmat = state.config.common.board.playmat_spec();
+    let mut out = LookaheadOutlook::default();
+    let mut stack = [(start, 0u8, 0u8, 0u8); 24];
+    stack[0] = (start, 0, 0, 0);
+    let mut sp = 1usize;
+    let mut expanded = 0u8;
+
+    while sp > 0 && expanded < 28 {
+        sp -= 1;
+        expanded += 1;
+        let (exp, depth, hits, pois) = stack[sp];
+        out.max_safe_steps = out.max_safe_steps.max(depth);
+        out.score_hits = out.score_hits.max(hits);
+        out.poison_hits = out.poison_hits.max(pois);
+        if depth >= 5 {
+            continue;
+        }
+        match step_explorer_with_overlay2(&state.board, &state.cards, exp, playmat, overlay, None) {
+            StepOutcome::DeadEnd => out.hits_dead_end = true,
+            StepOutcome::Void => out.hits_void = true,
+            StepOutcome::Move {
+                next,
+                entered_coord,
+            } => {
+                let (nh, np) = score_entered_coord(
+                    state,
+                    overlay,
+                    entered_coord,
+                    start.pos.coord,
+                    pos_mask,
+                    poison_mask,
+                    anchors,
+                    &mut out,
+                );
+                if sp < stack.len() {
+                    stack[sp] = (next, depth + 1, hits.saturating_add(nh), pois.saturating_add(np));
+                    sp += 1;
+                }
+            }
+            StepOutcome::Choice { options } => {
+                for opt in options {
+                    let (nh, np) = score_entered_coord(
+                        state,
+                        overlay,
+                        opt.entered_coord,
+                        start.pos.coord,
+                        pos_mask,
+                        poison_mask,
+                        anchors,
+                        &mut out,
+                    );
+                    if sp < stack.len() {
+                        stack[sp] = (
+                            opt.next,
+                            depth + 1,
+                            hits.saturating_add(nh),
+                            pois.saturating_add(np),
+                        );
+                        sp += 1;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_entered_coord(
+    state: &SoloState,
+    overlay: BoardOverlay2,
+    entered: Option<HexCoord>,
+    start_coord: HexCoord,
+    pos_mask: u16,
+    poison_mask: u16,
+    anchors: &[HexCoord],
+    out: &mut LookaheadOutlook,
+) -> (u8, u8) {
+    let Some(ec) = entered else {
+        return (0, 0);
+    };
+    if ec != start_coord {
+        out.leaves_start = true;
+    }
+    if ec == HexCoord::ORIGIN {
+        out.reaches_origin = true;
+    }
+    if anchors.contains(&ec) && ec != start_coord {
+        out.reaches_anchor = true;
+    }
+    let Some((cid, _)) = overlay.resolve(&state.board, ec) else {
+        return (0, 0);
+    };
+    let cm = state.card(cid).power_mask();
+    let hit = u8::from((cm & pos_mask) != 0 && !state.turn_scored_coords.contains(&ec));
+    let pois = u8::from((cm & poison_mask) != 0);
+    (hit, pois)
+}
+
+fn write_outlook_slice(dst: &mut [f32], o: LookaheadOutlook) {
+    dst[0] = f32::from(o.max_safe_steps) / 5.0;
+    dst[1] = f32::from(o.score_hits.min(3)) / 3.0;
+    dst[2] = f32::from(o.poison_hits.min(2)) / 2.0;
+    dst[3] = f32::from(o.hits_dead_end);
+    dst[4] = f32::from(o.hits_void);
+    dst[5] = f32::from(o.leaves_start);
+    dst[6] = f32::from(o.reaches_anchor);
+    dst[7] = f32::from(o.reaches_origin);
+}
+
+/// Strictly **observable-only** GPU-ready state encoder (`STATE_DIM = 384`).
 /// Never inspects `draw_pile[known_top .. len-known_bottom]`, `clock_pile`, `unseen_reserve`,
 /// or unrevealed `tribute_piles` card IDs!
 pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
@@ -193,27 +434,27 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
     out[14] = state.board.len() as f32 / 37.0;
     out[15] = state.hand.len() as f32 / 5.0;
     out[16] = state.discard_pile.len() as f32 / 60.0;
-    out[17] = if state.is_sanctuary_active() { 1.0 } else { 0.0 };
-    out[18] = if state.is_sanctuary_on_cooldown() {
-        1.0
-    } else {
-        0.0
-    };
-    out[19] = if state.turn_played_card { 1.0 } else { 0.0 };
-    out[20] = if state.turn_moved { 1.0 } else { 0.0 };
-    out[21] = if state.turn_loud { 1.0 } else { 0.0 };
+    out[17] = f32::from(state.is_sanctuary_active());
+    out[18] = f32::from(state.is_sanctuary_on_cooldown());
+    out[19] = f32::from(state.turn_played_card);
+    out[20] = f32::from(state.turn_moved);
+    out[21] = f32::from(state.turn_loud);
     out[22] = f32::from(state.turn_score_gained) / 4.0;
-    out[23] = if state.primary_triggered_hex.is_some() {
-        1.0
-    } else {
-        0.0
-    };
+    out[23] = f32::from(state.primary_triggered_hex.is_some());
 
-    // [24..28]: primary explorer coord & facing
+    // [24..32]: primary explorer state & rotary streaks
     out[24] = f32::from(state.explorer.pos.coord.q) / 6.0;
     out[25] = f32::from(state.explorer.pos.coord.r) / 6.0;
     out[26] = f32::from(state.explorer.pos.world_edge) / 5.0;
-    out[27] = state.explorer.facing as u8 as f32;
+    out[27] = state.explorer.pos.portal as u8 as f32 / 2.0;
+    out[28] = state.explorer.facing as u8 as f32;
+    out[29] = f32::from(state.primary_idle_turns.min(3)) / 3.0;
+    out[30] = f32::from(state.partner_idle_turns.min(3)) / 3.0;
+    out[31] = if state.telemetry.total_move_phases > 0 {
+        state.telemetry.stall_rotary_move_phases as f32 / state.telemetry.total_move_phases as f32
+    } else {
+        0.0
+    };
 
     // [32..48]: hand power counts
     for &cid in &state.hand {
@@ -222,7 +463,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         }
     }
 
-    // [48..64]: board power density (public!)
+    // [48..64]: board power density (public)
     let inv_board = if state.board.is_empty() {
         0.0
     } else {
@@ -234,7 +475,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         }
     }
 
-    // [64..80]: discard power counts (public — supports honest card counting!)
+    // [64..80]: discard power counts (public card counting!)
     for &cid in &state.discard_pile {
         for p in state.card(cid).powers {
             out[64 + p.index()] += 0.1;
@@ -248,7 +489,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         }
     }
 
-    // [96..112]: ONLY observable top peeked deck cards (never hidden draw order!)
+    // [96..112]: ONLY observable top peeked deck cards
     let kt = state.known_top_deck_count.min(state.draw_pile.len());
     for &cid in &state.draw_pile[..kt] {
         for p in state.card(cid).powers {
@@ -265,15 +506,21 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         }
     }
 
-    // [128..144]: public goal / contract power mask
-    let goal_mask = labyrinth_solo::modes::active_goal_power_mask(state);
+    // [128..144]: positive target mask; [144..160]: poison / bust mask; [192..208]: secondary target mask
+    let (pos_mask, poison_mask, sec_mask) = observable_target_masks(state);
     for p in Power::ALL {
-        if (goal_mask & p.bit()) != 0 {
+        if (pos_mask & p.bit()) != 0 {
             out[128 + p.index()] = 1.0;
+        }
+        if (poison_mask & p.bit()) != 0 {
+            out[144 + p.index()] = 1.0;
+        }
+        if (sec_mask & p.bit()) != 0 {
+            out[192 + p.index()] = 1.0;
         }
     }
 
-    // [160..208]: archetype-specific observable state
+    // [160..192]: archetype-specific observable state
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
             out[160] = f32::from(oy.partner.pos.coord.q) / 6.0;
@@ -282,25 +529,37 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[163] = f32::from(oy.hits_b) / 4.0;
             out[164] = oy.banked_a.len() as f32 / 6.0;
             out[165] = oy.banked_b.len() as f32 / 6.0;
-            out[166] = f32::from(oy.lives) / 4.0;
-            out[167] = if oy.lead_is_a { 1.0 } else { 0.0 };
+            out[166] = f32::from(oy.lives) / 5.0;
+            out[167] = f32::from(oy.lead_is_a);
+            out[168] = f32::from(oy.pending_bank_a);
+            out[169] = f32::from(oy.pending_bank_b);
+            out[170] = f32::from(hex_distance(state.explorer.pos.coord, oy.partner.pos.coord)) / 6.0;
+            out[171] = oy.partner.facing as u8 as f32;
         }
         ArchetypeState::ShadowHunt(sh) => {
-            out[160] = f32::from(sh.points) / 24.0;
+            out[160] = f32::from(sh.points) / 20.0;
             out[161] = f32::from(sh.torches) / 4.0;
             out[162] = f32::from(sh.goal_hits) / 4.0;
+            out[163] = f32::from(sh.wall_phase_parity);
+            out[164] = f32::from(sh.command_moved_hunter);
             for (i, h) in sh.hunters.iter().take(2).enumerate() {
-                out[164 + i * 2] = f32::from(h.pos.pos.coord.q) / 6.0;
-                out[165 + i * 2] = f32::from(h.pos.pos.coord.r) / 6.0;
+                let b = 166 + i * 5;
+                out[b] = f32::from(h.pos.pos.coord.q) / 6.0;
+                out[b + 1] = f32::from(h.pos.pos.coord.r) / 6.0;
+                out[b + 2] = f32::from(hex_distance(h.pos.pos.coord, state.explorer.pos.coord)) / 6.0;
+                out[b + 3] = f32::from(h.idle_turns.min(3)) / 3.0;
+                out[b + 4] = f32::from(h.mislead_edge.is_some());
             }
         }
         ArchetypeState::DevilsArithmetic(da) => {
             for i in 0..3 {
                 out[160 + i] = f32::from(da.tribute_counts[i]) / 6.0;
-                out[163 + i] = f32::from(da.contradiction_scores[i]) / 5.0;
+                out[163 + i] = f32::from(da.tribute_counts[i] == 0);
+                out[166 + i] = f32::from(da.contradiction_scores[i]) / 5.0;
             }
-            out[166] = f32::from(da.role_offset) / 3.0;
-            out[167] = f32::from(da.lives) / 4.0;
+            out[169 + (da.role_offset as usize).min(2)] = 1.0;
+            out[172] = f32::from(da.lives) / 4.0;
+            out[173] = da.overpay_events as f32 / 4.0;
         }
         ArchetypeState::NoHonor(nh) => {
             out[160] = nh.haul.len() as f32 / 6.0;
@@ -309,41 +568,159 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[163] = f32::from(nh.bank_points) / 16.0;
             out[164] = f32::from(nh.escapes_remaining) / 4.0;
             out[165] = f32::from(nh.lives) / 3.0;
-            out[166] = if nh.cased_this_turn { 1.0 } else { 0.0 };
+            out[166] = f32::from(nh.cased_this_turn);
+            out[167] = f32::from(nh.escaped_this_turn);
+            out[168] = f32::from(hex_distance(state.explorer.pos.coord, HexCoord::ORIGIN)) / 6.0;
+            // Exact exposed haul power count (proxy for next-flip bust risk!).
+            out[169] = poison_mask.count_ones() as f32 / 16.0;
         }
         ArchetypeState::UsurpersWake(uw) => {
             out[160] = uw.player_claimed.len() as f32 / 15.0;
             out[161] = uw.rival_claimed.len() as f32 / 15.0;
             out[162] = f32::from(uw.hazard_debt) / 8.0;
-            out[163] = f32::from(uw.rival_slot) / 4.0;
-            out[164] = if uw.rival_dir_right { 1.0 } else { 0.0 };
+            out[163] = f32::from(uw.rival_dir_right);
+            out[164] = f32::from(uw.claims_this_turn) / 3.0;
+            out[165] = f32::from(uw.rival_embargoed_this_turn);
+            out[166] = f32::from(uw.rival_frozen_this_turn);
+            out[168 + (uw.rival_slot as usize).min(3)] = 1.0;
+            for i in 0..uw.slots.len().min(4) {
+                out[172 + i] = f32::from(uw.slots[i].is_some());
+                out[176 + i] = f32::from(uw.protected_this_turn[i]);
+            }
         }
         ArchetypeState::Ferryman(f) => {
             out[160] = f32::from(f.passenger_coord.q) / 6.0;
             out[161] = f32::from(f.passenger_coord.r) / 6.0;
             out[162] = f32::from(f.dest_coord.q) / 6.0;
             out[163] = f32::from(f.dest_coord.r) / 6.0;
-            out[164] = if f.carrying { 1.0 } else { 0.0 };
+            out[164] = f32::from(f.carrying);
             out[165] = f32::from(f.validation_mask) / 3.0;
             out[166] = f.delivered_fares.len() as f32 / 5.0;
             out[167] = f32::from(f.travel_allowance) / 8.0;
+            out[168] = f32::from(hex_distance(state.explorer.pos.coord, f.passenger_coord)) / 6.0;
+            out[169] = f32::from(hex_distance(state.explorer.pos.coord, f.dest_coord)) / 6.0;
         }
         ArchetypeState::Ouroboros(ob) => {
             for (i, g) in ob.gate_coords.iter().enumerate() {
-                out[160 + i * 2] = f32::from(g.q) / 6.0;
-                out[161 + i * 2] = f32::from(g.r) / 6.0;
+                out[160 + i * 3] = f32::from(g.q) / 6.0;
+                out[161 + i * 3] = f32::from(g.r) / 6.0;
+                out[162 + i * 3] = f32::from(hex_distance(state.explorer.pos.coord, *g)) / 6.0;
             }
-            out[166] = f32::from(ob.lives) / 4.0;
-            out[167] = if ob.reward_available { 1.0 } else { 0.0 };
+            out[169] = f32::from(ob.lives) / 4.0;
+            out[170] = f32::from(ob.reward_available);
         }
+    }
+
+    // [208..348] (7 × 20 = 140 dims): local 7-hex neighborhood around Explorer with TileLoop geometry!
+    let center = state.explorer.pos.coord;
+    let anchors = objective_anchors(state);
+    let mut ring = [center; 7];
+    for e in ALL_EDGES {
+        ring[1 + e as usize] = neighbor_coord(center, e);
+    }
+    let center_portal_mask = state.board.get(&center).map_or(0u8, |p| {
+        rotate_portal_mask(card_outer_portal_mask(&state.cards, p.card_id), p.rotation)
+    });
+    for (slot_idx, coord) in ring.into_iter().enumerate() {
+        let base = 208 + slot_idx * 20;
+        let Some(placed) = state.board.get(&coord) else {
+            continue;
+        };
+        let card = state.card(placed.card_id);
+        out[base] = 1.0;
+        let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, placed.card_id), placed.rotation);
+        for e in ALL_EDGES {
+            out[base + 1 + e as usize] = f32::from((wmask & (1u8 << e)) != 0);
+        }
+        let mut counts = [0u8; 5];
+        for t in card.tiles {
+            let idx = match t {
+                TileType::Wall => 0,
+                TileType::Loop => 1,
+                TileType::East => 2,
+                TileType::West => 3,
+                TileType::Fork => 4,
+            };
+            counts[idx] += 1;
+        }
+        for k in 0..5 {
+            out[base + 7 + k] = f32::from(counts[k]) / 6.0;
+        }
+        // Edge connectivity to center hex
+        out[base + 12] = if slot_idx == 0 {
+            1.0
+        } else {
+            let e = (slot_idx - 1) as u8;
+            let opp = opposite_edge(e);
+            f32::from((center_portal_mask & (1u8 << e)) != 0 && (wmask & (1u8 << opp)) != 0)
+        };
+        let cm = card.power_mask();
+        out[base + 13] = f32::from((cm & pos_mask) != 0);
+        out[base + 14] = f32::from((cm & poison_mask) != 0);
+        out[base + 15] = match &state.mode {
+            ArchetypeState::OtherYou(oy) => f32::from(oy.partner.pos.coord == coord),
+            ArchetypeState::ShadowHunt(sh) => {
+                f32::from(sh.hunters.iter().any(|h| h.pos.pos.coord == coord))
+            }
+            ArchetypeState::DevilsArithmetic(_)
+            | ArchetypeState::NoHonor(_)
+            | ArchetypeState::UsurpersWake(_)
+            | ArchetypeState::Ferryman(_)
+            | ArchetypeState::Ouroboros(_) => 0.0,
+        };
+        out[base + 16] = f32::from(anchors.contains(&coord) && coord != center);
+        out[base + 17] = f32::from(state.turn_scored_coords.contains(&coord));
+        out[base + 18] = f32::from(state.primary_triggered_hex == Some(coord));
+        out[base + 19] = f32::from(hex_distance(coord, HexCoord::ORIGIN)) / 6.0;
+    }
+
+    // [348..384] (36 dims): exact 5-step lookahead for Explorer, flipped Explorer, and Partner!
+    let fwd = compute_5step_outlook(
+        state,
+        state.explorer,
+        BoardOverlay2::None,
+        pos_mask,
+        poison_mask,
+        &anchors,
+    );
+    write_outlook_slice(&mut out[348..356], fwd);
+
+    let mut flipped = state.explorer;
+    flipped.facing = flipped.facing.flip();
+    let rev = compute_5step_outlook(
+        state,
+        flipped,
+        BoardOverlay2::None,
+        pos_mask,
+        poison_mask,
+        &anchors,
+    );
+    write_outlook_slice(&mut out[356..364], rev);
+
+    if let ArchetypeState::OtherYou(oy) = &state.mode {
+        let p_out = compute_5step_outlook(
+            state,
+            oy.partner,
+            BoardOverlay2::None,
+            sec_mask,
+            0,
+            &anchors,
+        );
+        write_outlook_slice(&mut out[364..372], p_out);
     }
 
     out
 }
 
-/// Fixed `ACTION_DIM = 112` encoding for Phase-2 GPU policy/Q-head compatibility.
+/// Fixed `ACTION_DIM = 112` GPU-ready action encoding with zero-alloc `BoardOverlay2` 5-step
+/// move-outlook deltas (`[80..112]`) and `ChooseCasingTheft` bust features!
 pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f32; ACTION_DIM] {
     let mut out = [0.0f32; ACTION_DIM];
+    let (pos_mask, poison_mask, _sec_mask) = observable_target_masks(state);
+    let anchors = objective_anchors(state);
+
+    let mut overlay: Option<BoardOverlay2> = None;
+
     match action {
         SoloAction::AssignTributes { counts } => {
             out[0] = 1.0;
@@ -364,9 +741,14 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
+            let cm = state.card(card_id).power_mask();
             for p in state.card(card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            out[88] = f32::from((cm & pos_mask) != 0);
+            out[89] = f32::from((cm & poison_mask) != 0);
+            out[90] = f32::from(hex_distance(coord, state.explorer.pos.coord)) / 6.0;
+            overlay = Some(BoardOverlay2::single_placed(coord, card_id, rotation));
         }
         SoloAction::PassSealedPlacement => out[3] = 1.0,
         SoloAction::ChoosePower { power } => {
@@ -378,14 +760,57 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
         SoloAction::StepMove { branch } => {
             out[7] = 1.0;
             out[32] = branch.map_or(0.0, |b| b as u8 as f32 + 1.0) / 3.0;
+            let playmat = state.config.common.board.playmat_spec();
+            match step_explorer_with_overlay2(
+                &state.board,
+                &state.cards,
+                state.explorer,
+                playmat,
+                BoardOverlay2::None,
+                None,
+            ) {
+                StepOutcome::DeadEnd => out[80] = -1.0,
+                StepOutcome::Void => out[81] = 1.0,
+                StepOutcome::Move { entered_coord, .. } => {
+                    if let Some(ec) = entered_coord
+                        && let Some(p) = state.board.get(&ec)
+                    {
+                        let cm = state.card(p.card_id).power_mask();
+                        out[82] = 1.0;
+                        out[83] = f32::from((cm & pos_mask) != 0);
+                        out[84] = f32::from((cm & poison_mask) != 0);
+                    }
+                }
+                StepOutcome::Choice { options } => {
+                    let opt = if branch == Some(options[1].branch) {
+                        options[1]
+                    } else {
+                        options[0]
+                    };
+                    let after_step = compute_5step_outlook(
+                        state,
+                        opt.next,
+                        BoardOverlay2::None,
+                        pos_mask,
+                        poison_mask,
+                        &anchors,
+                    );
+                    write_outlook_slice(&mut out[96..104], after_step);
+                }
+            }
         }
         SoloAction::SplitPivot { facing } => {
             out[8] = 1.0;
             out[32] = facing as u8 as f32;
         }
-        SoloAction::ChooseSwapGoal { swap, .. } => {
+        SoloAction::ChooseSwapGoal { swap, card_id } => {
             out[9] = 1.0;
-            out[32] = if swap { 1.0 } else { 0.0 };
+            out[32] = f32::from(swap);
+            if let Some(cid) = card_id {
+                for p in state.card(cid).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+            }
         }
         SoloAction::DiscardLuckCard { card_id } => {
             out[10] = 1.0;
@@ -396,16 +821,42 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
         SoloAction::ChooseCasingTheft { keep_index } => {
             out[11] = 1.0;
             out[32] = f32::from(keep_index);
+            if let SoloPhase::ChooseCasingTheft { options } = state.phase {
+                let keep_id = options[usize::from(keep_index != 0)];
+                let drop_id = options[usize::from(keep_index == 0)];
+                let km = state.card(keep_id).power_mask();
+                let dm = state.card(drop_id).power_mask();
+                for p in state.card(keep_id).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+                for p in state.card(drop_id).powers {
+                    out[64 + p.index()] = 1.0;
+                }
+                out[80] = f32::from((km & poison_mask) != 0);
+                out[81] = f32::from((dm & poison_mask) != 0);
+                out[82] = (km & !poison_mask).count_ones() as f32 / 2.0;
+            }
         }
         SoloAction::ChoosePeekOrder { swap_top_two } => {
             out[12] = 1.0;
-            out[32] = if swap_top_two { 1.0 } else { 0.0 };
+            out[32] = f32::from(swap_top_two);
+            if let SoloPhase::ChoosePeekOrder { top_two } = state.phase {
+                let chosen = top_two[usize::from(swap_top_two)];
+                let cm = state.card(chosen).power_mask();
+                for p in state.card(chosen).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+                out[80] = f32::from((cm & poison_mask) != 0);
+            }
         }
         SoloAction::OuroborosFreeRotate { coord, rotation } => {
             out[13] = 1.0;
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
+            if let Some(p) = state.board.get(&coord) {
+                overlay = Some(BoardOverlay2::single_placed(coord, p.card_id, rotation));
+            }
         }
         SoloAction::OuroborosSkipRotate => out[14] = 1.0,
         SoloAction::PowerCuriosity { facing } => {
@@ -415,6 +866,18 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
         SoloAction::PowerCharmPawn { facing, .. } => {
             out[16] = 1.0;
             out[32] = facing as u8 as f32;
+        }
+        SoloAction::PowerCharmHunterDir { hunter_idx, edge } => {
+            out[16] = 1.0;
+            out[32] = f32::from(hunter_idx);
+            out[33] = f32::from(edge) / 5.0;
+            if let ArchetypeState::ShadowHunt(sh) = &state.mode
+                && let Some(h) = sh.hunters.get(hunter_idx as usize)
+            {
+                let cur_d = hex_distance(h.pos.pos.coord, state.explorer.pos.coord);
+                let next_d = hex_distance(neighbor_coord(h.pos.pos.coord, edge), state.explorer.pos.coord);
+                out[80] = f32::from(next_d - cur_d) / 2.0;
+            }
         }
         SoloAction::PowerCharmSwapTributes { slot_a, slot_b } => {
             out[16] = 1.0;
@@ -434,6 +897,7 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[16] = 1.0;
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
+            out[80] = f32::from(hex_distance(coord, state.explorer.pos.coord)) / 6.0;
         }
         SoloAction::PowerCharmRotateGate { gate_idx, delta } => {
             out[16] = 1.0;
@@ -448,12 +912,13 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
         SoloAction::PowerCommandRivalPlace { slot, swap_others } => {
             out[18] = 1.0;
             out[32] = f32::from(slot) / 4.0;
-            out[33] = if swap_others { 1.0 } else { 0.0 };
+            out[33] = f32::from(swap_others);
         }
         SoloAction::PowerCommandFerryMove2 { coord, .. } => {
             out[18] = 1.0;
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
+            out[80] = f32::from(hex_distance(coord, state.explorer.pos.coord)) / 6.0;
         }
         SoloAction::PowerCommandTeleportGate {
             gate_idx,
@@ -467,12 +932,20 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[19] = 1.0;
             out[32] = f32::from(dest.coord.q) / 6.0;
             out[33] = f32::from(dest.coord.r) / 6.0;
+            if let Some(p) = state.board.get(&dest.coord) {
+                let cm = state.card(p.card_id).power_mask();
+                out[80] = f32::from((cm & pos_mask) != 0);
+                out[81] = f32::from((cm & poison_mask) != 0);
+            }
         }
         SoloAction::PowerLogic { coord, rotation } => {
             out[20] = 1.0;
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
+            if let Some(p) = state.board.get(&coord) {
+                overlay = Some(BoardOverlay2::single_placed(coord, p.card_id, rotation));
+            }
         }
         SoloAction::PowerBrawn { from, to, rotation } => {
             out[21] = 1.0;
@@ -481,20 +954,47 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             out[34] = f32::from(to.q) / 6.0;
             out[35] = f32::from(to.r) / 6.0;
             out[36] = f32::from(rotation) / 5.0;
+            if let Some(p) = state.board.get(&from) {
+                overlay = Some(BoardOverlay2::Two(
+                    BoardOverlayEntry::Removed { coord: from },
+                    BoardOverlayEntry::Placed {
+                        coord: to,
+                        card_id: p.card_id,
+                        rotation,
+                    },
+                ));
+            }
         }
         SoloAction::PowerDeviance {
-            coord_a, coord_b, ..
+            coord_a,
+            coord_b,
+            rotation_a,
+            rotation_b,
         } => {
             out[22] = 1.0;
             out[32] = f32::from(coord_a.q) / 6.0;
             out[33] = f32::from(coord_a.r) / 6.0;
             out[34] = f32::from(coord_b.q) / 6.0;
             out[35] = f32::from(coord_b.r) / 6.0;
+            if let (Some(pa), Some(pb)) = (state.board.get(&coord_a), state.board.get(&coord_b)) {
+                overlay = Some(BoardOverlay2::Two(
+                    BoardOverlayEntry::Placed {
+                        coord: coord_b,
+                        card_id: pa.card_id,
+                        rotation: rotation_a,
+                    },
+                    BoardOverlayEntry::Placed {
+                        coord: coord_a,
+                        card_id: pb.card_id,
+                        rotation: rotation_b,
+                    },
+                ));
+            }
         }
         SoloAction::PowerCreativity {
             hand_card_id,
             target,
-            ..
+            rotation,
         } => {
             out[23] = 1.0;
             out[32] = f32::from(target.q) / 6.0;
@@ -502,11 +1002,13 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             for p in state.card(hand_card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            overlay = Some(BoardOverlay2::single_placed(target, hand_card_id, rotation));
         }
         SoloAction::PowerKnowHow { coord } => {
             out[24] = 1.0;
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
+            overlay = Some(BoardOverlay2::single_removed(coord));
         }
         SoloAction::PowerSanctuary => out[25] = 1.0,
         SoloAction::PowerLuck => out[26] = 1.0,
@@ -542,5 +1044,27 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
             }
         }
     }
+
+    // Zero-alloc BoardOverlay2 5-step move-outlook features in [96..112]!
+    if let Some(ov) = overlay {
+        let base_o = compute_5step_outlook(
+            state,
+            state.explorer,
+            BoardOverlay2::None,
+            pos_mask,
+            poison_mask,
+            &anchors,
+        );
+        let next_o =
+            compute_5step_outlook(state, state.explorer, ov, pos_mask, poison_mask, &anchors);
+        write_outlook_slice(&mut out[96..104], next_o);
+        out[104] = (f32::from(next_o.score_hits) - f32::from(base_o.score_hits)) / 3.0;
+        out[105] = (f32::from(base_o.poison_hits) - f32::from(next_o.poison_hits)) / 2.0;
+        out[106] = (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps)) / 5.0;
+        out[107] = f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start);
+        out[108] = f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end);
+        out[109] = f32::from(base_o.hits_void) - f32::from(next_o.hits_void);
+    }
+
     out
 }

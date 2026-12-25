@@ -151,6 +151,7 @@ pub fn setup_archetype(
                 triggered_devour: false,
                 moved_last_turn: false,
                 idle_turns: 0,
+                mislead_edge: None,
             });
             if *hunter_count >= 2 {
                 let h1_coord = neighbor_coord(HexCoord::ORIGIN, 3);
@@ -161,6 +162,7 @@ pub fn setup_archetype(
                     triggered_devour: false,
                     moved_last_turn: false,
                     idle_turns: 0,
+                    mislead_edge: None,
                 });
             }
             Ok((
@@ -406,13 +408,13 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
 /// Returns whether the mode has a single replaceable personal Goal (for Void optional swap).
 pub const fn has_swappable_goal(state: &SoloState) -> bool {
     match &state.mode {
+        ArchetypeState::DevilsArithmetic(_) => false,
         ArchetypeState::OtherYou(_)
         | ArchetypeState::ShadowHunt(_)
         | ArchetypeState::NoHonor(_)
         | ArchetypeState::Ferryman(_)
-        | ArchetypeState::Ouroboros(_) => true,
-        ArchetypeState::DevilsArithmetic(_) => false,
-        ArchetypeState::UsurpersWake(_) => true,
+        | ArchetypeState::Ouroboros(_)
+        | ArchetypeState::UsurpersWake(_) => true,
     }
 }
 
@@ -626,10 +628,10 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     }
                     sh.goal_hits = 0;
                     if !reached_target {
-                        let next_g = if !state.crossroads_cards.is_empty() {
-                            Some(state.crossroads_cards.remove(0))
-                        } else {
+                        let next_g = if state.crossroads_cards.is_empty() {
                             draw_top(state)
+                        } else {
+                            Some(state.crossroads_cards.remove(0))
                         };
                         if let ArchetypeState::ShadowHunt(sh2) = &mut state.mode {
                             sh2.goal = next_g;
@@ -1021,15 +1023,14 @@ fn perform_heist_cashout(state: &mut SoloState, sub_mode: HeistSubMode, bank_tar
                 // Pay 2-card Resurface Toll from draw_pile.
                 let mut toll = Vec::with_capacity(2);
                 for _ in 0..2 {
-                    match draw_top(state) {
-                        Some(c) => toll.push(c),
-                        None => {
-                            state.discard_pile.extend(toll);
-                            state.phase = SoloPhase::GameOver {
-                                outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                            };
-                            return;
-                        }
+                    if let Some(c) = draw_top(state) {
+                        toll.push(c);
+                    } else {
+                        state.discard_pile.extend(toll);
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                        };
+                        return;
                     }
                 }
                 state.discard_pile.extend(toll);
@@ -1066,17 +1067,16 @@ fn perform_heist_cashout(state: &mut SoloState, sub_mode: HeistSubMode, bank_tar
     }
 
     // Swap Goal via Crossroads3 or draw_pile.
-    let next_goal = if !state.crossroads_cards.is_empty() {
-        Some(state.crossroads_cards.remove(0))
-    } else {
+    let next_goal = if state.crossroads_cards.is_empty() {
         draw_top(state)
+    } else {
+        Some(state.crossroads_cards.remove(0))
     };
-    if let Some(ng) = next_goal {
-        if let ArchetypeState::NoHonor(nh) = &mut state.mode
-            && let Some(old) = nh.goal.replace(ng)
-        {
-            state.discard_pile.push(old);
-        }
+    if let Some(ng) = next_goal
+        && let ArchetypeState::NoHonor(nh) = &mut state.mode
+        && let Some(old) = nh.goal.replace(ng)
+    {
+        state.discard_pile.push(old);
     }
     state.telemetry.made_progress_this_turn = true;
 }
@@ -1131,7 +1131,7 @@ fn apply_hunter_strike(state: &mut SoloState, hunter_idx: usize, severity: Strik
 }
 
 /// Applies hazard penalty (Dead End or Void). Returns `true` if movement/turn terminates immediately
-/// (GameOver or Void Escape).
+/// (`GameOver` or Void Escape).
 pub fn on_hazard_hit(state: &mut SoloState, actor: SoloActor, is_void: bool) -> bool {
     if is_void {
         state.telemetry.voids += 1;
@@ -1722,7 +1722,7 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
     }
 }
 
-/// Resolves a single Theft card in `NoHonorAmongThieves::HaulExtraction`. Returns `true` on GameOver.
+/// Resolves a single Theft card in `NoHonorAmongThieves::HaulExtraction`. Returns `true` on `GameOver`.
 pub fn resolve_haul_theft_card(state: &mut SoloState, card: CardId) -> bool {
     let sanc = state.is_sanctuary_active();
     let card_mask = state.card(card).power_mask();
@@ -1778,11 +1778,18 @@ fn run_hunter_phase(
     let playmat = state.config.common.board.playmat_spec();
     let loud = state.turn_loud || state.turn_score_gained >= 2;
     let sanc = state.is_sanctuary_active();
-    let hunter_count = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
-        sh.hunters.len()
+    let (hunter_count, skip_because_commanded) = if let ArchetypeState::ShadowHunt(sh) =
+        &mut state.mode
+    {
+        let skip = sh.command_moved_hunter;
+        sh.command_moved_hunter = false;
+        (sh.hunters.len(), skip)
     } else {
         return false;
     };
+    if skip_because_commanded {
+        return false;
+    }
 
     match motion {
         HunterMotion::PathFollow {
@@ -1842,10 +1849,11 @@ fn run_hunter_phase(
                         // Devour exited tile if uninhabited by ANY pawn and not Sanctuary-warded.
                         let other_pawn_on_prev = occupied_or_pinned_coords(state).contains(&prev_coord);
                         let warded = sanc && hex_distance(prev_coord, state.explorer.pos.coord) <= 1;
-                        if !other_pawn_on_prev && !warded {
-                            if discard_hex_with_stack(state, prev_coord) {
-                                state.telemetry.hunter_devours += 1;
-                            }
+                        if !other_pawn_on_prev
+                            && !warded
+                            && discard_hex_with_stack(state, prev_coord)
+                        {
+                            state.telemetry.hunter_devours += 1;
                         }
                         if ec == state.explorer.pos.coord {
                             hit_explorer = true;
@@ -1918,17 +1926,23 @@ fn run_hunter_phase(
                 }
             }
         }
-        HunterMotion::WallPhaseHalfPerTurn => {
-            let should_move = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
-                sh.wall_phase_parity = !sh.wall_phase_parity;
-                sh.wall_phase_parity
-            } else {
-                false
+        HunterMotion::WallPhaseHalfPerTurn | HunterMotion::LoudTriggeredOneHex => {
+            let should_move = match motion {
+                HunterMotion::WallPhaseHalfPerTurn => {
+                    if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                        sh.wall_phase_parity = !sh.wall_phase_parity;
+                        sh.wall_phase_parity
+                    } else {
+                        false
+                    }
+                }
+                HunterMotion::LoudTriggeredOneHex => state.turn_loud || state.turn_score_gained >= 1,
+                HunterMotion::PathFollow { .. } => false,
             };
             if should_move {
                 for hi in 0..hunter_count {
-                    let h_coord = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
-                        sh.hunters[hi].pos.pos.coord
+                    let (h_coord, mislead) = if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
+                        (sh.hunters[hi].pos.pos.coord, sh.hunters[hi].mislead_edge.take())
                     } else {
                         return false;
                     };
@@ -1940,12 +1954,19 @@ fn run_hunter_phase(
                             }
                         }
                     }
+                    // Honor Charm mislead direction first if occupied & free of other hunters!
+                    let forced_adj = mislead.and_then(|edge| {
+                        let nc = neighbor_coord(h_coord, edge);
+                        (state.board.contains_key(&nc) && !other_hunters.contains(&nc)).then_some(nc)
+                    });
                     // Step ONLY onto occupied board hexes (fixes H3.2!).
-                    let best_adj = ALL_EDGES
-                        .iter()
-                        .map(|&e| neighbor_coord(h_coord, e))
-                        .filter(|c| state.board.contains_key(c) && !other_hunters.contains(c))
-                        .min_by_key(|c| (hex_distance(*c, state.explorer.pos.coord), c.q, c.r));
+                    let best_adj = forced_adj.or_else(|| {
+                        ALL_EDGES
+                            .iter()
+                            .map(|&e| neighbor_coord(h_coord, e))
+                            .filter(|c| state.board.contains_key(c) && !other_hunters.contains(c))
+                            .min_by_key(|c| (hex_distance(*c, state.explorer.pos.coord), c.q, c.r))
+                    });
                     if let Some(nc) = best_adj
                         && let Some(np) = first_valid_explorer_on(&state.board, &state.cards, nc)
                     {
@@ -2002,7 +2023,8 @@ pub fn check_clock_expiration(state: &mut SoloState) -> bool {
 /// Mode-specific `Charm` legal actions (`ModeVerb` or `VerbatimPawn`).
 pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
     match state.config.common.charm_command {
-        crate::config::CharmCommandTreatment::StripDeck91 => return,
+        crate::config::CharmCommandTreatment::StripDeck91
+        | crate::config::CharmCommandTreatment::DeadCharmCommand => return,
         crate::config::CharmCommandTreatment::CursedSelf => {
             out.push(SoloAction::PowerCuriosity {
                 facing: state.explorer.facing.flip(),
@@ -2010,64 +2032,16 @@ pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
             return;
         }
         crate::config::CharmCommandTreatment::VerbatimPawn => {
-            match &state.mode {
-                ArchetypeState::OtherYou(_) => {
-                    let target = non_lead_actor(state);
-                    out.push(SoloAction::PowerCharmPawn {
-                        target,
-                        facing: Facing::In,
-                    });
-                    out.push(SoloAction::PowerCharmPawn {
-                        target,
-                        facing: Facing::Out,
-                    });
-                }
-                ArchetypeState::ShadowHunt(sh) => {
-                    for i in 0..sh.hunters.len() {
-                        out.push(SoloAction::PowerCharmPawn {
-                            target: SoloActor::Hunter(i as u8),
-                            facing: Facing::In,
-                        });
-                        out.push(SoloAction::PowerCharmPawn {
-                            target: SoloActor::Hunter(i as u8),
-                            facing: Facing::Out,
-                        });
-                    }
-                }
-                ArchetypeState::DevilsArithmetic(_)
-                | ArchetypeState::NoHonor(_)
-                | ArchetypeState::UsurpersWake(_)
-                | ArchetypeState::Ferryman(_)
-                | ArchetypeState::Ouroboros(_) => {}
-            }
+            push_verbatim_pawn_charm(state, out);
             return;
         }
         crate::config::CharmCommandTreatment::ModeVerb => {}
     }
 
     match (&state.config.archetype, &state.mode) {
-        (SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(_)) => {
-            let target = non_lead_actor(state);
-            out.push(SoloAction::PowerCharmPawn {
-                target,
-                facing: Facing::In,
-            });
-            out.push(SoloAction::PowerCharmPawn {
-                target,
-                facing: Facing::Out,
-            });
-        }
-        (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(sh)) => {
-            for i in 0..sh.hunters.len() {
-                out.push(SoloAction::PowerCharmPawn {
-                    target: SoloActor::Hunter(i as u8),
-                    facing: Facing::In,
-                });
-                out.push(SoloAction::PowerCharmPawn {
-                    target: SoloActor::Hunter(i as u8),
-                    facing: Facing::Out,
-                });
-            }
+        (SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(_))
+        | (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(_)) => {
+            push_verbatim_pawn_charm(state, out);
         }
         (
             SoloArchetypeConfig::DevilsArithmetic { sub_mode, .. },
@@ -2132,10 +2106,56 @@ pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
     }
 }
 
+fn push_verbatim_pawn_charm(state: &SoloState, out: &mut Vec<SoloAction>) {
+    match (&state.config.archetype, &state.mode) {
+        (SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(oy)) => {
+            let target = non_lead_actor(state);
+            let cur_facing = match target {
+                SoloActor::Primary => state.explorer.facing,
+                SoloActor::Partner => oy.partner.facing,
+                SoloActor::Hunter(_) => Facing::In,
+            };
+            // Drop 50% no-op option: Charm strictly flips partner facing!
+            out.push(SoloAction::PowerCharmPawn {
+                target,
+                facing: cur_facing.flip(),
+            });
+        }
+        (SoloArchetypeConfig::ShadowHunt { hunter_motion, .. }, ArchetypeState::ShadowHunt(sh)) => {
+            match hunter_motion {
+                HunterMotion::PathFollow { .. } => {
+                    for (i, h) in sh.hunters.iter().enumerate() {
+                        out.push(SoloAction::PowerCharmPawn {
+                            target: SoloActor::Hunter(i as u8),
+                            facing: h.pos.facing.flip(),
+                        });
+                    }
+                }
+                HunterMotion::WallPhaseHalfPerTurn | HunterMotion::LoudTriggeredOneHex => {
+                    for (i, h) in sh.hunters.iter().enumerate() {
+                        let hc = h.pos.pos.coord;
+                        for edge in ALL_EDGES {
+                            let nc = neighbor_coord(hc, edge);
+                            if state.board.contains_key(&nc) && nc != state.explorer.pos.coord {
+                                out.push(SoloAction::PowerCharmHunterDir {
+                                    hunter_idx: i as u8,
+                                    edge,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Mode-specific `Command` legal actions.
 pub fn push_command_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
     match state.config.common.charm_command {
-        crate::config::CharmCommandTreatment::StripDeck91 => return,
+        crate::config::CharmCommandTreatment::StripDeck91
+        | crate::config::CharmCommandTreatment::DeadCharmCommand => return,
         crate::config::CharmCommandTreatment::CursedSelf => {
             // Deterministic 3-step forward push with fixed portal priority (no chirality!).
             out.push(SoloAction::PowerCommandSprint);
