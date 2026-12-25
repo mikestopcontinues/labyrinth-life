@@ -708,3 +708,223 @@ fn apply_action_mut_matches_apply_action_bit_for_bit() {
         assert_eq!(s_clone.mode, s_mut.mode);
     }
 }
+
+#[test]
+fn audit_loop2_void_swap_sets_turn_moved_and_hunter_command_hazards_never_dock_player() {
+    use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase};
+    use labyrinth_rules::types::{Facing, HexCoord, TilePos, TurnOrderMode};
+
+    let deck = shared_deck();
+
+    // H1: In MoveThenPlay, hitting Void -> ChooseSwapGoal MUST set turn_moved = true so no 2nd Move fires!
+    let mut cfg = SoloConfig::shadow_hunt_baseline();
+    cfg.common.turn_order = TurnOrderMode::MoveThenPlay;
+    let mut st = create_solo_game("h1-void-swap", cfg, deck.clone()).expect("create");
+    // Place Explorer facing out into an empty neighbor (guaranteed Void step).
+    let origin_placed = st.board.get(&HexCoord::ORIGIN).expect("origin");
+    let mut void_edge = None;
+    for e in 0..6u8 {
+        let (nc, _) = labyrinth_rules::graph::resolve_outer_neighbor(HexCoord::ORIGIN, e, None);
+        if !st.board.contains_key(&nc)
+            && labyrinth_rules::graph::get_world_tile_type(origin_placed, &st.cards, e)
+                .has_outer_portal()
+        {
+            void_edge = Some(e);
+            break;
+        }
+    }
+    if let Some(ve) = void_edge {
+        st.explorer.pos = TilePos {
+            coord: HexCoord::ORIGIN,
+            world_edge: ve,
+            portal: labyrinth_rules::types::Portal::Outer,
+        };
+        st.explorer.facing = Facing::Out;
+        st.turn_moved = false;
+        st.phase = SoloPhase::Move {
+            actor: SoloActor::Primary,
+            steps_remaining: 5,
+            kind: MoveKind::Normal,
+            after: AfterSoloMove::PlayCard,
+            start_coord: HexCoord::ORIGIN,
+            hit_hazard_this_move: false,
+            entered_other_hex_this_move: false,
+        };
+        let after_void = apply_action(&st, SoloAction::StepMove { branch: None }).expect("void");
+        assert!(
+            matches!(after_void.phase, SoloPhase::ChooseSwapGoal { .. }),
+            "expected ChooseSwapGoal on void, got {:?}",
+            after_void.phase
+        );
+        assert!(
+            after_void.turn_moved,
+            "H1: Void ChooseSwapGoal MUST mark turn_moved = true"
+        );
+        assert_eq!(after_void.telemetry.total_move_phases, 1);
+    }
+
+    // H2: Commanded Hunter hitting Void/DeadEnd must NOT dock player points or dead_ends/voids!
+    let mut sh_st =
+        create_solo_game("h2-hunter-hazard", SoloConfig::shadow_hunt_baseline(), deck.clone())
+            .expect("create sh");
+    if let ArchetypeState::ShadowHunt(sh) = &mut sh_st.mode {
+        sh.points = 4;
+    }
+    let h_coord = if let ArchetypeState::ShadowHunt(sh) = &sh_st.mode {
+        sh.hunters[0].pos.pos.coord
+    } else {
+        HexCoord::ORIGIN
+    };
+    sh_st.phase = SoloPhase::ResolvePower {
+        power: labyrinth_rules::types::Power::Command,
+        source_card_id: sh_st.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let cmd_st = apply_action(
+        &sh_st,
+        SoloAction::PowerCommandPawn {
+            target: SoloActor::Hunter(0),
+        },
+    )
+    .expect("cmd hunter");
+    assert!(matches!(
+        cmd_st.phase,
+        SoloPhase::Move {
+            actor: SoloActor::Hunter(0),
+            kind: MoveKind::Command {
+                ignore_hazards: true,
+                ..
+            },
+            ..
+        }
+    ));
+    let mut cur = cmd_st;
+    for _ in 0..5 {
+        if !matches!(cur.phase, SoloPhase::Move { .. }) {
+            break;
+        }
+        let act = get_all_legal_actions(&cur)[0];
+        cur = apply_action(&cur, act).expect("step hunter");
+    }
+    assert_eq!(cur.telemetry.dead_ends, 0);
+    assert_eq!(cur.telemetry.voids, 0);
+    if let ArchetypeState::ShadowHunt(sh) = &cur.mode {
+        assert_eq!(sh.points, 4, "H2: Hunter hazard must not dock Explorer points");
+    }
+    let _ = h_coord;
+
+    // M2: Mid-turn Power::Luck in Ouroboros Draw1Discard1 must NOT hijack reward_available!
+    let mut ob_cfg = SoloConfig::ouroboros_baseline();
+    if let crate::config::SoloArchetypeConfig::OuroborosHex {
+        goal_match_reward, ..
+    } = &mut ob_cfg.archetype
+    {
+        *goal_match_reward = crate::config::OuroborosReward::Draw1Discard1;
+    }
+    let mut ob_st = create_solo_game("m2-ob-luck", ob_cfg, deck.clone()).expect("create ob");
+    if let ArchetypeState::Ouroboros(ob) = &mut ob_st.mode {
+        ob.reward_available = true;
+        ob.reward_used_this_turn = false;
+    }
+    ob_st.turn_moved = false;
+    ob_st.phase = SoloPhase::ResolvePower {
+        power: labyrinth_rules::types::Power::Luck,
+        source_card_id: ob_st.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let mut ob_cur = apply_action(&ob_st, SoloAction::PowerLuck).expect("luck");
+    while matches!(ob_cur.phase, SoloPhase::ChooseLuckDiscard { .. }) {
+        let act = get_all_legal_actions(&ob_cur)[0];
+        ob_cur = apply_action(&ob_cur, act).expect("discard luck");
+    }
+    assert!(
+        matches!(ob_cur.phase, SoloPhase::Move { .. }),
+        "M2: mid-turn Power::Luck must advance to Move, not hijack Ouroboros reward and end turn! got {:?}",
+        ob_cur.phase
+    );
+    if let ArchetypeState::Ouroboros(ob) = &ob_cur.mode {
+        assert!(
+            ob.reward_available,
+            "M2: Ouroboros reward_available must remain intact after mid-turn Power::Luck"
+        );
+    }
+
+    // M3: ExactTribute simultaneous active payment + surviving overpay must still record progress!
+    let mut da_st =
+        create_solo_game("m3-da-partial", SoloConfig::devils_arithmetic_baseline(), deck.clone())
+            .expect("create da");
+    let (c0_mask, c1_mask) = if let ArchetypeState::DevilsArithmetic(da) = &mut da_st.mode {
+        da.tribute_counts[0] = 0;
+        let drained = std::mem::take(&mut da.tribute_piles[0]);
+        da_st.discard_pile.extend(drained);
+        (
+            da_st.cards[(da.contracts[0] as usize) - 1].power_mask(),
+            da_st.cards[(da.contracts[1] as usize) - 1].power_mask(),
+        )
+    } else {
+        (0, 0)
+    };
+    // Find a board or hand card matching BOTH contract 0 (sealed) and contract 1 (active).
+    if let Some(both_card) = da_st.cards.iter().find(|c| {
+        (c.power_mask() & c0_mask) != 0 && (c.power_mask() & c1_mask) != 0
+    }) {
+        let test_coord = HexCoord::new(2, 0);
+        if !da_st.board.contains_key(&test_coord) {
+            da_st.board.insert(
+                test_coord,
+                labyrinth_rules::types::PlacedCard::new(both_card.id, test_coord, 0),
+            );
+            let _ = crate::modes::on_hex_entered(&mut da_st, SoloActor::Primary, test_coord);
+            assert_eq!(
+                da_st.turn_score_gained, 1,
+                "M3: surviving partial overpay must still record turn_score_gained"
+            );
+            assert_eq!(da_st.telemetry.scoring_entries, 1);
+        }
+    }
+
+    // M4: TheOtherYou with goal_a = None and lead_is_a = true falls back Philosophy & Faith mask to Twin B!
+    let mut oy_st =
+        create_solo_game("m4-oy-fallback", SoloConfig::other_you_baseline(), deck).expect("oy");
+    let goal_b_id = if let ArchetypeState::OtherYou(oy) = &mut oy_st.mode {
+        oy.lead_is_a = true;
+        if let Some(ga) = oy.goal_a.take() {
+            oy_st.discard_pile.push(ga);
+        }
+        oy.goal_b.expect("goal b")
+    } else {
+        0
+    };
+    assert_ne!(
+        crate::modes::active_goal_power_mask(&oy_st),
+        0,
+        "M4: active_goal_power_mask must fall back to Twin B when Twin A finished"
+    );
+    assert_eq!(
+        crate::modes::active_goal_actor(&oy_st),
+        Some(SoloActor::Partner)
+    );
+    let hand_c = oy_st.hand[0];
+    oy_st.phase = SoloPhase::ResolvePower {
+        power: labyrinth_rules::types::Power::Philosophy,
+        source_card_id: hand_c,
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let after_phil = apply_action(
+        &oy_st,
+        SoloAction::PowerPhilosophy {
+            hand_card_id: hand_c,
+            slot: 0,
+        },
+    )
+    .expect("phil fallback");
+    if let ArchetypeState::OtherYou(oy) = &after_phil.mode {
+        assert_eq!(oy.goal_a, None);
+        assert_eq!(oy.goal_b, Some(hand_c));
+        assert_ne!(oy.goal_b, Some(goal_b_id));
+    }
+    assert_eq!(assert_solo_invariants(&after_phil), [] as [String; 0]);
+}

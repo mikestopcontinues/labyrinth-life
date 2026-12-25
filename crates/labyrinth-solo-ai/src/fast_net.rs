@@ -123,12 +123,22 @@ fn has_avx2_fma() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
     use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
-        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
-        _mm_shuffle_ps,
+        _mm256_castps256_ps128, _mm256_extractf128_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32,
+        _mm_movehl_ps, _mm_shuffle_ps,
     };
+    let lo = _mm256_castps256_ps128(v);
+    let hi = _mm256_extractf128_ps::<1>(v);
+    let s1 = _mm_add_ps(lo, hi);
+    let s2 = _mm_add_ps(s1, _mm_movehl_ps(s1, s1));
+    _mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<0x55>(s2, s2)))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::{_mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps};
     unsafe {
         let len = a.len();
         let pa = a.as_ptr();
@@ -162,13 +172,7 @@ unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
             i += 8;
         }
         let sum256 = _mm256_add_ps(_mm256_add_ps(acc0, acc1), _mm256_add_ps(acc2, acc3));
-        let lo = _mm256_castps256_ps128(sum256);
-        let hi = _mm256_extractf128_ps::<1>(sum256);
-        let sum128 = _mm_add_ps(lo, hi);
-        let shuf = _mm_movehl_ps(sum128, sum128);
-        let sums = _mm_add_ps(sum128, shuf);
-        let shuf2 = _mm_shuffle_ps::<0x55>(sums, sums);
-        let mut total = _mm_cvtss_f32(_mm_add_ss(sums, shuf2));
+        let mut total = hsum256(sum256);
         while i < len {
             total += *pa.add(i) * *pb.add(i);
             i += 1;
@@ -187,21 +191,7 @@ unsafe fn matvec_4row_avx2_fma(
     in_dim: usize,
     out_dim: usize,
 ) {
-    use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
-        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
-        _mm_shuffle_ps,
-    };
-    #[inline(always)]
-    unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
-        unsafe {
-            let lo = _mm256_castps256_ps128(v);
-            let hi = _mm256_extractf128_ps::<1>(v);
-            let s1 = _mm_add_ps(lo, hi);
-            let s2 = _mm_add_ps(s1, _mm_movehl_ps(s1, s1));
-            _mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<0x55>(s2, s2)))
-        }
-    }
+    use std::arch::x86_64::{_mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps};
     unsafe {
         let px = x.as_ptr();
         let pw = w_t.as_ptr();
@@ -258,26 +248,12 @@ unsafe fn sgemm_4row_avx2_fma<const IN: usize, const OUT: usize>(
     b: &[f32],
     outs: &mut [[f32; OUT]],
 ) {
-    use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
-        _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_add_ss, _mm_cvtss_f32, _mm_movehl_ps,
-        _mm_shuffle_ps,
-    };
-    #[inline(always)]
-    unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
-        unsafe {
-            let lo = _mm256_castps256_ps128(v);
-            let hi = _mm256_extractf128_ps::<1>(v);
-            let s1 = _mm_add_ps(lo, hi);
-            let s2 = _mm_add_ps(s1, _mm_movehl_ps(s1, s1));
-            _mm_cvtss_f32(_mm_add_ss(s2, _mm_shuffle_ps::<0x55>(s2, s2)))
-        }
-    }
+    use std::arch::x86_64::{_mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps};
     unsafe {
         let k = xs.len();
         let pw = w_t.as_ptr();
         let mut o = 0usize;
-        // Outer loop over 4 weight rows keeps those 4 rows L1-resident across all K action tokens!
+        // 4-row x 2-token AVX2+FMA micro-kernel (8 YMM accumulators, cuts L1/L2 weight reads 2x!).
         while o + 4 <= OUT {
             let r0 = pw.add(o * IN);
             let r1 = pw.add((o + 1) * IN);
@@ -287,7 +263,72 @@ unsafe fn sgemm_4row_avx2_fma<const IN: usize, const OUT: usize>(
             let b1 = b[o + 1];
             let b2 = b[o + 2];
             let b3 = b[o + 3];
-            for t in 0..k {
+            let mut t = 0usize;
+            while t + 2 <= k {
+                let px0 = xs[t].as_ptr();
+                let px1 = xs[t + 1].as_ptr();
+                let mut a00 = _mm256_setzero_ps();
+                let mut a10 = _mm256_setzero_ps();
+                let mut a20 = _mm256_setzero_ps();
+                let mut a30 = _mm256_setzero_ps();
+                let mut a01 = _mm256_setzero_ps();
+                let mut a11 = _mm256_setzero_ps();
+                let mut a21 = _mm256_setzero_ps();
+                let mut a31 = _mm256_setzero_ps();
+                let mut i = 0usize;
+                while i + 8 <= IN {
+                    let vx0 = _mm256_loadu_ps(px0.add(i));
+                    let vx1 = _mm256_loadu_ps(px1.add(i));
+                    let w0 = _mm256_loadu_ps(r0.add(i));
+                    let w1 = _mm256_loadu_ps(r1.add(i));
+                    let w2 = _mm256_loadu_ps(r2.add(i));
+                    let w3 = _mm256_loadu_ps(r3.add(i));
+                    a00 = _mm256_fmadd_ps(w0, vx0, a00);
+                    a10 = _mm256_fmadd_ps(w1, vx0, a10);
+                    a20 = _mm256_fmadd_ps(w2, vx0, a20);
+                    a30 = _mm256_fmadd_ps(w3, vx0, a30);
+                    a01 = _mm256_fmadd_ps(w0, vx1, a01);
+                    a11 = _mm256_fmadd_ps(w1, vx1, a11);
+                    a21 = _mm256_fmadd_ps(w2, vx1, a21);
+                    a31 = _mm256_fmadd_ps(w3, vx1, a31);
+                    i += 8;
+                }
+                let mut s00 = hsum256(a00);
+                let mut s10 = hsum256(a10);
+                let mut s20 = hsum256(a20);
+                let mut s30 = hsum256(a30);
+                let mut s01 = hsum256(a01);
+                let mut s11 = hsum256(a11);
+                let mut s21 = hsum256(a21);
+                let mut s31 = hsum256(a31);
+                while i < IN {
+                    let x0 = *px0.add(i);
+                    let x1 = *px1.add(i);
+                    let w0 = *r0.add(i);
+                    let w1 = *r1.add(i);
+                    let w2 = *r2.add(i);
+                    let w3 = *r3.add(i);
+                    s00 += w0 * x0;
+                    s10 += w1 * x0;
+                    s20 += w2 * x0;
+                    s30 += w3 * x0;
+                    s01 += w0 * x1;
+                    s11 += w1 * x1;
+                    s21 += w2 * x1;
+                    s31 += w3 * x1;
+                    i += 1;
+                }
+                outs[t][o] = b0 + s00;
+                outs[t][o + 1] = b1 + s10;
+                outs[t][o + 2] = b2 + s20;
+                outs[t][o + 3] = b3 + s30;
+                outs[t + 1][o] = b0 + s01;
+                outs[t + 1][o + 1] = b1 + s11;
+                outs[t + 1][o + 2] = b2 + s21;
+                outs[t + 1][o + 3] = b3 + s31;
+                t += 2;
+            }
+            if t < k {
                 let px = xs[t].as_ptr();
                 let mut a0 = _mm256_setzero_ps();
                 let mut a1 = _mm256_setzero_ps();
@@ -334,7 +375,7 @@ unsafe fn sgemm_4row_avx2_fma<const IN: usize, const OUT: usize>(
 
 #[inline]
 fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len());
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is mandatory on all aarch64 targets.
@@ -399,11 +440,9 @@ fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
     let mut s5 = 0.0f32;
     let mut s6 = 0.0f32;
     let mut s7 = 0.0f32;
-    let ca = a.chunks_exact(8);
-    let cb = b.chunks_exact(8);
-    let ra = ca.remainder();
-    let rb = cb.remainder();
-    for (xa, xb) in ca.zip(cb) {
+    let (ca, ra) = a.as_chunks::<8>();
+    let (cb, rb) = b.as_chunks::<8>();
+    for (xa, xb) in ca.iter().zip(cb.iter()) {
         s0 += xa[0] * xb[0];
         s1 += xa[1] * xb[1];
         s2 += xa[2] * xb[2];
@@ -462,8 +501,10 @@ pub struct SoloFastLinear {
 impl SoloFastLinear {
     #[inline]
     pub fn forward(&self, x: &[f32], out: &mut [f32]) {
-        debug_assert_eq!(x.len(), self.in_dim);
-        debug_assert_eq!(out.len(), self.out_dim);
+        assert_eq!(x.len(), self.in_dim);
+        assert_eq!(out.len(), self.out_dim);
+        assert!(self.b.len() >= self.out_dim);
+        assert!(self.w_t.len() >= self.out_dim.saturating_mul(self.in_dim));
         #[cfg(target_os = "macos")]
         {
             out.copy_from_slice(&self.b);
@@ -508,9 +549,12 @@ impl SoloFastLinear {
         xs: &[[f32; IN]],
         outs: &mut [[f32; OUT]],
     ) {
-        debug_assert_eq!(IN, self.in_dim);
-        debug_assert_eq!(OUT, self.out_dim);
+        assert_eq!(IN, self.in_dim);
+        assert_eq!(OUT, self.out_dim);
+        assert!(self.b.len() >= OUT);
+        assert!(self.w_t.len() >= OUT.saturating_mul(IN));
         let k = xs.len();
+        assert!(outs.len() >= k);
         if k == 0 {
             return;
         }
@@ -681,6 +725,9 @@ impl SoloFastLayerNorm {
     fn read_bytes(cursor: &mut &[u8]) -> Result<Self, String> {
         let dim = read_u32(cursor)? as usize;
         let eps = read_f32(cursor)?;
+        if !eps.is_finite() || eps <= 0.0 {
+            return Err(format!("invalid LayerNorm eps: {eps}"));
+        }
         let gamma = read_f32_vec(cursor, dim)?;
         let beta = read_f32_vec(cursor, dim)?;
         Ok(Self { gamma, beta, eps })
@@ -990,7 +1037,7 @@ impl SoloFastNet {
         self.in_ln.forward_in_place(&mut ws.ha);
         gelu_in_place(&mut ws.ha);
 
-        for (b, blk) in self.res_blocks.iter().enumerate() {
+        for (b, blk) in self.res_blocks.iter().enumerate().take(SOLO_NUM_RES_BLOCKS) {
             blk.forward_with_film(
                 &ws.ha,
                 &rule_cache.block_films[b],

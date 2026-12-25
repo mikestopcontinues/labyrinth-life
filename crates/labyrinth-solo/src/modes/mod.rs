@@ -370,7 +370,11 @@ fn take_disjoint_card(cards: &[CardDef], pool: &mut Vec<CardId>, avoid: CardId) 
 pub fn active_goal_power_mask(state: &SoloState) -> u16 {
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
-            let g = if oy.lead_is_a { oy.goal_a } else { oy.goal_b };
+            let g = if oy.lead_is_a {
+                oy.goal_a.or(oy.goal_b)
+            } else {
+                oy.goal_b.or(oy.goal_a)
+            };
             g.map_or(0, |id| state.card(id).power_mask())
         }
         ArchetypeState::ShadowHunt(sh) => sh.goal.map_or(0, |id| state.card(id).power_mask()),
@@ -433,6 +437,20 @@ pub fn has_swappable_goal(state: &SoloState, actor: SoloActor) -> bool {
             .get(uw.rival_slot as usize)
             .is_some_and(Option::is_some),
     }
+}
+
+/// Returns the actor owning a live replaceable Goal for `PowerPhilosophy` (Audit Loop 2 M4:
+/// in `OtherYou`, falls back to the non-lead Twin when the lead Twin already finished its quota).
+pub fn active_goal_actor(state: &SoloState) -> Option<SoloActor> {
+    let lead = lead_actor(state);
+    if has_swappable_goal(state, lead) {
+        return Some(lead);
+    }
+    let other = non_lead_actor(state);
+    if other != lead && has_swappable_goal(state, other) {
+        return Some(other);
+    }
+    None
 }
 
 pub fn replace_active_goal(state: &mut SoloState, actor: SoloActor, new_card_id: CardId) {
@@ -631,12 +649,16 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 }
                 return false;
             }
-            // Explorer stepping onto Hunter triggers Strike.
+            // Explorer stepping onto Hunter triggers Strike; if Explorer survives (or Sanctuary
+            // repels Hunter), fall through to Goal scoring + WakeCollapse (Audit Loop 2 H2!).
             if let Some(hi) = sh.hunters.iter().position(|h| h.pos.pos.coord == coord) {
                 apply_hunter_strike(state, hi, *strike_severity, None);
-                return false;
+                if matches!(state.phase, SoloPhase::GameOver { .. }) {
+                    return false;
+                }
             }
-            if let Some(gid) = sh.goal
+            if let ArchetypeState::ShadowHunt(sh) = &mut state.mode
+                && let Some(gid) = sh.goal
                 && (card_mask & state.cards[(gid as usize) - 1].power_mask()) != 0
                 && !state.turn_scored_coords.contains(&(actor, coord))
             {
@@ -736,7 +758,8 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                                     }
                                 }
                             }
-                        } else if scored_positive {
+                        }
+                        if scored_positive {
                             state.turn_score_gained += 1;
                             record_scored_telemetry(&mut state.telemetry, coord);
                         }
@@ -1087,11 +1110,16 @@ fn perform_heist_cashout(state: &mut SoloState, sub_mode: HeistSubMode, bank_tar
         return;
     }
 
-    // Respawn on pinned (0,0).
+    // Respawn on pinned (0,0), collapsing any vacated WakeCollapse hex (Audit Loop 2 L4).
     if let Some(exp) = best_connected_explorer_on(&state.board, &state.cards, HexCoord::ORIGIN, playmat)
     {
+        if let Some(tc) = state.primary_triggered_hex.take()
+            && tc != HexCoord::ORIGIN
+            && !occupied_or_pinned_coords(state).contains(&tc)
+        {
+            discard_hex_with_stack(state, tc);
+        }
         state.explorer = exp;
-        state.primary_triggered_hex = None;
     }
 
     // Swap Goal via Crossroads3 or draw_pile.
@@ -1190,6 +1218,10 @@ fn apply_hunter_strike(
 /// Applies hazard penalty (Dead End or Void). Returns `true` if movement/turn terminates immediately
 /// (`GameOver` or Void Escape).
 pub fn on_hazard_hit(state: &mut SoloState, actor: SoloActor, is_void: bool) -> bool {
+    // Commanded Hunter hitting a wall/void never penalizes the Explorer (Audit Loop 2 H2!).
+    if matches!(actor, SoloActor::Hunter(_)) {
+        return false;
+    }
     if is_void {
         state.telemetry.voids += 1;
     } else {
@@ -2415,7 +2447,7 @@ pub fn push_philosophy_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
             }
         }
         _ => {
-            if state.draw_pile.is_empty() {
+            if state.draw_pile.is_empty() || active_goal_actor(state).is_none() {
                 return;
             }
             for &hc in &state.hand {

@@ -375,10 +375,14 @@ pub fn sample_wave1_solo_config(round: usize, game_idx: usize) -> (u8, SoloConfi
                 1 => ablated.common.erosion = ErosionRule::None,
                 2 => ablated.common.restless_labyrinth = false,
                 3 => {
-                    if let SoloArchetypeConfig::TheOtherYou { tether_radius, .. } =
-                        &mut ablated.archetype
+                    if let SoloArchetypeConfig::TheOtherYou {
+                        tether_radius,
+                        max_sync_gap,
+                        ..
+                    } = &mut ablated.archetype
                     {
                         *tether_radius = None;
+                        *max_sync_gap = None;
                     }
                 }
                 _ => ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand,
@@ -429,18 +433,16 @@ fn finalize_game_records(
         let n = recs.len();
         if n <= cap {
             for r in recs {
-                let win_t = if blend_root_pwin && r.policy_weight > 0.5 {
-                    0.85 * won_01 + 0.15 * r.root_pwin
-                } else {
-                    won_01
-                };
+                // Keep win_target strictly pure terminal {0.0, 1.0} (proper scoring rule for BCE
+                // calibration and zero OOS Brier self-leakage!).
+                let _ = (blend_root_pwin, r.root_pwin);
                 out.push(SoloTrainingSample {
                     input_feat: r.input_feat,
                     action_feats: r.action_feats,
                     policy_target: r.policy_target,
                     policy_weight: r.policy_weight,
                     z_target: z_term,
-                    win_target: win_t,
+                    win_target: won_01,
                     prog_target: final_prog,
                     rem_turns_target: (final_turn.saturating_sub(r.turn) as f32 / 30.0)
                         .clamp(0.0, 2.0),
@@ -457,18 +459,14 @@ fn finalize_game_records(
                 if !idx_map[i] {
                     continue;
                 }
-                let win_t = if blend_root_pwin && r.policy_weight > 0.5 {
-                    0.85 * won_01 + 0.15 * r.root_pwin
-                } else {
-                    won_01
-                };
+                let _ = (blend_root_pwin, r.root_pwin);
                 out.push(SoloTrainingSample {
                     input_feat: r.input_feat,
                     action_feats: r.action_feats,
                     policy_target: r.policy_target,
                     policy_weight: r.policy_weight,
                     z_target: z_term,
-                    win_target: win_t,
+                    win_target: won_01,
                     prog_target: final_prog,
                     rem_turns_target: (final_turn.saturating_sub(r.turn) as f32 / 30.0)
                         .clamp(0.0, 2.0),
@@ -950,6 +948,9 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
             *dst = f16_to_f32(read_u16_le(&mut cur)?);
         }
         let k = usize::from(read_u16_le(&mut cur)?);
+        if k > MAX_CANDIDATE_ACTIONS {
+            anyhow::bail!("corrupt SLRB sample k={k} > {MAX_CANDIDATE_ACTIONS}");
+        }
         let mut action_feats = Vec::with_capacity(k);
         for _ in 0..k {
             let mut a = [0.0f32; ACTION_DIM];
@@ -983,6 +984,9 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
             rem_turns_target,
             archetype_idx,
         });
+    }
+    if !cur.is_empty() {
+        anyhow::bail!("trailing bytes in SLRB shard: {}", cur.len());
     }
     Ok(out)
 }

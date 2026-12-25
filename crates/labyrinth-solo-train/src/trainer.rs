@@ -12,8 +12,8 @@ use burn::prelude::*;
 use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo_ai::{
-    play_solo_game_with_net, SoloFastNet, SoloGumbelConfig, ACTION_DIM, INPUT_DIM,
-    MAX_CANDIDATE_ACTIONS,
+    play_solo_game_with_net, SoloFastNet, SoloFastWorkspace, SoloGumbelConfig, ACTION_DIM,
+    INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -100,12 +100,15 @@ fn evaluate_heldout_gate(
     let val_samples: Vec<&SoloTrainingSample> = replay.iter().skip(val_start).collect();
     let per_item: Vec<_> = val_samples
         .par_iter()
-        .filter_map(|s| {
+        .map_init(SoloFastWorkspace::new, |ws, s| {
             let k = s.action_feats.len();
             if k == 0 {
                 return None;
             }
-            let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
+            let mut rf = [0.0f32; RULE_DIM];
+            rf.copy_from_slice(&s.input_feat[0..RULE_DIM]);
+            let rc = net.prepare_rule_cache(&rf);
+            let ev = net.evaluate_with_rule_cache_ws(&s.input_feat, &s.action_feats, &rc, ws);
             let target_arg = s
                 .policy_target
                 .iter()
@@ -144,6 +147,7 @@ fn evaluate_heldout_gate(
                 (s.archetype_idx as usize).min(WAVE1_ARCHETYPE_COUNT - 1),
             ))
         })
+        .flatten()
         .collect();
 
     let mut small_n = 0u32;
@@ -272,17 +276,18 @@ fn evaluate_six_archetypes(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let eval_cfgs = wave1_eval_configs();
-    let jobs: Vec<(usize, bool, u32)> = eval_cfgs
+    let jobs: Vec<(usize, usize, bool, u32)> = eval_cfgs
         .iter()
-        .flat_map(|&(arch_idx, _)| {
+        .enumerate()
+        .flat_map(|(pos, &(arch_idx, _))| {
             let ai = arch_idx as usize;
-            (0..games_per_arch).flat_map(move |i| [(ai, false, i), (ai, true, i)])
+            (0..games_per_arch).flat_map(move |i| [(pos, ai, false, i), (pos, ai, true, i)])
         })
         .collect();
     let outcomes: Vec<(usize, bool, u32)> = jobs
         .into_par_iter()
-        .map(|(ai, is_az, i)| {
-            let cfg = &eval_cfgs[ai].1;
+        .map(|(pos, ai, is_az, i)| {
+            let cfg = &eval_cfgs[pos].1;
             let (seed, search_cfg, act_seed) = if is_az {
                 (
                     format!("solo-eval-az:{ai}:{i}"),
@@ -328,8 +333,11 @@ fn compute_oos_brier_by_arch(
     let probes: Vec<&SoloTrainingSample> = samples.iter().step_by(stride).take(384).collect();
     let pairs: Vec<(usize, f32)> = probes
         .par_iter()
-        .map(|s| {
-            let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
+        .map_init(SoloFastWorkspace::new, |ws, s| {
+            let mut rf = [0.0f32; RULE_DIM];
+            rf.copy_from_slice(&s.input_feat[0..RULE_DIM]);
+            let rc = net.prepare_rule_cache(&rf);
+            let ev = net.evaluate_with_rule_cache_ws(&s.input_feat, &s.action_feats, &rc, ws);
             let err = ev.val_pwin - s.win_target;
             ((s.archetype_idx as usize).min(WAVE1_ARCHETYPE_COUNT - 1), err * err)
         })
@@ -818,10 +826,18 @@ fn pack_bucketed_solo_batch(
 
     for b in 0..batch_size {
         // Round-0 warm-start (`recent_pool == None`): strictly UNIFORM sampling (zero tail skew!).
-        // Self-play rounds (`recent_pool == Some(rp)`): 40% fresh round / 60% replay!
+        // Self-play rounds (`recent_pool == Some(rp)`): scaled up to 40% fresh round / 60% replay
+        // (guarded against oversampling tiny recent buckets!).
+        let recent_prob = recent_pool.map_or(0.0, |rp| {
+            if rp.len() < 16 {
+                0.0
+            } else {
+                ((rp.len() as f64) / 32.0).min(1.0) * 0.40
+            }
+        });
         let sample_idx = if let Some(rp) = recent_pool
-            && !rp.is_empty()
-            && rng.random_range(0.0f64..1.0f64) < 0.40
+            && recent_prob > 0.0
+            && rng.random_range(0.0f64..1.0f64) < recent_prob
         {
             rp[rng.random_range(0..rp.len())]
         } else if recent_pool.is_some() {

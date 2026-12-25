@@ -728,21 +728,14 @@ pub fn build_phase15_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
     };
 
-    for lbl in [
-        "usurpers-wake/base",
-        "other-you/p1-q3-e2-l4-d42",
-        "other-you/p15-q3-e2-l4-d38",
-        "other-you/p1-alt-q3-e2-l4-d42",
-        "shadow-hunt/p15-loud-1hex-t12-e2-d36",
-        "shadow-hunt/p1-wallhalf-t12-e2-d42",
-        "devils-arith/p15-restless-345-d26",
-        "devils-arith/p15-restless-345-d24",
-        "no-honor/p1-abyssal-b8-e3-l3-d40",
-        "no-honor/p1-bank7-e3-l3-d36",
-        "ferryman/quota-3",
-        "ferryman/p15-pm9-quota3",
-        "ouroboros/r2-max-16",
-    ] {
+    // Attach matched `#dead-cc` ablation to EVERY non-control candidate config so no candidate
+    // is artificially docked -8..-10 SoloScore points (`MN = 0.0`) on leaderboards (Audit Loop 2 M1).
+    let non_control_labels: Vec<String> = cfgs
+        .iter()
+        .filter(|c| !c.is_control)
+        .map(|c| c.label.clone())
+        .collect();
+    for lbl in &non_control_labels {
         add_dead_cc(&cfgs, &mut ablations, lbl);
     }
 

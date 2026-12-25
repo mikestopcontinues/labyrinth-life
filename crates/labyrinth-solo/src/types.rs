@@ -139,6 +139,7 @@ pub enum SoloPhase {
         discard_remaining: u8,
         is_greed_bonus: bool,
         greed_depth: u8,
+        is_ouroboros_reward: bool,
     },
     ChooseOuroborosRewardRotate,
     ChooseCasingTheft {

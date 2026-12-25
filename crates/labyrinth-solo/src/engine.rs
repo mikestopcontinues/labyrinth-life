@@ -7,11 +7,11 @@ use crate::config::{
     CharmCommandTreatment, ClockCoupling, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
 };
 use crate::modes::{
-    active_goal_power_mask, apply_end_of_turn_archetype, apply_end_of_turn_erosion,
-    check_clock_expiration, has_swappable_goal, lead_actor, objective_anchors, on_hazard_hit,
-    on_hex_entered, on_post_board_change, on_restless_violation, push_charm_actions,
-    push_command_actions, push_philosophy_actions, replace_active_goal, resolve_haul_theft_card,
-    setup_archetype,
+    active_goal_actor, active_goal_power_mask, apply_end_of_turn_archetype,
+    apply_end_of_turn_erosion, check_clock_expiration, has_swappable_goal, lead_actor,
+    objective_anchors, on_hazard_hit, on_hex_entered, on_post_board_change, on_restless_violation,
+    push_charm_actions, push_command_actions, push_philosophy_actions, replace_active_goal,
+    resolve_haul_theft_card, setup_archetype,
 };
 use crate::types::{
     AfterSoloMove, ArchetypeState, MarketTarget, MoveKind, SoloAction, SoloActor,
@@ -19,13 +19,12 @@ use crate::types::{
 };
 use labyrinth_deck::hash_seed_64;
 use labyrinth_rules::graph::{
-    get_stealth_shortcuts, get_world_tile_type, has_any_path_connection_at,
-    is_board_connectivity_valid, is_valid_tile_pos, StepOutcome,
+    get_stealth_shortcuts, get_world_tile_type, has_any_path_connection_at, is_valid_tile_pos,
+    resolve_outer_neighbor, StepOutcome,
 };
 use labyrinth_rules::hex::{ALL_EDGES, hex_distance};
 use labyrinth_rules::types::{
-    CardDef, CardId, ConnectivityMode, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard,
-    Power, TurnOrderMode,
+    CardDef, CardId, EdgeIdx, ExplorerState, Facing, HexCoord, PlacedCard, Power, TurnOrderMode,
 };
 use std::sync::Arc;
 
@@ -162,17 +161,23 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                     };
                     let mut placed_for_card = 0usize;
                     'coord_loop: for &coord in &coords {
+                        let is_skyscraper = state.board.contains_key(&coord);
                         for rot in ALL_EDGES {
-                            if has_any_path_connection_at(
-                                &state.board,
-                                &state.cards,
-                                cid,
-                                coord,
-                                rot,
-                                None,
-                                None,
-                                playmat,
-                            ) {
+                            let valid = if is_skyscraper {
+                                creativity_preserves_connectivity(state, cid, coord, rot, playmat)
+                            } else {
+                                has_any_path_connection_at(
+                                    &state.board,
+                                    &state.cards,
+                                    cid,
+                                    coord,
+                                    rot,
+                                    None,
+                                    None,
+                                    playmat,
+                                )
+                            };
+                            if valid {
                                 out.push(SoloAction::PlayCard {
                                     card_id: cid,
                                     coord,
@@ -540,7 +545,7 @@ fn collect_power_targets(
                     continue;
                 };
                 for &to in &tos[..to_limit] {
-                    if to == from {
+                    if to == from || state.board.contains_key(&to) {
                         continue;
                     }
                     for rot in ALL_EDGES {
@@ -877,8 +882,20 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 state.telemetry.powers_declined += 1;
                 advance_after_power(state, is_greed_bonus);
             }
-            SoloPhase::ChooseLuckDiscard { is_greed_bonus, .. } => {
-                advance_after_power(state, is_greed_bonus);
+            SoloPhase::ChooseLuckDiscard {
+                is_greed_bonus,
+                is_ouroboros_reward,
+                ..
+            } => {
+                if is_ouroboros_reward {
+                    if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
+                        ob.reward_available = false;
+                        ob.reward_used_this_turn = true;
+                    }
+                    end_turn(state);
+                } else {
+                    advance_after_power(state, is_greed_bonus);
+                }
             }
             SoloPhase::SetupAssignTributes
             | SoloPhase::ChooseTurnOrder
@@ -959,6 +976,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 discard_remaining: rem,
                 is_greed_bonus,
                 greed_depth,
+                is_ouroboros_reward,
             } = state.phase
             else {
                 return Err("not in ChooseLuckDiscard".into());
@@ -969,40 +987,30 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 .position(|&c| c == card_id)
                 .ok_or_else(|| "card not in hand".to_string())?;
             state.hand.remove(pos);
-            if matches!(
-                state.config.common.luck_mode,
-                SoloLuckMode::Draw2Keep3ReturnBottom
-            ) {
+            if !is_ouroboros_reward
+                && matches!(
+                    state.config.common.luck_mode,
+                    SoloLuckMode::Draw2Keep3ReturnBottom
+                )
+            {
                 push_bottom_known(state, card_id);
             } else {
                 state.discard_pile.push(card_id);
             }
-            if rem <= 1 || state.hand.len() <= 3 {
-                let finish_ouroboros_draw = matches!(
-                    state.config.archetype,
-                    SoloArchetypeConfig::OuroborosHex {
-                        goal_match_reward: crate::config::OuroborosReward::Draw1Discard1,
-                        ..
-                    }
-                ) && matches!(
-                    state.mode,
-                    ArchetypeState::Ouroboros(ref ob)
-                        if ob.reward_available && !ob.reward_used_this_turn
-                );
-                if finish_ouroboros_draw {
-                    if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
-                        ob.reward_available = false;
-                        ob.reward_used_this_turn = true;
-                    }
-                    end_turn(state);
-                } else {
-                    advance_after_power(state, is_greed_bonus);
+            if is_ouroboros_reward {
+                if let ArchetypeState::Ouroboros(ob) = &mut state.mode {
+                    ob.reward_available = false;
+                    ob.reward_used_this_turn = true;
                 }
+                end_turn(state);
+            } else if rem <= 1 || state.hand.len() <= 3 {
+                advance_after_power(state, is_greed_bonus);
             } else {
                 state.phase = SoloPhase::ChooseLuckDiscard {
                     discard_remaining: rem - 1,
                     is_greed_bonus,
                     greed_depth,
+                    is_ouroboros_reward: false,
                 };
             }
         }
@@ -1153,6 +1161,142 @@ fn reset_actor_idle(state: &mut SoloState, actor: SoloActor) {
     }
 }
 
+fn coord_has_path_neighbor(
+    board: &labyrinth_rules::types::BoardMap,
+    cards: &[CardDef],
+    coord: HexCoord,
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    let Some(placed) = board.get(&coord) else {
+        return false;
+    };
+    for edge in ALL_EDGES {
+        if !get_world_tile_type(placed, cards, edge).has_outer_portal() {
+            continue;
+        }
+        let (n_coord, target_edge) = resolve_outer_neighbor(coord, edge, playmat);
+        if let Some(neighbor) = board.get(&n_coord)
+            && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Monotonic path-connectivity validator (Audit Loop 2 H4):
+/// 1. Every `newly_placed_or_rotated` coord present in `after` has >= 1 path-connected neighbor
+///    (when `after.len() > 1`).
+/// 2. No surviving card that had >= 1 path-connected neighbor in `before` drops to 0 in `after`.
+/// 3. No two surviving cards in the same path-connected component in `before` end up in different
+///    components in `after` (forbids multi-card island splits while allowing moves next to
+///    pre-existing eroded/devoured orphans).
+fn preserves_or_improves_connectivity(
+    before: &labyrinth_rules::types::BoardMap,
+    after: &labyrinth_rules::types::BoardMap,
+    cards: &[CardDef],
+    newly_placed_or_rotated: &[HexCoord],
+    playmat: Option<labyrinth_rules::types::PlaymatSpec>,
+) -> bool {
+    if after.len() <= 1 {
+        return true;
+    }
+    for &c in newly_placed_or_rotated {
+        if after.contains_key(&c) && !coord_has_path_neighbor(after, cards, c, playmat) {
+            return false;
+        }
+    }
+    let mut b_coords = [HexCoord::ORIGIN; 128];
+    let mut b_len = 0usize;
+    for &c in before.keys() {
+        if b_len < 128 {
+            b_coords[b_len] = c;
+            b_len += 1;
+        }
+    }
+    let mut a_coords = [HexCoord::ORIGIN; 128];
+    let mut a_len = 0usize;
+    for &c in after.keys() {
+        if a_len < 128 {
+            a_coords[a_len] = c;
+            a_len += 1;
+        }
+    }
+
+    let assign_comps = |board: &labyrinth_rules::types::BoardMap,
+                        coords: &[HexCoord],
+                        comp_out: &mut [u8; 128],
+                        deg_out: &mut [u8; 128]| {
+        let mut next_comp = 1u8;
+        let mut queue = [0usize; 128];
+        for start in 0..coords.len() {
+            if comp_out[start] != 0 {
+                continue;
+            }
+            let cid = next_comp;
+            next_comp = next_comp.saturating_add(1);
+            comp_out[start] = cid;
+            let mut qh = 0usize;
+            let mut qt = 0usize;
+            queue[qt] = start;
+            qt += 1;
+            while qh < qt {
+                let u = queue[qh];
+                qh += 1;
+                let uc = coords[u];
+                let Some(placed) = board.get(&uc) else {
+                    continue;
+                };
+                for edge in ALL_EDGES {
+                    if !get_world_tile_type(placed, cards, edge).has_outer_portal() {
+                        continue;
+                    }
+                    let (nc, target_edge) = resolve_outer_neighbor(uc, edge, playmat);
+                    if let Some(neighbor) = board.get(&nc)
+                        && get_world_tile_type(neighbor, cards, target_edge).has_outer_portal()
+                    {
+                        deg_out[u] = deg_out[u].saturating_add(1);
+                        if let Some(v) = coords.iter().position(|&x| x == nc)
+                            && comp_out[v] == 0
+                        {
+                            comp_out[v] = cid;
+                            queue[qt] = v;
+                            qt += 1;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let mut b_comp = [0u8; 128];
+    let mut b_deg = [0u8; 128];
+    assign_comps(before, &b_coords[..b_len], &mut b_comp, &mut b_deg);
+
+    let mut a_comp = [0u8; 128];
+    let mut a_deg = [0u8; 128];
+    assign_comps(after, &a_coords[..a_len], &mut a_comp, &mut a_deg);
+
+    let mut b_to_a_comp = [0u8; 129];
+    for bi in 0..b_len {
+        let c = b_coords[bi];
+        let Some(ai) = a_coords[..a_len].iter().position(|&x| x == c) else {
+            continue;
+        };
+        if b_deg[bi] > 0 && a_deg[ai] == 0 {
+            return false;
+        }
+        let bc = usize::from(b_comp[bi]);
+        let ac = a_comp[ai];
+        if b_to_a_comp[bc] == 0 {
+            b_to_a_comp[bc] = ac;
+        } else if b_to_a_comp[bc] != ac {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn rotation_preserves_connectivity(
     state: &SoloState,
     coord: HexCoord,
@@ -1165,7 +1309,7 @@ pub(crate) fn rotation_preserves_connectivity(
     } else {
         return false;
     }
-    is_board_connectivity_valid(&tmp, &state.cards, &[coord], ConnectivityMode::AllCards, playmat)
+    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[coord], playmat)
 }
 
 fn brawn_preserves_connectivity(
@@ -1175,6 +1319,9 @@ fn brawn_preserves_connectivity(
     rotation: EdgeIdx,
     playmat: Option<labyrinth_rules::types::PlaymatSpec>,
 ) -> bool {
+    if state.board.contains_key(&to) {
+        return false;
+    }
     let mut tmp = state.board.clone();
     let Some(mut moved) = tmp.remove(&from) else {
         return false;
@@ -1182,13 +1329,7 @@ fn brawn_preserves_connectivity(
     moved.coord = to;
     moved.rotation = rotation % 6;
     tmp.insert(to, moved);
-    is_board_connectivity_valid(
-        &tmp,
-        &state.cards,
-        &[from, to],
-        ConnectivityMode::AllCards,
-        playmat,
-    )
+    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[to], playmat)
 }
 
 fn deviance_preserves_connectivity(
@@ -1209,11 +1350,11 @@ fn deviance_preserves_connectivity(
     pb.rotation = rotation_b % 6;
     tmp.insert(coord_b, pa);
     tmp.insert(coord_a, pb);
-    is_board_connectivity_valid(
+    preserves_or_improves_connectivity(
+        &state.board,
         &tmp,
         &state.cards,
         &[coord_a, coord_b],
-        ConnectivityMode::AllCards,
         playmat,
     )
 }
@@ -1230,7 +1371,7 @@ fn creativity_preserves_connectivity(
         return false;
     }
     tmp.insert(target, PlacedCard::new(hand_card_id, target, rotation % 6));
-    is_board_connectivity_valid(&tmp, &state.cards, &[target], ConnectivityMode::AllCards, playmat)
+    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[target], playmat)
 }
 
 fn removal_preserves_connectivity(
@@ -1242,7 +1383,7 @@ fn removal_preserves_connectivity(
     if tmp.remove(&coord).is_none() {
         return false;
     }
-    is_board_connectivity_valid(&tmp, &state.cards, &[coord], ConnectivityMode::AllCards, playmat)
+    preserves_or_improves_connectivity(&state.board, &tmp, &state.cards, &[], playmat)
 }
 
 fn apply_power_resolution(
@@ -1374,7 +1515,8 @@ fn apply_power_resolution(
                         h.command_moved_this_turn = true;
                         h.mislead_edge = None;
                     }
-                    (5u8, false)
+                    // Commanded Hunter ignores player hazard penalties (Audit Loop 2 H2!).
+                    (5u8, true)
                 }
                 SoloArchetypeConfig::DevilsArithmetic { .. }
                 | SoloArchetypeConfig::NoHonorAmongThieves { .. }
@@ -1472,6 +1614,12 @@ fn apply_power_resolution(
             if let Some(placed) = state.board.get(&gc) {
                 let t = get_world_tile_type(placed, &state.cards, portal_edge);
                 if t.has_outer_portal() {
+                    if let Some(tc) = state.primary_triggered_hex.take()
+                        && tc != gc
+                        && !occupied_or_pinned_coords(state).contains(&tc)
+                    {
+                        discard_hex_with_stack(state, tc);
+                    }
                     state.explorer = ExplorerState {
                         pos: labyrinth_rules::types::TilePos {
                             coord: gc,
@@ -1480,7 +1628,6 @@ fn apply_power_resolution(
                         },
                         facing: Facing::In,
                     };
-                    state.primary_triggered_hex = None;
                     reset_actor_idle(state, SoloActor::Primary);
                 }
             }
@@ -1646,6 +1793,7 @@ fn apply_power_resolution(
                             discard_remaining: (state.hand.len() - 3) as u8,
                             is_greed_bonus,
                             greed_depth,
+                            is_ouroboros_reward: false,
                         };
                     } else {
                         advance_after_power(state, is_greed_bonus);
@@ -1698,10 +1846,11 @@ fn apply_power_resolution(
                         state.hand.push(o);
                     }
                 }
-            } else if let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id) {
+            } else if let Some(goal_actor) = active_goal_actor(state)
+                && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
+            {
                 state.hand.remove(pos);
-                let lead = lead_actor(state);
-                replace_active_goal(state, lead, hand_card_id);
+                replace_active_goal(state, goal_actor, hand_card_id);
                 if let Some(c) = draw_top(state) {
                     state.hand.push(c);
                 }
@@ -1830,6 +1979,18 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
                 && has_swappable_goal(state, actor)
                 && (!state.crossroads_cards.is_empty() || !state.draw_pile.is_empty())
             {
+                // Audit Loop 2 H1: record move completion (`turn_moved`, telemetry, idle reset)
+                // BEFORE entering `ChooseSwapGoal` so MoveThenPlay/ChoicePerTurn never double-move!
+                if record_move_completion(
+                    state,
+                    actor,
+                    kind,
+                    start_coord,
+                    hit_hazard,
+                    entered_other,
+                ) {
+                    return Ok(());
+                }
                 state.phase = SoloPhase::ChooseSwapGoal { actor, after };
                 return Ok(());
             }
@@ -1940,8 +2101,14 @@ fn apply_single_step_dest(
             }
         }
 
+        let hunter_struck_explorer =
+            matches!(actor, SoloActor::Hunter(_)) && ec == state.explorer.pos.coord;
         let mark_wake = on_hex_entered(state, actor, ec);
         if matches!(state.phase, SoloPhase::GameOver { .. }) {
+            return;
+        }
+        if hunter_struck_explorer {
+            finish_move(state, actor, kind, after, start_coord, hit_hazard, entered_other);
             return;
         }
         if mark_wake {
@@ -1977,15 +2144,16 @@ fn apply_single_step_dest(
     }
 }
 
-fn finish_move(
+/// Records telemetry, idle/restless updates, and `turn_moved = true` for a completed Move phase.
+/// Returns `true` if Restless Labyrinth triggered `GameOver`.
+fn record_move_completion(
     state: &mut SoloState,
     actor: SoloActor,
     kind: MoveKind,
-    after: AfterSoloMove,
     start_coord: HexCoord,
     hit_hazard: bool,
     entered_other: bool,
-) {
+) -> bool {
     if matches!(kind, MoveKind::Normal) && !matches!(actor, SoloActor::Hunter(_)) {
         state.telemetry.total_move_phases += 1;
         let end_coord = get_actor_explorer(state, actor).pos.coord;
@@ -2020,7 +2188,7 @@ fn finish_move(
                     reset_actor_idle(state, actor);
                     on_restless_violation(state);
                     if matches!(state.phase, SoloPhase::GameOver { .. }) {
-                        return;
+                        return true;
                     }
                 }
             } else {
@@ -2030,6 +2198,21 @@ fn finish_move(
             reset_actor_idle(state, actor);
         }
         state.turn_moved = true;
+    }
+    false
+}
+
+fn finish_move(
+    state: &mut SoloState,
+    actor: SoloActor,
+    kind: MoveKind,
+    after: AfterSoloMove,
+    start_coord: HexCoord,
+    hit_hazard: bool,
+    entered_other: bool,
+) {
+    if record_move_completion(state, actor, kind, start_coord, hit_hazard, entered_other) {
+        return;
     }
     resume_after_move(state, after);
 }
@@ -2104,6 +2287,7 @@ fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
                                 discard_remaining: 1,
                                 is_greed_bonus: false,
                                 greed_depth: 0,
+                                is_ouroboros_reward: true,
                             };
                             return;
                         }

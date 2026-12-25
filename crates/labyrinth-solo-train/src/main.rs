@@ -667,7 +667,7 @@ async fn run_eval_nn(
         &pool,
         &run_id,
         &now,
-        "master",
+        "feat/labyrinth-solo",
         &host,
         i64::from(games_per_tier),
         &notes,

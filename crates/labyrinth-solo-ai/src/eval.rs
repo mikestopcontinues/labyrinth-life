@@ -459,33 +459,43 @@ fn extract_game_result(
             );
         }
     }
-    // Dramatic-structure telemetry (aligned with SoloCQR v2 contract!):
-    // - `victory_lap_frac`: fraction of turns where p_win > 0.95 for > 2 distinct turns
-    // - `late_reversal`: p_win crossed 0.50 in the final third of non-forced decisions
-    // - `live_finish`: p_win in [0.15, 0.85] within final 3 turns OR winning margin <= 2 (`clutch`)
-    // - `close_defeat`: lost with progress_norm >= 0.78 (within ~1 goal/contract/claim of victory!)
+    // Dramatic-structure telemetry (aligned with SoloCQR v2 contract + Audit Loop 2 L3):
+    // - `victory_lap_frac`: fraction of turns in the CONSECUTIVE winning tail where p_win > 0.95
+    //   beyond 2 closing turns (`tail_high.saturating_sub(2) / final_turn`).
+    // - `late_reversal`: p_win crossed 0.50 in the final third of decisions OR on terminal outcome.
+    // - `live_finish`: genuine outcome uncertainty (`p_win in [0.15, 0.85]`) in final 3 turns `[T-2..=T]`.
+    // - `close_defeat`: lost with progress_norm >= 0.78 (within ~1 goal/contract/claim of victory!).
     let progress_norm = is_progress_value(state);
     let final_turn = state.telemetry.turns.max(1);
-    let mut high_turns: Vec<u32> = Vec::new();
+    let mut turn_pwin: Vec<(u32, f32)> = Vec::with_capacity(final_turn as usize);
     let mut live_in_last_3 = false;
     for &(t, pw) in pwin_trace {
-        if pw > 0.95 && !high_turns.contains(&t) {
-            high_turns.push(t);
+        if let Some(last) = turn_pwin.last_mut()
+            && last.0 == t
+        {
+            last.1 = pw;
+        } else {
+            turn_pwin.push((t, pw));
         }
-        if t.saturating_add(3) >= final_turn && (0.15..=0.85).contains(&pw) {
+        if t.saturating_add(2) >= final_turn && (0.15..=0.85).contains(&pw) {
             live_in_last_3 = true;
         }
     }
-    let victory_lap_frac = if high_turns.len() > 2 {
-        (high_turns.len() - 2) as f64 / f64::from(final_turn)
+    let tail_high_turns = if won {
+        turn_pwin.iter().rev().take_while(|&&(_, pw)| pw > 0.95).count()
     } else {
-        0.0
+        0
     };
+    let victory_lap_frac = f64::from(tail_high_turns.saturating_sub(2) as u32) / f64::from(final_turn);
     let tail_start = (pwin_trace.len() * 2) / 3;
-    let late_reversal = pwin_trace[tail_start..]
+    let internal_reversal = pwin_trace[tail_start..]
         .windows(2)
         .any(|w| (w[0].1 < 0.50 && w[1].1 >= 0.50) || (w[0].1 >= 0.50 && w[1].1 < 0.50));
-    let live_finish = live_in_last_3 || clutch;
+    let terminal_reversal = pwin_trace
+        .last()
+        .is_some_and(|&(_, last_pw)| (last_pw < 0.50 && won) || (last_pw >= 0.50 && !won));
+    let late_reversal = internal_reversal || terminal_reversal;
+    let live_finish = live_in_last_3;
     let close_defeat = !won && progress_norm >= 0.78;
 
     mode_metrics.insert("cards_eroded".into(), f64::from(state.telemetry.cards_eroded));
@@ -602,31 +612,49 @@ pub fn summarize_results(
         (total_unique_coords as f32 / total_scoring_entries as f32).clamp(0.0, 1.0)
     };
 
-    // Normalized Shannon entropy across all offered powers + min pick rate.
+    // Normalized Shannon entropy across expected live powers (14 for DeadCC/Strip91, else 16)
+    // + min pick rate + worst-3 conditional pick rates (Audit Loop 2 L2!).
+    let cc_disabled = matches!(
+        cfg.common.charm_command,
+        labyrinth_solo::config::CharmCommandTreatment::DeadCharmCommand
+            | labyrinth_solo::config::CharmCommandTreatment::StripDeck91
+    );
+    let expected_live: u32 = if cc_disabled { 14 } else { 16 };
     let mut min_rate = 1.0f32;
-    let mut offered_powers = 0u32;
+    let mut live_rates: Vec<f32> = Vec::with_capacity(16);
     let total_picks: u32 = power_picked.iter().sum();
     let mut shannon = 0.0f64;
     for i in 0..16 {
-        if power_offered[i] > 0 {
-            offered_powers += 1;
-            let r = power_picked[i] as f32 / power_offered[i] as f32;
-            min_rate = min_rate.min(r);
+        let is_cc = i == Power::Charm.index() || i == Power::Command.index();
+        let is_expected_live = !(cc_disabled && is_cc);
+        if is_expected_live {
+            if power_offered[i] > 0 {
+                let r = power_picked[i] as f32 / power_offered[i] as f32;
+                min_rate = min_rate.min(r);
+                live_rates.push(r);
+            } else if results.len() >= 16 {
+                min_rate = 0.0;
+                live_rates.push(0.0);
+            }
         }
         if power_picked[i] > 0 && total_picks > 0 {
             let p = f64::from(power_picked[i]) / f64::from(total_picks);
             shannon -= p * p.ln();
         }
     }
-    if offered_powers == 0 {
+    if live_rates.is_empty() {
         min_rate = 0.0;
     }
-    let power_entropy_norm = if offered_powers >= 2 {
-        (shannon / f64::from(offered_powers).ln()).clamp(0.0, 1.0)
-    } else {
+    live_rates.sort_by(f32::total_cmp);
+    let worst3_avg = if live_rates.is_empty() {
         0.0
+    } else {
+        let k3 = live_rates.len().min(3);
+        live_rates[..k3].iter().copied().sum::<f32>() / k3 as f32
     };
+    let power_entropy_norm = (shannon / f64::from(expected_live).ln()).clamp(0.0, 1.0);
     mode_metrics.insert("power_entropy_norm".into(), power_entropy_norm);
+    mode_metrics.insert("worst3_power_pick_rate".into(), f64::from(worst3_avg));
     let sanc_idx = Power::KnowHow.index();
     let sanc_pick_rate = if power_offered[sanc_idx] > 0 {
         f64::from(power_picked[sanc_idx]) / f64::from(power_offered[sanc_idx])
@@ -831,33 +859,46 @@ pub fn compute_solo_score(
         + (best.min_power_pick_rate / 0.20).clamp(0.0, 1.0) * 10.0;
     let dr = (cc_score + cons_score + gap_score + div_score).clamp(0.0, 100.0);
 
-    // TN (20%): 1P mastery [50%, 85%] + human accessibility [22%, 58%] + turns + hopeless + clutch!
+    // TN (20%): aligned 1P mastery [55%, 85%] + human accessibility [22%, 55%] + turns +
+    // hopeless drag + explicit victory-lap penalty + true live-uncertainty finish + clutch!
     let w = best.win_rate;
-    let w_score = if (0.50..=0.85).contains(&w) {
-        35.0
+    let w_score = if (0.55..=0.85).contains(&w) {
+        30.0
     } else {
-        (1.0 - ((w - 0.675).abs() - 0.175).max(0.0) / 0.40).clamp(0.0, 1.0) * 35.0
+        (1.0 - ((w - 0.70).abs() - 0.15).max(0.0) / 0.40).clamp(0.0, 1.0) * 30.0
     };
     let cw = clb.win_rate;
-    let club_access = if (0.22..=0.58).contains(&cw) {
+    let club_access = if (0.22..=0.55).contains(&cw) {
         25.0
     } else {
-        (1.0 - ((cw - 0.40).abs() - 0.18).max(0.0) / 0.30).clamp(0.0, 1.0) * 25.0
+        (1.0 - ((cw - 0.385).abs() - 0.165).max(0.0) / 0.30).clamp(0.0, 1.0) * 25.0
     };
     let turn_score = if (11.0..=22.0).contains(&best.avg_turns) {
         15.0
     } else {
         (1.0 - ((best.avg_turns - 16.5).abs() - 5.5).max(0.0) / 14.0).clamp(0.0, 1.0) * 15.0
     };
-    let hopeless_score = (1.0 - (best.walking_dead_frac / 0.25).clamp(0.0, 1.0)) * 15.0;
+    let hopeless_score = (1.0 - (best.walking_dead_frac / 0.25).clamp(0.0, 1.0)) * 12.0;
+    let vlap = best
+        .mode_metrics
+        .get("victory_lap_frac")
+        .copied()
+        .unwrap_or(0.0) as f32;
+    let victory_lap_score = (1.0 - (vlap / 0.20).clamp(0.0, 1.0)) * 8.0;
     let live_finish = best
         .mode_metrics
         .get("live_finish_rate")
         .copied()
-        .unwrap_or(f64::from(best.clutch_rate)) as f32;
-    let drama_score = (live_finish / 0.55).clamp(0.0, 1.0) * 5.0
+        .unwrap_or(0.0) as f32;
+    let drama_score = (live_finish / 0.45).clamp(0.0, 1.0) * 5.0
         + (best.clutch_rate / 0.25).clamp(0.0, 1.0) * 5.0;
-    let tn = (w_score + club_access + turn_score + hopeless_score + drama_score).clamp(0.0, 100.0);
+    let tn = (w_score
+        + club_access
+        + turn_score
+        + hopeless_score
+        + victory_lap_score
+        + drama_score)
+        .clamp(0.0, 100.0);
 
     // AE (15%): aggregate unique scored coords + true stall_rotary <= 8% + raw rotary hinge + streaks.
     let uniq_score = (best.unique_coord_ratio / 0.65).clamp(0.0, 1.0) * 40.0;
@@ -877,17 +918,19 @@ pub fn compute_solo_score(
         (best.win_rate * 50.0).clamp(0.0, 50.0)
     };
 
-    // MN (10%): mean causal impact across ALL tested ablations (zero free pass if un-ablated!).
+    // MN (10%): mean causal impact across ALL tested ablations (zero free pass if un-ablated,
+    // and 50/50 outcome-shift + PlayCard JSD so pure numeric nerfs with JSD=0 never score 100!).
     let mn = if ablations.is_empty() {
         0.0
     } else {
         let sum_sig: f32 = ablations
             .iter()
             .map(|a| {
-                let dw = a.win_delta.abs() / 0.12;
-                let dp = a.prog_delta.abs() / 0.10;
-                let dj = a.play_card_jsd / 0.05;
-                dw.max(dp).max(dj).clamp(0.0, 1.0) * 100.0
+                let outcome = (a.win_delta.abs() / 0.12)
+                    .max(a.prog_delta.abs() / 0.10)
+                    .clamp(0.0, 1.0);
+                let causal_jsd = (a.play_card_jsd / 0.05).clamp(0.0, 1.0);
+                (0.50 * outcome + 0.50 * causal_jsd) * 100.0
             })
             .sum();
         (sum_sig / ablations.len() as f32).clamp(0.0, 100.0)

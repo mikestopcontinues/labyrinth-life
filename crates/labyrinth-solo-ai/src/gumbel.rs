@@ -186,6 +186,45 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             SoloActor::Hunter(i) => 3 + u64::from(i),
         }
     };
+    let after_tag = |after: labyrinth_solo::types::AfterSoloMove| -> u64 {
+        match after {
+            labyrinth_solo::types::AfterSoloMove::PlayCard => 1,
+            labyrinth_solo::types::AfterSoloMove::ChoosePower {
+                played_card_id,
+                is_greed_bonus,
+                greed_depth,
+            } => {
+                2 | (u64::from(played_card_id) << 8)
+                    | (u64::from(is_greed_bonus) << 24)
+                    | (u64::from(greed_depth) << 28)
+            }
+            labyrinth_solo::types::AfterSoloMove::FinishPower {
+                is_greed_bonus,
+                greed_depth,
+            } => 3 | (u64::from(is_greed_bonus) << 8) | (u64::from(greed_depth) << 12),
+            labyrinth_solo::types::AfterSoloMove::SecondExplorerMove {
+                actor,
+                steps,
+                then_play_card,
+            } => {
+                4 | (actor_tag(actor) << 8)
+                    | (u64::from(steps) << 12)
+                    | (u64::from(then_play_card) << 16)
+            }
+            labyrinth_solo::types::AfterSoloMove::EndTurn => 5,
+        }
+    };
+    let kind_tag = |kind: labyrinth_solo::types::MoveKind| -> u64 {
+        match kind {
+            labyrinth_solo::types::MoveKind::Normal => 1,
+            labyrinth_solo::types::MoveKind::Gusto => 2,
+            labyrinth_solo::types::MoveKind::Command {
+                ignore_hazards,
+                split_pivot_available,
+            } => 3 | (u64::from(ignore_hazards) << 4) | (u64::from(split_pivot_available) << 5),
+            labyrinth_solo::types::MoveKind::CursedMarch => 4,
+        }
+    };
     let phase_tag: u64 = match state.phase {
         SoloPhase::SetupAssignTributes => 1,
         SoloPhase::ChooseTurnOrder => 2,
@@ -216,17 +255,34 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
         SoloPhase::Move {
             actor,
             steps_remaining,
-            ..
-        } => 6 | (u64::from(steps_remaining) << 8) | (actor_tag(actor) << 16),
-        SoloPhase::ChooseSwapGoal { actor, .. } => 7 | (actor_tag(actor) << 8),
+            kind,
+            after,
+            start_coord,
+            hit_hazard_this_move,
+            entered_other_hex_this_move,
+        } => {
+            h = mix_coord(h, start_coord);
+            h = fnv_mix(h, after_tag(after));
+            6 | (u64::from(steps_remaining) << 8)
+                | (actor_tag(actor) << 16)
+                | (kind_tag(kind) << 24)
+                | (u64::from(hit_hazard_this_move) << 32)
+                | (u64::from(entered_other_hex_this_move) << 33)
+        }
+        SoloPhase::ChooseSwapGoal { actor, after } => {
+            h = fnv_mix(h, after_tag(after));
+            7 | (actor_tag(actor) << 8)
+        }
         SoloPhase::ChooseLuckDiscard {
             discard_remaining,
             is_greed_bonus,
             greed_depth,
+            is_ouroboros_reward,
         } => {
             8 | (u64::from(discard_remaining) << 8)
                 | (u64::from(is_greed_bonus) << 16)
                 | (u64::from(greed_depth) << 20)
+                | (u64::from(is_ouroboros_reward) << 28)
         }
         SoloPhase::ChooseOuroborosRewardRotate => 9,
         SoloPhase::ChooseCasingTheft { options } => {
@@ -239,18 +295,48 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     };
     h = fnv_mix(h, phase_tag);
     h = fnv_mix(h, u64::from(state.turn));
+    h = fnv_mix(h, state.remaining_clock() as u64);
     h = fnv_mix(h, state.board.len() as u64);
+    // Order-independent commutative board fingerprint (zero aliasing on divergent erosion/rotation!).
+    let mut board_fp = 0u64;
+    for placed in state.board.values() {
+        let mut entry = mix_coord(0x9E37_79B9_7F4A_7C15, placed.coord);
+        entry = fnv_mix(
+            entry,
+            u64::from(placed.card_id) | (u64::from(placed.rotation) << 16),
+        );
+        board_fp = board_fp.wrapping_add(entry);
+    }
+    h = fnv_mix(h, board_fp);
     h = fnv_mix(
         h,
         u64::from(state.turn_played_card)
             | (u64::from(state.turn_moved) << 1)
             | (u64::from(state.turn_loud) << 2)
             | (u64::from(state.is_sanctuary_active()) << 3)
-            | (u64::from(state.turn_chain_powers_mask) << 8),
+            | (u64::from(state.is_sanctuary_on_cooldown()) << 4)
+            | (u64::from(state.turn_chain_powers_mask) << 8)
+            | (u64::from(state.turn_score_gained as u16) << 24)
+            | (u64::from(state.primary_idle_turns) << 40)
+            | (u64::from(state.partner_idle_turns) << 48),
     );
     h = mix_explorer(h, state.explorer);
     if let Some(lp) = state.last_placed_coord {
         h = mix_coord(h, lp);
+    }
+    if let Some(pt) = state.primary_triggered_hex {
+        h = mix_coord(h, pt);
+    }
+    if let Some(li) = state.primary_last_idle_coord {
+        h = mix_coord(h, li);
+    }
+    if let Some(li) = state.partner_last_idle_coord {
+        h = mix_coord(h, li);
+    }
+    h = fnv_mix(h, state.turn_scored_coords.len() as u64);
+    for &(a, c) in &state.turn_scored_coords {
+        h = fnv_mix(h, actor_tag(a));
+        h = mix_coord(h, c);
     }
     h = fnv_mix(h, state.hand.len() as u64);
     for &c in &state.hand {
@@ -265,9 +351,19 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     for &c in &state.draw_pile[..kt] {
         h = fnv_mix(h, u64::from(c));
     }
+    let kb = state
+        .known_bottom_deck_count
+        .min(state.draw_pile.len().saturating_sub(kt));
+    h = fnv_mix(h, kb as u64);
+    for &c in &state.draw_pile[state.draw_pile.len() - kb..] {
+        h = fnv_mix(h, u64::from(c));
+    }
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
             h = mix_explorer(h, oy.partner);
+            if let Some(pt) = oy.partner_triggered_hex {
+                h = mix_coord(h, pt);
+            }
             h = fnv_mix(h, u64::from(oy.goal_a.unwrap_or(0)));
             h = fnv_mix(h, u64::from(oy.goal_b.unwrap_or(0)));
             h = fnv_mix(
@@ -334,7 +430,9 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             for (i, s) in uw.slots.iter().enumerate() {
                 h = fnv_mix(
                     h,
-                    u64::from(s.unwrap_or(0)) | (u64::from(uw.protected_this_turn[i]) << 16),
+                    u64::from(s.unwrap_or(0))
+                        | (u64::from(uw.protected_this_turn[i]) << 16)
+                        | (u64::from(uw.pending_refill[i]) << 17),
                 );
             }
             h = fnv_mix(
@@ -353,12 +451,19 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             h = fnv_mix(h, u64::from(f.goal.unwrap_or(0)));
             h = mix_coord(h, f.passenger_coord);
             h = mix_coord(h, f.dest_coord);
+            if let Some(c) = f.last_placed_coord {
+                h = mix_coord(h, c);
+            }
+            if let Some(c) = f.prev_turn_placed_coord {
+                h = mix_coord(h, c);
+            }
             h = fnv_mix(
                 h,
                 u64::from(f.carrying)
                     | (u64::from(f.validation_mask) << 2)
                     | ((f.delivered_fares.len() as u64) << 6)
-                    | (u64::from(f.travel_allowance) << 12),
+                    | (u64::from(f.travel_allowance) << 12)
+                    | (u64::from(f.delivered_this_turn) << 20),
             );
         }
         ArchetypeState::Ouroboros(ob) => {
@@ -696,14 +801,13 @@ pub fn run_solo_gumbel_mcts_with_cache(
     let mut second_q_v2 = f32::NEG_INFINITY;
     let mut best_q_v1 = f32::NEG_INFINITY;
     let mut second_q_v1 = f32::NEG_INFINITY;
-    let mut completed_qs = Vec::with_capacity(k);
+    let mut visited_qs = Vec::with_capacity(k);
     let mut best_action_idx = active.first().copied().unwrap_or(0);
     let mut best_score = f32::NEG_INFINITY;
 
     for i in 0..k {
         let e = &arena[0].edges[i];
         let q = edge_completed_q(e, v_mix);
-        completed_qs.push(q);
         if e.visits >= 2 {
             if q > best_q_v2 {
                 second_q_v2 = best_q_v2;
@@ -713,6 +817,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
             }
         }
         if e.visits >= 1 {
+            visited_qs.push(q);
             if q > best_q_v1 {
                 second_q_v1 = best_q_v1;
                 best_q_v1 = q;
@@ -771,10 +876,16 @@ pub fn run_solo_gumbel_mcts_with_cache(
     } else {
         0.0
     };
-    completed_qs.sort_by(f32::total_cmp);
-    let med_q = completed_qs[completed_qs.len() / 2];
-    let top_q = *completed_qs.last().unwrap_or(&v_mix);
-    let q_consequence = (top_q - med_q).max(0.0);
+    // Audit Loop 2 H3: compute `q_consequence` strictly over VISITED root edges (matching
+    // `agents.rs`), never `v_mix`-padded unvisited actions that collapse DR as policy sharpens!
+    let q_consequence = if visited_qs.len() >= 2 {
+        visited_qs.sort_by(f32::total_cmp);
+        let med_q = visited_qs[visited_qs.len() / 2];
+        let top_q = *visited_qs.last().unwrap_or(&v_mix);
+        (top_q - med_q).max(0.0)
+    } else {
+        0.0
+    };
 
     // Search-backed root win probability: prefer best action's backed-up mean p_win blended with pwin_mix!
     let best_edge = &arena[0].edges[best_action_idx];

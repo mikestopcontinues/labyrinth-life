@@ -472,10 +472,10 @@ fn board_bfs_portal_dist(state: &SoloState, src: HexCoord, dst: HexCoord) -> Opt
         return None;
     }
     let playmat = state.config.common.board.playmat_spec();
-    let mut visited = [HexCoord::ORIGIN; 64];
+    let mut visited = [HexCoord::ORIGIN; 128];
     let mut vlen = 1usize;
     visited[0] = src;
-    let mut queue = [(HexCoord::ORIGIN, 0u8); 64];
+    let mut queue = [(HexCoord::ORIGIN, 0u8); 128];
     let mut head = 0usize;
     let mut tail = 1usize;
     queue[0] = (src, 0);
@@ -670,10 +670,8 @@ pub(crate) struct SoloActionEncodeCtx {
     lead_pos_mask: u16,
     lead_poison_mask: u16,
     lead_flip: ExplorerState,
-    base_o: LookaheadOutlook,
-    base_fp: HexFootprint,
-    base_flip: LookaheadOutlook,
-    base_flip_fp: HexFootprint,
+    base_o: Option<(LookaheadOutlook, HexFootprint)>,
+    base_flip: Option<(LookaheadOutlook, HexFootprint)>,
     other_oy: Option<(
         SoloActor,
         ExplorerState,
@@ -686,6 +684,75 @@ pub(crate) struct SoloActionEncodeCtx {
 
 impl SoloActionEncodeCtx {
     pub(crate) fn new(state: &SoloState) -> Self {
+        Self::new_with_flags(state, true, true)
+    }
+
+    /// Computes ONLY the baseline outlooks actually required by `legal` (skips all 5-step DFS on
+    /// `ChoosePower`, `Move`, `ChooseTurnOrder`, etc., eliminating duplicate work!).
+    pub(crate) fn for_actions(state: &SoloState, legal: &[SoloAction]) -> Self {
+        let mut need_base = false;
+        let mut need_overlay_extras = false;
+        for &a in legal {
+            match a {
+                SoloAction::PlayCard { .. }
+                | SoloAction::OuroborosFreeRotate { .. }
+                | SoloAction::PowerLogic { .. }
+                | SoloAction::PowerBrawn { .. }
+                | SoloAction::PowerDeviance { .. }
+                | SoloAction::PowerCreativity { .. }
+                | SoloAction::PowerKnowHow { .. } => {
+                    need_base = true;
+                    need_overlay_extras = true;
+                    break;
+                }
+                SoloAction::PowerStealth { .. } => {
+                    need_base = true;
+                }
+                SoloAction::AssignTributes { .. }
+                | SoloAction::ChooseTurnOrder { .. }
+                | SoloAction::PassSealedPlacement
+                | SoloAction::ChoosePower { .. }
+                | SoloAction::DeclinePower
+                | SoloAction::PowerFizzle
+                | SoloAction::StepMove { .. }
+                | SoloAction::SplitPivot { .. }
+                | SoloAction::ChooseSwapGoal { .. }
+                | SoloAction::DiscardLuckCard { .. }
+                | SoloAction::ChooseCasingTheft { .. }
+                | SoloAction::ChoosePeekOrder { .. }
+                | SoloAction::OuroborosSkipRotate
+                | SoloAction::PowerCuriosity { .. }
+                | SoloAction::PowerCharmPawn { .. }
+                | SoloAction::PowerCharmHunterDir { .. }
+                | SoloAction::PowerCharmSwapTributes { .. }
+                | SoloAction::PowerCharmRotateContracts { .. }
+                | SoloAction::PowerCharmConcealPower { .. }
+                | SoloAction::PowerCharmRivalBounce
+                | SoloAction::PowerCharmFerryMove { .. }
+                | SoloAction::PowerCharmRotateGate { .. }
+                | SoloAction::PowerCharmPeekTop2
+                | SoloAction::PowerGusto
+                | SoloAction::PowerCommandPawn { .. }
+                | SoloAction::PowerCommandSplitMove
+                | SoloAction::PowerCommandSwapGateTaboo
+                | SoloAction::PowerCommandSprint
+                | SoloAction::PowerCommandRivalPlace { .. }
+                | SoloAction::PowerCommandFerryMove2 { .. }
+                | SoloAction::PowerCommandTeleportGate { .. }
+                | SoloAction::PowerSanctuary
+                | SoloAction::PowerLuck
+                | SoloAction::PowerPhilosophy { .. }
+                | SoloAction::PowerPhilosophyPermute { .. }
+                | SoloAction::PowerFaith { .. }
+                | SoloAction::PowerWit { .. }
+                | SoloAction::PowerGreed
+                | SoloAction::PowerLust { .. } => {}
+            }
+        }
+        Self::new_with_flags(state, need_base, need_overlay_extras)
+    }
+
+    fn new_with_flags(state: &SoloState, need_base: bool, need_overlay_extras: bool) -> Self {
         let (pos_mask, poison_mask, sec_mask) = observable_target_masks(state);
         let eff_poison_mask = if state.is_sanctuary_active()
             && matches!(state.mode, ArchetypeState::DevilsArithmetic(_))
@@ -702,33 +769,45 @@ impl SoloActionEncodeCtx {
             SoloActor::Partner => (sec_mask, 0),
             SoloActor::Primary | SoloActor::Hunter(_) => (pos_mask, eff_poison_mask),
         };
-        let mut base_fp = HexFootprint::new();
-        let base_o = compute_5step_outlook_tracked(
-            state,
-            lead,
-            lead_exp,
-            BoardOverlay2::None,
-            lead_pos_mask,
-            lead_poison_mask,
-            &anchors,
-            nav_target,
-            Some(&mut base_fp),
-        );
+        let base_o = if need_base {
+            let mut base_fp = HexFootprint::new();
+            let o = compute_5step_outlook_tracked(
+                state,
+                lead,
+                lead_exp,
+                BoardOverlay2::None,
+                lead_pos_mask,
+                lead_poison_mask,
+                &anchors,
+                nav_target,
+                Some(&mut base_fp),
+            );
+            Some((o, base_fp))
+        } else {
+            None
+        };
         let mut lead_flip = lead_exp;
         lead_flip.facing = lead_flip.facing.flip();
-        let mut base_flip_fp = HexFootprint::new();
-        let base_flip = compute_5step_outlook_tracked(
-            state,
-            lead,
-            lead_flip,
-            BoardOverlay2::None,
-            lead_pos_mask,
-            lead_poison_mask,
-            &anchors,
-            nav_target,
-            Some(&mut base_flip_fp),
-        );
-        let other_oy = if let ArchetypeState::OtherYou(oy) = &state.mode {
+        let base_flip = if need_overlay_extras {
+            let mut base_flip_fp = HexFootprint::new();
+            let o = compute_5step_outlook_tracked(
+                state,
+                lead,
+                lead_flip,
+                BoardOverlay2::None,
+                lead_pos_mask,
+                lead_poison_mask,
+                &anchors,
+                nav_target,
+                Some(&mut base_flip_fp),
+            );
+            Some((o, base_flip_fp))
+        } else {
+            None
+        };
+        let other_oy = if need_overlay_extras
+            && let ArchetypeState::OtherYou(oy) = &state.mode
+        {
             let (other_actor, other_exp, other_mask, other_target) =
                 if matches!(lead, SoloActor::Partner) {
                     (
@@ -773,9 +852,7 @@ impl SoloActionEncodeCtx {
             lead_poison_mask,
             lead_flip,
             base_o,
-            base_fp,
             base_flip,
-            base_flip_fp,
             other_oy,
         }
     }
@@ -792,8 +869,22 @@ pub(crate) fn quick_play_card_score_with_ctx(
 ) -> f32 {
     let geom = compute_placement_geom(state, card_id, coord, rotation);
     let ov = BoardOverlay2::single_placed(coord, card_id, rotation);
-    let base_o = ctx.base_o;
-    let next_o = if ctx.base_fp.touches_overlay(ov) {
+    let (base_o, base_fp) = ctx.base_o.unwrap_or_else(|| {
+        let mut fp = HexFootprint::new();
+        let o = compute_5step_outlook_tracked(
+            state,
+            ctx.lead,
+            ctx.lead_exp,
+            BoardOverlay2::None,
+            ctx.lead_pos_mask,
+            ctx.lead_poison_mask,
+            &ctx.anchors,
+            ctx.nav_target,
+            Some(&mut fp),
+        );
+        (o, fp)
+    });
+    let next_o = if base_fp.touches_overlay(ov) {
         compute_5step_outlook_tracked(
             state,
             ctx.lead,
@@ -1825,6 +1916,15 @@ fn encode_solo_action_features_with_ctx(
                             state.explorer.pos.coord,
                         )) / 6.0;
                     }
+                    let move_nav = if let ArchetypeState::OtherYou(oy) = &state.mode {
+                        match move_actor {
+                            SoloActor::Primary => Some(oy.partner.pos.coord),
+                            SoloActor::Partner => Some(state.explorer.pos.coord),
+                            SoloActor::Hunter(_) => nav_target,
+                        }
+                    } else {
+                        nav_target
+                    };
                     let after_step = compute_5step_outlook_tracked(
                         state,
                         move_actor,
@@ -1833,11 +1933,11 @@ fn encode_solo_action_features_with_ctx(
                         actor_pos,
                         actor_poison,
                         anchors,
-                        nav_target,
+                        move_nav,
                         None,
                     );
                     write_outlook_slice(&mut out[96..104], after_step);
-                    out[73] = nav_target.map_or(0.0, |t| {
+                    out[73] = move_nav.map_or(0.0, |t| {
                         f32::from(hex_distance(step_exp.pos.coord, t) - after_step.min_nav_dist)
                             / 4.0
                     });
@@ -2013,7 +2113,22 @@ fn encode_solo_action_features_with_ctx(
                 out[80] = f32::from((cm & lead_pos_mask) != 0);
                 out[81] = f32::from((cm & lead_poison_mask) != 0);
             }
-            let base_o = ctx.base_o;
+            let base_o = ctx.base_o.map_or_else(
+                || {
+                    compute_5step_outlook_tracked(
+                        state,
+                        lead,
+                        ctx.lead_exp,
+                        BoardOverlay2::None,
+                        lead_pos_mask,
+                        lead_poison_mask,
+                        anchors,
+                        nav_target,
+                        None,
+                    )
+                },
+                |(o, _)| o,
+            );
             let next_o = compute_5step_outlook_tracked(
                 state,
                 lead,
@@ -2192,8 +2307,22 @@ fn encode_solo_action_features_with_ctx(
     // Zero-alloc hoisted BoardOverlay2 5-step move-outlook features in [96..112] + nav/flipped deltas!
     // Uses `HexFootprint` to skip untouched candidate overlays bit-for-bit identically!
     if let Some(ov) = overlay {
-        let base_o = ctx.base_o;
-        let next_o = if ctx.base_fp.touches_overlay(ov) {
+        let (base_o, base_fp) = ctx.base_o.unwrap_or_else(|| {
+            let mut fp = HexFootprint::new();
+            let o = compute_5step_outlook_tracked(
+                state,
+                lead,
+                ctx.lead_exp,
+                BoardOverlay2::None,
+                lead_pos_mask,
+                lead_poison_mask,
+                anchors,
+                nav_target,
+                Some(&mut fp),
+            );
+            (o, fp)
+        });
+        let next_o = if base_fp.touches_overlay(ov) {
             compute_5step_outlook_tracked(
                 state,
                 lead,
@@ -2218,8 +2347,22 @@ fn encode_solo_action_features_with_ctx(
         out[109] = f32::from(base_o.hits_void) - f32::from(next_o.hits_void);
 
         // Flipped-facing 5-step synergy deltas (Curiosity / Charm self-flip lookahead!).
-        let base_flip = ctx.base_flip;
-        let next_flip = if ctx.base_flip_fp.touches_overlay(ov) {
+        let (base_flip, base_flip_fp) = ctx.base_flip.unwrap_or_else(|| {
+            let mut fp = HexFootprint::new();
+            let o = compute_5step_outlook_tracked(
+                state,
+                lead,
+                ctx.lead_flip,
+                BoardOverlay2::None,
+                lead_pos_mask,
+                lead_poison_mask,
+                anchors,
+                nav_target,
+                Some(&mut fp),
+            );
+            (o, fp)
+        });
+        let next_flip = if base_flip_fp.touches_overlay(ov) {
             compute_5step_outlook_tracked(
                 state,
                 lead,
@@ -2273,13 +2416,13 @@ pub fn encode_solo_input(state: &SoloState) -> [f32; INPUT_DIM] {
 }
 
 /// Encodes both the canonical `INPUT_DIM = 448` state/rule vector and all `legal` action vectors
-/// using a single hoisted `SoloActionEncodeCtx` (4×–8× faster, bit-for-bit identical!).
+/// using a single lazy hoisted `SoloActionEncodeCtx` (zero wasted DFS on non-overlay phases!).
 pub fn encode_solo_state_and_actions(
     state: &SoloState,
     legal: &[SoloAction],
 ) -> ([f32; INPUT_DIM], Vec<[f32; ACTION_DIM]>) {
     let input = encode_solo_input(state);
-    let ctx = SoloActionEncodeCtx::new(state);
+    let ctx = SoloActionEncodeCtx::for_actions(state, legal);
     let actions = legal
         .iter()
         .map(|&a| encode_solo_action_features_with_ctx(state, &ctx, a))
