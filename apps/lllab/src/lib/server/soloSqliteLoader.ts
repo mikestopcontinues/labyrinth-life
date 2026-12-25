@@ -86,7 +86,8 @@ const NumberArraySchema = v.array(v.number());
 
 const AudienceCohortSchema = v.object({
   score1To5: v.number(),
-  actionApp: v.number(),
+  actionApp: v.optional(v.number()),
+  actionAppPct: v.optional(v.number()),
 });
 
 const AudienceRankedModeSchema = v.object({
@@ -101,7 +102,9 @@ const AudienceRankedModeSchema = v.object({
 });
 
 const AudienceStudyFileSchema = v.object({
-  rankedSoloModes: v.array(AudienceRankedModeSchema),
+  studyId: v.optional(v.string()),
+  rankedWave1Finalists: v.optional(v.array(AudienceRankedModeSchema)),
+  rankedSoloModes: v.optional(v.array(AudienceRankedModeSchema)),
 });
 
 function parseNumberMap(rawJson: string): Readonly<Record<string, number>> {
@@ -132,15 +135,19 @@ function parseJsonSafe(rawJson: string): unknown {
   }
 }
 
+interface SoloAudienceOverlayResult {
+  readonly studyLabel: string | null;
+  readonly byArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
+  readonly byVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
+}
+
 let audienceOverlayCache: {
   path: string;
   mtimeMs: number;
-  byArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
+  result: SoloAudienceOverlayResult;
 } | null = null;
 
-function loadSoloAudienceOverlay(
-  candidatePaths: readonly string[],
-): Readonly<Record<string, SoloAudienceModeOverlay>> {
+function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienceOverlayResult {
   for (const p of candidatePaths) {
     if (!p || !existsSync(p)) continue;
     try {
@@ -151,38 +158,51 @@ function loadSoloAudienceOverlay(
         audienceOverlayCache.path === p &&
         audienceOverlayCache.mtimeMs === st.mtimeMs
       ) {
-        return audienceOverlayCache.byArchetype;
+        return audienceOverlayCache.result;
       }
       const raw: unknown = JSON.parse(readFileSync(p, 'utf8'));
       const parsed = v.safeParse(AudienceStudyFileSchema, raw);
       if (!parsed.success) continue;
+      const modes = parsed.output.rankedWave1Finalists ?? parsed.output.rankedSoloModes ?? [];
+      if (modes.length === 0) continue;
+      const studyLabel =
+        parsed.output.studyId?.includes('phase15') || parsed.output.rankedWave1Finalists
+          ? 'Phase 1.5'
+          : 'Phase 1';
       const byArchetype: Record<string, SoloAudienceModeOverlay> = {};
-      for (const m of parsed.output.rankedSoloModes) {
-        const prev = byArchetype[m.archetype];
-        if (!prev || m.unifiedSoloBgg > prev.unifiedSoloBgg) {
-          const cohorts: Record<string, SoloAudienceCohortScore> = {};
-          for (const [ck, cv] of Object.entries(m.byCohort)) {
-            cohorts[ck] = { score1To5: cv.score1To5, actionApp: cv.actionApp };
-          }
-          byArchetype[m.archetype] = {
-            archetype: m.archetype,
-            variantId: m.id,
-            unifiedSoloBgg: m.unifiedSoloBgg,
-            quantSoloCqrBgg: m.quantSoloCqrBgg,
-            quantCqr80: m.quantCqr80 ?? null,
-            unified1PApprovalPct: m.unified1PApprovalPct,
-            topChoiceSharePct: m.topChoiceSharePct,
-            byCohort: cohorts,
+      const byVariant: Record<string, SoloAudienceModeOverlay> = {};
+      for (const m of modes) {
+        const cohorts: Record<string, SoloAudienceCohortScore> = {};
+        for (const [ck, cv] of Object.entries(m.byCohort)) {
+          cohorts[ck] = {
+            score1To5: cv.score1To5,
+            actionApp: cv.actionAppPct ?? cv.actionApp ?? 0,
           };
         }
+        const entry: SoloAudienceModeOverlay = {
+          archetype: m.archetype,
+          variantId: m.id,
+          unifiedSoloBgg: m.unifiedSoloBgg,
+          quantSoloCqrBgg: m.quantSoloCqrBgg,
+          quantCqr80: m.quantCqr80 ?? null,
+          unified1PApprovalPct: m.unified1PApprovalPct,
+          topChoiceSharePct: m.topChoiceSharePct,
+          byCohort: cohorts,
+        };
+        byVariant[m.id] = entry;
+        const prev = byArchetype[m.archetype];
+        if (!prev || m.unifiedSoloBgg > prev.unifiedSoloBgg) {
+          byArchetype[m.archetype] = entry;
+        }
       }
-      audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, byArchetype };
-      return byArchetype;
+      const result: SoloAudienceOverlayResult = { studyLabel, byArchetype, byVariant };
+      audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, result };
+      return result;
     } catch {
       continue;
     }
   }
-  return {};
+  return { studyLabel: null, byArchetype: {}, byVariant: {} };
 }
 
 function resolveSoloDbPaths(
@@ -305,7 +325,7 @@ export function loadSoloDatasetFromDirs(
       : (available[0] ?? requested ?? 'phase15');
   const filename = SOLO_DATASET_META[chosen].filename;
   const dbPath = resolved[chosen];
-  const audienceByArchetype = loadSoloAudienceOverlay(audienceStudyPaths);
+  const audienceOverlay = loadSoloAudienceOverlay(audienceStudyPaths);
 
   if (!dbPath || !available.includes(chosen)) {
     return {
@@ -318,12 +338,14 @@ export function loadSoloDatasetFromDirs(
       run: null,
       configs: [],
       ablations: [],
-      audienceByArchetype,
+      audienceStudyLabel: audienceOverlay.studyLabel,
+      audienceByArchetype: audienceOverlay.byArchetype,
+      audienceByVariant: audienceOverlay.byVariant,
     };
   }
 
   const st = statSqliteWithWal(dbPath);
-  const cacheKey = `${dbPath}|${available.join(',')}|${Object.keys(audienceByArchetype).join(',')}`;
+  const cacheKey = `${dbPath}|${available.join(',')}|${audienceOverlay.studyLabel ?? ''}|${Object.keys(audienceOverlay.byVariant).join(',')}`;
   const fp = st ? `${st.size}:${Math.floor(st.mtimeMs)}` : '0';
   const hit = soloCache.get(cacheKey);
   if (hit && hit.fingerprint === fp) {
@@ -509,7 +531,9 @@ export function loadSoloDatasetFromDirs(
       run,
       configs,
       ablations,
-      audienceByArchetype,
+      audienceStudyLabel: audienceOverlay.studyLabel,
+      audienceByArchetype: audienceOverlay.byArchetype,
+      audienceByVariant: audienceOverlay.byVariant,
     };
 
     soloCache.set(cacheKey, { fingerprint: fp, payload });
@@ -527,8 +551,11 @@ export function loadSoloDatasetFromDir(
 }
 
 export function loadSoloDataset(requested?: SoloDatasetKey | null): SoloDatasetPayload {
+  const studyFile = getSoloBggStudyFile();
   return loadSoloDatasetFromDirs([getDataDir(), getSoloDataDir()], requested, [
+    path.join(getDataDir(), 'audience', 'solo_phase15_bgg_study.json'),
+    studyFile,
     path.join(getDataDir(), 'audience', 'solo_bgg_dual_process_study.json'),
-    getSoloBggStudyFile(),
+    path.join(path.dirname(studyFile), 'solo_bgg_dual_process_study.json'),
   ]);
 }

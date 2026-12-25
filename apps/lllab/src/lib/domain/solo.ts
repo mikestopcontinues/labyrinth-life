@@ -173,7 +173,9 @@ export interface SoloDatasetPayload {
   readonly run: SoloRunMeta | null;
   readonly configs: readonly SoloConfigEntry[];
   readonly ablations: readonly SoloAblationEntry[];
+  readonly audienceStudyLabel: string | null;
   readonly audienceByArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
+  readonly audienceByVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
 }
 
 export function humanSoloArchetype(slug: string): string {

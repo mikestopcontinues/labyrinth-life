@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +12,11 @@ import {
   mapControlsByArchetype,
   pickArchetypeChampions,
 } from '~/lib/domain/solo';
-import { getSoloFingerprint, loadSoloDatasetFromDir } from './soloSqliteLoader';
+import {
+  getSoloFingerprint,
+  loadSoloDatasetFromDir,
+  loadSoloDatasetFromDirs,
+} from './soloSqliteLoader';
 
 const tempDirs: string[] = [];
 
@@ -312,5 +316,37 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(res.ablations).toHaveLength(1);
     expect(res.ablations[0]?.ablationKind).toBe('dead-charm-command-120');
     expect(res.ablations[0]?.numSeeds).toBe(64);
+
+    // Phase-1.5 BGG study schema (rankedWave1Finalists + actionAppPct + per-variant matching)
+    const studyPath = path.join(dir, 'solo_phase15_bgg_study.json');
+    writeFileSync(
+      studyPath,
+      JSON.stringify({
+        studyId: 'labyrinth-life-1p-solo-phase15-bgg-calibration',
+        rankedWave1Finalists: [
+          {
+            id: 'other-you/p1-q3-e2-l4-d42',
+            archetype: 'the-other-you',
+            unifiedSoloBgg: 6.904,
+            quantSoloCqrBgg: 7.026,
+            unified1PApprovalPct: 65.02,
+            topChoiceSharePct: 0,
+            byCohort: {
+              S1_brisk_spatial_solitaire_addicts: { score1To5: 4.1, actionAppPct: 90 },
+            },
+          },
+        ],
+      }),
+    );
+    const withAud = loadSoloDatasetFromDirs([dir], 'phase15', [studyPath]);
+    expect(withAud.audienceStudyLabel).toBe('Phase 1.5');
+    expect(withAud.audienceByVariant['other-you/p1-q3-e2-l4-d42']?.unifiedSoloBgg).toBeCloseTo(
+      6.904,
+      3,
+    );
+    expect(
+      withAud.audienceByArchetype['the-other-you']?.byCohort.S1_brisk_spatial_solitaire_addicts
+        ?.actionApp,
+    ).toBe(90);
   });
 });

@@ -21,7 +21,7 @@ const defaultSoloBggStudyFile = path.join(
   'brain',
   '3ad82ad2-1db0-4b42-95f1-b86cfaaa2e67',
   'scratch',
-  'solo_bgg_dual_process_study.json',
+  'solo_phase15_bgg_study.json',
 );
 
 const optionalDir = (fallback: string) =>

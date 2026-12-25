@@ -128,7 +128,7 @@ export default function SoloPage() {
   const selectedAudience = createMemo(() => {
     const sel = selectedConfig();
     if (!sel) return null;
-    return data().audienceByArchetype[sel.archetype] ?? null;
+    return data().audienceByVariant[sel.label] ?? data().audienceByArchetype[sel.archetype] ?? null;
   });
 
   const skillChartOption = createMemo<EChartsCoreOption>(() => {
@@ -421,7 +421,10 @@ export default function SoloPage() {
                             ctrl() ? champ().score.total - ctrl()!.score.total : null,
                           );
                           const aud = createMemo(
-                            () => data().audienceByArchetype[champ().archetype] ?? null,
+                            () =>
+                              data().audienceByVariant[champ().label] ??
+                              data().audienceByArchetype[champ().archetype] ??
+                              null,
                           );
                           return (
                             <tr
@@ -686,7 +689,11 @@ export default function SoloPage() {
                         {(aud) => (
                           <div class={styles.subBlock}>
                             <div class={styles.chartHead}>
-                              <span class="eyebrow">Phase-1 1P Audience (5 Cohorts)</span>
+                              <span class="eyebrow">
+                                {data().audienceStudyLabel
+                                  ? `${data().audienceStudyLabel} 1P Audience (5 Cohorts)`
+                                  : '1P Audience (5 Cohorts)'}
+                              </span>
                               <span class={`mono ${styles.audMeta}`}>
                                 BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
                                 <Show when={aud().quantCqr80}>
