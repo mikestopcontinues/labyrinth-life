@@ -279,3 +279,145 @@ fn dead_charm_command_preserves_exact_120_card_crn_shuffle() {
     assert_eq!(s_ctrl.stripped_reserve.len(), 0);
     assert_eq!(assert_solo_invariants(&s_ctrl), [] as [String; 0]);
 }
+
+#[test]
+fn other_you_even_turn_curiosity_stealth_and_wit_act_on_twin_b() {
+    use crate::engine::{get_legal_actions};
+    use crate::types::{ArchetypeState, SoloAction, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let cfg = SoloConfig::other_you_baseline();
+    let mut state = create_solo_game("twin-b-sym", cfg, deck).expect("create other_you");
+
+    let (orig_a_facing, orig_b_facing, orig_b_coord) =
+        if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+            oy.lead_is_a = false; // Even turn: Twin B is lead actor!
+            (state.explorer.facing, oy.partner.facing, oy.partner.pos.coord)
+        } else {
+            panic!("expected OtherYou");
+        };
+
+    // 1. Curiosity must flip Twin B (NOT Twin A!).
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Curiosity,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let legal_cur = get_legal_actions(&state, 8);
+    assert_eq!(
+        legal_cur,
+        vec![SoloAction::PowerCuriosity {
+            facing: orig_b_facing.flip(),
+        }]
+    );
+    let after_cur = apply_action(&state, legal_cur[0]).expect("apply curiosity");
+    assert_eq!(after_cur.explorer.facing, orig_a_facing, "Twin A must not flip on even turn");
+    if let ArchetypeState::OtherYou(oy) = &after_cur.mode {
+        assert_eq!(oy.partner.facing, orig_b_facing.flip(), "Twin B must flip on even turn");
+    }
+
+    // 2. Stealth must teleport Twin B (NOT Twin A!).
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Stealth,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let legal_st = get_legal_actions(&state, 32);
+    if let Some(SoloAction::PowerStealth { dest, facing }) = legal_st
+        .iter()
+        .copied()
+        .find(|a| matches!(a, SoloAction::PowerStealth { dest, .. } if dest.coord != orig_b_coord))
+    {
+        let after_st = apply_action(&state, SoloAction::PowerStealth { dest, facing }).expect("apply stealth");
+        assert_eq!(
+            after_st.explorer.pos, state.explorer.pos,
+            "Twin A must stay put when Twin B uses Stealth"
+        );
+        if let ArchetypeState::OtherYou(oy) = &after_st.mode {
+            assert_eq!(oy.partner.pos, dest, "Twin B must teleport on even turn Stealth");
+        }
+        assert_eq!(assert_solo_invariants(&after_st), [] as [String; 0]);
+    }
+
+    // 3. Wit must offer powers from Twin B's card (NOT Twin A's card!).
+    let b_powers = state
+        .card(state.board.get(&orig_b_coord).expect("twin b card").card_id)
+        .powers;
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Wit,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let legal_wit = get_legal_actions(&state, 8);
+    for a in &legal_wit {
+        if let SoloAction::PowerWit { power } = a {
+            assert!(
+                b_powers.contains(power),
+                "even-turn Wit offered {power:?} which is not on Twin B's hex {b_powers:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn devils_arithmetic_step_move_precedes_split_pivot_and_charm_drops_equal_swaps() {
+    use crate::engine::get_legal_actions;
+    use crate::types::{AfterSoloMove, ArchetypeState, MoveKind, SoloAction, SoloActor, SoloPhase};
+    use labyrinth_rules::types::Power;
+
+    let deck = shared_deck();
+    let cfg = SoloConfig::devils_arithmetic_baseline();
+    let mut state = create_solo_game("da-order", cfg, deck).expect("create da");
+
+    // StepMove MUST precede SplitPivot so rollouts advance forward on tie-breaks!
+    state.phase = SoloPhase::Move {
+        actor: SoloActor::Primary,
+        steps_remaining: 5,
+        kind: MoveKind::Command {
+            ignore_hazards: false,
+            split_pivot_available: true,
+        },
+        after: AfterSoloMove::EndTurn,
+        start_coord: state.explorer.pos.coord,
+        hit_hazard_this_move: false,
+        entered_other_hex_this_move: false,
+    };
+    let legal_mv = get_legal_actions(&state, 8);
+    assert!(
+        matches!(legal_mv.first(), Some(SoloAction::StepMove { .. })),
+        "StepMove must precede SplitPivot: {legal_mv:?}"
+    );
+    assert!(
+        matches!(legal_mv.last(), Some(SoloAction::SplitPivot { .. })),
+        "SplitPivot must be last: {legal_mv:?}"
+    );
+
+    // Equal counts [4, 4, 4] must offer NO Charm swap actions; [0, 0, 2] allows shifting 0-Poison!
+    if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+        da.tribute_counts = [4, 4, 4];
+    }
+    state.phase = SoloPhase::ResolvePower {
+        power: Power::Charm,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let equal_charm = get_legal_actions(&state, 8);
+    assert_eq!(equal_charm, vec![SoloAction::PowerFizzle]);
+
+    if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+        da.tribute_counts = [0, 0, 2];
+    }
+    let endgame_charm = get_legal_actions(&state, 8);
+    assert_eq!(
+        endgame_charm,
+        vec![
+            SoloAction::PowerCharmSwapTributes { slot_a: 0, slot_b: 2 },
+            SoloAction::PowerCharmSwapTributes { slot_a: 1, slot_b: 2 },
+        ]
+    );
+}

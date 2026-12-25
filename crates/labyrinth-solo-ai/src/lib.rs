@@ -87,4 +87,87 @@ mod tests {
         );
         let _ = &mut s1;
     }
+
+    #[test]
+    fn encoder_distinguishes_creativity_rotations_stealth_edges_and_partner_moves() {
+        use labyrinth_rules::types::{Facing, HexCoord, Portal, TilePos};
+        use labyrinth_solo::types::{AfterSoloMove, MoveKind, SoloAction, SoloActor, SoloPhase};
+
+        let (cards, _) =
+            default_canonical_deck("solo-enc-col", DeckGenerationConfig::default()).expect("deck");
+        let cfg = SoloConfig::other_you_baseline();
+        let mut state = labyrinth_solo::create_solo_game("col-0", cfg, cards).expect("state");
+
+        // 1. PowerCreativity rotations must NOT collide!
+        let hc = state.hand[0];
+        let f0 = encode_solo_action_features(
+            &state,
+            SoloAction::PowerCreativity {
+                hand_card_id: hc,
+                target: HexCoord::ORIGIN,
+                rotation: 0,
+            },
+        );
+        let f1 = encode_solo_action_features(
+            &state,
+            SoloAction::PowerCreativity {
+                hand_card_id: hc,
+                target: HexCoord::ORIGIN,
+                rotation: 3,
+            },
+        );
+        assert_ne!(f0, f1, "PowerCreativity distinct rotations collided");
+
+        // 2. PowerStealth distinct edges on same hex must NOT collide!
+        let st0 = encode_solo_action_features(
+            &state,
+            SoloAction::PowerStealth {
+                dest: TilePos {
+                    coord: HexCoord::ORIGIN,
+                    world_edge: 0,
+                    portal: Portal::Outer,
+                },
+                facing: Facing::In,
+            },
+        );
+        let st1 = encode_solo_action_features(
+            &state,
+            SoloAction::PowerStealth {
+                dest: TilePos {
+                    coord: HexCoord::ORIGIN,
+                    world_edge: 3,
+                    portal: Portal::Outer,
+                },
+                facing: Facing::In,
+            },
+        );
+        assert_ne!(st0, st1, "PowerStealth distinct edges collided");
+
+        // 3. SoloPhase::Move must distinguish Primary vs Partner actor in both state and action encodings!
+        state.phase = SoloPhase::Move {
+            actor: SoloActor::Primary,
+            steps_remaining: 5,
+            kind: MoveKind::Normal,
+            after: AfterSoloMove::EndTurn,
+            start_coord: state.explorer.pos.coord,
+            hit_hazard_this_move: false,
+            entered_other_hex_this_move: false,
+        };
+        let s_primary = encode_solo_state_features(&state);
+        let a_primary = encode_solo_action_features(&state, SoloAction::StepMove { branch: None });
+
+        state.phase = SoloPhase::Move {
+            actor: SoloActor::Partner,
+            steps_remaining: 5,
+            kind: MoveKind::Normal,
+            after: AfterSoloMove::EndTurn,
+            start_coord: state.explorer.pos.coord,
+            hit_hazard_this_move: false,
+            entered_other_hex_this_move: false,
+        };
+        let s_partner = encode_solo_state_features(&state);
+        let a_partner = encode_solo_action_features(&state, SoloAction::StepMove { branch: None });
+        assert_ne!(s_primary, s_partner, "Move phase state must distinguish Primary vs Partner");
+        assert_ne!(a_primary, a_partner, "StepMove action must distinguish Primary vs Partner");
+    }
 }

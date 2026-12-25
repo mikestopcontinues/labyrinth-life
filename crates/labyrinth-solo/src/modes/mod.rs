@@ -5,7 +5,7 @@ use crate::board::{
     ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, solo_step_explorer,
     verify_ouroboros_circuit,
 };
-use crate::cards::{draw_top, shares_any_power};
+use crate::cards::{draw_top, mark_top_known, shares_any_power};
 use crate::config::{
     ArithmeticPhilosophyMode, ArithmeticSubMode, CasingBonus, ClockCoupling,
     ExtractionZone, FerryValidation, HeistSubMode, HunterMotion, NextDestRule,
@@ -1534,7 +1534,7 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                                 }
                             }
                             CasingBonus::PeekTop2Reorder => {
-                                state.known_top_deck_count = state.known_top_deck_count.max(2);
+                                mark_top_known(state, 2);
                                 let top_two = [state.draw_pile[0], state.draw_pile[1]];
                                 if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
                                     nh2.cased_this_turn = false;
@@ -2026,8 +2026,9 @@ pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
         crate::config::CharmCommandTreatment::StripDeck91
         | crate::config::CharmCommandTreatment::DeadCharmCommand => return,
         crate::config::CharmCommandTreatment::CursedSelf => {
+            let lead_exp = crate::engine::get_actor_explorer(state, lead_actor(state));
             out.push(SoloAction::PowerCuriosity {
-                facing: state.explorer.facing.flip(),
+                facing: lead_exp.facing.flip(),
             });
             return;
         }
@@ -2046,27 +2047,24 @@ pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
         (
             SoloArchetypeConfig::DevilsArithmetic { sub_mode, .. },
             ArchetypeState::DevilsArithmetic(da),
-        ) => {
-            out.push(SoloAction::PowerCuriosity {
-                facing: state.explorer.facing.flip(),
-            });
-            match sub_mode {
-                ArithmeticSubMode::ExactTribute => {
-                    for (a, b) in [(0u8, 1u8), (0, 2), (1, 2)] {
-                        if da.tribute_counts[a as usize] > 0 && da.tribute_counts[b as usize] > 0 {
-                            out.push(SoloAction::PowerCharmSwapTributes {
-                                slot_a: a,
-                                slot_b: b,
-                            });
-                        }
+        ) => match sub_mode {
+            ArithmeticSubMode::ExactTribute => {
+                // Swap ANY two unequal Tribute stacks (even shifting a 0-Poison seal onto a scarce
+                // contract in [0,0,k] endgames!) — eliminates 4<->4 no-ops and compulsory 180-deg flips.
+                for (a, b) in [(0u8, 1u8), (0, 2), (1, 2)] {
+                    if da.tribute_counts[a as usize] != da.tribute_counts[b as usize] {
+                        out.push(SoloAction::PowerCharmSwapTributes {
+                            slot_a: a,
+                            slot_b: b,
+                        });
                     }
                 }
-                ArithmeticSubMode::ContradictionRotate => {
-                    out.push(SoloAction::PowerCharmRotateContracts { delta: 1 });
-                    out.push(SoloAction::PowerCharmRotateContracts { delta: -1 });
-                }
             }
-        }
+            ArithmeticSubMode::ContradictionRotate => {
+                out.push(SoloAction::PowerCharmRotateContracts { delta: 1 });
+                out.push(SoloAction::PowerCharmRotateContracts { delta: -1 });
+            }
+        },
         (SoloArchetypeConfig::NoHonorAmongThieves { .. }, ArchetypeState::NoHonor(nh)) => {
             if state.draw_pile.len() >= 2 {
                 out.push(SoloAction::PowerCharmPeekTop2);

@@ -612,7 +612,7 @@ pub fn build_phase15_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         }
     }
 
-    // 2. The Other You
+    // 2. The Other You (including d38 sharper-clutch variant recommended by Sims!)
     for lbl in [
         "other-you/p1-q3-e2-l4-d42",
         "other-you/p1-alt-q3-e2-l4-d42",
@@ -621,6 +621,11 @@ pub fn build_phase15_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
         if let Some(c) = find_p1(lbl) {
             cfgs.push(c);
         }
+    }
+    if let Some(mut c) = find_p1("other-you/p1-q3-e2-l4-d42") {
+        c.label = "other-you/p15-q3-e2-l4-d38".into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: 38 };
+        cfgs.push(c);
     }
 
     // 3. Shadow Hunt (including new Loud-Triggered 1-Hex Stalker!)
@@ -726,13 +731,16 @@ pub fn build_phase15_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
     for lbl in [
         "usurpers-wake/base",
         "other-you/p1-q3-e2-l4-d42",
+        "other-you/p15-q3-e2-l4-d38",
         "other-you/p1-alt-q3-e2-l4-d42",
         "shadow-hunt/p15-loud-1hex-t12-e2-d36",
         "shadow-hunt/p1-wallhalf-t12-e2-d42",
         "devils-arith/p15-restless-345-d26",
+        "devils-arith/p15-restless-345-d24",
         "no-honor/p1-abyssal-b8-e3-l3-d40",
         "no-honor/p1-bank7-e3-l3-d36",
         "ferryman/quota-3",
+        "ferryman/p15-pm9-quota3",
         "ouroboros/r2-max-16",
     ] {
         add_dead_cc(&cfgs, &mut ablations, lbl);

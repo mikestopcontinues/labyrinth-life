@@ -31,6 +31,19 @@ pub fn push_bottom_known(state: &mut SoloState, card_id: CardId) {
     }
 }
 
+/// Marks the top `count` cards of `draw_pile` as observable, trimming `known_bottom_deck_count`
+/// if top and bottom known slices overlap so `known_top + known_bottom <= draw_pile.len()`.
+pub fn mark_top_known(state: &mut SoloState, count: usize) {
+    let target = count.min(state.draw_pile.len());
+    state.known_top_deck_count = state.known_top_deck_count.max(target);
+    if state.known_top_deck_count + state.known_bottom_deck_count > state.draw_pile.len() {
+        state.known_bottom_deck_count = state
+            .draw_pile
+            .len()
+            .saturating_sub(state.known_top_deck_count);
+    }
+}
+
 /// Splits all 1..=N card IDs into shuffled playable pool + publicly `stripped_reserve`
 /// (29 `Charm`/`Command` cards when `StripDeck91` is active).
 pub fn prepare_initial_pool(

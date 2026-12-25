@@ -394,8 +394,11 @@ pub fn compute_policy_jsd(p: &[(SoloAction, f32)], q: &[(SoloAction, f32)]) -> f
     jsd.max(0.0)
 }
 
-/// Measures paired CRN root policy divergence (`JSD`) between `base` and `ablated` configs across
-/// `num_seeds` identical 120-card openings using `agent` (`Clb32` or `Exp128`).
+/// Measures paired CRN counterfactual policy divergence (`JSD`) between `base` and `ablated`
+/// configs across `num_seeds` identical 120-card trajectories, sampling mid-game states at
+/// Turns `2, 6, 10, 14` (cloning `s_t` and swapping `config` to `ablated` with matched CRN RNG
+/// seeds so late-activating rules like Tether, `WakeCollapse`, and Restless Labyrinth produce true
+/// mid-game causal policy divergence!).
 pub fn measure_paired_crn_policy_jsd(
     base: &SoloConfig,
     ablated: &SoloConfig,
@@ -404,33 +407,60 @@ pub fn measure_paired_crn_policy_jsd(
     num_seeds: u32,
     seed_prefix: &str,
 ) -> Result<f32, String> {
+    const SAMPLE_TURNS: [u32; 4] = [2, 6, 10, 14];
+    let greedy = SoloAgentConfig::for_tier(SoloAgentTier::Greedy);
+    let ablated_arc = Arc::new(ablated.clone());
     let mut jsd_sum = 0.0f32;
     let mut samples = 0u32;
+
     for i in 0..num_seeds {
         let seed = format!("{seed_prefix}:{i}");
         let mut s_base = create_solo_game(&seed, base.clone(), cards.clone())?;
-        let mut s_abl = create_solo_game(&seed, ablated.clone(), cards.clone())?;
-        let mut rng_b = SplitMix64::new(0x1337_u64.wrapping_add(u64::from(i) * 97));
-        let mut rng_a = SplitMix64::new(0x1337_u64.wrapping_add(u64::from(i) * 97));
-        // Advance 3 decision steps on shared prefix, sampling root JSD whenever both are non-trivial.
-        for _ in 0..6 {
-            if matches!(s_base.phase, SoloPhase::GameOver { .. })
-                || matches!(s_abl.phase, SoloPhase::GameOver { .. })
-            {
+        let mut advance_rng = SplitMix64::new(0x5A17_u64.wrapping_add(u64::from(i) * 131));
+        let mut sampled_play_turn = 0u32;
+        let mut sampled_power_turn = 0u32;
+
+        for step in 0..320u32 {
+            if matches!(s_base.phase, SoloPhase::GameOver { .. }) || s_base.turn > 14 {
                 break;
             }
-            let (act_b, dist_b, _, _) = choose_action_with_policy(&s_base, agent, &mut rng_b);
-            let (_, dist_a, _, _) = choose_action_with_policy(&s_abl, agent, &mut rng_a);
-            if dist_b.len() > 1 && dist_a.len() > 1 {
-                jsd_sum += compute_policy_jsd(&dist_b, &dist_a);
-                samples += 1;
-            }
-            // Step both identically along base action if legal in ablated to stay on paired states!
-            s_base = apply_action(&s_base, act_b)?;
-            if let Ok(na) = apply_action(&s_abl, act_b) {
-                s_abl = na;
+            let on_sample_turn = SAMPLE_TURNS.contains(&s_base.turn);
+            let want_play = on_sample_turn
+                && matches!(s_base.phase, SoloPhase::PlayCard { .. })
+                && sampled_play_turn != s_base.turn;
+            let want_power = on_sample_turn
+                && matches!(s_base.phase, SoloPhase::ChoosePower { .. })
+                && sampled_power_turn != s_base.turn;
+
+            if want_play || want_power {
+                if want_play {
+                    sampled_play_turn = s_base.turn;
+                } else {
+                    sampled_power_turn = s_base.turn;
+                }
+                let mut s_cf = s_base.clone();
+                s_cf.config = ablated_arc.clone();
+                if ablated.common.erosion == labyrinth_solo::config::ErosionRule::None {
+                    s_cf.primary_triggered_hex = None;
+                    if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
+                        oy.partner_triggered_hex = None;
+                    }
+                }
+                let crn_seed = 0x1337_u64
+                    .wrapping_add(u64::from(i) * 97)
+                    .wrapping_add(u64::from(step) * 31);
+                let mut rng_b = SplitMix64::new(crn_seed);
+                let mut rng_a = SplitMix64::new(crn_seed);
+                let (act_b, dist_b, _, _) = choose_action_with_policy(&s_base, agent, &mut rng_b);
+                let (_, dist_a, _, _) = choose_action_with_policy(&s_cf, agent, &mut rng_a);
+                if dist_b.len() > 1 || dist_a.len() > 1 {
+                    jsd_sum += compute_policy_jsd(&dist_b, &dist_a);
+                    samples += 1;
+                }
+                s_base = apply_action(&s_base, act_b)?;
             } else {
-                break;
+                let (act, _, _, _) = choose_action_with_policy(&s_base, greedy, &mut advance_rng);
+                s_base = apply_action(&s_base, act)?;
             }
         }
     }

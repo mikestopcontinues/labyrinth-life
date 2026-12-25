@@ -292,7 +292,9 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
             s += 0.02;
         }
     }
-    if matches!(action, SoloAction::ChoosePower { .. }) {
+    if let SoloAction::ChoosePower { power } = action
+        && !matches!(power, labyrinth_rules::types::Power::Curiosity)
+    {
         s += 0.01;
     }
     s

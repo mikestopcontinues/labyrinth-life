@@ -2,7 +2,7 @@ use crate::board::{
     best_connected_explorer_on, deterministic_cursed_branch, discard_hex_with_stack,
     occupied_or_pinned_coords, prioritized_placement_coords, solo_step_explorer,
 };
-use crate::cards::{draw_top, prepare_initial_pool, push_bottom_known};
+use crate::cards::{draw_top, mark_top_known, prepare_initial_pool, push_bottom_known};
 use crate::config::{
     CharmCommandTreatment, ClockCoupling, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
 };
@@ -214,16 +214,8 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
             ..
         } => {
             let exp = get_actor_explorer(state, *actor);
-            if let MoveKind::Command {
-                split_pivot_available: true,
-                ..
-            } = kind
-                && *steps_remaining > 0
-            {
-                out.push(SoloAction::SplitPivot {
-                    facing: exp.facing.flip(),
-                });
-            }
+            // Push StepMove BEFORE SplitPivot so rollout tie-breaks advance forward rather than
+            // flipping 180 degrees backward on Step 1!
             match solo_step_explorer(state, exp) {
                 StepOutcome::Choice { options } => {
                     if matches!(kind, MoveKind::CursedMarch) {
@@ -242,6 +234,16 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                 StepOutcome::Move { .. } | StepOutcome::DeadEnd | StepOutcome::Void => {
                     out.push(SoloAction::StepMove { branch: None });
                 }
+            }
+            if let MoveKind::Command {
+                split_pivot_available: true,
+                ..
+            } = kind
+                && *steps_remaining > 0
+            {
+                out.push(SoloAction::SplitPivot {
+                    facing: exp.facing.flip(),
+                });
             }
         }
         SoloPhase::ChooseSwapGoal { .. } => {
@@ -379,8 +381,25 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
                 (gm & gp.bit()) != 0 && gp != Power::Faith && is_power_live_inner(state, gp, next_visited)
             })
         }
+        Power::Charm => {
+            if matches!(state.config.common.charm_command, CharmCommandTreatment::ModeVerb)
+                && let (
+                    SoloArchetypeConfig::DevilsArithmetic {
+                        sub_mode: crate::config::ArithmeticSubMode::ExactTribute,
+                        ..
+                    },
+                    ArchetypeState::DevilsArithmetic(da),
+                ) = (&state.config.archetype, &state.mode)
+            {
+                da.tribute_counts[0] != da.tribute_counts[1]
+                    || da.tribute_counts[0] != da.tribute_counts[2]
+            } else {
+                true
+            }
+        }
         Power::Wit => {
-            let Some(placed) = state.board.get(&state.explorer.pos.coord) else {
+            let lead_exp = get_actor_explorer(state, lead_actor(state));
+            let Some(placed) = state.board.get(&lead_exp.pos.coord) else {
                 return false;
             };
             state
@@ -397,7 +416,6 @@ fn is_power_live_inner(state: &SoloState, p: Power, visited_meta: u16) -> bool {
                 .any(|&lp| lp != Power::Lust && is_power_live_inner(state, lp, next_visited))
         }),
         Power::Deviance
-        | Power::Charm
         | Power::Brawn
         | Power::Logic
         | Power::Creativity
@@ -427,16 +445,18 @@ fn collect_power_targets(
     let playmat = state.config.common.board.playmat_spec();
     match power {
         Power::Curiosity => {
+            let lead_exp = get_actor_explorer(state, lead_actor(state));
             out.push(SoloAction::PowerCuriosity {
-                facing: state.explorer.facing.flip(),
+                facing: lead_exp.facing.flip(),
             });
         }
         Power::Charm => push_charm_actions(state, out),
         Power::Command => push_command_actions(state, out),
         Power::Gusto => out.push(SoloAction::PowerGusto),
         Power::Stealth => {
+            let lead_exp = get_actor_explorer(state, lead_actor(state));
             let mut shortcuts =
-                get_stealth_shortcuts(&state.board, &state.cards, state.explorer.pos, true);
+                get_stealth_shortcuts(&state.board, &state.cards, lead_exp.pos, true);
             shortcuts.sort_by_key(|s| {
                 let d = anchors
                     .iter()
@@ -652,7 +672,8 @@ fn collect_power_targets(
             }
         }
         Power::Wit => {
-            if let Some(placed) = state.board.get(&state.explorer.pos.coord) {
+            let lead_exp = get_actor_explorer(state, lead_actor(state));
+            if let Some(placed) = state.board.get(&lead_exp.pos.coord) {
                 for p in state.card(placed.card_id).powers {
                     if !matches!(p, Power::Wit) && is_power_live(state, p) {
                         out.push(SoloAction::PowerWit { power: p });
@@ -1089,7 +1110,8 @@ fn apply_power_resolution(
 ) -> Result<(), String> {
     match action {
         SoloAction::PowerCuriosity { facing } => {
-            state.explorer.facing = facing;
+            let lead = lead_actor(state);
+            get_actor_explorer_mut(state, lead).facing = facing;
             on_post_board_change(state);
             if !matches!(state.phase, SoloPhase::GameOver { .. }) {
                 advance_after_power(state, is_greed_bonus);
@@ -1167,7 +1189,7 @@ fn apply_power_resolution(
             }
         }
         SoloAction::PowerCharmPeekTop2 => {
-            state.known_top_deck_count = state.known_top_deck_count.max(2.min(state.draw_pile.len()));
+            mark_top_known(state, 2);
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerGusto => {
@@ -1311,19 +1333,38 @@ fn apply_power_resolution(
             }
         }
         SoloAction::PowerStealth { dest, facing } => {
+            let lead = lead_actor(state);
             if is_valid_tile_pos(&state.board, &state.cards, dest) {
-                let prev_coord = state.explorer.pos.coord;
-                state.explorer = ExplorerState { pos: dest, facing };
-                // Collapse exited triggered hex on Stealth teleport too (fixes C5!).
-                if let Some(tc) = state.primary_triggered_hex.take()
+                let prev_coord = get_actor_explorer(state, lead).pos.coord;
+                *get_actor_explorer_mut(state, lead) = ExplorerState { pos: dest, facing };
+                // Collapse exited triggered hex on Stealth teleport for the active lead actor!
+                let exited_trig = match lead {
+                    SoloActor::Primary => state.primary_triggered_hex.take(),
+                    SoloActor::Partner => {
+                        if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                            oy.partner_triggered_hex.take()
+                        } else {
+                            None
+                        }
+                    }
+                    SoloActor::Hunter(_) => None,
+                };
+                if let Some(tc) = exited_trig
                     && tc != dest.coord
                     && !occupied_or_pinned_coords(state).contains(&tc)
                 {
                     discard_hex_with_stack(state, tc);
                 }
-                if prev_coord != dest.coord && on_hex_entered(state, SoloActor::Primary, dest.coord)
-                {
-                    state.primary_triggered_hex = Some(dest.coord);
+                if prev_coord != dest.coord && on_hex_entered(state, lead, dest.coord) {
+                    match lead {
+                        SoloActor::Primary => state.primary_triggered_hex = Some(dest.coord),
+                        SoloActor::Partner => {
+                            if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                                oy.partner_triggered_hex = Some(dest.coord);
+                            }
+                        }
+                        SoloActor::Hunter(_) => {}
+                    }
                 }
             }
             on_post_board_change(state);
@@ -2038,16 +2079,21 @@ fn finish_turn_rollover(state: &mut SoloState) {
     state.sanctuary_active_turn = None;
     state.telemetry.made_progress_this_turn = false;
 
-    // Ensure explorer is valid in case an edge case removed a card beneath them.
+    // Ensure explorer (and Twin B in The Other You) are valid in case an edge case removed a card beneath them.
+    let playmat = state.config.common.board.playmat_spec();
     if !is_valid_tile_pos(&state.board, &state.cards, state.explorer.pos)
-        && let Some(e) = best_connected_explorer_on(
-            &state.board,
-            &state.cards,
-            state.explorer.pos.coord,
-            state.config.common.board.playmat_spec(),
-        )
+        && let Some(e) =
+            best_connected_explorer_on(&state.board, &state.cards, state.explorer.pos.coord, playmat)
     {
         state.explorer = e;
+    }
+    if let ArchetypeState::OtherYou(oy) = &state.mode
+        && !is_valid_tile_pos(&state.board, &state.cards, oy.partner.pos)
+        && let Some(e) =
+            best_connected_explorer_on(&state.board, &state.cards, oy.partner.pos.coord, playmat)
+        && let ArchetypeState::OtherYou(oy_mut) = &mut state.mode
+    {
+        oy_mut.partner = e;
     }
 
     state.phase = match state.config.common.turn_order {
@@ -2060,7 +2106,7 @@ fn finish_turn_rollover(state: &mut SoloState) {
     };
 }
 
-fn get_actor_explorer(state: &SoloState, actor: SoloActor) -> ExplorerState {
+pub fn get_actor_explorer(state: &SoloState, actor: SoloActor) -> ExplorerState {
     match actor {
         SoloActor::Primary => state.explorer,
         SoloActor::Partner => {
