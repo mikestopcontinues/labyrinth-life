@@ -9,6 +9,7 @@ import {
   formatSoloVariantLabel,
   getOracleEvalTier,
   getPrimaryEvalTier,
+  humanAblationKind,
   humanDefeatReason,
   humanModeMetricKey,
   humanSoloArchetype,
@@ -56,6 +57,10 @@ function signed1(val: number): string {
   return `${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(1)}`;
 }
 
+function signedPct1(val: number): string {
+  return `${val >= 0 ? '+' : '−'}${Math.abs(val * 100).toFixed(1)}%`;
+}
+
 export default function SoloPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.solo);
   const requestedDb = createMemo<SoloDatasetKey | null>(() => searchParams.db ?? null);
@@ -98,6 +103,10 @@ export default function SoloPage() {
 
   const hasOracleTier = createMemo(() =>
     data().configs.some((c) => c.tiers.some((t) => t.agentTier === 'orc384')),
+  );
+
+  const hasStallRotary = createMemo(() =>
+    data().configs.some((c) => c.tiers.some((t) => t.stallRotaryRate !== null)),
   );
 
   const maxTierCount = createMemo(() =>
@@ -232,7 +241,7 @@ export default function SoloPage() {
                 if (parsed.success) {
                   setSearchParams(
                     {
-                      db: parsed.output === 'phase1' ? undefined : parsed.output,
+                      db: parsed.output === data().availableDatasets[0] ? undefined : parsed.output,
                       config: undefined,
                     },
                     { replace: true, scroll: false },
@@ -387,7 +396,17 @@ export default function SoloPage() {
                           <th class="num">Orc384</th>
                         </Show>
                         <th class="num">Turns</th>
-                        <th class="num">Rotary</th>
+                        <th class="num" title="Single-hex rotary turn rate">
+                          Rotary
+                        </th>
+                        <Show when={hasStallRotary()}>
+                          <th
+                            class="num"
+                            title="Stall rotary rate: 2+ consecutive in-hex turns without hazard"
+                          >
+                            Stall
+                          </th>
+                        </Show>
                       </tr>
                     </thead>
                     <tbody>
@@ -445,6 +464,14 @@ export default function SoloPage() {
                               </Show>
                               <td class="num">{pTier() ? pTier()!.avgTurns.toFixed(1) : '—'}</td>
                               <td class="num">{pTier() ? pct1(pTier()!.pureRotaryRate) : '—'}</td>
+                              <Show when={hasStallRotary()}>
+                                <td class="num">
+                                  {pTier()?.stallRotaryRate !== null &&
+                                  pTier()?.stallRotaryRate !== undefined
+                                    ? pct1(pTier()!.stallRotaryRate!)
+                                    : '—'}
+                                </td>
+                              </Show>
                             </tr>
                           );
                         }}
@@ -549,6 +576,11 @@ export default function SoloPage() {
                               <th class="num">Turns</th>
                               <th class="num">Clutch</th>
                               <th class="num">Rotary</th>
+                              <Show when={hasStallRotary()}>
+                                <th class="num" title="2+ consecutive in-hex turns without hazard">
+                                  Stall
+                                </th>
+                              </Show>
                               <th class="num">Q-Gap</th>
                               <th class="num">Dead%</th>
                             </tr>
@@ -568,6 +600,13 @@ export default function SoloPage() {
                                   <td class="num">{tier().avgTurns.toFixed(1)}</td>
                                   <td class="num">{pct(tier().clutchRate)}</td>
                                   <td class="num">{pct1(tier().pureRotaryRate)}</td>
+                                  <Show when={hasStallRotary()}>
+                                    <td class="num">
+                                      {tier().stallRotaryRate !== null
+                                        ? pct1(tier().stallRotaryRate!)
+                                        : '—'}
+                                    </td>
+                                  </Show>
                                   <td class="num">{tier().avgQGap.toFixed(3)}</td>
                                   <td class="num">{pct(tier().walkingDeadFrac)}</td>
                                 </tr>
@@ -716,10 +755,14 @@ export default function SoloPage() {
                             <For each={selectedAblations()} keyed={(a) => a.ablationConfigId}>
                               {(ab) => (
                                 <tr>
-                                  <td class="mono">{ab().ablationKind}</td>
-                                  <td class="num">{pct1(ab().winRateDelta)}</td>
-                                  <td class="num">{pct1(ab().progressDelta)}</td>
-                                  <td class="num">{ab().policyJsd.toFixed(4)}</td>
+                                  <td>
+                                    <strong>{humanAblationKind(ab().ablationKind)}</strong>
+                                  </td>
+                                  <td class="num">{signedPct1(ab().winRateDelta)}</td>
+                                  <td class="num">{signedPct1(ab().progressDelta)}</td>
+                                  <td class="num">
+                                    <strong>{ab().policyJsd.toFixed(4)}</strong>
+                                  </td>
                                   <td class="num">{ab().numSeeds}</td>
                                 </tr>
                               )}
@@ -755,7 +798,17 @@ export default function SoloPage() {
                           <th class="num">Orc384</th>
                         </Show>
                         <th class="num">Turns</th>
-                        <th class="num">Rotary</th>
+                        <th class="num" title="Single-hex rotary turn rate">
+                          Rotary
+                        </th>
+                        <Show when={hasStallRotary()}>
+                          <th
+                            class="num"
+                            title="Stall rotary rate: 2+ consecutive in-hex turns without hazard"
+                          >
+                            Stall
+                          </th>
+                        </Show>
                       </tr>
                     </thead>
                     <tbody>
@@ -810,6 +863,14 @@ export default function SoloPage() {
                               </Show>
                               <td class="num">{pTier() ? pTier()!.avgTurns.toFixed(1) : '—'}</td>
                               <td class="num">{pTier() ? pct1(pTier()!.pureRotaryRate) : '—'}</td>
+                              <Show when={hasStallRotary()}>
+                                <td class="num">
+                                  {pTier()?.stallRotaryRate !== null &&
+                                  pTier()?.stallRotaryRate !== undefined
+                                    ? pct1(pTier()!.stallRotaryRate!)
+                                    : '—'}
+                                </td>
+                              </Show>
                             </tr>
                           );
                         }}

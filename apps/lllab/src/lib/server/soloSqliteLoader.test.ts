@@ -258,5 +258,59 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(res.dataset).toBe('phase0');
     expect(res.configs).toHaveLength(1);
     expect(res.configs[0]?.tiers[0]?.pureRotaryRate).toBe(0);
+    expect(res.configs[0]?.tiers[0]?.stallRotaryRate).toBeNull();
+  });
+
+  it('prefers solo-phase15.sqlite as default and loads stall_rotary_rate and solo_ablations', () => {
+    const dir = createTempSoloDir();
+    seedSoloSqlite(path.join(dir, 'solo-phase1.sqlite'));
+    const p15Path = path.join(dir, 'solo-phase15.sqlite');
+    const db = new DatabaseSync(p15Path);
+    try {
+      db.exec(`
+        CREATE TABLE solo_runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, git_sha TEXT NOT NULL, host TEXT NOT NULL, games_per_tier INTEGER NOT NULL, notes TEXT NOT NULL);
+        CREATE TABLE solo_configs (config_id TEXT PRIMARY KEY, archetype TEXT NOT NULL, label TEXT NOT NULL, is_control INTEGER NOT NULL, config_json TEXT NOT NULL);
+        CREATE TABLE solo_evaluations (
+          eval_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, config_id TEXT NOT NULL, agent_tier TEXT NOT NULL,
+          num_games INTEGER NOT NULL, win_rate REAL NOT NULL, avg_turns REAL NOT NULL, avg_progress_norm REAL NOT NULL,
+          zero_exit_rate REAL NOT NULL, pure_rotary_rate REAL NOT NULL, stall_rotary_rate REAL NOT NULL,
+          unique_coord_ratio REAL NOT NULL, charm_cmd_pick_rate REAL NOT NULL, charm_cmd_offer_rate REAL NOT NULL,
+          sanctuary_use_rate REAL NOT NULL, clutch_rate REAL NOT NULL, walking_dead_frac REAL NOT NULL,
+          avg_q_gap REAL NOT NULL, avg_max_no_progress REAL NOT NULL, min_power_pick_rate REAL NOT NULL,
+          defeat_reasons_json TEXT NOT NULL, power_offered_json TEXT NOT NULL, power_picked_json TEXT NOT NULL,
+          mode_metrics_json TEXT NOT NULL
+        );
+        CREATE TABLE solo_scores (run_id TEXT NOT NULL, config_id TEXT NOT NULL, total REAL NOT NULL, sk REAL NOT NULL, dr REAL NOT NULL, tn REAL NOT NULL, ae REAL NOT NULL, sf REAL NOT NULL, mn REAL NOT NULL, pass_phase0 INTEGER NOT NULL, notes TEXT NOT NULL, PRIMARY KEY (run_id, config_id));
+        CREATE TABLE solo_ablations (run_id TEXT NOT NULL, base_config_id TEXT NOT NULL, ablation_config_id TEXT NOT NULL, ablation_kind TEXT NOT NULL, win_rate_delta REAL NOT NULL, progress_delta REAL NOT NULL, policy_jsd REAL NOT NULL, num_seeds INTEGER NOT NULL, PRIMARY KEY (run_id, base_config_id, ablation_config_id));
+      `);
+      db.prepare(
+        `INSERT INTO solo_runs VALUES ('r15', '2026-12-25T17:00:00Z', 'sha15', 'cosmo', 32, 'phase15')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO solo_configs VALUES ('c15', 'the-other-you', 'other-you/p1-q3-e2-l4-d42', 0, '{}')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO solo_scores VALUES ('r15', 'c15', 87.28, 75, 80, 99, 80, 93, 100, 1, 'phase15')`,
+      ).run();
+      db.prepare(`
+        INSERT INTO solo_evaluations VALUES (
+          'e15', 'r15', 'c15', 'exp128', 32, 0.72, 17.0, 0.88, 0.01, 0.08, 0.015, 0.80, 0.50, 0.8, 0.2, 0.25, 0.04, 0.14, 1.5, 0.25, '{}', '[]', '[]', '{}'
+        )
+      `).run();
+      db.prepare(
+        `INSERT INTO solo_ablations VALUES ('r15', 'c15', 'c15-ab1', 'dead-charm-command-120', 0.078, 0.01, 0.1183, 64)`,
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    const res = loadSoloDatasetFromDir(dir);
+    expect(res.ready).toBe(true);
+    expect(res.dataset).toBe('phase15');
+    expect(res.availableDatasets).toEqual(['phase15', 'phase1']);
+    expect(res.configs[0]?.tiers[0]?.stallRotaryRate).toBeCloseTo(0.015, 4);
+    expect(res.ablations).toHaveLength(1);
+    expect(res.ablations[0]?.ablationKind).toBe('dead-charm-command-120');
+    expect(res.ablations[0]?.numSeeds).toBe(64);
   });
 });

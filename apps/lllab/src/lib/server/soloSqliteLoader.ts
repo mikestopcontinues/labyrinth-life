@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
 import {
   extractCommonSoloChips,
+  SOLO_DATASET_KEYS,
   SOLO_DATASET_META,
   sortSoloTiers,
   type SoloAblationEntry,
@@ -54,6 +55,7 @@ const EvalRowSchema = v.object({
   avg_progress_norm: v.number(),
   zero_exit_rate: v.number(),
   pure_rotary_rate: v.number(),
+  stall_rotary_rate: v.nullable(v.number()),
   unique_coord_ratio: v.number(),
   charm_cmd_pick_rate: v.number(),
   charm_cmd_offer_rate: v.number(),
@@ -186,8 +188,12 @@ function loadSoloAudienceOverlay(
 function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
-  const result: Record<SoloDatasetKey, string | null> = { phase1: null, phase0: null };
-  for (const key of ['phase1', 'phase0'] as const) {
+  const result: Record<SoloDatasetKey, string | null> = {
+    phase15: null,
+    phase1: null,
+    phase0: null,
+  };
+  for (const key of SOLO_DATASET_KEYS) {
     const filename = SOLO_DATASET_META[key].filename;
     for (const dir of dirs) {
       const abs = safeResolve(dir, filename);
@@ -218,6 +224,9 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, dbPath: string | null): 
         )
         .filter(Boolean);
       const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+      if (key === 'phase15') {
+        return `Phase 1.5 · Ablated (${tiers.length} tiers)`;
+      }
       if (key === 'phase1') {
         return `Phase 1 · Calibrated (${tiers.length} tiers)`;
       }
@@ -264,7 +273,7 @@ export function getSoloFingerprint(
 ): string {
   const resolved = resolveSoloDbPaths(dirs);
   const parts: string[] = [];
-  for (const key of ['phase1', 'phase0'] as const) {
+  for (const key of SOLO_DATASET_KEYS) {
     const abs = resolved[key];
     if (!abs) continue;
     const st = statSqliteWithWal(abs);
@@ -280,11 +289,12 @@ export function loadSoloDatasetFromDirs(
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
   const available: SoloDatasetKey[] = [];
-  for (const key of ['phase1', 'phase0'] as const) {
+  for (const key of SOLO_DATASET_KEYS) {
     if (resolved[key]) available.push(key);
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
+    phase15: describeSweepDatasetLabel('phase15', resolved.phase15),
     phase1: describeSweepDatasetLabel('phase1', resolved.phase1),
     phase0: describeSweepDatasetLabel('phase0', resolved.phase0),
   };
@@ -292,7 +302,7 @@ export function loadSoloDatasetFromDirs(
   const chosen: SoloDatasetKey =
     requested && available.includes(requested)
       ? requested
-      : (available[0] ?? requested ?? 'phase1');
+      : (available[0] ?? requested ?? 'phase15');
   const filename = SOLO_DATASET_META[chosen].filename;
   const dbPath = resolved[chosen];
   const audienceByArchetype = loadSoloAudienceOverlay(audienceStudyPaths);
@@ -379,9 +389,12 @@ export function loadSoloDatasetFromDirs(
     const rotarySelect = evalCols.has('pure_rotary_rate')
       ? 'pure_rotary_rate'
       : '0.0 AS pure_rotary_rate';
+    const stallRotarySelect = evalCols.has('stall_rotary_rate')
+      ? 'stall_rotary_rate'
+      : 'NULL AS stall_rotary_rate';
 
     const evalSelectSql = `SELECT config_id, agent_tier, num_games, win_rate, avg_turns, avg_progress_norm,
-                    zero_exit_rate, ${rotarySelect}, unique_coord_ratio,
+                    zero_exit_rate, ${rotarySelect}, ${stallRotarySelect}, unique_coord_ratio,
                     charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate,
                     clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress,
                     min_power_pick_rate, defeat_reasons_json, power_offered_json, power_picked_json, mode_metrics_json
@@ -404,6 +417,7 @@ export function loadSoloDatasetFromDirs(
         avgProgressNorm: r.avg_progress_norm,
         zeroExitRate: r.zero_exit_rate,
         pureRotaryRate: r.pure_rotary_rate,
+        stallRotaryRate: r.stall_rotary_rate,
         uniqueCoordRatio: r.unique_coord_ratio,
         charmCmdPickRate: r.charm_cmd_pick_rate,
         charmCmdOfferRate: r.charm_cmd_offer_rate,

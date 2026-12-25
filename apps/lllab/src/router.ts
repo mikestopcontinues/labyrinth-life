@@ -58,14 +58,14 @@ const IconSearchSchema = v.object({
 });
 
 const SoloSearchSchema = v.object({
-  db: v.optional(v.picklist(['phase1', 'phase0'])),
+  db: v.optional(v.picklist(['phase15', 'phase1', 'phase0'])),
   archetype: v.optional(v.string()),
   config: v.optional(v.string()),
 });
 
 function parseSoloDbSearch(search: string): SoloDatasetKey | null {
   const raw = new URLSearchParams(search).get('db');
-  return raw === 'phase1' || raw === 'phase0' ? raw : null;
+  return raw === 'phase15' || raw === 'phase1' || raw === 'phase0' ? raw : null;
 }
 
 function parseEpochSearch(search: string): DatasetEpoch | null {

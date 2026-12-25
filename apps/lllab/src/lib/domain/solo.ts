@@ -1,11 +1,14 @@
 import * as v from 'valibot';
 
-export const SoloDatasetKeySchema = v.picklist(['phase1', 'phase0']);
+export const SoloDatasetKeySchema = v.picklist(['phase15', 'phase1', 'phase0']);
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
+
+export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = ['phase15', 'phase1', 'phase0'];
 
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  phase15: { filename: 'solo-phase15.sqlite', label: 'Phase 1.5 · Ablated' },
   phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
@@ -96,6 +99,7 @@ export interface SoloTierEval {
   readonly avgProgressNorm: number;
   readonly zeroExitRate: number;
   readonly pureRotaryRate: number;
+  readonly stallRotaryRate: number | null;
   readonly uniqueCoordRatio: number;
   readonly charmCmdPickRate: number;
   readonly charmCmdOfferRate: number;
@@ -360,4 +364,21 @@ export function humanModeMetricKey(key: string): string {
     .split('_')
     .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
     .join(' ');
+}
+
+const ABLATION_LABELS: Readonly<Record<string, string>> = {
+  'dead-charm-command-120': 'Dead Charm/Cmd (120-card)',
+  'no-wake-collapse': 'No Wake Collapse',
+  'no-tether-sync': 'No Tether Sync',
+  'no-restless-labyrinth': 'No Restless Labyrinth',
+};
+
+export function humanAblationKind(kind: string): string {
+  return (
+    ABLATION_LABELS[kind] ??
+    kind
+      .split('-')
+      .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
+      .join(' ')
+  );
 }
