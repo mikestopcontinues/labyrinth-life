@@ -1,0 +1,76 @@
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
+
+pub mod agents;
+pub mod encoder;
+pub mod eval;
+
+pub use agents::{
+    choose_action_with_policy, evaluate_state_lexicographic, is_progress_value, SoloAgentConfig,
+    SoloAgentTier,
+};
+pub use encoder::{
+    encode_solo_action_features, encode_solo_rule_features, encode_solo_state_features, ACTION_DIM,
+    MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
+};
+pub use eval::{
+    compute_policy_jsd, compute_solo_score, play_solo_game, summarize_results, SoloEvalSummary,
+    SoloGameResult, SoloScoreBreakdown,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use labyrinth_deck::DeckGenerationConfig;
+    use labyrinth_rules::types::default_canonical_deck;
+    use labyrinth_solo::config::SoloConfig;
+
+    #[test]
+    fn ismcts32_plays_all_7_archetypes_without_errors() {
+        let (cards, _) =
+            default_canonical_deck("solo-ai-smoke", DeckGenerationConfig::default())
+                .expect("deck");
+        let configs = [
+            SoloConfig::other_you_baseline(),
+            SoloConfig::shadow_hunt_baseline(),
+            SoloConfig::devils_arithmetic_baseline(),
+            SoloConfig::no_honor_baseline(),
+            SoloConfig::usurpers_wake_baseline(),
+            SoloConfig::ferryman_baseline(),
+            SoloConfig::ouroboros_baseline(),
+        ];
+        for cfg in configs {
+            let res = play_solo_game(
+                "smoke-0",
+                cfg.clone(),
+                cards.clone(),
+                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32),
+                12345,
+            )
+            .expect("ismcts32 game");
+            assert!(res.turns >= 1, "{} had 0 turns", cfg.label);
+        }
+    }
+
+    #[test]
+    fn encoder_dimensions_and_observability_invariant() {
+        let (cards, _) =
+            default_canonical_deck("solo-enc-smoke", DeckGenerationConfig::default())
+                .expect("deck");
+        let cfg = SoloConfig::no_honor_baseline();
+        let mut s1 = labyrinth_solo::create_solo_game("enc-0", cfg.clone(), cards.clone())
+            .expect("state 1");
+        let mut s2 = s1.clone();
+        // Permuting unseen middle draw_pile MUST produce identical state encoding!
+        let mid_end = s2.draw_pile.len() - s2.known_bottom_deck_count;
+        if mid_end > s2.known_top_deck_count + 1 {
+            s2.draw_pile.swap(s2.known_top_deck_count, mid_end - 1);
+        }
+        let e1 = encode_solo_state_features(&s1);
+        let e2 = encode_solo_state_features(&s2);
+        assert_eq!(e1, e2, "encoder leaked hidden draw_pile order!");
+        assert_eq!(encode_solo_rule_features(&cfg).len(), RULE_DIM);
+        let legal = labyrinth_solo::get_legal_actions(&s1, 4);
+        assert_eq!(encode_solo_action_features(&s1, legal[0]).len(), ACTION_DIM);
+        let _ = &mut s1;
+    }
+}

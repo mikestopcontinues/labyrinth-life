@@ -3896,6 +3896,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "labyrinth-solo"
+version = "0.1.0"
+dependencies = [
+ "labyrinth-deck",
+ "labyrinth-rules",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "labyrinth-solo-ai"
+version = "0.1.0"
+dependencies = [
+ "labyrinth-deck",
+ "labyrinth-rules",
+ "labyrinth-solo",
+ "serde",
+]
+
+[[package]]
+name = "labyrinth-solo-train"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "labyrinth-deck",
+ "labyrinth-rules",
+ "labyrinth-solo",
+ "labyrinth-solo-ai",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "labyrinth-train"
 version = "0.1.0"
 dependencies = [

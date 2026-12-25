@@ -6,6 +6,9 @@ members = [
     "crates/labyrinth-ai",
     "crates/labyrinth-train",
     "crates/labyrinth-wasm",
+    "crates/labyrinth-solo",
+    "crates/labyrinth-solo-ai",
+    "crates/labyrinth-solo-train",
 ]
 
 [workspace.package]

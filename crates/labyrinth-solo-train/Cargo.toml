@@ -1,0 +1,27 @@
+[package]
+name = "labyrinth-solo-train"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "labyrinth-solo-az"
+path = "src/main.rs"
+
+[dependencies]
+labyrinth-deck = { path = "../labyrinth-deck" }
+labyrinth-rules = { path = "../labyrinth-rules" }
+labyrinth-solo = { path = "../labyrinth-solo" }
+labyrinth-solo-ai = { path = "../labyrinth-solo-ai" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rayon = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+jiff = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
