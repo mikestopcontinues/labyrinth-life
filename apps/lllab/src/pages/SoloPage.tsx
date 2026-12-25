@@ -239,7 +239,15 @@ export default function SoloPage() {
                   <>
                     {filteredConfigs().length} configs · {archetypes().length} archetypes ·{' '}
                     {maxTierCount()} tiers
-                    <Show when={data().run}>{(run) => <> · {run().host}</>}</Show>
+                    <Show
+                      when={
+                        data().run && data().run!.host && data().run!.host !== 'unknown'
+                          ? data().run!.host
+                          : null
+                      }
+                    >
+                      {(host) => <> · {host()}</>}
+                    </Show>
                   </>
                 }
               >
@@ -443,46 +451,46 @@ export default function SoloPage() {
                           </tbody>
                         </DataTable>
                       </TableScroll>
+                    </div>
+                  </div>
 
-                      <Show when={defeatEntries().length > 0 || modeMetricEntries().length > 0}>
-                        <div class={styles.subMetrics}>
-                          <Show when={defeatEntries().length > 0}>
-                            <div class={styles.subBlock}>
-                              <span class="eyebrow">
-                                Defeat Reasons ({humanSoloTier(primaryTier()!.agentTier)})
-                              </span>
-                              <Cluster gap="xs">
-                                <For each={defeatEntries()} keyed={(e) => e[0]}>
-                                  {(entry) => (
-                                    <Badge>
-                                      {humanDefeatReason(entry()[0])}: {entry()[1]}
-                                    </Badge>
-                                  )}
-                                </For>
-                              </Cluster>
-                            </div>
-                          </Show>
+                  <Show when={defeatEntries().length > 0 || modeMetricEntries().length > 0}>
+                    <div class={styles.subMetricsGrid}>
+                      <Show when={defeatEntries().length > 0}>
+                        <div class={styles.subBlock}>
+                          <span class="eyebrow">
+                            Defeat Reasons ({humanSoloTier(primaryTier()!.agentTier)})
+                          </span>
+                          <Cluster gap="xs">
+                            <For each={defeatEntries()} keyed={(e) => e[0]}>
+                              {(entry) => (
+                                <Badge>
+                                  {humanDefeatReason(entry()[0])}: {entry()[1]}
+                                </Badge>
+                              )}
+                            </For>
+                          </Cluster>
+                        </div>
+                      </Show>
 
-                          <Show when={modeMetricEntries().length > 0}>
-                            <div class={styles.subBlock}>
-                              <span class="eyebrow">
-                                Mode Telemetry ({humanSoloTier(primaryTier()!.agentTier)})
-                              </span>
-                              <DefinitionGrid columns={3}>
-                                <For each={modeMetricEntries()} keyed={(e) => e[0]}>
-                                  {(entry) => (
-                                    <DefinitionItem label={humanModeMetricKey(entry()[0])}>
-                                      <span class="mono">{entry()[1].toFixed(2)}</span>
-                                    </DefinitionItem>
-                                  )}
-                                </For>
-                              </DefinitionGrid>
-                            </div>
-                          </Show>
+                      <Show when={modeMetricEntries().length > 0}>
+                        <div class={styles.subBlock}>
+                          <span class="eyebrow">
+                            Mode Telemetry ({humanSoloTier(primaryTier()!.agentTier)})
+                          </span>
+                          <DefinitionGrid columns={3}>
+                            <For each={modeMetricEntries()} keyed={(e) => e[0]}>
+                              {(entry) => (
+                                <DefinitionItem label={humanModeMetricKey(entry()[0])}>
+                                  <span class="mono">{entry()[1].toFixed(2)}</span>
+                                </DefinitionItem>
+                              )}
+                            </For>
+                          </DefinitionGrid>
                         </div>
                       </Show>
                     </div>
-                  </div>
+                  </Show>
 
                   <Show when={selectedAblations().length > 0}>
                     <div class={styles.subBlock}>

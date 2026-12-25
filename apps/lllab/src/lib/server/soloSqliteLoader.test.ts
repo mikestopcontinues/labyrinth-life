@@ -211,4 +211,49 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(champs[0]!.commonAxes).toContain('Wake collapse');
     expect(getSoloFingerprint(dir)).toContain('phase1:');
   });
+
+  it('loads Phase-0 solo-sweep.sqlite archives that predate the pure_rotary_rate column', () => {
+    const dir = createTempSoloDir();
+    const dbPath = path.join(dir, 'solo-sweep.sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE solo_runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, git_sha TEXT NOT NULL, host TEXT NOT NULL, games_per_tier INTEGER NOT NULL, notes TEXT NOT NULL);
+        CREATE TABLE solo_configs (config_id TEXT PRIMARY KEY, archetype TEXT NOT NULL, label TEXT NOT NULL, is_control INTEGER NOT NULL, config_json TEXT NOT NULL);
+        CREATE TABLE solo_evaluations (
+          eval_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, config_id TEXT NOT NULL, agent_tier TEXT NOT NULL,
+          num_games INTEGER NOT NULL, win_rate REAL NOT NULL, avg_turns REAL NOT NULL, avg_progress_norm REAL NOT NULL,
+          zero_exit_rate REAL NOT NULL, unique_coord_ratio REAL NOT NULL, charm_cmd_pick_rate REAL NOT NULL,
+          charm_cmd_offer_rate REAL NOT NULL, sanctuary_use_rate REAL NOT NULL, clutch_rate REAL NOT NULL,
+          walking_dead_frac REAL NOT NULL, avg_q_gap REAL NOT NULL, avg_max_no_progress REAL NOT NULL,
+          min_power_pick_rate REAL NOT NULL, defeat_reasons_json TEXT NOT NULL, power_offered_json TEXT NOT NULL,
+          power_picked_json TEXT NOT NULL, mode_metrics_json TEXT NOT NULL
+        );
+        CREATE TABLE solo_scores (run_id TEXT NOT NULL, config_id TEXT NOT NULL, total REAL NOT NULL, sk REAL NOT NULL, dr REAL NOT NULL, tn REAL NOT NULL, ae REAL NOT NULL, sf REAL NOT NULL, mn REAL NOT NULL, pass_phase0 INTEGER NOT NULL, notes TEXT NOT NULL, PRIMARY KEY (run_id, config_id));
+        CREATE TABLE solo_ablations (run_id TEXT NOT NULL, base_config_id TEXT NOT NULL, ablation_config_id TEXT NOT NULL, ablation_kind TEXT NOT NULL, win_rate_delta REAL NOT NULL, progress_delta REAL NOT NULL, policy_jsd REAL NOT NULL, num_seeds INTEGER NOT NULL, PRIMARY KEY (run_id, base_config_id, ablation_config_id));
+      `);
+      db.prepare(
+        `INSERT INTO solo_runs VALUES ('r0', '2026-12-24T00:00:00Z', 'sha0', 'unknown', 32, 'phase0')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO solo_configs VALUES ('c0', 'shadow-hunt', 'shadow-hunt/base', 0, '{}')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO solo_scores VALUES ('r0', 'c0', 71.5, 70, 72, 74, 70, 75, 50, 1, 'phase0')`,
+      ).run();
+      db.prepare(`
+        INSERT INTO solo_evaluations VALUES (
+          'e0', 'r0', 'c0', 'clb32', 32, 0.55, 16.0, 0.72, 0.02, 0.70, 0.45, 0.8, 0.2, 0.15, 0.08, 0.12, 2.0, 0.2, '{}', '[]', '[]', '{}'
+        )
+      `).run();
+    } finally {
+      db.close();
+    }
+
+    const res = loadSoloDatasetFromDir(dir, 'phase0');
+    expect(res.ready).toBe(true);
+    expect(res.dataset).toBe('phase0');
+    expect(res.configs).toHaveLength(1);
+    expect(res.configs[0]?.tiers[0]?.pureRotaryRate).toBe(0);
+  });
 });

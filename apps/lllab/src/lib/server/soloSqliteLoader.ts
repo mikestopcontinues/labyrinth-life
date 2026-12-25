@@ -215,28 +215,30 @@ export function loadSoloDatasetFromDir(
           )
           .all();
 
+    const evalCols = new Set(
+      db
+        .prepare('PRAGMA table_info(solo_evaluations)')
+        .all()
+        .map((row) =>
+          typeof row === 'object' && row !== null && 'name' in row && typeof row.name === 'string'
+            ? row.name
+            : '',
+        ),
+    );
+    const rotarySelect = evalCols.has('pure_rotary_rate')
+      ? 'pure_rotary_rate'
+      : '0.0 AS pure_rotary_rate';
+
+    const evalSelectSql = `SELECT config_id, agent_tier, num_games, win_rate, avg_turns, avg_progress_norm,
+                    zero_exit_rate, ${rotarySelect}, unique_coord_ratio,
+                    charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate,
+                    clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress,
+                    min_power_pick_rate, defeat_reasons_json, mode_metrics_json
+             FROM solo_evaluations`;
+
     const evalRowsRaw = targetRunId
-      ? db
-          .prepare(
-            `SELECT config_id, agent_tier, num_games, win_rate, avg_turns, avg_progress_norm,
-                    zero_exit_rate, pure_rotary_rate, unique_coord_ratio,
-                    charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate,
-                    clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress,
-                    min_power_pick_rate, defeat_reasons_json, mode_metrics_json
-             FROM solo_evaluations
-             WHERE run_id = ?`,
-          )
-          .all(targetRunId)
-      : db
-          .prepare(
-            `SELECT config_id, agent_tier, num_games, win_rate, avg_turns, avg_progress_norm,
-                    zero_exit_rate, pure_rotary_rate, unique_coord_ratio,
-                    charm_cmd_pick_rate, charm_cmd_offer_rate, sanctuary_use_rate,
-                    clutch_rate, walking_dead_frac, avg_q_gap, avg_max_no_progress,
-                    min_power_pick_rate, defeat_reasons_json, mode_metrics_json
-             FROM solo_evaluations`,
-          )
-          .all();
+      ? db.prepare(`${evalSelectSql} WHERE run_id = ?`).all(targetRunId)
+      : db.prepare(evalSelectSql).all();
 
     const evalsByConfig = new Map<string, SoloTierEval[]>();
     for (const raw of evalRowsRaw) {

@@ -72,14 +72,18 @@
   border-top: 2px dashed #2b7a5b;
 }
 
-.subMetrics {
+.subMetricsGrid {
   display: grid;
-  gap: 12px;
-  padding-top: 4px;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr);
+  gap: 16px;
+  align-items: start;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 @media (max-width: 1080px) {
-  .detailGrid {
+  .detailGrid,
+  .subMetricsGrid {
     grid-template-columns: 1fr;
   }
 
