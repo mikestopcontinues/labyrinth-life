@@ -292,6 +292,8 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
 
   await visitHop('/rules');
   await visitHop('/rules/progress');
+  await visitHop('/solo');
+  await expect(page.getByRole('heading', { level: 1, name: 'Solo (1P)' })).toBeVisible();
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/top"]'),
   ).toHaveCount(0);

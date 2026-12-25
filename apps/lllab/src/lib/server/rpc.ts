@@ -17,6 +17,8 @@ import {
 } from '~/lib/domain/landscape';
 import { isZeroTensionHazard } from '~/lib/domain/ruleset';
 import type { DatasetEpoch, JointConfigDetail } from '~/lib/domain/schemas';
+import type { SoloDatasetKey, SoloDatasetPayload } from '~/lib/domain/solo';
+import { loadSoloDataset } from '~/lib/server/soloSqliteLoader';
 import {
   loadIconCandidatesForPower,
   loadIconStudioData,
@@ -550,4 +552,10 @@ export async function enqueueGenerateRoleIdeas(input: {
 
 export async function cancelRoleJob(jobId: string): Promise<RoleJob | null> {
   return cancelQueuedOrRunningRoleJob(jobId);
+}
+
+export async function fetchSoloData(
+  dataset: SoloDatasetKey | null = null,
+): Promise<SoloDatasetPayload> {
+  return loadSoloDataset(dataset);
 }

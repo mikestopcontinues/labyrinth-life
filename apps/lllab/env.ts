@@ -13,6 +13,7 @@ const defaultDataDir = path.join(
   'lllab-data',
 );
 const defaultAudienceWorktree = path.resolve(appDir, '../../../labyrinth-life-audience');
+const defaultSoloDataDir = path.resolve(appDir, '../../../labyrinth-life-solo/lllab-data');
 
 const optionalDir = (fallback: string) =>
   v.pipe(
@@ -28,6 +29,7 @@ export default {
     LLLAB_DATA_DIR: optionalDir(defaultDataDir),
     LLLAB_AUDIENCE_WORKTREE: optionalDir(defaultAudienceWorktree),
     LLLAB_AUDIENCE_DATA_DIR: optionalDir(path.join(defaultAudienceWorktree, 'data', 'audience')),
+    LLLAB_SOLO_DATA_DIR: optionalDir(defaultSoloDataDir),
   },
   client: {},
 };

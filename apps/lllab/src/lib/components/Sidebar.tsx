@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Compass,
   Eye,
   FileText,
   FolderOpen,
@@ -151,6 +152,21 @@ export function Sidebar(props: SidebarProps) {
               <GitBranch size={15} strokeWidth={1.75} />
               <Show when={showLabels()}>
                 <span>Progress</span>
+              </Show>
+            </a>
+          </div>
+
+          <div class={styles.navGroup}>
+            <a
+              href={paths.solo()}
+              class={cx(styles.navItem, isActive('/solo') && styles.isActive)}
+              aria-current={isActive('/solo') ? 'page' : undefined}
+              title="Solo (1P) Archetype Lab"
+              onClick={handleNavClick}
+            >
+              <Compass size={15} strokeWidth={1.75} />
+              <Show when={showLabels()}>
+                <span>Solo (1P)</span>
               </Show>
             </a>
           </div>

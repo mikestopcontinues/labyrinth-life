@@ -13,6 +13,7 @@ import {
 import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
 import { getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
+import { getSoloFingerprint } from './soloSqliteLoader';
 import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
 const IGNORED_AUDIENCE_FILES = new Set([
@@ -258,6 +259,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     overview: overviewParts.join('|') || 'empty',
     rules: rulesParts.join('|') || 'empty',
     progress: progressParts.join('|') || 'empty',
+    solo: getSoloFingerprint(),
     roles: rolesParts.join('|') || 'empty',
     roleRate: roleRateParts.join('|') || 'empty',
     icons: iconsParts.join('|') || 'empty',

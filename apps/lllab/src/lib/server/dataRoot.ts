@@ -15,6 +15,10 @@ export function getAudienceDataDir(): string {
   return env.LLLAB_AUDIENCE_DATA_DIR;
 }
 
+export function getSoloDataDir(): string {
+  return env.LLLAB_SOLO_DATA_DIR;
+}
+
 /** Rejects path traversal attempts and ensures resolved file stays inside rootDir. */
 export function safeResolve(rootDir: string, relativePath: string): string | null {
   if (!relativePath || relativePath.includes('\0')) return null;

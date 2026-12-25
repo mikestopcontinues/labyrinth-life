@@ -1,0 +1,296 @@
+import * as v from 'valibot';
+
+export const SoloDatasetKeySchema = v.picklist(['phase1', 'phase0']);
+export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
+
+export const SOLO_DATASET_META: Readonly<
+  Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
+> = {
+  phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated (5 tiers)' },
+  phase0: { filename: 'solo-sweep.sqlite', label: 'Phase 0 · Broad Archive (3 tiers)' },
+};
+
+export const SOLO_TIER_ORDER = ['rnd', 'grd', 'clb32', 'exp128', 'orc384'] as const;
+export type SoloTierKey = (typeof SOLO_TIER_ORDER)[number];
+
+export const SOLO_TIER_LABELS: Readonly<
+  Record<string, { readonly short: string; readonly full: string }>
+> = {
+  rnd: { short: 'Rnd', full: 'Random' },
+  grd: { short: 'Grd', full: 'Greedy' },
+  clb32: { short: 'Clb32', full: 'Club (32)' },
+  exp128: { short: 'Exp128', full: 'Expert (128)' },
+  orc384: { short: 'Orc384', full: 'Oracle (384)' },
+};
+
+export const SOLO_ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
+  'usurpers-wake': "Usurper's Wake",
+  'devils-arithmetic': "Devil's Arithmetic",
+  'the-other-you': 'The Other You',
+  'no-honor-among-thieves': 'No Honor Among Thieves',
+  'the-ferryman': 'The Ferryman',
+  'shadow-hunt': 'Shadow Hunt',
+  'ouroboros-hex': 'Ouroboros Hex',
+};
+
+export type SoloPillarKey = 'sk' | 'dr' | 'tn' | 'ae' | 'sf' | 'mn';
+
+export const SOLO_PILLARS: readonly {
+  readonly key: SoloPillarKey;
+  readonly short: string;
+  readonly label: string;
+  readonly weightPct: number;
+}[] = [
+  { key: 'sk', short: 'SK', label: 'Skill Gap', weightPct: 25 },
+  { key: 'dr', short: 'DR', label: 'Decisions', weightPct: 20 },
+  { key: 'tn', short: 'TN', label: 'Tension', weightPct: 20 },
+  { key: 'ae', short: 'AE', label: 'Anti-Exploit', weightPct: 15 },
+  { key: 'sf', short: 'SF', label: 'Solvability', weightPct: 10 },
+  { key: 'mn', short: 'MN', label: 'Necessity', weightPct: 10 },
+];
+
+export interface SoloRunMeta {
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly gitSha: string;
+  readonly host: string;
+  readonly gamesPerTier: number;
+  readonly notes: string;
+}
+
+export interface SoloTierEval {
+  readonly agentTier: string;
+  readonly numGames: number;
+  readonly winRate: number;
+  readonly avgTurns: number;
+  readonly avgProgressNorm: number;
+  readonly zeroExitRate: number;
+  readonly pureRotaryRate: number;
+  readonly uniqueCoordRatio: number;
+  readonly charmCmdPickRate: number;
+  readonly charmCmdOfferRate: number;
+  readonly sanctuaryUseRate: number;
+  readonly clutchRate: number;
+  readonly walkingDeadFrac: number;
+  readonly avgQGap: number;
+  readonly avgMaxNoProgress: number;
+  readonly minPowerPickRate: number;
+  readonly defeatReasons: Readonly<Record<string, number>>;
+  readonly modeMetrics: Readonly<Record<string, number>>;
+}
+
+export interface SoloScoreBreakdown {
+  readonly total: number;
+  readonly sk: number;
+  readonly dr: number;
+  readonly tn: number;
+  readonly ae: number;
+  readonly sf: number;
+  readonly mn: number;
+  readonly passPhase0: boolean;
+  readonly notes: string;
+}
+
+export interface SoloAblationEntry {
+  readonly baseConfigId: string;
+  readonly ablationConfigId: string;
+  readonly ablationKind: string;
+  readonly winRateDelta: number;
+  readonly progressDelta: number;
+  readonly policyJsd: number;
+  readonly numSeeds: number;
+}
+
+export interface SoloConfigEntry {
+  readonly configId: string;
+  readonly archetype: string;
+  readonly label: string;
+  readonly isControl: boolean;
+  readonly commonAxes: readonly string[];
+  readonly score: SoloScoreBreakdown;
+  readonly tiers: readonly SoloTierEval[];
+}
+
+export interface SoloDatasetPayload {
+  readonly ready: boolean;
+  readonly dataset: SoloDatasetKey;
+  readonly availableDatasets: readonly SoloDatasetKey[];
+  readonly sourceFile: string;
+  readonly updatedAt: string | null;
+  readonly run: SoloRunMeta | null;
+  readonly configs: readonly SoloConfigEntry[];
+  readonly ablations: readonly SoloAblationEntry[];
+}
+
+export function humanSoloArchetype(slug: string): string {
+  return (
+    SOLO_ARCHETYPE_LABELS[slug] ??
+    slug
+      .split('-')
+      .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
+      .join(' ')
+  );
+}
+
+export function humanSoloTier(tier: string): string {
+  return SOLO_TIER_LABELS[tier]?.short ?? tier;
+}
+
+const SOLO_TIER_RANK: Readonly<Record<string, number>> = {
+  rnd: 0,
+  grd: 1,
+  clb32: 2,
+  exp128: 3,
+  orc384: 4,
+};
+
+export function sortSoloTiers<T extends { readonly agentTier: string }>(
+  tiers: readonly T[],
+): readonly T[] {
+  return tiers.toSorted(
+    (a, b) =>
+      (SOLO_TIER_RANK[a.agentTier] ?? 99) - (SOLO_TIER_RANK[b.agentTier] ?? 99) ||
+      a.agentTier.localeCompare(b.agentTier),
+  );
+}
+
+/** Strips the leading `<archetype-prefix>/` from a solo config label for compact tables. */
+export function formatSoloVariantLabel(label: string): string {
+  const slash = label.indexOf('/');
+  return slash >= 0 ? label.slice(slash + 1) : label;
+}
+
+/** Picks the highest-strength non-oracle evaluation tier (`exp128`, else `clb32`, else last). */
+export function getPrimaryEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
+  return (
+    tiers.find((t) => t.agentTier === 'exp128') ??
+    tiers.find((t) => t.agentTier === 'clb32') ??
+    tiers[tiers.length - 1] ??
+    null
+  );
+}
+
+export function getOracleEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
+  return tiers.find((t) => t.agentTier === 'orc384') ?? null;
+}
+
+/** Returns the top-scoring non-control config per archetype (falling back to control if none). */
+export function pickArchetypeChampions(
+  configs: readonly SoloConfigEntry[],
+): readonly SoloConfigEntry[] {
+  const bestByArchetype = new Map<string, SoloConfigEntry>();
+  for (const cfg of configs) {
+    const prev = bestByArchetype.get(cfg.archetype);
+    if (!prev) {
+      bestByArchetype.set(cfg.archetype, cfg);
+      continue;
+    }
+    const prevBetterControl = !prev.isControl && cfg.isControl;
+    const curBetterControl = prev.isControl && !cfg.isControl;
+    if (curBetterControl || (!prevBetterControl && cfg.score.total > prev.score.total)) {
+      bestByArchetype.set(cfg.archetype, cfg);
+    }
+  }
+  return [...bestByArchetype.values()].toSorted(
+    (a, b) => b.score.total - a.score.total || a.archetype.localeCompare(b.archetype),
+  );
+}
+
+const BOARD_LABELS: Readonly<Record<string, string>> = {
+  'open-table': 'Open table',
+  'arena-r2': 'Arena R2 (19 hex)',
+  'playmat-r3-pm9': 'Play Mat · 9 loops',
+  'playmat-r3-pm18': 'Play Mat · 18 loops',
+};
+
+const CHARM_CMD_LABELS: Readonly<Record<string, string>> = {
+  'verbatim-pawn': 'Charm/Cmd: Verbatim pawn',
+  'mode-verb': 'Charm/Cmd: Mode verb',
+  'cursed-self': 'Charm/Cmd: Cursed self',
+  'strip-deck91': '91-card stripped deck',
+};
+
+const EROSION_LABELS: Readonly<Record<string, string>> = {
+  none: 'No erosion',
+  'wake-collapse': 'Wake collapse',
+  'remove-goal-matching': 'Erode matching goal',
+  'remove-any-uninhabited': 'Erode uninhabited',
+};
+
+const DEFENSE_LABELS: Readonly<Record<string, string>> = {
+  sanctuary: 'Sanctuary',
+  'know-how': 'Know-How',
+};
+
+const LUCK_LABELS: Readonly<Record<string, string>> = {
+  'draw2-keep3-return-bottom': 'Luck: Draw 2, keep 3',
+  'top-deck-power': 'Luck: Top-deck power',
+  'discard-and-draw': 'Luck: Discard & draw',
+};
+
+const TURN_ORDER_LABELS: Readonly<Record<string, string>> = {
+  Choice: 'Choice',
+  MoveFirst: 'Move → Play → Power',
+  PlayThenMove: 'Play → Power → Move',
+  choice: 'Choice',
+  'move-first': 'Move → Play → Power',
+  'play-then-move': 'Play → Power → Move',
+};
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+/** Extracts concise human-readable common solo axis chips from a parsed `config_json`. */
+export function extractCommonSoloChips(rawConfig: unknown): readonly string[] {
+  if (!isPlainRecord(rawConfig)) return [];
+  const common = rawConfig.common;
+  if (!isPlainRecord(common)) return [];
+  const chips: string[] = [];
+
+  if (typeof common.board === 'string') {
+    chips.push(BOARD_LABELS[common.board] ?? common.board);
+  }
+  if (typeof common.turn_order === 'string') {
+    chips.push(TURN_ORDER_LABELS[common.turn_order] ?? common.turn_order);
+  }
+  if (isPlainRecord(common.clock)) {
+    const deckClock = common.clock['deck-as-clock'];
+    const sepClock = common.clock['separate-clock'];
+    if (isPlainRecord(deckClock) && typeof deckClock.deck_size === 'number') {
+      chips.push(`${deckClock.deck_size}-card deck clock`);
+    } else if (isPlainRecord(sepClock) && typeof sepClock.clock_turns === 'number') {
+      chips.push(`${sepClock.clock_turns}-turn clock`);
+    }
+  }
+  if (typeof common.defense_slot === 'string') {
+    chips.push(DEFENSE_LABELS[common.defense_slot] ?? common.defense_slot);
+  }
+  if (typeof common.erosion === 'string' && common.erosion !== 'none') {
+    chips.push(EROSION_LABELS[common.erosion] ?? common.erosion);
+  }
+  if (typeof common.charm_command === 'string') {
+    chips.push(CHARM_CMD_LABELS[common.charm_command] ?? common.charm_command);
+  }
+  if (typeof common.luck_mode === 'string') {
+    chips.push(LUCK_LABELS[common.luck_mode] ?? common.luck_mode);
+  }
+  if (common.restless_labyrinth === true) {
+    chips.push('Restless Labyrinth');
+  }
+  return chips;
+}
+
+export function humanDefeatReason(reason: string): string {
+  return reason
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replaceAll('_', ' ')
+    .trim();
+}
+
+export function humanModeMetricKey(key: string): string {
+  return key
+    .split('_')
+    .map((w) => (w.length > 0 ? `${w[0]!.toUpperCase()}${w.slice(1)}` : w))
+    .join(' ');
+}

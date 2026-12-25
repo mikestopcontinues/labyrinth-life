@@ -14,6 +14,7 @@ const BASE_SCREENS: ScreenFingerprints = {
   overview: 'o1',
   rules: 'ru1',
   progress: 'p1',
+  solo: 's1',
   roles: 'r1',
   roleRate: 'rr1',
   icons: 'i1',

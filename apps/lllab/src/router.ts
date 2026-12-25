@@ -13,8 +13,10 @@ import {
   getRoleStudioQuery,
   getRulesCalibrationQuery,
   getRulesQuery,
+  getSoloQuery,
   getSweepQuery,
 } from '~/lib/client/queries';
+import type { SoloDatasetKey } from '~/lib/domain/solo';
 
 const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'] as const;
 
@@ -54,6 +56,17 @@ const IconSearchSchema = v.object({
   power: v.optional(v.string()),
   set: v.optional(v.string()),
 });
+
+const SoloSearchSchema = v.object({
+  db: v.optional(v.picklist(['phase1', 'phase0'])),
+  archetype: v.optional(v.string()),
+  config: v.optional(v.string()),
+});
+
+function parseSoloDbSearch(search: string): SoloDatasetKey | null {
+  const raw = new URLSearchParams(search).get('db');
+  return raw === 'phase1' || raw === 'phase0' ? raw : null;
+}
 
 function parseEpochSearch(search: string): DatasetEpoch | null {
   const raw = new URLSearchParams(search).get('epoch');
@@ -95,6 +108,14 @@ export const Router = createRouter({
         void getSweepQuery();
       },
       component: lazy(() => import('./pages/ProgressPage')),
+    },
+    {
+      path: '/solo',
+      search: SoloSearchSchema,
+      preload: ({ location }) => {
+        void getSoloQuery(parseSoloDbSearch(location.search));
+      },
+      component: lazy(() => import('./pages/SoloPage')),
     },
     {
       path: '/roles/cards',

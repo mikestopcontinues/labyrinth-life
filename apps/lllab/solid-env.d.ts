@@ -22,6 +22,7 @@ declare module 'virtual:solid-env/server' {
     readonly "LLLAB_DATA_DIR": __Out<__Schema["server"]["LLLAB_DATA_DIR"]>;
     readonly "LLLAB_AUDIENCE_WORKTREE": __Out<__Schema["server"]["LLLAB_AUDIENCE_WORKTREE"]>;
     readonly "LLLAB_AUDIENCE_DATA_DIR": __Out<__Schema["server"]["LLLAB_AUDIENCE_DATA_DIR"]>;
+    readonly "LLLAB_SOLO_DATA_DIR": __Out<__Schema["server"]["LLLAB_SOLO_DATA_DIR"]>;
   };
   export { env };
   export default env;

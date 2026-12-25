@@ -10,6 +10,7 @@ const extraAllowedDirs = [
   process.env.LLLAB_DATA_DIR,
   process.env.LLLAB_AUDIENCE_DATA_DIR,
   process.env.LLLAB_AUDIENCE_WORKTREE,
+  process.env.LLLAB_SOLO_DATA_DIR,
 ].filter((dir): dir is string => Boolean(dir && dir.trim().length > 0));
 
 export default defineConfig({

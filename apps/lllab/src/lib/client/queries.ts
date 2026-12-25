@@ -10,8 +10,10 @@ import {
   fetchRoleStudioData,
   fetchRulesCalibrationData,
   fetchRulesData,
+  fetchSoloData,
   fetchSweepData,
 } from '~/lib/server/rpc';
+import type { SoloDatasetKey } from '~/lib/domain/solo';
 
 export const getManifestQuery = query(() => fetchManifest(), 'lllab:manifest');
 export const getOverviewQuery = query(() => fetchOverviewData(), 'lllab:overview');
@@ -31,4 +33,8 @@ export const getIconStudioQuery = query(
   'lllab:icons',
 );
 export const getSweepQuery = query(() => fetchSweepData(), 'lllab:sweep');
+export const getSoloQuery = query(
+  (dataset: SoloDatasetKey | null = null) => fetchSoloData(dataset),
+  'lllab:solo',
+);
 export const getDynamicPageQuery = query((slug: string) => fetchDynamicPage(slug), 'lllab:page');

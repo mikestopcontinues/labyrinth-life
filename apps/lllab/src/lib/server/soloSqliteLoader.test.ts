@@ -1,0 +1,214 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  extractCommonSoloChips,
+  formatSoloVariantLabel,
+  getOracleEvalTier,
+  getPrimaryEvalTier,
+  humanSoloArchetype,
+  pickArchetypeChampions,
+} from '~/lib/domain/solo';
+import { getSoloFingerprint, loadSoloDatasetFromDir } from './soloSqliteLoader';
+
+const tempDirs: string[] = [];
+
+function createTempSoloDir(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lllab-solo-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function seedSoloSqlite(dbPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE solo_runs (
+        run_id TEXT PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        git_sha TEXT NOT NULL,
+        host TEXT NOT NULL,
+        games_per_tier INTEGER NOT NULL,
+        notes TEXT NOT NULL
+      );
+      CREATE TABLE solo_configs (
+        config_id TEXT PRIMARY KEY,
+        archetype TEXT NOT NULL,
+        label TEXT NOT NULL,
+        is_control INTEGER NOT NULL,
+        config_json TEXT NOT NULL
+      );
+      CREATE TABLE solo_evaluations (
+        eval_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        config_id TEXT NOT NULL,
+        agent_tier TEXT NOT NULL,
+        num_games INTEGER NOT NULL,
+        win_rate REAL NOT NULL,
+        avg_turns REAL NOT NULL,
+        avg_progress_norm REAL NOT NULL,
+        zero_exit_rate REAL NOT NULL,
+        pure_rotary_rate REAL NOT NULL,
+        unique_coord_ratio REAL NOT NULL,
+        charm_cmd_pick_rate REAL NOT NULL,
+        charm_cmd_offer_rate REAL NOT NULL,
+        sanctuary_use_rate REAL NOT NULL,
+        clutch_rate REAL NOT NULL,
+        walking_dead_frac REAL NOT NULL,
+        avg_q_gap REAL NOT NULL,
+        avg_max_no_progress REAL NOT NULL,
+        min_power_pick_rate REAL NOT NULL,
+        defeat_reasons_json TEXT NOT NULL,
+        power_offered_json TEXT NOT NULL,
+        power_picked_json TEXT NOT NULL,
+        mode_metrics_json TEXT NOT NULL
+      );
+      CREATE TABLE solo_scores (
+        run_id TEXT NOT NULL,
+        config_id TEXT NOT NULL,
+        total REAL NOT NULL,
+        sk REAL NOT NULL,
+        dr REAL NOT NULL,
+        tn REAL NOT NULL,
+        ae REAL NOT NULL,
+        sf REAL NOT NULL,
+        mn REAL NOT NULL,
+        pass_phase0 INTEGER NOT NULL,
+        notes TEXT NOT NULL,
+        PRIMARY KEY (run_id, config_id)
+      );
+      CREATE TABLE solo_ablations (
+        run_id TEXT NOT NULL,
+        base_config_id TEXT NOT NULL,
+        ablation_config_id TEXT NOT NULL,
+        ablation_kind TEXT NOT NULL,
+        win_rate_delta REAL NOT NULL,
+        progress_delta REAL NOT NULL,
+        policy_jsd REAL NOT NULL,
+        num_seeds INTEGER NOT NULL,
+        PRIMARY KEY (run_id, base_config_id, ablation_config_id)
+      );
+    `);
+
+    db.prepare(
+      `INSERT INTO solo_runs VALUES ('run-1', '2026-12-25T10:00:00Z', 'abc123', 'cosmo', 32, 'phase1')`,
+    ).run();
+
+    const cfgJson = JSON.stringify({
+      label: 'usurpers-wake/sanc-freeze',
+      common: {
+        board: 'open-table',
+        turn_order: 'PlayThenMove',
+        defense_slot: 'sanctuary',
+        erosion: 'wake-collapse',
+        charm_command: 'verbatim-pawn',
+        luck_mode: 'draw2-keep3-return-bottom',
+        restless_labyrinth: true,
+        clock: { 'deck-as-clock': { deck_size: 42 } },
+      },
+    });
+
+    db.prepare(`INSERT INTO solo_configs VALUES (?, ?, ?, ?, ?)`).run(
+      'cfg-uw-1',
+      'usurpers-wake',
+      'usurpers-wake/sanc-freeze',
+      0,
+      cfgJson,
+    );
+    db.prepare(`INSERT INTO solo_configs VALUES (?, ?, ?, ?, ?)`).run(
+      'cfg-uw-ctrl',
+      'usurpers-wake',
+      'usurpers-wake/control-null',
+      1,
+      cfgJson,
+    );
+
+    db.prepare(`INSERT INTO solo_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      'run-1',
+      'cfg-uw-1',
+      77.25,
+      74.1,
+      76.4,
+      100.0,
+      56.4,
+      99.7,
+      50.0,
+      1,
+      'phase1',
+    );
+    db.prepare(`INSERT INTO solo_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      'run-1',
+      'cfg-uw-ctrl',
+      81.0,
+      70.0,
+      70.0,
+      80.0,
+      60.0,
+      90.0,
+      50.0,
+      0,
+      'control',
+    );
+
+    const insertEval = db.prepare(`
+      INSERT INTO solo_evaluations VALUES (
+        ?, 'run-1', 'cfg-uw-1', ?, ?, ?, ?, ?, 0.01, 0.02, 0.72, 0.45, 0.8, 0.3,
+        0.25, 0.05, 0.14, 2.0, 0.2, '{"DeckExhausted":4}', '[]', '[]', '{"rival_steals":1.5}'
+      )
+    `);
+    insertEval.run('e-orc', 'orc384', 16, 0.88, 17.5, 0.94);
+    insertEval.run('e-rnd', 'rnd', 32, 0.06, 14.0, 0.25);
+    insertEval.run('e-exp', 'exp128', 32, 0.68, 18.2, 0.85);
+  } finally {
+    db.close();
+  }
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('soloSqliteLoader & solo domain helpers', () => {
+  it('returns ready=false gracefully when no solo SQLite files exist', () => {
+    const dir = createTempSoloDir();
+    const res = loadSoloDatasetFromDir(dir);
+    expect(res.ready).toBe(false);
+    expect(res.availableDatasets).toEqual([]);
+    expect(res.configs).toEqual([]);
+    expect(getSoloFingerprint(dir)).toBe('empty');
+  });
+
+  it('loads configs, sorts tiers canonically, extracts human chips, and picks non-control champions', () => {
+    const dir = createTempSoloDir();
+    seedSoloSqlite(path.join(dir, 'solo-phase1.sqlite'));
+
+    const res = loadSoloDatasetFromDir(dir, 'phase1');
+    expect(res.ready).toBe(true);
+    expect(res.availableDatasets).toEqual(['phase1']);
+    expect(res.run?.host).toBe('cosmo');
+    expect(res.configs).toHaveLength(2);
+
+    const champs = pickArchetypeChampions(res.configs);
+    expect(champs).toHaveLength(1);
+    expect(champs[0]?.configId).toBe('cfg-uw-1'); // prefers non-control over higher-scoring control
+
+    const tiers = champs[0]!.tiers;
+    expect(tiers.map((t) => t.agentTier)).toEqual(['rnd', 'exp128', 'orc384']);
+    expect(getPrimaryEvalTier(tiers)?.agentTier).toBe('exp128');
+    expect(getOracleEvalTier(tiers)?.agentTier).toBe('orc384');
+
+    expect(humanSoloArchetype('usurpers-wake')).toBe("Usurper's Wake");
+    expect(formatSoloVariantLabel('usurpers-wake/sanc-freeze')).toBe('sanc-freeze');
+    expect(
+      extractCommonSoloChips({ common: { board: 'open-table', restless_labyrinth: true } }),
+    ).toEqual(['Open table', 'Restless Labyrinth']);
+    expect(champs[0]!.commonAxes).toContain('42-card deck clock');
+    expect(champs[0]!.commonAxes).toContain('Wake collapse');
+    expect(getSoloFingerprint(dir)).toContain('phase1:');
+  });
+});

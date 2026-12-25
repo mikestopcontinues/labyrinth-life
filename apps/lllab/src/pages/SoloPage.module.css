@@ -1,0 +1,103 @@
+.pillarsBar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+}
+
+.pillar {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 7px 6px;
+  border-right: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pillar:last-child {
+  border-right: 0;
+}
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.chartCol,
+.tierCol,
+.subBlock {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chartHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.legendRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legendWin,
+.legendProg {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+}
+
+.legendWin {
+  border-top: 2px solid #1b5e7a;
+}
+
+.legendProg {
+  border-top: 2px dashed #2b7a5b;
+}
+
+.subMetrics {
+  display: grid;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+@media (max-width: 1080px) {
+  .detailGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .pillarsBar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pillar:nth-child(3) {
+    border-right: 0;
+  }
+
+  .pillar:nth-child(n + 4) {
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 640px) {
+  .pillarsBar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
