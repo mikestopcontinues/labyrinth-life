@@ -1,6 +1,8 @@
 use crate::agents::{
     choose_action_with_policy, is_progress_value, SoloAgentConfig, SoloAgentTier,
 };
+use crate::fast_net::SoloFastNet;
+use crate::gumbel::{run_solo_gumbel_mcts, SoloGumbelConfig};
 use labyrinth_rules::types::{CardDef, Power};
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo::engine::{apply_action, create_solo_game};
@@ -117,6 +119,130 @@ pub fn play_solo_game(
             0.0
         },
     ))
+}
+
+/// Plays a complete solo game using `SoloFastNet` + Observation-Keyed Gumbel-16 MCTS (`pol` when
+/// `search_cfg.sims == 0`, or `az` when `search_cfg.sims > 0`). Uses calibrated `est_p_win` from
+/// `val_pwin` for `walking_dead_frac`!
+pub fn play_solo_game_with_net(
+    seed: &str,
+    config: SoloConfig,
+    cards: Arc<[CardDef]>,
+    net: &SoloFastNet,
+    search_cfg: SoloGumbelConfig,
+    action_seed: u64,
+) -> Result<SoloGameResult, String> {
+    let mut state = create_solo_game(seed, config, cards)?;
+    let mut rng = SplitMix64::new(action_seed);
+
+    let mut q_gap_sum = 0.0f32;
+    let mut decision_count = 0u32;
+    let mut walking_dead_decisions = 0u32;
+
+    for _ in 0..700 {
+        if matches!(state.phase, SoloPhase::GameOver { .. }) {
+            break;
+        }
+        let outcome = run_solo_gumbel_mcts(&state, net, search_cfg, &mut rng);
+        if !outcome.is_forced {
+            q_gap_sum += outcome.q_gap;
+            decision_count += 1;
+            if outcome.est_p_win < 0.03 || outcome.est_p_win > 0.97 {
+                walking_dead_decisions += 1;
+            }
+        }
+        state = apply_action(&state, outcome.action)?;
+    }
+
+    Ok(extract_game_result(
+        seed,
+        &state,
+        if decision_count > 0 {
+            q_gap_sum / decision_count as f32
+        } else {
+            0.0
+        },
+        if decision_count > 0 {
+            walking_dead_decisions as f32 / decision_count as f32
+        } else {
+            0.0
+        },
+    ))
+}
+
+/// Paired CRN counterfactual policy JSD using `SoloFastNet` + Gumbel-16 MCTS across mid-game
+/// Turns `2, 6, 10, 14`.
+pub fn measure_paired_crn_policy_jsd_with_net(
+    base: &SoloConfig,
+    ablated: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    net: &SoloFastNet,
+    search_cfg: SoloGumbelConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    const SAMPLE_TURNS: [u32; 4] = [2, 6, 10, 14];
+    let pol_cfg = SoloGumbelConfig::policy_only();
+    let ablated_arc = Arc::new(ablated.clone());
+    let mut jsd_sum = 0.0f32;
+    let mut samples = 0u32;
+
+    for i in 0..num_seeds {
+        let seed = format!("{seed_prefix}:{i}");
+        let mut s_base = create_solo_game(&seed, base.clone(), cards.clone())?;
+        let mut advance_rng = SplitMix64::new(0x5A17_u64.wrapping_add(u64::from(i) * 131));
+        let mut sampled_play_turn = 0u32;
+        let mut sampled_power_turn = 0u32;
+
+        for step in 0..320u32 {
+            if matches!(s_base.phase, SoloPhase::GameOver { .. }) || s_base.turn > 14 {
+                break;
+            }
+            let on_sample_turn = SAMPLE_TURNS.contains(&s_base.turn);
+            let want_play = on_sample_turn
+                && matches!(s_base.phase, SoloPhase::PlayCard { .. })
+                && sampled_play_turn != s_base.turn;
+            let want_power = on_sample_turn
+                && matches!(s_base.phase, SoloPhase::ChoosePower { .. })
+                && sampled_power_turn != s_base.turn;
+
+            if want_play || want_power {
+                if want_play {
+                    sampled_play_turn = s_base.turn;
+                } else {
+                    sampled_power_turn = s_base.turn;
+                }
+                let mut s_cf = s_base.clone();
+                s_cf.config = ablated_arc.clone();
+                if ablated.common.erosion == labyrinth_solo::config::ErosionRule::None {
+                    s_cf.primary_triggered_hex = None;
+                    if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
+                        oy.partner_triggered_hex = None;
+                    }
+                }
+                let crn_seed = 0x1337_u64
+                    .wrapping_add(u64::from(i) * 97)
+                    .wrapping_add(u64::from(step) * 31);
+                let mut rng_b = SplitMix64::new(crn_seed);
+                let mut rng_a = SplitMix64::new(crn_seed);
+                let out_b = run_solo_gumbel_mcts(&s_base, net, search_cfg, &mut rng_b);
+                let out_a = run_solo_gumbel_mcts(&s_cf, net, search_cfg, &mut rng_a);
+                if !out_b.is_forced || !out_a.is_forced {
+                    jsd_sum += compute_policy_jsd(&out_b.improved_policy, &out_a.improved_policy);
+                    samples += 1;
+                }
+                s_base = apply_action(&s_base, out_b.action)?;
+            } else {
+                let out = run_solo_gumbel_mcts(&s_base, net, pol_cfg, &mut advance_rng);
+                s_base = apply_action(&s_base, out.action)?;
+            }
+        }
+    }
+    Ok(if samples > 0 {
+        jsd_sum / samples as f32
+    } else {
+        0.0
+    })
 }
 
 fn extract_game_result(

@@ -14,6 +14,8 @@ pub enum SoloAgentTier {
     Ismcts32,
     Ismcts128,
     Oracle384,
+    NeuralPolicy,
+    AlphaZero,
 }
 
 impl SoloAgentTier {
@@ -24,6 +26,8 @@ impl SoloAgentTier {
             Self::Ismcts32 => "clb32",
             Self::Ismcts128 => "exp128",
             Self::Oracle384 => "orc384",
+            Self::NeuralPolicy => "pol",
+            Self::AlphaZero => "az",
         }
     }
 }
@@ -352,13 +356,19 @@ pub fn choose_action_with_policy(
             let dist = vec![(best_a, 1.0)];
             (best_a, dist, q_gap, f32::midpoint(q_best, 1.0).clamp(0.0, 1.0))
         }
-        SoloAgentTier::Ismcts32 | SoloAgentTier::Ismcts128 | SoloAgentTier::Oracle384 => {
+        SoloAgentTier::Ismcts32
+        | SoloAgentTier::Ismcts128
+        | SoloAgentTier::Oracle384
+        | SoloAgentTier::NeuralPolicy
+        | SoloAgentTier::AlphaZero => {
             let (sims, rollout_cap, oracle) = match cfg.tier {
                 SoloAgentTier::Ismcts128 => (128usize, 22usize, false),
                 SoloAgentTier::Oracle384 => (384usize, 28usize, true),
-                SoloAgentTier::Ismcts32 | SoloAgentTier::Random | SoloAgentTier::Greedy => {
-                    (32usize, 14usize, false)
-                }
+                SoloAgentTier::Ismcts32
+                | SoloAgentTier::Random
+                | SoloAgentTier::Greedy
+                | SoloAgentTier::NeuralPolicy
+                | SoloAgentTier::AlphaZero => (32usize, 14usize, false),
             };
             run_so_ismcts(state, sims, rollout_cap, cfg.c_puct, oracle, rng)
         }

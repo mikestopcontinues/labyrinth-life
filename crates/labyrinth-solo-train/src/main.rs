@@ -1,5 +1,10 @@
 mod matrix;
+#[cfg(feature = "metal-train")]
+mod nn_model;
+mod selfplay;
 mod store;
+#[cfg(feature = "metal-train")]
+mod trainer;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -8,8 +13,9 @@ use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo_ai::{
-    compute_solo_score, measure_paired_crn_policy_jsd, play_solo_game, summarize_results,
-    SoloAgentConfig, SoloAgentTier, SoloEvalSummary,
+    compute_solo_score, measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net,
+    play_solo_game, play_solo_game_with_net, summarize_results, SoloAgentConfig, SoloAgentTier,
+    SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -79,6 +85,63 @@ enum Command {
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
     },
+    /// Evaluate an exported `SLZ1` neural checkpoint (`pol` + `az`) + 120-card CRN ablations into SQLite.
+    EvalNn {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long, default_value = "lllab-data/solo-phase2.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        threads: usize,
+        #[arg(long, default_value_t = 64)]
+        games_per_tier: u32,
+        #[arg(long, default_value_t = 64)]
+        az_sims: usize,
+        #[arg(long, default_value = "phase2")]
+        run_prefix: String,
+    },
+    /// Generate a stratified Round-00 `Ismcts128` warm-start `.slrb` shard on CPU (zero Burn required!).
+    Warmstart {
+        #[arg(long, default_value = "checkpoints/solo-v1/replay-r00.slrb")]
+        out: PathBuf,
+        #[arg(long, default_value_t = 240)]
+        games: usize,
+        #[arg(long, default_value_t = 10)]
+        threads: usize,
+        #[arg(long, default_value_t = 101)]
+        seed_base: u64,
+    },
+    /// Average multiple `SLZ1` checkpoints in f32 into one SWA `.slz` file.
+    Swa {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+    },
+    /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
+    #[cfg(feature = "metal-train")]
+    Train {
+        #[arg(long, default_value = "checkpoints/solo-v1")]
+        checkpoint_dir: PathBuf,
+        #[arg(long, default_value_t = 12)]
+        rounds: usize,
+        #[arg(long, default_value_t = false)]
+        resume: bool,
+        #[arg(long, default_value_t = 360)]
+        games_per_round: usize,
+        #[arg(long, default_value_t = 24)]
+        fast_sims: usize,
+        #[arg(long, default_value_t = 96)]
+        full_sims: usize,
+        #[arg(long, default_value_t = 240)]
+        warmstart_games: usize,
+        #[arg(long, default_value_t = 320)]
+        warmstart_steps: usize,
+        #[arg(long)]
+        init_slz: Option<PathBuf>,
+        #[arg(long, default_value_t = 10)]
+        threads: usize,
+    },
     /// Print top-ranked configs stored in `solo-sweep.sqlite`.
     Summary {
         #[arg(long, default_value = "lllab-data/solo-sweep.sqlite")]
@@ -106,6 +169,8 @@ fn eval_tier_parallel(
                     SoloAgentTier::Ismcts32 => 3,
                     SoloAgentTier::Ismcts128 => 4,
                     SoloAgentTier::Oracle384 => 5,
+                    SoloAgentTier::NeuralPolicy => 6,
+                    SoloAgentTier::AlphaZero => 7,
                 });
             play_solo_game(&seed, cfg.clone(), cards.clone(), agent, act_seed)
         })
@@ -180,6 +245,98 @@ async fn main() -> Result<()> {
                 "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations (N=64)",
             )
             .await?;
+        }
+        Command::EvalNn {
+            model,
+            db,
+            threads,
+            games_per_tier,
+            az_sims,
+            run_prefix,
+        } => {
+            run_eval_nn(model, db, threads, games_per_tier, az_sims, run_prefix).await?;
+        }
+        Command::Warmstart {
+            out,
+            games,
+            threads,
+            seed_base,
+        } => {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.max(1))
+                .build_global()
+                .context("configure rayon thread pool")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let t0 = Instant::now();
+            let ws = selfplay::run_warmstart_ismcts128_batch(games, seed_base)?;
+            selfplay::save_solo_replay_shard(&ws.samples, &out)?;
+            println!(
+                "Generated warm-start shard {} ({} games, {} completed, {} samples, {} full, avg {:.1}t, arch wins {:?}) in {:.1}s",
+                out.display(),
+                ws.games,
+                ws.completed,
+                ws.samples.len(),
+                ws.full_policy_samples,
+                ws.avg_turns,
+                ws.win_rates_by_arch,
+                t0.elapsed().as_secs_f32()
+            );
+        }
+        Command::Swa { out, inputs } => {
+            let mut nets = Vec::with_capacity(inputs.len());
+            for p in &inputs {
+                let bytes = std::fs::read(p)
+                    .with_context(|| format!("read SLZ1 {}", p.display()))?;
+                nets.push(
+                    SoloFastNet::from_bytes(&bytes)
+                        .map_err(|e| anyhow::anyhow!("decode {}: {e}", p.display()))?,
+                );
+            }
+            let refs: Vec<&SoloFastNet> = nets.iter().collect();
+            let swa = SoloFastNet::average(&refs).map_err(|e| anyhow::anyhow!(e))?;
+            let tmp = out.with_extension("slz.tmp");
+            std::fs::write(&tmp, swa.to_bytes())?;
+            std::fs::rename(&tmp, &out)?;
+            println!(
+                "Averaged {} SLZ1 checkpoints -> {} ({} bytes)",
+                nets.len(),
+                out.display(),
+                std::fs::metadata(&out)?.len()
+            );
+        }
+        #[cfg(feature = "metal-train")]
+        Command::Train {
+            checkpoint_dir,
+            rounds,
+            resume,
+            games_per_round,
+            fast_sims,
+            full_sims,
+            warmstart_games,
+            warmstart_steps,
+            init_slz,
+            threads,
+        } => {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.max(1))
+                .build_global()
+                .context("configure rayon thread pool")?;
+            let mut cfg = trainer::SoloTrainConfig {
+                rounds,
+                resume,
+                games_per_round,
+                fast_sims,
+                full_sims,
+                warmstart_games,
+                warmstart_steps,
+                init_slz,
+                checkpoint_dir,
+                ..trainer::SoloTrainConfig::default()
+            };
+            cfg.rounds = cfg.rounds.max(1);
+            trainer::run_solo_training(&cfg)?;
         }
         Command::Summary { db } => {
             let pool = store::open_solo_db(&db).await?;
@@ -410,6 +567,200 @@ async fn run_sweep(
     store::checkpoint_and_close(pool).await?;
     println!(
         "=== Done in {:.1}s -> {} ===",
+        t0.elapsed().as_secs_f32(),
+        db.display()
+    );
+    Ok(())
+}
+
+async fn run_eval_nn(
+    model_path: PathBuf,
+    db: PathBuf,
+    threads: usize,
+    games_per_tier: u32,
+    az_sims: usize,
+    run_prefix: String,
+) -> Result<()> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build_global()
+        .context("configure rayon thread pool")?;
+
+    let bytes = std::fs::read(&model_path)
+        .with_context(|| format!("read SLZ1 model {}", model_path.display()))?;
+    let net = SoloFastNet::from_bytes(&bytes)
+        .map_err(|e| anyhow::anyhow!("decode SLZ1 {}: {e}", model_path.display()))?;
+    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
+        .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
+
+    let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
+    // Filter out Ouroboros from Phase-2 neural eval matrix (keep all 6 viable Wave-1 archetypes).
+    let cfgs: Vec<SoloConfig> = all_cfgs
+        .into_iter()
+        .filter(|c| c.archetype.key() != "ouroboros-hex")
+        .collect();
+    let abls: Vec<matrix::AblationPair> = all_abls
+        .into_iter()
+        .filter(|a| !a.base_label.starts_with("ouroboros/"))
+        .collect();
+
+    let now = Timestamp::now().to_string();
+    let run_id = format!("{run_prefix}-{}", Timestamp::now().as_second());
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("HOST"))
+        .unwrap_or_else(|_| "unknown".into());
+    let pool = store::open_solo_db(&db).await?;
+    let notes = format!(
+        "Phase-2 Neural Eval ({}) | pol (0 sims) + az ({az_sims} sims) + Rnd/Grd/Clb32 + 120-card CRN ablations",
+        model_path.display()
+    );
+    store::insert_run(
+        &pool,
+        &run_id,
+        &now,
+        "master",
+        &host,
+        i64::from(games_per_tier),
+        &notes,
+    )
+    .await?;
+
+    let t0 = Instant::now();
+    println!(
+        "=== Labyrinth Solo Phase-2 Neural Eval | model={} | configs={} | ablations={} | games={games_per_tier} | az_sims={az_sims} ===",
+        model_path.display(),
+        cfgs.len(),
+        abls.len()
+    );
+
+    let eval_net_tier = |cfg: &SoloConfig, tier: SoloAgentTier, search_cfg: SoloGumbelConfig| -> Result<SoloEvalSummary> {
+        let results: Result<Vec<_>, String> = (0..games_per_tier)
+            .into_par_iter()
+            .map(|i| {
+                let seed = format!("p2:{i}");
+                let act_seed = 0x717C_C1B7_2722_0A95u64
+                    .wrapping_add(u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                    .wrapping_add(u64::from(search_cfg.sims as u32));
+                play_solo_game_with_net(&seed, cfg.clone(), cards.clone(), &net, search_cfg, act_seed)
+            })
+            .collect();
+        let results = results.map_err(|e| anyhow::anyhow!("nn eval error on {}: {e}", cfg.label))?;
+        Ok(summarize_results(cfg, tier, &results))
+    };
+
+    let mut base_evals: HashMap<String, BaseEvalBundle> = HashMap::new();
+    for (idx, cfg) in cfgs.iter().enumerate() {
+        let ct0 = Instant::now();
+        store::upsert_config(&pool, cfg).await?;
+        let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p2")?;
+        let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p2")?;
+        let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p2")?;
+        let pol = eval_net_tier(cfg, SoloAgentTier::NeuralPolicy, SoloGumbelConfig::policy_only())?;
+        let az = eval_net_tier(cfg, SoloAgentTier::AlphaZero, SoloGumbelConfig::eval_az(az_sims))?;
+
+        store::insert_eval(&pool, &run_id, &rnd).await?;
+        store::insert_eval(&pool, &run_id, &grd).await?;
+        store::insert_eval(&pool, &run_id, &clb).await?;
+        store::insert_eval(&pool, &run_id, &pol).await?;
+        store::insert_eval(&pool, &run_id, &az).await?;
+
+        let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), None, None);
+        store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
+
+        println!(
+            "[{:>2}/{}] {:<40} | W(c32/pol/az)={:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            idx + 1,
+            cfgs.len(),
+            cfg.label,
+            clb.win_rate * 100.0,
+            pol.win_rate * 100.0,
+            az.win_rate * 100.0,
+            az.stall_rotary_rate * 100.0,
+            az.charm_cmd_pick_rate * 100.0,
+            az.avg_turns,
+            score.total,
+            ct0.elapsed().as_secs_f32()
+        );
+
+        base_evals.insert(
+            cfg.label.clone(),
+            BaseEvalBundle {
+                cfg: cfg.clone(),
+                rnd,
+                grd,
+                clb,
+                exp: Some(az),
+                orc: None,
+            },
+        );
+    }
+
+    let mut best_jsd_by_label: HashMap<String, f32> = HashMap::new();
+    for (ai, abl) in abls.iter().enumerate() {
+        let ct0 = Instant::now();
+        store::upsert_config(&pool, &abl.ablated).await?;
+        let abl_eval = eval_net_tier(
+            &abl.ablated,
+            SoloAgentTier::AlphaZero,
+            SoloGumbelConfig::eval_az(az_sims),
+        )?;
+        store::insert_eval(&pool, &run_id, &abl_eval).await?;
+
+        if let Some(bundle) = base_evals.get(&abl.base_label)
+            && let Some(ref base_az) = bundle.exp
+        {
+            let win_delta = base_az.win_rate - abl_eval.win_rate;
+            let prog_delta = base_az.avg_progress_norm - abl_eval.avg_progress_norm;
+            let jsd = measure_paired_crn_policy_jsd_with_net(
+                &bundle.cfg,
+                &abl.ablated,
+                &cards,
+                &net,
+                SoloGumbelConfig::eval_az(32),
+                24,
+                "p2-jsd",
+            )
+            .map_err(|e| anyhow::anyhow!("nn JSD error on {}: {e}", abl.ablated.label))?;
+
+            store::insert_ablation(
+                &pool,
+                &run_id,
+                &bundle.cfg.config_id(),
+                &abl.ablated.config_id(),
+                &abl.kind,
+                win_delta,
+                prog_delta,
+                jsd,
+                games_per_tier,
+            )
+            .await?;
+
+            let entry = best_jsd_by_label.entry(abl.base_label.clone()).or_insert(0.0);
+            *entry = entry.max(jsd);
+
+            println!(
+                "  [NN-ABL {:>2}/{}] {:<44} | dW={:>+5.1}pp | dP={:>+5.2} | JSD={:.3} | {:.1}s",
+                ai + 1,
+                abls.len(),
+                abl.ablated.label,
+                win_delta * 100.0,
+                prog_delta,
+                jsd,
+                ct0.elapsed().as_secs_f32()
+            );
+        }
+    }
+
+    for (lbl, jsd) in best_jsd_by_label {
+        if let Some(b) = base_evals.get(&lbl) {
+            let score = compute_solo_score(&b.rnd, &b.grd, &b.clb, b.exp.as_ref(), None, Some(jsd));
+            store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
+        }
+    }
+
+    store::checkpoint_and_close(pool).await?;
+    println!(
+        "=== Neural Eval Done in {:.1}s -> {} ===",
         t0.elapsed().as_secs_f32(),
         db.display()
     );

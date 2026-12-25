@@ -1,0 +1,755 @@
+use crate::nn_model::{SoloNet, SoloNetConfig};
+use crate::selfplay::{
+    load_solo_replay_shards, run_solo_selfplay_batch, run_warmstart_ismcts128_batch,
+    save_solo_replay_shard, wave1_eval_configs, SoloSelfPlayConfig, SoloTrainingSample,
+    WAVE1_ARCHETYPE_COUNT, WAVE1_ARCHETYPE_NAMES,
+};
+use anyhow::Result;
+use burn::grad_clipping::GradientClippingConfig;
+use burn::module::Module;
+use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
+use burn::prelude::*;
+use labyrinth_deck::DeckGenerationConfig;
+use labyrinth_rules::types::default_canonical_deck;
+use labyrinth_solo_ai::{
+    play_solo_game_with_net, SoloFastNet, SoloGumbelConfig, ACTION_DIM, INPUT_DIM,
+    MAX_CANDIDATE_ACTIONS,
+};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Solo K-bucket threshold (`K <= 8` catches `ChoosePower`, `LuckDiscard`, `AssignTributes`,
+/// `CommandRivalPlace`, `CharmHunterDir`, `CharmConcealPower`; `K <= 64` handles `PlayCard`/`Creativity`).
+const SMALL_K_BUCKET_MAX: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct SoloTrainConfig {
+    pub rounds: usize,
+    pub resume: bool,
+    pub games_per_round: usize,
+    pub fast_sims: usize,
+    pub full_sims: usize,
+    pub full_prob: f64,
+    pub batch_size: usize,
+    pub train_steps_per_round: usize,
+    pub replay_capacity: usize,
+    pub learning_rate: f64,
+    pub weight_decay: f32,
+    pub eval_sims: usize,
+    pub eval_games_per_arch: u32,
+    pub warmstart_games: usize,
+    pub warmstart_steps: usize,
+    pub init_slz: Option<PathBuf>,
+    pub checkpoint_dir: PathBuf,
+}
+
+impl Default for SoloTrainConfig {
+    fn default() -> Self {
+        Self {
+            rounds: 12,
+            resume: false,
+            games_per_round: 360,
+            fast_sims: 24,
+            full_sims: 96,
+            full_prob: 0.35,
+            batch_size: 256,
+            train_steps_per_round: 220,
+            replay_capacity: 160_000,
+            learning_rate: 2.0e-4,
+            weight_decay: 1e-3,
+            eval_sims: 32,
+            eval_games_per_arch: 16,
+            warmstart_games: 240,
+            warmstart_steps: 320,
+            init_slz: None,
+            checkpoint_dir: PathBuf::from("checkpoints/solo-v1"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SoloTrainingState {
+    completed_round: usize,
+    best_round: usize,
+    best_mean_win_rate: f32,
+    total_games_played: usize,
+    total_samples_seen: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SoloRoundMetrics {
+    round: usize,
+    new_samples: usize,
+    full_policy_samples: usize,
+    replay_size: usize,
+    avg_turns: f32,
+    p_loss: f32,
+    bce_loss: f32,
+    z_mse: f32,
+    aux_loss: f32,
+    oos_brier_by_arch: [f32; WAVE1_ARCHETYPE_COUNT],
+    eval_pol_win_by_arch: [f32; WAVE1_ARCHETYPE_COUNT],
+    eval_az_win_by_arch: [f32; WAVE1_ARCHETYPE_COUNT],
+    mean_az_win: f32,
+    lr: f64,
+    sp_sec: f32,
+    gpu_sec: f32,
+    eval_sec: f32,
+    is_new_best: bool,
+}
+
+fn save_bpk(model: &SoloNet, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    model
+        .clone()
+        .save_file(path)
+        .map_err(|e| anyhow::anyhow!("save bpk {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn write_slz_atomic(net: &SoloFastNet, path: &Path) -> Result<()> {
+    let tmp = path.with_extension("slz.tmp");
+    std::fs::write(&tmp, net.to_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn evaluate_six_archetypes(
+    net: &SoloFastNet,
+    eval_sims: usize,
+    games_per_arch: u32,
+) -> Result<([f32; WAVE1_ARCHETYPE_COUNT], [f32; WAVE1_ARCHETYPE_COUNT])> {
+    let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
+        .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
+    let eval_cfgs = wave1_eval_configs();
+    let mut pol_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    let mut az_w = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+
+    for (arch_idx, cfg) in &eval_cfgs {
+        let ai = *arch_idx as usize;
+        let pol_wins: u32 = (0..games_per_arch)
+            .into_par_iter()
+            .map(|i| {
+                let seed = format!("solo-eval-pol:{ai}:{i}");
+                let res = play_solo_game_with_net(
+                    &seed,
+                    cfg.clone(),
+                    cards.clone(),
+                    net,
+                    SoloGumbelConfig::policy_only(),
+                    0x2001_u64.wrapping_add(u64::from(i) * 97 + ai as u64 * 17),
+                );
+                u32::from(res.is_ok_and(|r| r.won))
+            })
+            .sum();
+        let az_wins: u32 = (0..games_per_arch)
+            .into_par_iter()
+            .map(|i| {
+                let seed = format!("solo-eval-az:{ai}:{i}");
+                let res = play_solo_game_with_net(
+                    &seed,
+                    cfg.clone(),
+                    cards.clone(),
+                    net,
+                    SoloGumbelConfig::eval_az(eval_sims),
+                    0x4001_u64.wrapping_add(u64::from(i) * 97 + ai as u64 * 17),
+                );
+                u32::from(res.is_ok_and(|r| r.won))
+            })
+            .sum();
+        let denom = games_per_arch.max(1) as f32;
+        pol_w[ai] = pol_wins as f32 / denom;
+        az_w[ai] = az_wins as f32 / denom;
+    }
+    Ok((pol_w, az_w))
+}
+
+fn compute_oos_brier_by_arch(
+    net: &SoloFastNet,
+    samples: &[SoloTrainingSample],
+) -> [f32; WAVE1_ARCHETYPE_COUNT] {
+    let stride = (samples.len() / 384).max(1);
+    let probes: Vec<&SoloTrainingSample> = samples.iter().step_by(stride).take(384).collect();
+    let pairs: Vec<(usize, f32)> = probes
+        .par_iter()
+        .map(|s| {
+            let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
+            let err = ev.val_pwin - s.win_target;
+            ((s.archetype_idx as usize).min(WAVE1_ARCHETYPE_COUNT - 1), err * err)
+        })
+        .collect();
+    let mut sums = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    let mut cnts = [0u32; WAVE1_ARCHETYPE_COUNT];
+    for (ai, br) in pairs {
+        sums[ai] += br;
+        cnts[ai] += 1;
+    }
+    let mut out = [0.0f32; WAVE1_ARCHETYPE_COUNT];
+    for i in 0..WAVE1_ARCHETYPE_COUNT {
+        if cnts[i] > 0 {
+            out[i] = sums[i] / cnts[i] as f32;
+        }
+    }
+    out
+}
+
+pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
+    std::fs::create_dir_all(&cfg.checkpoint_dir)?;
+    let state_path = cfg.checkpoint_dir.join("state.json");
+    let metrics_path = cfg.checkpoint_dir.join("metrics.jsonl");
+    let best_bpk = cfg.checkpoint_dir.join("best.bpk");
+    let best_slz = cfg.checkpoint_dir.join("best.slz");
+    let swa_slz = cfg.checkpoint_dir.join("swa.slz");
+
+    let device = Device::default().autodiff();
+    let net_cfg = SoloNetConfig::new();
+    let mut model = SoloNet::new(&net_cfg, &device);
+    let mut optim = AdamWConfig::new()
+        .with_weight_decay(cfg.weight_decay)
+        .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
+        .init();
+
+    let mut replay: VecDeque<SoloTrainingSample> = VecDeque::with_capacity(cfg.replay_capacity);
+    let mut tr_state = SoloTrainingState {
+        completed_round: 0,
+        best_round: 0,
+        best_mean_win_rate: -1.0,
+        total_games_played: 0,
+        total_samples_seen: 0,
+    };
+
+    let mut rng = StdRng::seed_from_u64(42);
+
+    let start_round = if cfg.resume && state_path.exists() {
+        let raw = std::fs::read_to_string(&state_path)?;
+        tr_state = serde_json::from_str(&raw)?;
+        let latest = cfg
+            .checkpoint_dir
+            .join(format!("round-{:02}.bpk", tr_state.completed_round));
+        model = model.load_file(&latest);
+        replay = load_solo_replay_shards(
+            &cfg.checkpoint_dir,
+            tr_state.completed_round,
+            cfg.replay_capacity,
+        )?;
+        println!(
+            "=== Resumed Solo AlphaZero at Round {} (best: round-{:02} @ {:.1}% mean AZ win, replay: {}) ===",
+            tr_state.completed_round + 1,
+            tr_state.best_round,
+            tr_state.best_mean_win_rate * 100.0,
+            replay.len()
+        );
+        tr_state.completed_round + 1
+    } else {
+        if state_path.exists() {
+            anyhow::bail!(
+                "Refusing to overwrite existing run in {} without --resume",
+                cfg.checkpoint_dir.display()
+            );
+        }
+        if let Some(ref init_path) = cfg.init_slz {
+            let bytes = std::fs::read(init_path)?;
+            let src = SoloFastNet::from_bytes(&bytes).map_err(|e| anyhow::anyhow!(e))?;
+            model = model.load_from_fast_net(&src, &device);
+            println!("Initialized SoloNet weights from SLZ1 {}", init_path.display());
+        }
+        // Round 00: Stratified Ismcts128 warm-start on true terminal outcomes!
+        // Reuses a pre-generated `replay-r00.slrb` (e.g. offloaded to Cosmo!) if already present.
+        if cfg.warmstart_games > 0 {
+            let r0_shard = cfg.checkpoint_dir.join("replay-r00.slrb");
+            let (ws_games, sp_sec) = if r0_shard.exists() {
+                let loaded = load_solo_replay_shards(&cfg.checkpoint_dir, 0, cfg.replay_capacity)?;
+                let n_smp = loaded.len();
+                replay = loaded;
+                println!("Loaded pre-computed warm-start shard {} ({n_smp} samples)", r0_shard.display());
+                (cfg.warmstart_games, 0.0)
+            } else {
+                let t0 = Instant::now();
+                let ws = run_warmstart_ismcts128_batch(cfg.warmstart_games, 101)?;
+                let elapsed = t0.elapsed().as_secs_f32();
+                save_solo_replay_shard(&ws.samples, &r0_shard)?;
+                for s in ws.samples {
+                    if replay.len() >= cfg.replay_capacity {
+                        replay.pop_front();
+                    }
+                    replay.push_back(s);
+                }
+                (ws.games, elapsed)
+            };
+            tr_state.total_games_played += ws_games;
+            tr_state.total_samples_seen += replay.len();
+
+            let gt0 = Instant::now();
+            let (pl, bce, zm, aux) = run_gpu_train_epoch(
+                &mut model,
+                &mut optim,
+                &replay,
+                cfg.batch_size.min(replay.len()),
+                cfg.warmstart_steps,
+                40,
+                cfg.learning_rate,
+                true,
+                &device,
+                &mut rng,
+            );
+            let gpu_sec = gt0.elapsed().as_secs_f32();
+            save_bpk(&model, &cfg.checkpoint_dir.join("round-00.bpk"))?;
+            let r0_fast = model.to_fast_net();
+            write_slz_atomic(&r0_fast, &cfg.checkpoint_dir.join("round-00.slz"))?;
+
+            let et0 = Instant::now();
+            let (pol_w, az_w) =
+                evaluate_six_archetypes(&r0_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
+            let eval_sec = et0.elapsed().as_secs_f32();
+            let mean_az = az_w.iter().sum::<f32>() / WAVE1_ARCHETYPE_COUNT as f32;
+
+            tr_state.best_round = 0;
+            tr_state.best_mean_win_rate = mean_az;
+            save_bpk(&model, &best_bpk)?;
+            write_slz_atomic(&r0_fast, &best_slz)?;
+            std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state)?)?;
+
+            println!(
+                "Round 00 (Ismcts128 SL Warm-Start) | WS {:>4.1}s ({}g, {} smp) | GPU {:>4.1}s (p:{:.3} bce:{:.3} z:{:.3} aux:{:.3}) | Eval {:>4.1}s | Mean AZ {:>4.1}%",
+                sp_sec,
+                ws_games,
+                replay.len(),
+                gpu_sec,
+                pl,
+                bce,
+                zm,
+                aux,
+                eval_sec,
+                mean_az * 100.0,
+            );
+            print_arch_line("  Pol", &pol_w);
+            print_arch_line("  AZ ", &az_w);
+        }
+        1
+    };
+
+    let total_t0 = Instant::now();
+    for round in start_round..=cfg.rounds {
+        let sp_cfg = SoloSelfPlayConfig {
+            games_per_round: cfg.games_per_round,
+            fast_sims: cfg.fast_sims,
+            full_sims: cfg.full_sims,
+            full_prob: cfg.full_prob,
+            blend_root_pwin: round >= 2,
+            ..SoloSelfPlayConfig::default()
+        };
+
+        let sp_t0 = Instant::now();
+        let fast_net = model.to_fast_net();
+        let sp = run_solo_selfplay_batch(&fast_net, round, &sp_cfg)?;
+        let sp_sec = sp_t0.elapsed().as_secs_f32();
+        let new_samples = sp.samples.len();
+        let oos_brier = compute_oos_brier_by_arch(&fast_net, &sp.samples);
+
+        save_solo_replay_shard(
+            &sp.samples,
+            &cfg.checkpoint_dir.join(format!("replay-r{round:02}.slrb")),
+        )?;
+        for s in sp.samples {
+            if replay.len() >= cfg.replay_capacity {
+                replay.pop_front();
+            }
+            replay.push_back(s);
+        }
+        tr_state.total_games_played += sp.games;
+        tr_state.total_samples_seen += new_samples;
+
+        // Cosine LR schedule across all rounds
+        let denom = cfg.rounds.saturating_sub(1).max(1) as f64;
+        let progress = ((round.saturating_sub(1)) as f64 / denom).clamp(0.0, 1.0);
+        let lr = cfg.learning_rate
+            * (0.12 + 0.88 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+
+        let tr_t0 = Instant::now();
+        let (pl, bce, zm, aux) = run_gpu_train_epoch(
+            &mut model,
+            &mut optim,
+            &replay,
+            cfg.batch_size.min(replay.len()),
+            cfg.train_steps_per_round,
+            0,
+            lr,
+            false,
+            &device,
+            &mut rng,
+        );
+        let gpu_sec = tr_t0.elapsed().as_secs_f32();
+
+        save_bpk(&model, &cfg.checkpoint_dir.join(format!("round-{round:02}.bpk")))?;
+        let new_fast = model.to_fast_net();
+        write_slz_atomic(
+            &new_fast,
+            &cfg.checkpoint_dir.join(format!("round-{round:02}.slz")),
+        )?;
+
+        let eval_t0 = Instant::now();
+        let (pol_w, az_w) =
+            evaluate_six_archetypes(&new_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
+        let eval_sec = eval_t0.elapsed().as_secs_f32();
+        let mean_az = az_w.iter().sum::<f32>() / WAVE1_ARCHETYPE_COUNT as f32;
+        let is_new_best = mean_az > tr_state.best_mean_win_rate;
+        if is_new_best {
+            tr_state.best_round = round;
+            tr_state.best_mean_win_rate = mean_az;
+            save_bpk(&model, &best_bpk)?;
+            write_slz_atomic(&new_fast, &best_slz)?;
+        }
+        tr_state.completed_round = round;
+        std::fs::write(&state_path, serde_json::to_string_pretty(&tr_state)?)?;
+
+        let rec = SoloRoundMetrics {
+            round,
+            new_samples,
+            full_policy_samples: sp.full_policy_samples,
+            replay_size: replay.len(),
+            avg_turns: sp.avg_turns,
+            p_loss: pl,
+            bce_loss: bce,
+            z_mse: zm,
+            aux_loss: aux,
+            oos_brier_by_arch: oos_brier,
+            eval_pol_win_by_arch: pol_w,
+            eval_az_win_by_arch: az_w,
+            mean_az_win: mean_az,
+            lr,
+            sp_sec,
+            gpu_sec,
+            eval_sec,
+            is_new_best,
+        };
+        let mut mf = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&metrics_path)?;
+        writeln!(mf, "{}", serde_json::to_string(&rec)?)?;
+
+        let tag = if is_new_best { " [BEST]" } else { "" };
+        println!(
+            "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t) | GPU {:>4.1}s (p:{:.3} bce:{:.3} z:{:.3} aux:{:.3} lr:{:.1e}) | Eval {:>4.1}s | Mean AZ {:>4.1}% | tot {:>5.0}s{}",
+            round,
+            cfg.rounds,
+            sp_sec,
+            sp.completed,
+            new_samples,
+            sp.avg_turns,
+            gpu_sec,
+            pl,
+            bce,
+            zm,
+            aux,
+            lr,
+            eval_sec,
+            mean_az * 100.0,
+            total_t0.elapsed().as_secs_f32(),
+            tag
+        );
+        print_arch_line("  Pol", &pol_w);
+        print_arch_line("  AZ ", &az_w);
+        print_arch_line("  Br ", &oos_brier);
+    }
+
+    // Export second-half SWA checkpoint (`swa.slz`) averaged in f32 across final 4 rounds!
+    let swa_start = (cfg.rounds / 2).max(1);
+    let swa_rounds: Vec<usize> = (swa_start..=cfg.rounds)
+        .rev()
+        .take(4)
+        .collect();
+    let mut swa_nets = Vec::new();
+    for r in &swa_rounds {
+        let bpk = cfg.checkpoint_dir.join(format!("round-{r:02}.bpk"));
+        if bpk.exists() {
+            let m = SoloNet::new(&net_cfg, &Device::default()).load_file(&bpk);
+            swa_nets.push(m.to_fast_net());
+        }
+    }
+    if !swa_nets.is_empty() {
+        let refs: Vec<&SoloFastNet> = swa_nets.iter().collect();
+        let swa = SoloFastNet::average(&refs).map_err(|e| anyhow::anyhow!(e))?;
+        write_slz_atomic(&swa, &swa_slz)?;
+        println!(
+            "=== Exported SWA ({} checkpoints: rounds {:?}) -> {} ===",
+            swa_nets.len(),
+            swa_rounds,
+            swa_slz.display()
+        );
+    }
+    Ok(())
+}
+
+fn print_arch_line(prefix: &str, vals: &[f32; WAVE1_ARCHETYPE_COUNT]) {
+    print!("{prefix}:");
+    for (i, name) in WAVE1_ARCHETYPE_NAMES.iter().enumerate() {
+        print!(" {name}={:.2}", vals[i]);
+    }
+    println!();
+}
+
+struct PackedSoloBatch {
+    batch_size: usize,
+    k_pad: usize,
+    pw_sum: f32,
+    input_flat: Vec<f32>,
+    action_flat: Vec<f32>,
+    action_mask_flat: Vec<f32>,
+    policy_target_flat: Vec<f32>,
+    policy_weight_flat: Vec<f32>,
+    z_target_flat: Vec<f32>,
+    win_target_flat: Vec<f32>,
+    prog_target_flat: Vec<f32>,
+    turns_target_flat: Vec<f32>,
+}
+
+fn pack_bucketed_solo_batch(
+    replay: &VecDeque<SoloTrainingSample>,
+    small_indices: &[usize],
+    large_indices: &[usize],
+    batch_size: usize,
+    rng: &mut StdRng,
+) -> PackedSoloBatch {
+    let total = (small_indices.len() + large_indices.len()).max(1);
+    let p_small = small_indices.len() as f64 / total as f64;
+    let use_small = !small_indices.is_empty()
+        && (large_indices.is_empty() || rng.random_range(0.0f64..1.0f64) < p_small);
+    let pool = if use_small { small_indices } else { large_indices };
+    let k_pad = if use_small {
+        SMALL_K_BUCKET_MAX
+    } else {
+        MAX_CANDIDATE_ACTIONS
+    };
+
+    let n_pool = pool.len();
+    let mut input_flat = vec![0.0f32; batch_size * INPUT_DIM];
+    let mut action_flat = vec![0.0f32; batch_size * k_pad * ACTION_DIM];
+    let mut action_mask_flat = vec![0.0f32; batch_size * k_pad];
+    let mut policy_target_flat = vec![0.0f32; batch_size * k_pad];
+    let mut policy_weight_flat = vec![0.0f32; batch_size];
+    let mut z_target_flat = vec![0.0f32; batch_size];
+    let mut win_target_flat = vec![0.0f32; batch_size];
+    let mut prog_target_flat = vec![0.0f32; batch_size];
+    let mut turns_target_flat = vec![0.0f32; batch_size];
+    let mut pw_sum = 0.0f32;
+
+    for b in 0..batch_size {
+        let u: f64 = rng.random_range(0.0f64..1.0f64);
+        let biased = 1.0 - (1.0 - u).powf(1.10);
+        let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
+        let s = &replay[pool[p_idx]];
+        input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
+
+        let k = s.action_feats.len().min(k_pad);
+        for a in 0..k {
+            let off = (b * k_pad + a) * ACTION_DIM;
+            action_flat[off..off + ACTION_DIM].copy_from_slice(&s.action_feats[a]);
+            action_mask_flat[b * k_pad + a] = 1.0;
+            policy_target_flat[b * k_pad + a] = s.policy_target[a];
+        }
+        policy_weight_flat[b] = s.policy_weight;
+        pw_sum += s.policy_weight;
+        z_target_flat[b] = s.z_target;
+        win_target_flat[b] = s.win_target;
+        prog_target_flat[b] = s.prog_target;
+        turns_target_flat[b] = s.rem_turns_target;
+    }
+
+    PackedSoloBatch {
+        batch_size,
+        k_pad,
+        pw_sum,
+        input_flat,
+        action_flat,
+        action_mask_flat,
+        policy_target_flat,
+        policy_weight_flat,
+        z_target_flat,
+        win_target_flat,
+        prog_target_flat,
+        turns_target_flat,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_gpu_train_epoch(
+    model: &mut SoloNet,
+    optim: &mut ModuleOptimizer,
+    replay: &VecDeque<SoloTrainingSample>,
+    batch_size: usize,
+    steps_run: usize,
+    warmup_steps: usize,
+    lr: f64,
+    ramp_aux: bool,
+    device: &Device,
+    rng: &mut StdRng,
+) -> (f32, f32, f32, f32) {
+    if steps_run == 0 || replay.is_empty() || batch_size == 0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let mut small_indices = Vec::with_capacity(replay.len());
+    let mut large_indices = Vec::with_capacity(replay.len() / 2);
+    for (i, s) in replay.iter().enumerate() {
+        if s.action_feats.len() <= SMALL_K_BUCKET_MAX {
+            small_indices.push(i);
+        } else {
+            large_indices.push(i);
+        }
+    }
+
+    let seed_prefetch: u64 = rng.random();
+    let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
+        let small_ref = &small_indices;
+        let large_ref = &large_indices;
+        scope.spawn(move || {
+            let mut prng = StdRng::seed_from_u64(seed_prefetch);
+            for _ in 0..steps_run {
+                let batch =
+                    pack_bucketed_solo_batch(replay, small_ref, large_ref, batch_size, &mut prng);
+                if tx.send(batch).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut p_loss_sum = 0.0f32;
+        let mut bce_loss_sum = 0.0f32;
+        let mut z_mse_sum = 0.0f32;
+        let mut aux_loss_sum = 0.0f32;
+        let mut p_acc: Option<Tensor<1>> = None;
+        let mut b_acc: Option<Tensor<1>> = None;
+        let mut z_acc: Option<Tensor<1>> = None;
+        let mut a_acc: Option<Tensor<1>> = None;
+
+        for step_idx in 0..steps_run {
+            let Ok(batch) = rx.recv() else {
+                break;
+            };
+            let step_lr = if warmup_steps > 0 && step_idx < warmup_steps {
+                lr * (0.05 + 0.95 * ((step_idx + 1) as f64 / warmup_steps as f64))
+            } else {
+                lr
+            };
+            let aux_scale = if ramp_aux {
+                ((step_idx + 1) as f32 / (steps_run.max(1) as f32)).clamp(0.05, 1.0)
+            } else {
+                1.0
+            };
+
+            let (pl, bce, zm, al) =
+                train_step_packed(model, optim, &batch, step_lr, aux_scale, device);
+            p_acc = Some(match p_acc {
+                Some(acc) => acc + pl.detach(),
+                None => pl.detach(),
+            });
+            b_acc = Some(match b_acc {
+                Some(acc) => acc + bce.detach(),
+                None => bce.detach(),
+            });
+            z_acc = Some(match z_acc {
+                Some(acc) => acc + zm.detach(),
+                None => zm.detach(),
+            });
+            a_acc = Some(match a_acc {
+                Some(acc) => acc + al.detach(),
+                None => al.detach(),
+            });
+
+            // Sync Metal queue only every 32 steps!
+            if (step_idx + 1) % 32 == 0 || step_idx + 1 == steps_run {
+                if let Some(t) = p_acc.take() {
+                    p_loss_sum += t.into_scalar::<f32>();
+                }
+                if let Some(t) = b_acc.take() {
+                    bce_loss_sum += t.into_scalar::<f32>();
+                }
+                if let Some(t) = z_acc.take() {
+                    z_mse_sum += t.into_scalar::<f32>();
+                }
+                if let Some(t) = a_acc.take() {
+                    aux_loss_sum += t.into_scalar::<f32>();
+                }
+            }
+        }
+        (p_loss_sum, bce_loss_sum, z_mse_sum, aux_loss_sum)
+    });
+
+    let d = steps_run as f32;
+    (p_sum / d, bce_sum / d, z_sum / d, a_sum / d)
+}
+
+fn train_step_packed(
+    model: &mut SoloNet,
+    optim: &mut ModuleOptimizer,
+    batch: &PackedSoloBatch,
+    lr: f64,
+    aux_scale: f32,
+    device: &Device,
+) -> (Tensor<1>, Tensor<1>, Tensor<1>, Tensor<1>) {
+    let bs = batch.batch_size;
+    let k_pad = batch.k_pad;
+
+    let inputs_t =
+        Tensor::<1>::from_floats(batch.input_flat.as_slice(), device).reshape([bs, INPUT_DIM]);
+    let actions_t = Tensor::<1>::from_floats(batch.action_flat.as_slice(), device)
+        .reshape([bs, k_pad, ACTION_DIM]);
+    let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
+        .reshape([bs, k_pad]);
+    let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
+        .reshape([bs, k_pad]);
+    let policy_weight_t =
+        Tensor::<1>::from_floats(batch.policy_weight_flat.as_slice(), device).reshape([bs, 1]);
+    let z_target_t =
+        Tensor::<1>::from_floats(batch.z_target_flat.as_slice(), device).reshape([bs, 1]);
+    let win_target_t =
+        Tensor::<1>::from_floats(batch.win_target_flat.as_slice(), device).reshape([bs, 1]);
+    let prog_target_t =
+        Tensor::<1>::from_floats(batch.prog_target_flat.as_slice(), device).reshape([bs, 1]);
+    let turns_target_t =
+        Tensor::<1>::from_floats(batch.turns_target_flat.as_slice(), device).reshape([bs, 1]);
+
+    let (val_z, pwin_logit, p_log_probs, aux_prog, aux_turns) =
+        model.forward_train_with_aux(inputs_t, actions_t, action_mask_t);
+
+    // 1. Policy KL/CE loss weighted by full-search policy mask
+    let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
+    let p_loss = (per_sample_p_loss * policy_weight_t).sum() / batch.pw_sum.max(1.0);
+
+    // 2. Exact numerically stable BCE-with-logits (zero uniform smoothing for calibrated walking_dead_frac!)
+    //    max(l, 0) - l * y + ln(1 + exp(-|l|))
+    let bce_loss = (pwin_logit.clone().clamp_min(0.0) - pwin_logit.clone() * win_target_t
+        + (pwin_logit.abs().neg().exp() + 1.0).log())
+    .mean();
+
+    // 3. Plain MSE on bounded discontinuous z in [-1, +1] (proper for E[z|s]!)
+    let z_diff = val_z - z_target_t;
+    let z_mse = (z_diff.clone() * z_diff).mean();
+
+    // 4. Training-only aux heads
+    let prog_diff = aux_prog - prog_target_t;
+    let prog_loss = (prog_diff.clone() * prog_diff).mean();
+    let turns_diff = aux_turns - turns_target_t;
+    let turns_loss = (turns_diff.clone() * turns_diff).mean();
+    let aux_loss = prog_loss * 0.25 + turns_loss * 0.10;
+
+    let total_loss = p_loss.clone()
+        + bce_loss.clone()
+        + z_mse.clone() * 0.75
+        + aux_loss.clone() * aux_scale;
+
+    let grads = total_loss.backward();
+    let grads = GradientsParams::from_grads(grads, model);
+    *model = optim.step(lr, model.clone(), grads);
+
+    (p_loss, bce_loss, z_mse, aux_loss)
+}

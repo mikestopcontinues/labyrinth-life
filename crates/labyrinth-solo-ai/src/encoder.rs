@@ -6,9 +6,11 @@ use labyrinth_rules::graph::{
 use labyrinth_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
 use labyrinth_rules::types::{ExplorerState, HexCoord, Power};
 use labyrinth_solo::config::{
-    ArithmeticSubMode, BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot,
-    ErosionRule, ExtractionZone, GateRing, HeistSubMode, HunterMotion, SoloArchetypeConfig,
-    SoloConfig,
+    ArithmeticPhilosophyMode, ArithmeticSubMode, BoardGeometry, CasingBonus, CharmCommandTreatment,
+    ClockCoupling, DefenseSlot, DualCadence, ErosionRule, ExtractionZone, FerryValidation,
+    GateRing, HeistSubMode, HunterMotion, NextDestRule, OuroborosReward, OverpayPenalty,
+    RivalMotion, RivalSanctuaryMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    StrikeSeverity,
 };
 use labyrinth_solo::engine::get_actor_explorer;
 use labyrinth_solo::modes::{lead_actor, objective_anchors};
@@ -19,6 +21,8 @@ use labyrinth_solo::types::{
 /// Fixed tensor dimensions matching 2P–6P `labyrinth-ai` / Metal GPU `FastNet`.
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
+/// Concatenated `[rule_64 || state_384]` input width for `SoloNet` / `SoloFastNet` (`SLZ1`).
+pub const INPUT_DIM: usize = RULE_DIM + STATE_DIM;
 pub const ACTION_DIM: usize = 112;
 pub const MAX_CANDIDATE_ACTIONS: usize = 64;
 
@@ -68,7 +72,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
         BoardGeometry::PlaymatR3Pm18 => 3,
     }] = 1.0;
 
-    // [23..28]: Clock & core flags
+    // [23..32]: Clock, turn order, luck mode & core flags (no Wave-1 config collisions!)
     out[23] = match cfg.common.clock {
         ClockCoupling::DeckAsClock { deck_size } => f32::from(deck_size) / 60.0,
         ClockCoupling::SeparateClock { clock_turns } => f32::from(clock_turns) / 30.0,
@@ -76,31 +80,47 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
     out[24] = f32::from(matches!(cfg.common.clock, ClockCoupling::DeckAsClock { .. }));
     out[25] = f32::from(cfg.common.restless_labyrinth);
     out[26] = cfg.common.greed_chain_limit.map_or(1.0, |g| f32::from(g) / 4.0);
+    out[27 + match cfg.common.turn_order {
+        labyrinth_rules::types::TurnOrderMode::PlayThenMove => 0,
+        labyrinth_rules::types::TurnOrderMode::MoveThenPlay => 1,
+        labyrinth_rules::types::TurnOrderMode::ChoicePerTurn => 2,
+    }] = 1.0;
+    out[30] = match cfg.common.luck_mode {
+        SoloLuckMode::Draw2Keep3ReturnBottom => 0.0,
+        SoloLuckMode::TopDeckPower => 0.5,
+        SoloLuckMode::DiscardAndDraw => 1.0,
+    };
+    out[31] = f32::from(cfg.common.starting_flower);
 
-    // [32..44]: Key archetype scalars & sub-modes
+    // [32..52]: Complete archetype scalars & sub-mode discriminators
     match &cfg.archetype {
         SoloArchetypeConfig::TheOtherYou {
             tether_radius,
             max_sync_gap,
+            cadence,
             goal_entries_to_bank,
             goal_quota_each,
             lives,
-            ..
         } => {
             out[32] = tether_radius.map_or(0.0, |r| f32::from(r) / 6.0);
             out[33] = max_sync_gap.map_or(0.0, |g| f32::from(g) / 3.0);
             out[34] = f32::from(*goal_entries_to_bank) / 5.0;
             out[35] = f32::from(*goal_quota_each) / 6.0;
             out[36] = f32::from(*lives) / 5.0;
+            out[37 + match cadence {
+                DualCadence::Both5 => 0,
+                DualCadence::Both4 => 1,
+                DualCadence::Alternate => 2,
+            }] = 1.0;
         }
         SoloArchetypeConfig::ShadowHunt {
             hunter_count,
             hunter_motion,
             hunger_ambush,
+            strike_severity,
             torches,
             target_points,
             goal_entries_to_bank,
-            ..
         } => {
             out[32] = f32::from(*hunter_count) / 2.0;
             out[33] = f32::from(*hunger_ambush);
@@ -112,13 +132,27 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 HunterMotion::WallPhaseHalfPerTurn => 0.5,
                 HunterMotion::LoudTriggeredOneHex => 1.0,
             };
+            out[38 + match strike_severity {
+                StrikeSeverity::OneTorchMinus1 => 0,
+                StrikeSeverity::OneTorchBurn2Cards => 1,
+                StrikeSeverity::InstantLoss => 2,
+            }] = 1.0;
+            if let HunterMotion::PathFollow {
+                quiet_steps,
+                surge_steps,
+            } = hunter_motion
+            {
+                out[41] = f32::from(*quiet_steps) / 8.0;
+                out[42] = f32::from(*surge_steps) / 8.0;
+            }
         }
         SoloArchetypeConfig::DevilsArithmetic {
             sub_mode,
             tribute_split,
+            overpay_penalty,
+            philosophy_mode,
             lives,
             contradiction_target,
-            ..
         } => {
             out[32] = f32::from(tribute_split[0]) / 8.0;
             out[33] = f32::from(tribute_split[1]) / 8.0;
@@ -126,48 +160,67 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[35] = f32::from(*lives) / 5.0;
             out[36] = f32::from(*contradiction_target) / 6.0;
             out[37] = f32::from(*sub_mode == ArithmeticSubMode::ContradictionRotate);
+            out[38] = f32::from(*overpay_penalty == OverpayPenalty::InstantLoss);
+            out[39] = f32::from(
+                *philosophy_mode == ArithmeticPhilosophyMode::PermuteTwoContractsKeepCounts,
+            );
         }
         SoloArchetypeConfig::NoHonorAmongThieves {
             sub_mode,
             bank_target,
             escapes,
             lives,
+            casing_bonus,
             extraction_zone,
-            ..
         } => {
             out[32] = f32::from(*bank_target) / 16.0;
             out[33] = f32::from(*escapes) / 5.0;
             out[34] = f32::from(*lives) / 4.0;
             out[35] = f32::from(*sub_mode == HeistSubMode::AbyssalWager);
             out[36] = f32::from(*extraction_zone == ExtractionZone::OriginReturn);
+            out[37] = f32::from(*casing_bonus == CasingBonus::PeekTop2Reorder);
         }
         SoloArchetypeConfig::UsurpersWake {
             market_width,
+            rival_motion,
             claim_cap_per_turn,
+            rival_sanctuary,
             net_target,
-            ..
         } => {
             out[32] = f32::from(*market_width) / 4.0;
             out[33] = claim_cap_per_turn.map_or(1.0, |c| f32::from(c) / 4.0);
             out[34] = f32::from(*net_target) / 15.0;
+            out[35 + match rival_motion {
+                RivalMotion::Bounce => 0,
+                RivalMotion::Cycle => 1,
+                RivalMotion::DoubleOnSteal => 2,
+            }] = 1.0;
+            out[38] = f32::from(*rival_sanctuary == RivalSanctuaryMode::Freeze);
         }
         SoloArchetypeConfig::TheFerryman {
             min_separation,
+            validation,
+            next_destination,
             delivery_quota,
             travel_allowance,
-            ..
         } => {
             out[32] = f32::from(*min_separation) / 5.0;
             out[33] = f32::from(*delivery_quota) / 6.0;
             out[34] = f32::from(*travel_allowance) / 8.0;
+            out[35] = f32::from(*validation == FerryValidation::BothPowersAnyOrder);
+            out[36 + match next_destination {
+                NextDestRule::MandatoryPlacement => 0,
+                NextDestRule::PreviousTurnPlacement => 1,
+                NextDestRule::FarthestPlacementThisTurn => 2,
+            }] = 1.0;
         }
         SoloArchetypeConfig::OuroborosHex {
             gate_ring,
             max_circuit_cards,
+            goal_match_reward,
             lives,
             filter_single_exit_gates,
             allow_single_non_gate_revisit,
-            ..
         } => {
             out[32] = f32::from(*max_circuit_cards) / 24.0;
             out[33] = f32::from(*lives) / 4.0;
@@ -178,6 +231,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 GateRing::Radius2Midpoints => 0.5,
                 GateRing::Radius3 => 1.0,
             };
+            out[37 + match goal_match_reward {
+                OuroborosReward::FreeRotate60 => 0,
+                OuroborosReward::FreeRotateAny => 1,
+                OuroborosReward::Draw1Discard1 => 2,
+                OuroborosReward::None => 3,
+            }] = 1.0;
         }
     }
     out
@@ -581,13 +640,25 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[168] = f32::from(hex_distance(state.explorer.pos.coord, HexCoord::ORIGIN)) / 6.0;
             // Exact exposed haul power count (proxy for next-flip bust risk!).
             out[169] = poison_mask.count_ones() as f32 / 16.0;
-            // Explicit observable top-card bust indicator when draw_pile[0] is peeked!
+            // Explicit observable top-card & ChooseCasingTheft bust indicators (fixes value blindspot!).
             out[170] = if kt >= 1 {
                 f32::from((state.card(state.draw_pile[0]).power_mask() & poison_mask) != 0)
             } else {
                 0.0
             };
             out[171] = f32::from(kt >= 1);
+            if let SoloPhase::ChooseCasingTheft { options } = state.phase {
+                let b0 = (state.card(options[0]).power_mask() & poison_mask) != 0;
+                let b1 = (state.card(options[1]).power_mask() & poison_mask) != 0;
+                out[172] = f32::from(b0 && b1);
+                out[173] = f32::from(b0 || b1);
+            }
+            out[174] = if kt >= 2 {
+                f32::from((state.card(state.draw_pile[1]).power_mask() & poison_mask) != 0)
+            } else {
+                0.0
+            };
+            out[175] = f32::from(kt >= 2);
         }
         ArchetypeState::UsurpersWake(uw) => {
             out[160] = uw.player_claimed.len() as f32 / 15.0;
@@ -1333,4 +1404,28 @@ pub fn encode_solo_action_features(state: &SoloState, action: SoloAction) -> [f3
     }
 
     out
+}
+
+/// Concatenates `[rule_64 || state_384]` into the canonical `INPUT_DIM = 448` vector for
+/// `SoloNet` / `SoloFastNet` (`SLZ1`).
+pub fn encode_solo_input(state: &SoloState) -> [f32; INPUT_DIM] {
+    let mut out = [0.0f32; INPUT_DIM];
+    let rule = encode_solo_rule_features(&state.config);
+    let st = encode_solo_state_features(state);
+    out[0..RULE_DIM].copy_from_slice(&rule);
+    out[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
+    out
+}
+
+/// Encodes both the canonical `INPUT_DIM = 448` state/rule vector and all `legal` action vectors.
+pub fn encode_solo_state_and_actions(
+    state: &SoloState,
+    legal: &[SoloAction],
+) -> ([f32; INPUT_DIM], Vec<[f32; ACTION_DIM]>) {
+    let input = encode_solo_input(state);
+    let actions = legal
+        .iter()
+        .map(|&a| encode_solo_action_features(state, a))
+        .collect();
+    (input, actions)
 }

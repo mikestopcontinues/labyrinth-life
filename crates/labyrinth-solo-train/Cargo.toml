@@ -8,6 +8,10 @@ license.workspace = true
 name = "labyrinth-solo-az"
 path = "src/main.rs"
 
+[features]
+default = []
+metal-train = ["dep:burn", "dep:rand"]
+
 [dependencies]
 labyrinth-deck = { path = "../labyrinth-deck" }
 labyrinth-rules = { path = "../labyrinth-rules" }
@@ -22,6 +26,8 @@ sqlx = { workspace = true }
 jiff = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+burn = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 
 [lints]
 workspace = true

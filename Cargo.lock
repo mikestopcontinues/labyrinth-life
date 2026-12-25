@@ -3920,12 +3920,14 @@ name = "labyrinth-solo-train"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "burn",
  "clap",
  "jiff",
  "labyrinth-deck",
  "labyrinth-rules",
  "labyrinth-solo",
  "labyrinth-solo-ai",
+ "rand 0.9.5",
  "rayon",
  "serde",
  "serde_json",

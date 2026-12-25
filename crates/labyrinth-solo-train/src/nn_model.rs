@@ -1,0 +1,479 @@
+use burn::config::Config;
+use burn::module::Module;
+use burn::nn::{Dropout, DropoutConfig, Initializer, LayerNorm, LayerNormConfig, Linear, LinearConfig};
+use burn::prelude::*;
+use burn::tensor::activation::{gelu, log_softmax, sigmoid, softmax, tanh};
+use labyrinth_solo_ai::{
+    SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock, ACTION_DIM, INPUT_DIM,
+    RULE_DIM, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS,
+    SOLO_RULE_HIDDEN_DIM,
+};
+
+#[derive(Config, Debug)]
+pub struct SoloNetConfig {
+    #[config(default = "RULE_DIM")]
+    pub rule_dim: usize,
+    #[config(default = "SOLO_RULE_HIDDEN_DIM")]
+    pub rule_hidden_dim: usize,
+    #[config(default = "INPUT_DIM")]
+    pub input_dim: usize,
+    #[config(default = "ACTION_DIM")]
+    pub action_dim: usize,
+    #[config(default = "SOLO_HIDDEN_DIM")]
+    pub hidden_dim: usize,
+    #[config(default = "SOLO_ACTION_HIDDEN_DIM")]
+    pub action_hidden_dim: usize,
+    #[config(default = "SOLO_NUM_RES_BLOCKS")]
+    pub num_res_blocks: usize,
+}
+
+/// Pre-LN Residual Block with AdaLN-Zero `FiLM` Rule Conditioning.
+#[derive(Module, Debug)]
+pub struct SoloResBlock {
+    ln1: LayerNorm,
+    fc1: Linear,
+    ln2: LayerNorm,
+    film_fc: Linear,
+    fc2: Linear,
+}
+
+impl SoloResBlock {
+    pub fn new(dim: usize, rule_hidden_dim: usize, device: &Device) -> Self {
+        Self {
+            ln1: LayerNormConfig::new(dim).init(device),
+            fc1: LinearConfig::new(dim, dim).init(device),
+            ln2: LayerNormConfig::new(dim).init(device),
+            film_fc: LinearConfig::new(rule_hidden_dim, dim * 2)
+                .with_initializer(Initializer::Zeros)
+                .init(device),
+            fc2: LinearConfig::new(dim, dim).init(device),
+        }
+    }
+
+    pub fn forward(&self, x: Tensor<2>, rule_emb: Tensor<2>) -> Tensor<2> {
+        let [b, d] = x.dims();
+        let h = self.ln1.forward(x.clone());
+        let h = self.ln2.forward(self.fc1.forward(h));
+        let film = self.film_fc.forward(rule_emb);
+        let gamma = film.clone().slice([0..b, 0..d]);
+        let beta = film.slice([0..b, d..(2 * d)]);
+        let h = gelu(h * (gamma + 1.0) + beta);
+        self.fc2.forward(h) + x
+    }
+}
+
+/// Burn `0.22.1` `4×384` Solo `FiLM`-Conditioned Pre-LN `ResNet` with:
+/// - 2-layer Rule MLP (`64 -> 64 -> 64`) for `(archetype × sub-rule)` conjunctions
+/// - AdaLN-Zero Action-FiLM (`act_film_fc: 64 -> 256`) resolving cross-archetype action overloading
+/// - 4-Head Action-Set Self-Attention (`-1e4` mask)
+/// - Shared Dual 1P Value Head (`val_z = tanh`, `pwin_logit -> sigmoid`)
+/// - Training-only auxiliary heads (`aux_prog`, `aux_turns`; zero cost in `SLZ1` / WASM)
+#[derive(Module, Debug)]
+pub struct SoloNet {
+    rule_fc1: Linear,
+    rule_fc2: Linear,
+    in_fc: Linear,
+    in_ln: LayerNorm,
+    res_blocks: Vec<SoloResBlock>,
+    trunk_ln: LayerNorm,
+    val_fc1: Linear,
+    val_dropout: Dropout,
+    val_fc2: Linear,
+    state_to_act: Linear,
+    act_fc1: Linear,
+    act_ln1: LayerNorm,
+    act_film_fc: Linear,
+    attn_ln: LayerNorm,
+    attn_qkv: Linear,
+    attn_out: Linear,
+    act_ffn_ln: LayerNorm,
+    act_ffn1: Linear,
+    act_ffn2: Linear,
+    act_score: Linear,
+    act_out: Linear,
+    // Training-only aux heads
+    aux_prog_fc1: Linear,
+    aux_prog_fc2: Linear,
+    aux_turns_fc1: Linear,
+    aux_turns_fc2: Linear,
+}
+
+impl SoloNet {
+    pub fn new(config: &SoloNetConfig, device: &Device) -> Self {
+        let d = config.hidden_dim;
+        let rd = config.rule_hidden_dim;
+        let ad = config.action_hidden_dim;
+        let mut res_blocks = Vec::with_capacity(config.num_res_blocks);
+        for _ in 0..config.num_res_blocks {
+            res_blocks.push(SoloResBlock::new(d, rd, device));
+        }
+        Self {
+            rule_fc1: LinearConfig::new(config.rule_dim, rd).init(device),
+            rule_fc2: LinearConfig::new(rd, rd).init(device),
+            in_fc: LinearConfig::new(config.input_dim, d).init(device),
+            in_ln: LayerNormConfig::new(d).init(device),
+            res_blocks,
+            trunk_ln: LayerNormConfig::new(d).init(device),
+            val_fc1: LinearConfig::new(d, ad).init(device),
+            val_dropout: DropoutConfig::new(0.10).init(),
+            val_fc2: LinearConfig::new(ad, 2).init(device),
+            state_to_act: LinearConfig::new(d, ad).init(device),
+            act_fc1: LinearConfig::new(config.action_dim, ad).init(device),
+            act_ln1: LayerNormConfig::new(ad).init(device),
+            act_film_fc: LinearConfig::new(rd, ad * 2)
+                .with_initializer(Initializer::Zeros)
+                .init(device),
+            attn_ln: LayerNormConfig::new(ad).init(device),
+            attn_qkv: LinearConfig::new(ad, ad * 3).init(device),
+            attn_out: LinearConfig::new(ad, ad).init(device),
+            act_ffn_ln: LayerNormConfig::new(ad).init(device),
+            act_ffn1: LinearConfig::new(ad, ad).init(device),
+            act_ffn2: LinearConfig::new(ad, ad).init(device),
+            act_score: LinearConfig::new(ad, 64).init(device),
+            act_out: LinearConfig::new(64, 1).init(device),
+            aux_prog_fc1: LinearConfig::new(d, 64).init(device),
+            aux_prog_fc2: LinearConfig::new(64, 1).init(device),
+            aux_turns_fc1: LinearConfig::new(d, 64).init(device),
+            aux_turns_fc2: LinearConfig::new(64, 1).init(device),
+        }
+    }
+
+    fn trunk(&self, inputs: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
+        let [batch, _] = inputs.dims();
+        let rule_in = inputs.clone().slice([0..batch, 0..RULE_DIM]);
+        let r1 = gelu(self.rule_fc1.forward(rule_in));
+        let rule_emb = gelu(self.rule_fc2.forward(r1));
+        let mut h = gelu(self.in_ln.forward(self.in_fc.forward(inputs)));
+        for blk in &self.res_blocks {
+            h = blk.forward(h, rule_emb.clone());
+        }
+        (self.trunk_ln.forward(h), rule_emb)
+    }
+
+    fn action_logits(
+        &self,
+        h: Tensor<2>,
+        rule_emb: Tensor<2>,
+        actions: Tensor<3>,
+        action_mask: Tensor<2>,
+    ) -> Tensor<2> {
+        let [batch, k, _] = actions.dims();
+        let [_, ad] = self.act_fc1.weight.dims();
+        let hd = ad / SOLO_ATTN_HEADS;
+
+        let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
+        let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
+        let act_film = self.act_film_fc.forward(rule_emb);
+        let act_gamma = act_film.clone().slice([0..batch, 0..ad]).unsqueeze_dim::<3>(1);
+        let act_beta = act_film.slice([0..batch, ad..(2 * ad)]).unsqueeze_dim::<3>(1);
+        let a_mod = a_proj * (act_gamma + 1.0) + act_beta;
+        let mut tokens = gelu(s_proj + a_mod);
+
+        let x_ln = self.attn_ln.forward(tokens.clone());
+        let qkv = self.attn_qkv.forward(x_ln);
+        let q = qkv
+            .clone()
+            .slice([0..batch, 0..k, 0..ad])
+            .reshape([batch, k, SOLO_ATTN_HEADS, hd])
+            .swap_dims(1, 2);
+        let k_t = qkv
+            .clone()
+            .slice([0..batch, 0..k, ad..(2 * ad)])
+            .reshape([batch, k, SOLO_ATTN_HEADS, hd])
+            .swap_dims(1, 2);
+        let v = qkv
+            .slice([0..batch, 0..k, (2 * ad)..(3 * ad)])
+            .reshape([batch, k, SOLO_ATTN_HEADS, hd])
+            .swap_dims(1, 2);
+
+        let scale = 1.0 / (hd as f32).sqrt();
+        let scores = q.matmul(k_t.swap_dims(2, 3)) * scale;
+        let key_mask: Tensor<4> = action_mask.reshape([batch, 1, 1, k]);
+        let neg_large = (key_mask.neg() + 1.0) * (-1e4);
+        let attn_w = softmax(scores + neg_large, 3);
+        let ctx = attn_w
+            .matmul(v)
+            .swap_dims(1, 2)
+            .reshape([batch, k, ad]);
+        tokens = tokens + self.attn_out.forward(ctx);
+
+        let ffn_in = self.act_ffn_ln.forward(tokens.clone());
+        let ffn_out = self.act_ffn2.forward(gelu(self.act_ffn1.forward(ffn_in)));
+        tokens = tokens + ffn_out;
+
+        let score_h = gelu(self.act_score.forward(tokens));
+        self.act_out.forward(score_h).reshape([batch, k])
+    }
+
+    /// Training forward pass with `val_dropout(0.10)` and training-only aux heads.
+    /// Returns `(val_z [B,1], pwin_logit [B,1], p_log_probs [B,K], aux_prog [B,1], aux_turns [B,1])`.
+    pub fn forward_train_with_aux(
+        &self,
+        inputs: Tensor<2>,
+        actions: Tensor<3>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
+        let [batch, _] = inputs.dims();
+        let (h, rule_emb) = self.trunk(inputs);
+
+        let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let v_raw = self.val_fc2.forward(vh);
+        let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
+        let pwin_logit = v_raw.slice([0..batch, 1..2]);
+
+        let logits = self.action_logits(h.clone(), rule_emb, actions, action_mask.clone());
+        let neg_large = (action_mask.neg() + 1.0) * (-1e4);
+        let p_log_probs = log_softmax(logits + neg_large, 1);
+
+        let aux_prog = sigmoid(
+            self.aux_prog_fc2
+                .forward(gelu(self.aux_prog_fc1.forward(h.clone()))),
+        );
+        let aux_turns = self
+            .aux_turns_fc2
+            .forward(gelu(self.aux_turns_fc1.forward(h)));
+
+        (val_z, pwin_logit, p_log_probs, aux_prog, aux_turns)
+    }
+
+    /// Deterministic inference pass (bypasses `val_dropout` for exact `SoloFastNet` parity!).
+    #[cfg(test)]
+    pub fn forward_inference(
+        &self,
+        inputs: Tensor<2>,
+        actions: Tensor<3>,
+        action_mask: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<2>, Tensor<2>) {
+        let [batch, _] = inputs.dims();
+        let (h, rule_emb) = self.trunk(inputs);
+
+        let vh = gelu(self.val_fc1.forward(h.clone()));
+        let v_raw = self.val_fc2.forward(vh);
+        let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
+        let val_pwin = sigmoid(v_raw.slice([0..batch, 1..2]));
+
+        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone());
+        let neg_large = (action_mask.neg() + 1.0) * (-1e4);
+        let priors = softmax(logits + neg_large, 1);
+        (val_z, val_pwin, priors)
+    }
+
+    pub fn to_fast_net(&self) -> SoloFastNet {
+        SoloFastNet {
+            rule_fc1: linear_to_fast(&self.rule_fc1),
+            rule_fc2: linear_to_fast(&self.rule_fc2),
+            in_fc: linear_to_fast(&self.in_fc),
+            in_ln: ln_to_fast(&self.in_ln),
+            res_blocks: self.res_blocks.iter().map(res_to_fast).collect(),
+            trunk_ln: ln_to_fast(&self.trunk_ln),
+            val_fc1: linear_to_fast(&self.val_fc1),
+            val_fc2: linear_to_fast(&self.val_fc2),
+            state_to_act: linear_to_fast(&self.state_to_act),
+            act_fc1: linear_to_fast(&self.act_fc1),
+            act_ln1: ln_to_fast(&self.act_ln1),
+            act_film_fc: linear_to_fast(&self.act_film_fc),
+            attn_ln: ln_to_fast(&self.attn_ln),
+            attn_qkv: linear_to_fast(&self.attn_qkv),
+            attn_out: linear_to_fast(&self.attn_out),
+            act_ffn_ln: ln_to_fast(&self.act_ffn_ln),
+            act_ffn1: linear_to_fast(&self.act_ffn1),
+            act_ffn2: linear_to_fast(&self.act_ffn2),
+            act_score: linear_to_fast(&self.act_score),
+            act_out: linear_to_fast(&self.act_out),
+        }
+    }
+
+    #[must_use]
+    pub fn load_from_fast_net(mut self, src: &SoloFastNet, device: &Device) -> Self {
+        self.rule_fc1 = load_linear_from_fast(self.rule_fc1, &src.rule_fc1, device);
+        self.rule_fc2 = load_linear_from_fast(self.rule_fc2, &src.rule_fc2, device);
+        self.in_fc = load_linear_from_fast(self.in_fc, &src.in_fc, device);
+        self.in_ln = load_ln_from_fast(self.in_ln, &src.in_ln, device);
+        assert_eq!(self.res_blocks.len(), src.res_blocks.len());
+        self.res_blocks = self
+            .res_blocks
+            .into_iter()
+            .zip(src.res_blocks.iter())
+            .map(|(rb, frb)| SoloResBlock {
+                ln1: load_ln_from_fast(rb.ln1, &frb.ln1, device),
+                fc1: load_linear_from_fast(rb.fc1, &frb.fc1, device),
+                ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device),
+                film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device),
+                fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device),
+            })
+            .collect();
+        self.trunk_ln = load_ln_from_fast(self.trunk_ln, &src.trunk_ln, device);
+        self.val_fc1 = load_linear_from_fast(self.val_fc1, &src.val_fc1, device);
+        self.val_fc2 = load_linear_from_fast(self.val_fc2, &src.val_fc2, device);
+        self.state_to_act = load_linear_from_fast(self.state_to_act, &src.state_to_act, device);
+        self.act_fc1 = load_linear_from_fast(self.act_fc1, &src.act_fc1, device);
+        self.act_ln1 = load_ln_from_fast(self.act_ln1, &src.act_ln1, device);
+        self.act_film_fc = load_linear_from_fast(self.act_film_fc, &src.act_film_fc, device);
+        self.attn_ln = load_ln_from_fast(self.attn_ln, &src.attn_ln, device);
+        self.attn_qkv = load_linear_from_fast(self.attn_qkv, &src.attn_qkv, device);
+        self.attn_out = load_linear_from_fast(self.attn_out, &src.attn_out, device);
+        self.act_ffn_ln = load_ln_from_fast(self.act_ffn_ln, &src.act_ffn_ln, device);
+        self.act_ffn1 = load_linear_from_fast(self.act_ffn1, &src.act_ffn1, device);
+        self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &src.act_ffn2, device);
+        self.act_score = load_linear_from_fast(self.act_score, &src.act_score, device);
+        self.act_out = load_linear_from_fast(self.act_out, &src.act_out, device);
+        self
+    }
+}
+
+fn load_linear_from_fast(mut lin: Linear, src: &SoloFastLinear, device: &Device) -> Linear {
+    let in_dim = src.in_dim;
+    let out_dim = src.out_dim;
+    let mut w_raw = vec![0.0f32; in_dim * out_dim];
+    for o in 0..out_dim {
+        for i in 0..in_dim {
+            w_raw[i * out_dim + o] = src.w_t[o * in_dim + i];
+        }
+    }
+    lin.weight = lin.weight.map(|old| {
+        let req = old.is_require_grad();
+        Tensor::<1>::from_floats(w_raw.as_slice(), device)
+            .reshape([in_dim, out_dim])
+            .set_require_grad(req)
+    });
+    if let Some(bias) = lin.bias {
+        lin.bias = Some(bias.map(|old| {
+            let req = old.is_require_grad();
+            Tensor::<1>::from_floats(src.b.as_slice(), device).set_require_grad(req)
+        }));
+    }
+    lin
+}
+
+fn load_ln_from_fast(mut ln: LayerNorm, src: &SoloFastLayerNorm, device: &Device) -> LayerNorm {
+    ln.gamma = ln.gamma.map(|old| {
+        let req = old.is_require_grad();
+        Tensor::<1>::from_floats(src.gamma.as_slice(), device).set_require_grad(req)
+    });
+    if let Some(beta) = ln.beta {
+        ln.beta = Some(beta.map(|old| {
+            let req = old.is_require_grad();
+            Tensor::<1>::from_floats(src.beta.as_slice(), device).set_require_grad(req)
+        }));
+    }
+    ln
+}
+
+fn linear_to_fast(lin: &Linear) -> SoloFastLinear {
+    let w_val = lin.weight.val();
+    let [in_dim, out_dim] = w_val.dims();
+    let raw = w_val.into_data().try_to_vec::<f32>().expect("f32 weights");
+    let mut w_t = vec![0.0f32; out_dim * in_dim];
+    for i in 0..in_dim {
+        for o in 0..out_dim {
+            w_t[o * in_dim + i] = raw[i * out_dim + o];
+        }
+    }
+    let b = lin.bias.as_ref().map_or_else(
+        || vec![0.0f32; out_dim],
+        |bi| bi.val().into_data().try_to_vec::<f32>().expect("f32 bias"),
+    );
+    SoloFastLinear {
+        in_dim,
+        out_dim,
+        w_t,
+        b,
+    }
+}
+
+fn ln_to_fast(ln: &LayerNorm) -> SoloFastLayerNorm {
+    let gamma = ln
+        .gamma
+        .val()
+        .into_data()
+        .try_to_vec::<f32>()
+        .expect("gamma");
+    let beta = ln.beta.as_ref().map_or_else(
+        || vec![0.0f32; gamma.len()],
+        |b| b.val().into_data().try_to_vec::<f32>().expect("beta"),
+    );
+    SoloFastLayerNorm {
+        gamma,
+        beta,
+        eps: 1e-5,
+    }
+}
+
+fn res_to_fast(rb: &SoloResBlock) -> SoloFastResBlock {
+    SoloFastResBlock {
+        ln1: ln_to_fast(&rb.ln1),
+        fc1: linear_to_fast(&rb.fc1),
+        ln2: ln_to_fast(&rb.ln2),
+        film_fc: linear_to_fast(&rb.film_fc),
+        fc2: linear_to_fast(&rb.fc2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use labyrinth_deck::DeckGenerationConfig;
+    use labyrinth_rules::types::default_canonical_deck;
+    use labyrinth_solo::config::SoloConfig;
+    use labyrinth_solo_ai::encode_solo_state_and_actions;
+
+    #[test]
+    #[ignore = "uses Mac Metal GPU; run when GPU is free from 2P-6P Explorer"]
+    fn burn_f32_and_slz1_f16_parity_against_solo_fast_net() {
+        let device = Device::default();
+        let cfg = SoloNetConfig::new();
+        let model = SoloNet::new(&cfg, &device);
+        let fast = model.to_fast_net();
+        let bytes = fast.to_bytes();
+        let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ1 decode");
+
+        let (cards, _) =
+            default_canonical_deck("solo-burn-parity", DeckGenerationConfig::default())
+                .expect("deck");
+        let st = labyrinth_solo::create_solo_game(
+            "parity-0",
+            SoloConfig::usurpers_wake_baseline(),
+            cards,
+        )
+        .expect("state");
+        let legal = labyrinth_solo::get_legal_actions(&st, 12);
+        let (inp, acts) = encode_solo_state_and_actions(&st, &legal);
+        let k = acts.len();
+
+        let mut act_flat = Vec::with_capacity(k * ACTION_DIM);
+        for a in &acts {
+            act_flat.extend_from_slice(a);
+        }
+        let inputs_t = Tensor::<1>::from_floats(inp.as_slice(), &device).reshape([1, INPUT_DIM]);
+        let actions_t = Tensor::<1>::from_floats(act_flat.as_slice(), &device).reshape([1, k, ACTION_DIM]);
+        let mask_t = Tensor::<1>::from_floats(vec![1.0f32; k].as_slice(), &device).reshape([1, k]);
+
+        let (vz_t, vp_t, pr_t) = model.forward_inference(inputs_t, actions_t, mask_t);
+        let b_vz = vz_t.into_data().try_to_vec::<f32>().expect("vz")[0];
+        let b_vp = vp_t.into_data().try_to_vec::<f32>().expect("vp")[0];
+        let b_pr = pr_t.into_data().try_to_vec::<f32>().expect("pr");
+
+        let f_ev = fast.evaluate_with_logits(&inp, &acts);
+        assert!((b_vz - f_ev.val_z).abs() < 1e-4, "Burn vs F32 val_z: {b_vz} vs {}", f_ev.val_z);
+        assert!(
+            (b_vp - f_ev.val_pwin).abs() < 1e-4,
+            "Burn vs F32 val_pwin: {b_vp} vs {}",
+            f_ev.val_pwin
+        );
+        for i in 0..k {
+            assert!(
+                (b_pr[i] - f_ev.priors[i]).abs() < 1e-4,
+                "Burn vs F32 prior[{i}]: {} vs {}",
+                b_pr[i],
+                f_ev.priors[i]
+            );
+        }
+
+        let q_ev = loaded.evaluate_with_logits(&inp, &acts);
+        assert!((b_vz - q_ev.val_z).abs() < 5e-3);
+        assert!((b_vp - q_ev.val_pwin).abs() < 3e-3);
+        for i in 0..k {
+            assert!((b_pr[i] - q_ev.priors[i]).abs() < 1e-2);
+        }
+    }
+}

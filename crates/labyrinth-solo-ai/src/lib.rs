@@ -3,18 +3,31 @@
 pub mod agents;
 pub mod encoder;
 pub mod eval;
+pub mod fast_net;
+pub mod gumbel;
 
 pub use agents::{
     choose_action_with_policy, evaluate_state_lexicographic, is_progress_value, SoloAgentConfig,
     SoloAgentTier,
 };
 pub use encoder::{
-    encode_solo_action_features, encode_solo_rule_features, encode_solo_state_features, ACTION_DIM,
+    encode_solo_action_features, encode_solo_input, encode_solo_rule_features,
+    encode_solo_state_and_actions, encode_solo_state_features, ACTION_DIM, INPUT_DIM,
     MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
 };
 pub use eval::{
-    compute_policy_jsd, compute_solo_score, measure_paired_crn_policy_jsd, play_solo_game,
+    compute_policy_jsd, compute_solo_score, measure_paired_crn_policy_jsd,
+    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
     summarize_results, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
+};
+pub use fast_net::{
+    f16_to_f32, f32_to_f16, SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock,
+    SoloNetEval, SOLO_ACTION_HIDDEN_DIM, SOLO_ATTN_HEADS, SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM,
+    SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
+};
+pub use gumbel::{
+    active_obs_hash, advance_forced_solo_child, mcts_value_from_heads, run_solo_gumbel_mcts,
+    terminal_mcts_value, SoloGumbelConfig, SoloSearchOutcome,
 };
 
 #[cfg(test)]
@@ -169,5 +182,133 @@ mod tests {
         let a_partner = encode_solo_action_features(&state, SoloAction::StepMove { branch: None });
         assert_ne!(s_primary, s_partner, "Move phase state must distinguish Primary vs Partner");
         assert_ne!(a_primary, a_partner, "StepMove action must distinguish Primary vs Partner");
+    }
+
+    #[test]
+    fn rule_encoder_separates_wave1_submodes_and_no_honor_casing_state_value() {
+        use labyrinth_solo::config::{CasingBonus, RivalSanctuaryMode, SoloArchetypeConfig};
+        use labyrinth_solo::types::{ArchetypeState, SoloPhase};
+
+        // 1. Usurper's Wake Embargo vs Freeze MUST emit distinct rule vectors!
+        let uw_base = SoloConfig::usurpers_wake_baseline();
+        let mut uw_freeze = uw_base.clone();
+        if let SoloArchetypeConfig::UsurpersWake {
+            rival_sanctuary, ..
+        } = &mut uw_freeze.archetype
+        {
+            *rival_sanctuary = RivalSanctuaryMode::Freeze;
+        }
+        assert_ne!(
+            encode_solo_rule_features(&uw_base),
+            encode_solo_rule_features(&uw_freeze),
+            "Usurper's Wake Embargo vs Freeze collided in rule_feat"
+        );
+
+        // 2. NoHonor Reveal2Pick1 vs PeekTop2Reorder MUST emit distinct rule vectors!
+        let nh_base = SoloConfig::no_honor_baseline();
+        let mut nh_peek = nh_base.clone();
+        if let SoloArchetypeConfig::NoHonorAmongThieves { casing_bonus, .. } = &mut nh_peek.archetype
+        {
+            *casing_bonus = CasingBonus::PeekTop2Reorder;
+        }
+        assert_ne!(
+            encode_solo_rule_features(&nh_base),
+            encode_solo_rule_features(&nh_peek),
+            "NoHonor Reveal2Pick1 vs PeekTop2Reorder collided in rule_feat"
+        );
+
+        // 3. NoHonor ChooseCasingTheft MUST expose [Bust, Bust] vs [Safe, Safe] in state_feat[172..174]!
+        let (cards, _) =
+            default_canonical_deck("solo-casing-val", DeckGenerationConfig::default()).expect("deck");
+        let mut st = labyrinth_solo::create_solo_game("nh-val-0", nh_base, cards).expect("state");
+        let haul_card = st.draw_pile[0];
+        let haul_mask = st.card(haul_card).power_mask();
+        let bust_c = st
+            .draw_pile
+            .iter()
+            .copied()
+            .skip(1)
+            .find(|&c| (st.card(c).power_mask() & haul_mask) != 0)
+            .expect("bust card");
+        let safe_c = st
+            .draw_pile
+            .iter()
+            .copied()
+            .skip(1)
+            .find(|&c| (st.card(c).power_mask() & haul_mask) == 0)
+            .expect("safe card");
+        if let ArchetypeState::NoHonor(nh) = &mut st.mode {
+            nh.haul.push(haul_card);
+        }
+        st.phase = SoloPhase::ChooseCasingTheft {
+            options: [bust_c, bust_c],
+        };
+        let f_bb = encode_solo_state_features(&st);
+        assert_eq!(f_bb[172], 1.0);
+        assert_eq!(f_bb[173], 1.0);
+
+        st.phase = SoloPhase::ChooseCasingTheft {
+            options: [safe_c, safe_c],
+        };
+        let f_ss = encode_solo_state_features(&st);
+        assert_eq!(f_ss[172], 0.0);
+        assert_eq!(f_ss[173], 0.0);
+    }
+
+    #[test]
+    fn solo_fast_net_slz1_roundtrip_swa_and_gumbel_mcts_smoke() {
+        let (cards, _) =
+            default_canonical_deck("solo-slz1-smoke", DeckGenerationConfig::default()).expect("deck");
+        let net1 = SoloFastNet::deterministic_random(42);
+        let net2 = SoloFastNet::deterministic_random(43);
+        let swa = SoloFastNet::average(&[&net1, &net2]).expect("swa average");
+        let bytes = swa.to_bytes();
+        assert!(
+            bytes.len() > 2_000_000 && bytes.len() < 5_000_000,
+            "unexpected SLZ1 size: {} bytes",
+            bytes.len()
+        );
+        let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ1 decode");
+
+        // Verify f16 round-trip tolerance across all 6 Wave-1 archetypes!
+        let wave1 = [
+            SoloConfig::other_you_baseline(),
+            SoloConfig::shadow_hunt_baseline(),
+            SoloConfig::devils_arithmetic_baseline(),
+            SoloConfig::no_honor_baseline(),
+            SoloConfig::usurpers_wake_baseline(),
+            SoloConfig::ferryman_baseline(),
+        ];
+        for cfg in &wave1 {
+            let st = labyrinth_solo::create_solo_game("slz-rt", cfg.clone(), cards.clone())
+                .expect("state");
+            let legal = labyrinth_solo::get_legal_actions(&st, 16);
+            let (inp, acts) = encode_solo_state_and_actions(&st, &legal);
+            let e1 = swa.evaluate_with_logits(&inp, &acts);
+            let e2 = loaded.evaluate_with_logits(&inp, &acts);
+            assert!(e1.val_z.is_finite() && e2.val_z.is_finite());
+            assert!((e1.val_z - e2.val_z).abs() < 5e-3, "val_z f16 drift: {} vs {}", e1.val_z, e2.val_z);
+            assert!(
+                (e1.val_pwin - e2.val_pwin).abs() < 3e-3,
+                "val_pwin f16 drift: {} vs {}",
+                e1.val_pwin,
+                e2.val_pwin
+            );
+            for (p1, p2) in e1.priors.iter().zip(&e2.priors) {
+                assert!((p1 - p2).abs() < 1e-2, "prior f16 drift: {p1} vs {p2}");
+            }
+        }
+
+        // Verify Observation-Keyed Gumbel-16 plays full games cleanly on neural net!
+        let res = play_solo_game_with_net(
+            "gumbel-smoke-0",
+            SoloConfig::usurpers_wake_baseline(),
+            cards,
+            &loaded,
+            SoloGumbelConfig::eval_az(16),
+            777,
+        )
+        .expect("gumbel game");
+        assert!(res.turns >= 1);
     }
 }
