@@ -125,6 +125,47 @@
   font-size: 11.5px;
 }
 
+.cohortRowDual {
+  display: grid;
+  grid-template-columns: 148px minmax(60px, 1fr) 86px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.cohortShare {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  opacity: 0.78;
+}
+
+.cohortLegend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.legendBaseBar,
+.legendW2Bar {
+  display: inline-block;
+  width: 12px;
+  height: 7px;
+  border-radius: 1px;
+}
+
+.legendBaseBar {
+  background: var(--accent-select);
+}
+
+.legendW2Bar {
+  background: color-mix(in oklch, var(--accent-select) 32%, var(--surface));
+  border: 1px solid var(--accent-select);
+}
+
 .cohortLabel {
   color: var(--ink-muted);
   white-space: nowrap;
@@ -133,6 +174,7 @@
 }
 
 .cohortTrack {
+  position: relative;
   height: 7px;
   border-radius: 1px;
   background: var(--board-bg);
@@ -140,12 +182,25 @@
 }
 
 .cohortFill {
+  position: relative;
   display: block;
   height: 100%;
   background: var(--accent-select);
+  z-index: 2;
 }
 
-.cohortScore {
+.cohortFillW2 {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  height: 100%;
+  background: color-mix(in oklch, var(--accent-select) 32%, var(--surface));
+  border-right: 1.5px solid var(--accent-select);
+  z-index: 1;
+}
+
+.cohortScore,
+.cohortScoreDual {
   text-align: right;
   font-size: 11px;
   white-space: nowrap;

@@ -427,4 +427,120 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(uwSummary?.tooltip).toContain('No Wake Collapse: +26.6%');
     expect(uwSummary?.tooltip).toContain('Dead Charm/Cmd (120-card): +17.2%');
   });
+
+  it('loads SoloCQR v2 calibration JSON with 23-config quant scores, C1..C6 cohorts, and Wave-2 finalist lift', () => {
+    const dir = createTempSoloDir();
+    writePhase2Db(path.join(dir, 'solo-phase2.sqlite'), 'phase2-v4r8-1798226110');
+
+    const cqrPath = path.join(dir, 'solo-cqr-v2-calibration.json');
+    writeFileSync(
+      cqrPath,
+      JSON.stringify({
+        schemaVersion: 'solo-cqr-v2.0.0',
+        validationSummary: {
+          pollRecPlusSlices: {
+            sharedBoxes2PPlus: { n: 963, mae: 0.137, spearmanRho: 0.4568 },
+          },
+          ratingAndSplitConformalSlices: {
+            sharedBoxes2PPlus: {
+              n: 752,
+              r2: 0.4205,
+              mae: 0.3145,
+              weightedCoverage80: 0.8079,
+              weightedCoverage90: 0.9152,
+            },
+          },
+          simplexViolations: 0,
+        },
+        empiricalDecision2BenchmarkAnchor: {
+          loocvMetrics: { n: 10, r2: 0.685, mae: 0.2953, pearsonR: 0.8292, spearmanRho: 0.7455 },
+        },
+        hypeImmunityNegativeControlAudit: {
+          neutralStrip91CalibratedBgg: 6.247,
+          hypedStrip91CalibratedBgg: 6.192,
+          hypeInflationBggDelta: -0.055,
+          bothStrictlyBelowAllFinalists: true,
+        },
+        finalistUnifiedSummary: [
+          {
+            modePrefix: 'LL_WAKE',
+            engineLabel: 'usurpers-wake/base',
+            currentBaseline: {
+              quantSoloCqrV2Bgg: 7.524,
+              quantCi80: [7.061, 8.074],
+              poll1PRecPlus: 0.7997,
+              poll1PBest: 0.1882,
+              mechDeltaBgg: -0.0061,
+              avatarD1To5: 3.117,
+              avatarCalibratedBgg: 7.362,
+              avatarRecPlus: 0.598,
+              avatarBounce: 0.229,
+              bySharedBoxCohortD1To5: {
+                C6_CozySpatial: 2.246,
+                C5_EuroPurist: 4.056,
+              },
+              unifiedSoloBggV2: 7.451,
+              unifiedCi80: [7.129, 7.812],
+            },
+            wave2ZeroComponentEnhanced: {
+              quantSoloCqrV2Bgg: 7.841,
+              quantCi80: [7.304, 8.406],
+              poll1PRecPlus: 0.8473,
+              poll1PBest: 0.229,
+              mechDeltaBgg: 0.073,
+              avatarD1To5: 3.876,
+              avatarCalibratedBgg: 7.884,
+              avatarRecPlus: 0.838,
+              avatarBounce: 0.011,
+              bySharedBoxCohortD1To5: {
+                C6_CozySpatial: 3.551,
+                C5_EuroPurist: 3.842,
+              },
+              unifiedSoloBggV2: 7.86,
+              unifiedCi80: [7.505, 8.228],
+            },
+            wave2StructuralLiftBgg: 0.409,
+            wave2AvatarLiftBgg: 0.522,
+          },
+        ],
+        all23Phase2QuantV2: [
+          {
+            configId: 'c2',
+            label: 'usurpers-wake/base',
+            archetype: 'usurpers-wake',
+            poll: { pBest: 0.1882, pRecPlus: 0.7997 },
+            mechHealth: { mechDeltaBgg: -0.0061 },
+            soloCqrV2: { pointBgg: 7.524, ci80: [7.061, 8.074] },
+          },
+          {
+            configId: 'c2-rc',
+            label: 'usurpers-wake/rival-cycle',
+            archetype: 'usurpers-wake',
+            poll: { pBest: 0.182, pRecPlus: 0.774 },
+            mechHealth: { mechDeltaBgg: -0.05 },
+            soloCqrV2: { pointBgg: 7.46, ci80: [7.0, 8.01] },
+          },
+        ],
+      }),
+    );
+
+    const res = loadSoloDatasetFromDirs([dir], 'phase2', [cqrPath]);
+    expect(res.audienceStudyLabel).toBe('SoloCQR v2');
+    expect(res.audienceCalibration?.sharedBoxValidation.coverage80).toBeCloseTo(0.8079, 4);
+    expect(res.audienceCalibration?.benchmarkAnchor.mae).toBeCloseTo(0.2953, 4);
+    expect(res.audienceCalibration?.hypeAudit.belowAllFinalists).toBe(true);
+    expect(res.audienceCalibration?.finalists).toHaveLength(1);
+    expect(res.audienceCalibration?.finalists[0]?.wave2Bgg).toBeCloseTo(7.86, 3);
+
+    const wakeBase = res.audienceByVariant['usurpers-wake/base'];
+    expect(wakeBase?.isFinalistUnified).toBe(true);
+    expect(wakeBase?.unifiedSoloBgg).toBeCloseTo(7.451, 3);
+    expect(wakeBase?.byCohort.C6_CozySpatial?.score1To5).toBeCloseTo(2.246, 3);
+    expect(wakeBase?.wave2?.byCohortD1To5.C6_CozySpatial).toBeCloseTo(3.551, 3);
+
+    const wakeRival = res.audienceByVariant['usurpers-wake/rival-cycle'];
+    expect(wakeRival?.isFinalistUnified).toBe(false);
+    expect(wakeRival?.unifiedSoloBgg).toBeCloseTo(7.46, 3);
+    expect(wakeRival?.unified1PApprovalPct).toBeCloseTo(77.4, 1);
+  });
 });

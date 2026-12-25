@@ -11,7 +11,10 @@ import {
   type SoloAblationEntry,
   type SoloAudienceCohortScore,
   type SoloAudienceModeOverlay,
+  type SoloAudienceWave2Overlay,
   type SoloConfigEntry,
+  type SoloCqrV2CalibrationSummary,
+  type SoloCqrV2FinalistRow,
   type SoloDatasetKey,
   type SoloDatasetPayload,
   type SoloRunMeta,
@@ -107,6 +110,104 @@ const AudienceStudyFileSchema = v.object({
   rankedSoloModes: v.optional(v.array(AudienceRankedModeSchema)),
 });
 
+const SoloCqrV2ModeEvalSchema = v.object({
+  quantSoloCqrV2Bgg: v.number(),
+  quantCi80: v.tuple([v.number(), v.number()]),
+  poll1PRecPlus: v.number(),
+  poll1PBest: v.number(),
+  mechDeltaBgg: v.number(),
+  avatarD1To5: v.number(),
+  avatarCalibratedBgg: v.number(),
+  avatarRecPlus: v.number(),
+  avatarBounce: v.number(),
+  bySharedBoxCohortD1To5: v.record(v.string(), v.number()),
+  unifiedSoloBggV2: v.number(),
+  unifiedCi80: v.tuple([v.number(), v.number()]),
+});
+
+const SoloCqrV2FinalistSchema = v.object({
+  modePrefix: v.string(),
+  engineLabel: v.string(),
+  currentBaseline: SoloCqrV2ModeEvalSchema,
+  wave2ZeroComponentEnhanced: SoloCqrV2ModeEvalSchema,
+  wave2StructuralLiftBgg: v.number(),
+  wave2AvatarLiftBgg: v.number(),
+});
+
+const SoloCqrV2QuantRowSchema = v.object({
+  configId: v.string(),
+  label: v.string(),
+  archetype: v.string(),
+  poll: v.object({
+    pBest: v.number(),
+    pRecPlus: v.number(),
+  }),
+  mechHealth: v.object({
+    mechDeltaBgg: v.number(),
+  }),
+  soloCqrV2: v.object({
+    pointBgg: v.number(),
+    ci80: v.tuple([v.number(), v.number()]),
+  }),
+});
+
+const SoloCqrV2FileSchema = v.object({
+  schemaVersion: v.string(),
+  validationSummary: v.object({
+    pollRecPlusSlices: v.object({
+      sharedBoxes2PPlus: v.object({
+        n: v.number(),
+        mae: v.number(),
+        spearmanRho: v.number(),
+      }),
+    }),
+    ratingAndSplitConformalSlices: v.object({
+      sharedBoxes2PPlus: v.object({
+        n: v.number(),
+        r2: v.number(),
+        mae: v.number(),
+        weightedCoverage80: v.number(),
+        weightedCoverage90: v.number(),
+      }),
+    }),
+    simplexViolations: v.number(),
+  }),
+  empiricalDecision2BenchmarkAnchor: v.object({
+    loocvMetrics: v.object({
+      n: v.number(),
+      r2: v.number(),
+      mae: v.number(),
+      pearsonR: v.number(),
+      spearmanRho: v.number(),
+    }),
+  }),
+  hypeImmunityNegativeControlAudit: v.object({
+    neutralStrip91CalibratedBgg: v.number(),
+    hypedStrip91CalibratedBgg: v.number(),
+    hypeInflationBggDelta: v.number(),
+    bothStrictlyBelowAllFinalists: v.boolean(),
+  }),
+  finalistUnifiedSummary: v.array(SoloCqrV2FinalistSchema),
+  all23Phase2QuantV2: v.array(SoloCqrV2QuantRowSchema),
+});
+
+function inferArchetypeFromEngineLabel(label: string): string {
+  const prefix = label.split('/')[0] ?? label;
+  const map: Readonly<Record<string, string>> = {
+    'usurpers-wake': 'usurpers-wake',
+    'other-you': 'the-other-you',
+    'the-other-you': 'the-other-you',
+    'devils-arith': 'devils-arithmetic',
+    'devils-arithmetic': 'devils-arithmetic',
+    'shadow-hunt': 'shadow-hunt',
+    ferryman: 'the-ferryman',
+    'the-ferryman': 'the-ferryman',
+    'no-honor': 'no-honor-among-thieves',
+    'no-honor-among-thieves': 'no-honor-among-thieves',
+  };
+  return map[prefix] ?? prefix;
+}
+
 function parseNumberMap(rawJson: string): Readonly<Record<string, number>> {
   try {
     const parsed: unknown = JSON.parse(rawJson);
@@ -137,8 +238,10 @@ function parseJsonSafe(rawJson: string): unknown {
 
 interface SoloAudienceOverlayResult {
   readonly studyLabel: string | null;
+  readonly fingerprint: string;
   readonly byArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
   readonly byVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
+  readonly calibration: SoloCqrV2CalibrationSummary | null;
 }
 
 let audienceOverlayCache: {
@@ -146,6 +249,141 @@ let audienceOverlayCache: {
   mtimeMs: number;
   result: SoloAudienceOverlayResult;
 } | null = null;
+
+function buildSoloCqrV2Overlay(
+  doc: v.InferOutput<typeof SoloCqrV2FileSchema>,
+  fingerprint: string,
+): SoloAudienceOverlayResult {
+  const byArchetype: Record<string, SoloAudienceModeOverlay> = {};
+  const byVariant: Record<string, SoloAudienceModeOverlay> = {};
+  const archetypeByLabel = new Map<string, string>();
+
+  for (const row of doc.all23Phase2QuantV2) {
+    archetypeByLabel.set(row.label, row.archetype);
+    const entry: SoloAudienceModeOverlay = {
+      archetype: row.archetype,
+      variantId: row.label,
+      unifiedSoloBgg: row.soloCqrV2.pointBgg,
+      quantSoloCqrBgg: row.soloCqrV2.pointBgg,
+      quantCqr80: row.soloCqrV2.ci80,
+      unified1PApprovalPct: row.poll.pRecPlus * 100,
+      topChoiceSharePct: row.poll.pBest * 100,
+      pollBestPct: row.poll.pBest * 100,
+      avatarRecPlusPct: null,
+      avatarBouncePct: null,
+      mechDeltaBgg: row.mechHealth.mechDeltaBgg,
+      isFinalistUnified: false,
+      byCohort: {},
+      wave2: null,
+    };
+    byVariant[row.label] = entry;
+    const prev = byArchetype[row.archetype];
+    if (!prev || entry.unifiedSoloBgg > prev.unifiedSoloBgg) {
+      byArchetype[row.archetype] = entry;
+    }
+  }
+
+  const finalists: SoloCqrV2FinalistRow[] = [];
+  for (const fin of doc.finalistUnifiedSummary) {
+    const archetype =
+      archetypeByLabel.get(fin.engineLabel) ?? inferArchetypeFromEngineLabel(fin.engineLabel);
+    const base = fin.currentBaseline;
+    const w2 = fin.wave2ZeroComponentEnhanced;
+
+    const cohorts: Record<string, SoloAudienceCohortScore> = {};
+    for (const [ck, score] of Object.entries(base.bySharedBoxCohortD1To5)) {
+      cohorts[ck] = { score1To5: score, actionApp: 0 };
+    }
+    const wave2: SoloAudienceWave2Overlay = {
+      unifiedSoloBgg: w2.unifiedSoloBggV2,
+      unifiedCi80: w2.unifiedCi80,
+      poll1PRecPlusPct: w2.poll1PRecPlus * 100,
+      avatarRecPlusPct: w2.avatarRecPlus * 100,
+      avatarBouncePct: w2.avatarBounce * 100,
+      structuralLiftBgg: fin.wave2StructuralLiftBgg,
+      avatarLiftBgg: fin.wave2AvatarLiftBgg,
+      byCohortD1To5: w2.bySharedBoxCohortD1To5,
+    };
+    const unifiedEntry: SoloAudienceModeOverlay = {
+      archetype,
+      variantId: fin.engineLabel,
+      unifiedSoloBgg: base.unifiedSoloBggV2,
+      quantSoloCqrBgg: base.quantSoloCqrV2Bgg,
+      quantCqr80: base.unifiedCi80,
+      unified1PApprovalPct: base.poll1PRecPlus * 100,
+      topChoiceSharePct: base.poll1PBest * 100,
+      pollBestPct: base.poll1PBest * 100,
+      avatarRecPlusPct: base.avatarRecPlus * 100,
+      avatarBouncePct: base.avatarBounce * 100,
+      mechDeltaBgg: base.mechDeltaBgg,
+      isFinalistUnified: true,
+      byCohort: cohorts,
+      wave2,
+    };
+    byVariant[fin.engineLabel] = unifiedEntry;
+    byArchetype[archetype] = unifiedEntry;
+
+    finalists.push({
+      modePrefix: fin.modePrefix,
+      engineLabel: fin.engineLabel,
+      archetype,
+      baselineBgg: base.unifiedSoloBggV2,
+      baselineCi80: base.unifiedCi80,
+      baselineRecPlusPct: base.poll1PRecPlus * 100,
+      baselineAvatarRecPct: base.avatarRecPlus * 100,
+      wave2Bgg: w2.unifiedSoloBggV2,
+      wave2Ci80: w2.unifiedCi80,
+      wave2RecPlusPct: w2.poll1PRecPlus * 100,
+      wave2AvatarRecPct: w2.avatarRecPlus * 100,
+      liftBgg: fin.wave2StructuralLiftBgg,
+      avatarLiftBgg: fin.wave2AvatarLiftBgg,
+    });
+  }
+
+  finalists.sort((a, b) => b.wave2Bgg - a.wave2Bgg || a.engineLabel.localeCompare(b.engineLabel));
+
+  const sbRating = doc.validationSummary.ratingAndSplitConformalSlices.sharedBoxes2PPlus;
+  const sbPoll = doc.validationSummary.pollRecPlusSlices.sharedBoxes2PPlus;
+  const loocv = doc.empiricalDecision2BenchmarkAnchor.loocvMetrics;
+  const hype = doc.hypeImmunityNegativeControlAudit;
+
+  return {
+    studyLabel: 'SoloCQR v2',
+    fingerprint,
+    byArchetype,
+    byVariant,
+    calibration: {
+      schemaVersion: doc.schemaVersion,
+      sharedBoxValidation: {
+        n: sbRating.n,
+        r2: sbRating.r2,
+        mae: sbRating.mae,
+        coverage80: sbRating.weightedCoverage80,
+        coverage90: sbRating.weightedCoverage90,
+      },
+      pollValidation: {
+        n: sbPoll.n,
+        mae: sbPoll.mae,
+        spearmanRho: sbPoll.spearmanRho,
+        simplexViolations: doc.validationSummary.simplexViolations,
+      },
+      benchmarkAnchor: {
+        n: loocv.n,
+        r2: loocv.r2,
+        mae: loocv.mae,
+        pearsonR: loocv.pearsonR,
+        spearmanRho: loocv.spearmanRho,
+      },
+      hypeAudit: {
+        neutralBgg: hype.neutralStrip91CalibratedBgg,
+        hypedBgg: hype.hypedStrip91CalibratedBgg,
+        hypeDeltaBgg: hype.hypeInflationBggDelta,
+        belowAllFinalists: hype.bothStrictlyBelowAllFinalists,
+      },
+      finalists,
+    },
+  };
+}
 
 function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienceOverlayResult {
   for (const p of candidatePaths) {
@@ -161,6 +399,15 @@ function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienc
         return audienceOverlayCache.result;
       }
       const raw: unknown = JSON.parse(readFileSync(p, 'utf8'));
+      const fp = `${path.basename(p)}:${st.size}:${Math.floor(st.mtimeMs)}`;
+
+      const v2 = v.safeParse(SoloCqrV2FileSchema, raw);
+      if (v2.success) {
+        const result = buildSoloCqrV2Overlay(v2.output, fp);
+        audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, result };
+        return result;
+      }
+
       const parsed = v.safeParse(AudienceStudyFileSchema, raw);
       if (!parsed.success) continue;
       const modes = parsed.output.rankedWave1Finalists ?? parsed.output.rankedSoloModes ?? [];
@@ -195,14 +442,26 @@ function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienc
           byArchetype[m.archetype] = entry;
         }
       }
-      const result: SoloAudienceOverlayResult = { studyLabel, byArchetype, byVariant };
+      const result: SoloAudienceOverlayResult = {
+        studyLabel,
+        fingerprint: fp,
+        byArchetype,
+        byVariant,
+        calibration: null,
+      };
       audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, result };
       return result;
     } catch {
       continue;
     }
   }
-  return { studyLabel: null, byArchetype: {}, byVariant: {} };
+  return {
+    studyLabel: null,
+    fingerprint: 'none',
+    byArchetype: {},
+    byVariant: {},
+    calibration: null,
+  };
 }
 
 function resolveSoloDbPaths(
@@ -324,6 +583,18 @@ export function getSoloFingerprint(
     const st = statSqliteWithWal(abs);
     if (st) parts.push(`${key}:${st.size}:${Math.floor(st.mtimeMs)}`);
   }
+  const primaryDir = dirs[0];
+  if (primaryDir) {
+    const cqrPath = safeResolve(primaryDir, path.join('audience', 'solo-cqr-v2-calibration.json'));
+    if (cqrPath && existsSync(cqrPath)) {
+      try {
+        const st = statSync(cqrPath);
+        if (st.isFile()) parts.push(`cqr2:${st.size}:${Math.floor(st.mtimeMs)}`);
+      } catch {
+        // ignore transient read race
+      }
+    }
+  }
   return parts.join('|') || 'empty';
 }
 
@@ -380,11 +651,12 @@ export function loadSoloDatasetFromDirs(
       audienceStudyLabel: audienceOverlay.studyLabel,
       audienceByArchetype: audienceOverlay.byArchetype,
       audienceByVariant: audienceOverlay.byVariant,
+      audienceCalibration: audienceOverlay.calibration,
     };
   }
 
   const st = statSqliteWithWal(dbPath);
-  const cacheKey = `${dbPath}|${available.join(',')}|${audienceOverlay.studyLabel ?? ''}|${Object.keys(audienceOverlay.byVariant).join(',')}`;
+  const cacheKey = `${dbPath}|${available.join(',')}|${audienceOverlay.fingerprint}`;
   const fp = st ? `${st.size}:${Math.floor(st.mtimeMs)}` : '0';
   const hit = soloCache.get(cacheKey);
   if (hit && hit.fingerprint === fp) {
@@ -573,6 +845,7 @@ export function loadSoloDatasetFromDirs(
       audienceStudyLabel: audienceOverlay.studyLabel,
       audienceByArchetype: audienceOverlay.byArchetype,
       audienceByVariant: audienceOverlay.byVariant,
+      audienceCalibration: audienceOverlay.calibration,
     };
 
     soloCache.set(cacheKey, { fingerprint: fp, payload });
@@ -592,6 +865,7 @@ export function loadSoloDatasetFromDir(
 export function loadSoloDataset(requested?: SoloDatasetKey | null): SoloDatasetPayload {
   const studyFile = getSoloBggStudyFile();
   return loadSoloDatasetFromDirs([getDataDir(), getSoloDataDir()], requested, [
+    path.join(getDataDir(), 'audience', 'solo-cqr-v2-calibration.json'),
     path.join(getDataDir(), 'audience', 'solo_phase15_bgg_study.json'),
     studyFile,
     path.join(getDataDir(), 'audience', 'solo_bgg_dual_process_study.json'),

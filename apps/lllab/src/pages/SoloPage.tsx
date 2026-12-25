@@ -21,6 +21,7 @@ import {
   SOLO_DATASET_META,
   SOLO_PILLARS,
   SOLO_POWER_ORDER,
+  SOLO_SHARED_BOX_COHORTS,
   SoloDatasetKeySchema,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
@@ -56,6 +57,10 @@ function pct1(val: number): string {
 
 function signed1(val: number): string {
   return `${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(1)}`;
+}
+
+function signed2(val: number): string {
+  return `${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(2)}`;
 }
 
 function signedPct1(val: number): string {
@@ -145,6 +150,21 @@ export default function SoloPage() {
     const sel = selectedConfig();
     if (!sel) return null;
     return data().audienceByVariant[sel.label] ?? data().audienceByArchetype[sel.archetype] ?? null;
+  });
+
+  const configIdByLabel = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of data().configs) map.set(c.label, c.configId);
+    return map;
+  });
+
+  const selectedArchetypeFinalistId = createMemo(() => {
+    const sel = selectedConfig();
+    const cal = data().audienceCalibration;
+    if (!sel || !cal) return null;
+    const fin = cal.finalists.find((f) => f.archetype === sel.archetype);
+    if (!fin || fin.engineLabel === sel.label) return null;
+    return configIdByLabel().get(fin.engineLabel) ?? null;
   });
 
   const skillChartOption = createMemo<EChartsCoreOption>(() => {
@@ -382,10 +402,24 @@ export default function SoloPage() {
                           </th>
                         </Show>
                         <Show when={hasAudienceOverlay()}>
-                          <th class="num" title="Phase-1 calibrated 1P BGG forecast">
+                          <th
+                            class="num"
+                            title={
+                              data().audienceStudyLabel
+                                ? `${data().audienceStudyLabel} 1P BGG forecast`
+                                : '1P BGG forecast'
+                            }
+                          >
                             1P BGG
                           </th>
-                          <th class="num" title="Phase-1 calibrated 1P approval share">
+                          <th
+                            class="num"
+                            title={
+                              data().audienceStudyLabel
+                                ? `${data().audienceStudyLabel} 1P Recommended+ share`
+                                : '1P Recommended+ share'
+                            }
+                          >
                             1P Ok
                           </th>
                         </Show>
@@ -728,60 +762,202 @@ export default function SoloPage() {
                       </Show>
 
                       <Show when={selectedAudience()}>
-                        {(aud) => (
-                          <div class={styles.subBlock}>
-                            <div class={styles.chartHead}>
-                              <span class="eyebrow">
-                                {data().audienceStudyLabel
-                                  ? `${data().audienceStudyLabel} 1P Audience (5 Cohorts)`
-                                  : '1P Audience (5 Cohorts)'}
-                              </span>
-                              <span class={`mono ${styles.audMeta}`}>
-                                BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
-                                <Show when={aud().quantCqr80}>
-                                  {(ci) => (
-                                    <>
-                                      {' '}
-                                      · 80% [{ci()[0].toFixed(2)}, {ci()[1].toFixed(2)}]
-                                    </>
+                        {(aud) => {
+                          const hasSharedBoxCohorts = createMemo(() =>
+                            SOLO_SHARED_BOX_COHORTS.some(
+                              (c) => aud().byCohort[c.key] !== undefined,
+                            ),
+                          );
+                          const hasLegacyCohorts = createMemo(() =>
+                            SOLO_COHORT_ORDER.some((c) => aud().byCohort[c.key] !== undefined),
+                          );
+                          return (
+                            <div class={styles.subBlock}>
+                              <div class={styles.chartHead}>
+                                <span class="eyebrow">
+                                  {hasSharedBoxCohorts()
+                                    ? `${data().audienceStudyLabel ?? 'SoloCQR v2'} · Shared-Box Cohorts`
+                                    : hasLegacyCohorts()
+                                      ? `${data().audienceStudyLabel ?? '1P'} Audience (5 Cohorts)`
+                                      : `${data().audienceStudyLabel ?? 'SoloCQR v2'} · Quant Forecast`}
+                                </span>
+                                <span class={`mono ${styles.audMeta}`}>
+                                  BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
+                                  <Show when={aud().quantCqr80}>
+                                    {(ci) => (
+                                      <>
+                                        {' '}
+                                        [{ci()[0].toFixed(2)}, {ci()[1].toFixed(2)}]
+                                      </>
+                                    )}
+                                  </Show>
+                                  <Show when={aud().wave2}>
+                                    {(w2) => (
+                                      <>
+                                        {' → Wave 2 '}
+                                        <strong class="delta-pos">
+                                          {w2().unifiedSoloBgg.toFixed(2)}
+                                        </strong>{' '}
+                                        <span class="delta-pos">
+                                          ({signed2(w2().structuralLiftBgg)})
+                                        </span>
+                                      </>
+                                    )}
+                                  </Show>
+                                </span>
+                              </div>
+
+                              <Show when={hasSharedBoxCohorts()}>
+                                <div class={styles.cohortLegend}>
+                                  <span class={styles.legendItem}>
+                                    <i class={styles.legendBaseBar} /> Baseline
+                                  </span>
+                                  <Show when={aud().wave2}>
+                                    <span class={styles.legendItem}>
+                                      <i class={styles.legendW2Bar} /> Wave 2 Enhanced
+                                    </span>
+                                  </Show>
+                                </div>
+                                <div class={styles.cohortList}>
+                                  <For each={SOLO_SHARED_BOX_COHORTS} keyed={(c) => c.key}>
+                                    {(cohort) => {
+                                      const baseScore = () => aud().byCohort[cohort().key];
+                                      const w2Score = () =>
+                                        aud().wave2?.byCohortD1To5[cohort().key] ?? null;
+                                      return (
+                                        <Show when={baseScore()}>
+                                          {(sc) => {
+                                            const basePct = () =>
+                                              Math.max(
+                                                4,
+                                                Math.min(100, (sc().score1To5 / 5) * 100),
+                                              );
+                                            const w2Pct = () => {
+                                              const w = w2Score();
+                                              return w !== null
+                                                ? Math.max(4, Math.min(100, (w / 5) * 100))
+                                                : null;
+                                            };
+                                            return (
+                                              <div
+                                                class={styles.cohortRowDual}
+                                                title={`${cohort().label} (${cohort().sharePct}% solo share)`}
+                                              >
+                                                <span class={styles.cohortLabel}>
+                                                  {cohort().label}{' '}
+                                                  <span class={styles.cohortShare}>
+                                                    {Math.round(cohort().sharePct)}%
+                                                  </span>
+                                                </span>
+                                                <div class={styles.cohortTrack}>
+                                                  <Show when={w2Pct() !== null}>
+                                                    <span
+                                                      class={styles.cohortFillW2}
+                                                      style={{ width: `${w2Pct()!}%` }}
+                                                    />
+                                                  </Show>
+                                                  <span
+                                                    class={styles.cohortFill}
+                                                    style={{ width: `${basePct()}%` }}
+                                                  />
+                                                </div>
+                                                <span class={`mono ${styles.cohortScoreDual}`}>
+                                                  {sc().score1To5.toFixed(2)}
+                                                  <Show when={w2Score() !== null}>
+                                                    {' → '}
+                                                    <strong class="delta-pos">
+                                                      {w2Score()!.toFixed(2)}
+                                                    </strong>
+                                                  </Show>
+                                                </span>
+                                              </div>
+                                            );
+                                          }}
+                                        </Show>
+                                      );
+                                    }}
+                                  </For>
+                                </div>
+                              </Show>
+
+                              <Show when={!hasSharedBoxCohorts() && hasLegacyCohorts()}>
+                                <div class={styles.cohortList}>
+                                  <For each={SOLO_COHORT_ORDER} keyed={(c) => c.key}>
+                                    {(cohort) => {
+                                      const score = () => aud().byCohort[cohort().key];
+                                      return (
+                                        <Show when={score()}>
+                                          {(sc) => {
+                                            const widthPct = () =>
+                                              Math.max(
+                                                4,
+                                                Math.min(100, (sc().score1To5 / 5) * 100),
+                                              );
+                                            return (
+                                              <div class={styles.cohortRow}>
+                                                <span class={styles.cohortLabel}>
+                                                  {cohort().label}
+                                                </span>
+                                                <div class={styles.cohortTrack}>
+                                                  <span
+                                                    class={styles.cohortFill}
+                                                    style={{ width: `${widthPct()}%` }}
+                                                  />
+                                                </div>
+                                                <span class={`mono ${styles.cohortScore}`}>
+                                                  <strong>{sc().score1To5.toFixed(2)}</strong>/5 ·{' '}
+                                                  {Math.round(sc().actionApp)}%
+                                                </span>
+                                              </div>
+                                            );
+                                          }}
+                                        </Show>
+                                      );
+                                    }}
+                                  </For>
+                                </div>
+                              </Show>
+
+                              <Show when={!hasSharedBoxCohorts() && !hasLegacyCohorts()}>
+                                <DefinitionGrid columns={3}>
+                                  <DefinitionItem label="1P Rec+">
+                                    <span class="mono">
+                                      {Math.round(aud().unified1PApprovalPct)}%
+                                    </span>
+                                  </DefinitionItem>
+                                  <DefinitionItem label="1P Best">
+                                    <span class="mono">
+                                      {Math.round(aud().pollBestPct ?? aud().topChoiceSharePct)}%
+                                    </span>
+                                  </DefinitionItem>
+                                  <Show
+                                    when={
+                                      aud().mechDeltaBgg !== null &&
+                                      aud().mechDeltaBgg !== undefined
+                                    }
+                                  >
+                                    <DefinitionItem label="Mech Health Δ">
+                                      <span
+                                        class={`mono ${aud().mechDeltaBgg! >= 0 ? 'delta-pos' : 'delta-neg'}`}
+                                      >
+                                        {signed2(aud().mechDeltaBgg!)}
+                                      </span>
+                                    </DefinitionItem>
+                                  </Show>
+                                </DefinitionGrid>
+                                <Show when={selectedArchetypeFinalistId()}>
+                                  {(finId) => (
+                                    <div>
+                                      <Button onClick={() => selectConfig(finId())}>
+                                        Inspect archetype finalist &amp; Wave 2 lift
+                                      </Button>
+                                    </div>
                                   )}
                                 </Show>
-                                {' · '}
-                                {Math.round(aud().topChoiceSharePct)}% #1 pick
-                              </span>
+                              </Show>
                             </div>
-                            <div class={styles.cohortList}>
-                              <For each={SOLO_COHORT_ORDER} keyed={(c) => c.key}>
-                                {(cohort) => {
-                                  const score = () => aud().byCohort[cohort().key];
-                                  return (
-                                    <Show when={score()}>
-                                      {(sc) => {
-                                        const widthPct = () =>
-                                          Math.max(4, Math.min(100, (sc().score1To5 / 5) * 100));
-                                        return (
-                                          <div class={styles.cohortRow}>
-                                            <span class={styles.cohortLabel}>{cohort().label}</span>
-                                            <div class={styles.cohortTrack}>
-                                              <span
-                                                class={styles.cohortFill}
-                                                style={{ width: `${widthPct()}%` }}
-                                              />
-                                            </div>
-                                            <span class={`mono ${styles.cohortScore}`}>
-                                              <strong>{sc().score1To5.toFixed(2)}</strong>/5 ·{' '}
-                                              {Math.round(sc().actionApp)}%
-                                            </span>
-                                          </div>
-                                        );
-                                      }}
-                                    </Show>
-                                  );
-                                }}
-                              </For>
-                            </div>
-                          </div>
-                        )}
+                          );
+                        }}
                       </Show>
                     </div>
                   </Show>
@@ -833,8 +1009,112 @@ export default function SoloPage() {
                 </PlateBody>
               </Plate>
 
+              <Show when={data().audienceCalibration}>
+                {(cal) => (
+                  <Plate aria-label="SoloCQR v2 Baseline versus Wave 2">
+                    <PlateHeader
+                      number="#03"
+                      title="SoloCQR v2 · Baseline vs. Wave 2"
+                      controls={
+                        <Cluster gap="xs">
+                          <Badge
+                            title={`Nested 10-fold split-conformal coverage across ${cal().sharedBoxValidation.n} shared-box games`}
+                          >
+                            80% Cov {pct1(cal().sharedBoxValidation.coverage80)}
+                          </Badge>
+                          <Badge
+                            title={`Empirical Decision-2 LOOCV MAE across ${cal().benchmarkAnchor.n} BGG solo benchmarks (r=${cal().benchmarkAnchor.pearsonR.toFixed(2)})`}
+                          >
+                            LOOCV MAE {cal().benchmarkAnchor.mae.toFixed(2)}
+                          </Badge>
+                          <Badge
+                            tone={cal().hypeAudit.belowAllFinalists ? 'accent' : 'caution'}
+                            title={`Hype-immunity negative control on strip91: neutral ${cal().hypeAudit.neutralBgg.toFixed(2)} vs hyped ${cal().hypeAudit.hypedBgg.toFixed(2)}`}
+                          >
+                            Hype Δ {signed2(cal().hypeAudit.hypeDeltaBgg)}
+                          </Badge>
+                          <Badge>{cal().pollValidation.simplexViolations} Simplex Err</Badge>
+                        </Cluster>
+                      }
+                    />
+                    <TableScroll>
+                      <DataTable interactive>
+                        <thead>
+                          <tr>
+                            <th>Archetype</th>
+                            <th>Finalist</th>
+                            <th class="num">Base BGG</th>
+                            <th class="num">Base 80% CI</th>
+                            <th class="num" title="Simplex Multinomial 1P Recommended+ share">
+                              1P Rec+
+                            </th>
+                            <th class="num" title="Shared-box C1..C6 avatar approval share">
+                              Avatar Ok
+                            </th>
+                            <th class="num" title="Zero-component Wave-2 enhanced forecast">
+                              Wave-2 BGG
+                            </th>
+                            <th class="num">Wave-2 80% CI</th>
+                            <th class="num" title="Wave-2 shared-box C1..C6 avatar approval share">
+                              Wave-2 Ok
+                            </th>
+                            <th class="num">Lift</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={cal().finalists} keyed={(f) => f.engineLabel}>
+                            {(row) => {
+                              const cfgId = createMemo(
+                                () => configIdByLabel().get(row().engineLabel) ?? null,
+                              );
+                              return (
+                                <tr
+                                  class={cx(cfgId() === sel().configId && 'is-selected')}
+                                  onClick={() => {
+                                    const id = cfgId();
+                                    if (id) selectConfig(id);
+                                  }}
+                                >
+                                  <td>
+                                    <strong>{humanSoloArchetype(row().archetype)}</strong>
+                                  </td>
+                                  <td class="mono">{formatSoloVariantLabel(row().engineLabel)}</td>
+                                  <td class="num">{row().baselineBgg.toFixed(2)}</td>
+                                  <td class="num mono">
+                                    [{row().baselineCi80[0].toFixed(2)},{' '}
+                                    {row().baselineCi80[1].toFixed(2)}]
+                                  </td>
+                                  <td class="num">{Math.round(row().baselineRecPlusPct)}%</td>
+                                  <td class="num">{Math.round(row().baselineAvatarRecPct)}%</td>
+                                  <td class="num">
+                                    <strong>{row().wave2Bgg.toFixed(2)}</strong>
+                                  </td>
+                                  <td class="num mono">
+                                    [{row().wave2Ci80[0].toFixed(2)},{' '}
+                                    {row().wave2Ci80[1].toFixed(2)}]
+                                  </td>
+                                  <td class="num">{Math.round(row().wave2AvatarRecPct)}%</td>
+                                  <td class="num">
+                                    <strong class={row().liftBgg >= 0 ? 'delta-pos' : 'delta-neg'}>
+                                      {signed2(row().liftBgg)}
+                                    </strong>
+                                  </td>
+                                </tr>
+                              );
+                            }}
+                          </For>
+                        </tbody>
+                      </DataTable>
+                    </TableScroll>
+                  </Plate>
+                )}
+              </Show>
+
               <Plate>
-                <PlateHeader number="#03" title="All Tested Configs" />
+                <PlateHeader
+                  number={data().audienceCalibration ? '#04' : '#03'}
+                  title="All Tested Configs"
+                />
                 <TableScroll>
                   <DataTable interactive>
                     <thead>
