@@ -844,7 +844,8 @@ pub struct SoloRuleCache {
     pub act_film: [f32; SOLO_ACTION_HIDDEN_DIM * 2],
 }
 
-/// Reusable scratch workspace for `SoloFastNet` evaluations (avoids zeroing ~272 KB on stack per call).
+/// Reusable heap-backed scratch workspace for `SoloFastNet` evaluations (~7 KB stack footprint so
+/// macOS 512 KB worker threads and `wasm32` 1 MB stacks can NEVER overflow!).
 #[derive(Clone, Debug)]
 pub struct SoloFastWorkspace {
     ha: [f32; SOLO_HIDDEN_DIM],
@@ -853,13 +854,13 @@ pub struct SoloFastWorkspace {
     s2: [f32; SOLO_HIDDEN_DIM],
     vh: [f32; SOLO_ACTION_HIDDEN_DIM],
     s_proj: [f32; SOLO_ACTION_HIDDEN_DIM],
-    tokens: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-    ln_tokens: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-    qkv_buf: [[f32; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS],
-    attn_concat: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-    attn_proj: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-    ffn_h: [[f32; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-    score_h: [[f32; 64]; MAX_CANDIDATE_ACTIONS],
+    tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    ln_tokens: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    qkv_buf: Box<[[f32; SOLO_ACTION_HIDDEN_DIM * 3]]>,
+    attn_concat: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
+    score_h: Box<[[f32; 64]]>,
     scores: [f32; MAX_CANDIDATE_ACTIONS],
 }
 
@@ -878,13 +879,15 @@ impl SoloFastWorkspace {
             s2: [0.0; SOLO_HIDDEN_DIM],
             vh: [0.0; SOLO_ACTION_HIDDEN_DIM],
             s_proj: [0.0; SOLO_ACTION_HIDDEN_DIM],
-            tokens: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-            ln_tokens: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-            qkv_buf: [[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS],
-            attn_concat: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-            attn_proj: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-            ffn_h: [[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS],
-            score_h: [[0.0; 64]; MAX_CANDIDATE_ACTIONS],
+            tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            ln_tokens: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            qkv_buf: vec![[0.0; SOLO_ACTION_HIDDEN_DIM * 3]; MAX_CANDIDATE_ACTIONS]
+                .into_boxed_slice(),
+            attn_concat: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS]
+                .into_boxed_slice(),
+            attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            score_h: vec![[0.0; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             scores: [0.0; MAX_CANDIDATE_ACTIONS],
         }
     }

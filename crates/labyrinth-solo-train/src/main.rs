@@ -320,6 +320,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             if let Some(parent) = out.parent() {
@@ -350,6 +351,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             run_diagnose(&model, shard_dir.as_deref(), max_round, games, az_sims)?;
@@ -394,6 +396,7 @@ async fn main() -> Result<()> {
         } => {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.max(1))
+                .stack_size(8 * 1024 * 1024)
                 .build_global()
                 .context("configure rayon thread pool")?;
             let mut cfg = trainer::SoloTrainConfig {
@@ -453,6 +456,7 @@ async fn run_sweep(
 ) -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
+        .stack_size(8 * 1024 * 1024)
         .build_global()
         .context("configure rayon thread pool")?;
 
@@ -733,6 +737,7 @@ async fn run_eval_nn(
 ) -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
+        .stack_size(8 * 1024 * 1024)
         .build_global()
         .context("configure rayon thread pool")?;
 
