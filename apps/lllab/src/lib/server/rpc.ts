@@ -72,9 +72,7 @@ function buildSharedRulesScatterPool(
   const allPassingNonZero = rawEnriched.filter(
     (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
   );
-  const globalFrontierKeys = new Set(
-    computeParetoFrontier(allPassingNonZero, 'cqrBgg').map((r) => r.key),
-  );
+  const globalFrontierKeys = new Set(computeParetoFrontier(allPassingNonZero).map((r) => r.key));
   const records = rawEnriched.map((r) =>
     r.jointParetoStd === globalFrontierKeys.has(r.key)
       ? r
@@ -83,7 +81,7 @@ function buildSharedRulesScatterPool(
   const passingRecords = records.filter(
     (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
   );
-  const frontier = computeParetoFrontier(passingRecords, 'cqrBgg');
+  const frontier = computeParetoFrontier(passingRecords);
   const index = buildLandscapeIndex(records);
   const peaks = findEbPeaks(records, index, 10);
 
@@ -106,27 +104,20 @@ function buildSharedRulesScatterPool(
         (b.audience.cqrBgg ?? b.audience.coalition) - (a.audience.cqrBgg ?? a.audience.coalition),
     )
     .slice(0, 15);
-  const topBreakout = records
-    .filter((r) => r.coherent && r.okAll)
-    .toSorted((a, b) => (b.audience.probBgg750 ?? 0) - (a.audience.probBgg750 ?? 0))
-    .slice(0, 15);
   const topJoint =
     records
       .filter((r) => r.coherent && r.okAll)
       .toSorted((a, b) => jointScoreValue(b) - jointScoreValue(a))[0] ?? null;
 
-  // Pin every 2–6P × CQR (rating + breakout) Pareto frontier across all boards and each individual board.
+  // Pin every 2–6P × BGG Rating Pareto frontier across all boards and each individual board.
   const pinnedKeys = new Set<string>();
-  for (const lens of ['cqrBgg', 'probBgg750'] as const) {
-    for (const r of computeParetoFrontier(passingRecords, lens)) pinnedKeys.add(r.key);
-    for (const boardVal of ['open', 'pm18', 'pm9'] as const) {
-      const bPool = passingRecords.filter((r) => r.axes.board === boardVal);
-      for (const r of computeParetoFrontier(bPool, lens)) pinnedKeys.add(r.key);
-    }
+  for (const r of computeParetoFrontier(passingRecords)) pinnedKeys.add(r.key);
+  for (const boardVal of ['open', 'pm18', 'pm9'] as const) {
+    const bPool = passingRecords.filter((r) => r.axes.board === boardVal);
+    for (const r of computeParetoFrontier(bPool)) pinnedKeys.add(r.key);
   }
   for (const p of peaks) pinnedKeys.add(p.record.key);
   for (const b of topBgg) pinnedKeys.add(b.key);
-  for (const b of topBreakout) pinnedKeys.add(b.key);
   if (topJoint) pinnedKeys.add(topJoint.key);
   if (joint.dataset.bayesianRun?.topConfigKey) {
     pinnedKeys.add(joint.dataset.bayesianRun.topConfigKey);
@@ -346,7 +337,7 @@ export async function fetchOverviewData() {
     const passingEligible = records.filter(
       (r) => r.coherent && r.okAll && !isZeroTensionHazard(r.axes.hazards),
     );
-    const frontier = computeParetoFrontier(passingEligible, 'cqrBgg');
+    const frontier = computeParetoFrontier(passingEligible);
     const topJoint =
       records
         .filter((r) => r.coherent && r.okAll)

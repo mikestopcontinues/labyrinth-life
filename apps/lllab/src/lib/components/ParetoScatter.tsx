@@ -2,12 +2,11 @@ import { createMemo, Show } from 'solid-js';
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import {
   aiMetricValue,
-  AUDIENCE_LENSES,
-  audienceLensValue,
+  bggRatingValue,
   classifyConfidence,
   classifyEligibility,
+  computeFrontierViewport,
   jointScoreValue,
-  type AudienceLensKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
 import { formatRulesetLines, isZeroTensionHazard } from '~/lib/domain/ruleset';
@@ -23,53 +22,39 @@ export interface ParetoScatterProps {
   selectedKey: string;
   baselineKey: string | null;
   filter: EligibilityFilter;
-  audienceLens?: AudienceLensKey;
   height?: string;
   onSelect: (key: string) => void;
 }
 
 export function ParetoScatter(props: ParetoScatterProps) {
-  const audienceLens = () => props.audienceLens ?? 'cqrBgg';
-
-  const lensMeta = createMemo(
-    () => AUDIENCE_LENSES.find((l) => l.key === audienceLens()) ?? AUDIENCE_LENSES[0]!,
-  );
-
   const option = createMemo<EChartsCoreOption>(() => {
     const records = props.records;
     const frontier = props.frontier;
     const selectedKey = props.selectedKey;
     const baselineKey = props.baselineKey;
-    const lens = audienceLens();
 
     const frontierMap = new Map(frontier.map((r, i) => [r.key, i + 1]));
-    const yVal = (r: JointRecord) => audienceLensValue(r, lens);
 
     const eligibleDots: {
       value: [number, number, string, number];
       itemStyle: { opacity: number };
     }[] = [];
     const ghostDots: { value: [number, number, string, string] }[] = [];
+    let selectedRec: JointRecord | null = null;
+    let baselineRec: JointRecord | null = null;
     let selectedPt: { value: [number, number, string, number] } | null = null;
     let baselinePt: { value: [number, number, string, number] } | null = null;
 
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-
     for (const r of records) {
       const x = aiMetricValue(r);
-      const y = yVal(r);
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      const y = bggRatingValue(r);
 
       if (r.key === selectedKey) {
+        selectedRec = r;
         selectedPt = { value: [x, y, r.key, r.ai.avgN] };
       }
       if (baselineKey && r.key === baselineKey) {
+        baselineRec = r;
         baselinePt = { value: [x, y, r.key, r.ai.avgN] };
       }
 
@@ -77,10 +62,17 @@ export function ParetoScatter(props: ParetoScatterProps) {
       if (elig.excluded) {
         ghostDots.push({ value: [x, y, r.key, elig.reasons.join('; ')] });
       } else {
-        const opacity = r.ai.avgN >= 120 ? 0.38 : r.ai.avgN >= 36 ? 0.25 : 0.14;
+        const opacity = r.ai.avgN >= 120 ? 0.5 : r.ai.avgN >= 36 ? 0.36 : 0.22;
         eligibleDots.push({ value: [x, y, r.key, r.ai.avgN], itemStyle: { opacity } });
       }
     }
+
+    const viewport = computeFrontierViewport({
+      frontier,
+      fallbackRecords: records,
+      selected: selectedRec,
+      baseline: baselineRec,
+    });
 
     const byKey = new Map(records.map((r) => [r.key, r]));
     const frontierPts = frontier.map((r, i) => {
@@ -98,7 +90,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       if (i > 0) {
         const prev = frontier[i - 1]!;
         const dx = Math.abs(aiMetricValue(r) - aiMetricValue(prev));
-        const dy = Math.abs(yVal(r) - yVal(prev));
+        const dy = Math.abs(bggRatingValue(r) - bggRatingValue(prev));
         if (dx < 0.8 && dy < 0.08) {
           const picked = angleOrder[(i + 2) % angleOrder.length];
           offset = picked ? [picked[0], picked[1]] : [14, -10];
@@ -108,7 +100,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
       }
       const isLowConf = classifyConfidence(r) !== 'confident';
       return {
-        value: [aiMetricValue(r), yVal(r), r.key, i + 1],
+        value: [aiMetricValue(r), bggRatingValue(r), r.key, i + 1],
         name: String(i + 1),
         symbolSize: isSel ? 17 : 12,
         itemStyle: isSel
@@ -154,31 +146,21 @@ export function ParetoScatter(props: ParetoScatterProps) {
     for (let i = 0; i < frontier.length; i++) {
       const cur = frontier[i]!;
       const cx = aiMetricValue(cur);
-      const cy = yVal(cur);
+      const cy = bggRatingValue(cur);
       if (i > 0) {
         const prev = frontier[i - 1]!;
-        stepCoords.push([cx, yVal(prev)]);
+        stepCoords.push([cx, bggRatingValue(prev)]);
       }
       stepCoords.push([cx, cy]);
     }
 
-    const padX = Math.max(1.2, (maxX - minX) * 0.04);
-    const xLo = Math.max(40, Math.floor((minX - padX) / 2) * 2);
-    const xHi = Math.min(94, Math.ceil((maxX + padX) / 2) * 2);
-    const padY = Math.max(0.06, (maxY - minY) * 0.08);
-    const yLo =
-      lens === 'probBgg750'
-        ? Math.max(0, Math.floor((minY - padY) / 5) * 5)
-        : Math.floor((minY - padY) * 5) / 5;
-    const yHi =
-      lens === 'probBgg750'
-        ? Math.min(100, Math.ceil((maxY + padY) / 5) * 5)
-        : Math.ceil((maxY + padY) * 5) / 5;
+    const { xLo, xHi, xStep, yLo, yHi, yStep } = viewport;
+    const yDecimals = yStep < 0.1 ? 2 : 1;
 
     return {
       animation: false,
       backgroundColor: 'transparent',
-      grid: { left: 54, right: 26, top: 24, bottom: 48 },
+      grid: { left: 56, right: 26, top: 24, bottom: 48 },
       tooltip: {
         trigger: 'item',
         confine: true,
@@ -216,7 +198,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           const turnLine = lines.turn.map((t) => t.text).join(' · ');
           const hzLine = lines.hazardsVoid.map((t) => t.text).join(' · ');
           const powLine = lines.powersEndgame.map((t) => t.text).join(' · ');
-          const cqrBgg = rec.audience.cqrBgg ?? rec.audience.coalition;
+          const cqrBgg = bggRatingValue(rec);
           return [
             `<div style="max-width:320px;white-space:normal;font-family:Avenir,sans-serif;margin-bottom:5px;line-height:1.35;">`,
             `<div style="font-weight:600;color:#1a1e1d;">${turnLine}</div>`,
@@ -227,8 +209,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
               ? `Targets (2P–6P) <b>${formatTargetVector(tOpt.optimal)}</b>${tOpt.atBounds.some(Boolean) ? ' <span style="color:#7a4c00;">· bound hit</span>' : ''}`
               : '',
             `AI (2–6P) <b>${aiMetricValue(rec).toFixed(2)}</b> · Combined <b>${jointScoreValue(rec).toFixed(2)}</b> · ${lowConf ? '<span style="color:#e02424;font-weight:700;">◌</span> ' : ''}${rec.ai.avgN} games`,
-            rec.audience.cqr80 !== undefined && rec.audience.probBgg750 !== undefined
-              ? `BGG <b>${cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}] · <b>${(rec.audience.probBgg750 * 100).toFixed(0)}%</b> ≥7.50`
+            rec.audience.cqr80 !== undefined
+              ? `BGG <b>${cqrBgg.toFixed(3)}</b> · 80% [${rec.audience.cqr80[0].toFixed(2)}, ${rec.audience.cqr80[1].toFixed(2)}]`
               : `BGG <b>${cqrBgg.toFixed(3)}</b>`,
             `Setbacks ${rec.ai.lossPct.toFixed(1)}% · Teach ${rec.audience.teachMin.toFixed(1)}m`,
             flags.length > 0 ? `<span style="color:#7a4c00;">${flags.join(' · ')}</span>` : '',
@@ -244,7 +226,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
         nameGap: 30,
         min: xLo,
         max: xHi,
-        interval: xHi - xLo > 14 ? 4 : 2,
+        interval: xStep,
         nameTextStyle: {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
@@ -261,12 +243,12 @@ export function ParetoScatter(props: ParetoScatterProps) {
       },
       yAxis: {
         type: 'value',
-        name: lensMeta().axisLabel,
+        name: 'BGG Rating',
         nameLocation: 'end',
         nameGap: 10,
         min: yLo,
         max: yHi,
-        interval: lens === 'probBgg750' ? 10 : 0.2,
+        interval: yStep,
         nameTextStyle: {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
@@ -279,15 +261,15 @@ export function ParetoScatter(props: ParetoScatterProps) {
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           fontSize: 10.5,
           color: '#5a605e',
-          formatter: (val: number) =>
-            lens === 'probBgg750' ? `${val.toFixed(0)}%` : val.toFixed(1),
+          formatter: (val: number) => val.toFixed(yDecimals),
         },
       },
       series: [
         {
           name: 'Excluded',
           type: 'scatter',
-          symbolSize: 4,
+          clip: true,
+          symbolSize: 5,
           data: ghostDots,
           itemStyle: {
             color: 'transparent',
@@ -299,7 +281,8 @@ export function ParetoScatter(props: ParetoScatterProps) {
         {
           name: 'Eligible',
           type: 'scatter',
-          symbolSize: 5,
+          clip: true,
+          symbolSize: 6,
           data: eligibleDots,
           itemStyle: { color: '#6b7370' },
           z: 2,
@@ -307,15 +290,17 @@ export function ParetoScatter(props: ParetoScatterProps) {
         {
           name: 'Frontier step',
           type: 'line',
+          clip: true,
           data: stepCoords,
           symbol: 'none',
           silent: true,
-          lineStyle: { color: '#1a1e1d', width: 1.5 },
+          lineStyle: { color: '#1a1e1d', width: 1.8 },
           z: 4,
         },
         {
           name: 'Top trade-offs',
           type: 'scatter',
+          clip: true,
           data: frontierPts,
           emphasis: { scale: 1.3 },
           z: 6,
@@ -325,6 +310,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
               {
                 name: 'Baseline',
                 type: 'scatter',
+                clip: true,
                 symbol: 'diamond',
                 symbolSize: 13,
                 data: [baselinePt],
@@ -342,6 +328,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
               {
                 name: 'Selected',
                 type: 'scatter',
+                clip: true,
                 symbolSize: 14,
                 data: [selectedPt],
                 itemStyle: {

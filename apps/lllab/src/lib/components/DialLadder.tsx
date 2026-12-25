@@ -51,14 +51,7 @@ export function DialLadder(props: DialLadderProps) {
   });
 
   const extent = createMemo(() => {
-    let maxAbs =
-      props.metric === 'cqrBgg'
-        ? 0.06
-        : props.metric === 'probBgg750'
-          ? 4.0
-          : props.metric === 'teachMin'
-            ? 0.6
-            : 1.8;
+    let maxAbs = props.metric === 'cqrBgg' ? 0.06 : props.metric === 'teachMin' ? 0.6 : 1.8;
     for (const row of visibleRows()) {
       for (const v of row.values) {
         if (v.delta === null) continue;
@@ -130,8 +123,6 @@ export function DialLadder(props: DialLadderProps) {
                       return be.dEb5;
                     case 'cqrBgg':
                       return be.dCqrBgg;
-                    case 'probBgg750':
-                      return be.dProbBgg750;
                     case 'lossPct':
                       return be.dLoss;
                     case 'teachMin':

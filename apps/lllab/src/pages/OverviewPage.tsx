@@ -303,14 +303,9 @@ export default function OverviewPage() {
                       label="BGG Rating (CQR)"
                       value={(rec().audience.cqrBgg ?? rec().audience.coalition).toFixed(2)}
                       note={
-                        <>
-                          {rec().audience.cqr80
-                            ? `80% CI [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
-                            : 'CQR forecast'}
-                          {rec().audience.probBgg750 !== undefined
-                            ? ` · ${(rec().audience.probBgg750! * 100).toFixed(0)}% ≥7.5`
-                            : ''}
-                        </>
+                        rec().audience.cqr80
+                          ? `80% CI [${rec().audience.cqr80![0].toFixed(2)}, ${rec().audience.cqr80![1].toFixed(2)}]`
+                          : 'CQR forecast'
                       }
                     />
                     <MetricTile

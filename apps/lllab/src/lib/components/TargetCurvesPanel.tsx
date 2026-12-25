@@ -1,5 +1,5 @@
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { formatSigned } from '~/lib/domain/landscape';
 import type { JointConfigDetail, JointRecord, TargetCurvePoint } from '~/lib/domain/schemas';
@@ -33,9 +33,6 @@ export interface TargetCurvesPanelProps {
   plateNumber?: string;
 }
 
-type CurveMetricKey = 'confidence' | 'jointP' | 'pm' | 'turns' | 'sdPct';
-type BellLayoutMode = 'overlaid' | 'ridgeline';
-
 const PLAYERS = [2, 3, 4, 5, 6] as const;
 
 const CURVE_COLORS: Record<number, string> = {
@@ -46,42 +43,7 @@ const CURVE_COLORS: Record<number, string> = {
   6: '#20262a',
 };
 
-const METRIC_OPTIONS: readonly {
-  readonly key: CurveMetricKey;
-  readonly label: string;
-  readonly axisLabel: string;
-}[] = [
-  { key: 'confidence', label: 'Confidence', axisLabel: 'Confidence (%)' },
-  { key: 'jointP', label: 'Combined', axisLabel: 'Combined' },
-  { key: 'pm', label: 'AI', axisLabel: 'AI Score' },
-  { key: 'turns', label: 'Turns', axisLabel: 'Turns' },
-  { key: 'sdPct', label: 'Tiebreak', axisLabel: 'Tiebreak (%)' },
-];
-
-function readCurveMetric(
-  pt: TargetCurvePoint,
-  metric: Exclude<CurveMetricKey, 'confidence'>,
-): number {
-  switch (metric) {
-    case 'jointP':
-      return pt.jointP;
-    case 'pm':
-      return pt.pm;
-    case 'turns':
-      return pt.turns;
-    case 'sdPct':
-      return pt.sdPct;
-    default: {
-      const exhaustive: never = metric;
-      return exhaustive;
-    }
-  }
-}
-
 export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
-  const [metric, setMetric] = createSignal<CurveMetricKey>('confidence');
-  const [bellLayout, setBellLayout] = createSignal<BellLayoutMode>('overlaid');
-
   // Keep the previous target curves mounted while a newly selected config's curves load
   // so ECharts is never torn down and page height never collapses mid-click.
   const displayDetail = createMemo<JointConfigDetail | null>((prev) => {
@@ -254,14 +216,7 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     if (nextPt) props.onChangeTarget(p, nextPt.target);
   }
 
-  const metricMeta = createMemo(
-    () => METRIC_OPTIONS.find((m) => m.key === metric()) ?? METRIC_OPTIONS[0]!,
-  );
-
   const chartOption = createMemo<EChartsCoreOption>(() => {
-    const mKey = metric();
-    const meta = metricMeta();
-    const map = byPlayer();
     const inspected = inspectedTargetByPlayer();
     const optPts = optPointByPlayer();
     const postMap = posteriors();
@@ -282,194 +237,68 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       pointLookup.set(`${pt.players}:${pt.target}`, pt);
     }
 
-    if (mKey === 'confidence') {
-      const isRidgeline = bellLayout() === 'ridgeline';
-      let globalPeak = 10;
-      for (const post of postMap.values()) {
-        if (post.maxDensityPct > globalPeak) globalPeak = post.maxDensityPct;
-      }
-      const laneStep = isRidgeline ? Math.max(18, Math.ceil((globalPeak * 0.78) / 5) * 5) : 0;
+    let globalPeak = 10;
+    for (const post of postMap.values()) {
+      if (post.maxDensityPct > globalPeak) globalPeak = post.maxDensityPct;
+    }
 
-      const bellSeries = PLAYERS.map((p, idx) => {
-        const post = postMap.get(p);
-        const color = CURVE_COLORS[p] ?? '#333';
-        const baselineY = isRidgeline ? (4 - idx) * laneStep : 0;
-        const curT = inspected.get(p);
-        const optT = optPts.get(p)?.target;
-        const isOverridden = curT !== undefined && optT !== undefined && curT !== optT;
+    const bellSeries = PLAYERS.map((p) => {
+      const post = postMap.get(p);
+      const color = CURVE_COLORS[p] ?? '#333';
+      const curT = inspected.get(p);
+      const optT = optPts.get(p)?.target;
+      const isOverridden = curT !== undefined && optT !== undefined && curT !== optT;
 
-        const curvePoints = (post?.bellCurve ?? []).map((bp) => {
-          const nearestInt = Math.round(bp.target);
-          const isExactInt = Math.abs(bp.target - nearestInt) < 1e-6;
-          const isMode = isExactInt && nearestInt === post?.modeTarget;
-          const isSel = isExactInt && isOverridden && nearestInt === curT;
-          return {
-            value: [bp.target, baselineY + bp.densityPct, p, nearestInt, bp.densityPct],
-            symbol: isSel ? 'diamond' : 'circle',
-            symbolSize: isSel ? 10 : isMode ? 8 : 0,
-            itemStyle: {
-              color: isSel ? '#ffffff' : color,
-              borderColor: isSel ? '#8a4f1f' : '#ffffff',
-              borderWidth: isSel ? 2.2 : 1.5,
-            },
-            label: isMode
-              ? {
-                  show: true,
-                  position: 'top',
-                  distance: 5,
-                  formatter: `${p}P: ${nearestInt}`,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  color,
-                }
-              : undefined,
-          };
-        });
-
+      const curvePoints = (post?.bellCurve ?? []).map((bp) => {
+        const nearestInt = Math.round(bp.target);
+        const isExactInt = Math.abs(bp.target - nearestInt) < 1e-6;
+        const isMode = isExactInt && nearestInt === post?.modeTarget;
+        const isSel = isExactInt && isOverridden && nearestInt === curT;
         return {
-          name: `${p}P`,
-          type: 'line',
-          smooth: 0.25,
-          showSymbol: true,
-          symbolSize: 0,
-          lineStyle: { color, width: 2.2 },
-          itemStyle: { color },
-          areaStyle: {
-            color,
-            opacity: isRidgeline ? 0.22 : 0.14,
-            origin: isRidgeline ? baselineY : 'auto',
+          value: [bp.target, bp.densityPct, p, nearestInt, bp.densityPct],
+          symbol: isSel ? 'diamond' : 'circle',
+          symbolSize: isSel ? 10 : isMode ? 8 : 0,
+          itemStyle: {
+            color: isSel ? '#ffffff' : color,
+            borderColor: isSel ? '#8a4f1f' : '#ffffff',
+            borderWidth: isSel ? 2.2 : 1.5,
           },
-          emphasis: { focus: 'series' },
-          data: curvePoints,
+          label: isMode
+            ? {
+                show: true,
+                position: 'top',
+                distance: 5,
+                formatter: `${p}P: ${nearestInt}`,
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: 10,
+                fontWeight: 600,
+                color,
+              }
+            : undefined,
         };
       });
 
       return {
-        animation: false,
-        grid: { left: isRidgeline ? 44 : 52, right: 24, top: 24, bottom: 38 },
-        tooltip: {
-          trigger: 'item',
-          backgroundColor: '#ffffff',
-          borderColor: '#d0d5d8',
-          borderWidth: 1,
-          textStyle: { color: '#141a1d', fontSize: 12 },
-          formatter: (params: unknown) => {
-            if (typeof params !== 'object' || params === null || !('data' in params)) return '';
-            const rawData = params.data;
-            if (typeof rawData !== 'object' || rawData === null || !('value' in rawData)) {
-              return '';
-            }
-            const d = rawData.value;
-            if (!Array.isArray(d) || d.length < 4) return '';
-            const p = Number(d[2]);
-            const t = Number(d[3]);
-            const post = postMap.get(p);
-            const pt = pointLookup.get(`${p}:${t}`);
-            if (!post) return '';
-            const probPct = ((post.probByTarget.get(t) ?? 0) * 100).toFixed(1);
-            const within1Pct = (post.withinOneProb * 100).toFixed(0);
-            const badge = t === post.modeTarget ? ' · <strong>Peak T*</strong>' : '';
-            const extra = pt
-              ? `<div>Joint <strong>${pt.jointP.toFixed(2)}</strong> · AI ${pt.pm.toFixed(1)} ±${pt.se.toFixed(1)} · ${pt.turns.toFixed(1)} turns</div><div style="color:#555;margin-top:2px">${pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction'}</div>`
-              : '';
-            return [
-              `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${t} pts${badge}</div>`,
-              `<div>Optimal probability: <strong>${probPct}%</strong> <span style="color:#555">(${within1Pct}% within ±1 pt of ${post.modeTarget})</span></div>`,
-              `<div>90% credible range: <strong>${post.ci90[0]}–${post.ci90[1]} pts</strong> (mean ${post.meanTarget.toFixed(1)}, SD ${post.sdTarget.toFixed(1)})</div>`,
-              extra,
-            ].join('');
-          },
-        },
-        xAxis: {
-          type: 'value',
-          name: 'Points',
-          nameLocation: 'middle',
-          nameGap: 24,
-          min: minT,
-          max: maxT,
-          minInterval: 1,
-          axisLine: { lineStyle: { color: '#cbd2d6' } },
-          splitLine: { lineStyle: { color: '#eef1f2' } },
-          axisLabel: { color: '#556066', fontSize: 11 },
-        },
-        yAxis: isRidgeline
-          ? {
-              type: 'value',
-              min: 0,
-              max: 4 * laneStep + globalPeak * 1.15,
-              interval: laneStep,
-              axisLine: { show: false },
-              axisTick: { show: false },
-              splitLine: { lineStyle: { color: '#e2e6e8' } },
-              axisLabel: {
-                color: '#20262a',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontSize: 11,
-                fontWeight: 600,
-                formatter: (val: number) => {
-                  const laneIdx = Math.round(val / laneStep);
-                  const p = 6 - laneIdx;
-                  return p >= 2 && p <= 6 && Math.abs(val - laneIdx * laneStep) < 0.5
-                    ? `${p}P`
-                    : '';
-                },
-              },
-            }
-          : {
-              type: 'value',
-              name: meta.axisLabel,
-              nameTextStyle: { color: '#556066', fontSize: 11, align: 'left' },
-              min: 0,
-              max: Math.ceil((globalPeak * 1.18) / 5) * 5,
-              axisLine: { show: false },
-              splitLine: { lineStyle: { color: '#eef1f2' } },
-              axisLabel: {
-                color: '#556066',
-                fontSize: 11,
-                formatter: (val: number) => `${Math.round(val)}%`,
-              },
-            },
-        series: bellSeries,
-      };
-    }
-
-    const series = PLAYERS.map((p) => {
-      const pts = map.get(p) ?? [];
-      const color = CURVE_COLORS[p] ?? '#333';
-      const optT = optPts.get(p)?.target;
-      const curT = inspected.get(p);
-      const isOverridden = curT !== undefined && optT !== undefined && curT !== optT;
-
-      return {
         name: `${p}P`,
         type: 'line',
-        smooth: 0.18,
+        smooth: 0.25,
         showSymbol: true,
-        lineStyle: { color, width: 2 },
+        symbolSize: 0,
+        lineStyle: { color, width: 2.2 },
         itemStyle: { color },
+        areaStyle: {
+          color,
+          opacity: 0.14,
+          origin: 'auto',
+        },
         emphasis: { focus: 'series' },
-        data: pts.map((pt) => {
-          const isOpt = pt.target === optT || pt.isOpt;
-          const isSelected = isOverridden && pt.target === curT;
-          const measured = pt.n > 0;
-          return {
-            value: [pt.target, readCurveMetric(pt, mKey), p, pt.target],
-            symbol: isSelected ? 'diamond' : 'circle',
-            symbolSize: isSelected ? 11 : isOpt ? 10 : measured ? 6 : 4,
-            itemStyle: {
-              color: isSelected ? '#ffffff' : measured || isOpt ? color : '#ffffff',
-              borderColor: isSelected ? '#8a4f1f' : color,
-              borderWidth: isSelected ? 2.5 : isOpt ? 2.5 : 1.5,
-            },
-          };
-        }),
+        data: curvePoints,
       };
     });
 
     return {
       animation: false,
-      grid: { left: 52, right: 24, top: 22, bottom: 38 },
+      grid: { left: 52, right: 24, top: 24, bottom: 38 },
       tooltip: {
         trigger: 'item',
         backgroundColor: '#ffffff',
@@ -479,22 +308,27 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
         formatter: (params: unknown) => {
           if (typeof params !== 'object' || params === null || !('data' in params)) return '';
           const rawData = params.data;
-          if (typeof rawData !== 'object' || rawData === null || !('value' in rawData)) return '';
+          if (typeof rawData !== 'object' || rawData === null || !('value' in rawData)) {
+            return '';
+          }
           const d = rawData.value;
           if (!Array.isArray(d) || d.length < 4) return '';
           const p = Number(d[2]);
           const t = Number(d[3]);
+          const post = postMap.get(p);
           const pt = pointLookup.get(`${p}:${t}`);
-          if (!pt) return '';
-          const badge = pt.isOpt ? ' · <strong>Optimal T*</strong>' : '';
-          const src = pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction';
-          const p95Bit = pt.p95 !== undefined ? ` · P95 ${Math.round(pt.p95)}` : '';
+          if (!post) return '';
+          const probPct = ((post.probByTarget.get(t) ?? 0) * 100).toFixed(1);
+          const within1Pct = (post.withinOneProb * 100).toFixed(0);
+          const badge = t === post.modeTarget ? ' · <strong>Peak T*</strong>' : '';
+          const extra = pt
+            ? `<div>Joint <strong>${pt.jointP.toFixed(2)}</strong> · AI ${pt.pm.toFixed(1)} ±${pt.se.toFixed(1)} · ${pt.turns.toFixed(1)} turns</div><div style="color:#555;margin-top:2px">${pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction'}</div>`
+            : '';
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${pt.target} pts${badge}</div>`,
-            `<div>Joint Score: <strong>${pt.jointP.toFixed(2)}</strong></div>`,
-            `<div>AI Score: <strong>${pt.pm.toFixed(1)}</strong> ±${pt.se.toFixed(1)} <span style="color:#666">(90% ${pt.ci90Lo.toFixed(1)}–${pt.ci90Hi.toFixed(1)})</span></div>`,
-            `<div>Turns: <strong>${pt.turns.toFixed(1)}</strong>${p95Bit} · Tiebreak: ${pt.sdPct.toFixed(1)}% · Setbacks: ${pt.lossPct.toFixed(1)}%</div>`,
-            `<div style="color:#555;margin-top:3px">Pass odds ${(pt.pOk * 100).toFixed(0)}% · ${src}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${t} pts${badge}</div>`,
+            `<div>Optimal probability: <strong>${probPct}%</strong> <span style="color:#555">(${within1Pct}% within ±1 pt of ${post.modeTarget})</span></div>`,
+            `<div>90% credible range: <strong>${post.ci90[0]}–${post.ci90[1]} pts</strong> (mean ${post.meanTarget.toFixed(1)}, SD ${post.sdTarget.toFixed(1)})</div>`,
+            extra,
           ].join('');
         },
       },
@@ -512,15 +346,19 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
       },
       yAxis: {
         type: 'value',
-        name: meta.axisLabel,
+        name: 'Confidence (%)',
         nameTextStyle: { color: '#556066', fontSize: 11, align: 'left' },
-        scale: mKey !== 'sdPct',
-        min: mKey === 'sdPct' ? 0 : undefined,
+        min: 0,
+        max: Math.ceil((globalPeak * 1.18) / 5) * 5,
         axisLine: { show: false },
         splitLine: { lineStyle: { color: '#eef1f2' } },
-        axisLabel: { color: '#556066', fontSize: 11 },
+        axisLabel: {
+          color: '#556066',
+          fontSize: 11,
+          formatter: (val: number) => `${Math.round(val)}%`,
+        },
       },
-      series,
+      series: bellSeries,
     };
   });
 
@@ -539,23 +377,8 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
 
   return (
     <Show when={curves().length > 0}>
-      <Plate
-        id="tuner-target-curves"
-        aria-label="Per-player-count point target confidence and response curves"
-      >
-        <PlateHeader
-          number={props.plateNumber ?? '#02'}
-          title={metric() === 'confidence' ? 'Point Target Confidence' : 'Point Target Curves'}
-          controls={
-            <For each={METRIC_OPTIONS}>
-              {(opt) => (
-                <Button active={metric() === opt.key} onClick={() => setMetric(opt.key)}>
-                  {opt.label}
-                </Button>
-              )}
-            </For>
-          }
-        />
+      <Plate id="tuner-target-curves" aria-label="Per-player-count point target confidence curves">
+        <PlateHeader number={props.plateNumber ?? '#02'} title="Point Target Confidence" />
 
         <div
           class={cx(styles.body, isCurvesPending() && styles.isPendingBody)}
@@ -649,30 +472,11 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
                   }}
                 </For>
               </div>
-
-              <Show when={metric() === 'confidence'}>
-                <div class={styles.layoutToggle} role="group" aria-label="Bell curve layout">
-                  <button
-                    type="button"
-                    class={cx(styles.layoutBtn, bellLayout() === 'overlaid' && styles.layoutBtnOn)}
-                    onClick={() => setBellLayout('overlaid')}
-                  >
-                    Overlaid
-                  </button>
-                  <button
-                    type="button"
-                    class={cx(styles.layoutBtn, bellLayout() === 'ridgeline' && styles.layoutBtnOn)}
-                    onClick={() => setBellLayout('ridgeline')}
-                  >
-                    Stacked
-                  </button>
-                </div>
-              </Show>
             </div>
             <EChart
               option={chartOption()}
-              height={metric() === 'confidence' && bellLayout() === 'ridgeline' ? '360px' : '300px'}
-              ariaLabel="Point target confidence bell curves and response curves across 2 to 6 players"
+              height="300px"
+              ariaLabel="Point target confidence bell curves across 2 to 6 players"
               onPointClick={handlePointClick}
             />
           </div>

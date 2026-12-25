@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   aiMetricValue,
-  AUDIENCE_LENSES,
-  audienceLensValue,
+  bggRatingValue,
   buildDialLadder,
   buildLandscapeIndex,
   classifyConfidence,
   classifyEligibility,
+  computeFrontierViewport,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   diffAxes,
@@ -136,7 +136,26 @@ describe('landscape domain analytics', () => {
     const eligible = sample.filter((r) => !classifyEligibility(r, DEFAULT_ELIGIBILITY).excluded);
     const frontier = computeParetoFrontier(eligible);
     expect(frontier.map((r) => r.key)).toEqual(['canon', 'pm9', 'base', 'rico']);
-    expect(AUDIENCE_LENSES.map((l) => l.key)).toEqual(['cqrBgg', 'probBgg750']);
+  });
+
+  it('zooms the scatter viewport tightly around the Pareto frontier while ignoring distant outliers', () => {
+    const outlier = makeRecord({ key: 'outlier', eb246: 52.0, coalition: 6.1 });
+    const f1 = makeRecord({ key: 'f1', eb246: 83.2, coalition: 7.56 });
+    const f2 = makeRecord({ key: 'f2', eb246: 87.4, coalition: 7.42 });
+    const vp = computeFrontierViewport({
+      frontier: [f1, f2],
+      fallbackRecords: [outlier, f1, f2],
+      selected: f1,
+      baseline: null,
+    });
+    expect(vp.xLo).toBeGreaterThanOrEqual(79);
+    expect(vp.xLo).toBeLessThan(83.2);
+    expect(vp.xHi).toBeGreaterThan(87.4);
+    expect(vp.xHi).toBeLessThanOrEqual(90);
+    expect(vp.yLo).toBeGreaterThanOrEqual(7.25);
+    expect(vp.yLo).toBeLessThan(7.42);
+    expect(vp.yHi).toBeGreaterThan(7.56);
+    expect(vp.yHi).toBeLessThanOrEqual(7.7);
   });
 
   it('flags incoherent configs explicitly', () => {
@@ -226,12 +245,9 @@ describe('landscape domain analytics', () => {
     expect(aiMetricValue(c5)).toBe(86.28);
     expect(jointScoreValue(c5)).toBe(90.71);
     expect(jointScoreValue(c3)).toBe(c3.jointScore);
-    expect(audienceLensValue(c5, 'cqrBgg')).toBeCloseTo(7.42);
-    expect(audienceLensValue(c5, 'probBgg750')).toBeCloseTo(44);
-    const fRating = computeParetoFrontier([c3, c5], 'cqrBgg');
-    const fBreakout = computeParetoFrontier([c3, c5], 'probBgg750');
+    expect(bggRatingValue(c5)).toBeCloseTo(7.42);
+    const fRating = computeParetoFrontier([c3, c5]);
     expect(fRating.map((r) => r.key)).toEqual(['c3', 'c5']);
-    expect(fBreakout.map((r) => r.key)).toEqual(['c5']);
   });
 
   it('retains all canonical axis options and classifies confidence tiers cleanly', () => {

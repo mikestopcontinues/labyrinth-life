@@ -23,13 +23,7 @@ export function classifyConfidence(record: JointRecord | null): OptionConfidence
   return 'confident';
 }
 
-export type DeltaMetricKey =
-  | 'eb5'
-  | 'cqrBgg'
-  | 'probBgg750'
-  | 'lossPct'
-  | 'teachMin'
-  | 'jointScore';
+export type DeltaMetricKey = 'eb5' | 'cqrBgg' | 'lossPct' | 'teachMin' | 'jointScore';
 
 export function hasFull5PlayerCounts(rec: JointRecord): boolean {
   const count = rec.cellCount ?? rec.cells.length;
@@ -46,42 +40,92 @@ export function jointScoreValue(rec: JointRecord): number {
   return rec.jointScore5p ?? rec.jointScore;
 }
 
-export type AudienceLensKey = 'cqrBgg' | 'probBgg750';
+/** Canonical de-confounded BGG rating estimate (falls back to coalition only on older archives). */
+export function bggRatingValue(rec: JointRecord): number {
+  return rec.audience.cqrBgg ?? rec.audience.coalition;
+}
 
-export const AUDIENCE_LENSES: readonly {
-  readonly key: AudienceLensKey;
-  readonly label: string;
-  readonly shortLabel: string;
-  readonly axisLabel: string;
-  readonly decimals: number;
-}[] = [
-  {
-    key: 'cqrBgg',
-    label: 'BGG Rating',
-    shortLabel: 'BGG Rating',
-    axisLabel: 'BGG Rating',
-    decimals: 3,
-  },
-  {
-    key: 'probBgg750',
-    label: 'Breakout Odds (≥7.5)',
-    shortLabel: 'Breakout Odds',
-    axisLabel: 'P(BGG ≥ 7.5) %',
-    decimals: 1,
-  },
-];
+export interface ScatterViewport {
+  readonly xLo: number;
+  readonly xHi: number;
+  readonly xStep: number;
+  readonly yLo: number;
+  readonly yHi: number;
+  readonly yStep: number;
+}
 
-export function audienceLensValue(rec: JointRecord, lens: AudienceLensKey): number {
-  switch (lens) {
-    case 'cqrBgg':
-      return rec.audience.cqrBgg ?? rec.audience.coalition;
-    case 'probBgg750':
-      return (rec.audience.probBgg750 ?? 0) * 100;
-    default: {
-      const exhaustive: never = lens;
-      return exhaustive;
+function chooseNiceStep(span: number, maxTicks: number, candidates: readonly number[]): number {
+  for (const step of candidates) {
+    if (span / step <= maxTicks) return step;
+  }
+  return candidates[candidates.length - 1]!;
+}
+
+/**
+ * Computes axis bounds zoomed tightly onto the Pareto frontier (with asymmetric context
+ * below and left so near-frontier contenders remain visible). Gently expands to keep the
+ * selected or baseline point in view when it sits near the frontier, while clipping far outliers.
+ */
+export function computeFrontierViewport(params: {
+  readonly frontier: readonly JointRecord[];
+  readonly fallbackRecords: readonly JointRecord[];
+  readonly selected?: JointRecord | null;
+  readonly baseline?: JointRecord | null;
+}): ScatterViewport {
+  const anchors = params.frontier.length > 0 ? params.frontier : params.fallbackRecords;
+  if (anchors.length === 0) {
+    return { xLo: 70, xHi: 90, xStep: 5, yLo: 7.0, yHi: 7.8, yStep: 0.2 };
+  }
+
+  let fMinX = Infinity;
+  let fMaxX = -Infinity;
+  let fMinY = Infinity;
+  let fMaxY = -Infinity;
+  for (const r of anchors) {
+    const x = aiMetricValue(r);
+    const y = bggRatingValue(r);
+    if (x < fMinX) fMinX = x;
+    if (x > fMaxX) fMaxX = x;
+    if (y < fMinY) fMinY = y;
+    if (y > fMaxY) fMaxY = y;
+  }
+
+  const fSpanX = Math.max(2.0, fMaxX - fMinX);
+  const fSpanY = Math.max(0.12, fMaxY - fMinY);
+
+  let rawXLo = fMinX - Math.max(1.5, fSpanX * 0.42);
+  let rawXHi = fMaxX + Math.max(0.6, fSpanX * 0.16);
+  let rawYLo = fMinY - Math.max(0.06, fSpanY * 0.42);
+  let rawYHi = fMaxY + Math.max(0.03, fSpanY * 0.16);
+
+  const maxReachX = Math.max(7.0, fSpanX * 2.0);
+  const maxReachY = Math.max(0.35, fSpanY * 2.2);
+  for (const pt of [params.selected, params.baseline]) {
+    if (!pt) continue;
+    const x = aiMetricValue(pt);
+    const y = bggRatingValue(pt);
+    if (
+      fMinX - x <= maxReachX &&
+      x - fMaxX <= maxReachX &&
+      fMinY - y <= maxReachY &&
+      y - fMaxY <= maxReachY
+    ) {
+      if (x < rawXLo + 0.4) rawXLo = x - 0.8;
+      if (x > rawXHi - 0.3) rawXHi = x + 0.6;
+      if (y < rawYLo + 0.02) rawYLo = y - 0.04;
+      if (y > rawYHi - 0.02) rawYHi = y + 0.03;
     }
   }
+
+  const xStep = chooseNiceStep(rawXHi - rawXLo, 8, [0.5, 1, 2, 5, 10]);
+  const yStep = chooseNiceStep(rawYHi - rawYLo, 7, [0.02, 0.05, 0.1, 0.2, 0.5]);
+
+  const xLo = Math.round(Math.floor(rawXLo / xStep) * xStep * 100) / 100;
+  const xHi = Math.round(Math.ceil(rawXHi / xStep) * xStep * 100) / 100;
+  const yLo = Math.round(Math.floor(rawYLo / yStep) * yStep * 1000) / 1000;
+  const yHi = Math.round(Math.ceil(rawYHi / yStep) * yStep * 1000) / 1000;
+
+  return { xLo, xHi, xStep, yLo, yHi, yStep };
 }
 
 export interface EligibilityFilter {
@@ -144,9 +188,7 @@ export function metricValue(rec: JointRecord, key: DeltaMetricKey): number {
     case 'eb5':
       return aiMetricValue(rec);
     case 'cqrBgg':
-      return rec.audience.cqrBgg ?? rec.audience.coalition;
-    case 'probBgg750':
-      return (rec.audience.probBgg750 ?? 0) * 100;
+      return bggRatingValue(rec);
     case 'lossPct':
       return rec.ai.lossPct;
     case 'teachMin':
@@ -208,7 +250,6 @@ export interface NeighborEdge {
   readonly target: JointRecord;
   readonly dEb5: number;
   readonly dCqrBgg: number;
-  readonly dProbBgg750: number;
   readonly dLoss: number;
   readonly dTeach: number;
   readonly dJoint: number;
@@ -324,10 +365,7 @@ export function getOneEditNeighbors(
         toValue: toVal,
         target,
         dEb5: aiMetricValue(target) - aiMetricValue(origin),
-        dCqrBgg:
-          (target.audience.cqrBgg ?? target.audience.coalition) -
-          (origin.audience.cqrBgg ?? origin.audience.coalition),
-        dProbBgg750: ((target.audience.probBgg750 ?? 0) - (origin.audience.probBgg750 ?? 0)) * 100,
+        dCqrBgg: bggRatingValue(target) - bggRatingValue(origin),
         dLoss: target.ai.lossPct - origin.ai.lossPct,
         dTeach: target.audience.teachMin - origin.audience.teachMin,
         dJoint: jointScoreValue(target) - jointScoreValue(origin),
@@ -417,20 +455,17 @@ export function buildDialLadder(
   });
 }
 
-/** Computes exact non-dominated Pareto step frontier maximizing 2–6P AI playability and the selected CQR audience lens. */
-export function computeParetoFrontier(
-  records: readonly JointRecord[],
-  lens: AudienceLensKey = 'cqrBgg',
-): readonly JointRecord[] {
+/** Computes exact non-dominated Pareto step frontier maximizing 2–6P AI playability and BGG Rating. */
+export function computeParetoFrontier(records: readonly JointRecord[]): readonly JointRecord[] {
   const sorted = records.toSorted((a, b) => {
     const dx = aiMetricValue(b) - aiMetricValue(a);
     if (dx !== 0) return dx;
-    return audienceLensValue(b, lens) - audienceLensValue(a, lens);
+    return bggRatingValue(b) - bggRatingValue(a);
   });
   const frontier: JointRecord[] = [];
   let maxAud = -Infinity;
   for (const r of sorted) {
-    const val = audienceLensValue(r, lens);
+    const val = bggRatingValue(r);
     if (val > maxAud) {
       frontier.push(r);
       maxAud = val;

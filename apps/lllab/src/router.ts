@@ -16,22 +16,12 @@ import {
   getSweepQuery,
 } from '~/lib/client/queries';
 
-const AUDIENCE_LENS_VALUES = ['cqrBgg', 'probBgg750'] as const;
-
-const DELTA_METRIC_VALUES = [
-  'eb5',
-  'cqrBgg',
-  'probBgg750',
-  'lossPct',
-  'teachMin',
-  'jointScore',
-] as const;
+const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'] as const;
 
 const RulesSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
   epoch: v.optional(v.picklist(['v9', 'v7'])),
-  lens: v.optional(v.picklist(AUDIENCE_LENS_VALUES)),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
   board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
   turn: v.optional(v.picklist(['all', 'choice', 'play-then-move', 'move-first'])),

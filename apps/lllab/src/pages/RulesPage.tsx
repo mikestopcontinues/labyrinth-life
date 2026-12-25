@@ -15,7 +15,6 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { usePriorityGpuQueue } from '~/lib/client/priorityQueue';
 import { getRulesQuery } from '~/lib/client/queries';
 import {
-  AudienceLensSchema,
   BoardFilterSchema,
   readRulesViewPrefs,
   writeRulesViewPrefs,
@@ -28,8 +27,7 @@ import { RulesetSentence, type JumpTargetMeta } from '~/lib/components/RulesetSe
 import { TargetCurvesPanel } from '~/lib/components/TargetCurvesPanel';
 import {
   aiMetricValue,
-  AUDIENCE_LENSES,
-  audienceLensValue,
+  bggRatingValue,
   buildDialLadder,
   buildLandscapeIndex,
   classifyConfidence,
@@ -37,7 +35,6 @@ import {
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   jointScoreValue,
-  type AudienceLensKey,
   type DeltaMetricKey,
   type EligibilityFilter,
 } from '~/lib/domain/landscape';
@@ -84,9 +81,7 @@ const TurnSearchSchema = v.picklist(['all', 'choice', 'play-then-move', 'move-fi
 const RulesStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
   baselineKey: v.optional(v.nullable(v.string())),
-  deltaMetric: v.optional(
-    v.picklist(['eb5', 'cqrBgg', 'probBgg750', 'lossPct', 'teachMin', 'jointScore']),
-  ),
+  deltaMetric: v.optional(v.picklist(['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'])),
   filter: v.optional(
     v.object({
       requireCoherent: v.optional(v.boolean()),
@@ -101,7 +96,6 @@ const RulesStorageSchema = v.object({
 const DELTA_OPTIONS: readonly { key: DeltaMetricKey; label: string }[] = [
   { key: 'eb5', label: 'Δ AI (2–6P)' },
   { key: 'cqrBgg', label: 'Δ BGG' },
-  { key: 'probBgg750', label: 'Δ Breakout' },
   { key: 'lossPct', label: 'Δ Setbacks' },
   { key: 'teachMin', label: 'Δ Teach' },
 ];
@@ -114,11 +108,6 @@ function scrollToTargetCurves() {
     behavior: reducedMotion ? 'auto' : 'smooth',
     block: 'nearest',
   });
-}
-
-function formatLensScore(val: number, lens: AudienceLensKey): string {
-  if (lens === 'probBgg750') return `${val.toFixed(0)}%`;
-  return val.toFixed(3);
 }
 
 function RulesetTokenLine(props: { tokens: readonly RulesetDisplayToken[]; primary?: boolean }) {
@@ -167,7 +156,6 @@ export default function RulesPage() {
     return typeof b === 'string' && b.length > 0 ? b : null;
   });
   const deltaMetric = createMemo<DeltaMetricKey>(() => searchParams.delta ?? 'eb5');
-  const audienceLens = createMemo<AudienceLensKey>(() => searchParams.lens ?? 'cqrBgg');
   const boardFilter = createMemo<BoardFilterValue>(() => searchParams.board ?? 'all');
   const targetOverrides = createMemo<TargetOverrideMap>(() =>
     parseTargetsParam(searchParams.targets),
@@ -301,10 +289,6 @@ export default function RulesPage() {
       patch.board = sharedPrefs.boardFilter;
       hasPatch = true;
     }
-    if (!searchParams.lens && sharedPrefs.audienceLens !== 'cqrBgg') {
-      patch.lens = sharedPrefs.audienceLens;
-      hasPatch = true;
-    }
 
     if (saved) {
       if (saved.filter?.requireCoherent !== undefined) {
@@ -377,12 +361,11 @@ export default function RulesPage() {
       baselineKey: baselineKey(),
       deltaMetric: deltaMetric(),
       boardFilter: boardFilter(),
-      audienceLens: audienceLens(),
       filter: filter(),
     }),
-    ({ h, boardFilter: bf, audienceLens: lens, filter: f, ...rest }) => {
+    ({ h, boardFilter: bf, filter: f, ...rest }) => {
       if (!h) return;
-      writeRulesViewPrefs({ boardFilter: bf, audienceLens: lens });
+      writeRulesViewPrefs({ boardFilter: bf });
       writeStorage(STORAGE_KEY, {
         ...rest,
         filter: {
@@ -503,7 +486,7 @@ export default function RulesPage() {
     data().records.filter((r) => !classifyEligibility(r, filter()).excluded),
   );
 
-  const frontier = createMemo(() => computeParetoFrontier(eligibleRecords(), audienceLens()));
+  const frontier = createMemo(() => computeParetoFrontier(eligibleRecords()));
   const hasDecoupledTargets = createMemo(() => frontier().some((r) => Boolean(r.bayes?.targetOpt)));
 
   const ladder = createMemo(() => {
@@ -529,22 +512,20 @@ export default function RulesPage() {
   });
 
   const bestAudienceTarget = createMemo<JumpTargetMeta>(() => {
-    const lens = audienceLens();
-    const meta = AUDIENCE_LENSES.find((l) => l.key === lens) ?? AUDIENCE_LENSES[0]!;
     const pool = eligibleRecords();
     const best = pool.toSorted((a, b) => {
-      const diff = audienceLensValue(b, lens) - audienceLensValue(a, lens);
+      const diff = bggRatingValue(b) - bggRatingValue(a);
       if (Math.abs(diff) > 1e-6) return diff;
       return jointScoreValue(b) - jointScoreValue(a);
     })[0];
-    const label = `Best ${meta.shortLabel}`;
+    const label = 'Best BGG Rating';
     if (!best) return { key: null, scoreText: null, label };
-    const score = formatLensScore(audienceLensValue(best, lens), lens);
+    const score = bggRatingValue(best).toFixed(3);
     return {
       key: best.key,
       label,
       scoreText: score,
-      title: `Highest ${meta.shortLabel} (${score}): ${formatRulesetRowLabel(best.axes)}`,
+      title: `Highest BGG Rating (${score}): ${formatRulesetRowLabel(best.axes)}`,
     };
   });
 
@@ -627,7 +608,6 @@ export default function RulesPage() {
       key: nextKey,
       base: searchParams.base,
       epoch: searchParams.epoch,
-      lens: searchParams.lens,
       delta: searchParams.delta,
       board: searchParams.board,
       turn: searchParams.turn,
@@ -784,38 +764,13 @@ export default function RulesPage() {
           />
 
           <Plate>
-            <PlateHeader
-              number="#01"
-              title="AI Balance vs. Player Appeal"
-              controls={
-                <Select
-                  id="rules-audience-lens"
-                  name="audienceLens"
-                  aria-label="Player metric for Y-axis"
-                  value={audienceLens()}
-                  onChange={(e) => {
-                    const parsed = v.safeParse(AudienceLensSchema, e.currentTarget.value);
-                    if (parsed.success) {
-                      setSearchParams(
-                        { lens: parsed.output === 'cqrBgg' ? undefined : parsed.output },
-                        { replace: true, scroll: false },
-                      );
-                    }
-                  }}
-                >
-                  <For each={AUDIENCE_LENSES}>
-                    {(lens) => <option value={lens.key}>{lens.label}</option>}
-                  </For>
-                </Select>
-              }
-            />
+            <PlateHeader number="#01" title="AI Balance vs. Player Appeal" />
             <ParetoScatter
               records={data().records}
               frontier={frontier()}
               selectedKey={rec().key}
               baselineKey={baselineRecord()?.key ?? null}
               filter={filter()}
-              audienceLens={audienceLens()}
               height="440px"
               onSelect={selectKey}
             />
@@ -840,7 +795,6 @@ export default function RulesPage() {
                     <th class="num">AI (2–6P)</th>
                     <th class="num">Games</th>
                     <th class="num">BGG</th>
-                    <th class="num">P(≥7.5)</th>
                     <th class="num">Setbacks</th>
                     <th class="num">Teach</th>
                   </tr>
@@ -916,14 +870,7 @@ export default function RulesPage() {
                           </Show>
                         </td>
                         <td class="num">
-                          <strong>
-                            {(r().audience.cqrBgg ?? r().audience.coalition).toFixed(3)}
-                          </strong>
-                        </td>
-                        <td class="num">
-                          {r().audience.probBgg750 !== undefined
-                            ? `${(r().audience.probBgg750! * 100).toFixed(0)}%`
-                            : '—'}
+                          <strong>{bggRatingValue(r()).toFixed(3)}</strong>
                         </td>
                         <td class="num">{r().ai.lossPct.toFixed(1)}%</td>
                         <td class="num">{r().audience.teachMin.toFixed(1)}m</td>

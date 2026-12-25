@@ -69,9 +69,22 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   ]);
   await expect(page.locator('#rules-board-filter')).toHaveValue('all');
 
-  const lensOptions = await page.locator('#rules-audience-lens option').allTextContents();
-  expect(lensOptions).toEqual(['BGG Rating', 'Breakout Odds (≥7.5)']);
-  await expect(page.locator('#rules-audience-lens')).toHaveValue('cqrBgg');
+  // Breakout Odds and Y-axis lens switcher removed: BGG Rating only
+  await expect(page.locator('#rules-audience-lens')).toHaveCount(0);
+  await expect(page.getByRole('columnheader', { name: 'P(≥7.5)' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Δ Breakout' })).toHaveCount(0);
+  await expect(page.getByText(/Breakout Odds/)).toHaveCount(0);
+
+  // Point Target Confidence simplified: Confidence-only overlaid view (no metric or layout switches)
+  const targetCurvesSection = page.locator('#tuner-target-curves');
+  await expect(
+    targetCurvesSection.getByRole('heading', { level: 2, name: 'Point Target Confidence' }),
+  ).toBeVisible();
+  await expect(targetCurvesSection.getByRole('button', { name: 'Combined' })).toHaveCount(0);
+  await expect(targetCurvesSection.getByRole('button', { name: 'Turns' })).toHaveCount(0);
+  await expect(targetCurvesSection.getByRole('button', { name: 'Tiebreak' })).toHaveCount(0);
+  await expect(targetCurvesSection.getByRole('button', { name: 'Stacked' })).toHaveCount(0);
+  await expect(targetCurvesSection.getByRole('button', { name: 'Overlaid' })).toHaveCount(0);
 
   // Canonical 5-category selector bar in exact order, pure value names (no selector prefixes)
   const controlsSection = page.getByLabel('Active ruleset controls');

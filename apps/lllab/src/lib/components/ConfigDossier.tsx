@@ -385,28 +385,6 @@ export function ConfigDossier(props: ConfigDossierProps) {
                   </Show>
                 </span>
               </div>
-              <Show
-                when={
-                  props.record.audience.cqr90 !== undefined &&
-                  props.record.audience.probBgg750 !== undefined
-                }
-              >
-                <div class={styles.mtRow}>
-                  <span title="Conformalized Quantile Regression 90% interval (combined with bridge + sample uncertainty) and breakout probability P(BGG ≥ 7.50)">
-                    Breakout Odds P(≥7.50){' '}
-                    <em class={styles.mtSub}>
-                      90% [{props.record.audience.cqr90![0].toFixed(2)},{' '}
-                      {props.record.audience.cqr90![1].toFixed(2)}]
-                      {props.record.audience.probBgg785 !== undefined
-                        ? ` · P(≥7.85) ${(props.record.audience.probBgg785 * 100).toFixed(0)}%`
-                        : ''}
-                    </em>
-                  </span>
-                  <span class="num mono">
-                    <strong>{(props.record.audience.probBgg750! * 100).toFixed(0)}%</strong>
-                  </span>
-                </div>
-              </Show>
               <div class={styles.mtRow}>
                 <span title="Share of turns with a setback and modeled emotional sting">
                   Turn Setbacks{' '}
