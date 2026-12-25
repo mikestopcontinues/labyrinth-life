@@ -9,6 +9,7 @@ import {
   getOracleEvalTier,
   getPrimaryEvalTier,
   humanSoloArchetype,
+  mapAblationSummariesByConfig,
   mapControlsByArchetype,
   pickArchetypeChampions,
 } from '~/lib/domain/solo';
@@ -166,6 +167,55 @@ function seedSoloSqlite(dbPath: string): void {
     insertEval.run('e-orc', 'orc384', 16, 0.88, 17.5, 0.94);
     insertEval.run('e-rnd', 'rnd', 32, 0.06, 14.0, 0.25);
     insertEval.run('e-exp', 'exp128', 32, 0.68, 18.2, 0.85);
+  } finally {
+    db.close();
+  }
+}
+
+function writePhase2Db(dbPath: string, runId: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE solo_runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, git_sha TEXT NOT NULL, host TEXT NOT NULL, games_per_tier INTEGER NOT NULL, notes TEXT NOT NULL);
+      CREATE TABLE solo_configs (config_id TEXT PRIMARY KEY, archetype TEXT NOT NULL, label TEXT NOT NULL, is_control INTEGER NOT NULL, config_json TEXT NOT NULL);
+      CREATE TABLE solo_evaluations (
+        eval_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, config_id TEXT NOT NULL, agent_tier TEXT NOT NULL,
+        num_games INTEGER NOT NULL, win_rate REAL NOT NULL, avg_turns REAL NOT NULL, avg_progress_norm REAL NOT NULL,
+        zero_exit_rate REAL NOT NULL, pure_rotary_rate REAL NOT NULL, stall_rotary_rate REAL NOT NULL,
+        unique_coord_ratio REAL NOT NULL, charm_cmd_pick_rate REAL NOT NULL, charm_cmd_offer_rate REAL NOT NULL,
+        sanctuary_use_rate REAL NOT NULL, clutch_rate REAL NOT NULL, walking_dead_frac REAL NOT NULL,
+        avg_q_gap REAL NOT NULL, avg_max_no_progress REAL NOT NULL, min_power_pick_rate REAL NOT NULL,
+        defeat_reasons_json TEXT NOT NULL, power_offered_json TEXT NOT NULL, power_picked_json TEXT NOT NULL,
+        mode_metrics_json TEXT NOT NULL
+      );
+      CREATE TABLE solo_scores (run_id TEXT NOT NULL, config_id TEXT NOT NULL, total REAL NOT NULL, sk REAL NOT NULL, dr REAL NOT NULL, tn REAL NOT NULL, ae REAL NOT NULL, sf REAL NOT NULL, mn REAL NOT NULL, pass_phase0 INTEGER NOT NULL, notes TEXT NOT NULL, PRIMARY KEY (run_id, config_id));
+      CREATE TABLE solo_ablations (run_id TEXT NOT NULL, base_config_id TEXT NOT NULL, ablation_config_id TEXT NOT NULL, ablation_kind TEXT NOT NULL, win_rate_delta REAL NOT NULL, progress_delta REAL NOT NULL, policy_jsd REAL NOT NULL, num_seeds INTEGER NOT NULL, PRIMARY KEY (run_id, base_config_id, ablation_config_id));
+    `);
+    db.prepare(
+      `INSERT INTO solo_runs VALUES (?, '2026-12-25T19:30:00Z', 'sha2', 'local', 64, 'phase2-v4r8')`,
+    ).run(runId);
+    db.prepare(
+      `INSERT INTO solo_configs VALUES ('c2', 'usurpers-wake', 'usurpers-wake/base', 0, '{}')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO solo_scores VALUES (?, 'c2', 78.6, 84, 72, 95, 81, 90, 22.9, 1, 'phase2')`,
+    ).run(runId);
+    const ins = db.prepare(`
+      INSERT INTO solo_evaluations VALUES (
+        ?, ?, 'c2', ?, 64, ?, 17.5, 0.90, 0.01, 0.06, 0.01, 0.80, 0.45, 0.8, 0.25, 0.28, 0.03, 0.16, 1.4, 0.22, '{}', '[]', '[]', '{}'
+      )
+    `);
+    ins.run('e-rnd', runId, 'rnd', 0.05);
+    ins.run('e-grd', runId, 'grd', 0.18);
+    ins.run('e-clb', runId, 'clb32', 0.44);
+    ins.run('e-pol', runId, 'pol', 0.62);
+    ins.run('e-az', runId, 'az', 0.8);
+    db.prepare(
+      `INSERT INTO solo_ablations VALUES (?, 'c2', 'c2-ab1', 'dead-charm-command-120', 0.172, 0.05, 0.0294, 64)`,
+    ).run(runId);
+    db.prepare(
+      `INSERT INTO solo_ablations VALUES (?, 'c2', 'c2-ab2', 'no-wake-collapse', 0.266, 0.09, 0.0191, 64)`,
+    ).run(runId);
   } finally {
     db.close();
   }
@@ -348,5 +398,33 @@ describe('soloSqliteLoader & solo domain helpers', () => {
       withAud.audienceByArchetype['the-other-you']?.byCohort.S1_brisk_spatial_solitaire_addicts
         ?.actionApp,
     ).toBe(90);
+  });
+
+  it('prefers solo-phase2.sqlite, selects neural az over clb32, summarizes ablation deltas, and deduplicates identical solo-sweep.sqlite', () => {
+    const dir = createTempSoloDir();
+    seedSoloSqlite(path.join(dir, 'solo-phase1.sqlite'));
+
+    writePhase2Db(path.join(dir, 'solo-phase2.sqlite'), 'phase2-v4r8-1798226110');
+    writePhase2Db(path.join(dir, 'solo-sweep.sqlite'), 'phase2-v4r8-1798226110');
+
+    const res = loadSoloDatasetFromDir(dir);
+    expect(res.ready).toBe(true);
+    expect(res.dataset).toBe('phase2');
+    // Identical run_id in solo-sweep.sqlite is deduplicated out of availableDatasets
+    expect(res.availableDatasets).toEqual(['phase2', 'phase1']);
+    expect(res.datasetLabels.phase2).toBe('Phase 2 · AlphaZero (5 tiers)');
+
+    const tiers = res.configs[0]!.tiers;
+    expect(tiers.map((t) => t.agentTier)).toEqual(['rnd', 'grd', 'clb32', 'pol', 'az']);
+    expect(getPrimaryEvalTier(tiers)?.agentTier).toBe('az');
+    expect(getPrimaryEvalTier(tiers)?.winRate).toBeCloseTo(0.8, 3);
+
+    const summaries = mapAblationSummariesByConfig(res.ablations);
+    const uwSummary = summaries.get('c2');
+    expect(uwSummary?.primaryKind).toBe('no-wake-collapse');
+    expect(uwSummary?.primaryDelta).toBeCloseTo(0.266, 3);
+    expect(uwSummary?.count).toBe(2);
+    expect(uwSummary?.tooltip).toContain('No Wake Collapse: +26.6%');
+    expect(uwSummary?.tooltip).toContain('Dead Charm/Cmd (120-card): +17.2%');
   });
 });

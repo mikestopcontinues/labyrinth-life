@@ -1,13 +1,19 @@
 import * as v from 'valibot';
 
-export const SoloDatasetKeySchema = v.picklist(['phase15', 'phase1', 'phase0']);
+export const SoloDatasetKeySchema = v.picklist(['phase2', 'phase15', 'phase1', 'phase0']);
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
-export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = ['phase15', 'phase1', 'phase0'];
+export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
+  'phase2',
+  'phase15',
+  'phase1',
+  'phase0',
+];
 
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  phase2: { filename: 'solo-phase2.sqlite', label: 'Phase 2 · AlphaZero' },
   phase15: { filename: 'solo-phase15.sqlite', label: 'Phase 1.5 · Ablated' },
   phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
@@ -218,14 +224,59 @@ export function formatSoloVariantLabel(label: string): string {
   return slash >= 0 ? label.slice(slash + 1) : label;
 }
 
-/** Picks the highest-strength non-oracle evaluation tier (`exp128`, else `clb32`, else last). */
+/** Picks the highest-strength primary evaluation tier (`az` → `pol` → `exp128` → `clb32` → last). */
 export function getPrimaryEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {
   return (
+    tiers.find((t) => t.agentTier === 'az') ??
+    tiers.find((t) => t.agentTier === 'pol') ??
     tiers.find((t) => t.agentTier === 'exp128') ??
     tiers.find((t) => t.agentTier === 'clb32') ??
     tiers[tiers.length - 1] ??
     null
   );
+}
+
+export interface SoloConfigAblationSummary {
+  readonly primaryDelta: number;
+  readonly primaryKind: string;
+  readonly count: number;
+  readonly tooltip: string;
+}
+
+/** Summarizes paired mechanism ablations per base config, emphasizing the largest |Δ Win%| shift. */
+export function mapAblationSummariesByConfig(
+  ablations: readonly SoloAblationEntry[],
+): ReadonlyMap<string, SoloConfigAblationSummary> {
+  const grouped = new Map<string, SoloAblationEntry[]>();
+  for (const ab of ablations) {
+    const list = grouped.get(ab.baseConfigId);
+    if (list) list.push(ab);
+    else grouped.set(ab.baseConfigId, [ab]);
+  }
+  const out = new Map<string, SoloConfigAblationSummary>();
+  for (const [configId, entries] of grouped) {
+    const sorted = entries.toSorted(
+      (a, b) =>
+        Math.abs(b.winRateDelta) - Math.abs(a.winRateDelta) ||
+        b.policyJsd - a.policyJsd ||
+        a.ablationKind.localeCompare(b.ablationKind),
+    );
+    const top = sorted[0]!;
+    const tooltip = sorted
+      .map((ab) => {
+        const sign = ab.winRateDelta >= 0 ? '+' : '−';
+        const deltaStr = `${sign}${Math.abs(ab.winRateDelta * 100).toFixed(1)}%`;
+        return `${humanAblationKind(ab.ablationKind)}: ${deltaStr} (JSD ${ab.policyJsd.toFixed(4)})`;
+      })
+      .join(' · ');
+    out.set(configId, {
+      primaryDelta: top.winRateDelta,
+      primaryKind: top.ablationKind,
+      count: sorted.length,
+      tooltip,
+    });
+  }
+  return out;
 }
 
 export function getOracleEvalTier(tiers: readonly SoloTierEval[]): SoloTierEval | null {

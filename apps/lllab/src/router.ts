@@ -16,7 +16,7 @@ import {
   getSoloQuery,
   getSweepQuery,
 } from '~/lib/client/queries';
-import type { SoloDatasetKey } from '~/lib/domain/solo';
+import { SoloDatasetKeySchema, type SoloDatasetKey } from '~/lib/domain/solo';
 
 const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'] as const;
 
@@ -58,14 +58,15 @@ const IconSearchSchema = v.object({
 });
 
 const SoloSearchSchema = v.object({
-  db: v.optional(v.picklist(['phase15', 'phase1', 'phase0'])),
+  db: v.optional(SoloDatasetKeySchema),
   archetype: v.optional(v.string()),
   config: v.optional(v.string()),
 });
 
 function parseSoloDbSearch(search: string): SoloDatasetKey | null {
   const raw = new URLSearchParams(search).get('db');
-  return raw === 'phase15' || raw === 'phase1' || raw === 'phase0' ? raw : null;
+  const parsed = v.safeParse(SoloDatasetKeySchema, raw);
+  return parsed.success ? parsed.output : null;
 }
 
 function parseEpochSearch(search: string): DatasetEpoch | null {

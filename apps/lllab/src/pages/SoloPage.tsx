@@ -14,6 +14,7 @@ import {
   humanModeMetricKey,
   humanSoloArchetype,
   humanSoloTier,
+  mapAblationSummariesByConfig,
   mapControlsByArchetype,
   pickArchetypeChampions,
   SOLO_COHORT_ORDER,
@@ -78,7 +79,9 @@ export default function SoloPage() {
 
   const champions = createMemo(() => pickArchetypeChampions(data().configs));
   const controlsByArchetype = createMemo(() => mapControlsByArchetype(data().configs));
+  const ablationByConfig = createMemo(() => mapAblationSummariesByConfig(data().ablations));
   const hasControls = createMemo(() => controlsByArchetype().size > 0);
+  const hasAblations = createMemo(() => data().ablations.length > 0);
   const hasAudienceOverlay = createMemo(() => Object.keys(data().audienceByArchetype).length > 0);
 
   const filteredConfigs = createMemo(() => {
@@ -113,10 +116,23 @@ export default function SoloPage() {
     data().configs.reduce((acc, c) => Math.max(acc, c.tiers.length), 0),
   );
 
+  const primaryTierColLabel = createMemo(() => {
+    const sample = data().configs.find((c) => c.tiers.length > 0);
+    const tier = sample ? getPrimaryEvalTier(sample.tiers) : null;
+    return tier ? `${humanSoloTier(tier.agentTier)}%` : 'Win%';
+  });
+
   const selectedAblations = createMemo(() => {
     const sel = selectedConfig();
     if (!sel) return [];
-    return data().ablations.filter((a) => a.baseConfigId === sel.configId);
+    return data()
+      .ablations.filter((a) => a.baseConfigId === sel.configId)
+      .toSorted(
+        (a, b) =>
+          Math.abs(b.winRateDelta) - Math.abs(a.winRateDelta) ||
+          b.policyJsd - a.policyJsd ||
+          a.ablationKind.localeCompare(b.ablationKind),
+      );
   });
 
   const selectedControl = createMemo(() => {
@@ -391,7 +407,15 @@ export default function SoloPage() {
                         <th class="num" title="Meaningfulness (10%)">
                           MN
                         </th>
-                        <th class="num">Win%</th>
+                        <th class="num">{primaryTierColLabel()}</th>
+                        <Show when={hasAblations()}>
+                          <th
+                            class="num"
+                            title="Largest paired ablation win-rate shift (base Win% minus ablated Win%; hover cell for all ablations)"
+                          >
+                            Abl ΔWin
+                          </th>
+                        </Show>
                         <Show when={hasOracleTier()}>
                           <th class="num">Orc384</th>
                         </Show>
@@ -414,6 +438,9 @@ export default function SoloPage() {
                         {(champ) => {
                           const pTier = createMemo(() => getPrimaryEvalTier(champ().tiers));
                           const orc = createMemo(() => getOracleEvalTier(champ().tiers));
+                          const abl = createMemo(
+                            () => ablationByConfig().get(champ().configId) ?? null,
+                          );
                           const ctrl = createMemo(
                             () => controlsByArchetype().get(champ().archetype) ?? null,
                           );
@@ -462,6 +489,21 @@ export default function SoloPage() {
                               <td class="num">{champ().score.sf.toFixed(1)}</td>
                               <td class="num">{champ().score.mn.toFixed(1)}</td>
                               <td class="num">{pTier() ? pct(pTier()!.winRate) : '—'}</td>
+                              <Show when={hasAblations()}>
+                                <td class="num" title={abl()?.tooltip}>
+                                  <Show when={abl()} fallback="—">
+                                    {(summary) => (
+                                      <strong
+                                        class={
+                                          summary().primaryDelta >= 0 ? 'delta-pos' : 'delta-neg'
+                                        }
+                                      >
+                                        {signedPct1(summary().primaryDelta)}
+                                      </strong>
+                                    )}
+                                  </Show>
+                                </td>
+                              </Show>
                               <Show when={hasOracleTier()}>
                                 <td class="num">{orc() ? pct(orc()!.winRate) : '—'}</td>
                               </Show>
@@ -752,7 +794,12 @@ export default function SoloPage() {
                           <thead>
                             <tr>
                               <th>Ablation</th>
-                              <th class="num">Δ Win%</th>
+                              <th
+                                class="num"
+                                title="Base Win% minus ablated Win% (positive = mechanism helps)"
+                              >
+                                Δ Win%
+                              </th>
                               <th class="num">Δ Progress</th>
                               <th class="num">Policy JSD</th>
                               <th class="num">Seeds</th>
@@ -765,11 +812,15 @@ export default function SoloPage() {
                                   <td>
                                     <strong>{humanAblationKind(ab().ablationKind)}</strong>
                                   </td>
-                                  <td class="num">{signedPct1(ab().winRateDelta)}</td>
-                                  <td class="num">{signedPct1(ab().progressDelta)}</td>
                                   <td class="num">
-                                    <strong>{ab().policyJsd.toFixed(4)}</strong>
+                                    <strong
+                                      class={ab().winRateDelta >= 0 ? 'delta-pos' : 'delta-neg'}
+                                    >
+                                      {signedPct1(ab().winRateDelta)}
+                                    </strong>
                                   </td>
+                                  <td class="num">{signedPct1(ab().progressDelta)}</td>
+                                  <td class="num">{ab().policyJsd.toFixed(4)}</td>
                                   <td class="num">{ab().numSeeds}</td>
                                 </tr>
                               )}
@@ -800,7 +851,15 @@ export default function SoloPage() {
                         <th class="num">TN</th>
                         <th class="num">AE</th>
                         <th class="num">SF</th>
-                        <th class="num">Win%</th>
+                        <th class="num">{primaryTierColLabel()}</th>
+                        <Show when={hasAblations()}>
+                          <th
+                            class="num"
+                            title="Largest paired ablation win-rate shift (base Win% minus ablated Win%; hover cell for all ablations)"
+                          >
+                            Abl ΔWin
+                          </th>
+                        </Show>
                         <Show when={hasOracleTier()}>
                           <th class="num">Orc384</th>
                         </Show>
@@ -823,6 +882,9 @@ export default function SoloPage() {
                         {(cfg, idx) => {
                           const pTier = createMemo(() => getPrimaryEvalTier(cfg().tiers));
                           const orc = createMemo(() => getOracleEvalTier(cfg().tiers));
+                          const abl = createMemo(
+                            () => ablationByConfig().get(cfg().configId) ?? null,
+                          );
                           return (
                             <tr
                               class={cx(cfg().configId === sel().configId && 'is-selected')}
@@ -865,6 +927,21 @@ export default function SoloPage() {
                               <td class="num">{cfg().score.ae.toFixed(1)}</td>
                               <td class="num">{cfg().score.sf.toFixed(1)}</td>
                               <td class="num">{pTier() ? pct(pTier()!.winRate) : '—'}</td>
+                              <Show when={hasAblations()}>
+                                <td class="num" title={abl()?.tooltip}>
+                                  <Show when={abl()} fallback="—">
+                                    {(summary) => (
+                                      <strong
+                                        class={
+                                          summary().primaryDelta >= 0 ? 'delta-pos' : 'delta-neg'
+                                        }
+                                      >
+                                        {signedPct1(summary().primaryDelta)}
+                                      </strong>
+                                    )}
+                                  </Show>
+                                </td>
+                              </Show>
                               <Show when={hasOracleTier()}>
                                 <td class="num">{orc() ? pct(orc()!.winRate) : '—'}</td>
                               </Show>

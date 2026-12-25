@@ -209,6 +209,7 @@ function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
+    phase2: null,
     phase15: null,
     phase1: null,
     phase0: null,
@@ -226,11 +227,26 @@ function resolveSoloDbPaths(
   return result;
 }
 
-function describeSweepDatasetLabel(key: SoloDatasetKey, dbPath: string | null): string {
-  if (!dbPath) return SOLO_DATASET_META[key].label;
+interface SoloSqliteSummary {
+  readonly latestRunId: string | null;
+  readonly tiers: readonly string[];
+}
+
+function inspectSoloSqliteSummary(dbPath: string | null): SoloSqliteSummary | null {
+  if (!dbPath) return null;
   try {
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
+      const runRow = db
+        .prepare('SELECT run_id FROM solo_runs ORDER BY started_at DESC LIMIT 1')
+        .get();
+      const latestRunId =
+        typeof runRow === 'object' &&
+        runRow !== null &&
+        'run_id' in runRow &&
+        typeof runRow.run_id === 'string'
+          ? runRow.run_id
+          : null;
       const tiers = db
         .prepare('SELECT DISTINCT agent_tier FROM solo_evaluations')
         .all()
@@ -243,23 +259,32 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, dbPath: string | null): 
             : '',
         )
         .filter(Boolean);
-      const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
-      if (key === 'phase15') {
-        return `Phase 1.5 · Ablated (${tiers.length} tiers)`;
-      }
-      if (key === 'phase1') {
-        return `Phase 1 · Calibrated (${tiers.length} tiers)`;
-      }
-      if (hasNeural || tiers.length >= 5) {
-        return `Phase 2 · Live Sweep (${tiers.length} tiers)`;
-      }
-      return `Phase 0 · Broad Archive (${tiers.length} tiers)`;
+      return { latestRunId, tiers };
     } finally {
       db.close();
     }
   } catch {
-    return SOLO_DATASET_META[key].label;
+    return null;
   }
+}
+
+function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSummary | null): string {
+  if (!summary) return SOLO_DATASET_META[key].label;
+  const { tiers } = summary;
+  const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+  if (key === 'phase2') {
+    return `Phase 2 · AlphaZero (${tiers.length} tiers)`;
+  }
+  if (key === 'phase15') {
+    return `Phase 1.5 · Ablated (${tiers.length} tiers)`;
+  }
+  if (key === 'phase1') {
+    return `Phase 1 · Calibrated (${tiers.length} tiers)`;
+  }
+  if (hasNeural || tiers.length >= 5) {
+    return `Phase 2 · Live Sweep (${tiers.length} tiers)`;
+  }
+  return `Phase 0 · Broad Archive (${tiers.length} tiers)`;
 }
 
 interface SoloCacheEntry {
@@ -308,21 +333,35 @@ export function loadSoloDatasetFromDirs(
   audienceStudyPaths: readonly string[] = [],
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
+  const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
+    phase2: inspectSoloSqliteSummary(resolved.phase2),
+    phase15: inspectSoloSqliteSummary(resolved.phase15),
+    phase1: inspectSoloSqliteSummary(resolved.phase1),
+    phase0: inspectSoloSqliteSummary(resolved.phase0),
+  };
+
+  const phase2RunId = summaries.phase2?.latestRunId ?? null;
+  const phase0DuplicatesPhase2 =
+    phase2RunId !== null && summaries.phase0?.latestRunId === phase2RunId;
+
   const available: SoloDatasetKey[] = [];
   for (const key of SOLO_DATASET_KEYS) {
-    if (resolved[key]) available.push(key);
+    if (!resolved[key]) continue;
+    if (key === 'phase0' && phase0DuplicatesPhase2) continue;
+    available.push(key);
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
-    phase15: describeSweepDatasetLabel('phase15', resolved.phase15),
-    phase1: describeSweepDatasetLabel('phase1', resolved.phase1),
-    phase0: describeSweepDatasetLabel('phase0', resolved.phase0),
+    phase2: describeSweepDatasetLabel('phase2', summaries.phase2),
+    phase15: describeSweepDatasetLabel('phase15', summaries.phase15),
+    phase1: describeSweepDatasetLabel('phase1', summaries.phase1),
+    phase0: describeSweepDatasetLabel('phase0', summaries.phase0),
   };
 
   const chosen: SoloDatasetKey =
     requested && available.includes(requested)
       ? requested
-      : (available[0] ?? requested ?? 'phase15');
+      : (available[0] ?? requested ?? 'phase2');
   const filename = SOLO_DATASET_META[chosen].filename;
   const dbPath = resolved[chosen];
   const audienceOverlay = loadSoloAudienceOverlay(audienceStudyPaths);
