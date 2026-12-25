@@ -325,6 +325,14 @@ pub fn setup_archetype(
                 }
                 let (cid, rot) = if let Some((idx, r)) = picked_idx {
                     (pool.remove(idx), r)
+                } else if *filter_single_exit_gates
+                    && let Some(idx) = pool
+                        .iter()
+                        .position(|&c| gate_has_usable_through_route(&cards[(c as usize) - 1].tiles))
+                {
+                    let cid = pool.remove(idx);
+                    let r = find_connecting_rotation(&board, cards, cid, gc, playmat);
+                    (cid, r)
                 } else {
                     let cid = take_card(pool)?;
                     let r = find_connecting_rotation(&board, cards, cid, gc, playmat);
