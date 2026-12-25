@@ -305,6 +305,164 @@ pub fn measure_paired_crn_policy_jsd_with_net(
     })
 }
 
+/// Swaps the active face-up Persona card (`usurper_persona` / top `rival_claimed` for
+/// `LivingObsession`, or `stalker_persona` for `ShadowHunt`) in place with a power-disjoint
+/// card from `unseen_reserve`, preserving exact CRN reserve indices.
+fn swap_persona_in_place(s_cf: &mut SoloState) -> bool {
+    let mut res_vec: Vec<labyrinth_rules::types::CardId> =
+        s_cf.unseen_reserve.iter().copied().collect();
+    let mut swapped = false;
+    match (&s_cf.config.archetype, &mut s_cf.mode) {
+        (
+            SoloArchetypeConfig::UsurpersWake { obsession, .. },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
+            let (is_living_top, cur_opt) = match obsession {
+                labyrinth_solo::config::UsurperObsession::LivingObsession => {
+                    if let Some(&last) = uw.rival_claimed.last() {
+                        (true, Some(last))
+                    } else {
+                        (false, uw.usurper_persona)
+                    }
+                }
+                labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun => {
+                    (false, uw.usurper_persona)
+                }
+                labyrinth_solo::config::UsurperObsession::None => (false, None),
+            };
+            if let Some(cur) = cur_opt
+                && let Some(pos) = res_vec.iter().position(|&c| {
+                    (s_cf.cards[(c as usize) - 1].power_mask()
+                        & s_cf.cards[(cur as usize) - 1].power_mask())
+                        == 0
+                })
+            {
+                let alt = res_vec[pos];
+                if is_living_top
+                    && let Some(last) = uw.rival_claimed.last_mut()
+                {
+                    let old = *last;
+                    *last = alt;
+                    res_vec[pos] = old;
+                    swapped = true;
+                } else if let Some(old) = uw.usurper_persona.replace(alt) {
+                    res_vec[pos] = old;
+                    swapped = true;
+                }
+            }
+        }
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_signature: true,
+                ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => {
+            if let Some(cur) = sh.stalker_persona
+                && let Some(pos) = res_vec.iter().position(|&c| {
+                    (s_cf.cards[(c as usize) - 1].power_mask()
+                        & s_cf.cards[(cur as usize) - 1].power_mask())
+                        == 0
+                })
+            {
+                let alt = res_vec[pos];
+                if let Some(old) = sh.stalker_persona.replace(alt) {
+                    res_vec[pos] = old;
+                    swapped = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    if swapped {
+        s_cf.unseen_reserve = Arc::from(res_vec);
+    }
+    swapped
+}
+
+/// Neural `SoloFastNet` + Gumbel-16 paired CRN Persona sensitivity (`identity_policy_jsd`).
+pub fn measure_identity_policy_jsd_with_net(
+    cfg: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    net: &SoloFastNet,
+    search_cfg: SoloGumbelConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    const SAMPLE_TURNS: [u32; 4] = [2, 6, 10, 14];
+    let advance_cfg = SoloGumbelConfig::eval_az(24);
+    let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(cfg));
+    let mut ws = SoloFastWorkspace::new();
+    let mut jsd_sum = 0.0f32;
+    let mut samples = 0u32;
+
+    for i in 0..num_seeds {
+        let seed = format!("{seed_prefix}:{i}");
+        let mut s_base = create_solo_game(&seed, cfg.clone(), cards.clone())?;
+        let mut advance_rng = SplitMix64::new(0x9E37_u64.wrapping_add(u64::from(i) * 137));
+        let mut sampled_play_turn = 0u32;
+
+        for step in 0..320u32 {
+            if matches!(s_base.phase, SoloPhase::GameOver { .. }) || s_base.turn > 14 {
+                break;
+            }
+            let want_play = SAMPLE_TURNS.contains(&s_base.turn)
+                && matches!(s_base.phase, SoloPhase::PlayCard { .. })
+                && sampled_play_turn != s_base.turn;
+
+            if want_play {
+                sampled_play_turn = s_base.turn;
+                let mut s_cf = s_base.clone();
+                if swap_persona_in_place(&mut s_cf) {
+                    let crn_seed = 0x4242_u64
+                        .wrapping_add(u64::from(i) * 101)
+                        .wrapping_add(u64::from(step) * 29);
+                    let mut paired_cfg = search_cfg;
+                    paired_cfg.crn_base_seed = Some(crn_seed);
+                    let mut rng_b = SplitMix64::new(crn_seed);
+                    let mut rng_a = SplitMix64::new(crn_seed);
+                    let out_b = run_solo_gumbel_mcts_with_cache(
+                        &s_base,
+                        net,
+                        &rule_cache,
+                        &mut ws,
+                        paired_cfg,
+                        &mut rng_b,
+                    );
+                    let out_a = run_solo_gumbel_mcts_with_cache(
+                        &s_cf,
+                        net,
+                        &rule_cache,
+                        &mut ws,
+                        paired_cfg,
+                        &mut rng_a,
+                    );
+                    if !out_b.is_forced || !out_a.is_forced {
+                        jsd_sum += compute_policy_jsd(&out_b.improved_policy, &out_a.improved_policy);
+                        samples += 1;
+                    }
+                    apply_action_mut(&mut s_base, out_b.action)?;
+                    continue;
+                }
+            }
+            let out = run_solo_gumbel_mcts_with_cache(
+                &s_base,
+                net,
+                &rule_cache,
+                &mut ws,
+                advance_cfg,
+                &mut advance_rng,
+            );
+            apply_action_mut(&mut s_base, out.action)?;
+        }
+    }
+    Ok(if samples > 0 {
+        jsd_sum / samples as f32
+    } else {
+        0.0
+    })
+}
+
 fn extract_game_result(
     seed: &str,
     state: &SoloState,
@@ -843,74 +1001,7 @@ pub fn measure_identity_policy_jsd(
             if want_play {
                 sampled_play_turn = s_base.turn;
                 let mut s_cf = s_base.clone();
-                let mut swapped = false;
-                let mut res_vec: Vec<labyrinth_rules::types::CardId> =
-                    s_cf.unseen_reserve.iter().copied().collect();
-                match (&cfg.archetype, &mut s_cf.mode) {
-                    (
-                        SoloArchetypeConfig::UsurpersWake { obsession, .. },
-                        ArchetypeState::UsurpersWake(uw),
-                    ) => {
-                        let (is_living_top, cur_opt) = match obsession {
-                            labyrinth_solo::config::UsurperObsession::LivingObsession => {
-                                if let Some(&last) = uw.rival_claimed.last() {
-                                    (true, Some(last))
-                                } else {
-                                    (false, uw.usurper_persona)
-                                }
-                            }
-                            labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun => {
-                                (false, uw.usurper_persona)
-                            }
-                            labyrinth_solo::config::UsurperObsession::None => (false, None),
-                        };
-                        if let Some(cur) = cur_opt
-                            && let Some(pos) = res_vec.iter().position(|&c| {
-                                (s_cf.cards[(c as usize) - 1].power_mask()
-                                    & s_cf.cards[(cur as usize) - 1].power_mask())
-                                    == 0
-                            })
-                        {
-                            let alt = res_vec[pos];
-                            if is_living_top
-                                && let Some(last) = uw.rival_claimed.last_mut()
-                            {
-                                let old = *last;
-                                *last = alt;
-                                // In-place replace preserves exact CRN Fisher-Yates indices!
-                                res_vec[pos] = old;
-                                swapped = true;
-                            } else if let Some(old) = uw.usurper_persona.replace(alt) {
-                                res_vec[pos] = old;
-                                swapped = true;
-                            }
-                        }
-                    }
-                    (
-                        SoloArchetypeConfig::ShadowHunt {
-                            stalker_signature: true,
-                            ..
-                        },
-                        ArchetypeState::ShadowHunt(sh),
-                    ) => {
-                        if let Some(cur) = sh.stalker_persona
-                            && let Some(pos) = res_vec.iter().position(|&c| {
-                                (s_cf.cards[(c as usize) - 1].power_mask()
-                                    & s_cf.cards[(cur as usize) - 1].power_mask())
-                                    == 0
-                            })
-                        {
-                            let alt = res_vec[pos];
-                            if let Some(old) = sh.stalker_persona.replace(alt) {
-                                res_vec[pos] = old;
-                                swapped = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                if swapped {
-                    s_cf.unseen_reserve = Arc::from(res_vec);
+                if swap_persona_in_place(&mut s_cf) {
                     let crn_seed = 0x4242_u64
                         .wrapping_add(u64::from(i) * 101)
                         .wrapping_add(u64::from(step) * 29);

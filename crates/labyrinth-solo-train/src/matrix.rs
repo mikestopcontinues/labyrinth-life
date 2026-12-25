@@ -1505,3 +1505,423 @@ pub fn build_wave25_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
 
     (cfgs, ablations)
 }
+
+/// Final focused Top-4 `solo-v5` neural evaluation matrix (`21` finalist + 3-rung ladder + control
+/// configs, plus `21` matched `#dead-cc` ablations + `4` signature-mechanic ablations).
+pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let mut cfgs = Vec::with_capacity(21);
+    let mut ablations = Vec::with_capacity(25);
+
+    // 1. THE USURPER'S WAKE (5 configs: R1/R2/R2.5/R3 ladder + Wave-1 ctrl)
+    let wake_mk = |lbl: &str,
+                   obs: UsurperObsession,
+                   coup: UsurperCoupRule,
+                   rival_start: u8|
+     -> SoloConfig {
+        let mut c = SoloConfig::usurpers_wake_baseline();
+        c.label = lbl.into();
+        if let SoloArchetypeConfig::UsurpersWake {
+            obsession,
+            coup: cp,
+            rival_starting_claims,
+            ..
+        } = &mut c.archetype
+        {
+            *obsession = obs;
+            *cp = coup;
+            *rival_starting_claims = rival_start;
+        }
+        c
+    };
+    let simple_coup = UsurperCoupRule::SimpleCoup {
+        target: 10,
+        margin: 6,
+    };
+    cfgs.push(wake_mk(
+        "wake-final/r1-obs-simple-r0-d48",
+        UsurperObsession::FixedRedirectDenyStun,
+        simple_coup,
+        0,
+    ));
+    cfgs.push(wake_mk(
+        "wake-final/r2-obs-simple-r2-d48",
+        UsurperObsession::FixedRedirectDenyStun,
+        simple_coup,
+        2,
+    ));
+    cfgs.push(wake_mk(
+        "wake-final/r25-obs-simple-r3-d48",
+        UsurperObsession::FixedRedirectDenyStun,
+        simple_coup,
+        3,
+    ));
+    cfgs.push(wake_mk(
+        "wake-final/r3-obs-simple-r4-d48",
+        UsurperObsession::FixedRedirectDenyStun,
+        simple_coup,
+        4,
+    ));
+    cfgs.push(wake_mk(
+        "wake-final/ctrl-d48",
+        UsurperObsession::None,
+        UsurperCoupRule::None,
+        0,
+    ));
+
+    // 2. SHADOW HUNT (6 configs: Gaze+Dare 3-rung ladder + t9 check + BloodScentGoalProwl co-finalists)
+    let shadow_mk = |lbl: &str,
+                     deck: u8,
+                     target: i16,
+                     torches: u8,
+                     reloc: HunterRelocation,
+                     pred: ShadowPredatorMode,
+                     dare: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            strike_severity,
+            torches: t,
+            target_points,
+            goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
+        } = &mut c.archetype
+        {
+            *hunter_count = 1;
+            *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+            *hunger_ambush = false;
+            *strike_severity = StrikeSeverity::OneTorchBurn2Cards;
+            *t = torches;
+            *target_points = target;
+            *goal_entries_to_bank = 2;
+            *strike_relocation = reloc;
+            *stalker_signature = true;
+            *predator_mode = pred;
+            *dare_bonus = dare;
+        }
+        c
+    };
+    cfgs.push(shadow_mk(
+        "shadow-final/r1-gaze-dare-t8-d28-l3",
+        28,
+        8,
+        3,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-final/r2-gaze-dare-t8-d26-l3",
+        26,
+        8,
+        3,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-final/r25-gaze-dare-t9-d28-l3",
+        28,
+        9,
+        3,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-final/r3-gaze-dare-t8-d26-l2",
+        26,
+        8,
+        2,
+        HunterRelocation::StayPutStun1,
+        ShadowPredatorMode::TheGaze,
+        true,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-final/alt-blood-prowl-t8-d26-l3",
+        26,
+        8,
+        3,
+        HunterRelocation::ClosestMinDist3,
+        ShadowPredatorMode::BloodScentGoalProwl,
+        false,
+    ));
+    cfgs.push(shadow_mk(
+        "shadow-final/alt-blood-prowl-t8-d26-l2",
+        26,
+        8,
+        2,
+        HunterRelocation::ClosestMinDist3,
+        ShadowPredatorMode::BloodScentGoalProwl,
+        false,
+    ));
+
+    // 3. THE DEVIL'S ARITHMETIC (5 configs: Monopoly+Transfer 3-rung ladder + Mute comparison + ctrl)
+    let devil_mk = |lbl: &str,
+                    deck: u8,
+                    split: [u8; 3],
+                    overpay: OverpayPenalty,
+                    law: ArithmeticContractLaw,
+                    verbs: ArithmeticVerbSet|
+     -> SoloConfig {
+        let mut c = SoloConfig::devils_arithmetic_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        c.common.erosion = ErosionRule::WakeCollapse;
+        if let SoloArchetypeConfig::DevilsArithmetic {
+            sub_mode,
+            tribute_split,
+            overpay_penalty,
+            lives,
+            philosophy_mode,
+            contract_law,
+            verb_set,
+            seal_dividend,
+            ..
+        } = &mut c.archetype
+        {
+            *sub_mode = ArithmeticSubMode::ExactTribute;
+            *tribute_split = split;
+            *overpay_penalty = overpay;
+            *lives = 3;
+            *philosophy_mode = ArithmeticPhilosophyMode::SwapWithHandKeepCount;
+            *contract_law = law;
+            *verb_set = verbs;
+            *seal_dividend = false;
+        }
+        c
+    };
+    cfgs.push(devil_mk(
+        "devil-final/r1-monopoly-transfer-345-d26",
+        26,
+        [3, 4, 5],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::LockPowerAndTransferTribute,
+    ));
+    cfgs.push(devil_mk(
+        "devil-final/r2-monopoly-transfer-246-d24",
+        24,
+        [2, 4, 6],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::LockPowerAndTransferTribute,
+    ));
+    cfgs.push(devil_mk(
+        "devil-final/r3-monopoly-transfer-246-d22",
+        22,
+        [2, 4, 6],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::LockPowerAndTransferTribute,
+    ));
+    cfgs.push(devil_mk(
+        "devil-final/alt-monopoly-mute-246-d24",
+        24,
+        [2, 4, 6],
+        OverpayPenalty::SoftReopen,
+        ArithmeticContractLaw::LowestMonopoly,
+        ArithmeticVerbSet::MuteAndSwapContracts,
+    ));
+    cfgs.push(devil_mk(
+        "devil-final/ctrl-345-d24",
+        24,
+        [3, 4, 5],
+        OverpayPenalty::OneLife,
+        ArithmeticContractLaw::Standard,
+        ArithmeticVerbSet::LegacySwapAndSplit,
+    ));
+
+    // 4. THE OTHER YOU (5 configs: HarmonicOrbit 3-rung ladder + BandEcho + InHarmony+Swap)
+    let oy_mk = |lbl: &str,
+                 deck: u8,
+                 lives: u8,
+                 tether: Option<u8>,
+                 choose: bool,
+                 syn: OtherYouSynergy,
+                 coll: TwinCollisionRule|
+     -> SoloConfig {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            cadence,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives: lv,
+            choose_lead,
+            synergy,
+            collision_rule,
+        } = &mut c.archetype
+        {
+            *tether_radius = tether;
+            *max_sync_gap = Some(1);
+            *cadence = DualCadence::Both5;
+            *goal_entries_to_bank = 2;
+            *goal_quota_each = 4;
+            *lv = lives;
+            *choose_lead = choose;
+            *synergy = syn;
+            *collision_rule = coll;
+        }
+        c
+    };
+    cfgs.push(oy_mk(
+        "other-final/r1-harmonic-orbit-q4-l4-d34",
+        34,
+        4,
+        None,
+        true,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-final/r2-harmonic-orbit-q4-l3-d32",
+        32,
+        3,
+        None,
+        true,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-final/r3-harmonic-orbit-q4-l2-d30",
+        30,
+        2,
+        None,
+        true,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-final/alt-band-echo-q4-l3-d36",
+        36,
+        3,
+        None,
+        true,
+        OtherYouSynergy::BandEcho,
+        TwinCollisionRule::LoseLife,
+    ));
+    cfgs.push(oy_mk(
+        "other-final/alt-inharmony-swap-q4-l3-d36",
+        36,
+        3,
+        Some(4),
+        true,
+        OtherYouSynergy::InHarmony,
+        TwinCollisionRule::SwapGoals,
+    ));
+
+    // Matched 120-card CRN `#dead-cc` ablation on EVERY finalist config
+    let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
+    for lbl in &labels {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == *lbl).cloned() {
+            c.label = format!("{lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: lbl.clone(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
+    }
+
+    // 4 Signature-Mechanic CRN ablations on the 4 Rung-2 Champions
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "wake-final/r2-obs-simple-r2-d48")
+        .cloned()
+    {
+        c.label = "wake-final/r2-obs-simple-r2-d48#no-obsession".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::UsurpersWake { obsession, .. } = &mut c.archetype {
+            *obsession = UsurperObsession::None;
+        }
+        ablations.push(AblationPair {
+            base_label: "wake-final/r2-obs-simple-r2-d48".into(),
+            ablated: c,
+            kind: "no-obsession".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "shadow-final/r2-gaze-dare-t8-d26-l3")
+        .cloned()
+    {
+        c.label = "shadow-final/r2-gaze-dare-t8-d26-l3#no-gaze-dare".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::ShadowHunt {
+            predator_mode,
+            dare_bonus,
+            ..
+        } = &mut c.archetype
+        {
+            *predator_mode = ShadowPredatorMode::Classic;
+            *dare_bonus = false;
+        }
+        ablations.push(AblationPair {
+            base_label: "shadow-final/r2-gaze-dare-t8-d26-l3".into(),
+            ablated: c,
+            kind: "no-gaze-dare".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "devil-final/r2-monopoly-transfer-246-d24")
+        .cloned()
+    {
+        c.label = "devil-final/r2-monopoly-transfer-246-d24#no-monopoly".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::DevilsArithmetic {
+            contract_law,
+            overpay_penalty,
+            ..
+        } = &mut c.archetype
+        {
+            *contract_law = ArithmeticContractLaw::Standard;
+            *overpay_penalty = OverpayPenalty::OneLife;
+        }
+        ablations.push(AblationPair {
+            base_label: "devil-final/r2-monopoly-transfer-246-d24".into(),
+            ablated: c,
+            kind: "no-monopoly-reopen".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "other-final/r2-harmonic-orbit-q4-l3-d32")
+        .cloned()
+    {
+        c.label = "other-final/r2-harmonic-orbit-q4-l3-d32#no-harmonic-orbit".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            choose_lead,
+            synergy,
+            ..
+        } = &mut c.archetype
+        {
+            *choose_lead = false;
+            *synergy = OtherYouSynergy::None;
+        }
+        ablations.push(AblationPair {
+            base_label: "other-final/r2-harmonic-orbit-q4-l3-d32".into(),
+            ablated: c,
+            kind: "no-harmonic-orbit".into(),
+        });
+    }
+
+    (cfgs, ablations)
+}

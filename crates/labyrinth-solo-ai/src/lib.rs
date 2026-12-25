@@ -17,9 +17,9 @@ pub use encoder::{
 };
 pub use eval::{
     compute_policy_jsd, compute_solo_score, measure_identity_policy_jsd,
-    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net, play_solo_game,
-    play_solo_game_with_net, summarize_results, SoloAblationSignal, SoloEvalSummary,
-    SoloGameResult, SoloScoreBreakdown,
+    measure_identity_policy_jsd_with_net, measure_paired_crn_policy_jsd,
+    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
+    summarize_results, SoloAblationSignal, SoloEvalSummary, SoloGameResult, SoloScoreBreakdown,
 };
 pub use fast_net::{
     f16_to_f32, f32_to_f16, SoloFastLayerNorm, SoloFastLinear, SoloFastNet, SoloFastResBlock,

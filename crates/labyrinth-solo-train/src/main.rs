@@ -13,10 +13,10 @@ use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo_ai::{
-    compute_solo_score, measure_identity_policy_jsd, measure_paired_crn_policy_jsd,
-    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
-    summarize_results, SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary,
-    SoloFastNet, SoloGumbelConfig,
+    compute_solo_score, measure_identity_policy_jsd, measure_identity_policy_jsd_with_net,
+    measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net, play_solo_game,
+    play_solo_game_with_net, summarize_results, SoloAblationSignal, SoloAgentConfig,
+    SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -103,12 +103,15 @@ enum Command {
         az_sims: usize,
         #[arg(long, default_value = "phase2")]
         run_prefix: String,
+        /// Matrix selector: `wave2-final` (default, 21 Top-4 finalist/ladder configs) or `phase15`.
+        #[arg(long, default_value = "wave2-final")]
+        matrix: String,
     },
     /// Generate a stratified Round-00 widened `Ismcts128` + off-policy negative warm-start `.slrb` shard on CPU.
     Warmstart {
-        #[arg(long, default_value = "checkpoints/solo-v4/replay-r00.slrb")]
+        #[arg(long, default_value = "checkpoints/solo-v5/replay-r00.slrb")]
         out: PathBuf,
-        #[arg(long, default_value_t = 3000)]
+        #[arg(long, default_value_t = 3200)]
         games: usize,
         #[arg(long, default_value_t = 10)]
         threads: usize,
@@ -140,9 +143,9 @@ enum Command {
     /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
     #[cfg(feature = "metal-train")]
     Train {
-        #[arg(long, default_value = "checkpoints/solo-v4")]
+        #[arg(long, default_value = "checkpoints/solo-v5")]
         checkpoint_dir: PathBuf,
-        #[arg(long, default_value_t = 8)]
+        #[arg(long, default_value_t = 12)]
         rounds: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
@@ -158,7 +161,7 @@ enum Command {
         eval_sims: usize,
         #[arg(long, default_value_t = 1.2e-4)]
         lr: f64,
-        #[arg(long, default_value_t = 3000)]
+        #[arg(long, default_value_t = 3200)]
         warmstart_games: usize,
         #[arg(long, default_value_t = 600)]
         warmstart_steps: usize,
@@ -305,8 +308,9 @@ async fn main() -> Result<()> {
             games_per_tier,
             az_sims,
             run_prefix,
+            matrix,
         } => {
-            run_eval_nn(model, db, threads, games_per_tier, az_sims, run_prefix).await?;
+            run_eval_nn(model, db, threads, games_per_tier, az_sims, run_prefix, matrix).await?;
         }
         Command::Warmstart {
             out,
@@ -725,6 +729,7 @@ async fn run_eval_nn(
     games_per_tier: u32,
     az_sims: usize,
     run_prefix: String,
+    matrix_name: String,
 ) -> Result<()> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
@@ -738,16 +743,20 @@ async fn run_eval_nn(
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
 
-    let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
-    // Filter out Ouroboros from Phase-2 neural eval matrix (keep all 6 viable Wave-1 archetypes).
-    let cfgs: Vec<SoloConfig> = all_cfgs
-        .into_iter()
-        .filter(|c| c.archetype.key() != "ouroboros-hex")
-        .collect();
-    let abls: Vec<matrix::AblationPair> = all_abls
-        .into_iter()
-        .filter(|a| !a.base_label.starts_with("ouroboros/"))
-        .collect();
+    let (cfgs, abls) = if matrix_name == "phase15" {
+        let (all_cfgs, all_abls) = matrix::build_phase15_matrix();
+        let cfgs: Vec<SoloConfig> = all_cfgs
+            .into_iter()
+            .filter(|c| c.archetype.key() != "ouroboros-hex")
+            .collect();
+        let abls: Vec<matrix::AblationPair> = all_abls
+            .into_iter()
+            .filter(|a| !a.base_label.starts_with("ouroboros/"))
+            .collect();
+        (cfgs, abls)
+    } else {
+        matrix::build_wave2_final_matrix()
+    };
 
     let now = Timestamp::now().to_string();
     let run_id = format!("{run_prefix}-{}", Timestamp::now().as_second());
@@ -815,7 +824,7 @@ async fn run_eval_nn(
             SoloGumbelConfig::policy_only(),
             games_per_tier,
         )?;
-        let az = eval_net_tier(
+        let mut az = eval_net_tier(
             cfg,
             SoloAgentTier::AlphaZero,
             SoloGumbelConfig::eval_az(az_sims),
@@ -829,6 +838,35 @@ async fn run_eval_nn(
             orc_games,
         )?;
 
+        // Measure neural Persona causal responsiveness (`identity_policy_jsd`) on Persona configs!
+        let has_persona = matches!(
+            cfg.archetype,
+            labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
+                obsession: labyrinth_solo::config::UsurperObsession::LivingObsession
+                    | labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun,
+                ..
+            } | labyrinth_solo::config::SoloArchetypeConfig::ShadowHunt {
+                stalker_signature: true,
+                ..
+            }
+        );
+        let id_jsd = if has_persona {
+            let v = measure_identity_policy_jsd_with_net(
+                cfg,
+                &cards,
+                &net,
+                SoloGumbelConfig::eval_az(32),
+                24,
+                "p2-id",
+            )
+            .map_err(|e| anyhow::anyhow!("nn identity JSD error on {}: {e}", cfg.label))?;
+            az.mode_metrics
+                .insert("identity_policy_jsd".into(), f64::from(v));
+            Some(v)
+        } else {
+            None
+        };
+
         store::insert_eval(&pool, &run_id, &rnd).await?;
         store::insert_eval(&pool, &run_id, &grd).await?;
         store::insert_eval(&pool, &run_id, &clb).await?;
@@ -839,8 +877,9 @@ async fn run_eval_nn(
         let score = compute_solo_score(&rnd, &grd, &clb, Some(&az), Some(&az_orc), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
+        let id_str = id_jsd.map_or_else(String::new, |v| format!(" idJSD={v:.3}"));
         println!(
-            "[{:>2}/{}] {:<40} | W(c32/pol/az/orc)={:>3.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            "[{:>2}/{}] {:<40} | W(c32/pol/az/orc)={:>3.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1}{} | {:.1}s",
             idx + 1,
             cfgs.len(),
             cfg.label,
@@ -852,6 +891,7 @@ async fn run_eval_nn(
             az.charm_cmd_pick_rate * 100.0,
             az.avg_turns,
             score.total,
+            id_str,
             ct0.elapsed().as_secs_f32()
         );
 
@@ -932,6 +972,7 @@ async fn run_eval_nn(
         }
     }
 
+    let mut ranked = Vec::new();
     for (lbl, sigs) in signals_by_label {
         if let Some(b) = base_evals.get(&lbl) {
             let score = compute_solo_score(
@@ -943,6 +984,33 @@ async fn run_eval_nn(
                 &sigs,
             );
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
+            ranked.push((lbl, score, b));
+        }
+    }
+    ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
+    if !ranked.is_empty() {
+        println!("\n=== Final Neural SoloScore v2 Leaderboard ===");
+        for (lbl, sc, b) in &ranked {
+            let best = b.exp.as_ref().unwrap_or(&b.clb);
+            let gap = (best.win_rate - b.clb.win_rate) * 100.0;
+            let orc_w = b.orc.as_ref().map_or(0.0, |o| o.win_rate * 100.0);
+            println!(
+                "  {:<40} | Solo={:>5.1} (SK={:>4.0} DR={:>4.0} TN={:>4.0} AE={:>4.0} SF={:>4.0} MN={:>4.0}) | Clb={:>4.1}%->AZ={:>4.1}% ({:>+5.1}pp) Orc={:>4.1}% | T={:>4.1} CC={:>2.0}%",
+                lbl,
+                sc.total,
+                sc.sk,
+                sc.dr,
+                sc.tn,
+                sc.ae,
+                sc.sf,
+                sc.mn,
+                b.clb.win_rate * 100.0,
+                best.win_rate * 100.0,
+                gap,
+                orc_w,
+                best.avg_turns,
+                best.charm_cmd_pick_rate * 100.0,
+            );
         }
     }
 
@@ -1071,7 +1139,7 @@ fn run_diagnose(
     } else {
         "Pol   ".to_string()
     };
-    for (ai, cfg) in selfplay::wave1_eval_configs() {
+    for (ai, cfg) in selfplay::solo_v5_eval_configs() {
         let res: Result<Vec<_>, String> = (0..games)
             .into_par_iter()
             .map(|i| {
@@ -1090,7 +1158,7 @@ fn run_diagnose(
         mean_w += f64::from(sum.win_rate);
         println!(
             "  {tag} {:<14} | W={:>4.0}% prog={:.2} T={:>4.1} stall={:>3.0}% rot={:>3.0}% CC={:>3.0}% defeats={:?}",
-            selfplay::WAVE1_ARCHETYPE_NAMES[ai as usize],
+            selfplay::SOLO_V5_ARCHETYPE_NAMES[ai as usize],
             sum.win_rate * 100.0,
             sum.avg_progress_norm,
             sum.avg_turns,
@@ -1101,8 +1169,8 @@ fn run_diagnose(
         );
     }
     println!(
-        "  >>> Mean {tag} win across 6 Wave-1 finalists: {:.1}%",
-        100.0 * mean_w / selfplay::WAVE1_ARCHETYPE_COUNT as f64
+        "  >>> Mean {tag} win across 4 solo-v5 finalists: {:.1}%",
+        100.0 * mean_w / selfplay::SOLO_V5_ARCHETYPE_COUNT as f64
     );
     Ok(())
 }
