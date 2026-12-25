@@ -6,11 +6,12 @@ use labyrinth_rules::graph::{
 use labyrinth_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
 use labyrinth_rules::types::{CardId, ExplorerState, Facing, HexCoord, Portal, Power};
 use labyrinth_solo::config::{
-    ArithmeticPhilosophyMode, ArithmeticSubMode, BoardGeometry, CasingBonus, CharmCommandTreatment,
-    ClockCoupling, DefenseSlot, DualCadence, ErosionRule, ExtractionZone, FerryValidation,
-    GateRing, HeistSubMode, HunterMotion, NextDestRule, OuroborosReward, OverpayPenalty,
-    RivalMotion, RivalSanctuaryMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
-    StrikeSeverity,
+    ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
+    BoardGeometry, CasingBonus, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence,
+    ErosionRule, ExtractionZone, FerryValidation, GateRing, HeistSubMode, HunterMotion,
+    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty, RivalMotion,
+    RivalSanctuaryMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
 };
 use labyrinth_solo::engine::{get_actor_explorer, is_power_live};
 use labyrinth_solo::modes::{lead_actor, objective_anchors};
@@ -101,6 +102,9 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             goal_entries_to_bank,
             goal_quota_each,
             lives,
+            choose_lead,
+            synergy,
+            collision_rule,
         } => {
             out[32] = tether_radius.map_or(0.0, |r| f32::from(r) / 6.0);
             out[33] = max_sync_gap.map_or(0.0, |g| f32::from(g) / 3.0);
@@ -112,6 +116,15 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 DualCadence::Both4 => 1,
                 DualCadence::Alternate => 2,
             }] = 1.0;
+            // Disambiguate `None` vs `Some(0)` cleanly (Audit Loop 3 M3).
+            out[40] = f32::from(tether_radius.is_none());
+            out[41] = f32::from(max_sync_gap.is_none());
+            // Wave-2 orthogonal rule bits [43..48]
+            out[43] = f32::from(*choose_lead);
+            out[44] = f32::from(*synergy == OtherYouSynergy::HarmonicOrbit);
+            out[45] = f32::from(*synergy == OtherYouSynergy::InHarmony);
+            out[46] = f32::from(*synergy == OtherYouSynergy::BandEcho);
+            out[47] = f32::from(*collision_rule == TwinCollisionRule::SwapGoals);
         }
         SoloArchetypeConfig::ShadowHunt {
             hunter_count,
@@ -121,6 +134,10 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             torches,
             target_points,
             goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
         } => {
             out[32] = f32::from(*hunter_count) / 2.0;
             out[33] = f32::from(*hunger_ambush);
@@ -145,6 +162,14 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 out[41] = f32::from(*quiet_steps) / 8.0;
                 out[42] = f32::from(*surge_steps) / 8.0;
             }
+            // Wave-2 orthogonal rule bits [43..50]
+            out[43] = f32::from(*strike_relocation == HunterRelocation::ClosestMinDist3);
+            out[44] = f32::from(*strike_relocation == HunterRelocation::StayPutStun1);
+            out[45] = f32::from(*stalker_signature);
+            out[46] = f32::from(*predator_mode == ShadowPredatorMode::BloodScent);
+            out[47] = f32::from(*predator_mode == ShadowPredatorMode::BloodScentGoalProwl);
+            out[48] = f32::from(*predator_mode == ShadowPredatorMode::TheGaze);
+            out[49] = f32::from(*dare_bonus);
         }
         SoloArchetypeConfig::DevilsArithmetic {
             sub_mode,
@@ -153,6 +178,9 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             philosophy_mode,
             lives,
             contradiction_target,
+            contract_law,
+            verb_set,
+            seal_dividend,
         } => {
             out[32] = f32::from(tribute_split[0]) / 8.0;
             out[33] = f32::from(tribute_split[1]) / 8.0;
@@ -164,6 +192,14 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[39] = f32::from(
                 *philosophy_mode == ArithmeticPhilosophyMode::PermuteTwoContractsKeepCounts,
             );
+            // Wave-2 orthogonal rule bits [43..50]
+            out[43] = f32::from(*contract_law == ArithmeticContractLaw::FinePrint);
+            out[44] = f32::from(*contract_law == ArithmeticContractLaw::AscendingSeal);
+            out[45] = f32::from(*contract_law == ArithmeticContractLaw::LowestMonopoly);
+            out[46] = f32::from(*overpay_penalty == OverpayPenalty::SoftReopen);
+            out[47] = f32::from(*verb_set == ArithmeticVerbSet::MuteAndSwapContracts);
+            out[48] = f32::from(*verb_set == ArithmeticVerbSet::LockPowerAndTransferTribute);
+            out[49] = f32::from(*seal_dividend);
         }
         SoloArchetypeConfig::NoHonorAmongThieves {
             sub_mode,
@@ -186,6 +222,9 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             claim_cap_per_turn,
             rival_sanctuary,
             net_target,
+            obsession,
+            coup,
+            rival_starting_claims,
         } => {
             out[32] = f32::from(*market_width) / 4.0;
             out[33] = claim_cap_per_turn.map_or(0.0, |c| f32::from(c) / 4.0);
@@ -197,6 +236,28 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             }] = 1.0;
             out[38] = f32::from(*rival_sanctuary == RivalSanctuaryMode::Freeze);
             out[39] = f32::from(claim_cap_per_turn.is_none());
+            // Wave-2 orthogonal rule bits [43..51]
+            out[43] = f32::from(*obsession == UsurperObsession::LivingObsession);
+            out[44] = f32::from(*obsession == UsurperObsession::FixedRedirectDenyStun);
+            match coup {
+                UsurperCoupRule::None => {}
+                UsurperCoupRule::SimpleCoup { target, margin } => {
+                    out[45] = 1.0;
+                    out[48] = f32::from(*target) / 15.0;
+                    out[49] = f32::from(*margin) / 10.0;
+                }
+                UsurperCoupRule::DenialCoup { target, margin } => {
+                    out[46] = 1.0;
+                    out[48] = f32::from(*target) / 15.0;
+                    out[49] = f32::from(*margin) / 10.0;
+                }
+                UsurperCoupRule::ConfirmedMargin { margin, turns } => {
+                    out[47] = 1.0;
+                    out[48] = f32::from(*turns) / 4.0;
+                    out[49] = f32::from(*margin) / 10.0;
+                }
+            }
+            out[50] = f32::from(*rival_starting_claims) / 3.0;
         }
         SoloArchetypeConfig::TheFerryman {
             min_separation,
@@ -254,28 +315,82 @@ fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
         }
         (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(sh)) => {
             let gm = sh.goal.map_or(0, |id| state.card(id).power_mask());
-            let xrm = state
-                .crossroads_cards
-                .iter()
-                .fold(0u16, |acc, &c| acc | state.card(c).power_mask());
-            (gm, 0, xrm)
+            let sec = if let Some(sp) = sh.stalker_persona {
+                state.card(sp).power_mask()
+            } else {
+                state
+                    .crossroads_cards
+                    .iter()
+                    .fold(0u16, |acc, &c| acc | state.card(c).power_mask())
+            };
+            (gm, 0, sec)
         }
         (
-            SoloArchetypeConfig::DevilsArithmetic { sub_mode, .. },
+            SoloArchetypeConfig::DevilsArithmetic {
+                sub_mode,
+                contract_law,
+                ..
+            },
             ArchetypeState::DevilsArithmetic(da),
         ) => match sub_mode {
             ArithmeticSubMode::ExactTribute => {
                 let mut seek = 0u16;
                 let mut poison = 0u16;
+                let mut fine_print_mask = 0u16;
+                let min_open = if *contract_law == ArithmeticContractLaw::LowestMonopoly {
+                    (0..3)
+                        .filter(|&i| da.tribute_counts[i] > 0 && da.muted_slot != Some(i as u8))
+                        .map(|i| da.tribute_counts[i])
+                        .min()
+                } else {
+                    None
+                };
                 for i in 0..3 {
-                    let m = state.card(da.contracts[i]).power_mask();
+                    if da.muted_slot == Some(i as u8) {
+                        continue;
+                    }
+                    let m = if let Some(tp) = da.turn_locked_power[i] {
+                        tp.bit()
+                    } else if da.tribute_counts[i] == 1
+                        && *contract_law == ArithmeticContractLaw::FinePrint
+                        && let Some(lp) = da.locked_power[i]
+                    {
+                        fine_print_mask |= lp.bit();
+                        lp.bit()
+                    } else {
+                        state.card(da.contracts[i]).power_mask()
+                    };
                     if da.tribute_counts[i] > 0 {
+                        // Skip unpayable AscendingSeal 1-tribute slots and non-minimum LowestMonopoly stacks!
+                        if *contract_law == ArithmeticContractLaw::AscendingSeal
+                            && da.tribute_counts[i] == 1
+                            && (0..i).any(|j| da.tribute_counts[j] > 0)
+                        {
+                            continue;
+                        }
+                        if let Some(mo) = min_open
+                            && da.tribute_counts[i] != mo
+                        {
+                            continue;
+                        }
                         seek |= m;
                     } else {
                         poison |= m;
                     }
                 }
-                (seek, poison, state.card(da.contracts[0]).power_mask())
+                if *contract_law == ArithmeticContractLaw::LowestMonopoly {
+                    // Under LowestMonopoly, matching any open contract suppresses reopen on sealed contracts!
+                    let any_open_mask = (0..3)
+                        .filter(|&i| da.tribute_counts[i] > 0 && da.muted_slot != Some(i as u8))
+                        .fold(0u16, |acc, i| acc | state.card(da.contracts[i]).power_mask());
+                    poison &= !any_open_mask;
+                }
+                let sec = if fine_print_mask != 0 {
+                    fine_print_mask
+                } else {
+                    state.card(da.contracts[0]).power_mask()
+                };
+                (seek, poison, sec)
             }
             ArithmeticSubMode::ContradictionRotate => {
                 let seek = state.card(da.contracts[da.role_offset as usize]).power_mask();
@@ -315,7 +430,10 @@ fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
             };
             (gm, poison, concealed)
         }
-        (SoloArchetypeConfig::UsurpersWake { .. }, ArchetypeState::UsurpersWake(uw)) => {
+        (
+            SoloArchetypeConfig::UsurpersWake { obsession, .. },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
             let mut open_mask = 0u16;
             for (i, slot) in uw.slots.iter().enumerate() {
                 if !uw.protected_this_turn[i]
@@ -324,12 +442,22 @@ fn observable_target_masks(state: &SoloState) -> (u16, u16, u16) {
                     open_mask |= state.card(*cid).power_mask();
                 }
             }
-            let rival_mask = uw
-                .slots
-                .get(uw.rival_slot as usize)
-                .and_then(|s| *s)
-                .map_or(0, |cid| state.card(cid).power_mask());
-            (open_mask, 0, rival_mask)
+            let obs_card = match obsession {
+                UsurperObsession::LivingObsession => {
+                    uw.rival_claimed.last().copied().or(uw.usurper_persona)
+                }
+                UsurperObsession::FixedRedirectDenyStun => uw.usurper_persona,
+                UsurperObsession::None => None,
+            };
+            let sec_mask = if let Some(oc) = obs_card {
+                state.card(oc).power_mask()
+            } else {
+                uw.slots
+                    .get(uw.rival_slot as usize)
+                    .and_then(|s| *s)
+                    .map_or(0, |cid| state.card(cid).power_mask())
+            };
+            (open_mask, 0, sec_mask)
         }
         (SoloArchetypeConfig::TheFerryman { .. }, ArchetypeState::Ferryman(f)) => {
             let mut need = 0u16;
@@ -709,6 +837,7 @@ impl SoloActionEncodeCtx {
                     need_base = true;
                 }
                 SoloAction::AssignTributes { .. }
+                | SoloAction::ChooseLead { .. }
                 | SoloAction::ChooseTurnOrder { .. }
                 | SoloAction::PassSealedPlacement
                 | SoloAction::ChoosePower { .. }
@@ -725,6 +854,8 @@ impl SoloActionEncodeCtx {
                 | SoloAction::PowerCharmPawn { .. }
                 | SoloAction::PowerCharmHunterDir { .. }
                 | SoloAction::PowerCharmSwapTributes { .. }
+                | SoloAction::PowerCharmMuteContract { .. }
+                | SoloAction::PowerCharmLockContractPower { .. }
                 | SoloAction::PowerCharmRotateContracts { .. }
                 | SoloAction::PowerCharmConcealPower { .. }
                 | SoloAction::PowerCharmRivalBounce
@@ -734,6 +865,8 @@ impl SoloActionEncodeCtx {
                 | SoloAction::PowerGusto
                 | SoloAction::PowerCommandPawn { .. }
                 | SoloAction::PowerCommandSplitMove
+                | SoloAction::PowerCommandSwapContracts { .. }
+                | SoloAction::PowerCommandTransferTribute { .. }
                 | SoloAction::PowerCommandSwapGateTaboo
                 | SoloAction::PowerCommandSprint
                 | SoloAction::PowerCommandRivalPlace { .. }
@@ -765,9 +898,22 @@ impl SoloActionEncodeCtx {
         let nav_target = primary_nav_target(state);
         let lead = lead_actor(state);
         let lead_exp = get_actor_explorer(state, lead);
+        let harmonic_near = matches!(
+            (&state.config.archetype, &state.mode),
+            (
+                SoloArchetypeConfig::TheOtherYou {
+                    synergy: OtherYouSynergy::HarmonicOrbit,
+                    ..
+                },
+                ArchetypeState::OtherYou(oy),
+            ) if hex_distance(state.explorer.pos.coord, oy.partner.pos.coord) <= 4
+        );
         let (lead_pos_mask, lead_poison_mask) = match lead {
-            SoloActor::Partner => (sec_mask, 0),
-            SoloActor::Primary | SoloActor::Hunter(_) => (pos_mask, eff_poison_mask),
+            SoloActor::Partner => (if harmonic_near { pos_mask | sec_mask } else { sec_mask }, 0),
+            SoloActor::Primary | SoloActor::Hunter(_) => (
+                if harmonic_near { pos_mask | sec_mask } else { pos_mask },
+                eff_poison_mask,
+            ),
         };
         let base_o = if need_base {
             let mut base_fp = HexFootprint::new();
@@ -947,6 +1093,39 @@ pub(crate) fn quick_play_card_score_with_ctx(
     }) {
         s += 0.03;
     }
+    // Wave-2 Persona sensitivity in Top-12 widening (Audit Loop 3 H4):
+    match &state.config.archetype {
+        SoloArchetypeConfig::ShadowHunt {
+            stalker_signature: true,
+            ..
+        } if ctx.sec_mask != 0 => {
+            let ps = state.card(card_id).powers;
+            let live_quiet = ps
+                .iter()
+                .any(|&p| is_power_live(state, p) && (p.bit() & ctx.sec_mask) == 0);
+            let live_loud = ps
+                .iter()
+                .any(|&p| is_power_live(state, p) && (p.bit() & ctx.sec_mask) != 0);
+            if live_loud && !live_quiet {
+                s -= 0.04;
+            } else if live_quiet && !live_loud {
+                s += 0.02;
+            }
+        }
+        SoloArchetypeConfig::UsurpersWake {
+            obsession: UsurperObsession::LivingObsession | UsurperObsession::FixedRedirectDenyStun,
+            ..
+        } if ctx.sec_mask != 0 && (cm & ctx.sec_mask) != 0 => {
+            s += 0.04;
+        }
+        SoloArchetypeConfig::TheOtherYou { .. }
+        | SoloArchetypeConfig::ShadowHunt { .. }
+        | SoloArchetypeConfig::DevilsArithmetic { .. }
+        | SoloArchetypeConfig::NoHonorAmongThieves { .. }
+        | SoloArchetypeConfig::UsurpersWake { .. }
+        | SoloArchetypeConfig::TheFerryman { .. }
+        | SoloArchetypeConfig::OuroborosHex { .. } => {}
+    }
     s
 }
 
@@ -1111,22 +1290,25 @@ fn write_outlook_slice(dst: &mut [f32], o: LookaheadOutlook) {
 /// or unrevealed `tribute_piles` card IDs!
 pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
     let mut out = [0.0f32; STATE_DIM];
-    // [0..12]: phase one-hot
+    // [0..12]: phase one-hot (`ChooseLead` occupies slot 11; `GameOver` is all-zeros)
     let phase_idx = match state.phase {
-        SoloPhase::SetupAssignTributes => 0,
-        SoloPhase::ChooseTurnOrder => 1,
-        SoloPhase::PlayCard { .. } => 2,
-        SoloPhase::ChoosePower { .. } => 3,
-        SoloPhase::ResolvePower { .. } => 4,
-        SoloPhase::Move { .. } => 5,
-        SoloPhase::ChooseSwapGoal { .. } => 6,
-        SoloPhase::ChooseLuckDiscard { .. } => 7,
-        SoloPhase::ChooseOuroborosRewardRotate => 8,
-        SoloPhase::ChooseCasingTheft { .. } => 9,
-        SoloPhase::ChoosePeekOrder { .. } => 10,
-        SoloPhase::GameOver { .. } => 11,
+        SoloPhase::SetupAssignTributes => Some(0),
+        SoloPhase::ChooseTurnOrder => Some(1),
+        SoloPhase::PlayCard { .. } => Some(2),
+        SoloPhase::ChoosePower { .. } => Some(3),
+        SoloPhase::ResolvePower { .. } => Some(4),
+        SoloPhase::Move { .. } => Some(5),
+        SoloPhase::ChooseSwapGoal { .. } => Some(6),
+        SoloPhase::ChooseLuckDiscard { .. } => Some(7),
+        SoloPhase::ChooseOuroborosRewardRotate => Some(8),
+        SoloPhase::ChooseCasingTheft { .. } => Some(9),
+        SoloPhase::ChoosePeekOrder { .. } => Some(10),
+        SoloPhase::ChooseLead => Some(11),
+        SoloPhase::GameOver { .. } => None,
     };
-    out[phase_idx] = 1.0;
+    if let Some(pi) = phase_idx {
+        out[pi] = 1.0;
+    }
 
     // [12..24]: core global observable scalars
     out[12] = state.turn as f32 / 40.0;
@@ -1235,11 +1417,13 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[167] = f32::from(oy.lead_is_a);
             out[168] = f32::from(oy.pending_bank_a);
             out[169] = f32::from(oy.pending_bank_b);
-            out[170] = f32::from(hex_distance(state.explorer.pos.coord, oy.partner.pos.coord)) / 6.0;
+            let twin_dist = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
+            out[170] = f32::from(twin_dist) / 6.0;
             out[171] = oy.partner.facing as u8 as f32;
             out[172] = f32::from(oy.partner.pos.world_edge) / 5.0;
             out[173] = oy.partner.pos.portal as u8 as f32 / 2.0;
             out[174] = f32::from(oy.partner_triggered_hex.is_some());
+            out[175] = f32::from((2..=3).contains(&twin_dist));
         }
         ArchetypeState::ShadowHunt(sh) => {
             out[160] = f32::from(sh.points) / 20.0;
@@ -1266,6 +1450,8 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[169 + (da.role_offset as usize).min(2)] = 1.0;
             out[172] = f32::from(da.lives) / 4.0;
             out[173] = da.overpay_events as f32 / 4.0;
+            out[174] = da.muted_slot.map_or(-0.2, |s| f32::from(s) / 2.0);
+            out[175] = da.dividend_used.iter().filter(|&&b| b).count() as f32 / 3.0;
         }
         ArchetypeState::NoHonor(nh) => {
             out[160] = nh.haul.len() as f32 / 6.0;
@@ -1310,8 +1496,11 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             out[167] = f32::from(uw.rival_slot) / 3.0;
             for i in 0..uw.slots.len().min(4) {
                 out[168 + i] = f32::from(uw.slots[i].is_some());
-                out[172 + i] = f32::from(uw.protected_this_turn[i]);
             }
+            out[172] = f32::from(uw.rival_stunned);
+            out[173] = f32::from(uw.rival_stunned_pending);
+            out[174] = f32::from(uw.denied_rival_this_turn);
+            out[175] = f32::from(uw.lead_streak) / 3.0;
         }
         ArchetypeState::Ferryman(f) => {
             out[160] = f32::from(f.passenger_coord.q) / 6.0;
@@ -1391,6 +1580,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             ..
         } => a,
         SoloPhase::SetupAssignTributes
+        | SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
         | SoloPhase::PlayCard { .. }
         | SoloPhase::ChoosePower { .. }
@@ -1583,17 +1773,25 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 None,
             );
             write_outlook_slice(&mut out[372..380], p_rev);
+            // Wave-2 OtherYou turn-progress flags in unused `reaches_origin` slots:
+            out[355] = f32::from(oy.swapped_goals_this_turn);
+            out[371] = f32::from(oy.hit_a_this_turn);
+            out[379] = f32::from(oy.hit_b_this_turn);
         }
         (
             SoloArchetypeConfig::DevilsArithmetic {
                 sub_mode,
                 contradiction_target,
+                contract_law,
                 ..
             },
             ArchetypeState::DevilsArithmetic(da),
         ) => {
-            // [364..380]: per-power remaining contract demand across all 3 contracts!
+            // [364..380]: per-power remaining effective contract demand across all 3 contracts (Audit Loop 3 M3)!
             for i in 0..3 {
+                if da.muted_slot == Some(i as u8) {
+                    continue;
+                }
                 let w = match sub_mode {
                     ArithmeticSubMode::ExactTribute => f32::from(da.tribute_counts[i]) / 6.0,
                     ArithmeticSubMode::ContradictionRotate => {
@@ -1601,8 +1799,24 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                             / 5.0
                     }
                 };
+                if w <= 0.0 {
+                    continue;
+                }
+                let eff_m = if let Some(tp) = da.turn_locked_power[i] {
+                    tp.bit()
+                } else if *sub_mode == ArithmeticSubMode::ExactTribute
+                    && da.tribute_counts[i] == 1
+                    && *contract_law == ArithmeticContractLaw::FinePrint
+                    && let Some(lp) = da.locked_power[i]
+                {
+                    lp.bit()
+                } else {
+                    state.card(da.contracts[i]).power_mask()
+                };
                 for p in state.card(da.contracts[i]).powers {
-                    out[364 + p.index()] += w;
+                    if (eff_m & p.bit()) != 0 {
+                        out[364 + p.index()] += w;
+                    }
                 }
             }
         }
@@ -1683,6 +1897,27 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 out[373] =
                     board_bfs_portal_dist(state, h0.pos.pos.coord, state.explorer.pos.coord)
                         .map_or(0.0, |d| 1.0 / (1.0 + f32::from(d)));
+                // Wave-2 `TheGaze` & `StayPutStun1` observable Hunter state!
+                out[374] = f32::from(h0.gaze_edge) / 5.0;
+                out[375] = f32::from(h0.stunned);
+                out[376] = f32::from(h0.gaze_locked_this_turn);
+                let mut probe = neighbor_coord(h0.pos.pos.coord, h0.gaze_edge);
+                let mut in_gaze = false;
+                for _ in 0..12 {
+                    if !state.board.contains_key(&probe) {
+                        break;
+                    }
+                    if probe == state.explorer.pos.coord {
+                        in_gaze = true;
+                        break;
+                    }
+                    probe = neighbor_coord(probe, h0.gaze_edge);
+                }
+                out[377] = f32::from(in_gaze);
+            }
+            if let Some(h1) = sh.hunters.get(1) {
+                out[378] = f32::from(h1.gaze_edge) / 5.0;
+                out[379] = f32::from(h1.stunned);
             }
         }
         _ => {}
@@ -1822,6 +2057,11 @@ fn encode_solo_action_features_with_ctx(
             out[32] = f32::from(counts[0]) / 8.0;
             out[33] = f32::from(counts[1]) / 8.0;
             out[34] = f32::from(counts[2]) / 8.0;
+        }
+        SoloAction::ChooseLead { primary } => {
+            out[1] = 1.0;
+            out[32] = if primary { 1.0 } else { -1.0 };
+            out[33] = 1.0;
         }
         SoloAction::ChooseTurnOrder { play_first } => {
             out[1] = 1.0;
@@ -2041,6 +2281,33 @@ fn encode_solo_action_features_with_ctx(
                 out[81] = f32::from(da.tribute_counts[slot_b as usize]) / 6.0;
             }
         }
+        SoloAction::PowerCharmMuteContract { slot } => {
+            out[16] = 1.0;
+            out[32] = f32::from(slot) / 3.0;
+            out[34] = 1.0;
+            if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
+                let s = (slot as usize).min(2);
+                for p in state.card(da.contracts[s]).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+                out[80] = f32::from(da.tribute_counts[s]) / 6.0;
+                out[81] = f32::from(da.tribute_counts[s] == 0);
+            }
+        }
+        SoloAction::PowerCharmLockContractPower { slot, power } => {
+            out[16] = 1.0;
+            out[32] = f32::from(slot) / 3.0;
+            out[35] = 1.0;
+            out[48 + power.index()] = 1.0;
+            if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
+                let s = (slot as usize).min(2);
+                for p in state.card(da.contracts[s]).powers {
+                    out[64 + p.index()] = 1.0;
+                }
+                out[80] = f32::from(da.tribute_counts[s]) / 6.0;
+                out[81] = f32::from(da.tribute_counts[s] == 0);
+            }
+        }
         SoloAction::PowerCharmRotateContracts { delta } => {
             out[16] = 1.0;
             out[32] = f32::from(delta);
@@ -2070,6 +2337,40 @@ fn encode_solo_action_features_with_ctx(
         SoloAction::PowerCommandSplitMove
         | SoloAction::PowerCommandSwapGateTaboo
         | SoloAction::PowerCommandSprint => out[18] = 1.0,
+        SoloAction::PowerCommandSwapContracts { slot_a, slot_b } => {
+            out[18] = 1.0;
+            out[32] = f32::from(slot_a) / 3.0;
+            out[33] = f32::from(slot_b) / 3.0;
+            out[34] = 1.0;
+            if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
+                for p in state.card(da.contracts[(slot_a as usize).min(2)]).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+                for p in state.card(da.contracts[(slot_b as usize).min(2)]).powers {
+                    out[64 + p.index()] = 1.0;
+                }
+                out[80] = f32::from(da.tribute_counts[(slot_a as usize).min(2)]) / 6.0;
+                out[81] = f32::from(da.tribute_counts[(slot_b as usize).min(2)]) / 6.0;
+            }
+        }
+        SoloAction::PowerCommandTransferTribute { from_slot, to_slot } => {
+            out[18] = 1.0;
+            out[32] = f32::from(from_slot) / 3.0;
+            out[33] = f32::from(to_slot) / 3.0;
+            out[35] = 1.0;
+            if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
+                let f = (from_slot as usize).min(2);
+                let t = (to_slot as usize).min(2);
+                for p in state.card(da.contracts[f]).powers {
+                    out[48 + p.index()] = 1.0;
+                }
+                for p in state.card(da.contracts[t]).powers {
+                    out[64 + p.index()] = 1.0;
+                }
+                out[80] = f32::from(da.tribute_counts[f]) / 6.0;
+                out[81] = f32::from(da.tribute_counts[t]) / 6.0;
+            }
+        }
         SoloAction::PowerCommandRivalPlace { slot, swap_others } => {
             out[18] = 1.0;
             out[32] = f32::from(slot) / 4.0;

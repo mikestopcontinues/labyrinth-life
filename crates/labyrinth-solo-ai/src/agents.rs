@@ -1,9 +1,12 @@
 use crate::encoder::{
     quick_play_card_score_with_ctx, SoloActionEncodeCtx, MAX_CANDIDATE_ACTIONS,
 };
-use labyrinth_rules::hex::hex_distance;
+use labyrinth_rules::hex::{hex_distance, neighbor_coord};
 use labyrinth_solo::cards::determinize_hidden_cards;
-use labyrinth_solo::config::{HeistSubMode, SoloArchetypeConfig};
+use labyrinth_solo::config::{
+    HeistSubMode, HunterMotion, OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig,
+    UsurperCoupRule,
+};
 use labyrinth_solo::engine::{apply_action, apply_action_mut, get_all_legal_actions, get_legal_actions};
 use labyrinth_solo::types::{
     ArchetypeState, SoloAction, SoloOutcome, SoloPhase, SoloState, SplitMix64,
@@ -278,33 +281,87 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 score += 0.06;
             }
         }
-        (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(sh)) => {
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                hunter_motion,
+                predator_mode,
+                ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => {
             score += (f32::from(sh.torches) - 1.5) * 0.09;
+            let exp_c = state.explorer.pos.coord;
+            let sanc = state.is_sanctuary_active();
             if let Some(min_d) = sh
                 .hunters
                 .iter()
-                .map(|h| hex_distance(h.pos.pos.coord, state.explorer.pos.coord))
+                .map(|h| hex_distance(h.pos.pos.coord, exp_c))
                 .min()
                 && min_d <= 1
+                && !sanc
             {
                 score -= 0.10;
             }
+            // Audit Loop 3 H4: Wave-2 Gaze LOS, Stun, and Loud-noise awareness for CPU screening!
+            for h in &sh.hunters {
+                if h.stunned {
+                    score += 0.05;
+                } else if *predator_mode == ShadowPredatorMode::TheGaze
+                    && !h.command_moved_this_turn
+                    && !sanc
+                {
+                    let mut probe = neighbor_coord(h.pos.pos.coord, h.gaze_edge);
+                    for _ in 0..12 {
+                        if !state.board.contains_key(&probe) {
+                            break;
+                        }
+                        if probe == exp_c {
+                            score -= 0.14;
+                            break;
+                        }
+                        probe = neighbor_coord(probe, h.gaze_edge);
+                    }
+                }
+            }
+            if *hunter_motion == HunterMotion::LoudTriggeredOneHex
+                && state.turn_loud
+                && state.turn_score_gained == 0
+                && !sanc
+            {
+                score -= 0.03;
+            }
         }
         (
-            SoloArchetypeConfig::DevilsArithmetic { .. },
+            SoloArchetypeConfig::DevilsArithmetic {
+                overpay_penalty, ..
+            },
             ArchetypeState::DevilsArithmetic(da),
         ) => {
             score += (f32::from(da.lives) - 1.5) * 0.08;
-            score -= da.overpay_events as f32 * 0.08;
+            if *overpay_penalty != OverpayPenalty::SoftReopen {
+                score -= da.overpay_events as f32 * 0.08;
+            }
         }
         (SoloArchetypeConfig::NoHonorAmongThieves { .. }, ArchetypeState::NoHonor(nh)) => {
             score += (f32::from(nh.lives) - 1.0) * 0.10;
             score += f32::from(nh.cased_this_turn) * 0.05;
             score -= nh.busts as f32 * 0.10;
         }
-        (SoloArchetypeConfig::UsurpersWake { .. }, ArchetypeState::UsurpersWake(uw)) => {
+        (
+            SoloArchetypeConfig::UsurpersWake { coup, .. },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
             score += (uw.player_claimed.len() as f32 - uw.rival_claimed.len() as f32) * 0.05;
             score -= f32::from(uw.hazard_debt) * 0.05;
+            if uw.rival_stunned || uw.rival_stunned_pending {
+                score += 0.06;
+            }
+            if uw.denied_rival_this_turn {
+                score += 0.02;
+            }
+            if matches!(coup, UsurperCoupRule::ConfirmedMargin { .. }) {
+                score += f32::from(uw.lead_streak) * 0.03;
+            }
         }
         (SoloArchetypeConfig::TheFerryman { .. }, ArchetypeState::Ferryman(f)) => {
             score += (f32::from(f.travel_allowance) - 3.0) * 0.05;
@@ -332,8 +389,34 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         return -2.0;
     };
     let mut s = evaluate_state_lexicographic(&next);
+    if let SoloAction::ChooseLead { primary } = action
+        && let (
+            SoloArchetypeConfig::TheOtherYou {
+                goal_entries_to_bank,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) = (&state.config.archetype, &state.mode)
+    {
+        // Audit Loop 3 H4: break `ChooseLead` ties toward the lagging Twin (never hard-starve Twin B!).
+        let pa = oy.banked_a.len() * (*goal_entries_to_bank as usize) + usize::from(oy.hits_a);
+        let pb = oy.banked_b.len() * (*goal_entries_to_bank as usize) + usize::from(oy.hits_b);
+        let lag_a = oy.goal_a.is_some() && (pa < pb || oy.goal_b.is_none());
+        let lag_b = oy.goal_b.is_some() && (pb < pa || oy.goal_a.is_none());
+        if (primary && lag_a) || (!primary && lag_b) {
+            s += 0.025;
+        } else if pa == pb && ((state.turn % 2 == 1) == primary) {
+            s += 0.01;
+        }
+    }
     if let SoloAction::PlayCard { card_id, coord, .. } = action {
-        let gm = labyrinth_solo::modes::active_goal_power_mask(state);
+        let gm = if let ArchetypeState::DevilsArithmetic(da) = &state.mode {
+            (0..3)
+                .filter(|&i| da.tribute_counts[i] > 0)
+                .fold(0u16, |acc, i| acc | state.card(da.contracts[i]).power_mask())
+        } else {
+            labyrinth_solo::modes::active_goal_power_mask(state)
+        };
         if (state.card(card_id).power_mask() & gm) != 0 {
             s += 0.03;
         }
@@ -858,6 +941,7 @@ fn rollout_eval_pair(state: &SoloState) -> (f32, f32) {
             outcome: SoloOutcome::Defeat(_),
         } => 0.0,
         SoloPhase::SetupAssignTributes
+        | SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
         | SoloPhase::PlayCard { .. }
         | SoloPhase::ChoosePower { .. }

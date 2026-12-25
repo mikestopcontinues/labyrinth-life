@@ -106,6 +106,8 @@ pub enum SoloOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SoloPhase {
     SetupAssignTributes,
+    /// Wave-2 `TheOtherYou` `choose_lead`: pick which Twin leads this turn (2 actions).
+    ChooseLead,
     ChooseTurnOrder,
     PlayCard {
         is_greed_bonus: bool,
@@ -164,6 +166,9 @@ pub enum SoloAction {
     AssignTributes {
         counts: [u8; 3],
     },
+    ChooseLead {
+        primary: bool,
+    },
     ChooseTurnOrder {
         play_first: bool,
     },
@@ -221,6 +226,15 @@ pub enum SoloAction {
         slot_a: u8,
         slot_b: u8,
     },
+    /// Wave-2 `DevilsArithmetic` (`MuteAndSwapContracts`): mute Contract `slot` until end of turn.
+    PowerCharmMuteContract {
+        slot: u8,
+    },
+    /// Wave-2 `DevilsArithmetic` (`LockPowerAndTransferTribute`): rotate/lock Contract `slot` to `power`.
+    PowerCharmLockContractPower {
+        slot: u8,
+        power: Power,
+    },
     PowerCharmRotateContracts {
         delta: i8,
     },
@@ -242,6 +256,16 @@ pub enum SoloAction {
         target: SoloActor,
     },
     PowerCommandSplitMove,
+    /// Wave-2 `DevilsArithmetic` (`MuteAndSwapContracts`): swap two Contract cards keeping tribute stacks.
+    PowerCommandSwapContracts {
+        slot_a: u8,
+        slot_b: u8,
+    },
+    /// Wave-2 `DevilsArithmetic` (`LockPowerAndTransferTribute`): move 1 Tribute card between Contracts.
+    PowerCommandTransferTribute {
+        from_slot: u8,
+        to_slot: u8,
+    },
     PowerCommandSwapGateTaboo,
     PowerCommandSprint,
     PowerCommandRivalPlace {
@@ -320,6 +344,12 @@ pub struct OtherYouState {
     pub lead_is_a: bool,
     pub lives: u8,
     pub partner_triggered_hex: Option<HexCoord>,
+    pub hit_a_this_turn: bool,
+    pub hit_b_this_turn: bool,
+    pub used_cc_this_turn: bool,
+    pub swapped_goals_this_turn: bool,
+    pub synergy_triggers: u32,
+    pub goal_swaps: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +362,12 @@ pub struct HunterPawn {
     pub mislead_edge: Option<EdgeIdx>,
     /// True iff this specific Hunter was moved via `Command` this turn (skips its end-of-turn move).
     pub command_moved_this_turn: bool,
+    /// Wave-2 `TheGaze`: Hunter's physical pawn arrow direction (`0..6`).
+    pub gaze_edge: EdgeIdx,
+    /// Wave-2 `TheGaze`: true iff `CHARM` locked `gaze_edge` this turn (prevents Loud step overwrite).
+    pub gaze_locked_this_turn: bool,
+    /// Wave-2 `StayPutStun1`: Hunter skips its next end-of-turn action and recovers upright.
+    pub stunned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +379,12 @@ pub struct ShadowHuntState {
     pub points: i16,
     pub torches: u8,
     pub wall_phase_parity: bool,
+    /// Wave-2 reserve Stalker Persona card (public face-up; disjoint from starting Goal).
+    pub stalker_persona: Option<CardId>,
+    pub dares_scored: u32,
+    pub dared_this_turn: bool,
+    pub gaze_strikes: u32,
+    pub blood_scent_strikes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +397,15 @@ pub struct DevilsArithmeticState {
     pub role_offset: u8,
     pub lives: u8,
     pub overpay_events: u32,
+    /// Wave-2 `FinePrint`: persistent 60°-rotated active sealing Power when `tribute_counts[i] == 1`.
+    pub locked_power: [Option<Power>; 3],
+    /// Wave-2 `LockPowerAndTransferTribute`: turn-scoped `CHARM` Power lock (payment & poison).
+    pub turn_locked_power: [Option<Power>; 3],
+    /// Wave-2 `MuteAndSwapContracts`: turn-scoped muted Contract slot (`0..3`).
+    pub muted_slot: Option<u8>,
+    /// Wave-2 `seal_dividend`: max 1 free Power dividend per Contract slot per game.
+    pub dividend_used: [bool; 3],
+    pub pending_dividend_cards: Vec<CardId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,6 +440,14 @@ pub struct UsurpersWakeState {
     pub rival_embargoed_this_turn: bool,
     pub rival_steals: u32,
     pub rival_denials: u32,
+    /// Wave-2 reserve Usurper Persona card (public face-up; NOT inside `rival_claimed`).
+    pub usurper_persona: Option<CardId>,
+    pub rival_stunned: bool,
+    pub rival_stunned_pending: bool,
+    pub denied_rival_this_turn: bool,
+    pub lead_streak: i8,
+    pub obsession_triggers: u32,
+    pub ended_by_coup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

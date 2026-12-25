@@ -13,9 +13,10 @@ use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::default_canonical_deck;
 use labyrinth_solo::config::SoloConfig;
 use labyrinth_solo_ai::{
-    compute_solo_score, measure_paired_crn_policy_jsd, measure_paired_crn_policy_jsd_with_net,
-    play_solo_game, play_solo_game_with_net, summarize_results, SoloAblationSignal,
-    SoloAgentConfig, SoloAgentTier, SoloEvalSummary, SoloFastNet, SoloGumbelConfig,
+    compute_solo_score, measure_identity_policy_jsd, measure_paired_crn_policy_jsd,
+    measure_paired_crn_policy_jsd_with_net, play_solo_game, play_solo_game_with_net,
+    summarize_results, SoloAblationSignal, SoloAgentConfig, SoloAgentTier, SoloEvalSummary,
+    SoloFastNet, SoloGumbelConfig,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -70,7 +71,7 @@ enum Command {
         #[arg(long, default_value = "phase1")]
         run_prefix: String,
     },
-    /// Run Phase-1.5 calibrated sweep + unconfounded 120-card paired CRN ablations.
+    /// Run Phase-1.5 or Wave-2 calibrated sweep + unconfounded 120-card paired CRN ablations.
     Phase15Sweep {
         #[arg(long, default_value = "lllab-data/solo-phase15.sqlite")]
         db: PathBuf,
@@ -84,6 +85,9 @@ enum Command {
         include_oracle384: bool,
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
+        /// Matrix selector: `phase15` (all 7 archetypes) or `wave2` (Top-4 orthogonal Wave-2 screen).
+        #[arg(long, default_value = "phase15")]
+        matrix: String,
     },
     /// Evaluate an exported `SLZ1` neural checkpoint (`pol` + `az`) + 120-card CRN ablations into SQLite.
     EvalNn {
@@ -253,8 +257,23 @@ async fn main() -> Result<()> {
             include_exp128,
             include_oracle384,
             run_prefix,
+            matrix,
         } => {
-            let (cfgs, ablations) = matrix::build_phase15_matrix();
+            let (cfgs, ablations, notes) = if matrix == "wave2" {
+                let (c, a) = matrix::build_wave2_matrix();
+                (
+                    c,
+                    a,
+                    "Wave-2 Top-4 orthogonal CRN screen + Persona identity JSD + 120-card CRN ablations",
+                )
+            } else {
+                let (c, a) = matrix::build_phase15_matrix();
+                (
+                    c,
+                    a,
+                    "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations",
+                )
+            };
             run_sweep(
                 db,
                 threads,
@@ -264,7 +283,7 @@ async fn main() -> Result<()> {
                 run_prefix,
                 cfgs,
                 ablations,
-                "Phase-1.5 calibrated 7-archetype sweep + 120-card paired CRN ablations (N=64)",
+                notes,
             )
             .await?;
         }
@@ -467,7 +486,7 @@ async fn run_sweep(
         let rnd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Random, games_per_tier, "p15")?;
         let grd = eval_tier_parallel(cfg, &cards, SoloAgentTier::Greedy, games_per_tier, "p15")?;
         let clb = eval_tier_parallel(cfg, &cards, SoloAgentTier::Ismcts32, games_per_tier, "p15")?;
-        let exp = if include_exp128 {
+        let mut exp = if include_exp128 {
             Some(eval_tier_parallel(
                 cfg,
                 &cards,
@@ -490,6 +509,36 @@ async fn run_sweep(
             None
         };
 
+        // Measure causal Persona sensitivity (`identity_policy_jsd`) on Persona configs!
+        let has_persona = matches!(
+            cfg.archetype,
+            labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
+                obsession: labyrinth_solo::config::UsurperObsession::LivingObsession
+                    | labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun,
+                ..
+            } | labyrinth_solo::config::SoloArchetypeConfig::ShadowHunt {
+                stalker_signature: true,
+                ..
+            }
+        );
+        let id_jsd = if has_persona {
+            let v = measure_identity_policy_jsd(
+                cfg,
+                &cards,
+                SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128),
+                24,
+                "w2-id",
+            )
+            .map_err(|e| anyhow::anyhow!("identity JSD error on {}: {e}", cfg.label))?;
+            if let Some(ref mut e) = exp {
+                e.mode_metrics
+                    .insert("identity_policy_jsd".into(), f64::from(v));
+            }
+            Some(v)
+        } else {
+            None
+        };
+
         store::insert_eval(&pool, &run_id, &rnd).await?;
         store::insert_eval(&pool, &run_id, &grd).await?;
         store::insert_eval(&pool, &run_id, &clb).await?;
@@ -504,8 +553,15 @@ async fn run_sweep(
         let score = compute_solo_score(&rnd, &grd, &clb, exp.as_ref(), orc.as_ref(), &[]);
         store::insert_score(&pool, &run_id, &cfg.config_id(), &score).await?;
 
+        let vlap = best
+            .mode_metrics
+            .get("victory_lap_frac")
+            .copied()
+            .unwrap_or(0.0)
+            * 100.0;
+        let id_str = id_jsd.map_or_else(String::new, |v| format!(" idJSD={v:.3}"));
         println!(
-            "[{:>2}/{}] {:<40} | W(r/g/c/e/o)={:>2.0}/{:>2.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% rot={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1} | {:.1}s",
+            "[{:>2}/{}] {:<36} | W(r/g/c/e/o)={:>2.0}/{:>2.0}/{:>3.0}/{:>3.0}/{:>3.0}% | stall={:>2.0}% vlap={:>2.0}% | CC={:>2.0}% | T={:>4.1} | Solo={:>5.1}{} | {:.1}s",
             idx + 1,
             matrix.len(),
             cfg.label,
@@ -515,10 +571,11 @@ async fn run_sweep(
             exp.as_ref().map_or(-1.0, |e| e.win_rate * 100.0),
             orc.as_ref().map_or(-1.0, |o| o.win_rate * 100.0),
             best.stall_rotary_rate * 100.0,
-            best.pure_rotary_rate * 100.0,
+            vlap,
             best.charm_cmd_pick_rate * 100.0,
             best.avg_turns,
             score.total,
+            id_str,
             ct0.elapsed().as_secs_f32()
         );
 
@@ -598,7 +655,8 @@ async fn run_sweep(
         }
     }
 
-    // Recompute `solo_scores` with measured mean `MN` across ALL ablations for every ablated config!
+    // Recompute `solo_scores` with measured mean `MN` across ALL ablations and print ranked leaderboard!
+    let mut ranked = Vec::new();
     for (lbl, sigs) in signals_by_label {
         if let Some(b) = base_evals.get(&lbl) {
             let score = compute_solo_score(
@@ -610,6 +668,33 @@ async fn run_sweep(
                 &sigs,
             );
             store::insert_score(&pool, &run_id, &b.cfg.config_id(), &score).await?;
+            ranked.push((lbl, score, b));
+        }
+    }
+    ranked.sort_by(|a, b| b.1.total.total_cmp(&a.1.total));
+    if !ranked.is_empty() {
+        println!("\n=== Final Audited SoloScore v2 Leaderboard ===");
+        for (lbl, sc, b) in &ranked {
+            let best = b.exp.as_ref().unwrap_or(&b.clb);
+            let gap = (best.win_rate - b.clb.win_rate) * 100.0;
+            let orc_w = b.orc.as_ref().map_or(0.0, |o| o.win_rate * 100.0);
+            println!(
+                "  {:<36} | Solo={:>5.1} (SK={:>4.0} DR={:>4.0} TN={:>4.0} AE={:>4.0} SF={:>4.0} MN={:>4.0}) | Clb={:>4.1}%->Exp={:>4.1}% ({:>+5.1}pp) Orc={:>4.1}% | T={:>4.1} CC={:>2.0}%",
+                lbl,
+                sc.total,
+                sc.sk,
+                sc.dr,
+                sc.tn,
+                sc.ae,
+                sc.sf,
+                sc.mn,
+                b.clb.win_rate * 100.0,
+                best.win_rate * 100.0,
+                gap,
+                orc_w,
+                best.avg_turns,
+                best.charm_cmd_pick_rate * 100.0,
+            );
         }
     }
 

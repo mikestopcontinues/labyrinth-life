@@ -4,7 +4,8 @@ use crate::board::{
 };
 use crate::cards::{draw_top, mark_top_known, prepare_initial_pool, push_bottom_known};
 use crate::config::{
-    CharmCommandTreatment, ClockCoupling, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    ArithmeticContractLaw, CharmCommandTreatment, ClockCoupling, ShadowPredatorMode,
+    SoloArchetypeConfig, SoloConfig, SoloLuckMode, UsurperObsession,
 };
 use crate::modes::{
     active_goal_actor, active_goal_power_mask, apply_end_of_turn_archetype,
@@ -50,7 +51,7 @@ pub fn create_solo_game(
     let crossroads_cards: Vec<CardId> = pool.drain(0..crossroads_n).collect();
 
     // Split remaining pool into draw_pile (+ optional clock_pile) + unseen_reserve!
-    let (draw_pile, clock_pile, unseen_reserve) = match config.common.clock {
+    let (draw_pile, clock_pile, mut unseen_reserve) = match config.common.clock {
         ClockCoupling::DeckAsClock { deck_size } => {
             let dn = (deck_size as usize).min(pool.len());
             let draw = pool.drain(0..dn).collect();
@@ -62,6 +63,52 @@ pub fn create_solo_game(
             (pool, clock, Vec::new())
         }
     };
+
+    // Wave-2 CRN hygiene: ALWAYS draw face-up Persona cards and Rival head-start handicap cards
+    // from the BACK of the unused box reserve AFTER dealing flower, goals, market, hand,
+    // crossroads, draw_pile, and clock_pile so Controls & Treatments share 100% identical deals!
+    let mut mode = mode;
+    match (&config.archetype, &mut mode) {
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                obsession,
+                rival_starting_claims,
+                ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
+            if *obsession != UsurperObsession::None
+                && let Some(p) = unseen_reserve.pop()
+            {
+                uw.usurper_persona = Some(p);
+            }
+            for _ in 0..*rival_starting_claims {
+                if let Some(c) = unseen_reserve.pop() {
+                    uw.rival_claimed.push(c);
+                }
+            }
+        }
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_signature: true,
+                ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => {
+            let pick_idx = if let Some(goal_id) = sh.goal {
+                unseen_reserve
+                    .iter()
+                    .rposition(|&c| !crate::cards::shares_any_power(&cards, c, goal_id))
+                    .or_else(|| unseen_reserve.len().checked_sub(1))
+            } else {
+                unseen_reserve.len().checked_sub(1)
+            };
+            if let Some(idx) = pick_idx {
+                sh.stalker_persona = Some(unseen_reserve.remove(idx));
+            }
+        }
+        _ => {}
+    }
 
     let peak_board = board.len() as u16;
     let mut state = SoloState {
@@ -130,6 +177,10 @@ fn collect_legal_actions(state: &SoloState, cap: usize) -> Vec<SoloAction> {
                     out.push(SoloAction::AssignTributes { counts: p });
                 }
             }
+        }
+        SoloPhase::ChooseLead => {
+            out.push(SoloAction::ChooseLead { primary: true });
+            out.push(SoloAction::ChooseLead { primary: false });
         }
         SoloPhase::ChooseTurnOrder => {
             out.push(SoloAction::ChooseTurnOrder { play_first: true });
@@ -743,6 +794,13 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
             if !matches!(state.phase, SoloPhase::SetupAssignTributes) {
                 return Err("not in SetupAssignTributes".into());
             }
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: ArithmeticContractLaw::FinePrint,
+                    ..
+                }
+            );
             if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
                 let mut pool: Vec<CardId> = Vec::with_capacity(16);
                 for p in &mut da.tribute_piles {
@@ -755,7 +813,30 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 for (i, &cnt) in counts.iter().enumerate() {
                     da.tribute_counts[i] = cnt;
                     da.tribute_piles[i] = pool.drain(0..cnt as usize).collect();
+                    da.locked_power[i] = if is_fine_print && cnt == 1 {
+                        Some(state.cards[(da.contracts[i] as usize) - 1].powers[1])
+                    } else {
+                        None
+                    };
                 }
+            }
+            state.phase = match state.config.common.turn_order {
+                TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
+                    is_greed_bonus: false,
+                    greed_depth: 0,
+                },
+                TurnOrderMode::MoveThenPlay => {
+                    begin_primary_move_phase(state, AfterSoloMove::PlayCard)
+                }
+                TurnOrderMode::ChoicePerTurn => SoloPhase::ChooseTurnOrder,
+            };
+        }
+        SoloAction::ChooseLead { primary } => {
+            if !matches!(state.phase, SoloPhase::ChooseLead) {
+                return Err("not in ChooseLead".into());
+            }
+            if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                oy.lead_is_a = primary;
             }
             state.phase = match state.config.common.turn_order {
                 TurnOrderMode::PlayThenMove => SoloPhase::PlayCard {
@@ -898,6 +979,7 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
                 }
             }
             SoloPhase::SetupAssignTributes
+            | SoloPhase::ChooseLead
             | SoloPhase::ChooseTurnOrder
             | SoloPhase::PlayCard { .. }
             | SoloPhase::ResolvePower { .. }
@@ -1076,6 +1158,8 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         | SoloAction::PowerCharmPawn { .. }
         | SoloAction::PowerCharmHunterDir { .. }
         | SoloAction::PowerCharmSwapTributes { .. }
+        | SoloAction::PowerCharmMuteContract { .. }
+        | SoloAction::PowerCharmLockContractPower { .. }
         | SoloAction::PowerCharmRotateContracts { .. }
         | SoloAction::PowerCharmConcealPower { .. }
         | SoloAction::PowerCharmRivalBounce
@@ -1085,6 +1169,8 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         | SoloAction::PowerGusto
         | SoloAction::PowerCommandPawn { .. }
         | SoloAction::PowerCommandSplitMove
+        | SoloAction::PowerCommandSwapContracts { .. }
+        | SoloAction::PowerCommandTransferTribute { .. }
         | SoloAction::PowerCommandSwapGateTaboo
         | SoloAction::PowerCommandSprint
         | SoloAction::PowerCommandRivalPlace { .. }
@@ -1141,8 +1227,38 @@ fn record_power_activation(state: &mut SoloState, power: Power, indirect_source:
     if power == Power::Luck {
         state.telemetry.luck_uses += 1;
     }
-    if matches!(power, Power::Gusto | Power::Greed | Power::Stealth) {
-        state.turn_loud = true;
+    if power == Power::Command
+        && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
+        && sh.dared_this_turn
+    {
+        // Audit Loop 3 M2: prevent MoveThenPlay/ChoicePerTurn Dare+Command loophole by clawing back +1 Dare bonus!
+        sh.dared_this_turn = false;
+        sh.points = (sh.points - 1).max(0);
+    }
+    if matches!(power, Power::Charm | Power::Command)
+        && let ArchetypeState::OtherYou(oy) = &mut state.mode
+    {
+        oy.used_cc_this_turn = true;
+    }
+    match (&state.config.archetype, &state.mode) {
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_signature: true,
+                ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => {
+            if let Some(sp) = sh.stalker_persona
+                && (state.cards[(sp as usize) - 1].power_mask() & power.bit()) != 0
+            {
+                state.turn_loud = true;
+            }
+        }
+        _ => {
+            if matches!(power, Power::Gusto | Power::Greed | Power::Stealth) {
+                state.turn_loud = true;
+            }
+        }
     }
     state.turn_chain_powers_mask |= power.bit();
 }
@@ -1408,10 +1524,23 @@ fn apply_power_resolution(
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCharmHunterDir { hunter_idx, edge } => {
+            let is_gaze = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::ShadowHunt {
+                    predator_mode: ShadowPredatorMode::TheGaze,
+                    ..
+                }
+            );
             if let ArchetypeState::ShadowHunt(sh) = &mut state.mode
                 && let Some(h) = sh.hunters.get_mut(hunter_idx as usize)
             {
-                h.mislead_edge = Some(edge % 6);
+                let e = edge % 6;
+                if is_gaze {
+                    h.gaze_edge = e;
+                    h.gaze_locked_this_turn = true;
+                } else {
+                    h.mislead_edge = Some(e);
+                }
             }
             advance_after_power(state, is_greed_bonus);
         }
@@ -1421,6 +1550,21 @@ fn apply_power_resolution(
                 let b = slot_b as usize;
                 da.tribute_counts.swap(a, b);
                 da.tribute_piles.swap(a, b);
+            }
+            advance_after_power(state, is_greed_bonus);
+        }
+        SoloAction::PowerCharmMuteContract { slot } => {
+            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+                let s = (slot as usize).min(2);
+                da.muted_slot = Some(s as u8);
+            }
+            advance_after_power(state, is_greed_bonus);
+        }
+        SoloAction::PowerCharmLockContractPower { slot, power } => {
+            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+                let s = (slot as usize).min(2);
+                da.turn_locked_power[s] = Some(power);
+                da.locked_power[s] = Some(power);
             }
             advance_after_power(state, is_greed_bonus);
         }
@@ -1556,6 +1700,62 @@ fn apply_power_resolution(
                 hit_hazard_this_move: false,
                 entered_other_hex_this_move: false,
             };
+        }
+        SoloAction::PowerCommandSwapContracts { slot_a, slot_b } => {
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: ArithmeticContractLaw::FinePrint,
+                    ..
+                }
+            );
+            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+                let a = (slot_a as usize).min(2);
+                let b = (slot_b as usize).min(2);
+                da.contracts.swap(a, b);
+                da.locked_power.swap(a, b);
+                da.turn_locked_power.swap(a, b);
+                for s in [a, b] {
+                    if da.tribute_counts[s] != 1 {
+                        da.locked_power[s] = None;
+                    } else if is_fine_print && da.locked_power[s].is_none() {
+                        da.locked_power[s] = Some(state.cards[(da.contracts[s] as usize) - 1].powers[1]);
+                    }
+                }
+            }
+            advance_after_power(state, is_greed_bonus);
+        }
+        SoloAction::PowerCommandTransferTribute { from_slot, to_slot } => {
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: ArithmeticContractLaw::FinePrint,
+                    ..
+                }
+            );
+            if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+                let f = (from_slot as usize).min(2);
+                let t = (to_slot as usize).min(2);
+                if f != t
+                    && da.tribute_counts[f] > 0
+                    && let Some(card) = da.tribute_piles[f].pop()
+                {
+                    da.tribute_counts[f] -= 1;
+                    da.tribute_piles[t].push(card);
+                    da.tribute_counts[t] = da.tribute_counts[t].saturating_add(1);
+                    if da.tribute_counts[t] >= 2 {
+                        da.locked_power[t] = None;
+                    } else if da.tribute_counts[t] == 1 && is_fine_print && da.locked_power[t].is_none() {
+                        da.locked_power[t] = Some(state.cards[(da.contracts[t] as usize) - 1].powers[1]);
+                    }
+                    if da.tribute_counts[f] == 0 {
+                        da.locked_power[f] = None;
+                    } else if da.tribute_counts[f] == 1 && is_fine_print && da.locked_power[f].is_none() {
+                        da.locked_power[f] = Some(state.cards[(da.contracts[f] as usize) - 1].powers[1]);
+                    }
+                }
+            }
+            advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerCommandSwapGateTaboo => {
             if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
@@ -1829,11 +2029,26 @@ fn apply_power_resolution(
             }
         }
         SoloAction::PowerPhilosophy { hand_card_id, slot } => {
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: ArithmeticContractLaw::FinePrint,
+                    ..
+                }
+            );
             if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
                 if let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id) {
+                    let s = (slot as usize).min(2);
                     state.hand.remove(pos);
-                    let old = da.contracts[slot as usize];
-                    da.contracts[slot as usize] = hand_card_id;
+                    let old = da.contracts[s];
+                    da.contracts[s] = hand_card_id;
+                    da.turn_locked_power[s] = None;
+                    // Audit Loop 3 H3: preserve FinePrint single-power lock on 1-Tribute slots!
+                    da.locked_power[s] = if is_fine_print && da.tribute_counts[s] == 1 {
+                        Some(state.cards[(hand_card_id as usize) - 1].powers[1])
+                    } else {
+                        None
+                    };
                     state.hand.push(old);
                 }
             } else if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
@@ -1858,8 +2073,27 @@ fn apply_power_resolution(
             advance_after_power(state, is_greed_bonus);
         }
         SoloAction::PowerPhilosophyPermute { slot_a, slot_b } => {
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: ArithmeticContractLaw::FinePrint,
+                    ..
+                }
+            );
             if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
-                da.contracts.swap(slot_a as usize, slot_b as usize);
+                let a = (slot_a as usize).min(2);
+                let b = (slot_b as usize).min(2);
+                da.contracts.swap(a, b);
+                da.locked_power.swap(a, b);
+                da.turn_locked_power.swap(a, b);
+                for s in [a, b] {
+                    if da.tribute_counts[s] != 1 {
+                        da.locked_power[s] = None;
+                    } else if is_fine_print && da.locked_power[s].is_none() {
+                        da.locked_power[s] =
+                            Some(state.cards[(da.contracts[s] as usize) - 1].powers[1]);
+                    }
+                }
             }
             advance_after_power(state, is_greed_bonus);
         }
@@ -1908,6 +2142,7 @@ fn apply_power_resolution(
             }
         }
         SoloAction::AssignTributes { .. }
+        | SoloAction::ChooseLead { .. }
         | SoloAction::ChooseTurnOrder { .. }
         | SoloAction::PlayCard { .. }
         | SoloAction::PassSealedPlacement
@@ -2211,6 +2446,28 @@ fn finish_move(
     hit_hazard: bool,
     entered_other: bool,
 ) {
+    // Under `ShadowPredatorMode::TheGaze`, `COMMAND` leaves Hunter's arrow pointing away from Explorer!
+    if let SoloActor::Hunter(hi) = actor
+        && matches!(
+            state.config.archetype,
+            SoloArchetypeConfig::ShadowHunt {
+                predator_mode: ShadowPredatorMode::TheGaze,
+                ..
+            }
+        )
+        && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
+        && let Some(h) = sh.hunters.get_mut(hi as usize)
+    {
+        let hc = h.pos.pos.coord;
+        let ec = state.explorer.pos.coord;
+        if let Some(&away_edge) = ALL_EDGES
+            .iter()
+            .max_by_key(|&&e| hex_distance(labyrinth_rules::hex::neighbor_coord(hc, e), ec))
+        {
+            h.gaze_edge = away_edge;
+            h.gaze_locked_this_turn = true;
+        }
+    }
     if record_move_completion(state, actor, kind, start_coord, hit_hazard, entered_other) {
         return;
     }
@@ -2263,6 +2520,38 @@ fn resume_after_move(state: &mut SoloState, after: AfterSoloMove) {
             };
         }
         AfterSoloMove::EndTurn => {
+            // Wave-2 `DevilsArithmetic` `seal_dividend` (Audit Loop 3 H1): drain queued dividends
+            // one at a time, setting `ChoosePower { greed_depth: 1 }` BEFORE checking `is_power_live`
+            // so `Greed` respects `greed_chain_limit` cleanly and never inflates `power_offered`!
+            loop {
+                let next_div = if let ArchetypeState::DevilsArithmetic(da) = &mut state.mode {
+                    if da.pending_dividend_cards.is_empty() {
+                        None
+                    } else {
+                        Some(da.pending_dividend_cards.remove(0))
+                    }
+                } else {
+                    None
+                };
+                let Some(div_card) = next_div else {
+                    break;
+                };
+                state.phase = SoloPhase::ChoosePower {
+                    played_card_id: div_card,
+                    is_greed_bonus: true,
+                    greed_depth: 1,
+                };
+                let mut any_live = false;
+                for p in state.card(div_card).powers {
+                    if is_power_live(state, p) {
+                        state.telemetry.power_offered[p.index()] += 1;
+                        any_live = true;
+                    }
+                }
+                if any_live {
+                    return;
+                }
+            }
             if let ArchetypeState::Ouroboros(ob) = &state.mode
                 && ob.reward_available
                 && !ob.reward_used_this_turn
@@ -2476,6 +2765,17 @@ fn finish_turn_rollover(state: &mut SoloState) {
         && let ArchetypeState::OtherYou(oy_mut) = &mut state.mode
     {
         oy_mut.partner = e;
+    }
+
+    if matches!(
+        state.config.archetype,
+        SoloArchetypeConfig::TheOtherYou {
+            choose_lead: true,
+            ..
+        }
+    ) {
+        state.phase = SoloPhase::ChooseLead;
+        return;
     }
 
     state.phase = match state.config.common.turn_order {

@@ -227,6 +227,7 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     };
     let phase_tag: u64 = match state.phase {
         SoloPhase::SetupAssignTributes => 1,
+        SoloPhase::ChooseLead => 13,
         SoloPhase::ChooseTurnOrder => 2,
         SoloPhase::PlayCard {
             is_greed_bonus,
@@ -375,17 +376,23 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(oy.lives) << 16)
                     | (u64::from(oy.lead_is_a) << 20)
                     | (u64::from(oy.pending_bank_a) << 21)
-                    | (u64::from(oy.pending_bank_b) << 22),
+                    | (u64::from(oy.pending_bank_b) << 22)
+                    | (u64::from(oy.hit_a_this_turn) << 23)
+                    | (u64::from(oy.hit_b_this_turn) << 24)
+                    | (u64::from(oy.used_cc_this_turn) << 25)
+                    | (u64::from(oy.swapped_goals_this_turn) << 26),
             );
         }
         ArchetypeState::ShadowHunt(sh) => {
             h = fnv_mix(h, u64::from(sh.goal.unwrap_or(0)));
+            h = fnv_mix(h, u64::from(sh.stalker_persona.unwrap_or(0)));
             h = fnv_mix(
                 h,
                 u64::from(sh.points as u16)
                     | (u64::from(sh.torches) << 16)
                     | (u64::from(sh.goal_hits) << 24)
-                    | (u64::from(sh.wall_phase_parity) << 32),
+                    | (u64::from(sh.wall_phase_parity) << 32)
+                    | (u64::from(sh.dared_this_turn) << 33),
             );
             for hunter in &sh.hunters {
                 h = mix_explorer(h, hunter.pos);
@@ -393,7 +400,10 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     h,
                     u64::from(hunter.idle_turns)
                         | (u64::from(hunter.mislead_edge.unwrap_or(7)) << 8)
-                        | (u64::from(hunter.command_moved_this_turn) << 12),
+                        | (u64::from(hunter.command_moved_this_turn) << 12)
+                        | (u64::from(hunter.gaze_edge) << 16)
+                        | (u64::from(hunter.gaze_locked_this_turn) << 20)
+                        | (u64::from(hunter.stunned) << 21),
                 );
             }
         }
@@ -403,10 +413,22 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     h,
                     u64::from(da.contracts[i])
                         | (u64::from(da.tribute_counts[i]) << 16)
-                        | (u64::from(da.contradiction_scores[i]) << 24),
+                        | (u64::from(da.contradiction_scores[i]) << 24)
+                        | (u64::from(da.locked_power[i].map_or(31, |p| p.index() as u8)) << 32)
+                        | (u64::from(da.turn_locked_power[i].map_or(31, |p| p.index() as u8)) << 40)
+                        | (u64::from(da.dividend_used[i]) << 48),
                 );
             }
-            h = fnv_mix(h, u64::from(da.lives) | (u64::from(da.role_offset) << 8));
+            h = fnv_mix(
+                h,
+                u64::from(da.lives)
+                    | (u64::from(da.role_offset) << 8)
+                    | (u64::from(da.muted_slot.unwrap_or(7)) << 16)
+                    | ((da.pending_dividend_cards.len() as u64) << 24),
+            );
+            for &dc in &da.pending_dividend_cards {
+                h = fnv_mix(h, u64::from(dc));
+            }
         }
         ArchetypeState::NoHonor(nh) => {
             h = fnv_mix(h, u64::from(nh.goal.unwrap_or(0)));
@@ -435,6 +457,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                         | (u64::from(uw.pending_refill[i]) << 17),
                 );
             }
+            h = fnv_mix(h, u64::from(uw.usurper_persona.unwrap_or(0)));
+            h = fnv_mix(h, u64::from(uw.rival_claimed.last().copied().unwrap_or(0)));
             h = fnv_mix(
                 h,
                 u64::from(uw.rival_slot)
@@ -444,7 +468,11 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(uw.hazard_debt as u16) << 24)
                     | (u64::from(uw.claims_this_turn) << 40)
                     | (u64::from(uw.rival_frozen_this_turn) << 44)
-                    | (u64::from(uw.rival_embargoed_this_turn) << 45),
+                    | (u64::from(uw.rival_embargoed_this_turn) << 45)
+                    | (u64::from(uw.rival_stunned) << 46)
+                    | (u64::from(uw.rival_stunned_pending) << 47)
+                    | (u64::from(uw.denied_rival_this_turn) << 48)
+                    | (u64::from(uw.lead_streak as u8) << 52),
             );
         }
         ArchetypeState::Ferryman(f) => {

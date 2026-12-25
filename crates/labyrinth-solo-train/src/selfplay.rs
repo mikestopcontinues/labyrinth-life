@@ -1046,4 +1046,51 @@ mod tests {
         assert!((loaded[0].z_target - batch.samples[0].z_target).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn wave2_matrix_has_zero_rule_collisions_and_zero_hidden_leaks() {
+        let (cfgs, abls) = crate::matrix::build_wave2_matrix();
+        assert_eq!(cfgs.len(), 30);
+        assert_eq!(abls.len(), 30);
+
+        let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
+        for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
+            c.validate().expect("wave2 config valid");
+            let rf = labyrinth_solo_ai::encode_solo_rule_features(c);
+            for (prev_lbl, prev_rf) in &vecs {
+                let max_diff = rf
+                    .iter()
+                    .zip(prev_rf.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    max_diff > 1e-5,
+                    "RULE_DIM collision between '{}' and '{}'!",
+                    prev_lbl,
+                    c.label
+                );
+            }
+            vecs.push((c.label.clone(), rf));
+        }
+
+        // Observability invariant across ALL 30 Wave-2 configs: determinize_hidden_cards MUST NOT alter encoded state!
+        let (cards, _) =
+            default_canonical_deck("w2-obs-test", DeckGenerationConfig::default()).expect("deck");
+        let mut rng = SplitMix64::new(777);
+        for c in &cfgs {
+            let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
+                .expect("create");
+            let mut det = st.clone();
+            labyrinth_solo::cards::determinize_hidden_cards(&mut det, &mut rng);
+            let s1 = labyrinth_solo_ai::encode_solo_state_features(&st);
+            let s2 = labyrinth_solo_ai::encode_solo_state_features(&det);
+            assert_eq!(s1, s2, "hidden-info leak in Wave-2 config '{}'", c.label);
+            assert_eq!(
+                labyrinth_solo_ai::active_obs_hash(&st),
+                labyrinth_solo_ai::active_obs_hash(&det),
+                "active_obs_hash leak in Wave-2 config '{}'",
+                c.label
+            );
+        }
+    }
 }

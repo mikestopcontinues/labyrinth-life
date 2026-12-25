@@ -322,6 +322,7 @@ fn extract_game_result(
             outcome: SoloOutcome::Defeat(r),
         } => (false, Some(format!("{r:?}"))),
         SoloPhase::SetupAssignTributes
+        | SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
         | SoloPhase::PlayCard { .. }
         | SoloPhase::ChoosePower { .. }
@@ -397,6 +398,8 @@ fn extract_game_result(
                 "banked_total".into(),
                 (oy.banked_a.len() + oy.banked_b.len()) as f64,
             );
+            mode_metrics.insert("synergy_triggers".into(), f64::from(oy.synergy_triggers));
+            mode_metrics.insert("goal_swaps".into(), f64::from(oy.goal_swaps));
         }
         ArchetypeState::ShadowHunt(sh) => {
             mode_metrics.insert(
@@ -412,6 +415,12 @@ fn extract_game_result(
                 f64::from(state.telemetry.hunter_ambushes),
             );
             mode_metrics.insert("points".into(), f64::from(sh.points));
+            mode_metrics.insert("dares_scored".into(), f64::from(sh.dares_scored));
+            mode_metrics.insert("gaze_strikes".into(), f64::from(sh.gaze_strikes));
+            mode_metrics.insert(
+                "blood_scent_strikes".into(),
+                f64::from(sh.blood_scent_strikes),
+            );
         }
         ArchetypeState::DevilsArithmetic(da) => {
             mode_metrics.insert("overpay_events".into(), f64::from(da.overpay_events));
@@ -437,6 +446,14 @@ fn extract_game_result(
             mode_metrics.insert("rival_steals".into(), f64::from(uw.rival_steals));
             mode_metrics.insert("rival_denials".into(), f64::from(uw.rival_denials));
             mode_metrics.insert("hazard_debt".into(), f64::from(uw.hazard_debt));
+            mode_metrics.insert(
+                "obsession_triggers".into(),
+                f64::from(uw.obsession_triggers),
+            );
+            mode_metrics.insert(
+                "ended_by_coup".into(),
+                if uw.ended_by_coup { 1.0 } else { 0.0 },
+            );
         }
         ArchetypeState::Ferryman(f) => {
             mode_metrics.insert("delivered_fares".into(), f.delivered_fares.len() as f64);
@@ -785,6 +802,133 @@ pub fn measure_paired_crn_policy_jsd(
                 let dec = choose_action_with_policy(&s_base, adv_agent, &mut advance_rng);
                 apply_action_mut(&mut s_base, dec.action)?;
             }
+        }
+    }
+    Ok(if samples > 0 {
+        jsd_sum / samples as f32
+    } else {
+        0.0
+    })
+}
+
+/// Measures whether changing the face-up Persona card (`usurper_persona` or `stalker_persona`)
+/// to a power-disjoint card from `unseen_reserve` causally changes `PlayCard` policy (`JSD`)
+/// on identical mid-game board states using paired per-sim CRN seeds!
+pub fn measure_identity_policy_jsd(
+    cfg: &SoloConfig,
+    cards: &Arc<[CardDef]>,
+    agent: SoloAgentConfig,
+    num_seeds: u32,
+    seed_prefix: &str,
+) -> Result<f32, String> {
+    const SAMPLE_TURNS: [u32; 4] = [2, 6, 10, 14];
+    let adv_agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts32);
+    let mut jsd_sum = 0.0f32;
+    let mut samples = 0u32;
+
+    for i in 0..num_seeds {
+        let seed = format!("{seed_prefix}:{i}");
+        let mut s_base = create_solo_game(&seed, cfg.clone(), cards.clone())?;
+        let mut advance_rng = SplitMix64::new(0x9E37_u64.wrapping_add(u64::from(i) * 137));
+        let mut sampled_play_turn = 0u32;
+
+        for step in 0..320u32 {
+            if matches!(s_base.phase, SoloPhase::GameOver { .. }) || s_base.turn > 14 {
+                break;
+            }
+            let want_play = SAMPLE_TURNS.contains(&s_base.turn)
+                && matches!(s_base.phase, SoloPhase::PlayCard { .. })
+                && sampled_play_turn != s_base.turn;
+
+            if want_play {
+                sampled_play_turn = s_base.turn;
+                let mut s_cf = s_base.clone();
+                let mut swapped = false;
+                let mut res_vec: Vec<labyrinth_rules::types::CardId> =
+                    s_cf.unseen_reserve.iter().copied().collect();
+                match (&cfg.archetype, &mut s_cf.mode) {
+                    (
+                        SoloArchetypeConfig::UsurpersWake { obsession, .. },
+                        ArchetypeState::UsurpersWake(uw),
+                    ) => {
+                        let (is_living_top, cur_opt) = match obsession {
+                            labyrinth_solo::config::UsurperObsession::LivingObsession => {
+                                if let Some(&last) = uw.rival_claimed.last() {
+                                    (true, Some(last))
+                                } else {
+                                    (false, uw.usurper_persona)
+                                }
+                            }
+                            labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun => {
+                                (false, uw.usurper_persona)
+                            }
+                            labyrinth_solo::config::UsurperObsession::None => (false, None),
+                        };
+                        if let Some(cur) = cur_opt
+                            && let Some(pos) = res_vec.iter().position(|&c| {
+                                (s_cf.cards[(c as usize) - 1].power_mask()
+                                    & s_cf.cards[(cur as usize) - 1].power_mask())
+                                    == 0
+                            })
+                        {
+                            let alt = res_vec[pos];
+                            if is_living_top
+                                && let Some(last) = uw.rival_claimed.last_mut()
+                            {
+                                let old = *last;
+                                *last = alt;
+                                // In-place replace preserves exact CRN Fisher-Yates indices!
+                                res_vec[pos] = old;
+                                swapped = true;
+                            } else if let Some(old) = uw.usurper_persona.replace(alt) {
+                                res_vec[pos] = old;
+                                swapped = true;
+                            }
+                        }
+                    }
+                    (
+                        SoloArchetypeConfig::ShadowHunt {
+                            stalker_signature: true,
+                            ..
+                        },
+                        ArchetypeState::ShadowHunt(sh),
+                    ) => {
+                        if let Some(cur) = sh.stalker_persona
+                            && let Some(pos) = res_vec.iter().position(|&c| {
+                                (s_cf.cards[(c as usize) - 1].power_mask()
+                                    & s_cf.cards[(cur as usize) - 1].power_mask())
+                                    == 0
+                            })
+                        {
+                            let alt = res_vec[pos];
+                            if let Some(old) = sh.stalker_persona.replace(alt) {
+                                res_vec[pos] = old;
+                                swapped = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if swapped {
+                    s_cf.unseen_reserve = Arc::from(res_vec);
+                    let crn_seed = 0x4242_u64
+                        .wrapping_add(u64::from(i) * 101)
+                        .wrapping_add(u64::from(step) * 29);
+                    let paired_agent = agent.with_crn_seed(crn_seed);
+                    let mut rng_b = SplitMix64::new(crn_seed);
+                    let mut rng_a = SplitMix64::new(crn_seed);
+                    let dec_b = choose_action_with_q_policy(&s_base, paired_agent, &mut rng_b);
+                    let dec_a = choose_action_with_q_policy(&s_cf, paired_agent, &mut rng_a);
+                    if !dec_b.is_forced || !dec_a.is_forced {
+                        jsd_sum += compute_policy_jsd(&dec_b.policy, &dec_a.policy);
+                        samples += 1;
+                    }
+                    apply_action_mut(&mut s_base, dec_b.action)?;
+                    continue;
+                }
+            }
+            let dec = choose_action_with_policy(&s_base, adv_agent, &mut advance_rng);
+            apply_action_mut(&mut s_base, dec.action)?;
         }
     }
     Ok(if samples > 0 {

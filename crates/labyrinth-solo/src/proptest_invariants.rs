@@ -22,7 +22,7 @@ fn shared_deck() -> Arc<[CardDef]> {
 
 fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     (
-        0u8..10u8,
+        0u8..14u8,
         prop_oneof![
             Just(ErosionRule::None),
             Just(ErosionRule::WakeCollapse),
@@ -48,26 +48,39 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
         ],
     )
         .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl, turn_order, luck_mode)| {
+            use crate::config::{
+                ArithmeticContractLaw, ArithmeticVerbSet, HunterRelocation, OtherYouSynergy,
+                OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig, TwinCollisionRule,
+                UsurperCoupRule, UsurperObsession,
+            };
             let mut cfg = match arch_idx {
                 0 => SoloConfig::other_you_baseline(),
                 1 => SoloConfig::shadow_hunt_baseline(),
                 2 => {
                     let mut c = SoloConfig::shadow_hunt_baseline();
-                    if let crate::config::SoloArchetypeConfig::ShadowHunt {
+                    if let SoloArchetypeConfig::ShadowHunt {
                         hunter_count,
                         hunter_motion,
+                        strike_relocation,
+                        stalker_signature,
+                        predator_mode,
+                        dare_bonus,
                         ..
                     } = &mut c.archetype
                     {
                         *hunter_count = 1;
                         *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+                        *strike_relocation = HunterRelocation::StayPutStun1;
+                        *stalker_signature = true;
+                        *predator_mode = ShadowPredatorMode::TheGaze;
+                        *dare_bonus = true;
                     }
                     c
                 }
                 3 => SoloConfig::devils_arithmetic_baseline(),
                 4 => {
                     let mut c = SoloConfig::devils_arithmetic_baseline();
-                    if let crate::config::SoloArchetypeConfig::DevilsArithmetic {
+                    if let SoloArchetypeConfig::DevilsArithmetic {
                         sub_mode, ..
                     } = &mut c.archetype
                     {
@@ -78,7 +91,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                 5 => SoloConfig::no_honor_baseline(),
                 6 => {
                     let mut c = SoloConfig::no_honor_baseline();
-                    if let crate::config::SoloArchetypeConfig::NoHonorAmongThieves {
+                    if let SoloArchetypeConfig::NoHonorAmongThieves {
                         sub_mode,
                         bank_target,
                         extraction_zone,
@@ -93,7 +106,72 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                 }
                 7 => SoloConfig::usurpers_wake_baseline(),
                 8 => SoloConfig::ferryman_baseline(),
-                _ => SoloConfig::ouroboros_baseline(),
+                9 => SoloConfig::ouroboros_baseline(),
+                10 => {
+                    let mut c = SoloConfig::usurpers_wake_baseline();
+                    if let SoloArchetypeConfig::UsurpersWake {
+                        obsession,
+                        coup,
+                        rival_starting_claims,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *obsession = UsurperObsession::FixedRedirectDenyStun;
+                        *coup = UsurperCoupRule::DenialCoup {
+                            target: 10,
+                            margin: 6,
+                        };
+                        *rival_starting_claims = 1;
+                    }
+                    c
+                }
+                11 => {
+                    let mut c = SoloConfig::devils_arithmetic_baseline();
+                    if let SoloArchetypeConfig::DevilsArithmetic {
+                        contract_law,
+                        verb_set,
+                        seal_dividend,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *contract_law = ArithmeticContractLaw::FinePrint;
+                        *verb_set = ArithmeticVerbSet::LockPowerAndTransferTribute;
+                        *seal_dividend = true;
+                    }
+                    c
+                }
+                12 => {
+                    let mut c = SoloConfig::devils_arithmetic_baseline();
+                    if let SoloArchetypeConfig::DevilsArithmetic {
+                        tribute_split,
+                        contract_law,
+                        verb_set,
+                        overpay_penalty,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *tribute_split = [2, 4, 6];
+                        *contract_law = ArithmeticContractLaw::LowestMonopoly;
+                        *verb_set = ArithmeticVerbSet::MuteAndSwapContracts;
+                        *overpay_penalty = OverpayPenalty::SoftReopen;
+                    }
+                    c
+                }
+                _ => {
+                    let mut c = SoloConfig::other_you_baseline();
+                    if let SoloArchetypeConfig::TheOtherYou {
+                        choose_lead,
+                        synergy,
+                        collision_rule,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *choose_lead = true;
+                        *synergy = OtherYouSynergy::InHarmony;
+                        *collision_rule = TwinCollisionRule::SwapGoals;
+                    }
+                    c
+                }
             };
             cfg.common.erosion = erosion;
             cfg.common.defense_slot = defense;
@@ -927,4 +1005,190 @@ fn audit_loop2_void_swap_sets_turn_moved_and_hunter_command_hazards_never_dock_p
         assert_ne!(oy.goal_b, Some(goal_b_id));
     }
     assert_eq!(assert_solo_invariants(&after_phil), [] as [String; 0]);
+}
+
+#[test]
+fn wave2_all_top4_mechanisms_preserve_120_conservation_and_crn_deal_identity() {
+    use crate::config::{
+        ArithmeticContractLaw, ArithmeticVerbSet, HunterRelocation, OtherYouSynergy,
+        OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig, TwinCollisionRule,
+        UsurperCoupRule, UsurperObsession,
+    };
+    use crate::types::ArchetypeState;
+
+    let deck = shared_deck();
+
+    // 1. CRN Hygiene: Usurper Persona + Rival Handicap MUST keep 100% identical board, slots, hand, draw_pile!
+    let ctrl_uw = SoloConfig::usurpers_wake_baseline();
+    let mut trt_uw = ctrl_uw.clone();
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        coup,
+        rival_starting_claims,
+        ..
+    } = &mut trt_uw.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *coup = UsurperCoupRule::SimpleCoup {
+            target: 10,
+            margin: 6,
+        };
+        *rival_starting_claims = 2;
+    }
+    let s_ctrl = create_solo_game("crn-wake", ctrl_uw, deck.clone()).expect("ctrl uw");
+    let s_trt = create_solo_game("crn-wake", trt_uw.clone(), deck.clone()).expect("trt uw");
+    assert_eq!(s_ctrl.board, s_trt.board, "CRN board must match identically");
+    assert_eq!(s_ctrl.hand, s_trt.hand, "CRN hand must match identically");
+    assert_eq!(s_ctrl.draw_pile, s_trt.draw_pile, "CRN draw_pile must match identically");
+    assert_eq!(s_ctrl.crossroads_cards, s_trt.crossroads_cards);
+    assert_eq!(assert_solo_invariants(&s_trt), [] as [String; 0]);
+    if let ArchetypeState::UsurpersWake(uw) = &s_trt.mode {
+        assert!(uw.usurper_persona.is_some());
+        assert_eq!(uw.rival_claimed.len(), 2);
+    }
+
+    // 2. CRN Hygiene: Shadow Hunt Stalker Signature draws disjoint from starting Goal without shifting deal!
+    let mut ctrl_sh = SoloConfig::shadow_hunt_baseline();
+    if let SoloArchetypeConfig::ShadowHunt {
+        hunter_motion,
+        target_points,
+        ..
+    } = &mut ctrl_sh.archetype
+    {
+        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+        *target_points = 8;
+    }
+    let mut trt_sh = ctrl_sh.clone();
+    if let SoloArchetypeConfig::ShadowHunt {
+        stalker_signature,
+        predator_mode,
+        strike_relocation,
+        dare_bonus,
+        ..
+    } = &mut trt_sh.archetype
+    {
+        *stalker_signature = true;
+        *predator_mode = ShadowPredatorMode::TheGaze;
+        *strike_relocation = HunterRelocation::StayPutStun1;
+        *dare_bonus = true;
+    }
+    let sh_c = create_solo_game("crn-sh", ctrl_sh, deck.clone()).expect("sh ctrl");
+    let sh_t = create_solo_game("crn-sh", trt_sh.clone(), deck.clone()).expect("sh trt");
+    assert_eq!(sh_c.board, sh_t.board);
+    assert_eq!(sh_c.hand, sh_t.hand);
+    assert_eq!(sh_c.draw_pile, sh_t.draw_pile);
+    assert_eq!(assert_solo_invariants(&sh_t), [] as [String; 0]);
+    if let ArchetypeState::ShadowHunt(sh) = &sh_t.mode {
+        let sp = sh.stalker_persona.expect("stalker persona");
+        let g = sh.goal.expect("goal");
+        assert!(
+            !crate::cards::shares_any_power(&sh_t.cards, sp, g),
+            "Stalker persona must be disjoint from starting Goal"
+        );
+    }
+
+    // 3. Play random full games across ALL new Wave-2 variants asserting 120-card invariants on EVERY step!
+    let mut wave2_cfgs = Vec::new();
+    wave2_cfgs.push(trt_uw);
+    let mut uw_liv = SoloConfig::usurpers_wake_baseline();
+    if let SoloArchetypeConfig::UsurpersWake { obsession, coup, .. } = &mut uw_liv.archetype {
+        *obsession = UsurperObsession::LivingObsession;
+        *coup = UsurperCoupRule::ConfirmedMargin { margin: 4, turns: 2 };
+    }
+    wave2_cfgs.push(uw_liv);
+    wave2_cfgs.push(trt_sh);
+    let mut sh_bs = SoloConfig::shadow_hunt_baseline();
+    if let SoloArchetypeConfig::ShadowHunt {
+        hunter_motion,
+        strike_relocation,
+        stalker_signature,
+        predator_mode,
+        dare_bonus,
+        ..
+    } = &mut sh_bs.archetype
+    {
+        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+        *strike_relocation = HunterRelocation::ClosestMinDist3;
+        *stalker_signature = true;
+        *predator_mode = ShadowPredatorMode::BloodScentGoalProwl;
+        *dare_bonus = true;
+    }
+    wave2_cfgs.push(sh_bs);
+
+    for (law, verbs, pen, div) in [
+        (
+            ArithmeticContractLaw::FinePrint,
+            ArithmeticVerbSet::LockPowerAndTransferTribute,
+            OverpayPenalty::OneLife,
+            true,
+        ),
+        (
+            ArithmeticContractLaw::AscendingSeal,
+            ArithmeticVerbSet::MuteAndSwapContracts,
+            OverpayPenalty::OneLife,
+            false,
+        ),
+        (
+            ArithmeticContractLaw::LowestMonopoly,
+            ArithmeticVerbSet::MuteAndSwapContracts,
+            OverpayPenalty::SoftReopen,
+            false,
+        ),
+    ] {
+        let mut da = SoloConfig::devils_arithmetic_baseline();
+        if let SoloArchetypeConfig::DevilsArithmetic {
+            contract_law,
+            verb_set,
+            overpay_penalty,
+            seal_dividend,
+            ..
+        } = &mut da.archetype
+        {
+            *contract_law = law;
+            *verb_set = verbs;
+            *overpay_penalty = pen;
+            *seal_dividend = div;
+        }
+        wave2_cfgs.push(da);
+    }
+
+    for (syn, coll) in [
+        (OtherYouSynergy::HarmonicOrbit, TwinCollisionRule::LoseLife),
+        (OtherYouSynergy::InHarmony, TwinCollisionRule::SwapGoals),
+        (OtherYouSynergy::BandEcho, TwinCollisionRule::LoseLife),
+    ] {
+        let mut oy = SoloConfig::other_you_baseline();
+        if let SoloArchetypeConfig::TheOtherYou {
+            choose_lead,
+            synergy,
+            collision_rule,
+            ..
+        } = &mut oy.archetype
+        {
+            *choose_lead = true;
+            *synergy = syn;
+            *collision_rule = coll;
+        }
+        wave2_cfgs.push(oy);
+    }
+
+    for (ci, cfg) in wave2_cfgs.into_iter().enumerate() {
+        for seed_i in 0..8u32 {
+            let mut st =
+                create_solo_game(&format!("w2-fuzz-{ci}-{seed_i}"), cfg.clone(), deck.clone())
+                    .expect("create w2");
+            let mut rng = SplitMix64::new(0xBEEF + (ci as u64) * 97 + u64::from(seed_i) * 13);
+            for _ in 0..400 {
+                if matches!(st.phase, SoloPhase::GameOver { .. }) {
+                    break;
+                }
+                let legal = get_all_legal_actions(&st);
+                assert!(!legal.is_empty(), "empty legal actions in Wave-2 cfg {ci}");
+                let act = legal[rng.gen_range_usize(legal.len())];
+                st = apply_action(&st, act).expect("apply w2 action");
+                let v = assert_solo_invariants(&st);
+                assert!(v.is_empty(), "Wave-2 cfg {ci} invariant violations: {v:?}");
+            }
+        }
+    }
 }

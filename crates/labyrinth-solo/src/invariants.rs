@@ -85,6 +85,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if let Some(g) = sh.goal {
                 record(g, "shadow_hunt.goal", &mut violations);
             }
+            if let Some(sp) = sh.stalker_persona {
+                record(sp, "shadow_hunt.stalker_persona", &mut violations);
+            }
             for &id in &sh.banked_goals {
                 record(id, "shadow_hunt.banked_goals", &mut violations);
             }
@@ -96,6 +99,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                     && m >= 6
                 {
                     violations.push(format!("hunter {i} invalid mislead_edge {m}"));
+                }
+                if h.gaze_edge >= 6 {
+                    violations.push(format!("hunter {i} invalid gaze_edge {}", h.gaze_edge));
                 }
             }
             if sh.points < 0 {
@@ -121,6 +127,43 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if da.role_offset >= 3 {
                 violations.push(format!("devils_arithmetic invalid role_offset {}", da.role_offset));
             }
+            if let Some(ms) = da.muted_slot
+                && ms >= 3
+            {
+                violations.push(format!("devils_arithmetic invalid muted_slot {ms}"));
+            }
+            let is_fine_print = matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::DevilsArithmetic {
+                    contract_law: crate::config::ArithmeticContractLaw::FinePrint,
+                    sub_mode: crate::config::ArithmeticSubMode::ExactTribute,
+                    ..
+                }
+            );
+            for i in 0..3 {
+                let c_mask = state.card(da.contracts[i]).power_mask();
+                if let Some(lp) = da.locked_power[i]
+                    && (c_mask & lp.bit()) == 0
+                {
+                    violations.push(format!(
+                        "devils_arithmetic slot {i} locked_power {lp:?} not printed on contract {}",
+                        da.contracts[i]
+                    ));
+                }
+                if let Some(tp) = da.turn_locked_power[i]
+                    && (c_mask & tp.bit()) == 0
+                {
+                    violations.push(format!(
+                        "devils_arithmetic slot {i} turn_locked_power {tp:?} not printed on contract {}",
+                        da.contracts[i]
+                    ));
+                }
+                if is_fine_print && da.tribute_counts[i] == 1 && da.locked_power[i].is_none() {
+                    violations.push(format!(
+                        "devils_arithmetic FinePrint slot {i} at 1 tribute missing locked_power"
+                    ));
+                }
+            }
         }
         ArchetypeState::NoHonor(nh) => {
             if let Some(g) = nh.goal {
@@ -144,6 +187,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
                 if i >= uw.protected_this_turn.len() || i >= uw.pending_refill.len() {
                     violations.push("usurpers_wake slot vec len mismatch".into());
                 }
+            }
+            if let Some(up) = uw.usurper_persona {
+                record(up, "usurpers_wake.usurper_persona", &mut violations);
             }
             for &id in &uw.player_claimed {
                 record(id, "usurpers_wake.player_claimed", &mut violations);

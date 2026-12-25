@@ -832,6 +832,39 @@ pub fn find_hunter_relocation(
     best_connected_explorer_on(&state.board, &state.cards, target_coord, playmat)
 }
 
+/// Finds the CLOSEST unoccupied board hex at `dist >= min_dist` from `explorer_coord` (falling back
+/// to farthest hex if no hex reaches `min_dist`), fixing Shadow Hunt's farthest-hex teleport bug!
+pub fn find_hunter_relocation_min_dist(
+    state: &SoloState,
+    explorer_coord: HexCoord,
+    min_dist: i16,
+    occupied_others: &[HexCoord],
+) -> Option<ExplorerState> {
+    let playmat = state.config.common.board.playmat_spec();
+    let mut best_ge: Option<((i16, i16, i16), HexCoord)> = None;
+    let mut best_far: Option<((i16, i16, i16), HexCoord)> = None;
+    for placed in state.board.values() {
+        if placed.coord == explorer_coord || occupied_others.contains(&placed.coord) {
+            continue;
+        }
+        let d = hex_distance(placed.coord, explorer_coord);
+        if d >= min_dist {
+            let k = (d, placed.coord.q, placed.coord.r);
+            if best_ge.is_none_or(|(bk, _)| k < bk) {
+                best_ge = Some((k, placed.coord));
+            }
+        }
+        let fk = (-d, placed.coord.q, placed.coord.r);
+        if best_far.is_none_or(|(bk, _)| fk < bk) {
+            best_far = Some((fk, placed.coord));
+        }
+    }
+    let target_coord = best_ge
+        .or(best_far)
+        .map_or(explorer_coord, |(_, c)| c);
+    best_connected_explorer_on(&state.board, &state.cards, target_coord, playmat)
+}
+
 /// Returns a neighbor of `coord` with an open edge matching `target_edge` orientation check.
 #[inline]
 pub fn opposite_world_edge(edge: EdgeIdx) -> EdgeIdx {
