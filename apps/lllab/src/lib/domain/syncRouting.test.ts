@@ -23,7 +23,7 @@ describe('syncRouting', () => {
       screen: 'progress',
       queryKeys: ['lllab:loops', 'lllab:sweep'],
     });
-    expect(getRouteSyncTarget('/solo')).toEqual({
+    expect(getRouteSyncTarget('/rules/solo')).toEqual({
       screen: 'solo',
       queryKeys: ['lllab:solo'],
     });
@@ -57,11 +57,21 @@ describe('syncRouting', () => {
     });
     expect(getRouteSyncTarget('/reports')).toEqual({
       screen: 'manifest',
-      queryKeys: ['lllab:page', 'lllab:rules-calibration', 'lllab:manifest'],
+      queryKeys: [
+        'lllab:page',
+        'lllab:rules-calibration',
+        'lllab:solo-rules-report',
+        'lllab:manifest',
+      ],
     });
     expect(getRouteSyncTarget('/reports/v10-audit')).toEqual({
       screen: 'manifest',
-      queryKeys: ['lllab:page', 'lllab:rules-calibration', 'lllab:manifest'],
+      queryKeys: [
+        'lllab:page',
+        'lllab:rules-calibration',
+        'lllab:solo-rules-report',
+        'lllab:manifest',
+      ],
     });
   });
 
@@ -99,7 +109,11 @@ describe('syncRouting', () => {
     };
     const diff = diffScreenFingerprints(BASE_FPS, next, '/roles/cards');
     expect(diff.revalidateNow).toEqual(['lllab:manifest']);
-    expect(diff.markStaleForLater).toEqual(['lllab:page', 'lllab:rules-calibration']);
+    expect(diff.markStaleForLater).toEqual([
+      'lllab:page',
+      'lllab:rules-calibration',
+      'lllab:solo-rules-report',
+    ]);
   });
 
   it('scopes roleRate updates strictly to /roles/rater and /roles/insights', () => {

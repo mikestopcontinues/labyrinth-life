@@ -154,13 +154,14 @@ export function Sidebar(props: SidebarProps) {
                 <span>Progress</span>
               </Show>
             </a>
-          </div>
-
-          <div class={styles.navGroup}>
             <a
-              href={paths.solo()}
-              class={cx(styles.navItem, isActive('/solo') && styles.isActive)}
-              aria-current={isActive('/solo') ? 'page' : undefined}
+              href={paths.rules.solo()}
+              class={cx(
+                styles.navItem,
+                showLabels() && styles.isChild,
+                isActive('/rules/solo') && styles.isActive,
+              )}
+              aria-current={isActive('/rules/solo') ? 'page' : undefined}
               title="Solo (1P) Archetype Lab"
               onClick={handleNavClick}
             >

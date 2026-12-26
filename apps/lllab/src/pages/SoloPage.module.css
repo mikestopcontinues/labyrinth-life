@@ -26,6 +26,46 @@
   align-items: start;
 }
 
+.analyticsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.dotPareto,
+.dotDominated,
+.dotControl {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+}
+
+.dotPareto {
+  border-radius: 50%;
+  background: #1b5e7a;
+}
+
+.dotDominated {
+  border-radius: 50%;
+  background: #8a9498;
+  opacity: 0.75;
+}
+
+.dotControl {
+  border: 1.5px solid #9c5221;
+  background: var(--surface);
+}
+
+.chartEmpty {
+  display: grid;
+  place-items: center;
+  height: 260px;
+  border: 1px dashed var(--border-subtle);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
 .chartCol,
 .tierCol,
 .subBlock {
@@ -58,6 +98,7 @@
 }
 
 .legendWin,
+.legendBgg,
 .legendProg,
 .legendCtrl,
 .legendOracle {
@@ -68,6 +109,10 @@
 
 .legendWin {
   border-top: 2px solid #1b5e7a;
+}
+
+.legendBgg {
+  border-top: 2px solid #7c3aed;
 }
 
 .legendProg {
@@ -222,6 +267,7 @@
 
 @media (max-width: 1080px) {
   .detailGrid,
+  .analyticsGrid,
   .subMetricsGrid {
     grid-template-columns: 1fr;
   }

@@ -11,6 +11,7 @@ import {
   fetchRulesCalibrationData,
   fetchRulesData,
   fetchSoloData,
+  fetchSoloRulesReport,
   fetchSweepData,
 } from '~/lib/server/rpc';
 import type { SoloDatasetKey } from '~/lib/domain/solo';
@@ -36,5 +37,9 @@ export const getSweepQuery = query(() => fetchSweepData(), 'lllab:sweep');
 export const getSoloQuery = query(
   (dataset: SoloDatasetKey | null = null) => fetchSoloData(dataset),
   'lllab:solo',
+);
+export const getSoloRulesReportQuery = query(
+  () => fetchSoloRulesReport(),
+  'lllab:solo-rules-report',
 );
 export const getDynamicPageQuery = query((slug: string) => fetchDynamicPage(slug), 'lllab:page');

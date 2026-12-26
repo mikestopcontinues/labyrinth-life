@@ -14,6 +14,7 @@ import {
   getRulesCalibrationQuery,
   getRulesQuery,
   getSoloQuery,
+  getSoloRulesReportQuery,
   getSweepQuery,
 } from '~/lib/client/queries';
 import { SoloDatasetKeySchema, type SoloDatasetKey } from '~/lib/domain/solo';
@@ -111,7 +112,7 @@ export const Router = createRouter({
       component: lazy(() => import('./pages/ProgressPage')),
     },
     {
-      path: '/solo',
+      path: '/rules/solo',
       search: SoloSearchSchema,
       preload: ({ location }) => {
         void getSoloQuery(parseSoloDbSearch(location.search));
@@ -176,6 +177,8 @@ export const Router = createRouter({
         void getManifestQuery();
         if (params.slug === 'audience-calibration') {
           void getRulesCalibrationQuery();
+        } else if (params.slug === 'solo-rules') {
+          void getSoloRulesReportQuery();
         } else if (params.slug) {
           void getDynamicPageQuery(params.slug);
         }

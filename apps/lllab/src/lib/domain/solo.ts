@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 
 export const SoloDatasetKeySchema = v.picklist([
+  'wave3',
   'phase2',
   'wave25',
   'wave2',
@@ -11,6 +12,7 @@ export const SoloDatasetKeySchema = v.picklist([
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
 export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
+  'wave3',
   'phase2',
   'wave25',
   'wave2',
@@ -22,6 +24,7 @@ export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  wave3: { filename: 'solo-wave3.sqlite', label: 'Wave 3 · Unified' },
   phase2: { filename: 'solo-phase2.sqlite', label: 'Phase 2 · AlphaZero' },
   wave25: { filename: 'solo-wave25.sqlite', label: 'Wave 2.5 · Refined' },
   wave2: { filename: 'solo-wave2.sqlite', label: 'Wave 2 · Enhanced' },
@@ -29,6 +32,19 @@ export const SOLO_DATASET_META: Readonly<
   phase1: { filename: 'solo-phase1.sqlite', label: 'Phase 1 · Calibrated' },
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
+
+/** Chronological wave progression for per-game Convergence charts. */
+export const SOLO_CONVERGENCE_WAVES: readonly {
+  readonly key: SoloDatasetKey;
+  readonly shortLabel: string;
+}[] = [
+  { key: 'phase1', shortLabel: 'P1' },
+  { key: 'phase15', shortLabel: 'P1.5' },
+  { key: 'wave2', shortLabel: 'W2' },
+  { key: 'wave25', shortLabel: 'W2.5' },
+  { key: 'phase2', shortLabel: 'v5 AZ' },
+  { key: 'wave3', shortLabel: 'W3' },
+];
 
 export const SOLO_ORACLE_TIERS = ['az_orc', 'orc128', 'orc384'] as const;
 
@@ -274,6 +290,66 @@ export interface SoloConfigEntry {
   readonly tiers: readonly SoloTierEval[];
 }
 
+export interface SoloWavePoint {
+  readonly waveKey: SoloDatasetKey;
+  readonly waveLabel: string;
+  readonly evalFamily: 'neural' | 'cpu';
+  readonly gamesPerTier: number;
+  readonly configCount: number;
+  readonly bestConfigLabel: string;
+  readonly bestTotal: number;
+  readonly bestBgg: number | null;
+  readonly sk: number;
+  readonly dr: number;
+  readonly tn: number;
+  readonly ae: number;
+  readonly sf: number;
+  readonly mn: number;
+  readonly primaryWinRate: number | null;
+  readonly victoryLapFrac: number | null;
+}
+
+export const SoloEvaluatedVariationSchema = v.object({
+  label: v.string(),
+  wave: v.optional(v.string(), ''),
+  status: v.optional(v.string(), 'tested'),
+  change: v.string(),
+  finding: v.string(),
+});
+
+export const SoloUpcomingVariationSchema = v.object({
+  name: v.string(),
+  hypothesis: v.string(),
+  targetMetric: v.optional(v.string(), ''),
+});
+
+export const SoloRulesModeSchema = v.object({
+  archetype: v.string(),
+  name: v.string(),
+  tagline: v.optional(v.string(), ''),
+  currentChampionLabel: v.optional(v.string(), ''),
+  setup: v.optional(v.array(v.string()), []),
+  turnStructure: v.optional(v.array(v.string()), []),
+  specialRules: v.optional(v.array(v.string()), []),
+  winLoss: v.object({
+    win: v.string(),
+    loss: v.string(),
+    difficultyLadder: v.optional(v.array(v.string()), []),
+  }),
+  evaluatedVariations: v.optional(v.array(SoloEvaluatedVariationSchema), []),
+  upcomingWave3Variations: v.optional(v.array(SoloUpcomingVariationSchema), []),
+});
+
+export const SoloRulesReportSchema = v.object({
+  schemaVersion: v.string(),
+  updatedAt: v.optional(v.string(), ''),
+  title: v.optional(v.string(), '1P Solo Modes · Rules & Variations'),
+  modes: v.array(SoloRulesModeSchema),
+});
+
+export type SoloRulesModeSpec = v.InferOutput<typeof SoloRulesModeSchema>;
+export type SoloRulesReport = v.InferOutput<typeof SoloRulesReportSchema>;
+
 export interface SoloDatasetPayload {
   readonly ready: boolean;
   readonly dataset: SoloDatasetKey;
@@ -288,6 +364,8 @@ export interface SoloDatasetPayload {
   readonly audienceByArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
   readonly audienceByVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
   readonly audienceCalibration: SoloCqrV2CalibrationSummary | null;
+  readonly convergenceByArchetype: Readonly<Record<string, readonly SoloWavePoint[]>>;
+  readonly rulesReport: SoloRulesReport | null;
 }
 
 export function humanSoloArchetype(slug: string): string {
@@ -583,6 +661,96 @@ const ABLATION_LABELS: Readonly<Record<string, string>> = {
   'no-tether-sync': 'No Tether Sync',
   'no-restless-labyrinth': 'No Restless Labyrinth',
 };
+
+export interface SoloParetoPoint {
+  readonly configId: string;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly x: number;
+  readonly y: number;
+  readonly isControl: boolean;
+  readonly isPareto: boolean;
+  readonly isFinalist: boolean;
+}
+
+export interface SoloParetoFrontierResult {
+  readonly yMode: 'bgg' | 'winRate';
+  readonly yLabel: string;
+  readonly points: readonly SoloParetoPoint[];
+  readonly frontierLine: readonly SoloParetoPoint[];
+}
+
+/**
+ * Computes the 2D Pareto frontier across variants of one solo archetype.
+ * Uses `SoloCQR v2 BGG` on the Y-axis when per-variant audience scores exist; otherwise falls back to primary Win%.
+ */
+export function computeSoloParetoFrontier(
+  archetypeConfigs: readonly SoloConfigEntry[],
+  audienceByVariant: Readonly<Record<string, SoloAudienceModeOverlay>>,
+): SoloParetoFrontierResult {
+  const bggValues = archetypeConfigs
+    .map((c) => audienceByVariant[c.label]?.unifiedSoloBgg ?? null)
+    .filter((val): val is number => val !== null);
+  const distinctBgg = new Set(bggValues.map((val) => val.toFixed(3)));
+  const useBgg = bggValues.length >= 2 && distinctBgg.size >= 2;
+
+  const rawPoints: {
+    configId: string;
+    label: string;
+    shortLabel: string;
+    x: number;
+    y: number;
+    isControl: boolean;
+    isFinalist: boolean;
+  }[] = [];
+
+  for (const cfg of archetypeConfigs) {
+    const aud = audienceByVariant[cfg.label];
+    const pTier = getPrimaryEvalTier(cfg.tiers);
+    const y = useBgg
+      ? (aud?.unifiedSoloBgg ?? null)
+      : pTier
+        ? Number((pTier.winRate * 100).toFixed(1))
+        : null;
+    if (y === null) continue;
+    rawPoints.push({
+      configId: cfg.configId,
+      label: cfg.label,
+      shortLabel: formatSoloVariantLabel(cfg.label),
+      x: Number(cfg.score.total.toFixed(2)),
+      y: useBgg ? Number(y.toFixed(3)) : y,
+      isControl: cfg.isControl,
+      isFinalist: aud?.isFinalistUnified === true,
+    });
+  }
+
+  const nonControls = rawPoints.filter((p) => !p.isControl);
+  const paretoIds = new Set<string>();
+  for (const cand of nonControls) {
+    const dominated = nonControls.some(
+      (other) =>
+        other.configId !== cand.configId &&
+        other.x >= cand.x &&
+        other.y >= cand.y &&
+        (other.x > cand.x || other.y > cand.y),
+    );
+    if (!dominated) paretoIds.add(cand.configId);
+  }
+
+  const points: SoloParetoPoint[] = rawPoints.map((p) => ({
+    ...p,
+    isPareto: paretoIds.has(p.configId),
+  }));
+
+  const frontierLine = points.filter((p) => p.isPareto).toSorted((a, b) => a.x - b.x || b.y - a.y);
+
+  return {
+    yMode: useBgg ? 'bgg' : 'winRate',
+    yLabel: useBgg ? 'SoloCQR v2 BGG' : 'Primary Win%',
+    points,
+    frontierLine,
+  };
+}
 
 export function humanAblationKind(kind: string): string {
   return (

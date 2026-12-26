@@ -13,7 +13,11 @@ import {
 import type { ScreenFingerprints } from '~/lib/domain/syncRouting';
 import { getLoadedCqrRuntimeModel } from './cqrRuntimeScorer';
 import { getDataDir, listJsonFiles, readCachedJson, safeResolve } from './dataRoot';
-import { getSoloFingerprint } from './soloSqliteLoader';
+import {
+  getSoloFingerprint,
+  loadSoloRulesReport,
+  SOLO_RULES_REPORT_FILENAME,
+} from './soloSqliteLoader';
 import { V9_SQLITE_FILENAME } from './v9SqliteLoader';
 
 const IGNORED_AUDIENCE_FILES = new Set([
@@ -215,6 +219,17 @@ export async function loadManifest(): Promise<ResolvedManifest> {
     });
   }
 
+  const soloRulesReport = loadSoloRulesReport();
+  if (soloRulesReport && !pagesMap.has('solo-rules')) {
+    pagesMap.set('solo-rules', {
+      slug: 'solo-rules',
+      title: soloRulesReport.title,
+      section: 'rules',
+      owner: 'rules',
+      generatedAt: soloRulesReport.updatedAt || undefined,
+    });
+  }
+
   const sqlitePart = sqliteFileStat
     ? `${V9_SQLITE_FILENAME}:${sqliteFileStat.size}:${Math.floor(sqliteFileStat.mtimeMs)}`
     : null;
@@ -251,7 +266,7 @@ export async function loadManifest(): Promise<ResolvedManifest> {
   const roleRateParts = pickAudience(ROLE_RATE_FILES);
   const iconsParts = pickAudience(ICON_STUDIO_FILES);
   const manifestParts = [
-    ...pickRoot(new Set(['manifest.json'])),
+    ...pickRoot(new Set(['manifest.json', SOLO_RULES_REPORT_FILENAME])),
     ...pageFiles.map((f) => statPart('p/', f)),
   ];
 

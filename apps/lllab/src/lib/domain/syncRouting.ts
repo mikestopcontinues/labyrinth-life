@@ -33,7 +33,7 @@ export const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>
   roles: ['lllab:roles'],
   roleRate: ['lllab:role-rate'],
   icons: ['lllab:icons'],
-  manifest: ['lllab:manifest', 'lllab:page', 'lllab:rules-calibration'],
+  manifest: ['lllab:manifest', 'lllab:page', 'lllab:rules-calibration', 'lllab:solo-rules-report'],
 };
 
 export interface RouteSyncTarget {
@@ -48,7 +48,7 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/rules/progress') {
     return { screen: 'progress', queryKeys: ['lllab:loops', 'lllab:sweep'] };
   }
-  if (clean === '/solo') {
+  if (clean === '/rules/solo') {
     return { screen: 'solo', queryKeys: ['lllab:solo'] };
   }
   if (clean === '/roles/cards' || clean === '/roles/health') {
@@ -63,7 +63,12 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/reports' || clean.startsWith('/reports/')) {
     return {
       screen: 'manifest',
-      queryKeys: ['lllab:page', 'lllab:rules-calibration', 'lllab:manifest'],
+      queryKeys: [
+        'lllab:page',
+        'lllab:rules-calibration',
+        'lllab:solo-rules-report',
+        'lllab:manifest',
+      ],
     };
   }
   return { screen: 'manifest', queryKeys: ['lllab:manifest'] };

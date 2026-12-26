@@ -5,15 +5,71 @@ import {
   getDynamicPageQuery,
   getManifestQuery,
   getRulesCalibrationQuery,
+  getSoloRulesReportQuery,
 } from '~/lib/client/queries';
 import { DynamicBlock } from '~/lib/components/DynamicBlock';
 import { RulesCalibrationStudies } from '~/lib/components/RulesCalibrationStudies';
+import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
 import { resolveReportSection } from '~/lib/domain/schemas';
 import { paths } from '~/router';
 import { Badge, EmptyState, PageShell, Plate, Select } from '~/ui';
 import styles from './ReportsPage.module.css';
 
 const AUDIENCE_CALIBRATION_SLUG = 'audience-calibration';
+const SOLO_RULES_SLUG = 'solo-rules';
+
+function SoloRulesReportBody() {
+  const report = createDeferred(() => getSoloRulesReportQuery());
+  return (
+    <Show
+      when={report()}
+      fallback={
+        <EmptyState
+          eyebrow="Solo Rules Report"
+          title="No 1P solo rules report published yet"
+          description={
+            <>
+              Expected <code>solo-rules-report.json</code> in <code>LLLAB_DATA_DIR</code>.
+            </>
+          }
+        />
+      }
+    >
+      {(doc) => (
+        <div class={styles.reportContent}>
+          <header class={styles.reportHead}>
+            <h1>{doc().title}</h1>
+            <div class={`${styles.metaRow} mono`}>
+              <Badge tone="accent">rules</Badge>
+              <Badge>{doc().modes.length} solo modes</Badge>
+              <Show when={doc().updatedAt}>
+                {(ts) => <span>Updated {ts().slice(0, 16).replace('T', ' ')}</span>}
+              </Show>
+            </div>
+          </header>
+
+          <For each={doc().modes} keyed={(m) => m.archetype}>
+            {(mode, idx) => (
+              <SoloRulesModeCard
+                number={`#${String(idx() + 1).padStart(2, '0')}`}
+                mode={mode()}
+                headerAction={
+                  <a
+                    href={paths.rules.solo({ archetype: mode().archetype })}
+                    class="mono"
+                    style={{ 'font-size': '11px' }}
+                  >
+                    Open in Solo Lab →
+                  </a>
+                }
+              />
+            )}
+          </For>
+        </div>
+      )}
+    </Show>
+  );
+}
 
 function AudienceCalibrationReportBody() {
   const data = createDeferred(() => getRulesCalibrationQuery());
@@ -237,7 +293,11 @@ export default function ReportsPage() {
           {(slug) => (
             <Show
               when={slug() === AUDIENCE_CALIBRATION_SLUG}
-              fallback={<ReportBody slug={slug()} />}
+              fallback={
+                <Show when={slug() === SOLO_RULES_SLUG} fallback={<ReportBody slug={slug()} />}>
+                  <SoloRulesReportBody />
+                </Show>
+              }
             >
               <AudienceCalibrationReportBody />
             </Show>

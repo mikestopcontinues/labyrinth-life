@@ -5,8 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
 import {
   extractCommonSoloChips,
+  getPrimaryEvalTier,
+  SOLO_CONVERGENCE_WAVES,
   SOLO_DATASET_KEYS,
   SOLO_DATASET_META,
+  SoloRulesReportSchema,
   sortSoloTiers,
   type SoloAblationEntry,
   type SoloAudienceCohortScore,
@@ -17,8 +20,10 @@ import {
   type SoloCqrV2FinalistRow,
   type SoloDatasetKey,
   type SoloDatasetPayload,
+  type SoloRulesReport,
   type SoloRunMeta,
   type SoloTierEval,
+  type SoloWavePoint,
 } from '~/lib/domain/solo';
 import { getDataDir, getSoloBggStudyFile, getSoloDataDir, safeResolve } from './dataRoot';
 
@@ -152,6 +157,11 @@ const SoloCqrV2QuantRowSchema = v.object({
   }),
 });
 
+const MultiWaveConvPointSchema = v.object({
+  datasetKey: v.string(),
+  bestUnifiedEstBggV2: v.number(),
+});
+
 const SoloCqrV2FileSchema = v.object({
   schemaVersion: v.string(),
   validationSummary: v.object({
@@ -190,6 +200,14 @@ const SoloCqrV2FileSchema = v.object({
   }),
   finalistUnifiedSummary: v.array(SoloCqrV2FinalistSchema),
   all23Phase2QuantV2: v.array(SoloCqrV2QuantRowSchema),
+  multiWaveTrajectory: v.optional(
+    v.object({
+      perArchetypeConvergence: v.optional(
+        v.record(v.string(), v.array(MultiWaveConvPointSchema)),
+        {},
+      ),
+    }),
+  ),
 });
 
 function inferArchetypeFromEngineLabel(label: string): string {
@@ -242,6 +260,7 @@ interface SoloAudienceOverlayResult {
   readonly fingerprint: string;
   readonly byArchetype: Readonly<Record<string, SoloAudienceModeOverlay>>;
   readonly byVariant: Readonly<Record<string, SoloAudienceModeOverlay>>;
+  readonly waveBestBgg: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly calibration: SoloCqrV2CalibrationSummary | null;
 }
 
@@ -355,11 +374,20 @@ function buildSoloCqrV2Overlay(
   const loocv = doc.empiricalDecision2BenchmarkAnchor.loocvMetrics;
   const hype = doc.hypeImmunityNegativeControlAudit;
 
+  const waveBestBgg: Record<string, Record<string, number>> = {};
+  const convMap = doc.multiWaveTrajectory?.perArchetypeConvergence ?? {};
+  for (const [arch, pts] of Object.entries(convMap)) {
+    const byWave: Record<string, number> = {};
+    for (const pt of pts) byWave[pt.datasetKey] = pt.bestUnifiedEstBggV2;
+    waveBestBgg[arch] = byWave;
+  }
+
   return {
     studyLabel: 'SoloCQR v2',
     fingerprint,
     byArchetype,
     byVariant,
+    waveBestBgg,
     calibration: {
       schemaVersion: doc.schemaVersion,
       sharedBoxValidation: {
@@ -455,6 +483,7 @@ function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienc
         fingerprint: fp,
         byArchetype,
         byVariant,
+        waveBestBgg: {},
         calibration: null,
       };
       audienceOverlayCache = { path: p, mtimeMs: st.mtimeMs, result };
@@ -468,6 +497,7 @@ function loadSoloAudienceOverlay(candidatePaths: readonly string[]): SoloAudienc
     fingerprint: 'none',
     byArchetype: {},
     byVariant: {},
+    waveBestBgg: {},
     calibration: null,
   };
 }
@@ -476,6 +506,7 @@ function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
+    wave3: null,
     phase2: null,
     wave25: null,
     wave2: null,
@@ -541,6 +572,9 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSumma
   if (!summary) return SOLO_DATASET_META[key].label;
   const { tiers } = summary;
   const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+  if (key === 'wave3') {
+    return `Wave 3 · Unified (${tiers.length} tiers)`;
+  }
   if (key === 'phase2') {
     return `Phase 2 · AlphaZero (${tiers.length} tiers)`;
   }
@@ -568,6 +602,244 @@ interface SoloCacheEntry {
 }
 
 const soloCache = new Map<string, SoloCacheEntry>();
+
+const waveSummaryCache = new Map<
+  string,
+  { readonly fingerprint: string; readonly byArchetype: ReadonlyMap<string, SoloWavePoint> }
+>();
+
+let rulesReportCache: {
+  readonly path: string;
+  readonly mtimeMs: number;
+  readonly report: SoloRulesReport;
+} | null = null;
+
+export const SOLO_RULES_REPORT_FILENAME = 'solo-rules-report.json';
+
+function loadSoloRulesReportFromDirs(dirs: readonly string[]): {
+  readonly report: SoloRulesReport | null;
+  readonly fingerprint: string;
+} {
+  for (const dir of dirs) {
+    const abs = safeResolve(dir, SOLO_RULES_REPORT_FILENAME);
+    if (!abs || !existsSync(abs)) continue;
+    try {
+      const st = statSync(abs);
+      if (!st.isFile()) continue;
+      const fp = `${st.size}:${Math.floor(st.mtimeMs)}`;
+      if (
+        rulesReportCache &&
+        rulesReportCache.path === abs &&
+        rulesReportCache.mtimeMs === st.mtimeMs
+      ) {
+        return { report: rulesReportCache.report, fingerprint: fp };
+      }
+      const raw: unknown = JSON.parse(readFileSync(abs, 'utf8'));
+      const parsed = v.safeParse(SoloRulesReportSchema, raw);
+      if (!parsed.success) continue;
+      rulesReportCache = { path: abs, mtimeMs: st.mtimeMs, report: parsed.output };
+      return { report: parsed.output, fingerprint: fp };
+    } catch {
+      continue;
+    }
+  }
+  return { report: null, fingerprint: 'none' };
+}
+
+export function loadSoloRulesReport(): SoloRulesReport | null {
+  return loadSoloRulesReportFromDirs([getDataDir()]).report;
+}
+
+const WaveScoreRowSchema = v.object({
+  config_id: v.string(),
+  archetype: v.string(),
+  label: v.string(),
+  is_control: v.number(),
+  total: v.number(),
+  sk: v.number(),
+  dr: v.number(),
+  tn: v.number(),
+  ae: v.number(),
+  sf: v.number(),
+  mn: v.number(),
+});
+
+const WaveEvalTinyRowSchema = v.object({
+  agent_tier: v.string(),
+  win_rate: v.number(),
+  mode_metrics_json: v.string(),
+});
+
+function loadSingleWaveArchetypeBest(
+  waveKey: SoloDatasetKey,
+  waveLabel: string,
+  dbPath: string,
+): { readonly fingerprint: string; readonly byArchetype: ReadonlyMap<string, SoloWavePoint> } {
+  const st = statSqliteWithWal(dbPath);
+  const fp = st ? `${st.size}:${Math.floor(st.mtimeMs)}` : '0';
+  const cacheKey = `${waveKey}|${dbPath}`;
+  const hit = waveSummaryCache.get(cacheKey);
+  if (hit && hit.fingerprint === fp) return hit;
+
+  const byArchetype = new Map<string, SoloWavePoint>();
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const runRow = db
+      .prepare('SELECT run_id, games_per_tier FROM solo_runs ORDER BY started_at DESC LIMIT 1')
+      .get();
+    const runId =
+      typeof runRow === 'object' &&
+      runRow !== null &&
+      'run_id' in runRow &&
+      typeof runRow.run_id === 'string'
+        ? runRow.run_id
+        : null;
+    const gamesPerTier =
+      typeof runRow === 'object' &&
+      runRow !== null &&
+      'games_per_tier' in runRow &&
+      typeof runRow.games_per_tier === 'number'
+        ? runRow.games_per_tier
+        : 0;
+
+    const rawRows = runId
+      ? db
+          .prepare(
+            `SELECT c.config_id, c.archetype, c.label, c.is_control,
+                    s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn
+             FROM solo_configs c
+             JOIN solo_scores s ON s.config_id = c.config_id
+             WHERE s.run_id = ?
+             ORDER BY s.total DESC, c.config_id ASC`,
+          )
+          .all(runId)
+      : db
+          .prepare(
+            `SELECT c.config_id, c.archetype, c.label, c.is_control,
+                    s.total, s.sk, s.dr, s.tn, s.ae, s.sf, s.mn
+             FROM solo_configs c
+             JOIN solo_scores s ON s.config_id = c.config_id
+             ORDER BY s.total DESC, c.config_id ASC`,
+          )
+          .all();
+
+    const counts = new Map<string, number>();
+    const bestRowByArch = new Map<string, v.InferOutput<typeof WaveScoreRowSchema>>();
+    for (const raw of rawRows) {
+      const parsed = v.safeParse(WaveScoreRowSchema, raw);
+      if (!parsed.success) continue;
+      const r = parsed.output;
+      counts.set(r.archetype, (counts.get(r.archetype) ?? 0) + 1);
+      if (r.is_control !== 0) continue;
+      const prev = bestRowByArch.get(r.archetype);
+      if (!prev || r.total > prev.total) bestRowByArch.set(r.archetype, r);
+    }
+
+    const evalStmt = runId
+      ? db.prepare(
+          'SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE run_id = ? AND config_id = ?',
+        )
+      : db.prepare(
+          'SELECT agent_tier, win_rate, mode_metrics_json FROM solo_evaluations WHERE config_id = ?',
+        );
+
+    for (const [arch, best] of bestRowByArch) {
+      const evalRaws = runId ? evalStmt.all(runId, best.config_id) : evalStmt.all(best.config_id);
+      const pseudoTiers: SoloTierEval[] = [];
+      let hasNeural = false;
+      for (const er of evalRaws) {
+        const ep = v.safeParse(WaveEvalTinyRowSchema, er);
+        if (!ep.success) continue;
+        if (ep.output.agent_tier === 'az' || ep.output.agent_tier === 'pol') hasNeural = true;
+        pseudoTiers.push({
+          agentTier: ep.output.agent_tier,
+          numGames: gamesPerTier,
+          winRate: ep.output.win_rate,
+          avgTurns: 0,
+          avgProgressNorm: 0,
+          zeroExitRate: 0,
+          pureRotaryRate: 0,
+          stallRotaryRate: null,
+          uniqueCoordRatio: 0,
+          charmCmdPickRate: 0,
+          charmCmdOfferRate: 0,
+          sanctuaryUseRate: 0,
+          clutchRate: 0,
+          walkingDeadFrac: 0,
+          avgQGap: 0,
+          avgMaxNoProgress: 0,
+          minPowerPickRate: 0,
+          defeatReasons: {},
+          powerOffered: [],
+          powerPicked: [],
+          modeMetrics: parseNumberMap(ep.output.mode_metrics_json),
+        });
+      }
+      const pTier = getPrimaryEvalTier(sortSoloTiers(pseudoTiers));
+      const vlap =
+        pTier && typeof pTier.modeMetrics.victory_lap_frac === 'number'
+          ? pTier.modeMetrics.victory_lap_frac
+          : null;
+      byArchetype.set(arch, {
+        waveKey,
+        waveLabel,
+        evalFamily: hasNeural ? 'neural' : 'cpu',
+        gamesPerTier,
+        configCount: counts.get(arch) ?? 0,
+        bestConfigLabel: best.label,
+        bestTotal: best.total,
+        bestBgg: null,
+        sk: best.sk,
+        dr: best.dr,
+        tn: best.tn,
+        ae: best.ae,
+        sf: best.sf,
+        mn: best.mn,
+        primaryWinRate: pTier ? pTier.winRate : null,
+        victoryLapFrac: vlap,
+      });
+    }
+  } finally {
+    db.close();
+  }
+
+  const res = { fingerprint: fp, byArchetype };
+  waveSummaryCache.set(cacheKey, res);
+  return res;
+}
+
+function loadSoloConvergenceHistory(
+  resolved: Readonly<Record<SoloDatasetKey, string | null>>,
+  waveBestBgg: Readonly<Record<string, Readonly<Record<string, number>>>>,
+): {
+  readonly byArchetype: Readonly<Record<string, readonly SoloWavePoint[]>>;
+  readonly fingerprint: string;
+} {
+  const grouped = new Map<string, SoloWavePoint[]>();
+  const fpParts: string[] = [];
+
+  for (const wave of SOLO_CONVERGENCE_WAVES) {
+    const dbPath = resolved[wave.key];
+    if (!dbPath) continue;
+    try {
+      const summary = loadSingleWaveArchetypeBest(wave.key, wave.shortLabel, dbPath);
+      fpParts.push(`${wave.key}:${summary.fingerprint}`);
+      for (const [arch, pt] of summary.byArchetype) {
+        const bgg = waveBestBgg[arch]?.[wave.key] ?? null;
+        const enriched: SoloWavePoint = bgg !== null ? { ...pt, bestBgg: bgg } : pt;
+        const list = grouped.get(arch);
+        if (list) list.push(enriched);
+        else grouped.set(arch, [enriched]);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  const byArchetype: Record<string, readonly SoloWavePoint[]> = {};
+  for (const [arch, pts] of grouped) byArchetype[arch] = pts;
+  return { byArchetype, fingerprint: fpParts.join('|') || 'none' };
+}
 
 function statSqliteWithWal(absPath: string): { size: number; mtimeMs: number } | null {
   try {
@@ -610,6 +882,15 @@ export function getSoloFingerprint(
         // ignore transient read race
       }
     }
+    const reportPath = safeResolve(primaryDir, SOLO_RULES_REPORT_FILENAME);
+    if (reportPath && existsSync(reportPath)) {
+      try {
+        const st = statSync(reportPath);
+        if (st.isFile()) parts.push(`rules:${st.size}:${Math.floor(st.mtimeMs)}`);
+      } catch {
+        // ignore transient read race
+      }
+    }
   }
   return parts.join('|') || 'empty';
 }
@@ -621,6 +902,7 @@ export function loadSoloDatasetFromDirs(
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
   const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
+    wave3: inspectSoloSqliteSummary(resolved.wave3),
     phase2: inspectSoloSqliteSummary(resolved.phase2),
     wave25: inspectSoloSqliteSummary(resolved.wave25),
     wave2: inspectSoloSqliteSummary(resolved.wave2),
@@ -641,6 +923,7 @@ export function loadSoloDatasetFromDirs(
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
+    wave3: describeSweepDatasetLabel('wave3', summaries.wave3),
     phase2: describeSweepDatasetLabel('phase2', summaries.phase2),
     wave25: describeSweepDatasetLabel('wave25', summaries.wave25),
     wave2: describeSweepDatasetLabel('wave2', summaries.wave2),
@@ -656,6 +939,8 @@ export function loadSoloDatasetFromDirs(
   const filename = SOLO_DATASET_META[chosen].filename;
   const dbPath = resolved[chosen];
   const audienceOverlay = loadSoloAudienceOverlay(audienceStudyPaths);
+  const rulesReportRes = loadSoloRulesReportFromDirs(dirs.slice(0, 1));
+  const convergenceRes = loadSoloConvergenceHistory(resolved, audienceOverlay.waveBestBgg);
 
   if (!dbPath || !available.includes(chosen)) {
     return {
@@ -672,11 +957,13 @@ export function loadSoloDatasetFromDirs(
       audienceByArchetype: audienceOverlay.byArchetype,
       audienceByVariant: audienceOverlay.byVariant,
       audienceCalibration: audienceOverlay.calibration,
+      convergenceByArchetype: convergenceRes.byArchetype,
+      rulesReport: rulesReportRes.report,
     };
   }
 
   const st = statSqliteWithWal(dbPath);
-  const cacheKey = `${dbPath}|${available.join(',')}|${audienceOverlay.fingerprint}`;
+  const cacheKey = `${dbPath}|${available.join(',')}|${audienceOverlay.fingerprint}|${rulesReportRes.fingerprint}|${convergenceRes.fingerprint}`;
   const fp = st ? `${st.size}:${Math.floor(st.mtimeMs)}` : '0';
   const hit = soloCache.get(cacheKey);
   if (hit && hit.fingerprint === fp) {
@@ -866,6 +1153,8 @@ export function loadSoloDatasetFromDirs(
       audienceByArchetype: audienceOverlay.byArchetype,
       audienceByVariant: audienceOverlay.byVariant,
       audienceCalibration: audienceOverlay.calibration,
+      convergenceByArchetype: convergenceRes.byArchetype,
+      rulesReport: rulesReportRes.report,
     };
 
     soloCache.set(cacheKey, { fingerprint: fp, payload });

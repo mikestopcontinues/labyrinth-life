@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  computeSoloParetoFrontier,
   extractCommonSoloChips,
   formatSoloModeMetric,
   formatSoloVariantLabel,
@@ -677,5 +678,146 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(formatSoloModeMetric('live_finish_rate', 0.625)).toBe('62.5%');
     expect(formatSoloModeMetric('victory_lap_frac', 0.042)).toBe('4.2%');
     expect(formatSoloModeMetric('dares_scored', 3.4)).toBe('3.40');
+  });
+
+  it('computes per-game Pareto frontiers, cross-wave convergence history, wave3 slot, and solo-rules-report.json', () => {
+    const dir = createTempSoloDir();
+    seedSoloSqlite(path.join(dir, 'solo-phase1.sqlite'));
+    writePhase2Db(path.join(dir, 'solo-phase2.sqlite'), 'phase2-v5-run');
+    writePhase2Db(path.join(dir, 'solo-wave3.sqlite'), 'wave3-run');
+
+    writeFileSync(
+      path.join(dir, 'solo-rules-report.json'),
+      JSON.stringify({
+        schemaVersion: 'solo-rules-report.v1',
+        updatedAt: '2026-12-26T02:20:00Z',
+        title: '1P Solo Modes · Rules & Variations',
+        modes: [
+          {
+            archetype: 'usurpers-wake',
+            name: "Usurper's Wake",
+            tagline: 'Pendulum rival market race.',
+            currentChampionLabel: 'wake-final/r3-obs-simple-r4-d48',
+            setup: ['Shuffle 120-card deck.'],
+            turnStructure: ['Play a card, resolve power, move pawn.'],
+            specialRules: ['Rival sweeps left-to-right across the market.'],
+            winLoss: {
+              win: 'Reach 10+ points and beat Rival.',
+              loss: 'Deck empties while behind.',
+            },
+            evaluatedVariations: [
+              {
+                label: 'wake-final/r3-obs-simple-r4-d48',
+                wave: 'v5',
+                status: 'champion',
+                change: '4-card obs simple',
+                finding: '80.06 SoloScore, 7.83 BGG',
+              },
+            ],
+            upcomingWave3Variations: [
+              {
+                name: 'wake-trail-no-memory',
+                hypothesis: 'Remove oldest-card erosion memory load',
+                targetMetric: 'Cozy Spatial +0.4',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const res = loadSoloDatasetFromDir(dir);
+    expect(res.dataset).toBe('wave3');
+    expect(res.availableDatasets).toEqual(['wave3', 'phase2', 'phase1']);
+    expect(res.datasetLabels.wave3).toBe('Wave 3 · Unified (5 tiers)');
+    expect(res.rulesReport?.modes).toHaveLength(1);
+    expect(res.rulesReport?.modes[0]?.upcomingWave3Variations[0]?.name).toBe(
+      'wake-trail-no-memory',
+    );
+
+    const conv = res.convergenceByArchetype['usurpers-wake'] ?? [];
+    expect(conv.map((p) => p.waveKey)).toEqual(['phase1', 'phase2', 'wave3']);
+    expect(conv[0]?.evalFamily).toBe('cpu');
+    expect(conv[1]?.evalFamily).toBe('neural');
+    expect(getSoloFingerprint([dir])).toContain('rules:');
+
+    // Pure Pareto frontier test: non-dominated vs dominated vs control
+    const fakeConfigs = [
+      {
+        ...res.configs[0]!,
+        configId: 'p1',
+        label: 'usurpers-wake/a',
+        isControl: false,
+        score: { ...res.configs[0]!.score, total: 80 },
+      },
+      {
+        ...res.configs[0]!,
+        configId: 'p2',
+        label: 'usurpers-wake/b',
+        isControl: false,
+        score: { ...res.configs[0]!.score, total: 85 },
+      },
+      {
+        ...res.configs[0]!,
+        configId: 'dom',
+        label: 'usurpers-wake/dom',
+        isControl: false,
+        score: { ...res.configs[0]!.score, total: 78 },
+      },
+      {
+        ...res.configs[0]!,
+        configId: 'ctrl',
+        label: 'usurpers-wake/ctrl',
+        isControl: true,
+        score: { ...res.configs[0]!.score, total: 76 },
+      },
+    ];
+    const audMap = {
+      'usurpers-wake/a': {
+        archetype: 'usurpers-wake',
+        variantId: 'usurpers-wake/a',
+        unifiedSoloBgg: 7.85,
+        quantSoloCqrBgg: 7.85,
+        quantCqr80: null,
+        unified1PApprovalPct: 84,
+        topChoiceSharePct: 22,
+        byCohort: {},
+      },
+      'usurpers-wake/b': {
+        archetype: 'usurpers-wake',
+        variantId: 'usurpers-wake/b',
+        unifiedSoloBgg: 7.75,
+        quantSoloCqrBgg: 7.75,
+        quantCqr80: null,
+        unified1PApprovalPct: 81,
+        topChoiceSharePct: 19,
+        byCohort: {},
+      },
+      'usurpers-wake/dom': {
+        archetype: 'usurpers-wake',
+        variantId: 'usurpers-wake/dom',
+        unifiedSoloBgg: 7.7,
+        quantSoloCqrBgg: 7.7,
+        quantCqr80: null,
+        unified1PApprovalPct: 78,
+        topChoiceSharePct: 17,
+        byCohort: {},
+      },
+      'usurpers-wake/ctrl': {
+        archetype: 'usurpers-wake',
+        variantId: 'usurpers-wake/ctrl',
+        unifiedSoloBgg: 7.4,
+        quantSoloCqrBgg: 7.4,
+        quantCqr80: null,
+        unified1PApprovalPct: 75,
+        topChoiceSharePct: 15,
+        byCohort: {},
+      },
+    };
+    const frontier = computeSoloParetoFrontier(fakeConfigs, audMap);
+    expect(frontier.yMode).toBe('bgg');
+    expect(frontier.frontierLine.map((p) => p.configId)).toEqual(['p1', 'p2']);
+    expect(frontier.points.find((p) => p.configId === 'dom')?.isPareto).toBe(false);
+    expect(frontier.points.find((p) => p.configId === 'ctrl')?.isPareto).toBe(false);
   });
 });

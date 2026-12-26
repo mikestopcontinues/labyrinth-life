@@ -1,11 +1,13 @@
 import { useSearchParams } from '@solidjs/router';
-import type { EChartsCoreOption } from 'echarts/core';
+import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import { createDeferred, createMemo, createSignal, For, Show } from 'solid-js';
 import * as v from 'valibot';
 import { cx } from '~/lib/client/cx';
 import { getSoloQuery } from '~/lib/client/queries';
 import { EChart } from '~/lib/components/EChart';
+import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
 import {
+  computeSoloParetoFrontier,
   formatSoloModeMetric,
   formatSoloVariantLabel,
   getOracleEvalTier,
@@ -70,7 +72,7 @@ function signedPct1(val: number): string {
 }
 
 export default function SoloPage() {
-  const [searchParams, setSearchParams] = useSearchParams(paths.solo);
+  const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo);
   const requestedDb = createMemo<SoloDatasetKey | null>(() => searchParams.db ?? null);
   const data = createDeferred(() => getSoloQuery(requestedDb()));
 
@@ -181,6 +183,337 @@ export default function SoloPage() {
     const sel = selectedConfig();
     return sel ? getOracleEvalTier(sel.tiers) : null;
   });
+
+  const selectedArchetypeConfigs = createMemo(() => {
+    const sel = selectedConfig();
+    if (!sel) return [];
+    return data().configs.filter((c) => c.archetype === sel.archetype);
+  });
+
+  const selectedPareto = createMemo(() =>
+    computeSoloParetoFrontier(selectedArchetypeConfigs(), data().audienceByVariant),
+  );
+
+  const selectedConvergence = createMemo(() => {
+    const sel = selectedConfig();
+    if (!sel) return [];
+    return data().convergenceByArchetype[sel.archetype] ?? [];
+  });
+
+  const selectedRulesMode = createMemo(() => {
+    const sel = selectedConfig();
+    const report = data().rulesReport;
+    if (!sel || !report) return null;
+    return report.modes.find((m) => m.archetype === sel.archetype) ?? null;
+  });
+
+  const paretoChartOption = createMemo<EChartsCoreOption>(() => {
+    const pareto = selectedPareto();
+    const selId = selectedConfig()?.configId ?? '';
+    const pts = pareto.points;
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    const xMinRaw = xs.length > 0 ? Math.min(...xs) : 60;
+    const xMaxRaw = xs.length > 0 ? Math.max(...xs) : 90;
+    const xPad = Math.max(1.5, (xMaxRaw - xMinRaw) * 0.14);
+    const yMinRaw = ys.length > 0 ? Math.min(...ys) : pareto.yMode === 'bgg' ? 7 : 0;
+    const yMaxRaw = ys.length > 0 ? Math.max(...ys) : pareto.yMode === 'bgg' ? 8 : 100;
+    const yPad =
+      pareto.yMode === 'bgg'
+        ? Math.max(0.06, (yMaxRaw - yMinRaw) * 0.22)
+        : Math.max(4, (yMaxRaw - yMinRaw) * 0.18);
+
+    const toDatum = (p: (typeof pts)[number]) => ({
+      value: [p.x, p.y],
+      configId: p.configId,
+      shortLabel: p.shortLabel,
+      isPareto: p.isPareto,
+      isControl: p.isControl,
+      symbolSize: p.configId === selId ? 14 : p.isPareto ? 11 : 9,
+      itemStyle: p.configId === selId ? { borderColor: '#1a1e1d', borderWidth: 2.2 } : undefined,
+    });
+
+    const paretoData = pts.filter((p) => p.isPareto && !p.isControl).map(toDatum);
+    const dominatedData = pts.filter((p) => !p.isPareto && !p.isControl).map(toDatum);
+    const controlData = pts.filter((p) => p.isControl).map(toDatum);
+    const frontierCoords = pareto.frontierLine.map((p) => [p.x, p.y]);
+
+    return {
+      animation: false,
+      backgroundColor: 'transparent',
+      grid: { left: 50, right: 18, top: 14, bottom: 38 },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: '#ffffff',
+        borderColor: '#1a1e1d',
+        borderWidth: 1,
+        textStyle: {
+          color: '#1a1e1d',
+          fontSize: 11.5,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        },
+        formatter: (raw: unknown) => {
+          const item = typeof raw === 'object' && raw !== null && 'data' in raw ? raw.data : null;
+          if (
+            typeof item !== 'object' ||
+            item === null ||
+            !('shortLabel' in item) ||
+            !('value' in item) ||
+            !Array.isArray(item.value)
+          ) {
+            return '';
+          }
+          const xVal = Number(item.value[0]);
+          const yVal = Number(item.value[1]);
+          const tag =
+            'isControl' in item && item.isControl
+              ? 'Control'
+              : 'isPareto' in item && item.isPareto
+                ? 'Pareto Frontier'
+                : 'Dominated';
+          const yFmt = pareto.yMode === 'bgg' ? yVal.toFixed(3) : `${yVal.toFixed(1)}%`;
+          return `<strong>${String(item.shortLabel)}</strong><br/>${tag}<br/>SoloScore: ${xVal.toFixed(2)}<br/>${pareto.yLabel}: ${yFmt}`;
+        },
+      },
+      xAxis: {
+        type: 'value',
+        name: 'SoloScore',
+        nameLocation: 'middle',
+        nameGap: 24,
+        nameTextStyle: { color: '#5a605e', fontSize: 10.5 },
+        min: Number((xMinRaw - xPad).toFixed(1)),
+        max: Number((xMaxRaw + xPad).toFixed(1)),
+        axisLine: { lineStyle: { color: '#bec3c1' } },
+        splitLine: { lineStyle: { color: '#ecefed' } },
+        axisLabel: {
+          color: '#5a605e',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: 10.5,
+        },
+      },
+      yAxis: {
+        type: 'value',
+        min:
+          pareto.yMode === 'bgg'
+            ? Number((yMinRaw - yPad).toFixed(2))
+            : Math.max(0, Math.floor(yMinRaw - yPad)),
+        max:
+          pareto.yMode === 'bgg'
+            ? Number((yMaxRaw + yPad).toFixed(2))
+            : Math.min(100, Math.ceil(yMaxRaw + yPad)),
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: '#ecefed' } },
+        axisLabel: {
+          color: '#5a605e',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: 10.5,
+          formatter: (val: number) => (pareto.yMode === 'bgg' ? val.toFixed(2) : `${val}%`),
+        },
+      },
+      series: [
+        ...(frontierCoords.length >= 2
+          ? [
+              {
+                name: 'Frontier',
+                type: 'line',
+                data: frontierCoords,
+                symbol: 'none',
+                silent: true,
+                lineStyle: { color: '#1b5e7a', width: 1.6, type: 'dashed' },
+              },
+            ]
+          : []),
+        {
+          name: 'Pareto',
+          type: 'scatter',
+          data: paretoData,
+          itemStyle: { color: '#1b5e7a' },
+          cursor: 'pointer',
+          z: 4,
+        },
+        {
+          name: 'Dominated',
+          type: 'scatter',
+          data: dominatedData,
+          itemStyle: { color: '#8a9498', opacity: 0.72 },
+          cursor: 'pointer',
+          z: 3,
+        },
+        ...(controlData.length > 0
+          ? [
+              {
+                name: 'Control',
+                type: 'scatter',
+                symbol: 'rect',
+                data: controlData,
+                itemStyle: { color: '#ffffff', borderColor: '#9c5221', borderWidth: 1.8 },
+                cursor: 'pointer',
+                z: 2,
+              },
+            ]
+          : []),
+      ],
+    };
+  });
+
+  const convergenceChartOption = createMemo<EChartsCoreOption>(() => {
+    const pts = selectedConvergence();
+    const labels = pts.map((p) => p.waveLabel);
+    const totalSeries = pts.map((p) => Number(p.bestTotal.toFixed(2)));
+    const skSeries = pts.map((p) => Number(p.sk.toFixed(1)));
+    const mnSeries = pts.map((p) => Number(p.mn.toFixed(1)));
+    const bggValues = pts.map((p) => p.bestBgg).filter((val): val is number => val !== null);
+    const hasBggSeries = bggValues.length >= 2;
+    const bggSeries = hasBggSeries
+      ? pts.map((p) => (p.bestBgg !== null ? Number(p.bestBgg.toFixed(3)) : null))
+      : null;
+    const bggMin = hasBggSeries ? Math.floor((Math.min(...bggValues) - 0.12) * 10) / 10 : 6.8;
+    const bggMax = hasBggSeries ? Math.ceil((Math.max(...bggValues) + 0.12) * 10) / 10 : 8.2;
+
+    return {
+      animation: false,
+      backgroundColor: 'transparent',
+      grid: { left: 42, right: hasBggSeries ? 44 : 18, top: 14, bottom: 38 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#ffffff',
+        borderColor: '#1a1e1d',
+        borderWidth: 1,
+        textStyle: {
+          color: '#1a1e1d',
+          fontSize: 11.5,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        },
+        formatter: (raw: unknown) => {
+          const arr = Array.isArray(raw) ? raw : [];
+          const first = arr[0];
+          const idx =
+            typeof first === 'object' &&
+            first !== null &&
+            'dataIndex' in first &&
+            typeof first.dataIndex === 'number'
+              ? first.dataIndex
+              : -1;
+          const pt = idx >= 0 ? pts[idx] : null;
+          if (!pt) return '';
+          const bggLine =
+            pt.bestBgg !== null
+              ? `<br/>Best BGG v2: <strong>${pt.bestBgg.toFixed(3)}</strong>`
+              : '';
+          const vlapLine =
+            pt.victoryLapFrac !== null
+              ? `<br/>Victory Lap: ${(pt.victoryLapFrac * 100).toFixed(1)}%`
+              : '';
+          const winLine =
+            pt.primaryWinRate !== null
+              ? `<br/>Primary Win: ${(pt.primaryWinRate * 100).toFixed(0)}%`
+              : '';
+          return `<strong>${pt.waveLabel}</strong> (${pt.evalFamily === 'neural' ? 'Neural' : 'CPU'}, N=${pt.gamesPerTier}, ${pt.configCount} cfgs)<br/>Best: ${formatSoloVariantLabel(pt.bestConfigLabel)}<br/>SoloScore: <strong>${pt.bestTotal.toFixed(2)}</strong>${bggLine}<br/>SK ${pt.sk.toFixed(1)} · MN ${pt.mn.toFixed(1)} · TN ${pt.tn.toFixed(1)}${winLine}${vlapLine}`;
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: '#bec3c1' } },
+        axisLabel: {
+          color: '#1a1e1d',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: 11,
+        },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          min: 0,
+          max: 100,
+          interval: 25,
+          axisLine: { show: false },
+          splitLine: { lineStyle: { color: '#ecefed' } },
+          axisLabel: {
+            color: '#5a605e',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: 10.5,
+          },
+        },
+        ...(hasBggSeries
+          ? [
+              {
+                type: 'value',
+                min: bggMin,
+                max: bggMax,
+                splitNumber: 4,
+                axisLine: { show: false },
+                splitLine: { show: false },
+                axisLabel: {
+                  color: '#7c3aed',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontSize: 10.5,
+                  formatter: (val: number) => val.toFixed(1),
+                },
+              },
+            ]
+          : []),
+      ],
+      series: [
+        {
+          name: 'Best SoloScore',
+          type: 'line',
+          yAxisIndex: 0,
+          data: totalSeries,
+          smooth: 0.12,
+          symbolSize: 8,
+          lineStyle: { color: '#1b5e7a', width: 2.4 },
+          itemStyle: { color: '#1b5e7a' },
+        },
+        ...(bggSeries
+          ? [
+              {
+                name: 'Best BGG v2',
+                type: 'line',
+                yAxisIndex: 1,
+                data: bggSeries,
+                smooth: 0.12,
+                symbolSize: 7,
+                lineStyle: { color: '#7c3aed', width: 2.2 },
+                itemStyle: { color: '#7c3aed' },
+              },
+            ]
+          : []),
+        {
+          name: 'Skill (SK)',
+          type: 'line',
+          yAxisIndex: 0,
+          data: skSeries,
+          smooth: 0.12,
+          symbolSize: 6,
+          lineStyle: { color: '#2b7a5b', width: 1.6, type: 'dashed' },
+          itemStyle: { color: '#2b7a5b' },
+        },
+        {
+          name: 'Meaningfulness (MN)',
+          type: 'line',
+          yAxisIndex: 0,
+          data: mnSeries,
+          smooth: 0.12,
+          symbolSize: 6,
+          lineStyle: { color: '#9c5221', width: 1.6, type: 'dotted' },
+          itemStyle: { color: '#9c5221' },
+        },
+      ],
+    };
+  });
+
+  function handleParetoPointClick(params: ECElementEvent) {
+    const datum = params.data;
+    if (
+      typeof datum === 'object' &&
+      datum !== null &&
+      'configId' in datum &&
+      typeof datum.configId === 'string'
+    ) {
+      selectConfig(datum.configId);
+    }
+  }
 
   const skillChartOption = createMemo<EChartsCoreOption>(() => {
     const sel = selectedConfig();
@@ -1074,11 +1407,95 @@ export default function SoloPage() {
                 </PlateBody>
               </Plate>
 
+              <Show when={selectedPareto().points.length >= 2 || selectedConvergence().length >= 2}>
+                <Plate aria-label="Per-game Pareto frontier and wave convergence">
+                  <PlateHeader
+                    number="#03"
+                    title={`${humanSoloArchetype(sel().archetype)} · Trade-Off Frontier & Convergence`}
+                    controls={
+                      <Cluster gap="xs">
+                        <Badge>{selectedPareto().frontierLine.length} Pareto</Badge>
+                        <Badge>{selectedArchetypeConfigs().length} variants</Badge>
+                        <Show when={selectedConvergence().length > 0}>
+                          <Badge>{selectedConvergence().length} waves</Badge>
+                        </Show>
+                      </Cluster>
+                    }
+                  />
+                  <PlateBody>
+                    <div class={styles.analyticsGrid}>
+                      <div class={styles.chartCol}>
+                        <div class={styles.chartHead}>
+                          <span class="eyebrow">
+                            Pareto Frontier (SoloScore vs. {selectedPareto().yLabel})
+                          </span>
+                          <div class={styles.legendRow}>
+                            <span class={styles.legendItem}>
+                              <i class={styles.dotPareto} /> Pareto
+                            </span>
+                            <span class={styles.legendItem}>
+                              <i class={styles.dotDominated} /> Dominated
+                            </span>
+                            <Show when={selectedPareto().points.some((p) => p.isControl)}>
+                              <span class={styles.legendItem}>
+                                <i class={styles.dotControl} /> Control
+                              </span>
+                            </Show>
+                          </div>
+                        </div>
+                        <EChart
+                          option={paretoChartOption()}
+                          height="260px"
+                          ariaLabel={`${humanSoloArchetype(sel().archetype)} Pareto frontier scatter plot`}
+                          onPointClick={handleParetoPointClick}
+                        />
+                      </div>
+
+                      <div class={styles.chartCol}>
+                        <div class={styles.chartHead}>
+                          <span class="eyebrow">Wave Convergence</span>
+                          <div class={styles.legendRow}>
+                            <span class={styles.legendItem}>
+                              <i class={styles.legendWin} /> SoloScore
+                            </span>
+                            <Show when={selectedConvergence().some((p) => p.bestBgg !== null)}>
+                              <span class={styles.legendItem}>
+                                <i class={styles.legendBgg} /> BGG v2
+                              </span>
+                            </Show>
+                            <span class={styles.legendItem}>
+                              <i class={styles.legendProg} /> SK
+                            </span>
+                            <span class={styles.legendItem}>
+                              <i class={styles.legendOracle} /> MN
+                            </span>
+                          </div>
+                        </div>
+                        <Show
+                          when={selectedConvergence().length >= 2}
+                          fallback={
+                            <div class={styles.chartEmpty}>
+                              Single wave tested so far for {humanSoloArchetype(sel().archetype)}.
+                            </div>
+                          }
+                        >
+                          <EChart
+                            option={convergenceChartOption()}
+                            height="260px"
+                            ariaLabel={`${humanSoloArchetype(sel().archetype)} convergence across solo waves`}
+                          />
+                        </Show>
+                      </div>
+                    </div>
+                  </PlateBody>
+                </Plate>
+              </Show>
+
               <Show when={data().audienceCalibration}>
                 {(cal) => (
                   <Plate aria-label="SoloCQR v2 Baseline versus Wave 2">
                     <PlateHeader
-                      number="#03"
+                      number="#04"
                       title="SoloCQR v2 · Baseline vs. Wave 2"
                       controls={
                         <Cluster gap="xs">
@@ -1175,9 +1592,35 @@ export default function SoloPage() {
                 )}
               </Show>
 
+              <Show when={selectedRulesMode()}>
+                {(mode) => (
+                  <SoloRulesModeCard
+                    number={data().audienceCalibration ? '#05' : '#04'}
+                    mode={mode()}
+                    headerAction={
+                      <a
+                        href={paths.reports('solo-rules')}
+                        class="mono"
+                        style={{ 'font-size': '11px' }}
+                      >
+                        Full Report →
+                      </a>
+                    }
+                  />
+                )}
+              </Show>
+
               <Plate>
                 <PlateHeader
-                  number={data().audienceCalibration ? '#04' : '#03'}
+                  number={
+                    data().audienceCalibration
+                      ? selectedRulesMode()
+                        ? '#06'
+                        : '#05'
+                      : selectedRulesMode()
+                        ? '#05'
+                        : '#04'
+                  }
                   title="All Tested Configs"
                 />
                 <TableScroll>
