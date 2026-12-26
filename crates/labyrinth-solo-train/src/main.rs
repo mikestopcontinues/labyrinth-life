@@ -143,27 +143,29 @@ enum Command {
     /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
     #[cfg(feature = "metal-train")]
     Train {
-        #[arg(long, default_value = "checkpoints/solo-v6")]
+        #[arg(long, default_value = "checkpoints/solo-v7")]
         checkpoint_dir: PathBuf,
-        #[arg(long, default_value_t = 12)]
+        #[arg(long, default_value_t = 20)]
         rounds: usize,
         #[arg(long, default_value_t = false)]
         resume: bool,
         #[arg(long, default_value_t = false)]
         round0_only: bool,
-        #[arg(long, default_value_t = 240)]
+        #[arg(long, default_value_t = 320)]
         games_per_round: usize,
         #[arg(long, default_value_t = 32)]
         fast_sims: usize,
         #[arg(long, default_value_t = 128)]
         full_sims: usize,
-        #[arg(long, default_value_t = 48)]
+        #[arg(long, default_value_t = 64)]
         eval_sims: usize,
-        #[arg(long, default_value_t = 1.2e-4)]
+        #[arg(long, default_value_t = 280)]
+        train_steps: usize,
+        #[arg(long, default_value_t = 1.6e-4)]
         lr: f64,
         #[arg(long, default_value_t = 3200)]
         warmstart_games: usize,
-        #[arg(long, default_value_t = 600)]
+        #[arg(long, default_value_t = 2400)]
         warmstart_steps: usize,
         #[arg(long)]
         init_slz: Option<PathBuf>,
@@ -404,6 +406,7 @@ async fn main() -> Result<()> {
             fast_sims,
             full_sims,
             eval_sims,
+            train_steps,
             lr,
             warmstart_games,
             warmstart_steps,
@@ -423,6 +426,7 @@ async fn main() -> Result<()> {
                 fast_sims,
                 full_sims,
                 eval_sims,
+                train_steps_per_round: train_steps,
                 learning_rate: lr,
                 warmstart_games,
                 warmstart_steps,
@@ -1064,10 +1068,7 @@ fn run_diagnose(
         for s in samples.iter().step_by(step) {
             let ev = net.evaluate_with_logits(&s.input_feat, &s.action_feats);
             let k = s.action_feats.len();
-            if k == 0 {
-                continue;
-            }
-            if s.policy_weight > 0.5 {
+            if s.policy_weight > 0.5 && k > 0 {
                 let target_arg = s
                     .policy_target
                     .iter()

@@ -1,4 +1,4 @@
-use crate::config::{BoardGeometry, GateRing};
+use crate::config::{BoardGeometry, GateRing, PatronMotion, RivalBoardMode, SoloArchetypeConfig};
 use crate::types::{ArchetypeState, SoloState};
 use labyrinth_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
@@ -955,6 +955,192 @@ pub fn sightline_ray_with_overlay(
         probe = neighbor_coord(probe, e);
     }
     (ray, None)
+}
+
+/// Returns the 6-bit local outer-portal mask for `card_id` (`bit e == 1` iff local edge `e` has an `Outer` portal).
+#[inline]
+pub fn card_outer_portal_mask(cards: &[CardDef], card_id: CardId) -> u8 {
+    let tiles = &cards[(card_id as usize) - 1].tiles;
+    let mut mask = 0u8;
+    for e in ALL_EDGES {
+        if tiles[e as usize].has_outer_portal() {
+            mask |= 1u8 << e;
+        }
+    }
+    mask
+}
+
+/// Rotates a 6-bit local outer-portal mask into world edges by `rotation` (`0..6`).
+#[inline]
+pub const fn rotate_portal_mask(mask: u8, rotation: EdgeIdx) -> u8 {
+    let r = rotation % 6;
+    ((mask << r) | (mask >> (6 - r))) & 0x3F
+}
+
+/// Zero-chirality 6-sector compass offset of `to` from `from` relative to `ref_edge` (`0..6`).
+/// Returns `0` when `to == from`, else the exact relative clock sector `(best_edge + 6 - ref_edge) % 6`.
+#[inline]
+pub fn hex_sector_relative(from: HexCoord, to: HexCoord, ref_edge: EdgeIdx) -> u8 {
+    if to == from {
+        return 0;
+    }
+    let dq = i32::from(to.q) - i32::from(from.q);
+    let dr = i32::from(to.r) - i32::from(from.r);
+    let ds = -dq - dr;
+    let mut best_edge = 0u8;
+    let mut best_dot = i32::MIN;
+    for e in ALL_EDGES {
+        let nb = neighbor_coord(HexCoord::ORIGIN, e);
+        let nq = i32::from(nb.q);
+        let nr = i32::from(nb.r);
+        let ns = -nq - nr;
+        let dot = dq * nq + dr * nr + ds * ns;
+        if dot > best_dot {
+            best_dot = dot;
+            best_edge = e;
+        }
+    }
+    (best_edge + 6 - (ref_edge % 6)) % 6
+}
+
+/// Zero-BFS CW corridor re-aim (shared canonical helper across `PatronTour`, `OnMazeRival`, and lookahead):
+/// prefers the first *strictly rotated* CW edge (`1..=5`, never returning `cur_e`) illuminating
+/// `>= 2` occupied tiles, falling back to the first CW occupied neighbor, then `(cur_e + 1) % 6`.
+pub fn pick_vista_cw(board: &BoardMap, from: HexCoord, cur_e: EdgeIdx) -> EdgeIdx {
+    (1..=5u8)
+        .map(|d| (cur_e + d) % 6)
+        .find(|&e| sightline_ray(board, from, e).0.len() >= 2)
+        .or_else(|| {
+            (1..=5u8)
+                .map(|d| (cur_e + d) % 6)
+                .find(|&e| board.contains_key(&neighbor_coord(from, e)))
+        })
+        .unwrap_or((cur_e + 1) % 6)
+}
+
+/// Predicts the next-turn Sightline `(occupied_ray, first_empty_extension)` for touring/clockwork
+/// pawns (`PatronTour` & On-Maze `UsurpersWake`) given optional candidate board `overlay`.
+pub fn predict_next_sightline_ray_with_overlay(
+    state: &SoloState,
+    overlay: BoardOverlay2,
+) -> Option<(CoordSet8, Option<HexCoord>)> {
+    let pick_vista_ov = |from: HexCoord, cur_e: EdgeIdx| -> EdgeIdx {
+        (1..=5u8)
+            .map(|d| (cur_e + d) % 6)
+            .find(|&e| sightline_ray_with_overlay(&state.board, from, e, overlay).0.len() >= 2)
+            .or_else(|| {
+                (1..=5u8)
+                    .map(|d| (cur_e + d) % 6)
+                    .find(|&e| board_contains_with_overlay(&state.board, overlay, neighbor_coord(from, e)))
+            })
+            .unwrap_or((cur_e + 1) % 6)
+    };
+    let exp_coord = state.explorer.pos.coord;
+    match (&state.config.archetype, &state.mode) {
+        (SoloArchetypeConfig::PatronTour { motion, .. }, ArchetypeState::PatronTour(pt)) => {
+            let (nc, ne) = if state.is_sanctuary_active()
+                || pt.patron_locked_this_turn
+                || pt.patron_command_moved_this_turn
+            {
+                (pt.patron.pos.coord, pt.patron_edge)
+            } else {
+                match motion {
+                    PatronMotion::Rotate60Cw => (pt.patron.pos.coord, (pt.patron_edge + 1) % 6),
+                    PatronMotion::TurnAwayOnScore => (pt.patron.pos.coord, (pt.patron_edge + 3) % 6),
+                    PatronMotion::WanderingCelebrity => {
+                        let fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                        if board_contains_with_overlay(&state.board, overlay, fwd) && fwd != exp_coord
+                        {
+                            let next_e = if board_contains_with_overlay(
+                                &state.board,
+                                overlay,
+                                neighbor_coord(fwd, pt.patron_edge),
+                            ) {
+                                pt.patron_edge
+                            } else {
+                                pick_vista_ov(fwd, pt.patron_edge)
+                            };
+                            (fwd, next_e)
+                        } else {
+                            (pt.patron.pos.coord, pick_vista_ov(pt.patron.pos.coord, pt.patron_edge))
+                        }
+                    }
+                }
+            };
+            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))
+        }
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                rival_board_mode, ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
+            let rp = uw.rival_pawn?;
+            let (nc, ne) = if state.is_sanctuary_active()
+                || uw.rival_frozen_this_turn
+                || uw.rival_command_moved_this_turn
+                || uw.denied_rival_this_turn
+            {
+                (rp.pos.coord, uw.rival_edge)
+            } else {
+                let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                match rival_board_mode {
+                    RivalBoardMode::ClockworkAdvance => {
+                        if board_contains_with_overlay(&state.board, overlay, fwd)
+                            && fwd != exp_coord
+                        {
+                            let next_e = if board_contains_with_overlay(
+                                &state.board,
+                                overlay,
+                                neighbor_coord(fwd, uw.rival_edge),
+                            ) {
+                                uw.rival_edge
+                            } else {
+                                pick_vista_ov(fwd, uw.rival_edge)
+                            };
+                            (fwd, next_e)
+                        } else if uw.rival_edge_locked_this_turn {
+                            (rp.pos.coord, uw.rival_edge)
+                        } else if let Some((step_e, step_c)) = (1..=5u8)
+                            .map(|d| (uw.rival_edge + d) % 6)
+                            .map(|e| (e, neighbor_coord(rp.pos.coord, e)))
+                            .find(|&(_, c)| {
+                                board_contains_with_overlay(&state.board, overlay, c)
+                                    && c != exp_coord
+                            })
+                        {
+                            let next_e = if board_contains_with_overlay(
+                                &state.board,
+                                overlay,
+                                neighbor_coord(step_c, step_e),
+                            ) {
+                                step_e
+                            } else {
+                                pick_vista_ov(step_c, step_e)
+                            };
+                            (step_c, next_e)
+                        } else {
+                            (rp.pos.coord, pick_vista_ov(rp.pos.coord, uw.rival_edge))
+                        }
+                    }
+                    RivalBoardMode::ClockworkStep
+                    | RivalBoardMode::HexArrowSeek
+                    | RivalBoardMode::HexArrowSeekFast => {
+                        if board_contains_with_overlay(&state.board, overlay, fwd)
+                            && fwd != exp_coord
+                        {
+                            (fwd, uw.rival_edge)
+                        } else {
+                            (rp.pos.coord, (uw.rival_edge + 1) % 6)
+                        }
+                    }
+                    RivalBoardMode::OffBoardMarket => (rp.pos.coord, uw.rival_edge),
+                }
+            };
+            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))
+        }
+        _ => None,
+    }
 }
 
 /// Traces the contiguous occupied-hex Sightline ray from `origin` along `edge`.

@@ -120,8 +120,12 @@ impl SoloNet {
             state_to_act: LinearConfig::new(d, ad).init(device),
             act_fc1: LinearConfig::new(config.action_dim, ad).init(device),
             act_ln1: LayerNormConfig::new(ad).init(device),
+            // Small-normal init (`solo-v7` `[CRITICAL-4]`) so `rule_fc` receives policy gradients from Step 1!
             act_film_fc: LinearConfig::new(rd, ad * 2)
-                .with_initializer(Initializer::Zeros)
+                .with_initializer(Initializer::Normal {
+                    mean: 0.0,
+                    std: 0.02,
+                })
                 .init(device),
             attn_ln: LayerNormConfig::new(ad).init(device),
             attn_qkv: LinearConfig::new(ad, ad * 3).init(device),
@@ -205,8 +209,48 @@ impl SoloNet {
         self.act_out.forward(score_h).reshape([batch, k])
     }
 
+    /// Decoupled policy-only training forward pass (`[B, K]` log-probabilities) used on 100%
+    /// `has_pol` batches so zero attention FLOPs are wasted on `policy_weight == 0.0` samples!
+    pub fn forward_policy(
+        &self,
+        inputs: Tensor<2>,
+        actions: Tensor<3>,
+        action_mask: Tensor<2>,
+    ) -> Tensor<2> {
+        let (h, rule_emb) = self.trunk(inputs);
+        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone());
+        let neg_large = (action_mask.neg() + 1.0) * (-1e4);
+        log_softmax(logits + neg_large, 1)
+    }
+
+    /// Decoupled value + training-only aux forward pass (`[B, 448]` trunk-only, zero action attention!)
+    /// used on i.i.d. all-replay batches to preserve exact calibrated `val_pwin` / `val_z`!
+    pub fn forward_value_and_aux(
+        &self,
+        inputs: Tensor<2>,
+    ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
+        let [batch, _] = inputs.dims();
+        let (h, _) = self.trunk(inputs);
+
+        let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
+        let v_raw = self.val_fc2.forward(vh);
+        let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
+        let pwin_logit = v_raw.slice([0..batch, 1..2]);
+
+        let aux_prog = sigmoid(
+            self.aux_prog_fc2
+                .forward(gelu(self.aux_prog_fc1.forward(h.clone()))),
+        );
+        let aux_turns = self
+            .aux_turns_fc2
+            .forward(gelu(self.aux_turns_fc1.forward(h)));
+
+        (val_z, pwin_logit, aux_prog, aux_turns)
+    }
+
     /// Training forward pass with `val_dropout(0.25)` and training-only aux heads.
     /// Returns `(val_z [B,1], pwin_logit [B,1], p_log_probs [B,K], aux_prog [B,1], aux_turns [B,1])`.
+    #[allow(dead_code)]
     pub fn forward_train_with_aux(
         &self,
         inputs: Tensor<2>,

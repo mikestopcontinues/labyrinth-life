@@ -7,13 +7,14 @@ pub mod fast_net;
 pub mod gumbel;
 
 pub use agents::{
-    choose_action_with_policy, choose_action_with_q_policy, evaluate_state_lexicographic,
-    is_progress_value, SoloActionDecision, SoloAgentConfig, SoloAgentTier,
+    choose_action_with_policy, choose_action_with_q_policy, choose_action_with_q_policy_sims,
+    evaluate_state_lexicographic, is_progress_value, SoloActionDecision, SoloAgentConfig,
+    SoloAgentTier,
 };
 pub use encoder::{
-    encode_solo_action_features, encode_solo_input, encode_solo_rule_features,
-    encode_solo_state_and_actions, encode_solo_state_features, ACTION_DIM, INPUT_DIM,
-    MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
+    encode_solo_action_features, encode_solo_input, encode_solo_input_with_rule_feat,
+    encode_solo_rule_features, encode_solo_state_and_actions, encode_solo_state_and_actions_into,
+    encode_solo_state_features, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM, STATE_DIM,
 };
 pub use eval::{
     compute_policy_jsd, compute_solo_score, measure_identity_policy_jsd,
@@ -27,7 +28,7 @@ pub use fast_net::{
     SOLO_ATTN_HEAD_DIM, SOLO_HIDDEN_DIM, SOLO_NUM_RES_BLOCKS, SOLO_RULE_HIDDEN_DIM,
 };
 pub use gumbel::{
-    active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut,
+    active_obs_hash, advance_forced_solo_child, advance_forced_solo_child_mut, gumbel_sigma,
     mcts_value_from_heads, run_solo_gumbel_mcts, run_solo_gumbel_mcts_with_cache,
     terminal_mcts_value, SoloGumbelConfig, SoloSearchOutcome,
 };
@@ -571,5 +572,159 @@ mod tests {
             "Greedy must record non-zero avg_q_gap, got {}",
             g_res.avg_q_gap
         );
+    }
+
+    #[test]
+    fn solo_v7_stratified_candidates_gumbel_sigma_framing_encoder_and_ws_parity() {
+        use labyrinth_rules::types::{HexCoord, PlacedCard};
+        use labyrinth_solo::config::{PatronMotion, SoloArchetypeConfig};
+        use labyrinth_solo::types::{ArchetypeState, SoloAction, SoloPhase};
+
+        let (cards, _) =
+            default_canonical_deck("solo-v7-tests", DeckGenerationConfig::default())
+                .expect("deck");
+
+        // 1. `[CRITICAL-1]` East-Explorer vs West Sightline `ext`: Explorer's adjacent portal
+        //    rotations MUST NOT be starved, `curr_ext` MUST be included, and `cap=2` MUST return 2!
+        let mut pt_cfg = SoloConfig::patron_tour_baseline();
+        if let SoloArchetypeConfig::PatronTour {
+            motion,
+            taste_persona,
+            taste_bonus_pts,
+            ..
+        } = &mut pt_cfg.archetype
+        {
+            *motion = PatronMotion::WanderingCelebrity;
+            *taste_persona = true;
+            *taste_bonus_pts = 2;
+        }
+        let mut st =
+            labyrinth_solo::create_solo_game("v7-strat-0", pt_cfg, cards.clone()).expect("pt");
+        // Expand maze West (`edge 5 = (-1, 0)`) so Patron's `ext` lies West (`(-3, 0)`) while
+        // Explorer stands East (`(1, 0)` — or `neighbor_coord((0,0), 2)`)!
+        let west_c = HexCoord::new(-2, 0);
+        // Pick a card with >= 5 outer portals from `draw_pile` so `(-2, 0)` connects BOTH `(-1, 0)` AND `(-3, 0)`!
+        let card_pos = st
+            .draw_pile
+            .iter()
+            .position(|&c| labyrinth_solo::board::card_outer_portal_mask(&st.cards, c).count_ones() >= 5)
+            .expect("card with >= 5 portals");
+        let cid = st.draw_pile.remove(card_pos);
+        let rot = labyrinth_rules::hex::ALL_EDGES
+            .into_iter()
+            .find(|&r| {
+                let wm = labyrinth_solo::board::rotate_portal_mask(
+                    labyrinth_solo::board::card_outer_portal_mask(&st.cards, cid),
+                    r,
+                );
+                (wm & (1u8 << 5)) != 0
+                    && labyrinth_rules::graph::has_any_path_connection_at(
+                        &st.board,
+                        &st.cards,
+                        cid,
+                        west_c,
+                        r,
+                        None,
+                        None,
+                        None,
+                    )
+            })
+            .expect("connecting rot exposing edge 5");
+        st.board.insert(west_c, PlacedCard::new(cid, west_c, rot));
+        if let ArchetypeState::PatronTour(pt) = &mut st.mode {
+            pt.patron_edge = 5; // Westward ray along (-1, 0) -> (-2, 0) -> `ext` (-3, 0)!
+        }
+        st.explorer = labyrinth_solo::board::best_connected_explorer_on(
+            &st.board,
+            &st.cards,
+            HexCoord::new(1, 0),
+            None,
+        )
+        .expect("east explorer");
+        st.phase = SoloPhase::PlayCard {
+            is_greed_bonus: false,
+            greed_depth: 0,
+        };
+        let all_legal = labyrinth_solo::get_all_legal_actions(&st);
+        let cap64 = labyrinth_solo::get_legal_actions(&st, MAX_CANDIDATE_ACTIONS);
+        let cap2 = labyrinth_solo::get_legal_actions(&st, 2);
+        assert!(all_legal.len() > 2, "expected >2 legal PlayCard moves");
+        assert_eq!(cap2.len(), 2, "cap=2 forced-move probe MUST return 2 when >=2 legal exist!");
+        let mut distinct_coords = Vec::new();
+        for a in &cap64 {
+            if let SoloAction::PlayCard { coord, .. } = *a
+                && !distinct_coords.contains(&coord)
+            {
+                distinct_coords.push(coord);
+            }
+        }
+        assert!(
+            distinct_coords.len() >= 6,
+            "expected >= 6 distinct frontier coords in stratified PlayCard(64), got {}",
+            distinct_coords.len()
+        );
+        let exp_adj_count = cap64
+            .iter()
+            .filter(|a| {
+                matches!(a, SoloAction::PlayCard { coord, .. } if labyrinth_rules::hex::hex_distance(*coord, st.explorer.pos.coord) == 1)
+            })
+            .count();
+        assert!(
+            exp_adj_count >= 4,
+            "Explorer's East portal exits must NEVER be starved by West Sightline `ext`! got {exp_adj_count}"
+        );
+        let expected_ext = HexCoord::new(-3, 0);
+        assert!(
+            distinct_coords.contains(&expected_ext),
+            "Patron Sightline `ext` (-3, 0) must be guaranteed in Tier 1!"
+        );
+
+        // 2. `[CRITICAL-2]` Danihelka `gumbel_sigma` overcomes 48 unvisited actions on flat priors!
+        let max_v = 28u32;
+        let mut logits = [0.0f32; 64];
+        logits[0] = gumbel_sigma(0.18, max_v);
+        for l in logits.iter_mut().skip(1).take(15) {
+            *l = gumbel_sigma(-0.04, max_v);
+        }
+        let lmax = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = logits.iter().map(|&l| (l - lmax).exp()).collect();
+        let sum_e: f32 = exps.iter().sum();
+        let p_best = exps[0] / sum_e;
+        let p_unvisited: f32 = exps[16..].iter().sum::<f32>() / sum_e;
+        assert!(
+            p_best > 0.55 && p_unvisited < 0.30,
+            "gumbel_sigma must put >55% on best visited and <30% on 48 unvisited; got best={p_best:.3}, unvis={p_unvisited:.3}"
+        );
+
+        // 3. `[CRITICAL-2]` `active_obs_hash` Option framing prevents `(Some(C), None)` aliasing `(None, Some(C))`!
+        let mut h_a = st.clone();
+        h_a.last_placed_coord = Some(HexCoord::new(1, -1));
+        h_a.primary_triggered_hex = None;
+        let mut h_b = st.clone();
+        h_b.last_placed_coord = None;
+        h_b.primary_triggered_hex = Some(HexCoord::new(1, -1));
+        assert_ne!(
+            active_obs_hash(&h_a),
+            active_obs_hash(&h_b),
+            "Swapped optional coord fields MUST NOT alias in active_obs_hash!"
+        );
+
+        // 4. `[CRITICAL-3]` Encoder `PlayCard` `out[80..87, 93, 95]` & `evaluate_leaf_in_ws` exact parity!
+        let net = SoloFastNet::deterministic_random(4242);
+        let rf = encode_solo_rule_features(&st.config);
+        let rc = net.prepare_rule_cache(&rf);
+        let mut ws = SoloFastWorkspace::new();
+        let (inp_direct, acts_direct) = encode_solo_state_and_actions(&st, &cap64);
+        let (inp_into, k_into) =
+            encode_solo_state_and_actions_into(&st, &cap64, &rc.rule_feat, &mut ws.leaf_actions);
+        assert_eq!(inp_direct, inp_into);
+        assert_eq!(k_into, cap64.len());
+        let ev_direct = net.evaluate_with_logits(&inp_direct, &acts_direct);
+        let ev_ws = net.evaluate_leaf_in_ws(&inp_into, k_into, &rc, &mut ws);
+        assert!((ev_direct.val_z - ev_ws.val_z).abs() < 1e-5);
+        assert!((ev_direct.val_pwin - ev_ws.val_pwin).abs() < 1e-5);
+        for (a, b) in ev_direct.logits.iter().zip(&ev_ws.logits) {
+            assert!((a - b).abs() < 1e-4, "leaf_ws SIMD logit drift {a} vs {b}");
+        }
     }
 }

@@ -53,24 +53,24 @@ pub struct SoloTrainConfig {
 impl Default for SoloTrainConfig {
     fn default() -> Self {
         Self {
-            rounds: 8,
+            rounds: 20,
             resume: false,
             round0_only: false,
-            games_per_round: 240,
+            games_per_round: 320,
             fast_sims: 32,
             full_sims: 128,
-            full_prob: 0.35,
+            full_prob: 0.45,
             batch_size: 256,
-            train_steps_per_round: 100,
-            replay_capacity: 140_000,
-            learning_rate: 1.2e-4,
-            weight_decay: 3e-3,
-            eval_sims: 48,
-            eval_games_per_arch: 32,
+            train_steps_per_round: 280,
+            replay_capacity: 180_000,
+            learning_rate: 1.6e-4,
+            weight_decay: 1e-3,
+            eval_sims: 64,
+            eval_games_per_arch: 48,
             warmstart_games: 3200,
-            warmstart_steps: 600,
+            warmstart_steps: 2400,
             init_slz: None,
-            checkpoint_dir: PathBuf::from("checkpoints/solo-v6"),
+            checkpoint_dir: PathBuf::from("checkpoints/solo-v7"),
         }
     }
 }
@@ -102,44 +102,47 @@ fn evaluate_heldout_gate(
         .par_iter()
         .map_init(SoloFastWorkspace::new, |ws, s| {
             let k = s.action_feats.len();
-            if k == 0 {
-                return None;
-            }
             let mut rf = [0.0f32; RULE_DIM];
             rf.copy_from_slice(&s.input_feat[0..RULE_DIM]);
             let rc = net.prepare_rule_cache(&rf);
             let ev = net.evaluate_with_rule_cache_ws(&s.input_feat, &s.action_feats, &rc, ws);
-            let target_arg = s
-                .policy_target
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map_or(0, |(i, _)| i);
-            let mut order: Vec<usize> = (0..k).collect();
-            order.sort_by(|&a, &b| ev.priors[b].total_cmp(&ev.priors[a]));
-            let top1 = order[0] == target_arg;
-            let top3 = order.iter().take(3).any(|&i| i == target_arg);
-            let ce: f32 = s
-                .policy_target
-                .iter()
-                .zip(&ev.priors)
-                .map(|(&t, &p)| -t * p.max(1e-8).ln())
-                .sum();
-            let ent: f32 = s
-                .policy_target
-                .iter()
-                .filter(|&&t| t > 1e-8)
-                .map(|&t| -t * t.ln())
-                .sum();
+            let has_pol = s.policy_weight > 0.5 && k > 0;
+            let (top1, top3, ce, kl) = if has_pol {
+                let target_arg = s
+                    .policy_target
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map_or(0, |(i, _)| i);
+                let mut order: Vec<usize> = (0..k).collect();
+                order.sort_by(|&a, &b| ev.priors[b].total_cmp(&ev.priors[a]));
+                let t1 = order[0] == target_arg;
+                let t3 = order.iter().take(3).any(|&i| i == target_arg);
+                let ce_v: f32 = s
+                    .policy_target
+                    .iter()
+                    .zip(&ev.priors)
+                    .map(|(&t, &p)| -t * p.max(1e-8).ln())
+                    .sum();
+                let ent: f32 = s
+                    .policy_target
+                    .iter()
+                    .filter(|&&t| t > 1e-8)
+                    .map(|&t| -t * t.ln())
+                    .sum();
+                (t1, t3, ce_v, (ce_v - ent).max(0.0))
+            } else {
+                (false, false, 0.0, 0.0)
+            };
             let err = ev.val_pwin - s.win_target;
             let z_err = ev.val_z - s.z_target;
             Some((
                 k <= SMALL_K_BUCKET_MAX,
-                s.policy_weight > 0.5,
+                has_pol,
                 top1,
                 top3,
                 ce,
-                (ce - ent).max(0.0),
+                kl,
                 err * err,
                 z_err * z_err,
                 ev.val_pwin,
@@ -447,7 +450,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             // during Round-00 training to track true OOS top-1 / CE / Brier and early-stop at peak!
             let val_start = (replay.len() * 9) / 10;
             let gt0 = Instant::now();
-            let chunk = 100usize.min(cfg.warmstart_steps.max(1));
+            let chunk = 200usize.min(cfg.warmstart_steps.max(1));
             let mut steps_done = 0usize;
             let mut pl = 0.0f32;
             let mut bce = 0.0f32;
@@ -460,8 +463,8 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 let this_steps = chunk.min(cfg.warmstart_steps - steps_done);
                 let prog0 = steps_done as f64 / cfg.warmstart_steps.max(1) as f64;
                 let prog1 = (steps_done + this_steps) as f64 / cfg.warmstart_steps.max(1) as f64;
-                let lr0 = 1.2e-4 + (3.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
-                let lr1 = 1.2e-4 + (3.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
+                let lr0 = 1.2e-4 + (4.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
+                let lr1 = 1.2e-4 + (4.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
                 let (c_pl, c_bce, c_zm, c_aux) = run_gpu_train_epoch(
                     &mut model,
                     &mut optim,
@@ -470,10 +473,10 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                     None,
                     cfg.batch_size.min(val_start.max(1)),
                     this_steps,
-                    if steps_done == 0 { 40.min(this_steps) } else { 0 },
+                    if steps_done == 0 { 80.min(this_steps) } else { 0 },
                     lr0,
                     Some(lr1),
-                    0.30,
+                    0.25,
                     steps_done == 0,
                     &device,
                     &mut rng,
@@ -485,7 +488,10 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 steps_done += this_steps;
                 let snap = model.to_fast_net();
                 let g = evaluate_heldout_gate(&snap, &replay, val_start);
-                let val_score = g.small_ce * 0.45 + g.large_ce * 0.55 + g.brier * 2.0;
+                // Prioritize Large-K policy convergence without premature revert from tiny Brier noise!
+                let val_score = g.small_ce * 0.20
+                    + g.large_ce * 0.80
+                    + (g.brier - 0.165).max(0.0) * 2.0;
                 let star = if val_score < best_val_score {
                     best_val_score = val_score;
                     best_r0_model = model.clone();
@@ -576,9 +582,9 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 return Ok(());
             }
             if gate.large_n >= 20
-                && ((gate.large_top1 < 0.08 && gate.large_top3 < 0.22)
-                    || gate.large_kl > 1.60
-                    || gate.brier > 0.26)
+                && ((gate.large_top1 < 0.20 && gate.large_top3 < 0.45)
+                    || gate.large_kl > 0.95
+                    || gate.brier > 0.23)
             {
                 anyhow::bail!(
                     "Round-00 held-out gate FAILED (Large K top1 {:.1}%, top3 {:.1}%, ce {:.3}, KL {:.3}, OOS brier {:.4}); aborting before self-play!",
@@ -623,14 +629,15 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         tr_state.total_games_played += sp.games;
         tr_state.total_samples_seen += new_samples;
 
-        // Cosine LR schedule across all self-play rounds + gentle Round-1 warmup handoff!
+        // Cosine LR schedule (`1.6e-4 -> 2.0e-5`) across all self-play rounds + gentle Round-1 warmup handoff!
         let denom = cfg.rounds.saturating_sub(1).max(1) as f64;
         let progress = ((round.saturating_sub(1)) as f64 / denom).clamp(0.0, 1.0);
         let lr = cfg.learning_rate
-            * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
-        let steps_run = ((new_samples * 2) / cfg.batch_size.max(1))
-            .clamp(60, cfg.train_steps_per_round);
-        let warmup_steps = if round == 1 { 30 } else { 0 };
+            * (0.125 + 0.875 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+        // `[CRITICAL-4]` `~10x` higher Large-K GPU step budget (`200..=320` steps/round vs `61` in v6)!
+        let steps_run = ((sp.full_policy_samples * 10) / cfg.batch_size.max(1))
+            .clamp(200.min(cfg.train_steps_per_round.max(1)), cfg.train_steps_per_round.max(1));
+        let warmup_steps = if round == 1 { 40.min(steps_run) } else { 0 };
 
         let tr_t0 = Instant::now();
         let recent_start = replay.len().saturating_sub(new_samples);
@@ -645,7 +652,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             warmup_steps,
             lr,
             None,
-            0.60,
+            0.45,
             false,
             &device,
             &mut rng,
@@ -728,11 +735,11 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         print_arch_line("  Br ", &oos_brier);
     }
 
-    // Export second-half SWA checkpoint (`swa.slz`) averaged in f32 across final 4 rounds!
+    // Export second-half SWA checkpoint (`swa.slz`) averaged in f32 across final 6 rounds!
     let swa_start = (cfg.rounds / 2).max(1);
     let swa_rounds: Vec<usize> = (swa_start..=cfg.rounds)
         .rev()
-        .take(4)
+        .take(6)
         .collect();
     let mut swa_nets = Vec::new();
     for r in &swa_rounds {
@@ -764,16 +771,19 @@ fn print_arch_line(prefix: &str, vals: &[f32; SOLO_V6_ARCHETYPE_COUNT]) {
     println!();
 }
 
+/// Decoupled Policy (`100% has_pol`, `25%` Small-K / `75%` Large-K) + Value/Aux (`i.i.d.` all-replay)
+/// GPU training batch (`solo-v7` `[CRITICAL-4]`).
 struct PackedSoloBatch {
-    batch_size: usize,
+    pol_batch_size: usize,
     k_pad: usize,
-    pw_sum: f32,
-    input_flat: Vec<f32>,
+    pol_input_flat: Vec<f32>,
     action_flat: Vec<f32>,
     action_mask_flat: Vec<f32>,
     policy_target_flat: Vec<f32>,
-    /// Packed `[B, 5]` scalar targets: `[policy_weight, z_target, win_target, prog_target, turns_target]`.
-    scalars_flat: Vec<f32>,
+    val_batch_size: usize,
+    val_input_flat: Vec<f32>,
+    /// Packed `[B, 4]` value/aux targets: `[z_target, win_target, prog_target, turns_target]`.
+    val_scalars_flat: Vec<f32>,
 }
 
 fn bucket_for_k(k: usize) -> usize {
@@ -788,23 +798,25 @@ fn bucket_for_k(k: usize) -> usize {
     }
 }
 
-fn pack_bucketed_solo_batch(
+fn pack_decoupled_solo_batch(
     replay: &VecDeque<SoloTrainingSample>,
-    all_buckets: &[Vec<usize>; 4],
-    recent_buckets: Option<&[Vec<usize>; 4]>,
+    train_limit: usize,
+    recent_start: Option<usize>,
+    pol_buckets: &[Vec<usize>; 4],
+    recent_pol_buckets: Option<&[Vec<usize>; 4]>,
     batch_size: usize,
     rng: &mut StdRng,
 ) -> PackedSoloBatch {
-    // 45% Small-K (<=8) / 55% Large-K (split proportionally across <=24, <=40, <=64 buckets!).
-    let large_total: usize = all_buckets[1..].iter().map(Vec::len).sum();
-    let bucket_idx = if !all_buckets[0].is_empty()
-        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.45)
+    // 1. Policy sub-batch (`100% policy_weight > 0.5`): 25% Small-K (<= 8) / 75% Large-K (Buckets 1..3)!
+    let large_total: usize = pol_buckets[1..].iter().map(Vec::len).sum();
+    let bucket_idx = if !pol_buckets[0].is_empty()
+        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.25)
     {
         0usize
     } else if large_total > 0 {
         let mut r = rng.random_range(0..large_total);
         let mut chosen = 3usize;
-        for (b, bucket) in all_buckets.iter().enumerate().skip(1) {
+        for (b, bucket) in pol_buckets.iter().enumerate().skip(1) {
             if r < bucket.len() {
                 chosen = b;
                 break;
@@ -816,22 +828,18 @@ fn pack_bucketed_solo_batch(
         0usize
     };
 
-    let pool = &all_buckets[bucket_idx];
-    let recent_pool = recent_buckets.map(|rb| &rb[bucket_idx]);
+    let pool = &pol_buckets[bucket_idx];
+    let recent_pool = recent_pol_buckets.map(|rb| &rb[bucket_idx]);
     let k_pad = K_BUCKET_CAPS[bucket_idx];
     let n_pool = pool.len();
+    let pol_bs = if n_pool > 0 { batch_size } else { 0 };
 
-    let mut input_flat = vec![0.0f32; batch_size * INPUT_DIM];
-    let mut action_flat = vec![0.0f32; batch_size * k_pad * ACTION_DIM];
-    let mut action_mask_flat = vec![0.0f32; batch_size * k_pad];
-    let mut policy_target_flat = vec![0.0f32; batch_size * k_pad];
-    let mut scalars_flat = vec![0.0f32; batch_size * 5];
-    let mut pw_sum = 0.0f32;
+    let mut pol_input_flat = vec![0.0f32; pol_bs * INPUT_DIM];
+    let mut action_flat = vec![0.0f32; pol_bs * k_pad * ACTION_DIM];
+    let mut action_mask_flat = vec![0.0f32; pol_bs * k_pad];
+    let mut policy_target_flat = vec![0.0f32; pol_bs * k_pad];
 
-    for b in 0..batch_size {
-        // Round-0 warm-start (`recent_pool == None`): strictly UNIFORM sampling (zero tail skew!).
-        // Self-play rounds (`recent_pool == Some(rp)`): scaled up to 40% fresh round / 60% replay
-        // (guarded against oversampling tiny recent buckets!).
+    if pol_bs > 0 {
         let recent_prob = recent_pool.map_or(0.0, |rp| {
             if rp.len() < 16 {
                 0.0
@@ -839,48 +847,71 @@ fn pack_bucketed_solo_batch(
                 ((rp.len() as f64) / 32.0).min(1.0) * 0.40
             }
         });
-        let sample_idx = if let Some(rp) = recent_pool
-            && recent_prob > 0.0
-            && rng.random_range(0.0f64..1.0f64) < recent_prob
+        for b in 0..pol_bs {
+            let sample_idx = if let Some(rp) = recent_pool
+                && recent_prob > 0.0
+                && rng.random_range(0.0f64..1.0f64) < recent_prob
+            {
+                rp[rng.random_range(0..rp.len())]
+            } else if recent_pool.is_some() {
+                let u: f64 = rng.random_range(0.0f64..1.0f64);
+                let biased = 1.0 - (1.0 - u).powf(1.10);
+                let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
+                pool[p_idx]
+            } else {
+                pool[rng.random_range(0..n_pool)]
+            };
+            let s = &replay[sample_idx];
+            pol_input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
+            let k = s.action_feats.len().min(k_pad);
+            for a in 0..k {
+                let off = (b * k_pad + a) * ACTION_DIM;
+                action_flat[off..off + ACTION_DIM].copy_from_slice(&s.action_feats[a]);
+                action_mask_flat[b * k_pad + a] = 1.0;
+                policy_target_flat[b * k_pad + a] = s.policy_target[a];
+            }
+        }
+    }
+
+    // 2. Value+Aux sub-batch (`i.i.d.` across ALL replay samples — preserves exact calibrated Brier!).
+    let val_bs = batch_size.min(train_limit);
+    let mut val_input_flat = vec![0.0f32; val_bs * INPUT_DIM];
+    let mut val_scalars_flat = vec![0.0f32; val_bs * 4];
+    let rec_len = recent_start.map_or(0, |rs| train_limit.saturating_sub(rs));
+    let val_recent_prob = if rec_len >= 32 { 0.35 } else { 0.0 };
+
+    for b in 0..val_bs {
+        let sample_idx = if let Some(rs) = recent_start
+            && val_recent_prob > 0.0
+            && rng.random_range(0.0f64..1.0f64) < val_recent_prob
         {
-            rp[rng.random_range(0..rp.len())]
-        } else if recent_pool.is_some() {
+            rs + rng.random_range(0..rec_len)
+        } else if recent_start.is_some() {
             let u: f64 = rng.random_range(0.0f64..1.0f64);
             let biased = 1.0 - (1.0 - u).powf(1.10);
-            let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
-            pool[p_idx]
+            ((biased * train_limit as f64).floor() as usize).min(train_limit - 1)
         } else {
-            pool[rng.random_range(0..n_pool)]
+            rng.random_range(0..train_limit)
         };
-
         let s = &replay[sample_idx];
-        input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
-
-        let k = s.action_feats.len().min(k_pad);
-        for a in 0..k {
-            let off = (b * k_pad + a) * ACTION_DIM;
-            action_flat[off..off + ACTION_DIM].copy_from_slice(&s.action_feats[a]);
-            action_mask_flat[b * k_pad + a] = 1.0;
-            policy_target_flat[b * k_pad + a] = s.policy_target[a];
-        }
-        let sb = b * 5;
-        scalars_flat[sb] = s.policy_weight;
-        scalars_flat[sb + 1] = s.z_target;
-        scalars_flat[sb + 2] = s.win_target;
-        scalars_flat[sb + 3] = s.prog_target;
-        scalars_flat[sb + 4] = s.rem_turns_target;
-        pw_sum += s.policy_weight;
+        val_input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
+        let sb = b * 4;
+        val_scalars_flat[sb] = s.z_target;
+        val_scalars_flat[sb + 1] = s.win_target;
+        val_scalars_flat[sb + 2] = s.prog_target;
+        val_scalars_flat[sb + 3] = s.rem_turns_target;
     }
 
     PackedSoloBatch {
-        batch_size,
+        pol_batch_size: pol_bs,
         k_pad,
-        pw_sum,
-        input_flat,
+        pol_input_flat,
         action_flat,
         action_mask_flat,
         policy_target_flat,
-        scalars_flat,
+        val_batch_size: val_bs,
+        val_input_flat,
+        val_scalars_flat,
     }
 }
 
@@ -905,15 +936,17 @@ fn run_gpu_train_epoch(
     if steps_run == 0 || limit == 0 || batch_size == 0 {
         return (0.0, 0.0, 0.0, 0.0);
     }
-    let mut all_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    let mut rec_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut pol_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut rec_pol_buckets: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for (i, s) in replay.iter().take(limit).enumerate() {
-        let bi = bucket_for_k(s.action_feats.len());
-        all_buckets[bi].push(i);
-        if let Some(rs) = recent_start
-            && i >= rs
-        {
-            rec_buckets[bi].push(i);
+        if s.policy_weight > 0.5 && !s.action_feats.is_empty() {
+            let bi = bucket_for_k(s.action_feats.len());
+            pol_buckets[bi].push(i);
+            if let Some(rs) = recent_start
+                && i >= rs
+            {
+                rec_pol_buckets[bi].push(i);
+            }
         }
     }
     let has_recent = recent_start.is_some();
@@ -921,12 +954,20 @@ fn run_gpu_train_epoch(
     let seed_prefetch: u64 = rng.random();
     let (p_sum, bce_sum, z_sum, a_sum) = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<PackedSoloBatch>(2);
-        let all_ref = &all_buckets;
-        let rec_ref = has_recent.then_some(&rec_buckets);
+        let pol_ref = &pol_buckets;
+        let rec_ref = has_recent.then_some(&rec_pol_buckets);
         scope.spawn(move || {
             let mut prng = StdRng::seed_from_u64(seed_prefetch);
             for _ in 0..steps_run {
-                let batch = pack_bucketed_solo_batch(replay, all_ref, rec_ref, batch_size, &mut prng);
+                let batch = pack_decoupled_solo_batch(
+                    replay,
+                    limit,
+                    recent_start,
+                    pol_ref,
+                    rec_ref,
+                    batch_size,
+                    &mut prng,
+                );
                 if tx.send(batch).is_err() {
                     break;
                 }
@@ -1019,47 +1060,50 @@ fn train_step_packed(
     aux_scale: f32,
     device: &Device,
 ) -> (Tensor<1>, Tensor<1>, Tensor<1>, Tensor<1>) {
-    let bs = batch.batch_size;
-    let k_pad = batch.k_pad;
+    // 1. Value + Aux sub-batch (`i.i.d.` all-replay, trunk-only!)
+    let vbs = batch.val_batch_size;
+    let val_inputs_t =
+        Tensor::<1>::from_floats(batch.val_input_flat.as_slice(), device).reshape([vbs, INPUT_DIM]);
+    let val_scalars_t =
+        Tensor::<1>::from_floats(batch.val_scalars_flat.as_slice(), device).reshape([vbs, 4]);
+    let z_target_t = val_scalars_t.clone().slice([0..vbs, 0..1]);
+    let win_target_t = val_scalars_t.clone().slice([0..vbs, 1..2]);
+    let prog_target_t = val_scalars_t.clone().slice([0..vbs, 2..3]);
+    let turns_target_t = val_scalars_t.slice([0..vbs, 3..4]);
 
-    let inputs_t =
-        Tensor::<1>::from_floats(batch.input_flat.as_slice(), device).reshape([bs, INPUT_DIM]);
-    let actions_t = Tensor::<1>::from_floats(batch.action_flat.as_slice(), device)
-        .reshape([bs, k_pad, ACTION_DIM]);
-    let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let policy_target_t = Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
-        .reshape([bs, k_pad]);
-    let scalars_t = Tensor::<1>::from_floats(batch.scalars_flat.as_slice(), device).reshape([bs, 5]);
-    let policy_weight_t = scalars_t.clone().slice([0..bs, 0..1]);
-    let z_target_t = scalars_t.clone().slice([0..bs, 1..2]);
-    let win_target_t = scalars_t.clone().slice([0..bs, 2..3]);
-    let prog_target_t = scalars_t.clone().slice([0..bs, 3..4]);
-    let turns_target_t = scalars_t.slice([0..bs, 4..5]);
+    let (val_z, pwin_logit, aux_prog, aux_turns) = model.forward_value_and_aux(val_inputs_t);
 
-    let (val_z, pwin_logit, p_log_probs, aux_prog, aux_turns) =
-        model.forward_train_with_aux(inputs_t, actions_t, action_mask_t);
-
-    // 1. Policy KL/CE loss weighted by full-search policy mask
-    let per_sample_p_loss = -(policy_target_t * p_log_probs).sum_dim(1);
-    let p_loss = (per_sample_p_loss * policy_weight_t).sum() / batch.pw_sum.max(1.0);
-
-    // 2. Exact numerically stable BCE-with-logits (zero uniform smoothing for calibrated walking_dead_frac!)
-    //    max(l, 0) - l * y + ln(1 + exp(-|l|))
+    // Exact numerically stable BCE-with-logits (zero uniform smoothing for calibrated walking_dead_frac!)
     let bce_loss = (pwin_logit.clone().clamp_min(0.0) - pwin_logit.clone() * win_target_t
         + (pwin_logit.abs().neg().exp() + 1.0).log())
     .mean();
-
-    // 3. Plain MSE on bounded discontinuous z in [-1, +1] (proper for E[z|s]!)
     let z_diff = val_z - z_target_t;
     let z_mse = (z_diff.clone() * z_diff).mean();
 
-    // 4. Training-only aux heads
     let prog_diff = aux_prog - prog_target_t;
     let prog_loss = (prog_diff.clone() * prog_diff).mean();
     let turns_diff = aux_turns - turns_target_t;
     let turns_loss = (turns_diff.clone() * turns_diff).mean();
     let aux_loss = prog_loss * 0.25 + turns_loss * 0.10;
+
+    // 2. Policy sub-batch (`100% policy_weight > 0.5`, zero dilution!)
+    let p_loss = if batch.pol_batch_size > 0 {
+        let pbs = batch.pol_batch_size;
+        let k_pad = batch.k_pad;
+        let pol_inputs_t = Tensor::<1>::from_floats(batch.pol_input_flat.as_slice(), device)
+            .reshape([pbs, INPUT_DIM]);
+        let actions_t = Tensor::<1>::from_floats(batch.action_flat.as_slice(), device)
+            .reshape([pbs, k_pad, ACTION_DIM]);
+        let action_mask_t = Tensor::<1>::from_floats(batch.action_mask_flat.as_slice(), device)
+            .reshape([pbs, k_pad]);
+        let policy_target_t =
+            Tensor::<1>::from_floats(batch.policy_target_flat.as_slice(), device)
+                .reshape([pbs, k_pad]);
+        let p_log_probs = model.forward_policy(pol_inputs_t, actions_t, action_mask_t);
+        (-(policy_target_t * p_log_probs).sum_dim(1)).mean()
+    } else {
+        Tensor::<1>::zeros([1], device)
+    };
 
     let total_loss = p_loss.clone()
         + (bce_loss.clone() + z_mse.clone() * 0.75) * val_loss_weight

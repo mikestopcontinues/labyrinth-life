@@ -1,6 +1,6 @@
 use crate::agents::evaluate_state_lexicographic;
 use crate::encoder::{
-    encode_solo_rule_features, encode_solo_state_and_actions, ACTION_DIM, INPUT_DIM,
+    encode_solo_rule_features, encode_solo_state_and_actions_into, ACTION_DIM, INPUT_DIM,
     MAX_CANDIDATE_ACTIONS,
 };
 use crate::fast_net::{SoloFastNet, SoloFastWorkspace, SoloNetEval, SoloRuleCache};
@@ -93,9 +93,13 @@ impl SoloGumbelConfig {
     }
 
     pub const fn selfplay(sims: usize, noise_scale: f32) -> Self {
+        Self::selfplay_with_k(sims, 20, noise_scale)
+    }
+
+    pub const fn selfplay_with_k(sims: usize, gumbel_top_k: usize, noise_scale: f32) -> Self {
         Self {
             sims,
-            gumbel_top_k: 16,
+            gumbel_top_k,
             c_puct: 1.25,
             gumbel_noise_scale: noise_scale,
             sample_from_improved_policy: false,
@@ -159,6 +163,16 @@ fn fnv_mix(mut h: u64, v: u64) -> u64 {
 #[inline]
 fn mix_coord(h: u64, c: labyrinth_rules::types::HexCoord) -> u64 {
     fnv_mix(h, ((u64::from(c.q as u16)) << 16) | u64::from(c.r as u16))
+}
+
+/// Framed optional coordinate hash (`solo-v7` Bug #4 fix): prevents `(Some(C), None)` from
+/// aliasing with `(None, Some(C))` on consecutive optional fields!
+#[inline]
+fn mix_opt_coord(h: u64, opt: Option<labyrinth_rules::types::HexCoord>) -> u64 {
+    match opt {
+        Some(c) => mix_coord(fnv_mix(h, 1), c),
+        None => fnv_mix(h, 0),
+    }
 }
 
 #[inline]
@@ -299,6 +313,7 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     h = fnv_mix(h, phase_tag);
     h = fnv_mix(h, u64::from(state.turn));
     h = fnv_mix(h, state.remaining_clock() as u64);
+    h = fnv_mix(h, state.draw_pile.len() as u64);
     h = fnv_mix(h, state.board.len() as u64);
     // Order-independent commutative board fingerprint (zero aliasing on divergent erosion/rotation!).
     let mut board_fp = 0u64;
@@ -324,18 +339,10 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             | (u64::from(state.partner_idle_turns) << 48),
     );
     h = mix_explorer(h, state.explorer);
-    if let Some(lp) = state.last_placed_coord {
-        h = mix_coord(h, lp);
-    }
-    if let Some(pt) = state.primary_triggered_hex {
-        h = mix_coord(h, pt);
-    }
-    if let Some(li) = state.primary_last_idle_coord {
-        h = mix_coord(h, li);
-    }
-    if let Some(li) = state.partner_last_idle_coord {
-        h = mix_coord(h, li);
-    }
+    h = mix_opt_coord(h, state.last_placed_coord);
+    h = mix_opt_coord(h, state.primary_triggered_hex);
+    h = mix_opt_coord(h, state.primary_last_idle_coord);
+    h = mix_opt_coord(h, state.partner_last_idle_coord);
     h = fnv_mix(h, state.turn_scored_coords.len() as u64);
     for &(a, c) in &state.turn_scored_coords {
         h = fnv_mix(h, actor_tag(a));
@@ -364,9 +371,7 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     match &state.mode {
         ArchetypeState::OtherYou(oy) => {
             h = mix_explorer(h, oy.partner);
-            if let Some(pt) = oy.partner_triggered_hex {
-                h = mix_coord(h, pt);
-            }
+            h = mix_opt_coord(h, oy.partner_triggered_hex);
             h = fnv_mix(h, u64::from(oy.goal_a.unwrap_or(0)));
             h = fnv_mix(h, u64::from(oy.goal_b.unwrap_or(0)));
             h = fnv_mix(h, u64::from(oy.mentor_persona.unwrap_or(0)));
@@ -516,12 +521,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             h = fnv_mix(h, u64::from(f.goal.unwrap_or(0)));
             h = mix_coord(h, f.passenger_coord);
             h = mix_coord(h, f.dest_coord);
-            if let Some(c) = f.last_placed_coord {
-                h = mix_coord(h, c);
-            }
-            if let Some(c) = f.prev_turn_placed_coord {
-                h = mix_coord(h, c);
-            }
+            h = mix_opt_coord(h, f.last_placed_coord);
+            h = mix_opt_coord(h, f.prev_turn_placed_coord);
             h = fnv_mix(
                 h,
                 u64::from(f.carrying)
@@ -544,25 +545,42 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
     h
 }
 
-/// 128-bit content hash over encoded `(input_448, actions_K)` for per-decision transposition caching.
-fn hash_encoded_leaf_128(input: &[f32; INPUT_DIM], actions: &[[f32; ACTION_DIM]]) -> u128 {
-    let mut h1 = 0xcbf2_9ce4_8422_2325u64;
-    let mut h2 = 0x9e37_79b9_7f4a_7c15u64;
-    for &v in input {
-        let b = u64::from(v.to_bits());
-        h1 = fnv_mix(h1, b);
-        h2 = fnv_mix(h2.rotate_left(13), b ^ 0x517c_c1b7_2722_0a95);
-    }
-    h1 = fnv_mix(h1, actions.len() as u64);
-    h2 = fnv_mix(h2, actions.len() as u64);
-    for a in actions {
-        for &v in a {
-            let b = u64::from(v.to_bits());
-            h1 = fnv_mix(h1, b);
-            h2 = fnv_mix(h2.rotate_left(7), b);
+/// Fast pre-encode 128-bit leaf cache key combining `obs_key` with observable `discard_pile`
+/// power histogram and `legal.len()`, skipping `encode_solo_state_and_actions_into` on cache hits!
+#[inline]
+fn fast_leaf_cache_key_128(state: &SoloState, obs_key: u64, legal_len: usize) -> u128 {
+    let mut power_cnts = [0u8; 16];
+    for &cid in &state.discard_pile {
+        for p in state.card(cid).powers {
+            power_cnts[p.index()] = power_cnts[p.index()].saturating_add(1);
         }
     }
-    (u128::from(h1) << 64) | u128::from(h2)
+    let mut h2 = 0x9e37_79b9_7f4a_7c15u64;
+    h2 = fnv_mix(h2, state.discard_pile.len() as u64);
+    h2 = fnv_mix(h2, legal_len as u64);
+    let lo = u64::from_le_bytes([
+        power_cnts[0],
+        power_cnts[1],
+        power_cnts[2],
+        power_cnts[3],
+        power_cnts[4],
+        power_cnts[5],
+        power_cnts[6],
+        power_cnts[7],
+    ]);
+    let hi = u64::from_le_bytes([
+        power_cnts[8],
+        power_cnts[9],
+        power_cnts[10],
+        power_cnts[11],
+        power_cnts[12],
+        power_cnts[13],
+        power_cnts[14],
+        power_cnts[15],
+    ]);
+    h2 = fnv_mix(h2, lo);
+    h2 = fnv_mix(h2, hi);
+    (u128::from(obs_key) << 64) | u128::from(h2)
 }
 
 #[inline]
@@ -576,9 +594,12 @@ fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
     -(-u.ln()).ln()
 }
 
+/// Danihelka et al. (ICLR 2022) Gumbel `AlphaZero` monotone Q-scaling on `[-1, +1]`:
+/// `c_visit = 50.0, c_scale = 0.40` (equivalent to `c_scale = 0.80` on `[0, 1]`), preventing
+/// unvisited root actions from soaking up ~77% of `improved_policy` mass on `K = 64`!
 #[inline]
-fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
-    (16.0 + max_visit as f32) * 0.18 * delta_q
+pub fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
+    (50.0 + max_visit as f32) * 0.40 * delta_q
 }
 
 struct ObsEdge {
@@ -592,27 +613,61 @@ struct ObsEdge {
 
 struct ObsNode {
     v_eval: f32,
+    v_sum: f32,
     pwin_eval: f32,
     visits: u32,
     edges: Vec<ObsEdge>,
 }
 
-fn eval_cached(
+/// Zero-alloc interior leaf evaluator: checks pre-encode cache before touching features, then
+/// encodes directly into `ws.leaf_actions` with zero per-leaf heap `Vec` allocation!
+fn eval_leaf_cached(
+    net: &SoloFastNet,
+    rule_cache: &SoloRuleCache,
+    ws: &mut SoloFastWorkspace,
+    state: &SoloState,
+    obs_key: u64,
+    legal: &[SoloAction],
+    cache: &mut HashMap<u128, SoloNetEval>,
+) -> SoloNetEval {
+    let key = fast_leaf_cache_key_128(state, obs_key, legal.len());
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
+    }
+    let (input, k) =
+        encode_solo_state_and_actions_into(state, legal, &rule_cache.rule_feat, &mut ws.leaf_actions);
+    let ev = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
+    cache.insert(key, ev.clone());
+    ev
+}
+
+/// Root evaluator: optionally returns `(input, actions)` ONLY when `record_features == true`!
+fn eval_root_cached(
     net: &SoloFastNet,
     rule_cache: &SoloRuleCache,
     ws: &mut SoloFastWorkspace,
     state: &SoloState,
     legal: &[SoloAction],
+    record_features: bool,
     cache: &mut HashMap<u128, SoloNetEval>,
-) -> (SoloNetEval, [f32; INPUT_DIM], Vec<[f32; ACTION_DIM]>) {
-    let (input, actions) = encode_solo_state_and_actions(state, legal);
-    let key = hash_encoded_leaf_128(&input, &actions);
-    if let Some(hit) = cache.get(&key) {
-        return (hit.clone(), input, actions);
-    }
-    let ev = net.evaluate_with_rule_cache_ws(&input, &actions, rule_cache, ws);
-    cache.insert(key, ev.clone());
-    (ev, input, actions)
+) -> (SoloNetEval, Option<[f32; INPUT_DIM]>, Vec<[f32; ACTION_DIM]>) {
+    let obs_key = active_obs_hash(state);
+    let key = fast_leaf_cache_key_128(state, obs_key, legal.len());
+    let (input, k) =
+        encode_solo_state_and_actions_into(state, legal, &rule_cache.rule_feat, &mut ws.leaf_actions);
+    let actions_out = if record_features {
+        ws.leaf_actions[..k].to_vec()
+    } else {
+        Vec::new()
+    };
+    let ev = if let Some(hit) = cache.get(&key) {
+        hit.clone()
+    } else {
+        let computed = net.evaluate_leaf_in_ws(&input, k, rule_cache, ws);
+        cache.insert(key, computed.clone());
+        computed
+    };
+    (ev, record_features.then_some(input), actions_out)
 }
 
 /// Convenience wrapper that builds a local `SoloRuleCache` + `SoloFastWorkspace`.
@@ -670,8 +725,15 @@ pub fn run_solo_gumbel_mcts_with_cache(
     }
 
     let mut cache: HashMap<u128, SoloNetEval> = HashMap::with_capacity(cfg.sims.max(4) * 2);
-    let (root_ev, root_input, root_actions) =
-        eval_cached(net, rule_cache, ws, root_state, &root_legal, &mut cache);
+    let (root_ev, root_input, root_actions) = eval_root_cached(
+        net,
+        rule_cache,
+        ws,
+        root_state,
+        &root_legal,
+        cfg.record_features,
+        &mut cache,
+    );
     let root_v = mcts_value_from_heads(root_ev.val_z, root_ev.val_pwin);
     let k = root_legal.len();
 
@@ -706,12 +768,8 @@ pub fn run_solo_gumbel_mcts_with_cache(
             root_prior_pwin: root_ev.val_pwin,
             root_val_z: root_ev.val_z,
             is_forced: false,
-            input_feat: cfg.record_features.then_some(root_input),
-            action_feats: if cfg.record_features {
-                root_actions
-            } else {
-                Vec::new()
-            },
+            input_feat: root_input,
+            action_feats: root_actions,
         };
     }
 
@@ -732,6 +790,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
         .collect();
     arena.push(ObsNode {
         v_eval: root_v,
+        v_sum: root_v,
         pwin_eval: root_ev.val_pwin,
         visits: 1,
         edges: root_edges,
@@ -896,7 +955,14 @@ pub fn run_solo_gumbel_mcts_with_cache(
         }
         imp_logits.push(il);
 
-        if active.contains(&i) {
+        // Deterministic eval (`gumbel_noise_scale == 0.0`): pick argmax over ALL visited root
+        // actions (never discarding a higher completed-Q action eliminated by 2-visit noise!).
+        let eligible = if cfg.gumbel_noise_scale == 0.0 {
+            e.visits > 0
+        } else {
+            active.contains(&i)
+        };
+        if eligible {
             let sc = gumbels[i] + il;
             if sc > best_score {
                 best_score = sc;
@@ -969,12 +1035,8 @@ pub fn run_solo_gumbel_mcts_with_cache(
         root_prior_pwin: root_ev.val_pwin,
         root_val_z: root_ev.val_z,
         is_forced: false,
-        input_feat: cfg.record_features.then_some(root_input),
-        action_feats: if cfg.record_features {
-            root_actions
-        } else {
-            Vec::new()
-        },
+        input_feat: root_input,
+        action_feats: root_actions,
     }
 }
 
@@ -1074,8 +1136,18 @@ fn simulate_from_root_edge(
                 break (arena[child_idx].v_eval, arena[child_idx].pwin_eval);
             }
             node_idx = child_idx;
-            let parent_sqrt = (arena[node_idx].visits.max(1) as f32).sqrt();
-            let fpu = (arena[node_idx].v_eval - 0.10).clamp(-1.0, 1.0);
+            let parent_visits = arena[node_idx].visits.max(1) as f32;
+            let parent_sqrt = parent_visits.sqrt();
+            let v_mean = arena[node_idx].v_sum / parent_visits;
+            // KataGo `sqrt(visited_prior_sum)` interior FPU (`solo-v7` Bug #4 fix): eliminates
+            // interior `K = 64` sibling starvation!
+            let visited_prior_sum: f32 = arena[node_idx]
+                .edges
+                .iter()
+                .filter(|e| e.visits > 0)
+                .map(|e| e.prior)
+                .sum();
+            let fpu = (v_mean - 0.14 * visited_prior_sum.sqrt()).clamp(-1.0, 1.0);
             let mut best_ei = 0usize;
             let mut best_ucb = f32::NEG_INFINITY;
             for (ei, e) in arena[node_idx].edges.iter().enumerate() {
@@ -1098,7 +1170,7 @@ fn simulate_from_root_edge(
                 let (tv, _, tp) = terminal_mcts_value(&det);
                 break (tv, tp);
             }
-            let (ev, _, _) = eval_cached(net, rule_cache, ws, &det, &legal, cache);
+            let ev = eval_leaf_cached(net, rule_cache, ws, &det, obs_key, &legal, cache);
             let v = mcts_value_from_heads(ev.val_z, ev.val_pwin);
             let pw = ev.val_pwin;
             let edges = legal
@@ -1116,6 +1188,7 @@ fn simulate_from_root_edge(
             let child_idx = arena.len();
             arena.push(ObsNode {
                 v_eval: v,
+                v_sum: v,
                 pwin_eval: pw,
                 visits: 1,
                 edges,
@@ -1129,6 +1202,7 @@ fn simulate_from_root_edge(
 
     for &(ni, ei) in path.iter() {
         arena[ni].visits += 1;
+        arena[ni].v_sum += leaf_v;
         let e = &mut arena[ni].edges[ei];
         e.visits += 1;
         e.value_sum += leaf_v;

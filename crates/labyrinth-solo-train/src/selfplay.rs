@@ -12,9 +12,10 @@ use labyrinth_solo::config::{
 use labyrinth_solo::engine::{apply_action_mut, create_solo_game, get_legal_actions};
 use labyrinth_solo::types::{SoloOutcome, SoloPhase, SplitMix64};
 use labyrinth_solo_ai::{
-    choose_action_with_policy, choose_action_with_q_policy, encode_solo_state_and_actions,
-    evaluate_state_lexicographic, f16_to_f32, f32_to_f16, is_progress_value, SoloAgentConfig,
-    SoloAgentTier, ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS,
+    choose_action_with_policy, choose_action_with_q_policy_sims, encode_solo_input,
+    encode_solo_state_and_actions, evaluate_state_lexicographic, f16_to_f32, f32_to_f16,
+    is_progress_value, SoloAgentConfig, SoloAgentTier, ACTION_DIM, INPUT_DIM,
+    MAX_CANDIDATE_ACTIONS,
 };
 #[cfg(any(feature = "metal-train", test))]
 use labyrinth_solo_ai::{
@@ -69,10 +70,10 @@ pub struct SoloSelfPlayConfig {
 impl Default for SoloSelfPlayConfig {
     fn default() -> Self {
         Self {
-            games_per_round: 240,
+            games_per_round: 320,
             fast_sims: 32,
             full_sims: 128,
-            full_prob: 0.35,
+            full_prob: 0.45,
             max_steps_per_game: 650,
             temp_drop_turn: 10,
         }
@@ -614,16 +615,17 @@ fn finalize_game_records(
     out
 }
 
-/// Round-0 stratified Top-16 widened `Ismcts128` warm-start (`600` expert games default) PLUS
-/// `420` (`0.7 * games`) fast off-policy negative games (half `Greedy`, half 25%-perturbed `Ismcts32`,
-/// `policy_weight = 0.0`, `8` spaced value-only states/game) to eliminate value optimism collapse!
+/// Round-0 stratified coord-diversified `Ismcts256` warm-start (`3,200` expert games default) PLUS
+/// `1,600` (`0.5 * games`) fast off-policy negative games (half `Greedy`, half 25%-perturbed `Ismcts32`,
+/// `policy_weight = 0.0`, `k = 0` value-only records -> ~35% smaller `.slrb` shards!) to eliminate
+/// value optimism collapse!
 /// Orders games as `[first 90% expert + first 90% off-policy || last 10% expert + last 10% off-policy]`
 /// so the tail 10% of `replay-r00.slrb` is a leakage-free held-out validation split covering both!
 pub fn run_warmstart_ismcts128_batch(games: usize, seed_base: u64) -> Result<SoloSelfPlayBatch> {
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128);
-    let neg_games = (games * 7) / 10;
+    let neg_games = games / 2;
 
     let mut exp_games: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..games)
         .into_par_iter()
@@ -738,13 +740,11 @@ fn play_off_policy_negative_game(
             let dec = choose_action_with_policy(&state, agent, &mut rng);
             (dec.action, dec.est_p_win)
         };
-        let k = legal.len();
-        let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
-        let policy_target = vec![1.0 / k as f32; k];
+        let input_feat = encode_solo_input(&state);
         pending.push(PendingRec {
             input_feat,
-            action_feats,
-            policy_target,
+            action_feats: Vec::new(),
+            policy_target: Vec::new(),
             policy_weight: 0.0,
             root_pwin: p_win,
             turn: state.turn,
@@ -809,7 +809,7 @@ fn play_warmstart_game(
             }
             break;
         }
-        let dec = choose_action_with_q_policy(&state, agent, &mut rng);
+        let dec = choose_action_with_q_policy_sims(&state, 256, 22, agent.c_puct, &mut rng);
         let k = legal.len();
         let (input_feat, action_feats) = encode_solo_state_and_actions(&state, &legal);
         let mut policy_target = vec![0.0f32; k];
@@ -904,32 +904,54 @@ fn play_selfplay_game(
         }
         let is_full = ((rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
         let sims = if is_full {
-            sp_cfg.full_sims
+            if round >= 6 {
+                sp_cfg.full_sims.max(160)
+            } else {
+                sp_cfg.full_sims
+            }
         } else {
             sp_cfg.fast_sims
         };
+        let top_k = if is_full { 20 } else { 12 };
         let noise_scale = if is_full {
-            0.45
+            if state.turn <= sp_cfg.temp_drop_turn {
+                0.85
+            } else {
+                0.35
+            }
         } else if state.turn <= sp_cfg.temp_drop_turn {
             0.20
         } else {
             0.0
         };
-        let search_cfg = SoloGumbelConfig::selfplay(sims, noise_scale);
+        let mut search_cfg = SoloGumbelConfig::selfplay_with_k(sims, top_k, noise_scale);
+        search_cfg.record_features = true;
         let out =
             run_solo_gumbel_mcts_with_cache(&state, net, &rule_cache, &mut ws, search_cfg, &mut rng);
         if !out.is_forced
             && let Some(input_feat) = out.input_feat
         {
-            let policy_target: Vec<f32> = out.improved_policy.iter().map(|&(_, p)| p).collect();
-            pending.push(PendingRec {
-                input_feat,
-                action_feats: out.action_feats,
-                policy_target,
-                policy_weight: if is_full { 1.0 } else { 0.0 },
-                root_pwin: out.est_p_win,
-                turn: state.turn,
-            });
+            if is_full {
+                let policy_target: Vec<f32> = out.improved_policy.iter().map(|&(_, p)| p).collect();
+                pending.push(PendingRec {
+                    input_feat,
+                    action_feats: out.action_feats,
+                    policy_target,
+                    policy_weight: 1.0,
+                    root_pwin: out.est_p_win,
+                    turn: state.turn,
+                });
+            } else {
+                // Value-only fast self-play record (`k = 0`, ~35% smaller `.slrb` shards!).
+                pending.push(PendingRec {
+                    input_feat,
+                    action_feats: Vec::new(),
+                    policy_target: Vec::new(),
+                    policy_weight: 0.0,
+                    root_pwin: out.est_p_win,
+                    turn: state.turn,
+                });
+            }
         }
         if apply_action_mut(&mut state, out.action).is_err() {
             break;

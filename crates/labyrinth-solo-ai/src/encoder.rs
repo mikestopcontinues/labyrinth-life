@@ -5,7 +5,10 @@ use labyrinth_rules::graph::{
 };
 use labyrinth_rules::hex::{hex_distance, neighbor_coord, opposite_edge, ALL_EDGES};
 use labyrinth_rules::types::{CardId, ExplorerState, Facing, HexCoord, Portal, Power};
-use labyrinth_solo::board::{is_on_sightline, is_on_sightline_with_overlay, sightline_ray};
+use labyrinth_solo::board::{
+    is_on_sightline, is_on_sightline_with_overlay, predict_next_sightline_ray_with_overlay,
+    sightline_ray,
+};
 use labyrinth_solo::config::{
     ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
     BoardGeometry, CasingBonus, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence,
@@ -1223,11 +1226,18 @@ pub(crate) fn quick_play_card_score_with_ctx(
     s += 0.05 * f32::from(geom.connected_bridges) - 0.04 * f32::from(geom.blocked_junctions);
 
     let cm = state.card(card_id).power_mask();
+    let exact_pts = exact_entry_points_at(state, cm, coord, ov, ctx.pos_mask, ctx.sec_mask);
+    s += 0.045 * f32::from(exact_pts);
     if (cm & ctx.lead_pos_mask) != 0 {
-        s += 0.06;
+        s += 0.04;
     }
     if (cm & ctx.lead_poison_mask) != 0 {
         s -= 0.06;
+    }
+    if let Some((nray, next_ext)) = predict_next_sightline_ray_with_overlay(state, ov)
+        && (next_ext == Some(coord) || nray.contains(&coord))
+    {
+        s += 0.04;
     }
     if let Some(t) = ctx.nav_target {
         s += 0.08 / (1.0 + f32::from(hex_distance(coord, t)));
@@ -1373,25 +1383,346 @@ pub(crate) fn quick_play_card_score_with_ctx(
 }
 
 #[derive(Default, Clone, Copy)]
-struct LookaheadOutlook {
-    max_safe_steps: u8,
-    score_hits: u8,
-    poison_hits: u8,
-    hits_dead_end: bool,
-    hits_void: bool,
-    leaves_start: bool,
-    reaches_anchor: bool,
-    reaches_origin: bool,
-    min_nav_dist: i16,
+pub(crate) struct LookaheadOutlook {
+    pub(crate) max_safe_steps: u8,
+    pub(crate) score_hits: u8,
+    pub(crate) poison_hits: u8,
+    pub(crate) hits_dead_end: bool,
+    pub(crate) hits_void: bool,
+    pub(crate) leaves_start: bool,
+    pub(crate) reaches_anchor: bool,
+    pub(crate) reaches_origin: bool,
+    pub(crate) min_nav_dist: i16,
+    /// Terminal reachability summary for `StepMove` survival & `COMMAND` pawn positioning!
+    pub(crate) can_end_safe: bool,
+    pub(crate) lands_harmonic_orbit: bool,
+    pub(crate) max_dist_from_explorer: i16,
+    pub(crate) hits_explorer: bool,
+    pub(crate) best_pawn_sight_pts: u8,
+    pub(crate) best_pawn_ray_len: u8,
+    pub(crate) min_pawn_ray_exp_dist: i16,
+    pub(crate) can_stall_rival_fwd: bool,
 }
 
-/// Zero-alloc bounded 5-step path lookahead using `step_explorer_with_overlay2` with optional
-/// exact coordinate footprint tracking so untouched candidate overlays can skip DFS bit-identically!
+/// Evaluates whether ending `actor`'s movement on `coord` avoids immediate end-of-turn hazard
+/// (`ShadowHunt` Gaze/co-location, `Auditor's Spotlight` Red-Handed Catch, `OtherYou` `LoseLife`
+/// Twin collision).
+fn coord_is_end_of_move_safe(state: &SoloState, actor: SoloActor, coord: HexCoord) -> bool {
+    if state.is_sanctuary_active() {
+        return true;
+    }
+    match (&state.config.archetype, &state.mode) {
+        (
+            SoloArchetypeConfig::ShadowHunt { predator_mode, .. },
+            ArchetypeState::ShadowHunt(sh),
+        ) if actor == SoloActor::Primary => {
+            for h in &sh.hunters {
+                if h.stunned {
+                    continue;
+                }
+                if h.pos.pos.coord == coord {
+                    return false;
+                }
+                if *predator_mode == ShadowPredatorMode::TheGaze
+                    && !h.command_moved_this_turn
+                    && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, coord).is_some()
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                auditor_spotlight: true,
+                ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) if actor == SoloActor::Primary => {
+            if uw.rival_frozen_this_turn || uw.rival_embargoed_this_turn {
+                return true;
+            }
+            uw.rival_pawn.is_none_or(|rp| {
+                is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, coord).is_none()
+            })
+        }
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                collision_rule: TwinCollisionRule::LoseLife,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => {
+            let other = if matches!(actor, SoloActor::Partner) {
+                state.explorer.pos.coord
+            } else {
+                oy.partner.pos.coord
+            };
+            coord != other
+        }
+        _ => true,
+    }
+}
+
+/// Computes exact normalized entry points (`0..=5`) for placing/entering `card_mask` at `coord`
+/// under `overlay` (shared by `PlayCard` `out[80]` and `quick_play_card_score_with_ctx`!).
+pub(crate) fn exact_entry_points_at(
+    state: &SoloState,
+    card_mask: u16,
+    coord: HexCoord,
+    overlay: BoardOverlay2,
+    pos_mask: u16,
+    sec_mask: u16,
+) -> u8 {
+    match (&state.config.archetype, &state.mode) {
+        (
+            SoloArchetypeConfig::PatronTour {
+                scoring,
+                taste_bonus_pts,
+                ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) => {
+            if (card_mask & pos_mask) == 0 {
+                return 0;
+            }
+            let Some(dist) = is_on_sightline_with_overlay(
+                &state.board,
+                pt.patron.pos.coord,
+                pt.patron_edge,
+                coord,
+                overlay,
+            ) else {
+                return 0;
+            };
+            let patron_mask = overlay
+                .resolve(&state.board, pt.patron.pos.coord)
+                .map_or(0u16, |(pid, _)| state.card(pid).power_mask());
+            let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+            let mut best = 0u8;
+            for &cid in pt.commissions.iter().flatten() {
+                let cm = state.card(cid).power_mask();
+                if (card_mask & cm) == 0 {
+                    continue;
+                }
+                let is_dual = *scoring == PatronScoring::DualLens
+                    && (patron_mask & cm) != 0
+                    && ((card_mask | patron_mask) & cm) == cm;
+                let base = if is_dual {
+                    3u8
+                } else if dist >= 2 {
+                    2u8
+                } else {
+                    1u8
+                };
+                let is_taste = taste_mask != 0 && (cm & taste_mask) != 0;
+                best = best.max(base + if is_taste { *taste_bonus_pts } else { 0 });
+            }
+            best.min(5)
+        }
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                auditor_spotlight: true,
+                obsession,
+                ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
+            if (card_mask & pos_mask) == 0 {
+                return 0;
+            }
+            let in_spot = uw.rival_pawn.is_some_and(|rp| {
+                is_on_sightline_with_overlay(
+                    &state.board,
+                    rp.pos.coord,
+                    uw.rival_edge,
+                    coord,
+                    overlay,
+                )
+                .is_some()
+            });
+            if !in_spot {
+                return 1;
+            }
+            let obs_mask = if *obsession != UsurperObsession::None
+                && let Some(up) = uw.usurper_persona
+            {
+                let up_m = state.card(up).power_mask();
+                uw.slots
+                    .iter()
+                    .flatten()
+                    .map(|&cid| state.card(cid).power_mask())
+                    .filter(|&m| (m & up_m) != 0)
+                    .fold(0u16, |acc, m| acc | m)
+            } else {
+                0
+            };
+            if (card_mask & obs_mask) != 0 { 3 } else { 2 }
+        }
+        (SoloArchetypeConfig::ShadowHunt { dare_bonus, .. }, ArchetypeState::ShadowHunt(sh)) => {
+            if (card_mask & pos_mask) == 0 {
+                return 0;
+            }
+            let dare = *dare_bonus
+                && sh
+                    .hunters
+                    .iter()
+                    .any(|h| hex_distance(h.pos.pos.coord, coord) == 1);
+            if dare { 2 } else { 1 }
+        }
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                synergy: OtherYouSynergy::HarmonicOrbit,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => {
+            let lead = lead_actor(state);
+            let other_c = if matches!(lead, SoloActor::Partner) {
+                state.explorer.pos.coord
+            } else {
+                oy.partner.pos.coord
+            };
+            let in_orbit = (2..=3).contains(&hex_distance(coord, other_c));
+            let hit_a = u8::from((card_mask & pos_mask) != 0);
+            let hit_b = u8::from((card_mask & sec_mask) != 0);
+            if in_orbit {
+                hit_a + hit_b
+            } else if matches!(lead, SoloActor::Partner) {
+                hit_b
+            } else {
+                hit_a
+            }
+        }
+        _ => u8::from((card_mask & pos_mask) != 0),
+    }
+}
+
+/// Computes Taste-matched Commission union (`PatronTour`) or Obsessed open Contract union
+/// (`UsurpersWake`) — fixes `PlayCard` `out[93]` raw-persona blindspot!
+fn causal_persona_target_mask(state: &SoloState) -> u16 {
+    match &state.mode {
+        ArchetypeState::PatronTour(pt) => pt.taste_persona.map_or(0u16, |tp| {
+            let tp_m = state.card(tp).power_mask();
+            pt.commissions
+                .iter()
+                .flatten()
+                .map(|&cid| state.card(cid).power_mask())
+                .filter(|&m| (m & tp_m) != 0)
+                .fold(0u16, |acc, m| acc | m)
+        }),
+        ArchetypeState::UsurpersWake(uw) => uw.usurper_persona.map_or(0u16, |up| {
+            let up_m = state.card(up).power_mask();
+            uw.slots
+                .iter()
+                .flatten()
+                .map(|&cid| state.card(cid).power_mask())
+                .filter(|&m| (m & up_m) != 0)
+                .fold(0u16, |acc, m| acc | m)
+        }),
+        ArchetypeState::ShadowHunt(sh) => sh
+            .stalker_persona
+            .map_or(0u16, |sp| state.card(sp).power_mask()),
+        ArchetypeState::OtherYou(oy) => oy
+            .mentor_persona
+            .map_or(0u16, |mp| state.card(mp).power_mask()),
+        ArchetypeState::DevilsArithmetic(_)
+        | ArchetypeState::NoHonor(_)
+        | ArchetypeState::Ferryman(_)
+        | ArchetypeState::Ouroboros(_) => 0,
+    }
+}
+
+/// Evaluates `Patron`/`Rival` standing at `pawn_coord` along `edge`:
+/// returns `(weighted_ray_pts, ray_len, min_exp_to_ray_dist, fwd_is_stall)`.
+fn evaluate_pawn_sightline_at(
+    state: &SoloState,
+    actor: SoloActor,
+    pawn_coord: HexCoord,
+    edge: u8,
+    pos_mask: u16,
+) -> (u8, u8, i16, bool) {
+    let exp_c = state.explorer.pos.coord;
+    let (ray, _) = sightline_ray(&state.board, pawn_coord, edge);
+    let ray_len = ray.len() as u8;
+    let mut best_pts = 0u8;
+    let mut min_d = 6i16;
+    match (&state.config.archetype, &state.mode) {
+        (
+            SoloArchetypeConfig::PatronTour {
+                scoring,
+                taste_bonus_pts,
+                ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) if actor == SoloActor::Patron => {
+            let patron_mask = state
+                .board
+                .get(&pawn_coord)
+                .map_or(0u16, |p| state.card(p.card_id).power_mask());
+            let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+            for (ri, &rc) in ray.as_slice().iter().enumerate() {
+                let dist = (ri + 1) as u8;
+                let Some(placed) = state.board.get(&rc) else {
+                    continue;
+                };
+                let cm = state.card(placed.card_id).power_mask();
+                if (cm & pos_mask) == 0 {
+                    continue;
+                }
+                min_d = min_d.min(hex_distance(exp_c, rc));
+                for &cid in pt.commissions.iter().flatten() {
+                    let c_m = state.card(cid).power_mask();
+                    if (cm & c_m) == 0 {
+                        continue;
+                    }
+                    let is_dual = *scoring == PatronScoring::DualLens
+                        && (patron_mask & c_m) != 0
+                        && ((cm | patron_mask) & c_m) == c_m;
+                    let base = if is_dual {
+                        3u8
+                    } else if dist >= 2 {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    let is_taste = taste_mask != 0 && (c_m & taste_mask) != 0;
+                    best_pts = best_pts.max(base + if is_taste { *taste_bonus_pts } else { 0 });
+                }
+            }
+            (best_pts.min(5), ray_len, min_d, false)
+        }
+        (_, ArchetypeState::UsurpersWake(_)) if actor == SoloActor::Rival => {
+            let mut hits = 0u8;
+            for &rc in ray.as_slice() {
+                if let Some(p) = state.board.get(&rc)
+                    && (state.card(p.card_id).power_mask() & pos_mask) != 0
+                {
+                    hits = hits.saturating_add(1);
+                    min_d = min_d.min(hex_distance(exp_c, rc));
+                }
+            }
+            let fwd = neighbor_coord(pawn_coord, edge);
+            let fwd_stall = !state.board.contains_key(&fwd)
+                || fwd == exp_c
+                || state
+                    .board
+                    .get(&fwd)
+                    .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) == 0);
+            (hits.min(3), ray_len, min_d, fwd_stall)
+        }
+        _ => (0, ray_len, min_d, false),
+    }
+}
+
+/// Zero-alloc bounded `max_depth`-step path lookahead using `step_explorer_with_overlay2` with
+/// optional coordinate footprint tracking so untouched overlays skip DFS bit-identically!
 #[allow(clippy::too_many_arguments)]
-fn compute_5step_outlook_tracked(
+fn compute_nstep_outlook_tracked(
     state: &SoloState,
     actor: SoloActor,
     start: ExplorerState,
+    max_depth: u8,
     overlay: BoardOverlay2,
     pos_mask: u16,
     poison_mask: u16,
@@ -1439,10 +1770,64 @@ fn compute_5step_outlook_tracked(
             _ => {}
         }
     }
+    let exp_c = state.explorer.pos.coord;
+    let is_commanded_npc = matches!(
+        actor,
+        SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron
+    );
     let mut out = LookaheadOutlook {
         min_nav_dist: nav_target.map_or(0, |t| hex_distance(start.pos.coord, t)),
+        min_pawn_ray_exp_dist: 6,
+        max_dist_from_explorer: hex_distance(start.pos.coord, exp_c),
         ..LookaheadOutlook::default()
     };
+    let record_terminal = |coord: HexCoord, out: &mut LookaheadOutlook| {
+        if is_commanded_npc {
+            out.max_dist_from_explorer =
+                out.max_dist_from_explorer.max(hex_distance(coord, exp_c));
+            if coord == exp_c {
+                out.hits_explorer = true;
+            }
+            match (&state.mode, actor) {
+                (ArchetypeState::PatronTour(pt), SoloActor::Patron) => {
+                    let (pts, rlen, md, _) =
+                        evaluate_pawn_sightline_at(state, actor, coord, pt.patron_edge, pos_mask);
+                    out.best_pawn_sight_pts = out.best_pawn_sight_pts.max(pts);
+                    out.best_pawn_ray_len = out.best_pawn_ray_len.max(rlen);
+                    out.min_pawn_ray_exp_dist = out.min_pawn_ray_exp_dist.min(md);
+                }
+                (ArchetypeState::UsurpersWake(uw), SoloActor::Rival) => {
+                    let (hits, rlen, md, stall) =
+                        evaluate_pawn_sightline_at(state, actor, coord, uw.rival_edge, pos_mask);
+                    out.best_pawn_sight_pts = out.best_pawn_sight_pts.max(hits);
+                    out.best_pawn_ray_len = out.best_pawn_ray_len.max(rlen);
+                    out.min_pawn_ray_exp_dist = out.min_pawn_ray_exp_dist.min(md);
+                    if is_on_sightline(&state.board, coord, uw.rival_edge, exp_c).is_none() {
+                        out.can_end_safe = true;
+                    }
+                    if stall {
+                        out.can_stall_rival_fwd = true;
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            if coord_is_end_of_move_safe(state, actor, coord) {
+                out.can_end_safe = true;
+            }
+            if let ArchetypeState::OtherYou(oy) = &state.mode {
+                let other = if matches!(actor, SoloActor::Partner) {
+                    exp_c
+                } else {
+                    oy.partner.pos.coord
+                };
+                if (2..=3).contains(&hex_distance(coord, other)) {
+                    out.lands_harmonic_orbit = true;
+                }
+            }
+        }
+    };
+
     let mut stack = [(start, 0u8, 0u8, 0u8); 24];
     stack[0] = (start, 0, 0, 0);
     let mut sp = 1usize;
@@ -1455,7 +1840,8 @@ fn compute_5step_outlook_tracked(
         out.max_safe_steps = out.max_safe_steps.max(depth);
         out.score_hits = out.score_hits.max(hits);
         out.poison_hits = out.poison_hits.max(pois);
-        if depth >= 5 {
+        if depth >= max_depth {
+            record_terminal(exp.pos.coord, &mut out);
             continue;
         }
         if let Some(fp) = footprint.as_deref_mut() {
@@ -1466,12 +1852,21 @@ fn compute_5step_outlook_tracked(
             }
         }
         match step_explorer_with_overlay2(&state.board, &state.cards, exp, playmat, overlay, None) {
-            StepOutcome::DeadEnd => out.hits_dead_end = true,
-            StepOutcome::Void => out.hits_void = true,
+            StepOutcome::DeadEnd => {
+                out.hits_dead_end = true;
+                record_terminal(exp.pos.coord, &mut out);
+            }
+            StepOutcome::Void => {
+                out.hits_void = true;
+                record_terminal(exp.pos.coord, &mut out);
+            }
             StepOutcome::Move {
                 next,
                 entered_coord,
             } => {
+                if is_commanded_npc && entered_coord == Some(exp_c) {
+                    out.hits_explorer = true;
+                }
                 let (nh, np) = score_entered_coord(
                     state,
                     actor,
@@ -1491,6 +1886,9 @@ fn compute_5step_outlook_tracked(
             }
             StepOutcome::Choice { options } => {
                 for opt in options {
+                    if is_commanded_npc && opt.entered_coord == Some(exp_c) {
+                        out.hits_explorer = true;
+                    }
                     let (nh, np) = score_entered_coord(
                         state,
                         actor,
@@ -1517,6 +1915,187 @@ fn compute_5step_outlook_tracked(
         }
     }
     out
+}
+
+/// Zero-alloc bounded 5-step path lookahead wrapper (used by state & overlay encoders).
+#[allow(clippy::too_many_arguments)]
+fn compute_5step_outlook_tracked(
+    state: &SoloState,
+    actor: SoloActor,
+    start: ExplorerState,
+    overlay: BoardOverlay2,
+    pos_mask: u16,
+    poison_mask: u16,
+    anchors: &[HexCoord],
+    nav_target: Option<HexCoord>,
+    footprint: Option<&mut HexFootprint>,
+) -> LookaheadOutlook {
+    compute_nstep_outlook_tracked(
+        state,
+        actor,
+        start,
+        5,
+        overlay,
+        pos_mask,
+        poison_mask,
+        anchors,
+        nav_target,
+        footprint,
+    )
+}
+
+/// Fast zero-clone fork-branch scorer shared by `greedy_action_score` and `fast_rollout` (`[HIGH-5]`),
+/// replacing 100%-tied `s0 == s1` 1-step fork evaluation!
+pub(crate) fn quick_step_branch_score(state: &SoloState, branch: Option<Portal>) -> f32 {
+    let SoloPhase::Move {
+        actor,
+        steps_remaining,
+        start_coord,
+        entered_other_hex_this_move,
+        ..
+    } = state.phase
+    else {
+        return 0.0;
+    };
+    let step_exp = get_actor_explorer(state, actor);
+    let playmat = state.config.common.board.playmat_spec();
+    let next_exp = match step_explorer_with_overlay2(
+        &state.board,
+        &state.cards,
+        step_exp,
+        playmat,
+        BoardOverlay2::None,
+        None,
+    ) {
+        StepOutcome::Choice { options } => {
+            if branch == Some(options[1].branch) {
+                options[1].next
+            } else {
+                options[0].next
+            }
+        }
+        StepOutcome::Move { next, .. } => next,
+        StepOutcome::DeadEnd => return -0.35,
+        StepOutcome::Void => {
+            let wants_void = matches!(
+                (&state.config.archetype, &state.mode),
+                (
+                    SoloArchetypeConfig::NoHonorAmongThieves {
+                        extraction_zone: ExtractionZone::VoidLeap,
+                        ..
+                    },
+                    ArchetypeState::NoHonor(nh),
+                ) if nh.haul.len() >= 3 || nh.delve >= 3
+            );
+            return if wants_void { 0.25 } else { -0.25 };
+        }
+    };
+    let (pos_mask, poison_mask, sec_mask) = observable_target_masks(state);
+    let (actor_pos, actor_poison) = match actor {
+        SoloActor::Primary => (pos_mask, poison_mask),
+        SoloActor::Partner => (sec_mask, 0),
+        SoloActor::Patron | SoloActor::Rival => (pos_mask, 0),
+        SoloActor::Hunter(_) => (0, 0),
+    };
+    let anchors = objective_anchors(state);
+    let nav_target = if let ArchetypeState::OtherYou(oy) = &state.mode {
+        match actor {
+            SoloActor::Primary => Some(oy.partner.pos.coord),
+            SoloActor::Partner => Some(state.explorer.pos.coord),
+            SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => primary_nav_target(state),
+        }
+    } else {
+        primary_nav_target(state)
+    };
+    let rem = steps_remaining.saturating_sub(1);
+    let o = compute_nstep_outlook_tracked(
+        state,
+        actor,
+        next_exp,
+        rem,
+        BoardOverlay2::None,
+        actor_pos,
+        actor_poison,
+        &anchors,
+        nav_target,
+        None,
+    );
+    match actor {
+        SoloActor::Hunter(_) => {
+            let mut s = f32::from(o.max_dist_from_explorer) * 0.14;
+            if o.hits_explorer {
+                s -= 0.45;
+            }
+            if !o.hits_dead_end && !o.hits_void {
+                s += 0.04;
+            }
+            s
+        }
+        SoloActor::Patron => {
+            let mut s = f32::from(o.best_pawn_sight_pts) * 0.14
+                + f32::from(o.best_pawn_ray_len) * 0.03
+                - f32::from(o.min_pawn_ray_exp_dist) * 0.025;
+            if o.hits_explorer {
+                s -= 0.12;
+            }
+            s
+        }
+        SoloActor::Rival => {
+            let mut s = 0.0f32;
+            if !state.turn_moved {
+                s += f32::from(o.best_pawn_sight_pts) * 0.10;
+            }
+            if o.can_end_safe {
+                s += 0.16;
+            }
+            if o.can_stall_rival_fwd {
+                s += 0.10;
+            }
+            if o.hits_explorer {
+                s -= 0.25;
+            }
+            s
+        }
+        SoloActor::Primary | SoloActor::Partner => {
+            let mut s = f32::from(o.score_hits) * 0.28 - f32::from(o.poison_hits) * 0.35;
+            let exited = entered_other_hex_this_move
+                || o.leaves_start
+                || next_exp.pos.coord != start_coord;
+            if exited {
+                let idle = if matches!(actor, SoloActor::Partner) {
+                    state.partner_idle_turns
+                } else {
+                    state.primary_idle_turns
+                };
+                s += if state.config.common.restless_labyrinth && idle >= 1 {
+                    0.32
+                } else {
+                    0.12
+                };
+            } else if state.config.common.restless_labyrinth {
+                s -= 0.22;
+            }
+            if o.can_end_safe {
+                s += 0.18;
+            } else {
+                s -= 0.24;
+            }
+            if o.lands_harmonic_orbit {
+                s += 0.10;
+            }
+            if o.hits_dead_end {
+                s -= 0.06;
+            }
+            if o.hits_void {
+                s -= 0.04;
+            }
+            s += f32::from(o.max_safe_steps) * 0.025;
+            if let Some(t) = nav_target {
+                s += f32::from(hex_distance(step_exp.pos.coord, t) - o.min_nav_dist) * 0.06;
+            }
+            s
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1967,20 +2546,86 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         out[189] = f32::from(matches!(kind, MoveKind::CursedMarch));
     }
 
-    // [208..348] (7 × 20 = 140 dims): local 7-hex neighborhood centered on active lead actor
-    // (centers on Twin B on even turns in `TheOtherYou` so spatial features stay symmetric!).
+    // [192..208] (`solo-v7` `[CRITICAL-3]`): explicit On-Maze Rival / Patron / Shadow / Orbit spatial scalars!
+    match (&state.config.archetype, &state.mode) {
+        (_, ArchetypeState::UsurpersWake(uw)) if uw.rival_pawn.is_some() => {
+            if let Some(rp) = uw.rival_pawn {
+                let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                let in_spot = is_on_sightline(
+                    &state.board,
+                    rp.pos.coord,
+                    uw.rival_edge,
+                    state.explorer.pos.coord,
+                )
+                .is_some();
+                let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                let open_mask = uw
+                    .slots
+                    .iter()
+                    .flatten()
+                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+                out[192] = f32::from(rp.pos.coord.q) / 6.0;
+                out[193] = f32::from(rp.pos.coord.r) / 6.0;
+                out[194] = f32::from(in_spot);
+                out[195] = ray.len() as f32 / 6.0;
+                out[196] = f32::from(!state.board.contains_key(&fwd) || fwd == state.explorer.pos.coord);
+                out[197] = f32::from(
+                    state
+                        .board
+                        .get(&fwd)
+                        .is_some_and(|p| (state.card(p.card_id).power_mask() & open_mask) != 0),
+                );
+                out[198] = f32::from(uw.rival_edge_locked_this_turn);
+                out[199] = f32::from(uw.rival_command_moved_this_turn);
+            }
+        }
+        (_, ArchetypeState::PatronTour(pt)) => {
+            if let Some((nray, _)) =
+                predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
+            {
+                out[192] = nray.len() as f32 / 6.0;
+            }
+            let taste_m = causal_persona_target_mask(state);
+            let taste_slots = pt
+                .commissions
+                .iter()
+                .flatten()
+                .filter(|&&cid| (state.card(cid).power_mask() & taste_m) != 0)
+                .count();
+            out[193] = taste_slots as f32 / 3.0;
+        }
+        (_, ArchetypeState::ShadowHunt(sh)) => {
+            let in_gaze = sh.hunters.iter().any(|h| {
+                !h.stunned
+                    && is_on_sightline(
+                        &state.board,
+                        h.pos.pos.coord,
+                        h.gaze_edge,
+                        state.explorer.pos.coord,
+                    )
+                    .is_some()
+            });
+            out[192] = f32::from(in_gaze);
+            out[193] = f32::from(sh.dared_this_turn);
+        }
+        (_, ArchetypeState::OtherYou(oy)) => {
+            let d = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
+            out[192] = f32::from((2..=3).contains(&d));
+            out[193] = f32::from(oy.mentor_triggered_this_turn);
+        }
+        _ => {}
+    }
+
+    // [208..348] (7 × 20 = 140 dims): local 7-hex neighborhood centered on the actively moving
+    // actor (including `COMMAND`ed `Patron`/`Rival`/`Hunter`, `[CRITICAL-3]`!).
     let active_actor = match state.phase {
-        SoloPhase::Move {
-            actor: a @ (SoloActor::Primary | SoloActor::Partner),
-            ..
-        } => a,
+        SoloPhase::Move { actor, .. } => actor,
         SoloPhase::SetupAssignTributes
         | SoloPhase::ChooseLead
         | SoloPhase::ChooseTurnOrder
         | SoloPhase::PlayCard { .. }
         | SoloPhase::ChoosePower { .. }
         | SoloPhase::ResolvePower { .. }
-        | SoloPhase::Move { .. }
         | SoloPhase::ChooseSwapGoal { .. }
         | SoloPhase::ChooseLuckDiscard { .. }
         | SoloPhase::ChooseOuroborosRewardRotate
@@ -2059,26 +2704,33 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         let cm = card.power_mask();
         out[base + 13] = f32::from((cm & active_pos_mask) != 0);
         out[base + 14] = f32::from((cm & active_poison_mask) != 0);
-        out[base + 15] = match &state.mode {
-            ArchetypeState::OtherYou(oy) => {
-                let other_c = if matches!(active_actor, SoloActor::Partner) {
-                    state.explorer.pos.coord
-                } else {
-                    oy.partner.pos.coord
-                };
-                f32::from(other_c == coord)
+        out[base + 15] = if matches!(
+            active_actor,
+            SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron
+        ) {
+            f32::from(state.explorer.pos.coord == coord)
+        } else {
+            match &state.mode {
+                ArchetypeState::OtherYou(oy) => {
+                    let other_c = if matches!(active_actor, SoloActor::Partner) {
+                        state.explorer.pos.coord
+                    } else {
+                        oy.partner.pos.coord
+                    };
+                    f32::from(other_c == coord)
+                }
+                ArchetypeState::ShadowHunt(sh) => {
+                    f32::from(sh.hunters.iter().any(|h| h.pos.pos.coord == coord))
+                }
+                ArchetypeState::UsurpersWake(uw) => {
+                    f32::from(uw.rival_pawn.is_some_and(|rp| rp.pos.coord == coord))
+                }
+                ArchetypeState::PatronTour(pt) => f32::from(pt.patron.pos.coord == coord),
+                ArchetypeState::DevilsArithmetic(_)
+                | ArchetypeState::NoHonor(_)
+                | ArchetypeState::Ferryman(_)
+                | ArchetypeState::Ouroboros(_) => 0.0,
             }
-            ArchetypeState::ShadowHunt(sh) => {
-                f32::from(sh.hunters.iter().any(|h| h.pos.pos.coord == coord))
-            }
-            ArchetypeState::UsurpersWake(uw) => {
-                f32::from(uw.rival_pawn.is_some_and(|rp| rp.pos.coord == coord))
-            }
-            ArchetypeState::PatronTour(pt) => f32::from(pt.patron.pos.coord == coord),
-            ArchetypeState::DevilsArithmetic(_)
-            | ArchetypeState::NoHonor(_)
-            | ArchetypeState::Ferryman(_)
-            | ArchetypeState::Ouroboros(_) => 0.0,
         };
         out[base + 16] = f32::from(anchors.contains(&coord) && coord != center);
         out[base + 17] = f32::from(state.has_actor_scored_coord_this_turn(active_actor, coord));
@@ -2513,6 +3165,46 @@ fn encode_solo_action_features_with_ctx(
             out[1] = 1.0;
             out[32] = if primary { 1.0 } else { -1.0 };
             out[33] = 1.0;
+            if let (
+                SoloArchetypeConfig::TheOtherYou {
+                    goal_entries_to_bank,
+                    ..
+                },
+                ArchetypeState::OtherYou(oy),
+            ) = (&state.config.archetype, &state.mode)
+            {
+                let pa = oy.banked_a.len() * (*goal_entries_to_bank as usize) + usize::from(oy.hits_a);
+                let pb = oy.banked_b.len() * (*goal_entries_to_bank as usize) + usize::from(oy.hits_b);
+                let chosen_lag = if primary {
+                    pb as i32 - pa as i32
+                } else {
+                    pa as i32 - pb as i32
+                };
+                out[80] = (chosen_lag as f32 / 4.0).clamp(-1.0, 1.0);
+                out[81] = f32::from(if primary {
+                    state.primary_idle_turns
+                } else {
+                    state.partner_idle_turns
+                }) / 2.0;
+                out[82] = f32::from(if primary { !oy.spent_a } else { !oy.spent_b });
+                let (chosen_actor, chosen_exp, chosen_mask, other_c) = if primary {
+                    (SoloActor::Primary, state.explorer, pos_mask, oy.partner.pos.coord)
+                } else {
+                    (SoloActor::Partner, oy.partner, sec_mask, state.explorer.pos.coord)
+                };
+                let o = compute_5step_outlook_tracked(
+                    state,
+                    chosen_actor,
+                    chosen_exp,
+                    BoardOverlay2::None,
+                    chosen_mask,
+                    0,
+                    anchors,
+                    Some(other_c),
+                    None,
+                );
+                write_outlook_slice(&mut out[96..104], o);
+            }
         }
         SoloAction::ChooseTurnOrder { play_first } => {
             out[1] = 1.0;
@@ -2527,82 +3219,242 @@ fn encode_solo_action_features_with_ctx(
             out[32] = f32::from(coord.q) / 6.0;
             out[33] = f32::from(coord.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
-            let cm = state.card(card_id).power_mask();
-            for p in state.card(card_id).powers {
+            let card = state.card(card_id);
+            let cm = card.power_mask();
+            for p in card.powers {
                 out[48 + p.index()] = 1.0;
             }
             write_placement_action_geometry(&mut out, state, card_id, coord, rotation, nav_target);
+            let cand_ov = BoardOverlay2::single_placed(coord, card_id, rotation);
+            let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rotation);
+            let playmat = state.config.common.board.playmat_spec();
+            let lead_c = ctx.lead_exp.pos.coord;
+
+            // `[CRITICAL-3]` PlayCard out[80..87]: exact entry points, Explorer & corridor alignment,
+            // direct lead-portal escape, self-exposure / Rival-feed hazard, live CC / Sanctuary!
+            let entry_pts = exact_entry_points_at(state, cm, coord, cand_ov, pos_mask, sec_mask);
+            out[80] = f32::from(entry_pts) / 5.0;
+            let cur_d_lead = hex_distance(coord, lead_c);
+            let opens_toward_lead = ALL_EDGES.iter().any(|&e| {
+                (wmask & (1u8 << e)) != 0
+                    && hex_distance(neighbor_coord(coord, e), lead_c) < cur_d_lead
+            });
+            out[81] = f32::from(opens_toward_lead);
+            let corridor_cont = match &state.mode {
+                ArchetypeState::PatronTour(pt) => (wmask & (1u8 << (pt.patron_edge % 6))) != 0,
+                ArchetypeState::UsurpersWake(uw) if uw.rival_pawn.is_some() => {
+                    (wmask & (1u8 << (uw.rival_edge % 6))) != 0
+                }
+                ArchetypeState::OtherYou(_)
+                | ArchetypeState::ShadowHunt(_)
+                | ArchetypeState::DevilsArithmetic(_)
+                | ArchetypeState::NoHonor(_)
+                | ArchetypeState::UsurpersWake(_)
+                | ArchetypeState::Ferryman(_)
+                | ArchetypeState::Ouroboros(_) => nav_target.is_some_and(|nt| {
+                    let cur_dn = hex_distance(coord, nt);
+                    ALL_EDGES.iter().any(|&e| {
+                        (wmask & (1u8 << e)) != 0
+                            && hex_distance(neighbor_coord(coord, e), nt) < cur_dn
+                    })
+                }),
+            };
+            out[82] = f32::from(corridor_cont);
+            let mut direct_lead_escape = 0.0f32;
+            for we in ALL_EDGES {
+                if (wmask & (1u8 << we)) == 0 {
+                    continue;
+                }
+                let (nc, te) = resolve_outer_neighbor(coord, we, playmat);
+                if nc == lead_c
+                    && let Some(lp) = state.board.get(&lead_c)
+                    && labyrinth_rules::graph::get_world_tile_type(lp, &state.cards, te)
+                        .has_outer_portal()
+                {
+                    if ctx.lead_exp.pos.portal == Portal::Outer
+                        && ctx.lead_exp.facing == Facing::Out
+                        && ctx.lead_exp.pos.world_edge == te
+                    {
+                        direct_lead_escape = 1.0;
+                        break;
+                    }
+                    direct_lead_escape = direct_lead_escape.max(0.5);
+                }
+            }
+            out[83] = direct_lead_escape;
+            let mut exposure_haz = 0.0f32;
+            match (&state.config.archetype, &state.mode) {
+                (
+                    SoloArchetypeConfig::ShadowHunt {
+                        predator_mode: ShadowPredatorMode::TheGaze,
+                        ..
+                    },
+                    ArchetypeState::ShadowHunt(sh),
+                ) if state.turn_moved && !state.is_sanctuary_active() => {
+                    for h in &sh.hunters {
+                        if !h.stunned
+                            && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, state.explorer.pos.coord)
+                                .is_none()
+                            && is_on_sightline_with_overlay(
+                                &state.board,
+                                h.pos.pos.coord,
+                                h.gaze_edge,
+                                state.explorer.pos.coord,
+                                cand_ov,
+                            )
+                            .is_some()
+                        {
+                            exposure_haz = -1.0;
+                            break;
+                        }
+                    }
+                }
+                (
+                    SoloArchetypeConfig::UsurpersWake {
+                        auditor_spotlight, ..
+                    },
+                    ArchetypeState::UsurpersWake(uw),
+                ) if uw.rival_pawn.is_some() => {
+                    if let Some(rp) = uw.rival_pawn {
+                        let exp_c = state.explorer.pos.coord;
+                        let bridges_spot_catch = *auditor_spotlight
+                            && state.turn_moved
+                            && !state.is_sanctuary_active()
+                            && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c)
+                                .is_none()
+                            && is_on_sightline_with_overlay(
+                                &state.board,
+                                rp.pos.coord,
+                                uw.rival_edge,
+                                exp_c,
+                                cand_ov,
+                            )
+                            .is_some();
+                        let feeds_rival_fwd = neighbor_coord(rp.pos.coord, uw.rival_edge) == coord
+                            && (cm & pos_mask) != 0;
+                        if bridges_spot_catch || feeds_rival_fwd {
+                            exposure_haz = -1.0;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            out[84] = exposure_haz;
+            out[85] = f32::from(
+                card.powers
+                    .iter()
+                    .any(|&p| matches!(p, Power::Charm | Power::Command) && is_power_live(state, p)),
+            );
+            out[86] = f32::from(
+                card.powers
+                    .iter()
+                    .any(|&p| state.is_sanctuary_power(p) && is_power_live(state, p)),
+            );
+
             out[88] = f32::from((cm & pos_mask) != 0);
             out[89] = f32::from((cm & poison_mask) != 0);
             out[90] = f32::from(hex_distance(coord, state.explorer.pos.coord)) / 6.0;
-            // Audit Loop 4 [Low 3] + Wave-3: unconditionally expose `sec_mask` (Persona/Twin B) in out[91],
-            // secondary pawn distance in out[92], explicit Persona live match in out[93], Sightline ray in out[94]!
             out[91] = f32::from((cm & sec_mask) != 0);
+            let causal_pm = causal_persona_target_mask(state);
             match &state.mode {
                 ArchetypeState::OtherYou(oy) => {
                     out[92] = f32::from(hex_distance(coord, oy.partner.pos.coord)) / 6.0;
-                    if let Some(mp) = oy.mentor_persona {
-                        out[93] = f32::from((cm & state.card(mp).power_mask()) != 0);
-                    }
+                    out[93] = f32::from(
+                        card.powers
+                            .iter()
+                            .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                    );
                 }
                 ArchetypeState::ShadowHunt(sh) => {
                     if let Some(h0) = sh.hunters.first() {
                         out[92] = f32::from(hex_distance(coord, h0.pos.pos.coord)) / 6.0;
                     }
-                    if let Some(sp) = sh.stalker_persona {
-                        out[93] = f32::from((cm & state.card(sp).power_mask()) != 0);
-                    }
+                    out[93] = f32::from(
+                        card.powers
+                            .iter()
+                            .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                    );
                 }
                 ArchetypeState::PatronTour(pt) => {
                     out[92] = f32::from(hex_distance(coord, pt.patron.pos.coord)) / 6.0;
-                    if let Some(tp) = pt.taste_persona {
-                        out[93] = f32::from((cm & state.card(tp).power_mask()) != 0);
-                    }
+                    // `[CRITICAL-3]` Causal Taste-Commission union (not raw taste_persona!).
+                    out[93] = f32::from((cm & causal_pm) != 0);
                     let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
                     out[94] = f32::from(ray.contains(&coord) || ext == Some(coord));
+                    if let Some((nray, next_ext)) =
+                        predict_next_sightline_ray_with_overlay(state, cand_ov)
+                    {
+                        out[95] = f32::from(nray.contains(&coord) || next_ext == Some(coord));
+                    }
                 }
                 ArchetypeState::UsurpersWake(uw) => {
                     if let Some(rp) = uw.rival_pawn {
                         out[92] = f32::from(hex_distance(coord, rp.pos.coord)) / 6.0;
                         let (ray, ext) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
                         out[94] = f32::from(ray.contains(&coord) || ext == Some(coord));
+                        if let Some((nray, next_ext)) =
+                            predict_next_sightline_ray_with_overlay(state, cand_ov)
+                        {
+                            out[95] = f32::from(nray.contains(&coord) || next_ext == Some(coord));
+                        }
                     }
-                    if let Some(up) = uw.usurper_persona {
-                        out[93] = f32::from((cm & state.card(up).power_mask()) != 0);
-                    }
+                    // `[CRITICAL-3]` Causal Obsessed-Contract union (not raw usurper_persona!).
+                    out[93] = f32::from((cm & causal_pm) != 0);
                 }
                 ArchetypeState::DevilsArithmetic(_)
                 | ArchetypeState::NoHonor(_)
                 | ArchetypeState::Ferryman(_)
                 | ArchetypeState::Ouroboros(_) => {}
             }
-            overlay = Some(BoardOverlay2::single_placed(coord, card_id, rotation));
+            overlay = Some(cand_ov);
         }
         SoloAction::PassSealedPlacement => out[3] = 1.0,
         SoloAction::ChoosePower { power } => {
             out[4] = 1.0;
             out[48 + power.index()] = 1.0;
+            write_power_choice_cross_terms(&mut out, state, ctx, power);
         }
         SoloAction::DeclinePower => out[5] = 1.0,
         SoloAction::PowerFizzle => out[6] = 1.0,
         SoloAction::StepMove { branch } => {
             out[7] = 1.0;
             out[32] = branch.map_or(0.0, |b| b as u8 as f32 + 1.0) / 3.0;
-            let (move_actor, step_exp, actor_pos, actor_poison) = if let SoloPhase::Move {
-                actor,
-                ..
-            } = state.phase
-            {
-                let exp = get_actor_explorer(state, actor);
-                let (pm, zm) = match actor {
-                    SoloActor::Primary => (pos_mask, poison_mask),
-                    SoloActor::Partner => (sec_mask, 0),
-                    SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => (0, 0),
+            let (move_actor, step_exp, actor_pos, actor_poison, rem_steps, start_coord, entered_other) =
+                if let SoloPhase::Move {
+                    actor,
+                    steps_remaining,
+                    start_coord,
+                    entered_other_hex_this_move,
+                    ..
+                } = state.phase
+                {
+                    let exp = get_actor_explorer(state, actor);
+                    let (pm, zm) = match actor {
+                        SoloActor::Primary => (pos_mask, poison_mask),
+                        SoloActor::Partner => (sec_mask, 0),
+                        SoloActor::Patron | SoloActor::Rival => (pos_mask, 0),
+                        SoloActor::Hunter(_) => (0, 0),
+                    };
+                    (
+                        actor,
+                        exp,
+                        pm,
+                        zm,
+                        steps_remaining.saturating_sub(1),
+                        start_coord,
+                        entered_other_hex_this_move,
+                    )
+                } else {
+                    (
+                        SoloActor::Primary,
+                        state.explorer,
+                        pos_mask,
+                        poison_mask,
+                        4,
+                        state.explorer.pos.coord,
+                        false,
+                    )
                 };
-                (actor, exp, pm, zm)
-            } else {
-                (SoloActor::Primary, state.explorer, pos_mask, poison_mask)
-            };
             out[33] = encode_actor_scalar(move_actor);
             let playmat = state.config.common.board.playmat_spec();
             match step_explorer_with_overlay2(
@@ -2638,12 +3490,6 @@ fn encode_solo_action_features_with_ctx(
                     } else {
                         options[0]
                     };
-                    if matches!(move_actor, SoloActor::Hunter(_)) {
-                        out[85] = f32::from(hex_distance(
-                            opt.next.pos.coord,
-                            state.explorer.pos.coord,
-                        )) / 6.0;
-                    }
                     let move_nav = if let ArchetypeState::OtherYou(oy) = &state.mode {
                         match move_actor {
                             SoloActor::Primary => Some(oy.partner.pos.coord),
@@ -2655,10 +3501,13 @@ fn encode_solo_action_features_with_ctx(
                     } else {
                         nav_target
                     };
-                    let after_step = compute_5step_outlook_tracked(
+                    // `[CRITICAL-3]` Exact `rem_steps` bounded lookahead (fixes Step 3/4 Restless
+                    // blindness + `Patron`/`Rival`/`Hunter` `COMMAND` branch differentiation!).
+                    let after_step = compute_nstep_outlook_tracked(
                         state,
                         move_actor,
                         opt.next,
+                        rem_steps,
                         BoardOverlay2::None,
                         actor_pos,
                         actor_poison,
@@ -2671,6 +3520,41 @@ fn encode_solo_action_features_with_ctx(
                         f32::from(hex_distance(step_exp.pos.coord, t) - after_step.min_nav_dist)
                             / 4.0
                     });
+                    match move_actor {
+                        SoloActor::Patron => {
+                            out[83] = f32::from(after_step.best_pawn_sight_pts) / 5.0;
+                            out[84] = f32::from(after_step.best_pawn_ray_len) / 6.0;
+                            out[85] = f32::from(after_step.min_pawn_ray_exp_dist) / 6.0;
+                        }
+                        SoloActor::Rival => {
+                            out[83] = if state.turn_moved {
+                                0.0
+                            } else {
+                                f32::from(after_step.best_pawn_sight_pts) / 3.0
+                            };
+                            out[84] = f32::from(after_step.can_end_safe);
+                            out[85] = f32::from(after_step.can_stall_rival_fwd);
+                        }
+                        SoloActor::Hunter(_) => {
+                            out[84] = if after_step.hits_explorer { -1.0 } else { 0.0 };
+                            out[85] = f32::from(after_step.max_dist_from_explorer) / 6.0;
+                        }
+                        SoloActor::Primary | SoloActor::Partner => {
+                            let exited = entered_other
+                                || after_step.leaves_start
+                                || opt.next.pos.coord != start_coord;
+                            if state.config.common.restless_labyrinth && !exited {
+                                let idle = if matches!(move_actor, SoloActor::Partner) {
+                                    state.partner_idle_turns
+                                } else {
+                                    state.primary_idle_turns
+                                };
+                                out[86] = if idle >= 1 { 1.0 } else { 0.5 };
+                            }
+                            out[87] = f32::from(!after_step.can_end_safe);
+                            out[88] = f32::from(after_step.lands_harmonic_orbit);
+                        }
+                    }
                 }
             }
         }
@@ -2689,9 +3573,15 @@ fn encode_solo_action_features_with_ctx(
         }
         SoloAction::DiscardLuckCard { card_id } => {
             out[10] = 1.0;
+            let cm = state.card(card_id).power_mask();
             for p in state.card(card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            let causal_pm = causal_persona_target_mask(state);
+            out[80] = f32::from((cm & pos_mask) != 0);
+            out[81] = f32::from((cm & poison_mask) != 0);
+            out[82] = f32::from((cm & (sec_mask | causal_pm)) != 0);
+            out[83] = card_outer_portal_mask(&state.cards, card_id).count_ones() as f32 / 6.0;
         }
         SoloAction::ChooseCasingTheft { keep_index } => {
             out[11] = 1.0;
@@ -2748,43 +3638,117 @@ fn encode_solo_action_features_with_ctx(
             out[16] = 1.0;
             out[32] = f32::from(hunter_idx);
             out[33] = f32::from(edge) / 5.0;
+            let exp_c = state.explorer.pos.coord;
             match &state.mode {
                 ArchetypeState::ShadowHunt(sh) => {
                     if let Some(h) = sh.hunters.get(hunter_idx as usize) {
-                        let cur_d = hex_distance(h.pos.pos.coord, state.explorer.pos.coord);
-                        let next_d = hex_distance(
-                            neighbor_coord(h.pos.pos.coord, edge),
-                            state.explorer.pos.coord,
-                        );
+                        let hc = h.pos.pos.coord;
+                        let fwd = neighbor_coord(hc, edge);
+                        let cur_d = hex_distance(hc, exp_c);
+                        let next_d = hex_distance(fwd, exp_c);
                         out[80] = f32::from(next_d - cur_d) / 2.0;
+                        let (ray, _) = sightline_ray(&state.board, hc, edge);
+                        out[81] = f32::from(is_on_sightline(&state.board, hc, edge, exp_c).is_some());
+                        let goal_hits = ray
+                            .as_slice()
+                            .iter()
+                            .filter(|&&c| {
+                                state
+                                    .board
+                                    .get(&c)
+                                    .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0)
+                            })
+                            .count();
+                        out[82] = (goal_hits as f32 / 3.0).clamp(0.0, 1.0);
+                        out[83] = f32::from(!state.board.contains_key(&fwd));
                     }
                 }
                 ArchetypeState::PatronTour(pt) => {
-                    let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
-                    let hits = ray
-                        .as_slice()
-                        .iter()
-                        .filter(|&&c| {
-                            state
-                                .board
-                                .get(&c)
-                                .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0)
-                        })
-                        .count();
+                    let pc = pt.patron.pos.coord;
+                    let (ray, _) = sightline_ray(&state.board, pc, edge);
+                    let mut hits = 0usize;
+                    let mut best_near_pts = 0u8;
+                    let mut total_pts = 0u8;
+                    let patron_mask = state
+                        .board
+                        .get(&pc)
+                        .map_or(0u16, |p| state.card(p.card_id).power_mask());
+                    let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+                    let (scoring, taste_bonus_pts) = if let SoloArchetypeConfig::PatronTour {
+                        scoring,
+                        taste_bonus_pts,
+                        ..
+                    } = state.config.archetype
+                    {
+                        (scoring, taste_bonus_pts)
+                    } else {
+                        (PatronScoring::StrictSightline, 1)
+                    };
+                    for (ri, &c) in ray.as_slice().iter().enumerate() {
+                        let dist = (ri + 1) as u8;
+                        let Some(p) = state.board.get(&c) else {
+                            continue;
+                        };
+                        let cm = state.card(p.card_id).power_mask();
+                        if (cm & pos_mask) == 0 {
+                            continue;
+                        }
+                        hits += 1;
+                        let mut c_best = 0u8;
+                        for &cid in pt.commissions.iter().flatten() {
+                            let c_m = state.card(cid).power_mask();
+                            if (cm & c_m) == 0 {
+                                continue;
+                            }
+                            let is_dual = scoring == PatronScoring::DualLens
+                                && (patron_mask & c_m) != 0
+                                && ((cm | patron_mask) & c_m) == c_m;
+                            let base = if is_dual {
+                                3u8
+                            } else if dist >= 2 {
+                                2u8
+                            } else {
+                                1u8
+                            };
+                            let is_taste = taste_mask != 0 && (c_m & taste_mask) != 0;
+                            c_best = c_best.max(base + if is_taste { taste_bonus_pts } else { 0 });
+                        }
+                        total_pts = total_pts.saturating_add(c_best);
+                        if hex_distance(exp_c, c) <= 2 {
+                            best_near_pts = best_near_pts.max(c_best);
+                        }
+                    }
                     out[80] = (hits as f32 / 3.0).clamp(0.0, 1.0);
                     out[81] = ray.len() as f32 / 6.0;
+                    out[82] = f32::from(best_near_pts.min(5)) / 5.0;
+                    out[83] = (f32::from(total_pts) / 8.0).clamp(0.0, 1.0);
                 }
                 ArchetypeState::UsurpersWake(uw) => {
                     if let Some(rp) = uw.rival_pawn {
-                        let cur_d = hex_distance(rp.pos.coord, state.explorer.pos.coord);
-                        let next_d = hex_distance(
-                            neighbor_coord(rp.pos.coord, edge),
-                            state.explorer.pos.coord,
-                        );
+                        let rc = rp.pos.coord;
+                        let fwd = neighbor_coord(rc, edge);
+                        let cur_d = hex_distance(rc, exp_c);
+                        let next_d = hex_distance(fwd, exp_c);
                         out[80] = f32::from(next_d - cur_d) / 2.0;
-                        out[81] = f32::from(
-                            is_on_sightline(&state.board, rp.pos.coord, edge, state.explorer.pos.coord)
-                                .is_some(),
+                        out[81] = f32::from(is_on_sightline(&state.board, rc, edge, exp_c).is_some());
+                        let (ray, _) = sightline_ray(&state.board, rc, edge);
+                        let spot_hits = ray
+                            .as_slice()
+                            .iter()
+                            .filter(|&&c| {
+                                state
+                                    .board
+                                    .get(&c)
+                                    .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0)
+                            })
+                            .count();
+                        out[82] = (spot_hits as f32 / 3.0).clamp(0.0, 1.0);
+                        out[83] = f32::from(!state.board.contains_key(&fwd) || fwd == exp_c);
+                        out[84] = f32::from(
+                            state
+                                .board
+                                .get(&fwd)
+                                .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0),
                         );
                     }
                 }
@@ -3130,10 +4094,12 @@ fn encode_solo_action_features_with_ctx(
         SoloAction::PowerFaith { power } => {
             out[28] = 1.0;
             out[48 + power.index()] = 1.0;
+            write_power_choice_cross_terms(&mut out, state, ctx, power);
         }
         SoloAction::PowerWit { power } => {
             out[29] = 1.0;
             out[48 + power.index()] = 1.0;
+            write_power_choice_cross_terms(&mut out, state, ctx, power);
         }
         SoloAction::PowerGreed => out[30] = 1.0,
         SoloAction::PowerLust {
@@ -3145,6 +4111,7 @@ fn encode_solo_action_features_with_ctx(
             for p in state.card(hand_card_id).powers {
                 out[64 + p.index()] = 1.0;
             }
+            write_power_choice_cross_terms(&mut out, state, ctx, power);
         }
     }
 
@@ -3248,15 +4215,114 @@ fn encode_solo_action_features_with_ctx(
     out
 }
 
+/// Explicit additive-bottleneck cross-terms on `ChoosePower` / `Faith` / `Wit` / `Lust` (`[CRITICAL-3]`):
+/// exposes Mentor bonus hit, Shadow loudness, Dare+Command clawback, Curiosity flip delta, and Sanctuary urgency!
+fn write_power_choice_cross_terms(
+    out: &mut [f32; ACTION_DIM],
+    state: &SoloState,
+    ctx: &SoloActionEncodeCtx,
+    power: Power,
+) {
+    match (&state.config.archetype, &state.mode) {
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                mentor_persona: true,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => {
+            let triggers = !oy.mentor_triggered_this_turn
+                && oy
+                    .mentor_persona
+                    .is_some_and(|mp| (state.card(mp).power_mask() & power.bit()) != 0)
+                && (2..=3).contains(&hex_distance(state.explorer.pos.coord, oy.partner.pos.coord));
+            out[80] = f32::from(triggers);
+        }
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_signature, ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => {
+            let loud = if *stalker_signature {
+                sh.stalker_persona
+                    .is_some_and(|sp| (state.card(sp).power_mask() & power.bit()) != 0)
+            } else {
+                matches!(power, Power::Gusto | Power::Greed | Power::Stealth)
+            };
+            out[81] = f32::from(loud);
+            if power == Power::Command && sh.dared_this_turn {
+                out[82] = -1.0;
+            }
+        }
+        _ => {}
+    }
+    if power == Power::Curiosity {
+        let base_o = compute_5step_outlook_tracked(
+            state,
+            ctx.lead,
+            ctx.lead_exp,
+            BoardOverlay2::None,
+            ctx.lead_pos_mask,
+            ctx.lead_poison_mask,
+            &ctx.anchors,
+            ctx.nav_target,
+            None,
+        );
+        let flip_o = compute_5step_outlook_tracked(
+            state,
+            ctx.lead,
+            ctx.lead_flip,
+            BoardOverlay2::None,
+            ctx.lead_pos_mask,
+            ctx.lead_poison_mask,
+            &ctx.anchors,
+            ctx.nav_target,
+            None,
+        );
+        out[83] = (f32::from(flip_o.score_hits) - f32::from(base_o.score_hits)) / 3.0;
+        out[84] = f32::from(flip_o.leaves_start) - f32::from(base_o.leaves_start);
+    } else if state.is_sanctuary_power(power) {
+        let threat = !coord_is_end_of_move_safe(state, SoloActor::Primary, state.explorer.pos.coord)
+            || (state.config.common.restless_labyrinth && state.primary_idle_turns >= 1);
+        out[85] = f32::from(threat);
+    }
+}
+
 /// Concatenates `[rule_64 || state_384]` into the canonical `INPUT_DIM = 448` vector for
 /// `SoloNet` / `SoloFastNet` (`SLZ1`).
 pub fn encode_solo_input(state: &SoloState) -> [f32; INPUT_DIM] {
-    let mut out = [0.0f32; INPUT_DIM];
     let rule = encode_solo_rule_features(&state.config);
+    encode_solo_input_with_rule_feat(state, &rule)
+}
+
+/// Concatenates a precomputed `rule_feat` with freshly encoded `state_384` (skips re-encoding rules per leaf!).
+pub fn encode_solo_input_with_rule_feat(
+    state: &SoloState,
+    rule_feat: &[f32; RULE_DIM],
+) -> [f32; INPUT_DIM] {
+    let mut out = [0.0f32; INPUT_DIM];
     let st = encode_solo_state_features(state);
-    out[0..RULE_DIM].copy_from_slice(&rule);
+    out[0..RULE_DIM].copy_from_slice(rule_feat);
     out[RULE_DIM..INPUT_DIM].copy_from_slice(&st);
     out
+}
+
+/// Zero-alloc leaf encoder: writes encoded `legal` action vectors directly into `dst[..k]` and
+/// returns the canonical `INPUT_DIM = 448` input vector using a precomputed `rule_feat`.
+pub fn encode_solo_state_and_actions_into(
+    state: &SoloState,
+    legal: &[SoloAction],
+    rule_feat: &[f32; RULE_DIM],
+    dst: &mut [[f32; ACTION_DIM]],
+) -> ([f32; INPUT_DIM], usize) {
+    let input = encode_solo_input_with_rule_feat(state, rule_feat);
+    let ctx = SoloActionEncodeCtx::for_actions(state, legal);
+    let k = legal.len().min(dst.len());
+    for (i, &a) in legal.iter().take(k).enumerate() {
+        dst[i] = encode_solo_action_features_with_ctx(state, &ctx, a);
+    }
+    (input, k)
 }
 
 /// Encodes both the canonical `INPUT_DIM = 448` state/rule vector and all `legal` action vectors
