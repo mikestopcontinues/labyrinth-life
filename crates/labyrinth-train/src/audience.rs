@@ -289,7 +289,7 @@ pub fn compute_deduction_and_teach_diagnostics(
             } else {
                 0.0
             }
-            + 0.35 * (negative_deduction_channels as f64)
+            + 0.16 * ((negative_deduction_channels as f64) - 2.0).max(0.0)
             + 0.3 * (distinct_penalty_magnitudes.saturating_sub(1) as f64)
             + hazard_move_teach_tax
             + know_how_override_teach_tax

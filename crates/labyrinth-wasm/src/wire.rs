@@ -1097,11 +1097,13 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         },
     };
 
+    let deck_power_counts = GameState::compute_deck_power_counts(&cards);
     Ok(GameState {
         rng_state: ws.rng_state,
         ruleset: Arc::new(ws.ruleset.to_core()),
         target_points: ws.target_points,
         cards,
+        deck_power_counts,
         draw_pile: ws.draw_pile.clone(),
         discard_pile: ws.discard_pile.clone(),
         board,

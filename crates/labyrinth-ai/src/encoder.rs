@@ -359,11 +359,7 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
     let board_len = state.board.len() as f32;
     let board_denom = board_len.max(1.0);
 
-    let mut deck_power_counts = [0u16; 16];
-    for c in state.cards.iter() {
-        deck_power_counts[c.powers[0].index()] += 1;
-        deck_power_counts[c.powers[1].index()] += 1;
-    }
+    let deck_power_counts = state.deck_power_counts;
     let mut active_power_count = 0.0f32;
     for p in Power::ALL {
         if deck_power_counts[p.index()] > 0 && !rs.is_power_disabled(p) {
@@ -1643,11 +1639,13 @@ fn encode_actions_with_ctx_inner(
             if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
                 return false;
             }
-            if turn_end_deadlock_impossible
-                || dest_coord == src_coord
-                || rs.effective_board_radius().is_none()
-            {
+            if turn_end_deadlock_impossible {
                 return true;
+            }
+            if dest_coord == src_coord {
+                let next_idx = (state.active_player_index as usize + 1) % state.players.len();
+                let next_hand = &state.players[next_idx].hand;
+                return next_hand.is_empty() || has_any_placement_for_hand(state, next_hand);
             }
             if let Some(cached) = stealth_empty_frontier_safe_cache {
                 return cached;
@@ -2518,13 +2516,13 @@ fn encode_actions_with_ctx_inner(
                 }
                 true
             }
-            // Zero-clone PowerStealth fast path (`DestinationOnly`): computes `get_stealth_shortcuts`
-            // ONCE per leaf instead of up to 64 times, and skips cloning + opponent walks!
+            // Zero-clone PowerStealth fast path (`AllEntered` AND `DestinationOnly`): computes
+            // `get_stealth_shortcuts` ONCE per leaf instead of up to 64 times, faithfully matches
+            // `powers.rs` FreshHexMode + per-step score clamping, and skips cloning + opponent walks!
             // Uses dedicated `can_overlay_stealth_end_turn` because Stealth mutates `InhabitedCoords`.
             GameAction::PowerStealth { dest, facing }
                 if matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
                     if pending.power == Power::Stealth && !rs.is_power_disabled(Power::Stealth))
-                    && rs.stealth_scoring == StealthScoring::DestinationOnly
                     && state.players[actor_id as usize]
                         .explorer
                         .is_some_and(|ex| can_overlay_stealth_end_turn(dest.coord, ex.pos.coord)) =>
@@ -2539,33 +2537,67 @@ fn encode_actions_with_ctx_inner(
                             rs.stealth_allow_revisit_card,
                         )
                     });
-                    if shortcuts.iter().any(|s| s.dest == dest) {
-                        let score_delta: i16 = if dest.coord == ex.pos.coord {
-                            0
-                        } else if let Some(placed) = state.board.get(&dest.coord) {
+                    if let Some(sc) = shortcuts.iter().find(|s| s.dest == dest) {
+                        let match_pts = state.effective_match_points();
+                        let mismatch_pts = rs.mismatch_points;
+                        let allow_neg = rs.allow_negative_scores;
+                        let warded = is_player_warded(state, actor_id);
+                        let mut cur_score = scores_before[ai];
+                        let mut local_scored: [HexCoord; 8] = [HexCoord { q: 0, r: 0 }; 8];
+                        let mut local_scored_len = 0usize;
+                        let mut local_overflow = false;
+
+                        let coords_slice: &[HexCoord] = match rs.stealth_scoring {
+                            StealthScoring::AllEntered => sc.entered_coords.as_slice(),
+                            StealthScoring::DestinationOnly => {
+                                if sc.dest.coord == ex.pos.coord {
+                                    &[]
+                                } else {
+                                    std::slice::from_ref(&sc.dest.coord)
+                                }
+                            }
+                        };
+
+                        for &coord in coords_slice {
+                            let Some(placed) = state.board.get(&coord) else {
+                                continue;
+                            };
                             let matches = shares_power_with_goal(
                                 state,
                                 &state.players[ai],
                                 placed.card_id,
                             );
                             let raw_delta = if matches {
-                                state.effective_match_points()
+                                if rs.fresh_hex_mode == FreshHexMode::Off {
+                                    match_pts
+                                } else {
+                                    let key = (actor_id, coord);
+                                    let already = state.turn_scored_coords.contains(&key)
+                                        || local_scored[..local_scored_len].contains(&coord);
+                                    if already {
+                                        0
+                                    } else if local_scored_len < local_scored.len() {
+                                        local_scored[local_scored_len] = coord;
+                                        local_scored_len += 1;
+                                        match_pts
+                                    } else {
+                                        local_overflow = true;
+                                        break;
+                                    }
+                                }
                             } else {
-                                rs.mismatch_points
+                                mismatch_pts
                             };
-                            let warded = is_player_warded(state, actor_id);
-                            if warded && raw_delta < 0 { 0 } else { raw_delta }
-                        } else {
-                            0
-                        };
-                        let raw_new_score = scores_before[ai].saturating_add(score_delta);
-                        let new_score = if rs.allow_negative_scores {
-                            raw_new_score
-                        } else {
-                            raw_new_score.max(0)
-                        };
-                        if new_score < state.effective_target_points() {
-                            a[49] = ((new_score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
+                            let delta = if warded && raw_delta < 0 { 0 } else { raw_delta };
+                            let next_raw = cur_score.saturating_add(delta);
+                            cur_score = if allow_neg { next_raw } else { next_raw.max(0) };
+                        }
+
+                        if !local_overflow
+                            && (state.turn_moved || local_scored_len == 0)
+                            && cur_score < state.effective_target_points()
+                        {
+                            a[49] = ((cur_score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
                             let new_ex = ExplorerState { pos: dest, facing };
                             let (my_out_after, my_rw_after_u8) =
                                 evaluate_move_outlook_and_runway_with_overlay2(
@@ -2823,4 +2855,153 @@ fn encode_actions_with_ctx_inner(
     }
 
     out
+}
+
+#[cfg(test)]
+mod stealth_fastpath_tests {
+    use super::*;
+    use labyrinth_rules::engine::{apply_action_mut, create_game};
+    use labyrinth_rules::types::{
+        FreshHexMode, GameAction, GamePhase, PendingPowerContext, Power, PowerSourceKey,
+        RulesetConfig, StealthScoring,
+    };
+
+    #[test]
+    fn power_stealth_fast_path_matches_apply_action_under_all_entered_and_fresh_hex() {
+        use labyrinth_rules::types::TurnOrderMode;
+        for turn_order in [TurnOrderMode::MoveThenPlay, TurnOrderMode::PlayThenMove] {
+            for stealth_scoring in [StealthScoring::AllEntered, StealthScoring::DestinationOnly] {
+                for fresh_hex_mode in [
+                    FreshHexMode::Off,
+                    FreshHexMode::OncePerTurn,
+                    FreshHexMode::ExcludeTurnStart,
+                ] {
+                    let mut checked_actions = 0usize;
+                    for seed_idx in 0..12usize {
+                        let mut rs = RulesetConfig::canonical();
+                        rs.turn_order_mode = turn_order;
+                        rs.stealth_scoring = stealth_scoring;
+                        rs.fresh_hex_mode = fresh_hex_mode;
+                        let mut state = create_game(
+                            &format!("stealth-parity-seed-{seed_idx}"),
+                            3,
+                            21,
+                            rs,
+                            None,
+                        )
+                        .expect("valid game");
+                        // Advance ~30 legal actions so the maze has ~10+ tiles and rich Stealth shortcuts.
+                        for step in 0..30usize {
+                            if matches!(state.phase, GamePhase::GameOver { .. }) {
+                                break;
+                            }
+                            let la = get_legal_actions(&state, 32);
+                            if la.is_empty() {
+                                break;
+                            }
+                            apply_action_mut(&mut state, la[step % la.len()]).expect("legal step");
+                        }
+                        let actor = state.active_player_index;
+                        if state.players[actor as usize].explorer.is_none()
+                            || matches!(state.phase, GamePhase::GameOver { .. })
+                        {
+                            continue;
+                        }
+                        // Exercise both `turn_moved == true` (MoveThenPlay) and `false` (PlayThenMove)!
+                        state.turn_moved = turn_order == TurnOrderMode::MoveThenPlay;
+                        for (i, &coord) in state.board.keys().enumerate() {
+                            if i % 2 == 0 {
+                                state.turn_scored_coords.push((actor, coord));
+                            }
+                        }
+                        state.phase = GamePhase::ResolvePower {
+                            pending: PendingPowerContext {
+                                power: Power::Stealth,
+                                source_key: PowerSourceKey::Played(1),
+                                chain_sources: vec![PowerSourceKey::Played(1)],
+                                chain_powers_mask: Power::Stealth.bit(),
+                                greed_depth: 0,
+                            },
+                            is_greed_bonus: false,
+                        };
+                        let actions = get_legal_actions(&state, 64);
+                        let stealth_actions: Vec<GameAction> = actions
+                            .into_iter()
+                            .filter(|a| matches!(a, GameAction::PowerStealth { .. }))
+                            .collect();
+                        if stealth_actions.is_empty() {
+                            continue;
+                        }
+                        let encoded = encode_actions(&state, &stealth_actions);
+                        // Compare against ground-truth `apply_action` by disabling fast-path via `sudden_death = true`?
+                        // Better: directly verify `a[49]` score delta and `a[50]` outlook delta against `apply_action`!
+                        let eff_target = state.effective_target_points().max(1) as f32;
+                        let score_before = state.players[actor as usize].score;
+                        let ex_before = state.players[actor as usize].explorer.expect("explorer");
+                        let steps = labyrinth_rules::types::STEPS_PER_MOVE + state.bonus_move_steps;
+                        let (out_before, rw_before) =
+                            labyrinth_ai_outlook_ref(&state, actor, ex_before, steps);
+                        for (act, feat) in stealth_actions.iter().zip(encoded.iter()) {
+                            let next = apply_action(&state, *act).expect("stealth legal");
+                            let expected_delta =
+                                ((next.players[actor as usize].score - score_before) as f32
+                                    / eff_target)
+                                    .clamp(-1.0, 1.0);
+                            assert!(
+                                (feat[49] - expected_delta).abs() < 1e-5,
+                                "PowerStealth a[49] mismatch ({turn_order:?}, {stealth_scoring:?}, {fresh_hex_mode:?}): got {} vs expected {}",
+                                feat[49],
+                                expected_delta
+                            );
+                            if !matches!(next.phase, GamePhase::GameOver { .. })
+                                && let Some(ex_after) = next.players[actor as usize].explorer
+                            {
+                                let (out_after, rw_after) =
+                                    labyrinth_ai_outlook_ref(&next, actor, ex_after, steps);
+                                let exp_out = ((out_after - out_before) / 5.0).clamp(-1.5, 1.5);
+                                let exp_rw =
+                                    ((rw_after as f32 - rw_before as f32) / 5.0).clamp(-1.0, 1.0);
+                                assert!(
+                                    (feat[50] - exp_out).abs() < 1e-4,
+                                    "PowerStealth a[50] mismatch ({turn_order:?}, {stealth_scoring:?}, {fresh_hex_mode:?}): got {} vs expected {}",
+                                    feat[50],
+                                    exp_out
+                                );
+                                assert!(
+                                    (feat[51] - exp_rw).abs() < 1e-4,
+                                    "PowerStealth a[51] mismatch ({turn_order:?}, {stealth_scoring:?}, {fresh_hex_mode:?}): got {} vs expected {}",
+                                    feat[51],
+                                    exp_rw
+                                );
+                            }
+                            checked_actions += 1;
+                        }
+                    }
+                    assert!(
+                        checked_actions >= 10,
+                        "expected >= 10 verified stealth actions for ({turn_order:?}, {stealth_scoring:?}, {fresh_hex_mode:?}), got {checked_actions}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn labyrinth_ai_outlook_ref(
+        state: &GameState,
+        actor: PlayerId,
+        ex: ExplorerState,
+        steps: u8,
+    ) -> (f32, u8) {
+        evaluate_move_outlook_and_runway_with_overlay2(
+            state,
+            actor,
+            ex,
+            steps,
+            true,
+            2,
+            BoardOverlay2::None,
+            None,
+            None,
+        )
+    }
 }

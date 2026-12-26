@@ -1063,6 +1063,8 @@ pub struct GameState {
     pub target_points: i16,
     /// Indexed by `card_id - 1` (`0..cards.len()`). Shared via Arc so cloning `GameState` in MCTS is O(1) for deck!
     pub cards: Arc<[CardDef]>,
+    /// Precomputed power counts across `cards` (immutable per game; avoids O(|cards|) recount on every MCTS leaf).
+    pub deck_power_counts: [u16; 16],
     pub draw_pile: Vec<CardId>,
     pub discard_pile: Vec<CardId>,
     pub board: BoardMap,
@@ -1087,6 +1089,17 @@ pub struct GameState {
 }
 
 impl GameState {
+    /// Precomputes the number of cards in `cards` bearing each of the 16 powers.
+    #[must_use]
+    pub fn compute_deck_power_counts(cards: &[CardDef]) -> [u16; 16] {
+        let mut counts = [0u16; 16];
+        for c in cards {
+            counts[c.powers[0].index()] += 1;
+            counts[c.powers[1].index()] += 1;
+        }
+        counts
+    }
+
     #[inline]
     pub fn card(&self, id: CardId) -> &CardDef {
         &self.cards[(id as usize) - 1]

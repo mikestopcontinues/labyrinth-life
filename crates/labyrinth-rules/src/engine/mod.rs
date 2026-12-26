@@ -88,11 +88,13 @@ pub fn create_game(
         Vec::new()
     };
 
+    let deck_power_counts = GameState::compute_deck_power_counts(&cards);
     Ok(GameState {
         rng_state,
         ruleset: Arc::new(ruleset),
         target_points,
         cards,
+        deck_power_counts,
         draw_pile,
         discard_pile: Vec::new(),
         board: BoardMap::new(),

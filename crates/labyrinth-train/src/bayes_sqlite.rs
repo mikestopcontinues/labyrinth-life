@@ -1068,6 +1068,9 @@ mod tests {
                     if dim > 2 {
                         beta[1] = -2.0;
                     }
+                } else if mi == 11 {
+                    // Exercise player-count-normalized `ru_knee` (0.36 at 2P .. 0.22 at 6P) across Rust <-> TS!
+                    beta[0] = 0.30;
                 }
                 let fit = RidgeFit {
                     beta: beta.clone(),

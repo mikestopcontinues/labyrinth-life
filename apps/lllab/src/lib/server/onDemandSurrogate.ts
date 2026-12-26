@@ -948,7 +948,9 @@ function scoreCellAi(
   const sClose = band(m.close_2nd, 0.3, 0.85, 0.25);
   const normMid = (m.mid_lift - 1.0) / Math.max(1, players - 1);
   const sMid = band(normMid, 0.25, 0.65, 0.3);
-  const sRu = clamp(1 - Math.max(0, m.ru_margin - 0.22) / 0.3, 0, 1);
+  const ruKnee =
+    players === 2 ? 0.36 : players === 3 ? 0.3 : players === 4 ? 0.26 : players === 5 ? 0.24 : 0.22;
+  const sRu = clamp(1 - Math.max(0, m.ru_margin - ruKnee) / 0.3, 0, 1);
   const sLoss = clamp(1 - Math.max(0, m.unclamp_loss - 0.32) / 0.35, 0, 1);
   const sScoreRate = clamp((m.scoring_rate - 0.35) / 0.3, 0, 1);
   const ar = clamp(

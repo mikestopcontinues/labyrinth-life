@@ -19,13 +19,13 @@ use crate::bayes_surrogate::{
     HierarchicalRidgeResult, MAX_PERSISTED_SURROGATES, METRIC_BASE_PRIOR_SD, METRIC_BOUNDS,
     METRIC_NAMES, MetricId, MetricVec, Mulberry32, NEIGHBOR_CAP_PER_BOARD,
     NEIGHBOR_LEADERS_PER_BOARD, NUM_METRICS, NormalSampler, PLAYERS, PROBE_TOTAL_BUDGET,
-    PooledObs, SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis, adjust_cell_with_crn_cv,
-    bivariate_margin_cokriging, cell_to_metrics, cholesky_5x5, cokriging_update_5p,
-    compute_hypervolume, condition_target_curve_1d, effective_deck_exhaustion,
-    effective_fresh_hex, effective_goal_swap, effective_know_how, effective_move_steps,
-    effective_power_use, eval_feature_sparse_avg, eval_feature_sparse_for_cell,
-    eval_feature_sparse_from_base, fit_crn_control_variates, fit_hierarchical_ridge_and_project,
-    fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
+    SparseRow, SweepConfig, TOP_K_KITS, TargetCurveBasis, adjust_cell_with_crn_cv,
+    bivariate_margin_cokriging, build_pooled_design_matrix, cell_to_metrics, cholesky_5x5,
+    cokriging_update_5p, compute_hypervolume, condition_target_curve_1d,
+    effective_deck_exhaustion, effective_fresh_hex, effective_goal_swap, effective_know_how,
+    effective_move_steps, effective_power_use, eval_feature_sparse_avg,
+    eval_feature_sparse_for_cell, eval_feature_sparse_from_base, fit_crn_control_variates,
+    fit_hierarchical_ridge_from_design, fit_weighted_ridge_sparse, format_decoupled_label, pack_beta_f32, pack_cov_upper_f32,
     pack_csr_matrix, precompute_rule_base, predict_ridge_sparse, predict_ridge_target_curve_exact,
     quad_form_sparse, quantile, resolve_auto_targets, sampling_se_for_metric, score_cell_ai,
     semantic_cell_key, sherman_morrison_update, solve_monotonic_targets,
@@ -994,11 +994,20 @@ fn fit_surrogate_stage(
         })
         .collect();
 
+    let design_rows: Vec<(String, SparseRow, usize)> = all_wal_cells
+        .iter()
+        .zip(wal_feats.iter())
+        .map(|(h, (cfg_key, sp, _, _))| (cfg_key.clone(), sp.clone(), h.row.players.clamp(2, 6)))
+        .collect();
+    let pooled_design = build_pooled_design_matrix(&design_rows, fp);
+
     let hier_results: Vec<HierarchicalRidgeResult> = MetricId::ALL
         .into_par_iter()
         .map(|metric| {
             let mi = metric.index();
-            let mut obs: Vec<PooledObs<'_>> = Vec::with_capacity(all_wal_cells.len());
+            let mut r_idx: Vec<usize> = Vec::with_capacity(all_wal_cells.len());
+            let mut ys: Vec<f64> = Vec::with_capacity(all_wal_cells.len());
+            let mut ses: Vec<f64> = Vec::with_capacity(all_wal_cells.len());
             for (i, h) in all_wal_cells.iter().enumerate() {
                 let p = h.row.players.clamp(2, 6);
                 let mut se = sampling_se_for_metric(mi, &h.uncertainty, p);
@@ -1032,16 +1041,19 @@ fn fit_surrogate_stage(
                 if let Some(ch) = cv_ch {
                     se = (se * wal_feats[i].3[ch]).max(1e-4);
                 }
-                obs.push(PooledObs {
-                    config_key: &wal_feats[i].0,
-                    base_row: &wal_feats[i].1,
-                    players: p,
-                    target: h.row.target,
-                    y: wal_feats[i].2[mi],
-                    se,
-                });
+                r_idx.push(i);
+                ys.push(wal_feats[i].2[mi]);
+                ses.push(se);
             }
-            fit_hierarchical_ridge_and_project(&obs, fp, metric.prior_sd(), metric.default_val())
+            fit_hierarchical_ridge_from_design(
+                &pooled_design,
+                &r_idx,
+                &ys,
+                &ses,
+                fp,
+                metric.prior_sd(),
+                metric.default_val(),
+            )
         })
         .collect();
 
@@ -1051,13 +1063,14 @@ fn fit_surrogate_stage(
         } else {
             MetricId::ClbMinusPol.index()
         };
-        let mut obs: Vec<PooledObs<'_>> = Vec::new();
+        let mut r_idx: Vec<usize> = Vec::new();
+        let mut ys: Vec<f64> = Vec::new();
+        let mut ses: Vec<f64> = Vec::new();
         let mut sum_gm = 0.0;
         let mut sum_gg = 0.0;
         let mut sum_mm = 0.0;
         let mut pair_cnt = 0usize;
         for (i, h) in all_wal_cells.iter().enumerate() {
-            let p = h.row.players.clamp(2, 6);
             let (m_opt, m_se_opt) = if is_ec {
                 (h.uncertainty.ec_margin_mean, h.uncertainty.ec_margin_se)
             } else {
@@ -1077,18 +1090,21 @@ fn fit_surrogate_stage(
                     0.28,
                     0.01,
                 );
-                obs.push(PooledObs {
-                    config_key: &wal_feats[i].0,
-                    base_row: &wal_feats[i].1,
-                    players: p,
-                    target: h.row.target,
-                    y: mv,
-                    se,
-                });
+                r_idx.push(i);
+                ys.push(mv);
+                ses.push(se);
             }
         }
-        let aux = fit_hierarchical_ridge_and_project(&obs, fp, 0.25, 0.0);
-        if obs.len() >= 12 {
+        let aux = fit_hierarchical_ridge_from_design(
+            &pooled_design,
+            &r_idx,
+            &ys,
+            &ses,
+            fp,
+            0.25,
+            0.0,
+        );
+        if r_idx.len() >= 12 {
             let mut obs_gm_sum = 0.0;
             let mut obs_gg_sum = 0.0;
             let mut obs_mm_sum = 0.0;
@@ -1637,10 +1653,10 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     };
 
     let prep_pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+        .num_threads(6)
         .thread_name(|i| format!("labyrinth-prep-{i}"))
         .build()
-        .context("build dedicated 2-thread surrogate prep pool")?;
+        .context("build dedicated 6-thread surrogate prep pool")?;
 
     // Snapshot & posterior computation
     #[allow(

@@ -1,7 +1,7 @@
 use crate::model::FastNet;
 use crate::selfplay::build_subset_deck;
 use labyrinth_ai::encoder::{encode_actions, encode_state, get_candidate_actions};
-use labyrinth_ai::heuristic::{choose_ai_action, evaluate_move_outlook, AiDifficulty};
+use labyrinth_ai::heuristic::{choose_ai_action, AiDifficulty};
 use labyrinth_ai::mcts::{
     run_mcts_with_session, run_mcts_with_session_async, AlphaZeroTier, AsyncLeafEvaluator,
     MctsConfig, MctsSession,
@@ -13,7 +13,7 @@ use labyrinth_rules::engine::{
 use labyrinth_rules::types::{
     BoardModifyScope, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GameAction,
     GamePhase, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, Power,
-    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior, STEPS_PER_MOVE,
+    RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -631,10 +631,10 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
     let mut power_pair_wins = [[0u32; 16]; 16];
     let mut forced_power_fizzles = [0u32; 16];
     let mut last_choose_other_was_live = false;
-    let mut constructive = 0u32;
-    let mut dual_purpose = 0u32;
-    let mut pure_grief = 0u32;
-    let mut spatial_classified = 0u32;
+    let constructive = 0u32;
+    let dual_purpose = 0u32;
+    let pure_grief = 0u32;
+    let spatial_classified = 0u32;
 
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
         let actor = get_acting_player_index(&state).expect("acting player") as usize;
@@ -719,101 +719,12 @@ pub async fn play_single_arena_game_async_ex<E: AsyncLeafEvaluator>(
             }
         }
 
-        let track_spatial = collect_full_telemetry
-            && matches!(
-                action,
-                GameAction::PlayCard { .. }
-                    | GameAction::PowerLogic { .. }
-                    | GameAction::PowerBrawn { .. }
-                    | GameAction::PowerDeviance { .. }
-                    | GameAction::PowerCreativity { .. }
-                    | GameAction::PowerKnowHow { .. }
-            );
-        let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
-            let s_out = state.players[actor]
-                .explorer
-                .map_or(0.0, |ex| {
-                    evaluate_move_outlook(
-                        &state,
-                        actor as u8,
-                        ex,
-                        STEPS_PER_MOVE,
-                        true,
-                        0,
-                    )
-                });
-            let mut best_opp = None;
-            let mut best_sc = i16::MIN;
-            for p in &state.players {
-                if p.id as usize != actor && p.explorer.is_some() && p.score > best_sc {
-                    best_sc = p.score;
-                    best_opp = Some(p.id);
-                }
-            }
-            let o_out = best_opp
-                .and_then(|oid| {
-                    state.players[oid as usize].explorer.map(|ex| {
-                        evaluate_move_outlook(
-                            &state,
-                            oid,
-                            ex,
-                            STEPS_PER_MOVE,
-                            true,
-                            0,
-                        )
-                    })
-                })
-                .unwrap_or(0.0);
-            (s_out, o_out, best_opp)
-        } else {
-            (0.0, 0.0, None)
-        };
-
         let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
         apply_action_mut(&mut state, action).expect("arena action legal");
         sessions[actor].advance_after_action_meta(prev_meta, action, &state);
         for (si, sess) in sessions.iter_mut().enumerate() {
             if si != actor {
                 sess.clear();
-            }
-        }
-
-        if track_spatial {
-            let post_self_out = state.players[actor]
-                .explorer
-                .map_or(0.0, |ex| {
-                    evaluate_move_outlook(
-                        &state,
-                        actor as u8,
-                        ex,
-                        STEPS_PER_MOVE,
-                        true,
-                        0,
-                    )
-                });
-            let post_opp_out = top_opp_id
-                .and_then(|oid| {
-                    state.players[oid as usize].explorer.map(|ex| {
-                        evaluate_move_outlook(
-                            &state,
-                            oid,
-                            ex,
-                            STEPS_PER_MOVE,
-                            true,
-                            0,
-                        )
-                    })
-                })
-                .unwrap_or(0.0);
-            let d_self = post_self_out - pre_self_out;
-            let d_opp = post_opp_out - pre_opp_out;
-            spatial_classified += 1;
-            if d_self > 0.15 && d_opp < -0.15 {
-                dual_purpose += 1;
-            } else if d_self > 0.15 {
-                constructive += 1;
-            } else if d_opp < -0.15 {
-                pure_grief += 1;
             }
         }
 
@@ -1031,7 +942,7 @@ pub fn run_arena_match(
             let prebuilt = power_subset.map(|sub| build_subset_deck(&seed, sub));
             let mut state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
         .expect("valid arena game config");
-            let mut rng = hash_seed(&format!("play:{seed}"));
+            let mut rng = hash_seed(&format!("play:{seed}:g{g}"));
             let rot = g % n;
             let mut sessions: Vec<MctsSession> = (0..n).map(|_| MctsSession::new()).collect();
 
@@ -1055,10 +966,10 @@ pub fn run_arena_match(
             let mut power_pair_wins = [[0u32; 16]; 16];
             let mut forced_power_fizzles = [0u32; 16];
             let mut last_choose_other_was_live = false;
-            let mut constructive = 0u32;
-            let mut dual_purpose = 0u32;
-            let mut pure_grief = 0u32;
-            let mut spatial_classified = 0u32;
+            let constructive = 0u32;
+            let dual_purpose = 0u32;
+            let pure_grief = 0u32;
+            let spatial_classified = 0u32;
 
             while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < 3500 {
                 let actor = get_acting_player_index(&state).expect("acting player") as usize;
@@ -1137,100 +1048,12 @@ pub fn run_arena_match(
                 } else {
                     last_choose_other_was_live = false;
                 }
-                let track_spatial = matches!(
-                    action,
-                    GameAction::PlayCard { .. }
-                        | GameAction::PowerLogic { .. }
-                        | GameAction::PowerBrawn { .. }
-                        | GameAction::PowerDeviance { .. }
-                        | GameAction::PowerCreativity { .. }
-                        | GameAction::PowerKnowHow { .. }
-                );
-                let (pre_self_out, pre_opp_out, top_opp_id) = if track_spatial {
-                    let s_out = state.players[actor]
-                        .explorer
-                        .map_or(0.0, |ex| {
-                            evaluate_move_outlook(
-                                &state,
-                                actor as u8,
-                                ex,
-                                STEPS_PER_MOVE,
-                                true,
-                                0,
-                            )
-                        });
-                    let mut best_opp = None;
-                    let mut best_sc = i16::MIN;
-                    for p in &state.players {
-                        if p.id as usize != actor && p.explorer.is_some() && p.score > best_sc {
-                            best_sc = p.score;
-                            best_opp = Some(p.id);
-                        }
-                    }
-                    let o_out = best_opp
-                        .and_then(|oid| {
-                            state.players[oid as usize].explorer.map(|ex| {
-                                evaluate_move_outlook(
-                                    &state,
-                                    oid,
-                                    ex,
-                                    STEPS_PER_MOVE,
-                                    true,
-                                    0,
-                                )
-                            })
-                        })
-                        .unwrap_or(0.0);
-                    (s_out, o_out, best_opp)
-                } else {
-                    (0.0, 0.0, None)
-                };
-
-                let prev_snap = state.clone();
+                let prev_meta = labyrinth_ai::mcts::SessionPrevMeta::capture(&state);
                 apply_action_mut(&mut state, action).expect("arena action legal");
-                sessions[actor].advance_after_action(&prev_snap, action, &state);
+                sessions[actor].advance_after_action_meta(prev_meta, action, &state);
                 for (si, sess) in sessions.iter_mut().enumerate() {
                     if si != actor {
                         sess.clear();
-                    }
-                }
-
-                if track_spatial {
-                    let post_self_out = state.players[actor]
-                        .explorer
-                        .map_or(0.0, |ex| {
-                            evaluate_move_outlook(
-                                &state,
-                                actor as u8,
-                                ex,
-                                STEPS_PER_MOVE,
-                                true,
-                                0,
-                            )
-                        });
-                    let post_opp_out = top_opp_id
-                        .and_then(|oid| {
-                            state.players[oid as usize].explorer.map(|ex| {
-                                evaluate_move_outlook(
-                                    &state,
-                                    oid,
-                                    ex,
-                                    STEPS_PER_MOVE,
-                                    true,
-                                    0,
-                                )
-                            })
-                        })
-                        .unwrap_or(0.0);
-                    let d_self = post_self_out - pre_self_out;
-                    let d_opp = post_opp_out - pre_opp_out;
-                    spatial_classified += 1;
-                    if d_self > 0.15 && d_opp < -0.15 {
-                        dual_purpose += 1;
-                    } else if d_self > 0.15 {
-                        constructive += 1;
-                    } else if d_opp < -0.15 {
-                        pure_grief += 1;
                     }
                 }
 

@@ -541,6 +541,9 @@ fn apply_power_action_inner(
             }
             state.board = nb;
             state.players[a_idx].hand.remove(hpos);
+            let swapped_powers = state.card(hand_card_id).powers;
+            state.telemetry.hand_cards_played[swapped_powers[0].index()] += 1;
+            state.telemetry.hand_cards_played[swapped_powers[1].index()] += 1;
             state.players[a_idx].hand.push(old_board_card);
             finish_after_power(state, is_greed_bonus);
             Ok(())
@@ -703,6 +706,9 @@ fn apply_power_action_inner(
                 state.discard_pile.push(old_goal);
             }
             state.players[a_idx].hand.remove(hpos);
+            let goal_powers = state.card(new_goal_card_id).powers;
+            state.telemetry.hand_cards_played[goal_powers[0].index()] += 1;
+            state.telemetry.hand_cards_played[goal_powers[1].index()] += 1;
             state.players[a_idx].goal_card_id = Some(new_goal_card_id);
             draw_card_for_active_or_exhaust(
                 state,
@@ -860,6 +866,7 @@ fn apply_power_action_inner(
             if !super::actions::power_is_live(state, &child) {
                 return Err(EngineError::IllegalTarget("lust target power is dead"));
             }
+            state.telemetry.hand_cards_played[power.index()] += 1;
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }
