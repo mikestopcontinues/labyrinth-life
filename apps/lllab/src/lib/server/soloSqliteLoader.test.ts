@@ -784,6 +784,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     writePhase2Db(path.join(dir, 'solo-wave35.sqlite'), 'wave35-run');
     writePhase2Db(path.join(dir, 'solo-v6-final.sqlite'), 'v6-final-run');
     writePhase2Db(path.join(dir, 'solo-wave4.sqlite'), 'w4-run');
+    writePhase2Db(path.join(dir, 'solo-wave45.sqlite'), 'w45-run');
 
     writeFileSync(
       path.join(dir, 'solo-rules-report.json'),
@@ -826,8 +827,17 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     );
 
     const res = loadSoloDatasetFromDir(dir);
-    expect(res.dataset).toBe('wave4');
-    expect(res.availableDatasets).toEqual(['wave4', 'v6', 'wave35', 'wave3', 'phase2', 'phase1']);
+    expect(res.dataset).toBe('wave45');
+    expect(res.availableDatasets).toEqual([
+      'wave45',
+      'wave4',
+      'v6',
+      'wave35',
+      'wave3',
+      'phase2',
+      'phase1',
+    ]);
+    expect(res.datasetLabels.wave45).toBe('Wave 4.5 · Stacked (5 tiers)');
     expect(res.datasetLabels.wave4).toBe('Wave 4 · Breakthroughs (5 tiers)');
     expect(res.datasetLabels.v6).toBe('Wave 3.5 Final · solo-v6 AZ (5 tiers)');
     expect(res.datasetLabels.wave35).toBe('Wave 3.5 · Zero-BFS (5 tiers)');
@@ -845,6 +855,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
       'wave35',
       'v6',
       'wave4',
+      'wave45',
     ]);
     expect(conv[0]?.evalFamily).toBe('cpu');
     expect(conv[1]?.evalFamily).toBe('neural');

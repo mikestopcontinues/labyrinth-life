@@ -134,7 +134,7 @@ export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
 
         <Show when={props.mode.upcomingWave3Variations.length > 0}>
           <div class={styles.varBlock}>
-            <span class="eyebrow">Upcoming Wave-3 Variations</span>
+            <span class="eyebrow">Upcoming Variations</span>
             <TableScroll>
               <DataTable>
                 <thead>
