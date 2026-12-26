@@ -35,6 +35,7 @@ pub struct SoloResBlock {
     ln2: LayerNorm,
     film_fc: Linear,
     fc2: Linear,
+    dropout: Dropout,
 }
 
 impl SoloResBlock {
@@ -47,10 +48,11 @@ impl SoloResBlock {
                 .with_initializer(Initializer::Zeros)
                 .init(device),
             fc2: LinearConfig::new(dim, dim).init(device),
+            dropout: DropoutConfig::new(0.10).init(),
         }
     }
 
-    pub fn forward(&self, x: Tensor<2>, rule_emb: Tensor<2>) -> Tensor<2> {
+    pub fn forward(&self, x: Tensor<2>, rule_emb: Tensor<2>, apply_dropout: bool) -> Tensor<2> {
         let [b, d] = x.dims();
         let h = self.ln1.forward(x.clone());
         let h = self.ln2.forward(self.fc1.forward(h));
@@ -58,16 +60,23 @@ impl SoloResBlock {
         let gamma = film.clone().slice([0..b, 0..d]);
         let beta = film.slice([0..b, d..(2 * d)]);
         let h = gelu(h * (gamma + 1.0) + beta);
-        self.fc2.forward(h) + x
+        let out = self.fc2.forward(h);
+        let out = if apply_dropout {
+            self.dropout.forward(out)
+        } else {
+            out
+        };
+        out + x
     }
 }
 
-/// Burn `0.22.1` `4×384` Solo `FiLM`-Conditioned Pre-LN `ResNet` with:
+/// Burn `0.22.1` `3×256` Solo `FiLM`-Conditioned Pre-LN `ResNet` with:
 /// - 2-layer Rule MLP (`64 -> 64 -> 64`) for `(archetype × sub-rule)` conjunctions
 /// - AdaLN-Zero Action-FiLM (`act_film_fc: 64 -> 256`) resolving cross-archetype action overloading
-/// - 4-Head Action-Set Self-Attention (`-1e4` mask)
+/// - 4-Head Action-Set Self-Attention (`-1e4` mask) + `Dropout(0.10)`
+/// - Direct Linear Action Residual Skip (`act_skip: 112 -> 1`)
 /// - Shared Dual 1P Value Head (`val_z = tanh`, `pwin_logit -> sigmoid`)
-/// - Training-only auxiliary heads (`aux_prog`, `aux_turns`; zero cost in `SLZ1` / WASM)
+/// - Training-only auxiliary heads (`aux_prog`, `aux_turns`; zero cost in `SLZ2` / WASM)
 #[derive(Module, Debug)]
 pub struct SoloNet {
     rule_fc1: Linear,
@@ -86,11 +95,14 @@ pub struct SoloNet {
     attn_ln: LayerNorm,
     attn_qkv: Linear,
     attn_out: Linear,
+    attn_dropout: Dropout,
     act_ffn_ln: LayerNorm,
     act_ffn1: Linear,
     act_ffn2: Linear,
+    ffn_dropout: Dropout,
     act_score: Linear,
     act_out: Linear,
+    act_skip: Linear,
     // Training-only aux heads
     aux_prog_fc1: Linear,
     aux_prog_fc2: Linear,
@@ -130,11 +142,14 @@ impl SoloNet {
             attn_ln: LayerNormConfig::new(ad).init(device),
             attn_qkv: LinearConfig::new(ad, ad * 3).init(device),
             attn_out: LinearConfig::new(ad, ad).init(device),
+            attn_dropout: DropoutConfig::new(0.10).init(),
             act_ffn_ln: LayerNormConfig::new(ad).init(device),
             act_ffn1: LinearConfig::new(ad, ad).init(device),
             act_ffn2: LinearConfig::new(ad, ad).init(device),
+            ffn_dropout: DropoutConfig::new(0.10).init(),
             act_score: LinearConfig::new(ad, 64).init(device),
             act_out: LinearConfig::new(64, 1).init(device),
+            act_skip: LinearConfig::new(config.action_dim, 1).init(device),
             aux_prog_fc1: LinearConfig::new(d, 64).init(device),
             aux_prog_fc2: LinearConfig::new(64, 1).init(device),
             aux_turns_fc1: LinearConfig::new(d, 64).init(device),
@@ -142,14 +157,14 @@ impl SoloNet {
         }
     }
 
-    fn trunk(&self, inputs: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
+    fn trunk(&self, inputs: Tensor<2>, apply_dropout: bool) -> (Tensor<2>, Tensor<2>) {
         let [batch, _] = inputs.dims();
         let rule_in = inputs.clone().slice([0..batch, 0..RULE_DIM]);
         let r1 = gelu(self.rule_fc1.forward(rule_in));
         let rule_emb = gelu(self.rule_fc2.forward(r1));
         let mut h = gelu(self.in_ln.forward(self.in_fc.forward(inputs)));
         for blk in &self.res_blocks {
-            h = blk.forward(h, rule_emb.clone());
+            h = blk.forward(h, rule_emb.clone(), apply_dropout);
         }
         (self.trunk_ln.forward(h), rule_emb)
     }
@@ -160,11 +175,13 @@ impl SoloNet {
         rule_emb: Tensor<2>,
         actions: Tensor<3>,
         action_mask: Tensor<2>,
+        apply_dropout: bool,
     ) -> Tensor<2> {
         let [batch, k, _] = actions.dims();
         let [_, ad] = self.act_fc1.weight.dims();
         let hd = ad / SOLO_ATTN_HEADS;
 
+        let skip_logits = self.act_skip.forward(actions.clone()).reshape([batch, k]);
         let s_proj = self.state_to_act.forward(h).unsqueeze_dim::<3>(1);
         let a_proj = self.act_ln1.forward(self.act_fc1.forward(actions));
         let act_film = self.act_film_fc.forward(rule_emb);
@@ -199,14 +216,25 @@ impl SoloNet {
             .matmul(v)
             .swap_dims(1, 2)
             .reshape([batch, k, ad]);
-        tokens = tokens + self.attn_out.forward(ctx);
+        let attn_res = self.attn_out.forward(ctx);
+        tokens = tokens
+            + if apply_dropout {
+                self.attn_dropout.forward(attn_res)
+            } else {
+                attn_res
+            };
 
         let ffn_in = self.act_ffn_ln.forward(tokens.clone());
         let ffn_out = self.act_ffn2.forward(gelu(self.act_ffn1.forward(ffn_in)));
-        tokens = tokens + ffn_out;
+        tokens = tokens
+            + if apply_dropout {
+                self.ffn_dropout.forward(ffn_out)
+            } else {
+                ffn_out
+            };
 
         let score_h = gelu(self.act_score.forward(tokens));
-        self.act_out.forward(score_h).reshape([batch, k])
+        skip_logits + self.act_out.forward(score_h).reshape([batch, k])
     }
 
     /// Decoupled policy-only training forward pass (`[B, K]` log-probabilities) used on 100%
@@ -217,8 +245,8 @@ impl SoloNet {
         actions: Tensor<3>,
         action_mask: Tensor<2>,
     ) -> Tensor<2> {
-        let (h, rule_emb) = self.trunk(inputs);
-        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone());
+        let (h, rule_emb) = self.trunk(inputs, true);
+        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone(), true);
         let neg_large = (action_mask.neg() + 1.0) * (-1e4);
         log_softmax(logits + neg_large, 1)
     }
@@ -230,7 +258,7 @@ impl SoloNet {
         inputs: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
         let [batch, _] = inputs.dims();
-        let (h, _) = self.trunk(inputs);
+        let (h, _) = self.trunk(inputs, true);
 
         let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(vh);
@@ -248,7 +276,7 @@ impl SoloNet {
         (val_z, pwin_logit, aux_prog, aux_turns)
     }
 
-    /// Training forward pass with `val_dropout(0.25)` and training-only aux heads.
+    /// Training forward pass with residual/value dropout and training-only aux heads.
     /// Returns `(val_z [B,1], pwin_logit [B,1], p_log_probs [B,K], aux_prog [B,1], aux_turns [B,1])`.
     #[allow(dead_code)]
     pub fn forward_train_with_aux(
@@ -258,14 +286,14 @@ impl SoloNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>, Tensor<2>) {
         let [batch, _] = inputs.dims();
-        let (h, rule_emb) = self.trunk(inputs);
+        let (h, rule_emb) = self.trunk(inputs, true);
 
         let vh = self.val_dropout.forward(gelu(self.val_fc1.forward(h.clone())));
         let v_raw = self.val_fc2.forward(vh);
         let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
         let pwin_logit = v_raw.slice([0..batch, 1..2]);
 
-        let logits = self.action_logits(h.clone(), rule_emb, actions, action_mask.clone());
+        let logits = self.action_logits(h.clone(), rule_emb, actions, action_mask.clone(), true);
         let neg_large = (action_mask.neg() + 1.0) * (-1e4);
         let p_log_probs = log_softmax(logits + neg_large, 1);
 
@@ -280,7 +308,7 @@ impl SoloNet {
         (val_z, pwin_logit, p_log_probs, aux_prog, aux_turns)
     }
 
-    /// Deterministic inference pass (bypasses `val_dropout` for exact `SoloFastNet` parity!).
+    /// Deterministic inference pass (bypasses all dropouts for exact `SoloFastNet` parity!).
     #[cfg(test)]
     pub fn forward_inference(
         &self,
@@ -289,14 +317,14 @@ impl SoloNet {
         action_mask: Tensor<2>,
     ) -> (Tensor<2>, Tensor<2>, Tensor<2>) {
         let [batch, _] = inputs.dims();
-        let (h, rule_emb) = self.trunk(inputs);
+        let (h, rule_emb) = self.trunk(inputs, false);
 
         let vh = gelu(self.val_fc1.forward(h.clone()));
         let v_raw = self.val_fc2.forward(vh);
         let val_z = tanh(v_raw.clone().slice([0..batch, 0..1]));
         let val_pwin = sigmoid(v_raw.slice([0..batch, 1..2]));
 
-        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone());
+        let logits = self.action_logits(h, rule_emb, actions, action_mask.clone(), false);
         let neg_large = (action_mask.neg() + 1.0) * (-1e4);
         let priors = softmax(logits + neg_large, 1);
         (val_z, val_pwin, priors)
@@ -324,6 +352,7 @@ impl SoloNet {
             act_ffn2: linear_to_fast(&self.act_ffn2),
             act_score: linear_to_fast(&self.act_score),
             act_out: linear_to_fast(&self.act_out),
+            act_skip: linear_to_fast(&self.act_skip),
         }
     }
 
@@ -344,6 +373,7 @@ impl SoloNet {
                 ln2: load_ln_from_fast(rb.ln2, &frb.ln2, device),
                 film_fc: load_linear_from_fast(rb.film_fc, &frb.film_fc, device),
                 fc2: load_linear_from_fast(rb.fc2, &frb.fc2, device),
+                dropout: rb.dropout,
             })
             .collect();
         self.trunk_ln = load_ln_from_fast(self.trunk_ln, &src.trunk_ln, device);
@@ -361,6 +391,7 @@ impl SoloNet {
         self.act_ffn2 = load_linear_from_fast(self.act_ffn2, &src.act_ffn2, device);
         self.act_score = load_linear_from_fast(self.act_score, &src.act_score, device);
         self.act_out = load_linear_from_fast(self.act_out, &src.act_out, device);
+        self.act_skip = load_linear_from_fast(self.act_skip, &src.act_skip, device);
         self
     }
 }

@@ -2,16 +2,16 @@
 
 use crate::encoder::{ACTION_DIM, INPUT_DIM, MAX_CANDIDATE_ACTIONS, RULE_DIM};
 
-pub const SOLO_HIDDEN_DIM: usize = 384;
+pub const SOLO_HIDDEN_DIM: usize = 256;
 pub const SOLO_RULE_HIDDEN_DIM: usize = 64;
 pub const SOLO_ACTION_HIDDEN_DIM: usize = 128;
 pub const SOLO_ATTN_HEADS: usize = 4;
 pub const SOLO_ATTN_HEAD_DIM: usize = SOLO_ACTION_HIDDEN_DIM / SOLO_ATTN_HEADS; // 32
-pub const SOLO_NUM_RES_BLOCKS: usize = 4;
+pub const SOLO_NUM_RES_BLOCKS: usize = 3;
 
-const SLZ1_MAGIC: &[u8; 4] = b"SLZ1";
+const SLZ2_MAGIC: &[u8; 4] = b"SLZ2";
 
-/// Pure-Rust IEEE-754 binary16 (f16) encoder for compact `SLZ1` weight serialization (~3.7 MB).
+/// Pure-Rust IEEE-754 binary16 (f16) encoder for compact `SLZ2` weight serialization (~1.65 MB).
 #[inline]
 pub fn f32_to_f16(val: f32) -> u16 {
     let bits = val.to_bits();
@@ -934,6 +934,7 @@ pub struct SoloFastWorkspace {
     attn_proj: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
     ffn_h: Box<[[f32; SOLO_ACTION_HIDDEN_DIM]]>,
     score_h: Box<[[f32; 64]]>,
+    skip_logits: [f32; MAX_CANDIDATE_ACTIONS],
     scores: [f32; MAX_CANDIDATE_ACTIONS],
 }
 
@@ -962,6 +963,7 @@ impl SoloFastWorkspace {
             attn_proj: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             ffn_h: vec![[0.0; SOLO_ACTION_HIDDEN_DIM]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
             score_h: vec![[0.0; 64]; MAX_CANDIDATE_ACTIONS].into_boxed_slice(),
+            skip_logits: [0.0; MAX_CANDIDATE_ACTIONS],
             scores: [0.0; MAX_CANDIDATE_ACTIONS],
         }
     }
@@ -980,9 +982,10 @@ pub struct SoloNetEval {
     pub priors: Vec<f32>,
 }
 
-/// Pure-Rust `wasm32`-safe inference mirror of the `4×384` Solo `FiLM`-Conditioned Pre-LN `ResNet`
+/// Pure-Rust `wasm32`-safe inference mirror of the `3×256` Solo `FiLM`-Conditioned Pre-LN `ResNet`
 /// with 2-layer Rule MLP, AdaLN-Zero Action-FiLM (`act_film_fc`), 4-Head Action-Set Self-Attention,
-/// and Dual `[val_z, val_pwin]` Value Head (`SLZ1` binary `f16`, ~3.7 MB).
+/// Direct Action Residual Skip (`act_skip: 112 -> 1`), and Dual `[val_z, val_pwin]` Value Head
+/// (`SLZ2` binary `f16`, ~1.65 MB).
 #[derive(Clone, Debug)]
 pub struct SoloFastNet {
     pub rule_fc1: SoloFastLinear,
@@ -1007,6 +1010,8 @@ pub struct SoloFastNet {
     pub act_ffn2: SoloFastLinear,
     pub act_score: SoloFastLinear,
     pub act_out: SoloFastLinear,
+    /// Direct linear residual skip (`112 -> 1`) embedding action-feature ranking cleanly into logits!
+    pub act_skip: SoloFastLinear,
 }
 
 impl SoloFastNet {
@@ -1076,6 +1081,7 @@ impl SoloFastNet {
             ),
             act_score: SoloFastLinear::xavier_deterministic(SOLO_ACTION_HIDDEN_DIM, 64, seed + 22),
             act_out: SoloFastLinear::xavier_deterministic(64, 1, seed + 23),
+            act_skip: SoloFastLinear::xavier_deterministic(ACTION_DIM, 1, seed + 24),
         }
     }
 
@@ -1151,6 +1157,11 @@ impl SoloFastNet {
                 &ws.leaf_actions[..k],
                 &mut ws.tokens[..k],
             );
+        let skip_b = self.act_skip.b[0];
+        let skip_w = &self.act_skip.w_t;
+        for i in 0..k {
+            ws.skip_logits[i] = skip_b + dot_f32(skip_w, &ws.leaf_actions[i]);
+        }
         self.finish_policy_from_tokens(k, val_z, val_pwin, rule_cache, ws)
     }
 
@@ -1205,6 +1216,11 @@ impl SoloFastNet {
                 &action_feats[..k],
                 &mut ws.tokens[..k],
             );
+        let skip_b = self.act_skip.b[0];
+        let skip_w = &self.act_skip.w_t;
+        for i in 0..k {
+            ws.skip_logits[i] = skip_b + dot_f32(skip_w, &action_feats[i]);
+        }
         self.finish_policy_from_tokens(k, val_z, val_pwin, rule_cache, ws)
     }
 
@@ -1308,7 +1324,7 @@ impl SoloFastNet {
         let act_out_w = &self.act_out.w_t;
         for i in 0..k {
             gelu_in_place(&mut ws.score_h[i]);
-            let l = act_out_b + dot_f32(act_out_w, &ws.score_h[i]);
+            let l = ws.skip_logits[i] + act_out_b + dot_f32(act_out_w, &ws.score_h[i]);
             if l > p_max {
                 p_max = l;
             }
@@ -1348,10 +1364,10 @@ impl SoloFastNet {
         self.evaluate_with_rule_cache_ws(input, action_feats, &rule_cache, &mut ws)
     }
 
-    /// Serializes weights to compact `SLZ1` (`f16` matrices + `f32` biases/LayerNorms, ~3.7 MB).
+    /// Serializes weights to compact `SLZ2` (`f16` matrices + `f32` biases/LayerNorms, ~1.65 MB).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(4 * 1024 * 1024);
-        buf.extend_from_slice(SLZ1_MAGIC);
+        let mut buf = Vec::with_capacity(2 * 1024 * 1024);
+        buf.extend_from_slice(SLZ2_MAGIC);
         buf.extend_from_slice(&(self.res_blocks.len() as u32).to_le_bytes());
         self.rule_fc1.write_bytes_f16(&mut buf);
         self.rule_fc2.write_bytes_f16(&mut buf);
@@ -1375,16 +1391,17 @@ impl SoloFastNet {
         self.act_ffn2.write_bytes_f16(&mut buf);
         self.act_score.write_bytes_f16(&mut buf);
         self.act_out.write_bytes_f16(&mut buf);
+        self.act_skip.write_bytes_f16(&mut buf);
         buf
     }
 
-    /// Deserializes a compact `SLZ1` checkpoint.
+    /// Deserializes a compact `SLZ2` checkpoint.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 8 {
-            return Err("SLZ1 file too short".into());
+            return Err("SLZ2 file too short".into());
         }
-        if &bytes[0..4] != SLZ1_MAGIC {
-            return Err(format!("invalid SLZ1 magic: {:?}", &bytes[0..4]));
+        if &bytes[0..4] != SLZ2_MAGIC {
+            return Err(format!("invalid SLZ2 magic: {:?}", &bytes[0..4]));
         }
         let mut cursor = &bytes[4..];
         let num_blocks = read_u32(&mut cursor)? as usize;
@@ -1416,13 +1433,14 @@ impl SoloFastNet {
         let act_ffn2 = SoloFastLinear::read_bytes_f16(&mut cursor)?;
         let act_score = SoloFastLinear::read_bytes_f16(&mut cursor)?;
         let act_out = SoloFastLinear::read_bytes_f16(&mut cursor)?;
+        let act_skip = SoloFastLinear::read_bytes_f16(&mut cursor)?;
         if !cursor.is_empty() {
-            return Err(format!("trailing bytes in SLZ1: {}", cursor.len()));
+            return Err(format!("trailing bytes in SLZ2: {}", cursor.len()));
         }
         let check_lin = |name: &str, l: &SoloFastLinear, exp_in: usize, exp_out: usize| -> Result<(), String> {
             if l.in_dim != exp_in || l.out_dim != exp_out {
                 return Err(format!(
-                    "SLZ1 layer {name} dim mismatch: expected ({exp_in}, {exp_out}), got ({}, {})",
+                    "SLZ2 layer {name} dim mismatch: expected ({exp_in}, {exp_out}), got ({}, {})",
                     l.in_dim, l.out_dim
                 ));
             }
@@ -1431,7 +1449,7 @@ impl SoloFastNet {
         let check_ln = |name: &str, ln: &SoloFastLayerNorm, exp: usize| -> Result<(), String> {
             if ln.gamma.len() != exp || ln.beta.len() != exp {
                 return Err(format!(
-                    "SLZ1 layernorm {name} dim mismatch: expected {exp}, got {}",
+                    "SLZ2 layernorm {name} dim mismatch: expected {exp}, got {}",
                     ln.gamma.len()
                 ));
             }
@@ -1478,6 +1496,7 @@ impl SoloFastNet {
         check_lin("act_ffn2", &act_ffn2, SOLO_ACTION_HIDDEN_DIM, SOLO_ACTION_HIDDEN_DIM)?;
         check_lin("act_score", &act_score, SOLO_ACTION_HIDDEN_DIM, 64)?;
         check_lin("act_out", &act_out, 64, 1)?;
+        check_lin("act_skip", &act_skip, ACTION_DIM, 1)?;
         Ok(Self {
             rule_fc1,
             rule_fc2,
@@ -1499,6 +1518,7 @@ impl SoloFastNet {
             act_ffn2,
             act_score,
             act_out,
+            act_skip,
         })
     }
 
@@ -1545,6 +1565,7 @@ impl SoloFastNet {
             act_ffn2: avg_lin(|n| &n.act_ffn2)?,
             act_score: avg_lin(|n| &n.act_score)?,
             act_out: avg_lin(|n| &n.act_out)?,
+            act_skip: avg_lin(|n| &n.act_skip)?,
         })
     }
 }

@@ -61,14 +61,14 @@ impl Default for SoloTrainConfig {
             full_sims: 128,
             full_prob: 0.45,
             batch_size: 256,
-            train_steps_per_round: 280,
+            train_steps_per_round: 180,
             replay_capacity: 180_000,
-            learning_rate: 1.6e-4,
-            weight_decay: 1e-3,
+            learning_rate: 1.5e-4,
+            weight_decay: 1e-2,
             eval_sims: 64,
             eval_games_per_arch: 48,
             warmstart_games: 3200,
-            warmstart_steps: 2400,
+            warmstart_steps: 900,
             init_slz: None,
             checkpoint_dir: PathBuf::from("checkpoints/solo-v7"),
         }
@@ -448,9 +448,13 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
 
             // Hold out the final 10% of `replay-r00.slrb` (unseen expert + off-policy games!)
             // during Round-00 training to track true OOS top-1 / CE / Brier and early-stop at peak!
+            // Cap warm-start steps to `~3` value passes (`~240..300` on 800g, `~900` on 3200g)
+            // so `3×256 SoloNet` never memorizes individual game fingerprints!
             let val_start = (replay.len() * 9) / 10;
+            let eff_ws_steps = ((val_start * 3) / cfg.batch_size.max(1))
+                .clamp(80, cfg.warmstart_steps.max(80));
             let gt0 = Instant::now();
-            let chunk = 200usize.min(cfg.warmstart_steps.max(1));
+            let chunk = if eff_ws_steps <= 360 { 70 } else { 150 }.min(eff_ws_steps.max(1));
             let mut steps_done = 0usize;
             let mut pl = 0.0f32;
             let mut bce = 0.0f32;
@@ -459,12 +463,12 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             let mut best_val_score = f32::INFINITY;
             let mut best_r0_model = model.clone();
             let mut best_r0_step = 0usize;
-            while steps_done < cfg.warmstart_steps {
-                let this_steps = chunk.min(cfg.warmstart_steps - steps_done);
-                let prog0 = steps_done as f64 / cfg.warmstart_steps.max(1) as f64;
-                let prog1 = (steps_done + this_steps) as f64 / cfg.warmstart_steps.max(1) as f64;
-                let lr0 = 1.2e-4 + (4.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
-                let lr1 = 1.2e-4 + (4.0e-4 - 1.2e-4) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
+            while steps_done < eff_ws_steps {
+                let this_steps = chunk.min(eff_ws_steps - steps_done);
+                let prog0 = steps_done as f64 / eff_ws_steps.max(1) as f64;
+                let prog1 = (steps_done + this_steps) as f64 / eff_ws_steps.max(1) as f64;
+                let lr0 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
+                let lr1 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
                 let (c_pl, c_bce, c_zm, c_aux) = run_gpu_train_epoch(
                     &mut model,
                     &mut optim,
@@ -473,10 +477,10 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                     None,
                     cfg.batch_size.min(val_start.max(1)),
                     this_steps,
-                    if steps_done == 0 { 80.min(this_steps) } else { 0 },
+                    if steps_done == 0 { 40.min(this_steps) } else { 0 },
                     lr0,
                     Some(lr1),
-                    0.25,
+                    0.50,
                     steps_done == 0,
                     &device,
                     &mut rng,
@@ -488,10 +492,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 steps_done += this_steps;
                 let snap = model.to_fast_net();
                 let g = evaluate_heldout_gate(&snap, &replay, val_start);
-                // Prioritize Large-K policy convergence without premature revert from tiny Brier noise!
-                let val_score = g.small_ce * 0.20
-                    + g.large_ce * 0.80
-                    + (g.brier - 0.165).max(0.0) * 2.0;
+                let val_score = g.small_ce * 0.35 + g.large_ce * 0.45 + g.brier * 4.0;
                 let star = if val_score < best_val_score {
                     best_val_score = val_score;
                     best_r0_model = model.clone();
@@ -503,7 +504,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 println!(
                     "  [WS step {:>4}/{}] train(p:{:.3} bce:{:.3} z:{:.3}) | VAL Sm:{:.1}%/{:.3} Lg:{:.1}%/{:.1}%/{:.3} (KL:{:.3}) Br:{:.4} zM:{:.4}{}",
                     steps_done,
-                    cfg.warmstart_steps,
+                    eff_ws_steps,
                     c_pl,
                     c_bce,
                     c_zm,
@@ -582,9 +583,9 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 return Ok(());
             }
             if gate.large_n >= 20
-                && ((gate.large_top1 < 0.20 && gate.large_top3 < 0.45)
-                    || gate.large_kl > 0.95
-                    || gate.brier > 0.23)
+                && ((gate.large_top1 < 0.22 && gate.large_top3 < 0.48)
+                    || gate.large_kl > 0.65
+                    || gate.brier > 0.19)
             {
                 anyhow::bail!(
                     "Round-00 held-out gate FAILED (Large K top1 {:.1}%, top3 {:.1}%, ce {:.3}, KL {:.3}, OOS brier {:.4}); aborting before self-play!",
@@ -629,14 +630,15 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         tr_state.total_games_played += sp.games;
         tr_state.total_samples_seen += new_samples;
 
-        // Cosine LR schedule (`1.6e-4 -> 2.0e-5`) across all self-play rounds + gentle Round-1 warmup handoff!
+        // Cosine LR schedule (`1.5e-4 -> 2.0e-5`) across all self-play rounds + gentle Round-1 warmup handoff!
         let denom = cfg.rounds.saturating_sub(1).max(1) as f64;
         let progress = ((round.saturating_sub(1)) as f64 / denom).clamp(0.0, 1.0);
         let lr = cfg.learning_rate
-            * (0.125 + 0.875 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
-        // `[CRITICAL-4]` `~10x` higher Large-K GPU step budget (`200..=320` steps/round vs `61` in v6)!
-        let steps_run = ((sp.full_policy_samples * 10) / cfg.batch_size.max(1))
-            .clamp(200.min(cfg.train_steps_per_round.max(1)), cfg.train_steps_per_round.max(1));
+            * (0.133 + 0.867 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+        // Epoch-bounded self-play steps (`~3` passes over new samples, `80..=180` steps/round)
+        // so early rounds never over-memorize fresh trajectories!
+        let steps_run = ((new_samples * 3) / cfg.batch_size.max(1))
+            .clamp(80.min(cfg.train_steps_per_round.max(1)), cfg.train_steps_per_round.max(1));
         let warmup_steps = if round == 1 { 40.min(steps_run) } else { 0 };
 
         let tr_t0 = Instant::now();
@@ -652,7 +654,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             warmup_steps,
             lr,
             None,
-            0.45,
+            0.50,
             false,
             &device,
             &mut rng,
@@ -807,10 +809,10 @@ fn pack_decoupled_solo_batch(
     batch_size: usize,
     rng: &mut StdRng,
 ) -> PackedSoloBatch {
-    // 1. Policy sub-batch (`100% policy_weight > 0.5`): 25% Small-K (<= 8) / 75% Large-K (Buckets 1..3)!
+    // 1. Policy sub-batch (`100% policy_weight > 0.5`): balanced 50% Small-K (<= 8) / 50% Large-K!
     let large_total: usize = pol_buckets[1..].iter().map(Vec::len).sum();
     let bucket_idx = if !pol_buckets[0].is_empty()
-        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.25)
+        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.50)
     {
         0usize
     } else if large_total > 0 {
@@ -896,8 +898,13 @@ fn pack_decoupled_solo_batch(
         let s = &replay[sample_idx];
         val_input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
         let sb = b * 4;
+        // Soft bootstrapped BCE training target (`0.75 * smoothed_terminal + 0.25 * root_pwin`)
+        // matching 2P-6P `labyrinth-train` so Turn-1 states never drive value logits to +/-inf,
+        // while `evaluate_heldout_gate` & `OOS Brier` score pure `{0.0, 1.0}` `s.win_target`!
+        let soft_win =
+            0.75 * (0.96 * s.win_target + 0.02) + 0.25 * s.root_pwin.clamp(0.02, 0.98);
         val_scalars_flat[sb] = s.z_target;
-        val_scalars_flat[sb + 1] = s.win_target;
+        val_scalars_flat[sb + 1] = soft_win;
         val_scalars_flat[sb + 2] = s.prog_target;
         val_scalars_flat[sb + 3] = s.rem_turns_target;
     }

@@ -1568,11 +1568,12 @@ fn coord_is_end_of_move_safe(state: &SoloState, actor: SoloActor, coord: HexCoor
             ArchetypeState::ShadowHunt(sh),
         ) if actor == SoloActor::Primary => {
             for h in &sh.hunters {
-                if h.stunned {
-                    continue;
-                }
+                // Stepping onto ANY Hunter (even stunned under StayPutStun1!) triggers lethal strike!
                 if h.pos.pos.coord == coord {
                     return false;
+                }
+                if h.stunned {
+                    continue;
                 }
                 if *predator_mode == ShadowPredatorMode::TheGaze
                     && !h.command_moved_this_turn
@@ -2506,7 +2507,20 @@ pub(crate) fn quick_step_branch_score(state: &SoloState, branch: Option<Portal>)
             }
             s += f32::from(o.max_safe_steps) * 0.025;
             if let Some(t) = nav_target {
-                s += f32::from(hex_distance(step_exp.pos.coord, t) - o.min_nav_dist) * 0.06;
+                let mut d_start = hex_distance(step_exp.pos.coord, t);
+                if let (
+                    SoloArchetypeConfig::TheOtherYou {
+                        collision_rule: TwinCollisionRule::LoseLife,
+                        ..
+                    },
+                    ArchetypeState::OtherYou(oy),
+                ) = (&state.config.archetype, &state.mode)
+                    && !oy.spent_a
+                    && !oy.spent_b
+                {
+                    d_start = d_start.max(2);
+                }
+                s += f32::from(d_start - o.min_nav_dist) * 0.06;
             }
             s
         }
@@ -2540,7 +2554,21 @@ fn score_entered_coord(
         out.reaches_anchor = true;
     }
     if let Some(t) = nav_target {
-        out.min_nav_dist = out.min_nav_dist.min(hex_distance(ec, t));
+        let mut d = hex_distance(ec, t);
+        if let (
+            SoloArchetypeConfig::TheOtherYou {
+                collision_rule: TwinCollisionRule::LoseLife,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) = (&state.config.archetype, &state.mode)
+            && !oy.spent_a
+            && !oy.spent_b
+        {
+            // Clamp at HarmonicOrbit sweet spot (d = 2) so nav reward never pulls Twins into d = 0 collision!
+            d = d.max(2);
+        }
+        out.min_nav_dist = out.min_nav_dist.min(d);
     }
     let Some((cid, _)) = overlay.resolve(&state.board, ec) else {
         return (0, 0);
@@ -2751,7 +2779,36 @@ fn score_entered_coord(
         }
         _ => u8::from((cm & pos_mask) != 0 && !already_scored),
     };
-    let pois = u8::from((cm & poison_mask) != 0);
+    let mut pois = u8::from((cm & poison_mask) != 0);
+    // Mid-move lethal collision check (`solo-v7` fix): both ShadowHunt Hunter contact (even when
+    // stunned!) and OtherYou LoseLife Twin contact trigger immediately on hex entry (Steps 1..5)!
+    if !state.is_sanctuary_active() {
+        match (&state.config.archetype, &state.mode) {
+            (SoloArchetypeConfig::ShadowHunt { .. }, ArchetypeState::ShadowHunt(sh))
+                if actor == SoloActor::Primary
+                    && sh.hunters.iter().any(|h| h.pos.pos.coord == ec) =>
+            {
+                pois = pois.saturating_add(1);
+            }
+            (
+                SoloArchetypeConfig::TheOtherYou {
+                    collision_rule: TwinCollisionRule::LoseLife,
+                    ..
+                },
+                ArchetypeState::OtherYou(oy),
+            ) if matches!(actor, SoloActor::Primary | SoloActor::Partner) => {
+                let other_c = if matches!(actor, SoloActor::Partner) {
+                    state.explorer.pos.coord
+                } else {
+                    oy.partner.pos.coord
+                };
+                if ec == other_c {
+                    pois = pois.saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
     (hit, pois)
 }
 
@@ -4161,8 +4218,20 @@ fn encode_solo_action_features_with_ctx(
                     );
                     write_outlook_slice(&mut out[96..104], after_step);
                     out[73] = move_nav.map_or(0.0, |t| {
-                        f32::from(hex_distance(step_exp.pos.coord, t) - after_step.min_nav_dist)
-                            / 4.0
+                        let mut d_start = hex_distance(step_exp.pos.coord, t);
+                        if let (
+                            SoloArchetypeConfig::TheOtherYou {
+                                collision_rule: TwinCollisionRule::LoseLife,
+                                ..
+                            },
+                            ArchetypeState::OtherYou(oy),
+                        ) = (&state.config.archetype, &state.mode)
+                            && !oy.spent_a
+                            && !oy.spent_b
+                        {
+                            d_start = d_start.max(2);
+                        }
+                        f32::from(d_start - after_step.min_nav_dist) / 4.0
                     });
                     match move_actor {
                         SoloActor::Patron => {

@@ -159,13 +159,13 @@ enum Command {
         full_sims: usize,
         #[arg(long, default_value_t = 64)]
         eval_sims: usize,
-        #[arg(long, default_value_t = 280)]
+        #[arg(long, default_value_t = 180)]
         train_steps: usize,
-        #[arg(long, default_value_t = 1.6e-4)]
+        #[arg(long, default_value_t = 1.5e-4)]
         lr: f64,
         #[arg(long, default_value_t = 3200)]
         warmstart_games: usize,
-        #[arg(long, default_value_t = 2400)]
+        #[arg(long, default_value_t = 900)]
         warmstart_steps: usize,
         #[arg(long)]
         init_slz: Option<PathBuf>,

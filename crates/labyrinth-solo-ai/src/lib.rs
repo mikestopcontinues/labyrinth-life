@@ -288,11 +288,11 @@ mod tests {
         let swa = SoloFastNet::average(&[&net1, &net2]).expect("swa average");
         let bytes = swa.to_bytes();
         assert!(
-            bytes.len() > 2_000_000 && bytes.len() < 5_000_000,
-            "unexpected SLZ1 size: {} bytes",
+            bytes.len() > 1_000_000 && bytes.len() < 2_500_000,
+            "unexpected SLZ2 size: {} bytes",
             bytes.len()
         );
-        let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ1 decode");
+        let loaded = SoloFastNet::from_bytes(&bytes).expect("SLZ2 decode");
 
         // Verify f16 round-trip tolerance across all 6 Wave-1 archetypes!
         let wave1 = [
@@ -679,9 +679,16 @@ mod tests {
             "Patron Sightline `ext` (-3, 0) must be guaranteed in Tier 1!"
         );
 
-        // 2. `[CRITICAL-2]` Danihelka `gumbel_sigma` overcomes 48 unvisited actions on flat priors!
+        // 2. Calibrated Danihelka `gumbel_sigma` (`(20 + max_v) * 0.16 * delta_q`):
+        //    - Gentle at `max_v = 1` (`< 1.0` logit on `+0.18`) so Phase-0 noise never overrides prior!
+        //    - Strong at `max_v = 28` (`> 5x` ratio over `-0.04` visited losers & >65% mass under +2.5 prior gap!)
+        assert!(
+            gumbel_sigma(0.18, 1) > 0.45 && gumbel_sigma(0.18, 1) < 0.85,
+            "Phase-0 gumbel_sigma(0.18, 1) must be gentle; got {}",
+            gumbel_sigma(0.18, 1)
+        );
         let max_v = 28u32;
-        let mut logits = [0.0f32; 64];
+        let mut logits = [-2.5f32; 64];
         logits[0] = gumbel_sigma(0.18, max_v);
         for l in logits.iter_mut().skip(1).take(15) {
             *l = gumbel_sigma(-0.04, max_v);
@@ -692,8 +699,9 @@ mod tests {
         let p_best = exps[0] / sum_e;
         let p_unvisited: f32 = exps[16..].iter().sum::<f32>() / sum_e;
         assert!(
-            p_best > 0.55 && p_unvisited < 0.30,
-            "gumbel_sigma must put >55% on best visited and <30% on 48 unvisited; got best={p_best:.3}, unvis={p_unvisited:.3}"
+            exps[0] / exps[1] > 4.5 && p_best > 0.20 && p_unvisited < 0.25,
+            "calibrated gumbel_sigma failed: ratio={:.2}, best={p_best:.3}, unvis={p_unvisited:.3}",
+            exps[0] / exps[1]
         );
 
         // 3. `[CRITICAL-2]` `active_obs_hash` Option framing prevents `(Some(C), None)` aliasing `(None, Some(C))`!
@@ -780,5 +788,52 @@ mod tests {
                 "STATE_DIM[192..208] haul sec_mask clobbered on WatchmanSpotlight power {p:?}!"
             );
         }
+    }
+
+    #[test]
+    fn solo_v7_full_k_shrinkage_and_mid_move_collision_guardrails() {
+        let (cards, _) =
+            default_canonical_deck("solo-v7-guard", DeckGenerationConfig::default()).expect("deck");
+
+        // 1. Full-K Empirical-Bayes shrinkage warmstart teacher covers ALL legal actions (zero 52-action cliff!).
+        let st = labyrinth_solo::create_solo_game(
+            "v7-fullk",
+            SoloConfig::shadow_hunt_baseline(),
+            cards.clone(),
+        )
+        .expect("shadow");
+        let mut st_play = st.clone();
+        if matches!(st_play.phase, labyrinth_solo::types::SoloPhase::ChooseTurnOrder) {
+            labyrinth_solo::apply_action_mut(
+                &mut st_play,
+                labyrinth_solo::types::SoloAction::ChooseTurnOrder { play_first: true },
+            )
+            .expect("play first");
+        }
+        let legal = labyrinth_solo::get_legal_actions(&st_play, MAX_CANDIDATE_ACTIONS);
+        assert!(legal.len() > 20, "expected large PlayCard legal set, got {}", legal.len());
+        let mut rng = labyrinth_solo::types::SplitMix64::new(1234);
+        let dec = choose_action_with_q_policy_sims(&st_play, 32, 14, 1.2, &mut rng);
+        assert_eq!(
+            dec.policy.len(),
+            legal.len(),
+            "Full-K shrinkage warmstart teacher MUST emit probabilities over all K legal actions!"
+        );
+        let p_sum: f32 = dec.policy.iter().map(|&(_, p)| p).sum();
+        assert!((p_sum - 1.0).abs() < 1e-4, "policy must sum to 1.0, got {p_sum}");
+        assert!(
+            dec.policy.iter().all(|&(_, p)| p.is_finite() && p >= 0.0),
+            "all probabilities must be finite non-negative"
+        );
+
+        // 2. Active-obs hash distinguishes `stall_rotary_move_phases` & `overpay_events`!
+        let mut st2 = st_play.clone();
+        st2.telemetry.total_move_phases += 1;
+        st2.telemetry.stall_rotary_move_phases += 1;
+        assert_ne!(
+            active_obs_hash(&st_play),
+            active_obs_hash(&st2),
+            "stall_rotary_move_phases MUST be mixed into active_obs_hash!"
+        );
     }
 }

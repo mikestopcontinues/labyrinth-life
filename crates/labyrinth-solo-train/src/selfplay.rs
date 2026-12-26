@@ -36,10 +36,10 @@ pub const SOLO_V6_ARCHETYPE_NAMES: [&str; SOLO_V6_ARCHETYPE_COUNT] = [
     "other-you",
 ];
 
-const MAX_FULL_PER_GAME: usize = 24;
+const MAX_FULL_PER_GAME: usize = 18;
 const MAX_FAST_PER_GAME: usize = 12;
-const MAX_OFFPOLICY_PER_GAME: usize = 8;
-const SLRB_MAGIC: &[u8; 4] = b"SLRB";
+const MAX_OFFPOLICY_PER_GAME: usize = 12;
+const SLR2_MAGIC: &[u8; 4] = b"SLR2";
 
 #[derive(Clone)]
 pub struct SoloTrainingSample {
@@ -49,7 +49,10 @@ pub struct SoloTrainingSample {
     /// `1.0` for full-search / warm-start moves, `0.0` for fast value-only moves.
     pub policy_weight: f32,
     pub z_target: f32,
+    /// Pure terminal `{0.0, 1.0}` game outcome (used directly for exact OOS Brier evaluation!).
     pub win_target: f32,
+    /// Search-backed root win probability at this state (blended gently during training BCE!).
+    pub root_pwin: f32,
     pub prog_target: f32,
     pub rem_turns_target: f32,
     pub archetype_idx: u8,
@@ -574,9 +577,7 @@ fn finalize_game_records(
         let n = recs.len();
         if n <= cap {
             for r in recs {
-                // Keep win_target strictly pure terminal {0.0, 1.0} (proper scoring rule for BCE
-                // calibration and zero OOS Brier self-leakage!).
-                let _ = (blend_root_pwin, r.root_pwin);
+                let _ = blend_root_pwin;
                 out.push(SoloTrainingSample {
                     input_feat: r.input_feat,
                     action_feats: r.action_feats,
@@ -584,6 +585,7 @@ fn finalize_game_records(
                     policy_weight: r.policy_weight,
                     z_target: z_term,
                     win_target: won_01,
+                    root_pwin: r.root_pwin.clamp(0.02, 0.98),
                     prog_target: final_prog,
                     rem_turns_target: (final_turn.saturating_sub(r.turn) as f32 / 30.0)
                         .clamp(0.0, 2.0),
@@ -600,7 +602,7 @@ fn finalize_game_records(
                 if !idx_map[i] {
                     continue;
                 }
-                let _ = (blend_root_pwin, r.root_pwin);
+                let _ = blend_root_pwin;
                 out.push(SoloTrainingSample {
                     input_feat: r.input_feat,
                     action_feats: r.action_feats,
@@ -608,6 +610,7 @@ fn finalize_game_records(
                     policy_weight: r.policy_weight,
                     z_target: z_term,
                     win_target: won_01,
+                    root_pwin: r.root_pwin.clamp(0.02, 0.98),
                     prog_target: final_prog,
                     rem_turns_target: (final_turn.saturating_sub(r.turn) as f32 / 30.0)
                         .clamp(0.0, 2.0),
@@ -631,7 +634,9 @@ pub fn run_warmstart_ismcts128_batch(games: usize, seed_base: u64) -> Result<Sol
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
     let agent = SoloAgentConfig::for_tier(SoloAgentTier::Ismcts128);
-    let neg_games = games / 2;
+    // 1:1 expert:off-policy games (`18` full vs `12` off-policy/game -> ~60/40 sample balance,
+    // calibrated base-rate `mean_win ~ 0.54` instead of 86%-expert skew!).
+    let neg_games = games;
 
     let mut exp_games: Vec<(u8, bool, bool, u32, Vec<SoloTrainingSample>)> = (0..games)
         .into_par_iter()
@@ -918,15 +923,16 @@ fn play_selfplay_game(
         } else {
             sp_cfg.fast_sims
         };
-        let top_k = if is_full { 20 } else { 12 };
+        // Power-of-2 Gumbel Top-K (`16` full / `8` fast) so Phase 0 ALWAYS gets >= 2 visits/action!
+        let top_k = if is_full { 16 } else { 8 };
         let noise_scale = if is_full {
             if state.turn <= sp_cfg.temp_drop_turn {
-                0.85
+                0.50
             } else {
-                0.35
+                0.25
             }
         } else if state.turn <= sp_cfg.temp_drop_turn {
-            0.20
+            0.15
         } else {
             0.0
         };
@@ -1037,11 +1043,11 @@ fn aggregate_batch(
     }
 }
 
-/// Saves a round's replay slice atomically (`SLRB` compact f16 shard) for crash-safe resumption.
+/// Saves a round's replay slice atomically (`SLR2` compact f16 shard) for crash-safe resumption.
 pub fn save_solo_replay_shard(samples: &[SoloTrainingSample], path: &Path) -> Result<()> {
     let tmp = path.with_extension("slrb.tmp");
     let mut buf = Vec::with_capacity(samples.len() * 2048);
-    buf.extend_from_slice(SLRB_MAGIC);
+    buf.extend_from_slice(SLR2_MAGIC);
     buf.extend_from_slice(&(samples.len() as u32).to_le_bytes());
     for s in samples {
         for &v in &s.input_feat {
@@ -1060,6 +1066,7 @@ pub fn save_solo_replay_shard(samples: &[SoloTrainingSample], path: &Path) -> Re
         buf.extend_from_slice(&s.policy_weight.to_le_bytes());
         buf.extend_from_slice(&s.z_target.to_le_bytes());
         buf.extend_from_slice(&s.win_target.to_le_bytes());
+        buf.extend_from_slice(&s.root_pwin.to_le_bytes());
         buf.extend_from_slice(&s.prog_target.to_le_bytes());
         buf.extend_from_slice(&s.rem_turns_target.to_le_bytes());
         buf.push(s.archetype_idx);
@@ -1098,8 +1105,8 @@ pub fn load_solo_replay_shards(
 }
 
 fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
-    if raw.len() < 8 || &raw[0..4] != SLRB_MAGIC {
-        anyhow::bail!("invalid SLRB shard header");
+    if raw.len() < 8 || &raw[0..4] != SLR2_MAGIC {
+        anyhow::bail!("invalid SLR2 shard header (expected SLR2)");
     }
     let mut cur = &raw[4..];
     let n = read_u32_be_or_le(&mut cur)? as usize;
@@ -1111,7 +1118,7 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
         }
         let k = usize::from(read_u16_le(&mut cur)?);
         if k > MAX_CANDIDATE_ACTIONS {
-            anyhow::bail!("corrupt SLRB sample k={k} > {MAX_CANDIDATE_ACTIONS}");
+            anyhow::bail!("corrupt SLR2 sample k={k} > {MAX_CANDIDATE_ACTIONS}");
         }
         let mut action_feats = Vec::with_capacity(k);
         for _ in 0..k {
@@ -1128,10 +1135,11 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
         let policy_weight = read_f32_le(&mut cur)?;
         let z_target = read_f32_le(&mut cur)?;
         let win_target = read_f32_le(&mut cur)?;
+        let root_pwin = read_f32_le(&mut cur)?;
         let prog_target = read_f32_le(&mut cur)?;
         let rem_turns_target = read_f32_le(&mut cur)?;
         if cur.is_empty() {
-            anyhow::bail!("truncated SLRB archetype_idx");
+            anyhow::bail!("truncated SLR2 archetype_idx");
         }
         let archetype_idx = cur[0];
         cur = &cur[1..];
@@ -1142,13 +1150,14 @@ fn decode_slrb(raw: &[u8]) -> Result<Vec<SoloTrainingSample>> {
             policy_weight,
             z_target,
             win_target,
+            root_pwin,
             prog_target,
             rem_turns_target,
             archetype_idx,
         });
     }
     if !cur.is_empty() {
-        anyhow::bail!("trailing bytes in SLRB shard: {}", cur.len());
+        anyhow::bail!("trailing bytes in SLR2 shard: {}", cur.len());
     }
     Ok(out)
 }

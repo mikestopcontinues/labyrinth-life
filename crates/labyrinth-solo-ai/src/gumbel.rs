@@ -338,6 +338,11 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             | (u64::from(state.primary_idle_turns) << 40)
             | (u64::from(state.partner_idle_turns) << 48),
     );
+    h = fnv_mix(
+        h,
+        (u64::from(state.telemetry.stall_rotary_move_phases) << 32)
+            | u64::from(state.telemetry.total_move_phases),
+    );
     h = mix_explorer(h, state.explorer);
     h = mix_opt_coord(h, state.last_placed_coord);
     h = mix_opt_coord(h, state.primary_triggered_hex);
@@ -439,7 +444,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                 u64::from(da.lives)
                     | (u64::from(da.role_offset) << 8)
                     | (u64::from(da.muted_slot.unwrap_or(7)) << 16)
-                    | ((da.pending_dividend_cards.len() as u64) << 24),
+                    | ((da.pending_dividend_cards.len() as u64) << 24)
+                    | (u64::from(da.overpay_events) << 32),
             );
             for &dc in &da.pending_dividend_cards {
                 h = fnv_mix(h, u64::from(dc));
@@ -458,7 +464,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(nh.cased_this_turn) << 32)
                     | (u64::from(nh.escaped_this_turn) << 33)
                     | (u64::from(nh.stashed_this_turn) << 34)
-                    | (u64::from(nh.concealed_power.map_or(31, |p| p.index() as u8)) << 36),
+                    | (u64::from(nh.concealed_power.map_or(31, |p| p.index() as u8)) << 36)
+                    | (u64::from(nh.busts) << 44),
             );
             for &c in &nh.haul {
                 h = fnv_mix(h, u64::from(c));
@@ -609,12 +616,12 @@ fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
     -(-u.ln()).ln()
 }
 
-/// Danihelka et al. (ICLR 2022) Gumbel `AlphaZero` monotone Q-scaling on `[-1, +1]`:
-/// `c_visit = 50.0, c_scale = 0.40` (equivalent to `c_scale = 0.80` on `[0, 1]`), preventing
-/// unvisited root actions from soaking up ~77% of `improved_policy` mass on `K = 64`!
+/// Calibrated Danihelka et al. (ICLR 2022) Gumbel `AlphaZero` monotone Q-scaling on `[-1, +1]`:
+/// `c_visit = 20.0, c_scale = 0.16` (slope `3.36` at `N=1`, `6.40` at `N=20` — matching 2P–6P's
+/// `[0, 1]` Jacobian scale so early 1..2-visit leaf noise never obliterates root logits!).
 #[inline]
 pub fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
-    (50.0 + max_visit as f32) * 0.40 * delta_q
+    (20.0 + max_visit as f32) * 0.16 * delta_q
 }
 
 struct ObsEdge {
@@ -820,9 +827,11 @@ pub fn run_solo_gumbel_mcts_with_cache(
         vec![0.0f32; k]
     };
 
+    // Guarantee `>= 2` visits per candidate in Phase 0 (`sims / 8`) so every PlayCard candidate
+    // searches past mid-turn `ChoosePower` into `Move` / end-of-turn rollover before halving!
     let m_init = k
         .min(cfg.gumbel_top_k.max(2))
-        .min((cfg.sims / 4).max(2));
+        .min((cfg.sims / 8).max(2));
     let mut active: Vec<usize> = (0..k).collect();
     active.sort_by(|&a, &b| {
         (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))
@@ -970,14 +979,10 @@ pub fn run_solo_gumbel_mcts_with_cache(
         }
         imp_logits.push(il);
 
-        // Deterministic eval (`gumbel_noise_scale == 0.0`): pick argmax over ALL visited root
-        // actions (never discarding a higher completed-Q action eliminated by 2-visit noise!).
-        let eligible = if cfg.gumbel_noise_scale == 0.0 {
-            e.visits > 0
-        } else {
-            active.contains(&i)
-        };
-        if eligible {
+        // Danihelka et al. (2022) Algorithm 2: final action selection MUST stay restricted to
+        // Sequential Halving survivors (`active.contains(&i)`) compared at equal visit depth,
+        // preventing shallow 1-visit mid-turn optimism from overthrowing deep finalists!
+        if active.contains(&i) {
             let sc = gumbels[i] + il;
             if sc > best_score {
                 best_score = sc;

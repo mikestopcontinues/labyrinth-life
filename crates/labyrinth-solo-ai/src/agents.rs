@@ -974,6 +974,7 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
 
 struct IsmctsEdge {
     action: SoloAction,
+    prior: f32,
     visits: u32,
     avail_visits: u32,
     value_sum: f32,
@@ -1014,13 +1015,15 @@ pub fn choose_action_with_q_policy(
         cfg.c_puct,
         oracle,
         true,
+        false,
         cfg.crn_base_seed,
         rng,
     )
 }
 
-/// Selects an action using a custom simulation budget (`e.g. 256` for `solo-v7` warmstart!) with
-/// sharpened Q-policy targets (`T = 0.035`, linear `visits`, zero random widening slots).
+/// Warm-start teacher: runs heuristic-priored `Ismcts` (`PUCT` + forced-chain skip) on Top-12
+/// coord-diversified candidates and emits a smooth **Full-`K` Empirical-Bayes Shrinkage** target
+/// across all legal actions (`0..K`), eliminating the 52-action zero-support cliff and rollout noise!
 pub fn choose_action_with_q_policy_sims(
     state: &SoloState,
     sims: usize,
@@ -1028,28 +1031,17 @@ pub fn choose_action_with_q_policy_sims(
     c_puct: f32,
     rng: &mut SplitMix64,
 ) -> SoloActionDecision {
-    run_so_ismcts_inner(state, sims, rollout_cap, c_puct, false, true, None, rng)
+    run_so_ismcts_inner(state, sims, rollout_cap, c_puct, false, true, true, None, rng)
 }
 
-/// Coord-diversified Top-12 progressive widening candidate pre-filter (`[HIGH-5]`):
-/// caps to `<= 2` rotations per `(card_id, coord)` on `PlayCard` so `coords[0]` ties never
-/// consume all slots, and emits **ZERO** random garbage slots!
-fn select_widened_root_candidates(
-    state: &SoloState,
-    legal: &[SoloAction],
-    _rng: &mut SplitMix64,
-) -> Vec<SoloAction> {
-    const TARGET_K: usize = 12;
-    if legal.len() <= TARGET_K {
-        return legal.to_vec();
-    }
+/// Computes fast observable quick-scores for every legal action in one hoisted context pass.
+fn score_all_root_actions(state: &SoloState, legal: &[SoloAction]) -> Vec<f32> {
     let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
     let play_ctx = is_play.then(|| SoloActionEncodeCtx::new(state));
-    let mut scored: Vec<(usize, SoloAction, f32)> = legal
+    legal
         .iter()
-        .enumerate()
-        .map(|(idx, &a)| {
-            let sc = if let (
+        .map(|&a| {
+            if let (
                 Some(ctx),
                 SoloAction::PlayCard {
                     card_id,
@@ -1061,23 +1053,46 @@ fn select_widened_root_candidates(
                 quick_play_card_score_with_ctx(state, ctx, card_id, coord, rotation)
             } else {
                 greedy_action_score(state, a)
-            };
-            (idx, a, sc)
+            }
         })
+        .collect()
+}
+
+/// Coord-diversified Top-12 progressive widening candidate pre-filter:
+/// guarantees at most 1 slot per hand card (only if within `max_s - 0.30`), then fills Top-12 by
+/// score with `<= 2` rotations per `(card_id, coord)` and zero random garbage slots!
+fn select_widened_root_candidates(
+    state: &SoloState,
+    legal: &[SoloAction],
+    quick_scores: &[f32],
+) -> Vec<(SoloAction, f32)> {
+    const TARGET_K: usize = 12;
+    if legal.len() <= TARGET_K {
+        return legal
+            .iter()
+            .copied()
+            .zip(quick_scores.iter().copied())
+            .collect();
+    }
+    let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
+    let mut scored: Vec<(usize, SoloAction, f32)> = legal
+        .iter()
+        .enumerate()
+        .map(|(idx, &a)| (idx, a, quick_scores[idx]))
         .collect();
     scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let max_s = scored[0].2;
 
     let mut chosen_mask = vec![false; legal.len()];
     let mut out = Vec::with_capacity(TARGET_K);
 
     if is_play {
-        // Pass 1: top 3 coord-diversified placements per hand card (max 1 rot per (card, coord)!).
+        // Pass 1: guarantee at most 1 top placement per competitive hand card (`>= max_s - 0.30`)!
         let mut used_pairs: Vec<(u16, labyrinth_rules::types::HexCoord)> =
             Vec::with_capacity(TARGET_K);
         for &hc in &state.hand {
-            let mut per_card = 0usize;
-            for &(idx, act, _) in &scored {
-                if chosen_mask[idx] {
+            for &(idx, act, sc) in &scored {
+                if chosen_mask[idx] || sc < max_s - 0.30 {
                     continue;
                 }
                 if let SoloAction::PlayCard { card_id, coord, .. } = act
@@ -1086,20 +1101,16 @@ fn select_widened_root_candidates(
                 {
                     chosen_mask[idx] = true;
                     used_pairs.push((card_id, coord));
-                    out.push(act);
-                    per_card += 1;
-                    if per_card >= 3 || out.len() >= TARGET_K {
-                        break;
-                    }
+                    out.push((act, sc));
+                    break;
                 }
             }
             if out.len() >= TARGET_K {
                 break;
             }
         }
-        // Pass 2: fill remaining slots up to `TARGET_K` with highest-scored diverse `(card, coord)`
-        // (at most 2 rotations on any single `(card, coord)` pair).
-        for &(idx, act, _) in &scored {
+        // Pass 2: fill remaining slots up to `TARGET_K` by highest score with `<= 2` rots per `(card, coord)`.
+        for &(idx, act, sc) in &scored {
             if out.len() >= TARGET_K {
                 break;
             }
@@ -1117,18 +1128,17 @@ fn select_widened_root_candidates(
                 used_pairs.push((card_id, coord));
             }
             chosen_mask[idx] = true;
-            out.push(act);
+            out.push((act, sc));
         }
     }
 
-    // Final top-score fill (zero random garbage slots!).
-    for &(idx, act, _) in &scored {
+    for &(idx, act, sc) in &scored {
         if out.len() >= TARGET_K {
             break;
         }
         if !chosen_mask[idx] {
             chosen_mask[idx] = true;
-            out.push(act);
+            out.push((act, sc));
         }
     }
     out
@@ -1241,6 +1251,7 @@ pub fn choose_action_with_policy(
                 cfg.c_puct,
                 oracle,
                 false,
+                false,
                 cfg.crn_base_seed,
                 rng,
             )
@@ -1259,6 +1270,7 @@ fn run_so_ismcts_inner(
     c_puct: f32,
     oracle_perfect_info: bool,
     q_sharpened_dist: bool,
+    full_k_shrinkage: bool,
     crn_base_seed: Option<u64>,
     rng: &mut SplitMix64,
 ) -> SoloActionDecision {
@@ -1278,17 +1290,38 @@ fn run_so_ismcts_inner(
             is_forced: true,
         };
     }
-    let root_legal = if q_sharpened_dist && all_root_legal.len() > 12 {
-        select_widened_root_candidates(root_state, &all_root_legal, rng)
+    let quick_scores = if full_k_shrinkage || (q_sharpened_dist && all_root_legal.len() > 12) {
+        score_all_root_actions(root_state, &all_root_legal)
     } else {
-        all_root_legal
+        Vec::new()
     };
+    let (root_legal, root_priors): (Vec<SoloAction>, Vec<f32>) =
+        if q_sharpened_dist && (all_root_legal.len() > 12 || full_k_shrinkage) {
+            let picked = select_widened_root_candidates(root_state, &all_root_legal, &quick_scores);
+            let max_sc = picked
+                .iter()
+                .map(|x| x.1)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut exps: Vec<f32> = picked
+                .iter()
+                .map(|&(_, sc)| ((sc - max_sc) / 0.10).exp())
+                .collect();
+            let sum_e: f32 = exps.iter().sum::<f32>().max(1e-12);
+            for p in &mut exps {
+                *p /= sum_e;
+            }
+            (picked.into_iter().map(|(a, _)| a).collect(), exps)
+        } else {
+            let n = all_root_legal.len();
+            (all_root_legal.clone(), vec![1.0 / n as f32; n])
+        };
 
     let mut arena: Vec<IsmctsNode> = Vec::with_capacity(sims + 1);
     arena.push(IsmctsNode::new());
-    for &a in &root_legal {
+    for (&a, &prior) in root_legal.iter().zip(&root_priors) {
         arena[0].edges.push(IsmctsEdge {
             action: a,
+            prior,
             visits: 0,
             avail_visits: 0,
             value_sum: 0.0,
@@ -1343,6 +1376,7 @@ fn run_so_ismcts_inner(
                     let pos = arena[node_idx].edges.len();
                     arena[node_idx].edges.push(IsmctsEdge {
                         action: a,
+                        prior: 1.0 / legal_slice.len().max(1) as f32,
                         visits: 0,
                         avail_visits: 0,
                         value_sum: 0.0,
@@ -1363,9 +1397,24 @@ fn run_so_ismcts_inner(
             }
 
             if !unvisited.is_empty() {
-                let chosen_ei = unvisited[sim_rng.gen_range_usize(unvisited.len())];
+                let chosen_ei = if full_k_shrinkage && node_idx == 0 {
+                    // Visit highest-prior widened candidates first!
+                    *unvisited
+                        .iter()
+                        .max_by(|&&a, &&b| {
+                            arena[0].edges[a].prior.total_cmp(&arena[0].edges[b].prior)
+                        })
+                        .unwrap_or(&unvisited[0])
+                } else {
+                    unvisited[sim_rng.gen_range_usize(unvisited.len())]
+                };
                 let act = arena[node_idx].edges[chosen_ei].action;
-                if apply_action_mut(&mut det, act).is_err() {
+                let step_res = if full_k_shrinkage {
+                    crate::gumbel::advance_forced_solo_child_mut(&mut det, act)
+                } else {
+                    apply_action_mut(&mut det, act)
+                };
+                if step_res.is_err() {
                     break rollout_eval_pair(&det);
                 }
                 let child_idx = arena.len();
@@ -1377,11 +1426,21 @@ fn run_so_ismcts_inner(
 
             let mut best_ei = legal_edge_indices[0];
             let mut best_ucb = f32::NEG_INFINITY;
+            let parent_v_sqrt = if full_k_shrinkage && node_idx == 0 {
+                (arena[0].edges.iter().map(|e| e.visits).sum::<u32>().max(1) as f32).sqrt()
+            } else {
+                1.0
+            };
             for &ei in &legal_edge_indices {
                 let e = &arena[node_idx].edges[ei];
                 let q = e.value_sum / e.visits.max(1) as f32;
-                let explore =
-                    c_puct * ((e.avail_visits.max(1) as f32).ln() / e.visits.max(1) as f32).sqrt();
+                let explore = if full_k_shrinkage && node_idx == 0 {
+                    // Heuristic-priored PUCT (`c_puct = 0.45`): concentrates 40..80 sims onto
+                    // the top 3..4 contenders instead of flat 21/action noise!
+                    0.45 * e.prior * parent_v_sqrt / (1.0 + e.visits as f32)
+                } else {
+                    c_puct * ((e.avail_visits.max(1) as f32).ln() / e.visits.max(1) as f32).sqrt()
+                };
                 let ucb = q + explore;
                 if ucb > best_ucb {
                     best_ucb = ucb;
@@ -1390,7 +1449,12 @@ fn run_so_ismcts_inner(
             }
 
             let act = arena[node_idx].edges[best_ei].action;
-            if apply_action_mut(&mut det, act).is_err() {
+            let step_res = if full_k_shrinkage {
+                crate::gumbel::advance_forced_solo_child_mut(&mut det, act)
+            } else {
+                apply_action_mut(&mut det, act)
+            };
+            if step_res.is_err() {
                 break rollout_eval_pair(&det);
             }
             path.push((node_idx, best_ei));
@@ -1469,7 +1533,50 @@ fn run_so_ismcts_inner(
         0.0
     };
 
-    let policy = if q_sharpened_dist {
+    let policy = if full_k_shrinkage {
+        // Full-K Empirical-Bayes Shrinkage target over ALL legal actions `0..K`:
+        // eliminates the 0.967-nat 52-action truncation cliff while shrinking noisy low-visit Qs
+        // smoothly toward the exact 5-step quick_score prior and keeping 40+ visit discoveries!
+        let max_s = quick_scores
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        let v_root = arena[0]
+            .edges
+            .iter()
+            .filter(|e| e.visits > 0)
+            .map(|e| e.value_sum)
+            .sum::<f32>()
+            / total_visits;
+        let mut logits = Vec::with_capacity(all_root_legal.len());
+        let mut max_l = f32::NEG_INFINITY;
+        for (&a, &sc) in all_root_legal.iter().zip(&quick_scores) {
+            let base = (sc - max_s) / 0.085;
+            let delta = arena[0]
+                .edges
+                .iter()
+                .find(|e| e.action == a && e.visits > 0)
+                .map_or(0.0, |e| {
+                    let v = e.visits as f32;
+                    let q = e.value_sum / v;
+                    (v / (v + 12.0)) * ((q - v_root) / 0.07)
+                });
+            let l = base + delta;
+            if l > max_l {
+                max_l = l;
+            }
+            logits.push((a, l));
+        }
+        let mut exps: Vec<(SoloAction, f32)> = logits
+            .into_iter()
+            .map(|(a, l)| (a, (l - max_l).exp()))
+            .collect();
+        let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+        for (_, p) in &mut exps {
+            *p /= sum_e;
+        }
+        exps
+    } else if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };
         let max_q = ranked
@@ -1477,8 +1584,6 @@ fn run_so_ismcts_inner(
             .filter(|x| x.1 >= min_visits)
             .map(|x| x.2)
             .fold(f32::NEG_INFINITY, f32::max);
-        // Sharpened teacher Q-target (`[HIGH-5]`: T = 0.035, linear visits, prune low-visit blunders
-        // below `max_q - 0.12` -> lowers teacher H(pi) from 2.20 nats into ~1.15..1.45 nats!).
         let mut exps: Vec<(SoloAction, f32)> = ranked
             .iter()
             .filter(|x| x.1 >= min_visits && !(x.1 <= 4 && x.2 < max_q - 0.12))
