@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 
 export const SoloDatasetKeySchema = v.picklist([
+  'wave35',
   'wave3',
   'phase2',
   'wave25',
@@ -12,6 +13,7 @@ export const SoloDatasetKeySchema = v.picklist([
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
 export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
+  'wave35',
   'wave3',
   'phase2',
   'wave25',
@@ -24,6 +26,7 @@ export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  wave35: { filename: 'solo-wave35.sqlite', label: 'Wave 3.5 · Zero-BFS' },
   wave3: { filename: 'solo-wave3.sqlite', label: 'Wave 3 · Unified' },
   phase2: { filename: 'solo-phase2.sqlite', label: 'Phase 2 · AlphaZero' },
   wave25: { filename: 'solo-wave25.sqlite', label: 'Wave 2.5 · Refined' },
@@ -44,6 +47,7 @@ export const SOLO_CONVERGENCE_WAVES: readonly {
   { key: 'wave25', shortLabel: 'W2.5' },
   { key: 'phase2', shortLabel: 'v5 AZ' },
   { key: 'wave3', shortLabel: 'W3' },
+  { key: 'wave35', shortLabel: 'W3.5' },
 ];
 
 export const SOLO_ORACLE_TIERS = ['az_orc', 'orc128', 'orc384'] as const;

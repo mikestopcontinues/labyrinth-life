@@ -216,19 +216,24 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'usurpers-wake': 'usurpers-wake',
     'wake-final': 'usurpers-wake',
     'w3-wake': 'usurpers-wake',
+    'w35-wake': 'usurpers-wake',
     'other-you': 'the-other-you',
     'the-other-you': 'the-other-you',
     'other-final': 'the-other-you',
     'w3-orbit': 'the-other-you',
+    'w35-orbit': 'the-other-you',
     'devils-arith': 'devils-arithmetic',
     'devils-arithmetic': 'devils-arithmetic',
     'devil-final': 'devils-arithmetic',
     'w3-devil': 'devils-arithmetic',
+    'w35-devil': 'devils-arithmetic',
     'shadow-hunt': 'shadow-hunt',
     'shadow-final': 'shadow-hunt',
     'w3-shadow': 'shadow-hunt',
+    'w35-shadow': 'shadow-hunt',
     'patron-tour': 'patron-tour',
     'w3-patron': 'patron-tour',
+    'w35-patron': 'patron-tour',
     ferryman: 'the-ferryman',
     'the-ferryman': 'the-ferryman',
     'no-honor': 'no-honor-among-thieves',
@@ -516,6 +521,7 @@ function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
+    wave35: null,
     wave3: null,
     phase2: null,
     wave25: null,
@@ -582,6 +588,9 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSumma
   if (!summary) return SOLO_DATASET_META[key].label;
   const { tiers } = summary;
   const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+  if (key === 'wave35') {
+    return `Wave 3.5 · Zero-BFS (${tiers.length} tiers)`;
+  }
   if (key === 'wave3') {
     return `Wave 3 · Unified (${tiers.length} tiers)`;
   }
@@ -912,6 +921,7 @@ export function loadSoloDatasetFromDirs(
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
   const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
+    wave35: inspectSoloSqliteSummary(resolved.wave35),
     wave3: inspectSoloSqliteSummary(resolved.wave3),
     phase2: inspectSoloSqliteSummary(resolved.phase2),
     wave25: inspectSoloSqliteSummary(resolved.wave25),
@@ -933,6 +943,7 @@ export function loadSoloDatasetFromDirs(
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
+    wave35: describeSweepDatasetLabel('wave35', summaries.wave35),
     wave3: describeSweepDatasetLabel('wave3', summaries.wave3),
     phase2: describeSweepDatasetLabel('phase2', summaries.phase2),
     wave25: describeSweepDatasetLabel('wave25', summaries.wave25),

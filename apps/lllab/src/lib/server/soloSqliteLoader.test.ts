@@ -685,6 +685,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     seedSoloSqlite(path.join(dir, 'solo-phase1.sqlite'));
     writePhase2Db(path.join(dir, 'solo-phase2.sqlite'), 'phase2-v5-run');
     writePhase2Db(path.join(dir, 'solo-wave3.sqlite'), 'wave3-run');
+    writePhase2Db(path.join(dir, 'solo-wave35.sqlite'), 'wave35-run');
 
     writeFileSync(
       path.join(dir, 'solo-rules-report.json'),
@@ -727,8 +728,9 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     );
 
     const res = loadSoloDatasetFromDir(dir);
-    expect(res.dataset).toBe('wave3');
-    expect(res.availableDatasets).toEqual(['wave3', 'phase2', 'phase1']);
+    expect(res.dataset).toBe('wave35');
+    expect(res.availableDatasets).toEqual(['wave35', 'wave3', 'phase2', 'phase1']);
+    expect(res.datasetLabels.wave35).toBe('Wave 3.5 · Zero-BFS (5 tiers)');
     expect(res.datasetLabels.wave3).toBe('Wave 3 · Unified (5 tiers)');
     expect(res.rulesReport?.modes).toHaveLength(1);
     expect(res.rulesReport?.modes[0]?.upcomingWave3Variations[0]?.name).toBe(
@@ -736,7 +738,7 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     );
 
     const conv = res.convergenceByArchetype['usurpers-wake'] ?? [];
-    expect(conv.map((p) => p.waveKey)).toEqual(['phase1', 'phase2', 'wave3']);
+    expect(conv.map((p) => p.waveKey)).toEqual(['phase1', 'phase2', 'wave3', 'wave35']);
     expect(conv[0]?.evalFamily).toBe('cpu');
     expect(conv[1]?.evalFamily).toBe('neural');
     expect(getSoloFingerprint([dir])).toContain('rules:');
