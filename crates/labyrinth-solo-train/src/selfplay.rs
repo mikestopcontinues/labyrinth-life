@@ -1282,8 +1282,11 @@ mod tests {
         assert_eq!(abls45.len(), 24);
         assert_eq!(cfgs5.len(), 21);
         assert_eq!(abls5.len(), 26);
+        let (cfgs55, abls55) = crate::matrix::build_wave55_matrix();
+        assert_eq!(cfgs55.len(), 7);
+        assert_eq!(abls55.len(), 13);
 
-        // Verify zero rule collisions within each screening matrix (wave2..wave5)
+        // Verify zero rule collisions within each screening matrix (wave2..wave55)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
@@ -1294,6 +1297,7 @@ mod tests {
             ("wave4", &cfgs4, &abls4),
             ("wave45", &cfgs45, &abls45),
             ("wave5", &cfgs5, &abls5),
+            ("wave55", &cfgs55, &abls55),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
