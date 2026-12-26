@@ -67,10 +67,10 @@ impl Default for SoloTrainConfig {
             replay_capacity: 100_000,
             learning_rate: 1.5e-4,
             weight_decay: 1e-2,
-            eval_sims: 64,
+            eval_sims: 96,
             eval_games_per_arch: 48,
             warmstart_games: 3200,
-            warmstart_steps: 900,
+            warmstart_steps: 1600,
             init_slz: None,
             checkpoint_dir: PathBuf::from("checkpoints/solo-v7"),
         }
@@ -472,6 +472,9 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 let prog1 = (steps_done + this_steps) as f64 / eff_ws_steps.max(1) as f64;
                 let lr0 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog0).cos());
                 let lr1 = 6.0e-5 + (2.0e-4 - 6.0e-5) * 0.5 * (1.0 + (std::f64::consts::PI * prog1).cos());
+                // Carbon High `[CRITICAL-2]`: decay value weight across Round-00 warm-start so
+                // value stops memorizing game IDs while Large-K policy keeps converging cleanly!
+                let ws_val_w = (0.50 * (1.0 - 0.70 * prog0 as f32)).max(0.15);
                 let (c_pl, c_bce, c_zm, c_aux) = run_gpu_train_epoch(
                     &mut model,
                     &mut optim,
@@ -483,7 +486,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                     if steps_done == 0 { 40.min(this_steps) } else { 0 },
                     lr0,
                     Some(lr1),
-                    0.50,
+                    ws_val_w,
                     steps_done == 0,
                     &device,
                     &mut rng,
@@ -495,7 +498,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
                 steps_done += this_steps;
                 let snap = model.to_fast_net();
                 let g = evaluate_heldout_gate(&snap, &replay, val_start);
-                let val_score = g.small_ce * 0.35 + g.large_ce * 0.45 + g.brier * 4.0;
+                let val_score = g.small_ce * 0.25 + g.large_ce * 0.65 + g.brier.max(0.185) * 1.8;
                 let star = if val_score < best_val_score {
                     best_val_score = val_score;
                     best_r0_model = model.clone();

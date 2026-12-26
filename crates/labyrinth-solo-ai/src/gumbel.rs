@@ -827,11 +827,11 @@ pub fn run_solo_gumbel_mcts_with_cache(
         vec![0.0f32; k]
     };
 
-    // Carbon High `[HIGH-B3]`: `sims / 6` allows `m_init = 10` at `eval_sims = 64` and full
-    // Gumbel-16 at `sims >= 96`, while preserving `>= 2` visits/action in Phase 0!
+    // Carbon High `[HIGH-3]`: `m_init <= sims / 8` guarantees `>= 2` Phase-0 visits per
+    // candidate across `sims = 64` (`m_init=8`), `96` (`m_init=12`), and `128` (`m_init=16`)!
     let m_init = k
         .min(cfg.gumbel_top_k.max(2))
-        .min((cfg.sims / 6).max(2));
+        .min((cfg.sims / 8).max(2));
     let mut active: Vec<usize> = (0..k).collect();
     active.sort_by(|&a, &b| {
         (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))

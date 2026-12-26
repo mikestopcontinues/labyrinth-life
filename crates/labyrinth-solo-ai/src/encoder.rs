@@ -1030,6 +1030,17 @@ impl HexFootprint {
     }
 }
 
+#[derive(Clone, Copy)]
+struct OtherYouFollowCtx {
+    actor: SoloActor,
+    exp: ExplorerState,
+    steps: u8,
+    mask: u16,
+    target: Option<HexCoord>,
+    ob: LookaheadOutlook,
+    fp: HexFootprint,
+}
+
 /// Hoisted per-state encoding context computed ONCE per `encode_solo_state_and_actions` (or per
 /// `PlayCard` pre-scoring loop), eliminating 50% redundant baseline outlooks and 70%–90% untouched
 /// overlay lookaheads while producing bit-for-bit identical action vectors!
@@ -1046,14 +1057,7 @@ pub(crate) struct SoloActionEncodeCtx {
     lead_flip: ExplorerState,
     base_o: Option<(LookaheadOutlook, HexFootprint)>,
     base_flip: Option<(LookaheadOutlook, HexFootprint)>,
-    other_oy: Option<(
-        SoloActor,
-        ExplorerState,
-        u16,
-        Option<HexCoord>,
-        LookaheadOutlook,
-        HexFootprint,
-    )>,
+    other_oy: Option<OtherYouFollowCtx>,
 }
 
 impl SoloActionEncodeCtx {
@@ -1189,8 +1193,12 @@ impl SoloActionEncodeCtx {
             None
         };
         let other_oy = if need_overlay_extras
-            && let ArchetypeState::OtherYou(oy) = &state.mode
+            && let (
+                SoloArchetypeConfig::TheOtherYou { follow_steps, .. },
+                ArchetypeState::OtherYou(oy),
+            ) = (&state.config.archetype, &state.mode)
         {
+            let other_steps = (*follow_steps).clamp(1, 5);
             let (other_actor, other_exp, other_mask, other_target) =
                 if matches!(lead, SoloActor::Partner) {
                     (
@@ -1208,10 +1216,11 @@ impl SoloActionEncodeCtx {
                     )
                 };
             let mut other_fp = HexFootprint::new();
-            let ob = compute_5step_outlook_tracked(
+            let ob = compute_nstep_outlook_tracked(
                 state,
                 other_actor,
                 other_exp,
+                other_steps,
                 BoardOverlay2::None,
                 other_mask,
                 0,
@@ -1219,7 +1228,15 @@ impl SoloActionEncodeCtx {
                 other_target,
                 Some(&mut other_fp),
             );
-            Some((other_actor, other_exp, other_mask, other_target, ob, other_fp))
+            Some(OtherYouFollowCtx {
+                actor: other_actor,
+                exp: other_exp,
+                steps: other_steps,
+                mask: other_mask,
+                target: other_target,
+                ob,
+                fp: other_fp,
+            })
         } else {
             None
         };
@@ -1417,6 +1434,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 scoring,
                 taste_persona,
                 taste_bonus_pts,
+                diva_selfie,
                 ..
             },
             ArchetypeState::PatronTour(pt),
@@ -1436,7 +1454,18 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 }
             } else {
                 let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
-                if ext == Some(coord) {
+                let patron_fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                // Carbon High `[HIGH-4]`: NEVER reward placing an open Commission directly into
+                // Diva's end-of-turn Selfie discard step unless Explorer banks it immediately!
+                let diva_trap = *diva_selfie
+                    && !pt.patron_command_moved_this_turn
+                    && !state.is_sanctuary_active()
+                    && coord == patron_fwd
+                    && (cm & ctx.pos_mask) != 0
+                    && next_o.score_hits <= base_o.score_hits;
+                if diva_trap {
+                    s -= 0.11;
+                } else if ext == Some(coord) {
                     s += 0.06;
                     if (cm & ctx.pos_mask) != 0 {
                         s += 0.05;
@@ -1476,7 +1505,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 s += 0.03;
             }
             if *scoring != PatronScoring::ReverseLantern && card_can_invoke_live_charm(state, card_id) {
-                let cpts = patron_best_charm_reachable_pts(state, ov, ctx.pos_mask);
+                let cpts = patron_best_charm_reachable_pts(state, ov, ctx.pos_mask, &next_o);
                 s += 0.05 * f32::from(cpts);
             }
         }
@@ -1562,6 +1591,38 @@ pub(crate) fn quick_play_card_score_with_ctx(
                 if ext_a == Some(coord) || ext_b == Some(coord) {
                     s += 0.04;
                 }
+            }
+            // Carbon High `[HIGH-5]`: include Follow-Twin 3/5-step scoring, collision safety,
+            // and Restless un-stall deltas in the PlayCard widening/warmstart prior!
+            if let Some(oy_ctx) = ctx.other_oy
+                && oy_ctx.fp.touches_overlay(ov)
+            {
+                let on = compute_nstep_outlook_tracked(
+                    state,
+                    oy_ctx.actor,
+                    oy_ctx.exp,
+                    oy_ctx.steps,
+                    ov,
+                    oy_ctx.mask,
+                    0,
+                    &ctx.anchors,
+                    oy_ctx.target,
+                    None,
+                );
+                let other_idle = if matches!(oy_ctx.actor, SoloActor::Partner) {
+                    state.partner_idle_turns
+                } else {
+                    state.primary_idle_turns
+                };
+                let other_stall_w = if state.config.common.restless_labyrinth && other_idle >= 1 {
+                    0.16
+                } else {
+                    0.08
+                };
+                s += 0.16 * (f32::from(on.score_hits) - f32::from(oy_ctx.ob.score_hits))
+                    - 0.24 * (f32::from(on.poison_hits) - f32::from(oy_ctx.ob.poison_hits))
+                    + other_stall_w
+                        * (f32::from(on.leaves_start) - f32::from(oy_ctx.ob.leaves_start));
             }
         }
         _ => {}
@@ -1779,7 +1840,7 @@ pub(crate) fn quick_overlay_action_score_with_ctx(
     Some(s)
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct LookaheadOutlook {
     pub(crate) max_safe_steps: u8,
     pub(crate) score_hits: u8,
@@ -1799,6 +1860,55 @@ pub(crate) struct LookaheadOutlook {
     pub(crate) best_pawn_ray_len: u8,
     pub(crate) min_pawn_ray_exp_dist: i16,
     pub(crate) can_stall_rival_fwd: bool,
+    /// Exact wall-respecting hexes entered during Explorer's N-step DFS (used for rotation-aware
+    /// `CHARM + Sightline` reachability without any extra DFS!).
+    pub(crate) entered_coords: [HexCoord; 12],
+    pub(crate) entered_len: u8,
+}
+
+impl Default for LookaheadOutlook {
+    fn default() -> Self {
+        Self {
+            max_safe_steps: 0,
+            score_hits: 0,
+            poison_hits: 0,
+            hits_dead_end: false,
+            hits_void: false,
+            leaves_start: false,
+            reaches_anchor: false,
+            reaches_origin: false,
+            min_nav_dist: 0,
+            can_end_safe: false,
+            lands_harmonic_orbit: false,
+            max_dist_from_explorer: 0,
+            hits_explorer: false,
+            best_pawn_sight_pts: 0,
+            best_pawn_ray_len: 0,
+            min_pawn_ray_exp_dist: 0,
+            can_stall_rival_fwd: false,
+            entered_coords: [HexCoord::ORIGIN; 12],
+            entered_len: 0,
+        }
+    }
+}
+
+impl LookaheadOutlook {
+    #[inline]
+    fn record_entered(&mut self, c: HexCoord) {
+        let n = self.entered_len as usize;
+        if self.entered_coords[..n].contains(&c) {
+            return;
+        }
+        if n < self.entered_coords.len() {
+            self.entered_coords[n] = c;
+            self.entered_len += 1;
+        }
+    }
+
+    #[inline]
+    fn enters(&self, c: HexCoord) -> bool {
+        self.entered_coords[..self.entered_len as usize].contains(&c)
+    }
 }
 
 /// Evaluates whether ending `actor`'s movement on `coord` avoids immediate end-of-turn hazard
@@ -2164,12 +2274,13 @@ fn card_can_invoke_live_charm(state: &SoloState, card_id: CardId) -> bool {
     })
 }
 
-/// Carbon High Blindspot #1 fix: fast O(1) scan of all 6 Patron `CHARM` angles under `overlay`,
-/// returning the best reachable (`hex_distance(exp, c) <= 2`) Commission+Taste+Panorama points (`0..=5`)!
+/// Carbon High Blindspot #1 + `[HIGH-4]` fix: wall-aware, rotation-aware O(1) scan of all 6 Patron
+/// `CHARM` angles under `overlay`, counting ONLY hexes Explorer's 5-step `outlook` actually enters!
 fn patron_best_charm_reachable_pts(
     state: &SoloState,
     overlay: BoardOverlay2,
     pos_mask: u16,
+    outlook: &LookaheadOutlook,
 ) -> u8 {
     let (
         SoloArchetypeConfig::PatronTour {
@@ -2186,7 +2297,6 @@ fn patron_best_charm_reachable_pts(
         return 0;
     }
     let pc = pt.patron.pos.coord;
-    let exp_c = state.explorer.pos.coord;
     let patron_mask = overlay
         .resolve(&state.board, pc)
         .map_or(0u16, |(pid, _)| state.card(pid).power_mask());
@@ -2199,7 +2309,7 @@ fn patron_best_charm_reachable_pts(
             let Some((cid, _)) = overlay.resolve(&state.board, cur) else {
                 break;
             };
-            if hex_distance(exp_c, cur) > 2 || state.has_actor_scored_coord_this_turn(SoloActor::Primary, cur) {
+            if !outlook.enters(cur) || state.has_actor_scored_coord_this_turn(SoloActor::Primary, cur) {
                 continue;
             }
             let cm = state.card(cid).power_mask();
@@ -2903,6 +3013,7 @@ fn score_entered_coord(
     let Some(ec) = entered else {
         return (0, 0);
     };
+    out.record_entered(ec);
     if ec != start_coord {
         out.leaves_start = true;
     }
@@ -3790,6 +3901,7 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 state,
                 BoardOverlay2::None,
                 pos_mask,
+                &fwd,
             )) / 5.0;
         }
         let fwd_c = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
@@ -4459,12 +4571,7 @@ fn encode_solo_action_features_with_ctx(
                     .iter()
                     .any(|&p| state.is_sanctuary_power(p) && is_power_live(state, p)),
             );
-            // Carbon High Blindspot #1: expose `CHARM + Sightline` combo points in unused `out[87]`!
-            if matches!(state.mode, ArchetypeState::PatronTour(_))
-                && card_can_invoke_live_charm(state, card_id)
-            {
-                out[87] = f32::from(patron_best_charm_reachable_pts(state, cand_ov, pos_mask)) / 5.0;
-            }
+            // (`out[87]` is populated below once `next_o` / Follow-Twin `on` are computed!)
 
             out[88] = f32::from((cm & pos_mask) != 0);
             out[89] = f32::from((cm & poison_mask) != 0);
@@ -5266,12 +5373,15 @@ fn encode_solo_action_features_with_ctx(
         SoloAction::PowerPhilosophy { hand_card_id, slot } => {
             out[27] = 1.0;
             out[32] = f32::from(slot) / 3.0;
+            let hm = state.card(hand_card_id).power_mask();
             for p in state.card(hand_card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
+            let mut old_slot_mask = 0u16;
             match &state.mode {
                 ArchetypeState::DevilsArithmetic(da) => {
                     let s = slot as usize;
+                    old_slot_mask = state.card(da.contracts[s]).power_mask();
                     for p in state.card(da.contracts[s]).powers {
                         out[64 + p.index()] = 1.0;
                     }
@@ -5279,6 +5389,7 @@ fn encode_solo_action_features_with_ctx(
                 }
                 ArchetypeState::UsurpersWake(uw) => {
                     if let Some(Some(cid)) = uw.slots.get(slot as usize) {
+                        old_slot_mask = state.card(*cid).power_mask();
                         for p in state.card(*cid).powers {
                             out[64 + p.index()] = 1.0;
                         }
@@ -5286,6 +5397,7 @@ fn encode_solo_action_features_with_ctx(
                 }
                 ArchetypeState::PatronTour(pt) => {
                     if let Some(Some(cid)) = pt.commissions.get(slot as usize) {
+                        old_slot_mask = state.card(*cid).power_mask();
                         for p in state.card(*cid).powers {
                             out[64 + p.index()] = 1.0;
                         }
@@ -5293,6 +5405,7 @@ fn encode_solo_action_features_with_ctx(
                 }
                 ArchetypeState::ShadowHunt(sh) => {
                     if let Some(Some(cid)) = sh.goals.get(slot as usize) {
+                        old_slot_mask = state.card(*cid).power_mask();
                         for p in state.card(*cid).powers {
                             out[64 + p.index()] = 1.0;
                         }
@@ -5301,6 +5414,7 @@ fn encode_solo_action_features_with_ctx(
                 }
                 ArchetypeState::NoHonor(nh) if !nh.vault_slots.is_empty() => {
                     if let Some(Some(cid)) = nh.vault_slots.get(slot as usize) {
+                        old_slot_mask = state.card(*cid).power_mask();
                         for p in state.card(*cid).powers {
                             out[64 + p.index()] = 1.0;
                         }
@@ -5310,13 +5424,47 @@ fn encode_solo_action_features_with_ctx(
                 | ArchetypeState::NoHonor(_)
                 | ArchetypeState::Ferryman(_)
                 | ArchetypeState::Ouroboros(_) => {
-                    let gm = lead_pos_mask;
+                    old_slot_mask = lead_pos_mask;
                     for p in Power::ALL {
-                        if (gm & p.bit()) != 0 {
+                        if (old_slot_mask & p.bit()) != 0 {
                             out[64 + p.index()] = 1.0;
                         }
                     }
                 }
+            }
+            // Carbon High Wave-5 polish: explicit Persona-upgrade bit (`hand matches Persona & old slot didn't`)!
+            let persona_mask = match (&state.config.archetype, &state.mode) {
+                (
+                    SoloArchetypeConfig::ShadowHunt {
+                        stalker_stun_on_match: true,
+                        ..
+                    },
+                    ArchetypeState::ShadowHunt(sh),
+                ) => sh.stalker_persona.map_or(0, |c| state.card(c).power_mask()),
+                (
+                    SoloArchetypeConfig::TheOtherYou {
+                        muse_on_bank: true,
+                        ..
+                    },
+                    ArchetypeState::OtherYou(oy),
+                ) => oy.mentor_persona.map_or(0, |c| state.card(c).power_mask()),
+                (
+                    SoloArchetypeConfig::PatronTour {
+                        taste_persona: true,
+                        ..
+                    },
+                    ArchetypeState::PatronTour(pt),
+                ) => pt.taste_persona.map_or(0, |c| state.card(c).power_mask()),
+                (
+                    SoloArchetypeConfig::UsurpersWake { obsession, .. },
+                    ArchetypeState::UsurpersWake(uw),
+                ) if !matches!(obsession, UsurperObsession::None) => {
+                    uw.usurper_persona.map_or(0, |c| state.card(c).power_mask())
+                }
+                _ => 0,
+            };
+            if persona_mask != 0 {
+                out[81] = f32::from((hm & persona_mask) != 0 && (old_slot_mask & persona_mask) == 0);
             }
         }
         SoloAction::PowerPhilosophyPermute { slot_a, slot_b } => {
@@ -5400,6 +5548,16 @@ fn encode_solo_action_features_with_ctx(
         out[108] = f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end);
         out[109] = f32::from(base_o.hits_void) - f32::from(next_o.hits_void);
 
+        // Carbon High Blindspot #1 + `[HIGH-4]`: exact wall/rotation-aware `CHARM + Sightline`
+        // points using `next_o.enters(cur)`!
+        if matches!(state.mode, ArchetypeState::PatronTour(_))
+            && let SoloAction::PlayCard { card_id, .. } = action
+            && card_can_invoke_live_charm(state, card_id)
+        {
+            out[87] =
+                f32::from(patron_best_charm_reachable_pts(state, ov, pos_mask, &next_o)) / 5.0;
+        }
+
         // Flipped-facing 5-step synergy deltas (Curiosity / Charm self-flip lookahead!).
         let (base_flip, base_flip_fp) = ctx.base_flip.unwrap_or_else(|| {
             let mut fp = HexFootprint::new();
@@ -5434,24 +5592,27 @@ fn encode_solo_action_features_with_ctx(
         out[78] = (f32::from(next_flip.score_hits) - f32::from(base_flip.score_hits)) / 3.0;
         out[79] = f32::from(next_flip.leaves_start) - f32::from(base_flip.leaves_start);
 
-        if let Some((other_actor, other_exp, other_mask, other_target, ob, other_fp)) = ctx.other_oy {
-            let on = if other_fp.touches_overlay(ov) {
-                compute_5step_outlook_tracked(
+        if let Some(oy_ctx) = ctx.other_oy {
+            let on = if oy_ctx.fp.touches_overlay(ov) {
+                compute_nstep_outlook_tracked(
                     state,
-                    other_actor,
-                    other_exp,
+                    oy_ctx.actor,
+                    oy_ctx.exp,
+                    oy_ctx.steps,
                     ov,
-                    other_mask,
+                    oy_ctx.mask,
                     0,
                     anchors,
-                    other_target,
+                    oy_ctx.target,
                     None,
                 )
             } else {
-                ob
+                oy_ctx.ob
             };
-            out[110] = (f32::from(on.score_hits) - f32::from(ob.score_hits)) / 3.0;
-            out[111] = f32::from(on.leaves_start) - f32::from(ob.leaves_start);
+            // Carbon High `[HIGH-5]`: expose Follow-Twin collision safety delta in `out[87]`!
+            out[87] = (f32::from(oy_ctx.ob.poison_hits) - f32::from(on.poison_hits)) / 2.0;
+            out[110] = (f32::from(on.score_hits) - f32::from(oy_ctx.ob.score_hits)) / 3.0;
+            out[111] = f32::from(on.leaves_start) - f32::from(oy_ctx.ob.leaves_start);
         }
     }
 

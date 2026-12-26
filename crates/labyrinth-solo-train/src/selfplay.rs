@@ -36,7 +36,8 @@ pub const SOLO_V6_ARCHETYPE_NAMES: [&str; SOLO_V6_ARCHETYPE_COUNT] = [
     "other-you",
 ];
 
-const MAX_FULL_PER_GAME: usize = 18;
+const MAX_FULL_PER_GAME: usize = 24;
+const MAX_LARGE_FULL_PER_GAME: usize = 14;
 const MAX_FAST_PER_GAME: usize = 12;
 const MAX_OFFPOLICY_PER_GAME: usize = 12;
 const SLR2_MAGIC: &[u8; 4] = b"SLR2";
@@ -619,7 +620,22 @@ fn finalize_game_records(
             }
         }
     };
-    push_spaced(full_recs, MAX_FULL_PER_GAME);
+    // Carbon High `[HIGH-5]`: protect Large-K (`PlayCard`/overlay) samples up to `14/game`
+    // before filling remaining slots (`24 - kept_large`) with spaced Small-K samples so
+    // `TheOtherYou` (with ChooseLead + 2 Twins' StepMoves) gets full Large-K representation!
+    let mut large_full = Vec::new();
+    let mut small_full = Vec::new();
+    for r in full_recs {
+        if r.action_feats.len() > 8 {
+            large_full.push(r);
+        } else {
+            small_full.push(r);
+        }
+    }
+    let kept_large = large_full.len().min(MAX_LARGE_FULL_PER_GAME);
+    let small_cap = MAX_FULL_PER_GAME.saturating_sub(kept_large);
+    push_spaced(large_full, MAX_LARGE_FULL_PER_GAME);
+    push_spaced(small_full, small_cap);
     push_spaced(fast_recs, max_fast_cap);
     out
 }
