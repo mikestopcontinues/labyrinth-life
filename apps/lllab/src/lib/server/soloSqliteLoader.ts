@@ -217,6 +217,8 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'wake-final': 'usurpers-wake',
     'w3-wake': 'usurpers-wake',
     'w35-wake': 'usurpers-wake',
+    'w3-rival': 'usurpers-wake',
+    'w35-rival': 'usurpers-wake',
     'other-you': 'the-other-you',
     'the-other-you': 'the-other-you',
     'other-final': 'the-other-you',
