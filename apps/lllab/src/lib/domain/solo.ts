@@ -180,6 +180,7 @@ export interface SoloAudienceModeOverlay {
   readonly archetype: string;
   readonly variantId: string;
   readonly unifiedSoloBgg: number;
+  readonly baselineSoloBgg?: number;
   readonly quantSoloCqrBgg: number;
   readonly quantCqr80: readonly [number, number] | null;
   readonly unified1PApprovalPct: number;
@@ -189,6 +190,7 @@ export interface SoloAudienceModeOverlay {
   readonly avatarBouncePct?: number | null;
   readonly mechDeltaBgg?: number | null;
   readonly isFinalistUnified?: boolean;
+  readonly isWave2Enhanced?: boolean;
   readonly byCohort: Readonly<Record<string, SoloAudienceCohortScore>>;
   readonly wave2?: SoloAudienceWave2Overlay | null;
 }

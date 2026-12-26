@@ -547,6 +547,90 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(wakeRival?.isFinalistUnified).toBe(false);
     expect(wakeRival?.unifiedSoloBgg).toBeCloseTo(7.46, 3);
     expect(wakeRival?.unified1PApprovalPct).toBeCloseTo(77.4, 1);
+
+    // When a finalist engineLabel has wave2Enhanced: true (solo-v5), unifiedSoloBgg uses Wave-2 BGG
+    const cqrW2Path = path.join(dir, 'solo-cqr-v2-w2.json');
+    writeFileSync(
+      cqrW2Path,
+      JSON.stringify({
+        schemaVersion: 'solo-cqr-v2.0.0',
+        validationSummary: {
+          pollRecPlusSlices: { sharedBoxes2PPlus: { n: 963, mae: 0.137, spearmanRho: 0.4568 } },
+          ratingAndSplitConformalSlices: {
+            sharedBoxes2PPlus: {
+              n: 752,
+              r2: 0.4205,
+              mae: 0.3145,
+              weightedCoverage80: 0.8079,
+              weightedCoverage90: 0.9152,
+            },
+          },
+          simplexViolations: 0,
+        },
+        empiricalDecision2BenchmarkAnchor: {
+          loocvMetrics: { n: 10, r2: 0.685, mae: 0.2953, pearsonR: 0.8292, spearmanRho: 0.7455 },
+        },
+        hypeImmunityNegativeControlAudit: {
+          neutralStrip91CalibratedBgg: 6.247,
+          hypedStrip91CalibratedBgg: 6.192,
+          hypeInflationBggDelta: -0.055,
+          bothStrictlyBelowAllFinalists: true,
+        },
+        finalistUnifiedSummary: [
+          {
+            modePrefix: 'LL_SHADOW',
+            engineLabel: 'shadow-final/r25-gaze-dare-t9-d28-l3',
+            currentBaseline: {
+              quantSoloCqrV2Bgg: 7.3,
+              quantCi80: [6.8, 7.8],
+              poll1PRecPlus: 0.78,
+              poll1PBest: 0.24,
+              mechDeltaBgg: -0.1,
+              avatarD1To5: 3.4,
+              avatarCalibratedBgg: 7.55,
+              avatarRecPlus: 0.66,
+              avatarBounce: 0.16,
+              bySharedBoxCohortD1To5: { C6_CozySpatial: 2.77 },
+              unifiedSoloBggV2: 7.419,
+              unifiedCi80: [7.09, 7.78],
+            },
+            wave2ZeroComponentEnhanced: {
+              quantSoloCqrV2Bgg: 7.56,
+              quantCi80: [7.02, 8.1],
+              poll1PRecPlus: 0.83,
+              poll1PBest: 0.29,
+              mechDeltaBgg: 0.08,
+              avatarD1To5: 4.25,
+              avatarCalibratedBgg: 8.14,
+              avatarRecPlus: 0.92,
+              avatarBounce: 0.01,
+              bySharedBoxCohortD1To5: { C6_CozySpatial: 3.85 },
+              unifiedSoloBggV2: 7.819,
+              unifiedCi80: [7.46, 8.19],
+            },
+            wave2StructuralLiftBgg: 0.4,
+            wave2AvatarLiftBgg: 0.59,
+          },
+        ],
+        all23Phase2QuantV2: [
+          {
+            configId: 'sh-1',
+            label: 'shadow-final/r25-gaze-dare-t9-d28-l3',
+            archetype: 'shadow-hunt',
+            wave2Enhanced: true,
+            poll: { pBest: 0.29, pRecPlus: 0.83 },
+            mechHealth: { mechDeltaBgg: 0.08 },
+            soloCqrV2: { pointBgg: 7.56, ci80: [7.02, 8.1] },
+          },
+        ],
+      }),
+    );
+    const resW2 = loadSoloDatasetFromDirs([dir], 'phase2', [cqrW2Path]);
+    const sh = resW2.audienceByVariant['shadow-final/r25-gaze-dare-t9-d28-l3'];
+    expect(sh?.isWave2Enhanced).toBe(true);
+    expect(sh?.unifiedSoloBgg).toBeCloseTo(7.819, 3);
+    expect(sh?.baselineSoloBgg).toBeCloseTo(7.419, 3);
+    expect(sh?.unified1PApprovalPct).toBeCloseTo(83, 1);
   });
 
   it('supports matched-budget az_orc & orc128 Oracle tiers, wave2/wave25 DBs, and new mode metrics formatting', () => {

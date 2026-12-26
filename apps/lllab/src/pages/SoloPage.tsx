@@ -827,23 +827,37 @@ export default function SoloPage() {
                                       : `${data().audienceStudyLabel ?? 'SoloCQR v2'} · Quant Forecast`}
                                 </span>
                                 <span class={`mono ${styles.audMeta}`}>
-                                  BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
-                                  <Show when={aud().quantCqr80}>
-                                    {(ci) => (
+                                  <Show
+                                    when={aud().wave2}
+                                    fallback={
                                       <>
-                                        {' '}
-                                        [{ci()[0].toFixed(2)}, {ci()[1].toFixed(2)}]
+                                        BGG <strong>{aud().unifiedSoloBgg.toFixed(2)}</strong>
+                                        <Show when={aud().quantCqr80}>
+                                          {(ci) => (
+                                            <>
+                                              {' '}
+                                              [{ci()[0].toFixed(2)}, {ci()[1].toFixed(2)}]
+                                            </>
+                                          )}
+                                        </Show>
                                       </>
-                                    )}
-                                  </Show>
-                                  <Show when={aud().wave2}>
+                                    }
+                                  >
                                     {(w2) => (
                                       <>
+                                        Base{' '}
+                                        {(aud().baselineSoloBgg ?? aud().unifiedSoloBgg).toFixed(2)}
                                         {' → Wave 2 '}
                                         <strong class="delta-pos">
                                           {w2().unifiedSoloBgg.toFixed(2)}
                                         </strong>{' '}
-                                        <span class="delta-pos">
+                                        [{w2().unifiedCi80[0].toFixed(2)},{' '}
+                                        {w2().unifiedCi80[1].toFixed(2)}]{' '}
+                                        <span
+                                          class={
+                                            w2().structuralLiftBgg >= 0 ? 'delta-pos' : 'delta-neg'
+                                          }
+                                        >
                                           ({signed2(w2().structuralLiftBgg)})
                                         </span>
                                       </>
@@ -910,7 +924,13 @@ export default function SoloPage() {
                                                   {sc().score1To5.toFixed(2)}
                                                   <Show when={w2Score() !== null}>
                                                     {' → '}
-                                                    <strong class="delta-pos">
+                                                    <strong
+                                                      class={
+                                                        w2Score()! >= sc().score1To5
+                                                          ? 'delta-pos'
+                                                          : 'delta-neg'
+                                                      }
+                                                    >
                                                       {w2Score()!.toFixed(2)}
                                                     </strong>
                                                   </Show>

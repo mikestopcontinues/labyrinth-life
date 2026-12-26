@@ -138,6 +138,7 @@ const SoloCqrV2QuantRowSchema = v.object({
   configId: v.string(),
   label: v.string(),
   archetype: v.string(),
+  wave2Enhanced: v.optional(v.boolean(), false),
   poll: v.object({
     pBest: v.number(),
     pRecPlus: v.number(),
@@ -257,9 +258,11 @@ function buildSoloCqrV2Overlay(
   const byArchetype: Record<string, SoloAudienceModeOverlay> = {};
   const byVariant: Record<string, SoloAudienceModeOverlay> = {};
   const archetypeByLabel = new Map<string, string>();
+  const wave2EnhancedByLabel = new Map<string, boolean>();
 
   for (const row of doc.all23Phase2QuantV2) {
     archetypeByLabel.set(row.label, row.archetype);
+    wave2EnhancedByLabel.set(row.label, row.wave2Enhanced);
     const entry: SoloAudienceModeOverlay = {
       archetype: row.archetype,
       variantId: row.label,
@@ -273,6 +276,7 @@ function buildSoloCqrV2Overlay(
       avatarBouncePct: null,
       mechDeltaBgg: row.mechHealth.mechDeltaBgg,
       isFinalistUnified: false,
+      isWave2Enhanced: row.wave2Enhanced,
       byCohort: {},
       wave2: null,
     };
@@ -289,6 +293,8 @@ function buildSoloCqrV2Overlay(
       archetypeByLabel.get(fin.engineLabel) ?? inferArchetypeFromEngineLabel(fin.engineLabel);
     const base = fin.currentBaseline;
     const w2 = fin.wave2ZeroComponentEnhanced;
+    const isAlreadyWave2 = wave2EnhancedByLabel.get(fin.engineLabel) === true;
+    const active = isAlreadyWave2 ? w2 : base;
 
     const cohorts: Record<string, SoloAudienceCohortScore> = {};
     for (const [ck, score] of Object.entries(base.bySharedBoxCohortD1To5)) {
@@ -307,16 +313,18 @@ function buildSoloCqrV2Overlay(
     const unifiedEntry: SoloAudienceModeOverlay = {
       archetype,
       variantId: fin.engineLabel,
-      unifiedSoloBgg: base.unifiedSoloBggV2,
-      quantSoloCqrBgg: base.quantSoloCqrV2Bgg,
-      quantCqr80: base.unifiedCi80,
-      unified1PApprovalPct: base.poll1PRecPlus * 100,
-      topChoiceSharePct: base.poll1PBest * 100,
-      pollBestPct: base.poll1PBest * 100,
-      avatarRecPlusPct: base.avatarRecPlus * 100,
-      avatarBouncePct: base.avatarBounce * 100,
-      mechDeltaBgg: base.mechDeltaBgg,
+      unifiedSoloBgg: active.unifiedSoloBggV2,
+      baselineSoloBgg: base.unifiedSoloBggV2,
+      quantSoloCqrBgg: active.quantSoloCqrV2Bgg,
+      quantCqr80: active.unifiedCi80,
+      unified1PApprovalPct: active.poll1PRecPlus * 100,
+      topChoiceSharePct: active.poll1PBest * 100,
+      pollBestPct: active.poll1PBest * 100,
+      avatarRecPlusPct: active.avatarRecPlus * 100,
+      avatarBouncePct: active.avatarBounce * 100,
+      mechDeltaBgg: active.mechDeltaBgg,
       isFinalistUnified: true,
+      isWave2Enhanced: isAlreadyWave2,
       byCohort: cohorts,
       wave2,
     };
