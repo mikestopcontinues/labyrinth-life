@@ -726,5 +726,59 @@ mod tests {
         for (a, b) in ev_direct.logits.iter().zip(&ev_ws.logits) {
             assert!((a - b).abs() < 1e-4, "leaf_ws SIMD logit drift {a} vs {b}");
         }
+
+        // 5. Audit Loop 7 `[CRITICAL-1]` & `[CRITICAL-4]`: `STATE_DIM[192..208]` MUST preserve
+        //    100% of `sec_mask` (zero clobbering!), and `WatchmanSpotlight` `stashed_this_turn`
+        //    MUST NOT alias in `active_obs_hash` and `STATE_DIM[164..166]` MUST stay `0.0`!
+        let feat_pt = encode_solo_state_features(&st);
+        let ArchetypeState::PatronTour(pt) = &st.mode else {
+            panic!("expected PatronTour");
+        };
+        let tp_id = pt.taste_persona.expect("taste_persona");
+        let tp_mask = st.card(tp_id).power_mask();
+        for p in labyrinth_rules::types::Power::ALL {
+            let expected = f32::from((tp_mask & p.bit()) != 0);
+            assert_eq!(
+                feat_pt[192 + p.index()],
+                expected,
+                "STATE_DIM[192..208] sec_mask clobbered on PatronTour power {p:?}!"
+            );
+        }
+
+        let mut w_cfg = SoloConfig::no_honor_baseline();
+        w_cfg.common.charm_command = labyrinth_solo::config::CharmCommandTreatment::VerbatimPawn;
+        if let SoloArchetypeConfig::NoHonorAmongThieves { sub_mode, .. } = &mut w_cfg.archetype {
+            *sub_mode = labyrinth_solo::config::HeistSubMode::WatchmanSpotlight;
+        }
+        let mut s_w0 =
+            labyrinth_solo::create_solo_game("v7-watchman-hash", w_cfg, cards).expect("watchman");
+        let feat_w = encode_solo_state_features(&s_w0);
+        assert_eq!(feat_w[164], 0.0, "WatchmanSpotlight escapes_remaining must be 0.0");
+        assert_eq!(feat_w[165], 0.0, "WatchmanSpotlight lives must be 0.0");
+        let mut s_w1 = s_w0.clone();
+        if let ArchetypeState::NoHonor(nh) = &mut s_w1.mode {
+            nh.stashed_this_turn = true;
+        }
+        assert_ne!(
+            active_obs_hash(&s_w0),
+            active_obs_hash(&s_w1),
+            "WatchmanSpotlight stashed_this_turn MUST NOT alias in active_obs_hash!"
+        );
+        if let ArchetypeState::NoHonor(nh) = &mut s_w0.mode {
+            nh.haul.push(nh.vault_slots[0].take().expect("v0"));
+        }
+        let feat_w_haul = encode_solo_state_features(&s_w0);
+        let ArchetypeState::NoHonor(nh) = &s_w0.mode else {
+            panic!("expected NoHonor");
+        };
+        let haul_m = s_w0.card(nh.haul[0]).power_mask();
+        for p in labyrinth_rules::types::Power::ALL {
+            let expected = f32::from((haul_m & p.bit()) != 0);
+            assert_eq!(
+                feat_w_haul[192 + p.index()],
+                expected,
+                "STATE_DIM[192..208] haul sec_mask clobbered on WatchmanSpotlight power {p:?}!"
+            );
+        }
     }
 }

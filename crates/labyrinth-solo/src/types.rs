@@ -438,6 +438,14 @@ pub struct NoHonorState {
     pub busts: u32,
     pub max_haul_seen: u8,
     pub cash_out_sizes: Vec<u8>,
+    /// Wave-4 Wildcard A (`WatchmanSpotlight`): 3 face-up Vault cards & Clockwork Watchman pawn.
+    pub vault_slots: Vec<Option<CardId>>,
+    pub watchman: Option<ExplorerState>,
+    pub watchman_edge: EdgeIdx,
+    pub watchman_locked_this_turn: bool,
+    pub watchman_command_moved_this_turn: bool,
+    pub watchman_confiscations: u32,
+    pub stashed_this_turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +497,8 @@ pub struct PatronTourState {
     pub dual_lens_scored: u32,
     pub taste_bonuses: u32,
     pub restless_burns: u32,
+    /// Wave-4 P1/P4 (`Diva Attention Span`): Commissions discarded by strolling Patron.
+    pub diva_selfies: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

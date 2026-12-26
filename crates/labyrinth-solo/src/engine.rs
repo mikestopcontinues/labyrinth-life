@@ -1,6 +1,6 @@
 use crate::board::{
     best_connected_explorer_on, card_outer_portal_mask, deterministic_cursed_branch,
-    discard_hex_with_stack, hex_sector_relative, internal_reachable_exits,
+    discard_hex_with_stack, explorer_sightline_edge, hex_sector_relative, internal_reachable_exits,
     occupied_or_pinned_coords, predict_next_sightline_ray_with_overlay,
     prioritized_placement_coords, rotate_portal_mask, sightline_ray, solo_step_explorer,
 };
@@ -539,14 +539,74 @@ fn collect_play_card_actions(state: &SoloState, cap: usize, out: &mut Vec<SoloAc
         }
     };
     match (&state.config.archetype, &state.mode) {
-        (_, ArchetypeState::PatronTour(pt)) => {
-            if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge).1 {
+        (SoloArchetypeConfig::PatronTour { scoring, .. }, ArchetypeState::PatronTour(pt)) => {
+            if *scoring == crate::config::PatronScoring::ReverseLantern {
+                if let Some(ec) = sightline_ray(
+                    &state.board,
+                    state.explorer.pos.coord,
+                    explorer_sightline_edge(state.explorer),
+                )
+                .1
+                {
+                    push_t1(ec);
+                }
+                let sleep_fwd = labyrinth_rules::hex::neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                if !state.board.contains_key(&sleep_fwd) {
+                    push_t1(sleep_fwd);
+                }
+            } else {
+                if let Some(ec) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge).1 {
+                    push_t1(ec);
+                }
+                if let Some((_, Some(nec))) =
+                    predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
+                {
+                    push_t1(nec);
+                }
+            }
+        }
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                synergy: crate::config::OtherYouSynergy::TwinSightline,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => {
+            if let Some(ec) = sightline_ray(
+                &state.board,
+                state.explorer.pos.coord,
+                explorer_sightline_edge(state.explorer),
+            )
+            .1
+            {
                 push_t1(ec);
             }
-            if let Some((_, Some(nec))) =
-                predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
+            if let Some(ec) = sightline_ray(
+                &state.board,
+                oy.partner.pos.coord,
+                explorer_sightline_edge(oy.partner),
+            )
+            .1
             {
-                push_t1(nec);
+                push_t1(ec);
+            }
+        }
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
+                ..
+            },
+            ArchetypeState::NoHonor(nh),
+        ) => {
+            if let Some(w) = nh.watchman {
+                if let Some(ec) = sightline_ray(&state.board, w.pos.coord, nh.watchman_edge).1 {
+                    push_t1(ec);
+                }
+                if let Some((_, Some(nec))) =
+                    predict_next_sightline_ray_with_overlay(state, BoardOverlay2::None)
+                {
+                    push_t1(nec);
+                }
             }
         }
         (
@@ -1773,7 +1833,15 @@ fn record_power_activation(state: &mut SoloState, power: Power, indirect_source:
     if power == Power::Luck {
         state.telemetry.luck_uses += 1;
     }
-    if power == Power::Command
+    let is_gaze_dare = matches!(
+        state.config.archetype,
+        SoloArchetypeConfig::ShadowHunt {
+            gaze_dare: true,
+            ..
+        }
+    );
+    if !is_gaze_dare
+        && power == Power::Command
         && let ArchetypeState::ShadowHunt(sh) = &mut state.mode
         && sh.dared_this_turn
     {
@@ -1788,12 +1856,14 @@ fn record_power_activation(state: &mut SoloState, power: Power, indirect_source:
     {
         oy.used_cc_this_turn = true;
     }
-    // Wave-3 `TheOtherYou` `mentor_persona`: activating either Mentor Power while In Harmonic Orbit
-    // (`dist 2..=3`) grants +1 bonus Goal hit (capped at once per turn!).
+    // Wave-3 `mentor_persona` OR Wave-4 O2 `CrossTwinResonance`: activating a Power matching the
+    // Mentor card (or the OTHER Twin's active Goal card!) while in Harmonic Orbit (`dist 2..=3`)
+    // grants +1 bonus Goal hit (capped at once per turn!).
     let cfg_clone = state.config.clone();
     if let (
         SoloArchetypeConfig::TheOtherYou {
-            mentor_persona: true,
+            mentor_persona,
+            synergy,
             goal_entries_to_bank,
             goal_quota_each,
             ..
@@ -1801,35 +1871,54 @@ fn record_power_activation(state: &mut SoloState, power: Power, indirect_source:
         ArchetypeState::OtherYou(oy),
     ) = (&cfg_clone.archetype, &mut state.mode)
         && !oy.mentor_triggered_this_turn
-        && let Some(mp) = oy.mentor_persona
-        && (state.cards[(mp as usize) - 1].power_mask() & power.bit()) != 0
         && (2..=3).contains(&hex_distance(state.explorer.pos.coord, oy.partner.pos.coord))
     {
-        let quota = *goal_quota_each as usize;
-        let can_a = !oy.spent_a && oy.banked_a.len() < quota && !oy.pending_bank_a && oy.goal_a.is_some();
-        let can_b = !oy.spent_b && oy.banked_b.len() < quota && !oy.pending_bank_b && oy.goal_b.is_some();
-        let grant_a = if oy.lead_is_a { can_a } else { !can_b && can_a };
-        let grant_b = if oy.lead_is_a { !can_a && can_b } else { can_b };
-        if grant_a {
-            oy.hits_a = oy.hits_a.saturating_add(1).min(*goal_entries_to_bank);
-            if oy.hits_a >= *goal_entries_to_bank {
-                oy.pending_bank_a = true;
+        let trigger_card = if *mentor_persona {
+            oy.mentor_persona
+        } else if *synergy == crate::config::OtherYouSynergy::CrossTwinResonance {
+            if oy.lead_is_a { oy.goal_b } else { oy.goal_a }
+        } else {
+            None
+        };
+        if let Some(tc) = trigger_card
+            && (state.cards[(tc as usize) - 1].power_mask() & power.bit()) != 0
+        {
+            let quota = *goal_quota_each as usize;
+            let can_a =
+                !oy.spent_a && oy.banked_a.len() < quota && !oy.pending_bank_a && oy.goal_a.is_some();
+            let can_b =
+                !oy.spent_b && oy.banked_b.len() < quota && !oy.pending_bank_b && oy.goal_b.is_some();
+            // For CrossTwinResonance, prefer awarding the hit to the OTHER Twin's Goal matched!
+            let prefer_a = if *synergy == crate::config::OtherYouSynergy::CrossTwinResonance
+                && !*mentor_persona
+            {
+                !oy.lead_is_a
+            } else {
+                oy.lead_is_a
+            };
+            let grant_a = if prefer_a { can_a } else { !can_b && can_a };
+            let grant_b = if prefer_a { !can_a && can_b } else { can_b };
+            if grant_a {
+                oy.hits_a = oy.hits_a.saturating_add(1).min(*goal_entries_to_bank);
+                if oy.hits_a >= *goal_entries_to_bank {
+                    oy.pending_bank_a = true;
+                }
+                oy.hit_a_this_turn = true;
+                oy.mentor_triggered_this_turn = true;
+                oy.mentor_triggers += 1;
+                state.turn_score_gained += 1;
+                state.telemetry.made_progress_this_turn = true;
+            } else if grant_b {
+                oy.hits_b = oy.hits_b.saturating_add(1).min(*goal_entries_to_bank);
+                if oy.hits_b >= *goal_entries_to_bank {
+                    oy.pending_bank_b = true;
+                }
+                oy.hit_b_this_turn = true;
+                oy.mentor_triggered_this_turn = true;
+                oy.mentor_triggers += 1;
+                state.turn_score_gained += 1;
+                state.telemetry.made_progress_this_turn = true;
             }
-            oy.hit_a_this_turn = true;
-            oy.mentor_triggered_this_turn = true;
-            oy.mentor_triggers += 1;
-            state.turn_score_gained += 1;
-            state.telemetry.made_progress_this_turn = true;
-        } else if grant_b {
-            oy.hits_b = oy.hits_b.saturating_add(1).min(*goal_entries_to_bank);
-            if oy.hits_b >= *goal_entries_to_bank {
-                oy.pending_bank_b = true;
-            }
-            oy.hit_b_this_turn = true;
-            oy.mentor_triggered_this_turn = true;
-            oy.mentor_triggers += 1;
-            state.turn_score_gained += 1;
-            state.telemetry.made_progress_this_turn = true;
         }
     }
     match (&state.config.archetype, &state.mode) {
@@ -2143,6 +2232,10 @@ fn apply_power_resolution(
                     uw.rival_edge = e;
                     uw.rival_edge_locked_this_turn = true;
                 }
+                ArchetypeState::NoHonor(nh) if nh.watchman.is_some() => {
+                    nh.watchman_edge = e;
+                    nh.watchman_locked_this_turn = true;
+                }
                 ArchetypeState::OtherYou(_)
                 | ArchetypeState::DevilsArithmetic(_)
                 | ArchetypeState::NoHonor(_)
@@ -2278,6 +2371,15 @@ fn apply_power_resolution(
                 SoloArchetypeConfig::UsurpersWake { .. } => {
                     if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
                         uw.rival_command_moved_this_turn = true;
+                    }
+                    (5u8, true)
+                }
+                SoloArchetypeConfig::NoHonorAmongThieves {
+                    sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
+                    ..
+                } => {
+                    if let ArchetypeState::NoHonor(nh) = &mut state.mode {
+                        nh.watchman_command_moved_this_turn = true;
                     }
                     (5u8, true)
                 }
@@ -2691,6 +2793,18 @@ fn apply_power_resolution(
                         state.hand.push(o);
                     }
                 }
+            } else if let ArchetypeState::NoHonor(nh) = &mut state.mode
+                && !nh.vault_slots.is_empty()
+            {
+                let s = slot as usize;
+                if nh.vault_slots.get(s).is_some_and(Option::is_some)
+                    && let Some(pos) = state.hand.iter().position(|&c| c == hand_card_id)
+                {
+                    state.hand.remove(pos);
+                    if let Some(o) = nh.vault_slots[s].replace(hand_card_id) {
+                        state.hand.push(o);
+                    }
+                }
             } else if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
                 let s = slot as usize;
                 if sh.goals.get(s).is_some_and(Option::is_some)
@@ -2842,6 +2956,9 @@ fn resolve_step_move(state: &mut SoloState, branch: Option<labyrinth_rules::type
                     state.config.archetype,
                     SoloArchetypeConfig::NoHonorAmongThieves {
                         extraction_zone: crate::config::ExtractionZone::VoidLeap,
+                        ..
+                    } | SoloArchetypeConfig::NoHonorAmongThieves {
+                        sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
                         ..
                     }
                 );
@@ -3447,6 +3564,15 @@ fn finish_turn_rollover(state: &mut SoloState) {
     {
         uw_mut.rival_pawn = Some(e);
     }
+    if let ArchetypeState::NoHonor(nh) = &state.mode
+        && let Some(w) = nh.watchman
+        && !is_valid_tile_pos(&state.board, &state.cards, w.pos)
+        && let Some(e) =
+            best_connected_explorer_on(&state.board, &state.cards, w.pos.coord, playmat)
+        && let ArchetypeState::NoHonor(nh_mut) = &mut state.mode
+    {
+        nh_mut.watchman = Some(e);
+    }
 
     if matches!(
         state.config.archetype,
@@ -3489,6 +3615,8 @@ pub fn get_actor_explorer(state: &SoloState, actor: SoloActor) -> ExplorerState 
         SoloActor::Rival => {
             if let ArchetypeState::UsurpersWake(uw) = &state.mode {
                 uw.rival_pawn.unwrap_or(state.explorer)
+            } else if let ArchetypeState::NoHonor(nh) = &state.mode {
+                nh.watchman.unwrap_or(state.explorer)
             } else {
                 state.explorer
             }
@@ -3522,13 +3650,18 @@ fn get_actor_explorer_mut(state: &mut SoloState, actor: SoloActor) -> &mut Explo
                 &mut state.explorer
             }
         }
-        SoloActor::Rival => {
-            if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
+        SoloActor::Rival => match &mut state.mode {
+            ArchetypeState::UsurpersWake(uw) => {
                 uw.rival_pawn.as_mut().unwrap_or(&mut state.explorer)
-            } else {
-                &mut state.explorer
             }
-        }
+            ArchetypeState::NoHonor(nh) => nh.watchman.as_mut().unwrap_or(&mut state.explorer),
+            ArchetypeState::OtherYou(_)
+            | ArchetypeState::ShadowHunt(_)
+            | ArchetypeState::DevilsArithmetic(_)
+            | ArchetypeState::Ferryman(_)
+            | ArchetypeState::Ouroboros(_)
+            | ArchetypeState::PatronTour(_) => &mut state.explorer,
+        },
         SoloActor::Patron => {
             if let ArchetypeState::PatronTour(pt) = &mut state.mode {
                 &mut pt.patron

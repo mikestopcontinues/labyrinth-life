@@ -22,7 +22,7 @@ fn shared_deck() -> Arc<[CardDef]> {
 
 fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     (
-        0u8..20u8,
+        0u8..26u8,
         prop_oneof![
             Just(ErosionRule::None),
             Just(ErosionRule::WakeCollapse),
@@ -274,7 +274,7 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                _ => {
+                19 => {
                     let mut c = SoloConfig::shadow_hunt_baseline();
                     if let SoloArchetypeConfig::ShadowHunt {
                         hunter_count,
@@ -298,6 +298,138 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                         *dare_bonus = true;
                         *open_goal_count = 2;
                         *stalker_bounty = StalkerBountyMode::DareOnly;
+                    }
+                    c
+                }
+                20 => {
+                    // Wave-4 S3: Always1Hex + Gaze-Dare unified!
+                    let mut c = SoloConfig::shadow_hunt_baseline();
+                    if let SoloArchetypeConfig::ShadowHunt {
+                        hunter_count,
+                        hunter_motion,
+                        strike_severity,
+                        strike_relocation,
+                        stalker_signature,
+                        predator_mode,
+                        dare_bonus,
+                        open_goal_count,
+                        gaze_dare,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *hunter_count = 1;
+                        *hunter_motion = if cc_ctrl == 0 {
+                            HunterMotion::AlwaysOneHexToward
+                        } else {
+                            HunterMotion::ScoreTriggeredOneHex
+                        };
+                        *strike_severity = StrikeSeverity::OneTorchOnly;
+                        *strike_relocation = HunterRelocation::StayPutStun1;
+                        *stalker_signature = false;
+                        *predator_mode = ShadowPredatorMode::TheGaze;
+                        *dare_bonus = false;
+                        *open_goal_count = 3;
+                        *gaze_dare = true;
+                    }
+                    c
+                }
+                21 => {
+                    // Wave-4 P1/P3: Diva Selfie + DistanceScaled Panorama!
+                    let mut c = SoloConfig::patron_tour_baseline();
+                    if let SoloArchetypeConfig::PatronTour {
+                        motion,
+                        scoring,
+                        taste_persona,
+                        diva_selfie,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *motion = PatronMotion::WanderingCelebrity;
+                        *scoring = if cc_ctrl == 0 {
+                            PatronScoring::DistanceScaled { cap: 4 }
+                        } else {
+                            PatronScoring::StrictSightline
+                        };
+                        *taste_persona = cc_ctrl != 0;
+                        *diva_selfie = true;
+                    }
+                    c
+                }
+                22 => {
+                    // Wave-4 Wildcard B: Sleepwalker's Lantern (`ReverseLantern`)!
+                    let mut c = SoloConfig::patron_tour_baseline();
+                    if let SoloArchetypeConfig::PatronTour {
+                        motion,
+                        scoring,
+                        taste_persona,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *motion = PatronMotion::WanderingCelebrity;
+                        *scoring = PatronScoring::ReverseLantern;
+                        *taste_persona = false;
+                    }
+                    c
+                }
+                23 => {
+                    // Wave-4 R3: Auditor ClockworkAdvanceGapPause!
+                    let mut c = SoloConfig::usurpers_wake_baseline();
+                    c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+                    if let SoloArchetypeConfig::UsurpersWake {
+                        obsession,
+                        rival_board_mode,
+                        auditor_spotlight,
+                        win_race_target,
+                        rival_race_target,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *obsession = UsurperObsession::FixedRedirectDenyStun;
+                        *rival_board_mode = RivalBoardMode::ClockworkAdvanceGapPause;
+                        *auditor_spotlight = true;
+                        *win_race_target = Some(11);
+                        *rival_race_target = Some(6);
+                    }
+                    c
+                }
+                24 => {
+                    // Wave-4 O2/O3/O4: CrossTwinResonance / TwinSightline / ZeroDeath!
+                    let mut c = SoloConfig::other_you_baseline();
+                    if let SoloArchetypeConfig::TheOtherYou {
+                        choose_lead,
+                        synergy,
+                        collision_rule,
+                        max_sync_gap,
+                        tether_radius,
+                        zero_death_burn_cards,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *choose_lead = true;
+                        *max_sync_gap = None;
+                        *tether_radius = None;
+                        *synergy = if cc_ctrl == 0 {
+                            OtherYouSynergy::CrossTwinResonance
+                        } else {
+                            OtherYouSynergy::TwinSightline
+                        };
+                        *collision_rule = TwinCollisionRule::SwapGoals;
+                        *zero_death_burn_cards = if cc_ctrl == 2 { 2 } else { 0 };
+                    }
+                    c
+                }
+                _ => {
+                    // Wave-4 Wildcard A: Double-Cross Heist (`WatchmanSpotlight`)!
+                    let mut c = SoloConfig::no_honor_baseline();
+                    c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+                    if let SoloArchetypeConfig::NoHonorAmongThieves {
+                        sub_mode,
+                        bank_target,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *sub_mode = HeistSubMode::WatchmanSpotlight;
+                        *bank_target = 12;
                     }
                     c
                 }
@@ -1758,4 +1890,240 @@ fn wave35_clockwork_advance_and_patron_burn2_invariants() {
         }
     ));
     assert_eq!(assert_solo_invariants(&s_pt), [] as [String; 0]);
+}
+
+#[test]
+fn wave4_mechanics_verify_watchman_lantern_diva_gazedare_twinsight_and_gappause() {
+    use crate::board::explorer_sightline_edge;
+    use crate::config::{
+        OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode, ShadowPredatorMode,
+        SoloArchetypeConfig, StrikeSeverity, TwinCollisionRule, UsurperObsession,
+    };
+    use crate::types::{ArchetypeState, SoloAction, SoloActor};
+    use labyrinth_rules::hex::neighbor_coord;
+    use labyrinth_rules::types::{HexCoord, Power};
+
+    let deck = shared_deck();
+
+    // 1. Wildcard A (`WatchmanSpotlight`): satchel push-your-luck, Void cashout returns true &
+    //    respawns at (0,0), Spotlight confiscation drops haul to discard_pile with 120-card parity!
+    let mut c_heist = SoloConfig::no_honor_baseline();
+    c_heist.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_heist.common.restless_labyrinth = true;
+    if let SoloArchetypeConfig::NoHonorAmongThieves {
+        sub_mode,
+        bank_target,
+        ..
+    } = &mut c_heist.archetype
+    {
+        *sub_mode = HeistSubMode::WatchmanSpotlight;
+        *bank_target = 12;
+    }
+    let mut s_h = create_solo_game("w4-watchman-test", c_heist, deck.clone()).expect("heist");
+    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
+    if let ArchetypeState::NoHonor(nh) = &mut s_h.mode {
+        assert_eq!(nh.vault_slots.len(), 3);
+        assert!(nh.watchman.is_some());
+        // Simulate 2 cards in satchel, then Void-leap cashout (+3 pts, respawn at (0,0), returns true!).
+        let v0 = nh.vault_slots[0].take().expect("v0");
+        let v1 = nh.vault_slots[1].take().expect("v1");
+        nh.haul.push(v0);
+        nh.haul.push(v1);
+    }
+    let terminated = crate::modes::on_hazard_hit(&mut s_h, SoloActor::Primary, true);
+    assert!(terminated, "WatchmanSpotlight Void-leap cashout MUST terminate movement immediately");
+    if let ArchetypeState::NoHonor(nh) = &s_h.mode {
+        assert_eq!(nh.bank_points, 3);
+        assert_eq!(nh.haul, [] as [u16; 0]);
+    }
+    assert_eq!(s_h.explorer.pos.coord, HexCoord::ORIGIN);
+    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
+
+    // Aim Watchman straight at Explorer while carrying 1 haul card -> end-of-turn confiscates!
+    if let ArchetypeState::NoHonor(nh) = &mut s_h.mode {
+        let v2 = nh.vault_slots[2].take().expect("v2");
+        nh.haul.push(v2);
+        // Watchman starts at neighbor(ORIGIN, 3); edge 0 points straight back across (0,0)!
+        nh.watchman_edge = 0;
+    }
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_h);
+    if let ArchetypeState::NoHonor(nh) = &s_h.mode {
+        assert!(nh.haul.is_empty(), "Spotlight must confiscate haul at end of turn");
+        assert_eq!(nh.watchman_confiscations, 1);
+        assert!(nh.vault_slots.iter().all(Option::is_some), "Vault must refill cleanly");
+    }
+    assert_eq!(assert_solo_invariants(&s_h), [] as [String; 0]);
+
+    // 2. Wildcard B (`ReverseLantern`): Sleepwalker landing inside Explorer's Lantern scores Commission,
+    //    AND `CHARM` steers Sleepwalker's end-of-turn step instead of paralyzing it!
+    let mut c_lan = SoloConfig::patron_tour_baseline();
+    if let SoloArchetypeConfig::PatronTour {
+        motion,
+        scoring,
+        taste_persona,
+        ..
+    } = &mut c_lan.archetype
+    {
+        *motion = PatronMotion::WanderingCelebrity;
+        *scoring = PatronScoring::ReverseLantern;
+        *taste_persona = false;
+    }
+    let mut s_lan = create_solo_game("w4-lantern-test", c_lan, deck.clone()).expect("lantern");
+    let lantern_e = explorer_sightline_edge(s_lan.explorer);
+    let target_hex = neighbor_coord(s_lan.explorer.pos.coord, lantern_e);
+    if let Some(target_card_id) = s_lan.board.get(&target_hex).map(|p| p.card_id) {
+        let matching_card = s_lan.draw_pile.iter().position(|&cid| {
+            crate::cards::shares_any_power(&s_lan.cards, cid, target_card_id)
+        });
+        if let Some(pos) = matching_card {
+            let match_cid = s_lan.draw_pile.remove(pos);
+            if let ArchetypeState::PatronTour(pt) = &mut s_lan.mode
+                && let Some(old) = pt.commissions[0].replace(match_cid)
+            {
+                s_lan.discard_pile.push(old);
+            }
+            let _ = crate::modes::on_hex_entered(&mut s_lan, SoloActor::Patron, target_hex);
+            if let ArchetypeState::PatronTour(pt) = &s_lan.mode {
+                assert!(pt.points >= 1, "ReverseLantern must score Sleepwalker inside Explorer beam");
+            }
+        }
+    }
+    // Verify `CHARM` (`patron_locked_this_turn = true`) still allows Sleepwalker to step onto occupied `fwd`!
+    let prev_sleep_c = if let ArchetypeState::PatronTour(pt) = &mut s_lan.mode {
+        pt.patron_locked_this_turn = true;
+        pt.patron_command_moved_this_turn = false;
+        // Aim along an occupied neighbor != explorer!
+        let open_e = labyrinth_rules::hex::ALL_EDGES
+            .into_iter()
+            .find(|&e| {
+                let nc = neighbor_coord(pt.patron.pos.coord, e);
+                s_lan.board.contains_key(&nc) && nc != s_lan.explorer.pos.coord
+            })
+            .expect("open neighbor for sleepwalker");
+        pt.patron_edge = open_e;
+        pt.patron.pos.coord
+    } else {
+        panic!("expected PatronTour");
+    };
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_lan);
+    if let ArchetypeState::PatronTour(pt) = &s_lan.mode {
+        assert_ne!(
+            pt.patron.pos.coord, prev_sleep_c,
+            "ReverseLantern CHARM must steer Sleepwalker's step instead of paralyzing it!"
+        );
+    }
+    assert_eq!(assert_solo_invariants(&s_lan), [] as [String; 0]);
+
+    // 3. Wave-4 S3 (`Gaze-Dare`): COMMAND after Gaze-Dare does NOT claw back Dare bonus!
+    let mut c_s3 = SoloConfig::shadow_hunt_baseline();
+    if let SoloArchetypeConfig::ShadowHunt {
+        hunter_motion,
+        stalker_signature,
+        predator_mode,
+        dare_bonus,
+        gaze_dare,
+        strike_severity,
+        open_goal_count,
+        ..
+    } = &mut c_s3.archetype
+    {
+        *hunter_motion = HunterMotion::AlwaysOneHexToward;
+        *stalker_signature = false;
+        *predator_mode = ShadowPredatorMode::TheGaze;
+        *dare_bonus = false;
+        *gaze_dare = true;
+        *strike_severity = StrikeSeverity::OneTorchOnly;
+        *open_goal_count = 3;
+    }
+    let mut s_s3 = create_solo_game("w4-s3-test", c_s3, deck.clone()).expect("s3");
+    if let ArchetypeState::ShadowHunt(sh) = &mut s_s3.mode {
+        sh.points = 4;
+        sh.dared_this_turn = true;
+    }
+    s_s3.phase = SoloPhase::ResolvePower {
+        power: Power::Command,
+        source_card_id: s_s3.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let s_s3_after = apply_action(
+        &s_s3,
+        SoloAction::PowerCommandPawn {
+            target: SoloActor::Hunter(0),
+        },
+    )
+    .expect("s3 command");
+    if let ArchetypeState::ShadowHunt(sh) = &s_s3_after.mode {
+        assert_eq!(sh.points, 4, "S3 Gaze-Dare must omit legacy Dare+COMMAND clawback");
+    }
+    assert_eq!(assert_solo_invariants(&s_s3_after), [] as [String; 0]);
+
+    // 4. Wave-4 R3 (`ClockworkAdvanceGapPause`): facing empty void spends turn rotating CW without stepping!
+    let mut c_r3 = SoloConfig::usurpers_wake_baseline();
+    c_r3.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_r3.common.erosion = ErosionRule::WakeCollapse;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        rival_board_mode,
+        auditor_spotlight,
+        win_race_target,
+        rival_race_target,
+        ..
+    } = &mut c_r3.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *rival_board_mode = RivalBoardMode::ClockworkAdvanceGapPause;
+        *auditor_spotlight = true;
+        *win_race_target = Some(11);
+        *rival_race_target = Some(6);
+    }
+    let mut s_r3 = create_solo_game("w4-r3-gappause", c_r3, deck.clone()).expect("r3");
+    let orig_rc = if let ArchetypeState::UsurpersWake(uw) = &mut s_r3.mode {
+        uw.rival_edge = 3; // Facing off-flower empty hex!
+        uw.rival_pawn.expect("rp").pos.coord
+    } else {
+        panic!("expected UsurpersWake");
+    };
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_r3);
+    if let ArchetypeState::UsurpersWake(uw) = &s_r3.mode {
+        assert_eq!(
+            uw.rival_pawn.expect("rp").pos.coord,
+            orig_rc,
+            "ClockworkAdvanceGapPause must NOT step when facing empty gap/rim"
+        );
+        assert_ne!(uw.rival_edge, 3, "ClockworkAdvanceGapPause must re-aim CW away from empty gap");
+    }
+    assert_eq!(assert_solo_invariants(&s_r3), [] as [String; 0]);
+
+    // 5. Wave-4 O4 (`zero_death_burn_cards`): Restless burns 2 deck cards, NEVER deducts Lives!
+    let mut c_o4 = SoloConfig::other_you_baseline();
+    c_o4.common.restless_labyrinth = true;
+    if let SoloArchetypeConfig::TheOtherYou {
+        synergy,
+        collision_rule,
+        zero_death_burn_cards,
+        tether_radius,
+        max_sync_gap,
+        ..
+    } = &mut c_o4.archetype
+    {
+        *synergy = OtherYouSynergy::HarmonicOrbit;
+        *collision_rule = TwinCollisionRule::SwapGoals;
+        *zero_death_burn_cards = 2;
+        *tether_radius = None;
+        *max_sync_gap = None;
+    }
+    let mut s_o4 = create_solo_game("w4-o4-zerodeath", c_o4, deck).expect("o4");
+    let before_draw = s_o4.draw_pile.len();
+    let before_lives = if let ArchetypeState::OtherYou(oy) = &s_o4.mode {
+        oy.lives
+    } else {
+        0
+    };
+    crate::modes::on_restless_violation(&mut s_o4);
+    assert_eq!(s_o4.draw_pile.len(), before_draw - 2);
+    if let ArchetypeState::OtherYou(oy) = &s_o4.mode {
+        assert_eq!(oy.lives, before_lives, "O4 zero-death must never deduct Shared Lives");
+    }
+    assert_eq!(assert_solo_invariants(&s_o4), [] as [String; 0]);
 }

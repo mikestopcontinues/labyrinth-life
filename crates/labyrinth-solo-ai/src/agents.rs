@@ -4,11 +4,11 @@ use crate::encoder::{
 };
 use labyrinth_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
 use labyrinth_rules::hex::{hex_distance, neighbor_coord};
-use labyrinth_solo::board::{is_on_sightline, sightline_ray};
+use labyrinth_solo::board::{explorer_sightline_edge, is_on_sightline, sightline_ray};
 use labyrinth_solo::cards::determinize_hidden_cards;
 use labyrinth_solo::config::{
-    HeistSubMode, HunterMotion, OverpayPenalty, PatronScoring, RivalBoardMode, ShadowPredatorMode,
-    SoloArchetypeConfig, UsurperCoupRule,
+    HeistSubMode, HunterMotion, OtherYouSynergy, OverpayPenalty, PatronScoring, RivalBoardMode,
+    ShadowPredatorMode, SoloArchetypeConfig, UsurperCoupRule,
 };
 use labyrinth_solo::engine::{apply_action, apply_action_mut, get_all_legal_actions, get_legal_actions};
 use labyrinth_solo::types::{
@@ -148,6 +148,13 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
                 let delve = f32::from(nh.delve) * 0.55;
                 ((banked + delve) / f32::from((*bank_target).max(1))).clamp(0.0, 0.96)
             }
+            HeistSubMode::WatchmanSpotlight => {
+                let banked = f32::from(nh.bank_points);
+                let pending = f32::from(labyrinth_solo::modes::heist_watchman::satchel_cashout_points(
+                    nh.haul.len(),
+                )) * 0.60;
+                ((banked + pending) / f32::from((*bank_target).max(1))).clamp(0.0, 0.96)
+            }
         },
         (
             SoloArchetypeConfig::UsurpersWake {
@@ -283,15 +290,45 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
 
     match (&state.config.archetype, &state.mode) {
         (
-            SoloArchetypeConfig::TheOtherYou { tether_radius, .. },
+            SoloArchetypeConfig::TheOtherYou {
+                tether_radius,
+                synergy,
+                zero_death_burn_cards,
+                ..
+            },
             ArchetypeState::OtherYou(oy),
         ) => {
-            score += (f32::from(oy.lives) - 1.5) * 0.08;
+            if *zero_death_burn_cards == 0 {
+                score += (f32::from(oy.lives) - 1.5) * 0.08;
+            } else {
+                score += ((state.remaining_clock() as f32 - 14.0) / 24.0).clamp(-0.14, 0.08);
+            }
             let d = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
             if let Some(tr) = tether_radius
                 && d > i16::from(*tr)
             {
                 score -= 0.14;
+            }
+            if *synergy == OtherYouSynergy::TwinSightline {
+                let a_sees_b = is_on_sightline(
+                    &state.board,
+                    state.explorer.pos.coord,
+                    explorer_sightline_edge(state.explorer),
+                    oy.partner.pos.coord,
+                )
+                .is_some();
+                let b_sees_a = is_on_sightline(
+                    &state.board,
+                    oy.partner.pos.coord,
+                    explorer_sightline_edge(oy.partner),
+                    state.explorer.pos.coord,
+                )
+                .is_some();
+                if a_sees_b && b_sees_a {
+                    score += 0.05;
+                } else if a_sees_b || b_sees_a {
+                    score += 0.025;
+                }
             }
             if oy.pending_bank_a {
                 score += 0.06;
@@ -359,10 +396,40 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 score -= da.overpay_events as f32 * 0.08;
             }
         }
-        (SoloArchetypeConfig::NoHonorAmongThieves { .. }, ArchetypeState::NoHonor(nh)) => {
-            score += (f32::from(nh.lives) - 1.0) * 0.10;
-            score += f32::from(nh.cased_this_turn) * 0.05;
-            score -= nh.busts as f32 * 0.10;
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode,
+                bank_target,
+                ..
+            },
+            ArchetypeState::NoHonor(nh),
+        ) => {
+            if *sub_mode == HeistSubMode::WatchmanSpotlight {
+                let pts_needed = bank_target.saturating_sub(nh.bank_points) as f32;
+                score += ((state.remaining_clock() as f32 - pts_needed * 1.5) / 20.0)
+                    .clamp(-0.16, 0.08);
+                score -= nh.busts as f32 * 0.10;
+                score -= nh.watchman_confiscations as f32 * 0.12;
+                let exp_c = state.explorer.pos.coord;
+                if nh.haul.len() >= 2
+                    || (!nh.haul.is_empty() && state.remaining_clock() <= 4)
+                {
+                    let d_orig = hex_distance(exp_c, labyrinth_rules::types::HexCoord::ORIGIN);
+                    score += ((4 - d_orig).max(0) as f32 / 4.0) * 0.06;
+                }
+                if !nh.haul.is_empty()
+                    && state.turn_moved
+                    && !state.is_sanctuary_active()
+                    && let Some(w) = nh.watchman
+                    && is_on_sightline(&state.board, w.pos.coord, nh.watchman_edge, exp_c).is_some()
+                {
+                    score -= 0.18;
+                }
+            } else {
+                score += (f32::from(nh.lives) - 1.0) * 0.10;
+                score += f32::from(nh.cased_this_turn) * 0.05;
+                score -= nh.busts as f32 * 0.10;
+            }
         }
         (
             SoloArchetypeConfig::UsurpersWake {
@@ -485,6 +552,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 scoring,
                 taste_bonus_pts,
                 restless_burn_cards,
+                diva_selfie,
                 ..
             },
             ArchetypeState::PatronTour(pt),
@@ -495,6 +563,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
                 .clamp(-0.18, 0.10);
             score -= (pt.restless_burns as f32) * 0.055;
+            score -= (pt.diva_selfies as f32) * 0.045;
             if state.config.common.restless_labyrinth && state.primary_idle_turns >= 1 {
                 score -= 0.035 * f32::from(*restless_burn_cards);
             }
@@ -503,62 +572,104 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 .iter()
                 .flatten()
                 .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
-            let tp_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
-            let mut taste_comm_mask = 0u16;
-            let mut taste_slots = 0u8;
-            if tp_mask != 0 {
-                for &cid in pt.commissions.iter().flatten() {
-                    let cm = state.card(cid).power_mask();
-                    if (cm & tp_mask) != 0 {
-                        taste_comm_mask |= cm;
-                        taste_slots += 1;
+            if *scoring == PatronScoring::ReverseLantern {
+                let lantern_e = explorer_sightline_edge(state.explorer);
+                let sleep_c = pt.patron.pos.coord;
+                let fwd = neighbor_coord(sleep_c, pt.patron_edge);
+                let target_c = if state.board.contains_key(&fwd) && fwd != state.explorer.pos.coord {
+                    fwd
+                } else {
+                    sleep_c
+                };
+                if let Some(d) = is_on_sightline(&state.board, state.explorer.pos.coord, lantern_e, target_c) {
+                    score += if d >= 2 { 0.06 } else { 0.035 };
+                    if state
+                        .board
+                        .get(&target_c)
+                        .is_some_and(|p| (state.card(p.card_id).power_mask() & comm_mask) != 0)
+                    {
+                        score += 0.07;
                     }
                 }
-                if taste_slots > 0 {
-                    score += 0.01 * f32::from(*taste_bonus_pts) * f32::from(taste_slots.min(3));
-                }
-            }
-            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
-            let mut ray_matches = 0u8;
-            let mut ray_taste_match = false;
-            let mut min_d = 6i16;
-            let mut dual_ready = false;
-            let patron_mask = state
-                .board
-                .get(&pt.patron.pos.coord)
-                .map_or(0u16, |p| state.card(p.card_id).power_mask());
-            for &c in ray.as_slice() {
-                if let Some(p) = state.board.get(&c) {
-                    let cm = state.card(p.card_id).power_mask();
-                    if (cm & comm_mask) != 0 {
-                        ray_matches += 1;
-                        min_d = min_d.min(hex_distance(state.explorer.pos.coord, c));
-                        if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
-                            ray_taste_match = true;
+            } else {
+                let tp_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+                let mut taste_comm_mask = 0u16;
+                let mut taste_slots = 0u8;
+                if tp_mask != 0 {
+                    for &cid in pt.commissions.iter().flatten() {
+                        let cm = state.card(cid).power_mask();
+                        if (cm & tp_mask) != 0 {
+                            taste_comm_mask |= cm;
+                            taste_slots += 1;
                         }
-                        if *scoring == PatronScoring::DualLens
-                            && pt.commissions.iter().flatten().any(|&cid| {
-                                let m = state.card(cid).power_mask();
-                                (cm & m) != 0 && (patron_mask & m) != 0 && ((cm | patron_mask) & m) == m
-                            })
-                        {
-                            dual_ready = true;
+                    }
+                    if taste_slots > 0 {
+                        score += 0.01 * f32::from(*taste_bonus_pts) * f32::from(taste_slots.min(3));
+                    }
+                }
+                if *diva_selfie
+                    && !pt.patron_command_moved_this_turn
+                    && !state.is_sanctuary_active()
+                {
+                    let fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                    if fwd != state.explorer.pos.coord
+                        && let Some(fp) = state.board.get(&fwd)
+                    {
+                        let fm = state.card(fp.card_id).power_mask();
+                        if taste_comm_mask != 0 && (fm & taste_comm_mask) != 0 {
+                            score -= 0.045;
+                        } else if (fm & comm_mask) != 0 {
+                            score -= 0.02;
                         }
                     }
                 }
-            }
-            if ray_matches > 0 {
-                score += 0.03 + ((4 - min_d).max(0) as f32 / 4.0) * 0.04;
-            }
-            if ray_taste_match {
-                score += 0.025 * f32::from(*taste_bonus_pts);
-            }
-            if *scoring == PatronScoring::DualLens {
-                if (patron_mask & comm_mask) != 0 {
-                    score += 0.03;
+                let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+                let mut ray_matches = 0u8;
+                let mut ray_taste_match = false;
+                let mut min_d = 6i16;
+                let mut dual_ready = false;
+                let patron_mask = state
+                    .board
+                    .get(&pt.patron.pos.coord)
+                    .map_or(0u16, |p| state.card(p.card_id).power_mask());
+                for (ri, &c) in ray.as_slice().iter().enumerate() {
+                    if let Some(p) = state.board.get(&c) {
+                        let cm = state.card(p.card_id).power_mask();
+                        if (cm & comm_mask) != 0 {
+                            ray_matches += 1;
+                            min_d = min_d.min(hex_distance(state.explorer.pos.coord, c));
+                            if matches!(scoring, PatronScoring::DistanceScaled { .. }) && ri >= 2 {
+                                score += 0.02;
+                            }
+                            if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
+                                ray_taste_match = true;
+                            }
+                            if *scoring == PatronScoring::DualLens
+                                && pt.commissions.iter().flatten().any(|&cid| {
+                                    let m = state.card(cid).power_mask();
+                                    (cm & m) != 0
+                                        && (patron_mask & m) != 0
+                                        && ((cm | patron_mask) & m) == m
+                                })
+                            {
+                                dual_ready = true;
+                            }
+                        }
+                    }
                 }
-                if dual_ready {
-                    score += 0.03;
+                if ray_matches > 0 {
+                    score += 0.03 + ((4 - min_d).max(0) as f32 / 4.0) * 0.04;
+                }
+                if ray_taste_match {
+                    score += 0.025 * f32::from(*taste_bonus_pts);
+                }
+                if *scoring == PatronScoring::DualLens {
+                    if (patron_mask & comm_mask) != 0 {
+                        score += 0.03;
+                    }
+                    if dual_ready {
+                        score += 0.03;
+                    }
                 }
             }
         }
@@ -653,7 +764,9 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         match (&state.config.archetype, &state.mode) {
             (
                 SoloArchetypeConfig::PatronTour {
-                    taste_bonus_pts, ..
+                    scoring,
+                    taste_bonus_pts,
+                    ..
                 },
                 ArchetypeState::PatronTour(pt),
             ) => {
@@ -662,30 +775,56 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
                     .iter()
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
-                let taste_comm_mask = pt.taste_persona.map_or(0u16, |tp| {
-                    let tp_mask = state.card(tp).power_mask();
-                    pt.commissions
-                        .iter()
-                        .flatten()
-                        .map(|&cid| state.card(cid).power_mask())
-                        .filter(|&m| (m & tp_mask) != 0)
-                        .fold(0u16, |acc, m| acc | m)
-                });
-                let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
-                let mut weighted_hits = 0usize;
-                for &c in ray.as_slice() {
-                    if let Some(p) = state.board.get(&c) {
-                        let cm = state.card(p.card_id).power_mask();
-                        if (cm & comm_mask) != 0 {
-                            weighted_hits += if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
-                                1 + usize::from(*taste_bonus_pts)
-                            } else {
-                                1
-                            };
+                if *scoring == PatronScoring::ReverseLantern {
+                    let exp_c = state.explorer.pos.coord;
+                    let fwd = neighbor_coord(pt.patron.pos.coord, edge);
+                    if state.board.contains_key(&fwd) && fwd != exp_c {
+                        let lantern_e = explorer_sightline_edge(state.explorer);
+                        if let Some(d) = is_on_sightline(&state.board, exp_c, lantern_e, fwd) {
+                            s += if d >= 2 { 0.06 } else { 0.035 };
+                            if state
+                                .board
+                                .get(&fwd)
+                                .is_some_and(|p| (state.card(p.card_id).power_mask() & comm_mask) != 0)
+                            {
+                                s += if d >= 2 { 0.14 } else { 0.09 };
+                            }
+                        } else if state
+                            .board
+                            .get(&fwd)
+                            .is_some_and(|p| (state.card(p.card_id).power_mask() & comm_mask) != 0)
+                        {
+                            s += 0.03;
+                        }
+                    } else {
+                        s -= 0.03;
+                    }
+                } else {
+                    let taste_comm_mask = pt.taste_persona.map_or(0u16, |tp| {
+                        let tp_mask = state.card(tp).power_mask();
+                        pt.commissions
+                            .iter()
+                            .flatten()
+                            .map(|&cid| state.card(cid).power_mask())
+                            .filter(|&m| (m & tp_mask) != 0)
+                            .fold(0u16, |acc, m| acc | m)
+                    });
+                    let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
+                    let mut weighted_hits = 0usize;
+                    for &c in ray.as_slice() {
+                        if let Some(p) = state.board.get(&c) {
+                            let cm = state.card(p.card_id).power_mask();
+                            if (cm & comm_mask) != 0 {
+                                weighted_hits += if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
+                                    1 + usize::from(*taste_bonus_pts)
+                                } else {
+                                    1
+                                };
+                            }
                         }
                     }
+                    s += (weighted_hits.min(4) as f32) * 0.032;
                 }
-                s += (weighted_hits.min(4) as f32) * 0.032;
             }
             (
                 SoloArchetypeConfig::UsurpersWake {
@@ -745,6 +884,60 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
                     && (state.card(fp.card_id).power_mask() & open_mask) != 0
                 {
                     s -= 0.06; // Never aim Rival straight onto an open Contract!
+                }
+            }
+            (
+                SoloArchetypeConfig::NoHonorAmongThieves {
+                    sub_mode: HeistSubMode::WatchmanSpotlight,
+                    ..
+                },
+                ArchetypeState::NoHonor(nh),
+            ) if nh.watchman.is_some() => {
+                let w = nh.watchman.unwrap_or(state.explorer);
+                let exp_c = state.explorer.pos.coord;
+                if !nh.haul.is_empty()
+                    && is_on_sightline(&state.board, w.pos.coord, edge, exp_c).is_some()
+                {
+                    s -= 0.16;
+                } else {
+                    let fwd = neighbor_coord(w.pos.coord, edge);
+                    if !state.board.contains_key(&fwd) || fwd == exp_c {
+                        s += 0.04;
+                    }
+                }
+            }
+            (
+                SoloArchetypeConfig::ShadowHunt { gaze_dare, .. },
+                ArchetypeState::ShadowHunt(sh),
+            ) => {
+                if let Some(h) = sh.hunters.first() {
+                    let hc = h.pos.pos.coord;
+                    let exp_c = state.explorer.pos.coord;
+                    let hits_exp = is_on_sightline(&state.board, hc, edge, exp_c).is_some();
+                    if state.turn_moved && hits_exp && !state.is_sanctuary_active() {
+                        s -= 0.16;
+                    } else if *gaze_dare && !state.turn_moved {
+                        let gm = labyrinth_solo::modes::active_goal_power_mask(state);
+                        let (ray, _) = sightline_ray(&state.board, hc, edge);
+                        let near_goals = ray
+                            .as_slice()
+                            .iter()
+                            .filter(|&&c| {
+                                hex_distance(exp_c, c) <= 3
+                                    && state
+                                        .board
+                                        .get(&c)
+                                        .is_some_and(|p| (state.card(p.card_id).power_mask() & gm) != 0)
+                            })
+                            .count();
+                        s += (near_goals.min(2) as f32) * 0.03;
+                    } else {
+                        let fwd = neighbor_coord(hc, edge);
+                        let cur_d = hex_distance(hc, exp_c);
+                        if !state.board.contains_key(&fwd) || hex_distance(fwd, exp_c) > cur_d {
+                            s += 0.025;
+                        }
+                    }
                 }
             }
             _ => {}
@@ -1363,9 +1556,30 @@ fn fast_rollout_play_score(state: &SoloState, card_id: u16, coord: labyrinth_rul
     let wmask = rotate_portal_mask(card_outer_portal_mask(&state.cards, card_id), rot);
     s += (wmask.count_ones() as f32) * 0.015;
     if let ArchetypeState::PatronTour(pt) = &state.mode {
-        let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
-        if ext == Some(coord) || ray.contains(&coord) {
-            s += 0.12;
+        if matches!(
+            state.config.archetype,
+            SoloArchetypeConfig::PatronTour {
+                scoring: PatronScoring::ReverseLantern,
+                ..
+            }
+        ) {
+            let (lray, lext) = sightline_ray(
+                &state.board,
+                state.explorer.pos.coord,
+                explorer_sightline_edge(state.explorer),
+            );
+            let sleep_fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+            if lext == Some(coord) || lray.contains(&coord) || coord == sleep_fwd {
+                s += 0.12;
+                if (cm & gm) != 0 {
+                    s += 0.10;
+                }
+            }
+        } else {
+            let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            if ext == Some(coord) || ray.contains(&coord) {
+                s += 0.12;
+            }
         }
     } else if let ArchetypeState::UsurpersWake(uw) = &state.mode
         && let Some(rp) = uw.rival_pawn
@@ -1377,6 +1591,20 @@ fn fast_rollout_play_score(state: &SoloState, card_id: u16, coord: labyrinth_rul
         if neighbor_coord(rp.pos.coord, uw.rival_edge) == coord && (cm & gm) != 0 {
             s -= 0.15;
         }
+    } else if let ArchetypeState::NoHonor(nh) = &state.mode
+        && let Some(w) = nh.watchman
+        && !nh.haul.is_empty()
+        && state.turn_moved
+        && labyrinth_solo::board::is_on_sightline_with_overlay(
+            &state.board,
+            w.pos.coord,
+            nh.watchman_edge,
+            state.explorer.pos.coord,
+            ov,
+        )
+        .is_some()
+    {
+        s -= 0.22;
     }
     s
 }
@@ -1395,7 +1623,7 @@ fn fast_rollout_action_score(state: &SoloState, action: SoloAction) -> f32 {
         return quick_step_branch_score(state, branch);
     }
     if let SoloAction::ChoosePower { power } = action {
-        return if matches!(
+        let mut s = if matches!(
             power,
             labyrinth_rules::types::Power::Greed
                 | labyrinth_rules::types::Power::Gusto
@@ -1409,6 +1637,29 @@ fn fast_rollout_action_score(state: &SoloState, action: SoloAction) -> f32 {
         } else {
             0.02
         };
+        if let (
+            SoloArchetypeConfig::TheOtherYou {
+                mentor_persona,
+                synergy,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) = (&state.config.archetype, &state.mode)
+            && !oy.mentor_triggered_this_turn
+            && (2..=3).contains(&hex_distance(state.explorer.pos.coord, oy.partner.pos.coord))
+        {
+            let trig = if *mentor_persona {
+                oy.mentor_persona
+            } else if *synergy == OtherYouSynergy::CrossTwinResonance {
+                if oy.lead_is_a { oy.goal_b } else { oy.goal_a }
+            } else {
+                None
+            };
+            if trig.is_some_and(|tc| (state.card(tc).power_mask() & power.bit()) != 0) {
+                s += 0.12;
+            }
+        }
+        return s;
     }
     if matches!(action, SoloAction::DeclinePower) {
         return 0.01;

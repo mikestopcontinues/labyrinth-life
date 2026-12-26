@@ -113,8 +113,11 @@ pub fn occupied_or_pinned_coords(state: &SoloState) -> CoordSet8 {
                 out.push(h.pos.pos.coord);
             }
         }
-        ArchetypeState::NoHonor(_) => {
+        ArchetypeState::NoHonor(nh) => {
             out.push(HexCoord::ORIGIN);
+            if let Some(w) = nh.watchman {
+                out.push(w.pos.coord);
+            }
         }
         ArchetypeState::Ferryman(f) => {
             if !f.carrying {
@@ -1003,6 +1006,40 @@ pub fn hex_sector_relative(from: HexCoord, to: HexCoord, ref_edge: EdgeIdx) -> u
     (best_edge + 6 - (ref_edge % 6)) % 6
 }
 
+/// Derives the physical straight Sightline direction edge (`0..6`) from any directional pawn
+/// (`Facing::Out -> world_edge`, `Facing::In -> opposite_edge(world_edge)` — zero extra pawn state!).
+#[inline]
+pub const fn explorer_sightline_edge(exp: ExplorerState) -> EdgeIdx {
+    match exp.facing {
+        Facing::Out => exp.pos.world_edge % 6,
+        Facing::In => (exp.pos.world_edge + 3) % 6,
+    }
+}
+
+/// Zero-alloc stack BFS computing `start`'s connected occupied-hex component on `board`
+/// (shared by `on_maze_rival` and `heist_watchman` `WakeCollapse` island moat rescues!).
+pub fn connected_occupied_component(board: &BoardMap, start: HexCoord) -> ([HexCoord; 128], usize) {
+    let mut comp = [HexCoord::ORIGIN; 128];
+    if !board.contains_key(&start) {
+        return (comp, 0);
+    }
+    comp[0] = start;
+    let mut len = 1usize;
+    let mut head = 0usize;
+    while head < len {
+        let cur = comp[head];
+        head += 1;
+        for e in ALL_EDGES {
+            let nc = neighbor_coord(cur, e);
+            if board.contains_key(&nc) && !comp[..len].contains(&nc) && len < comp.len() {
+                comp[len] = nc;
+                len += 1;
+            }
+        }
+    }
+    (comp, len)
+}
+
 /// Zero-BFS CW corridor re-aim (shared canonical helper across `PatronTour`, `OnMazeRival`, and lookahead):
 /// prefers the first *strictly rotated* CW edge (`1..=5`, never returning `cur_e`) illuminating
 /// `>= 2` occupied tiles, falling back to the first CW occupied neighbor, then `(cur_e + 1) % 6`.
@@ -1085,7 +1122,7 @@ pub fn predict_next_sightline_ray_with_overlay(
             } else {
                 let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
                 match rival_board_mode {
-                    RivalBoardMode::ClockworkAdvance => {
+                    RivalBoardMode::ClockworkAdvance | RivalBoardMode::ClockworkAdvanceGapPause => {
                         if board_contains_with_overlay(&state.board, overlay, fwd)
                             && fwd != exp_coord
                         {
@@ -1101,6 +1138,10 @@ pub fn predict_next_sightline_ray_with_overlay(
                             (fwd, next_e)
                         } else if uw.rival_edge_locked_this_turn {
                             (rp.pos.coord, uw.rival_edge)
+                        } else if *rival_board_mode == RivalBoardMode::ClockworkAdvanceGapPause
+                            && !board_contains_with_overlay(&state.board, overlay, fwd)
+                        {
+                            (rp.pos.coord, pick_vista_ov(rp.pos.coord, uw.rival_edge))
                         } else if let Some((step_e, step_c)) = (1..=5u8)
                             .map(|d| (uw.rival_edge + d) % 6)
                             .map(|e| (e, neighbor_coord(rp.pos.coord, e)))
@@ -1135,6 +1176,56 @@ pub fn predict_next_sightline_ray_with_overlay(
                         }
                     }
                     RivalBoardMode::OffBoardMarket => (rp.pos.coord, uw.rival_edge),
+                }
+            };
+            Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))
+        }
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode: crate::config::HeistSubMode::WatchmanSpotlight,
+                ..
+            },
+            ArchetypeState::NoHonor(nh),
+        ) => {
+            let w = nh.watchman?;
+            let (nc, ne) = if state.is_sanctuary_active()
+                || nh.watchman_command_moved_this_turn
+            {
+                (w.pos.coord, nh.watchman_edge)
+            } else {
+                let fwd = neighbor_coord(w.pos.coord, nh.watchman_edge);
+                if board_contains_with_overlay(&state.board, overlay, fwd) && fwd != exp_coord {
+                    let next_e = if board_contains_with_overlay(
+                        &state.board,
+                        overlay,
+                        neighbor_coord(fwd, nh.watchman_edge),
+                    ) {
+                        nh.watchman_edge
+                    } else {
+                        pick_vista_ov(fwd, nh.watchman_edge)
+                    };
+                    (fwd, next_e)
+                } else if nh.watchman_locked_this_turn {
+                    (w.pos.coord, nh.watchman_edge)
+                } else if let Some((step_e, step_c)) = (1..=5u8)
+                    .map(|d| (nh.watchman_edge + d) % 6)
+                    .map(|e| (e, neighbor_coord(w.pos.coord, e)))
+                    .find(|&(_, c)| {
+                        board_contains_with_overlay(&state.board, overlay, c) && c != exp_coord
+                    })
+                {
+                    let next_e = if board_contains_with_overlay(
+                        &state.board,
+                        overlay,
+                        neighbor_coord(step_c, step_e),
+                    ) {
+                        step_e
+                    } else {
+                        pick_vista_ov(step_c, step_e)
+                    };
+                    (step_c, next_e)
+                } else {
+                    (w.pos.coord, pick_vista_ov(w.pos.coord, nh.watchman_edge))
                 }
             };
             Some(sightline_ray_with_overlay(&state.board, nc, ne, overlay))

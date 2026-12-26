@@ -1,4 +1,6 @@
-use crate::board::{best_connected_explorer_on, is_on_sightline, sightline_ray};
+use crate::board::{
+    best_connected_explorer_on, connected_occupied_component, is_on_sightline, pick_vista_cw,
+};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{ErosionRule, RivalBoardMode, SoloArchetypeConfig, UsurperObsession};
 use crate::modes::record_scored_coord;
@@ -196,22 +198,6 @@ pub fn on_hex_entered_on_maze_rival(
     state.config.common.erosion == ErosionRule::WakeCollapse
 }
 
-/// Zero-BFS CW corridor re-aim (Carbon High Wave-3.5 [CRITICAL-1]):
-/// prefers the first *strictly rotated* CW edge (`1..=5`, never returning `cur_e`)
-/// illuminating `>= 2` occupied tiles (interior corridor!), falling back to the first
-/// CW occupied neighbor, then `(cur_e + 1) % 6`.
-fn pick_vista_cw(board: &BoardMap, from: HexCoord, cur_e: EdgeIdx) -> EdgeIdx {
-    (1..=5u8)
-        .map(|d| (cur_e + d) % 6)
-        .find(|&e| sightline_ray(board, from, e).0.len() >= 2)
-        .or_else(|| {
-            (1..=5u8)
-                .map(|d| (cur_e + d) % 6)
-                .find(|&e| board.contains_key(&neighbor_coord(from, e)))
-        })
-        .unwrap_or((cur_e + 1) % 6)
-}
-
 /// Computes shortest 60° rotation step from `curr` toward `desired` (ties -> CW).
 #[inline]
 fn step_edge_toward(curr: EdgeIdx, desired: EdgeIdx) -> EdgeIdx {
@@ -223,29 +209,6 @@ fn step_edge_toward(curr: EdgeIdx, desired: EdgeIdx) -> EdgeIdx {
     } else {
         (curr + 5) % 6
     }
-}
-
-/// Zero-alloc stack BFS computing Explorer's connected occupied-hex component on `board`.
-fn connected_occupied_component(board: &BoardMap, start: HexCoord) -> ([HexCoord; 128], usize) {
-    let mut comp = [HexCoord::ORIGIN; 128];
-    if !board.contains_key(&start) {
-        return (comp, 0);
-    }
-    comp[0] = start;
-    let mut len = 1usize;
-    let mut head = 0usize;
-    while head < len {
-        let cur = comp[head];
-        head += 1;
-        for e in ALL_EDGES {
-            let nc = neighbor_coord(cur, e);
-            if board.contains_key(&nc) && !comp[..len].contains(&nc) && len < comp.len() {
-                comp[len] = nc;
-                len += 1;
-            }
-        }
-    }
-    (comp, len)
 }
 
 /// Zero-alloc stack BFS over occupied board tiles from `origin` (blocking `exp_coord` on step 1)
@@ -465,7 +428,9 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
             }
             uw.spotlight_catches += 1;
             uw.rival_edge = match rival_board_mode {
-                RivalBoardMode::ClockworkAdvance | RivalBoardMode::HexArrowSeekFast => {
+                RivalBoardMode::ClockworkAdvance
+                | RivalBoardMode::ClockworkAdvanceGapPause
+                | RivalBoardMode::HexArrowSeekFast => {
                     pick_vista_cw(&state.board, r_coord, uw.rival_edge)
                 }
                 RivalBoardMode::OffBoardMarket
@@ -519,6 +484,18 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
             RivalBoardMode::OffBoardMarket => {}
             RivalBoardMode::ClockworkAdvance => {
                 rival_moved_to = do_clockwork_advance(state);
+            }
+            RivalBoardMode::ClockworkAdvanceGapPause => {
+                // Wave-4 R3 (`Wake` GapPause): facing an empty collapsed gap or rim spends this
+                // turn rotating CW (`pick_vista_cw`) WITHOUT stepping; blocked by Explorer still steps CW!
+                let fwd = neighbor_coord(r_coord, r_edge);
+                if state.board.contains_key(&fwd) {
+                    rival_moved_to = do_clockwork_advance(state);
+                } else if !edge_locked
+                    && let ArchetypeState::UsurpersWake(uw) = &mut state.mode
+                {
+                    uw.rival_edge = pick_vista_cw(&state.board, r_coord, r_edge);
+                }
             }
             RivalBoardMode::HexArrowSeekFast => {
                 let (obs_mask, all_mask) = if let ArchetypeState::UsurpersWake(uw) = &state.mode {

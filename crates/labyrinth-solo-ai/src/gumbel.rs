@@ -453,14 +453,28 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | ((nh.bank.len() as u64) << 6)
                     | (u64::from(nh.delve) << 12)
                     | (u64::from(nh.bank_points) << 18)
-                    | (u64::from(nh.escapes_remaining) << 24)
-                    | (u64::from(nh.lives) << 28)
+                    | ((u64::from(nh.escapes_remaining) & 0xF) << 24)
+                    | ((u64::from(nh.lives) & 0xF) << 28)
                     | (u64::from(nh.cased_this_turn) << 32)
                     | (u64::from(nh.escaped_this_turn) << 33)
+                    | (u64::from(nh.stashed_this_turn) << 34)
                     | (u64::from(nh.concealed_power.map_or(31, |p| p.index() as u8)) << 36),
             );
             for &c in &nh.haul {
                 h = fnv_mix(h, u64::from(c));
+            }
+            for v in &nh.vault_slots {
+                h = fnv_mix(h, u64::from(v.unwrap_or(0)));
+            }
+            if let Some(w) = nh.watchman {
+                h = mix_explorer(h, w);
+                h = fnv_mix(
+                    h,
+                    u64::from(nh.watchman_edge)
+                        | (u64::from(nh.watchman_locked_this_turn) << 4)
+                        | (u64::from(nh.watchman_command_moved_this_turn) << 5)
+                        | ((u64::from(nh.watchman_confiscations) & 0xFF) << 8),
+                );
             }
         }
         ArchetypeState::UsurpersWake(uw) => {
@@ -514,7 +528,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(pt.banked_this_turn) << 6)
                     | (u64::from(pt.points as u16) << 8)
                     | ((pt.banked_commissions.len() as u64) << 24)
-                    | ((u64::from(pt.restless_burns) & 0xFF) << 40),
+                    | ((u64::from(pt.restless_burns) & 0xFF) << 40)
+                    | ((u64::from(pt.diva_selfies) & 0xFF) << 48),
             );
         }
         ArchetypeState::Ferryman(f) => {

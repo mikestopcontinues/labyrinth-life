@@ -1,12 +1,14 @@
+pub mod heist_watchman;
 pub mod on_maze_rival;
 pub mod patron_tour;
 
 use crate::board::{
     best_connected_explorer_on, choose_hunter_branch, discard_hex_with_stack,
-    find_connecting_rotation, find_gate_setup_rotation, find_hunter_relocation,
-    find_hunter_relocation_min_dist, first_valid_explorer_on, gate_has_usable_through_route,
-    is_on_sightline, occupied_or_pinned_coords, ouroboros_gate_coords, ouroboros_r3_arm_coords,
-    place_setup_card, sightline_ray, solo_step_explorer, verify_ouroboros_circuit,
+    explorer_sightline_edge, find_connecting_rotation, find_gate_setup_rotation,
+    find_hunter_relocation, find_hunter_relocation_min_dist, first_valid_explorer_on,
+    gate_has_usable_through_route, is_on_sightline, occupied_or_pinned_coords,
+    ouroboros_gate_coords, ouroboros_r3_arm_coords, place_setup_card, sightline_ray,
+    solo_step_explorer, verify_ouroboros_circuit,
 };
 use crate::cards::{draw_top, mark_top_known, shares_any_power};
 use crate::config::{
@@ -276,7 +278,25 @@ pub fn setup_archetype(
                 initial_phase,
             ))
         }
-        SoloArchetypeConfig::NoHonorAmongThieves { escapes, lives, .. } => {
+        SoloArchetypeConfig::NoHonorAmongThieves {
+            sub_mode,
+            escapes,
+            lives,
+            ..
+        } => {
+            if *sub_mode == HeistSubMode::WatchmanSpotlight {
+                let (exp, nh_state) = heist_watchman::setup_heist_watchman(
+                    &board,
+                    cards,
+                    playmat,
+                    pool,
+                    default_explorer,
+                )?;
+                if let SoloPhase::Move { start_coord, .. } = &mut initial_phase {
+                    *start_coord = exp.pos.coord;
+                }
+                return Ok((board, exp, ArchetypeState::NoHonor(nh_state), initial_phase));
+            }
             let goal = take_card(pool)?;
             Ok((
                 board,
@@ -295,6 +315,13 @@ pub fn setup_archetype(
                     busts: 0,
                     max_haul_seen: 0,
                     cash_out_sizes: Vec::new(),
+                    vault_slots: Vec::new(),
+                    watchman: None,
+                    watchman_edge: 0,
+                    watchman_locked_this_turn: false,
+                    watchman_command_moved_this_turn: false,
+                    watchman_confiscations: 0,
+                    stashed_this_turn: false,
                 }),
                 initial_phase,
             ))
@@ -489,7 +516,16 @@ pub fn active_goal_power_mask(state: &SoloState) -> u16 {
             .contracts
             .iter()
             .fold(0u16, |acc, &c| acc | state.card(c).power_mask()),
-        ArchetypeState::NoHonor(nh) => nh.goal.map_or(0, |id| state.card(id).power_mask()),
+        ArchetypeState::NoHonor(nh) => {
+            if nh.vault_slots.is_empty() {
+                nh.goal.map_or(0, |id| state.card(id).power_mask())
+            } else {
+                nh.vault_slots
+                    .iter()
+                    .flatten()
+                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask())
+            }
+        }
         ArchetypeState::UsurpersWake(uw) => uw
             .slots
             .iter()
@@ -516,7 +552,12 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
                 anchors.push(h.pos.pos.coord);
             }
         }
-        ArchetypeState::NoHonor(_) => anchors.push(HexCoord::ORIGIN),
+        ArchetypeState::NoHonor(nh) => {
+            anchors.push(HexCoord::ORIGIN);
+            if let Some(w) = nh.watchman {
+                anchors.push(w.pos.coord);
+            }
+        }
         ArchetypeState::Ferryman(f) => {
             anchors.push(if f.carrying {
                 f.dest_coord
@@ -547,7 +588,21 @@ pub fn objective_anchors(state: &SoloState) -> Vec<HexCoord> {
         }
         ArchetypeState::PatronTour(pt) => {
             anchors.push(pt.patron.pos.coord);
-            let (_, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let (_, ext) = if matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::PatronTour {
+                    scoring: crate::config::PatronScoring::ReverseLantern,
+                    ..
+                }
+            ) {
+                sightline_ray(
+                    &state.board,
+                    state.explorer.pos.coord,
+                    explorer_sightline_edge(state.explorer),
+                )
+            } else {
+                sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge)
+            };
             if let Some(ec) = ext {
                 anchors.push(ec);
             }
@@ -566,7 +621,7 @@ pub fn has_swappable_goal(state: &SoloState, actor: SoloActor) -> bool {
             SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => false,
         },
         ArchetypeState::ShadowHunt(sh) => sh.goals.iter().any(Option::is_some),
-        ArchetypeState::NoHonor(nh) => nh.goal.is_some(),
+        ArchetypeState::NoHonor(nh) => nh.watchman.is_none() && nh.goal.is_some(),
         ArchetypeState::Ferryman(f) => f.goal.is_some(),
         ArchetypeState::Ouroboros(ob) => ob.goal.is_some(),
         ArchetypeState::UsurpersWake(uw) => {
@@ -773,6 +828,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 goal_quota_each,
                 synergy,
                 collision_rule,
+                zero_death_burn_cards,
                 ..
             },
             ArchetypeState::OtherYou(oy),
@@ -794,14 +850,31 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     TwinCollisionRule::LoseLife => {
                         if !sanc_active {
                             state.telemetry.partner_collisions += 1;
-                            if oy.lives > 0 {
-                                oy.lives -= 1;
-                            }
-                            if oy.lives == 0 {
-                                state.phase = SoloPhase::GameOver {
-                                    outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                                };
-                                return false;
+                            if *zero_death_burn_cards > 0 {
+                                if state.draw_pile.is_empty() {
+                                    state.phase = SoloPhase::GameOver {
+                                        outcome: SoloOutcome::Defeat(
+                                            SoloDefeatReason::DeckExhausted,
+                                        ),
+                                    };
+                                    return false;
+                                }
+                                let c = state.draw_pile.remove(0);
+                                state.known_top_deck_count =
+                                    state.known_top_deck_count.saturating_sub(1);
+                                state.known_bottom_deck_count =
+                                    state.known_bottom_deck_count.min(state.draw_pile.len());
+                                state.discard_pile.push(c);
+                            } else {
+                                if oy.lives > 0 {
+                                    oy.lives -= 1;
+                                }
+                                if oy.lives == 0 {
+                                    state.phase = SoloPhase::GameOver {
+                                        outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
+                                    };
+                                    return false;
+                                }
                             }
                         }
                     }
@@ -817,10 +890,67 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     }
                 }
             }
-            let in_harmonic_orbit =
-                *synergy == OtherYouSynergy::HarmonicOrbit && (2..=3).contains(&dist);
+            let in_harmonic_orbit = match synergy {
+                OtherYouSynergy::HarmonicOrbit | OtherYouSynergy::CrossTwinResonance => {
+                    (2..=3).contains(&dist)
+                }
+                OtherYouSynergy::TwinSightline => {
+                    let (my_exp, other_exp) = match actor {
+                        SoloActor::Primary => (state.explorer, oy.partner),
+                        SoloActor::Partner => (oy.partner, state.explorer),
+                        SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => {
+                            return false;
+                        }
+                    };
+                    let my_in_other = is_on_sightline(
+                        &state.board,
+                        other_coord,
+                        explorer_sightline_edge(other_exp),
+                        my_coord,
+                    )
+                    .is_some();
+                    let other_in_my = is_on_sightline(
+                        &state.board,
+                        my_coord,
+                        explorer_sightline_edge(my_exp),
+                        other_coord,
+                    )
+                    .is_some();
+                    my_in_other || other_in_my
+                }
+                OtherYouSynergy::None | OtherYouSynergy::InHarmony | OtherYouSynergy::BandEcho => {
+                    false
+                }
+            };
+            let eye_contact = *synergy == OtherYouSynergy::TwinSightline && {
+                let (my_exp, other_exp) = match actor {
+                    SoloActor::Primary => (state.explorer, oy.partner),
+                    SoloActor::Partner => (oy.partner, state.explorer),
+                    SoloActor::Hunter(_) | SoloActor::Rival | SoloActor::Patron => return false,
+                };
+                is_on_sightline(
+                    &state.board,
+                    other_coord,
+                    explorer_sightline_edge(other_exp),
+                    my_coord,
+                )
+                .is_some()
+                    && is_on_sightline(
+                        &state.board,
+                        my_coord,
+                        explorer_sightline_edge(my_exp),
+                        other_coord,
+                    )
+                    .is_some()
+            };
+            let hit_step: u8 = if eye_contact && !oy.mentor_triggered_this_turn {
+                2
+            } else {
+                1
+            };
             let mut scored_any = false;
-            // Check active Twin's own Goal (and sibling's Goal when in Harmonic Orbit dist 2..=3!),
+            let mut used_eye_contact = false;
+            // Check active Twin's own Goal (and sibling's Goal when in Harmonic Orbit / Twin Sightline!),
             // respecting Spent state (`spent_a`/`spent_b` block scoring until Reunion or sibling bank).
             let check_a = !oy.spent_a && (matches!(actor, SoloActor::Primary) || in_harmonic_orbit);
             let check_b = !oy.spent_b && (matches!(actor, SoloActor::Partner) || in_harmonic_orbit);
@@ -832,12 +962,16 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 && !state.turn_scored_coords.contains(&(SoloActor::Primary, coord))
             {
                 state.turn_scored_coords.push((SoloActor::Primary, coord));
-                oy.hits_a = oy.hits_a.saturating_add(1).min(*goal_entries_to_bank);
+                let step = if used_eye_contact { 1 } else { hit_step };
+                if step >= 2 {
+                    used_eye_contact = true;
+                }
+                oy.hits_a = oy.hits_a.saturating_add(step).min(*goal_entries_to_bank);
                 if oy.hits_a >= *goal_entries_to_bank {
                     oy.pending_bank_a = true;
                 }
                 oy.hit_a_this_turn = true;
-                if matches!(actor, SoloActor::Partner) {
+                if matches!(actor, SoloActor::Partner) || eye_contact {
                     oy.synergy_triggers += 1;
                 }
                 scored_any = true;
@@ -850,15 +984,23 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 && !state.turn_scored_coords.contains(&(SoloActor::Partner, coord))
             {
                 state.turn_scored_coords.push((SoloActor::Partner, coord));
-                oy.hits_b = oy.hits_b.saturating_add(1).min(*goal_entries_to_bank);
+                let step = if used_eye_contact { 1 } else { hit_step };
+                if step >= 2 {
+                    used_eye_contact = true;
+                }
+                oy.hits_b = oy.hits_b.saturating_add(step).min(*goal_entries_to_bank);
                 if oy.hits_b >= *goal_entries_to_bank {
                     oy.pending_bank_b = true;
                 }
                 oy.hit_b_this_turn = true;
-                if matches!(actor, SoloActor::Primary) {
+                if matches!(actor, SoloActor::Primary) || eye_contact {
                     oy.synergy_triggers += 1;
                 }
                 scored_any = true;
+            }
+            if used_eye_contact {
+                oy.mentor_triggered_this_turn = true;
+                oy.mentor_triggers += 1;
             }
             if scored_any {
                 state.turn_score_gained += 1;
@@ -876,6 +1018,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 dare_bonus,
                 open_goal_count,
                 stalker_bounty,
+                gaze_dare,
                 ..
             },
             ArchetypeState::ShadowHunt(sh),
@@ -903,12 +1046,22 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
             let used_command = (state.turn_chain_powers_mask & Power::Command.bit()) != 0;
             // Credit AT MOST ONE open Goal slot per hex entry (fixes Wave-3 multi-goal double-score!).
             let chosen = if let ArchetypeState::ShadowHunt(sh) = &state.mode {
-                let is_dare = *dare_bonus
-                    && !used_command
-                    && sh
-                        .hunters
-                        .iter()
-                        .any(|h| hex_distance(h.pos.pos.coord, coord) == 1);
+                let is_dare = if *gaze_dare {
+                    // Wave-4 S3 (`Gaze-Dare`): +2 pts when scoring INSIDE any unstunned Hunter's
+                    // unbroken Gaze beam (zero adjacent-Dare split, zero COMMAND clawback!).
+                    sh.hunters.iter().any(|h| {
+                        !h.stunned
+                            && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, coord)
+                                .is_some()
+                    })
+                } else {
+                    *dare_bonus
+                        && !used_command
+                        && sh
+                            .hunters
+                            .iter()
+                            .any(|h| hex_distance(h.pos.pos.coord, coord) == 1)
+                };
                 let base_gain: i16 = if is_dare { 2 } else { 1 };
                 let mut best: Option<ShadowGoalPick> = None;
                 for (i, slot) in sh.goals.iter().enumerate() {
@@ -1277,6 +1430,9 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
             },
             ArchetypeState::NoHonor(nh),
         ) => {
+            if *sub_mode == HeistSubMode::WatchmanSpotlight {
+                return heist_watchman::on_hex_entered_heist_watchman(state, actor, coord, card_mask);
+            }
             if *extraction_zone == ExtractionZone::OriginReturn
                 && coord == HexCoord::ORIGIN
                 && !nh.escaped_this_turn
@@ -1284,6 +1440,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 let can_cash = match sub_mode {
                     HeistSubMode::HaulExtraction => !nh.haul.is_empty(),
                     HeistSubMode::AbyssalWager => nh.delve >= 4,
+                    HeistSubMode::WatchmanSpotlight => false,
                 };
                 if can_cash {
                     perform_heist_cashout(state, *sub_mode, *bank_target);
@@ -1303,6 +1460,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     HeistSubMode::AbyssalWager => {
                         nh2.delve = nh2.delve.saturating_add(2).min(20);
                     }
+                    HeistSubMode::WatchmanSpotlight => {}
                 }
                 state.turn_score_gained += 1;
                 record_scored_coord(state, coord);
@@ -1549,6 +1707,10 @@ fn perform_heist_cashout(state: &mut SoloState, sub_mode: HeistSubMode, bank_tar
                     }
                 }
             }
+            HeistSubMode::WatchmanSpotlight => {
+                let _ = heist_watchman::cashout_heist_watchman(state, true);
+                return;
+            }
         }
     }
 
@@ -1770,15 +1932,22 @@ pub fn on_hazard_hit(state: &mut SoloState, actor: SoloActor, is_void: bool) -> 
             },
             ArchetypeState::NoHonor(nh),
         ) = (state.config.archetype.clone(), &state.mode)
-        && extraction_zone == ExtractionZone::VoidLeap
     {
-        let can_cash = match sub_mode {
-            HeistSubMode::HaulExtraction => !nh.haul.is_empty(),
-            HeistSubMode::AbyssalWager => nh.delve >= 4,
-        };
-        if can_cash {
-            perform_heist_cashout(state, sub_mode, bank_target);
-            return true;
+        if sub_mode == HeistSubMode::WatchmanSpotlight {
+            if !nh.haul.is_empty() {
+                let _ = heist_watchman::cashout_heist_watchman(state, true);
+                return true;
+            }
+        } else if extraction_zone == ExtractionZone::VoidLeap {
+            let can_cash = match sub_mode {
+                HeistSubMode::HaulExtraction => !nh.haul.is_empty(),
+                HeistSubMode::AbyssalWager => nh.delve >= 4,
+                HeistSubMode::WatchmanSpotlight => false,
+            };
+            if can_cash {
+                perform_heist_cashout(state, sub_mode, bank_target);
+                return true;
+            }
         }
     }
 
@@ -1787,14 +1956,33 @@ pub fn on_hazard_hit(state: &mut SoloState, actor: SoloActor, is_void: bool) -> 
     }
 
     let _ = actor;
+    let oy_zero_death = matches!(
+        state.config.archetype,
+        SoloArchetypeConfig::TheOtherYou {
+            zero_death_burn_cards,
+            ..
+        } if zero_death_burn_cards > 0
+    );
     match &mut state.mode {
         ArchetypeState::OtherYou(oy) => {
-            oy.lives = oy.lives.saturating_sub(1);
-            if oy.lives == 0 {
-                state.phase = SoloPhase::GameOver {
-                    outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                };
-                return true;
+            if oy_zero_death {
+                // Wave-4 O4: zero Shared Lives loss — burn 1 deck card on DeadEnd/Void!
+                if let Some(c) = draw_top(state) {
+                    state.discard_pile.push(c);
+                } else {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                    };
+                    return true;
+                }
+            } else {
+                oy.lives = oy.lives.saturating_sub(1);
+                if oy.lives == 0 {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
+                    };
+                    return true;
+                }
             }
         }
         ArchetypeState::ShadowHunt(sh) => {
@@ -1810,7 +1998,18 @@ pub fn on_hazard_hit(state: &mut SoloState, actor: SoloActor, is_void: bool) -> 
             }
         }
         ArchetypeState::NoHonor(nh) => {
-            nh.cased_this_turn = false;
+            if nh.watchman.is_some() {
+                if let Some(c) = draw_top(state) {
+                    state.discard_pile.push(c);
+                } else {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                    };
+                    return true;
+                }
+            } else {
+                nh.cased_this_turn = false;
+            }
         }
         ArchetypeState::UsurpersWake(uw) => {
             uw.hazard_debt += 1;
@@ -1854,13 +2053,35 @@ pub fn on_restless_violation(state: &mut SoloState) {
     if !state.config.common.restless_labyrinth || state.is_sanctuary_active() {
         return;
     }
+    let oy_burn = if let SoloArchetypeConfig::TheOtherYou {
+        zero_death_burn_cards,
+        ..
+    } = state.config.archetype
+    {
+        zero_death_burn_cards
+    } else {
+        0
+    };
     match &mut state.mode {
         ArchetypeState::OtherYou(oy) => {
-            oy.lives = oy.lives.saturating_sub(1);
-            if oy.lives == 0 {
-                state.phase = SoloPhase::GameOver {
-                    outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                };
+            if oy_burn > 0 {
+                for _ in 0..oy_burn {
+                    if let Some(c) = draw_top(state) {
+                        state.discard_pile.push(c);
+                    } else {
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                        };
+                        break;
+                    }
+                }
+            } else {
+                oy.lives = oy.lives.saturating_sub(1);
+                if oy.lives == 0 {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
+                    };
+                }
             }
         }
         ArchetypeState::ShadowHunt(sh) => {
@@ -1913,7 +2134,17 @@ pub fn on_restless_violation(state: &mut SoloState) {
             }
         }
         ArchetypeState::NoHonor(nh) => {
-            nh.cased_this_turn = false;
+            if nh.watchman.is_some() {
+                if let Some(c) = draw_top(state) {
+                    state.discard_pile.push(c);
+                } else {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                    };
+                }
+            } else {
+                nh.cased_this_turn = false;
+            }
         }
     }
 }
@@ -2008,6 +2239,7 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 choose_lead,
                 synergy,
                 spent_reunion,
+                zero_death_burn_cards,
                 ..
             },
             ArchetypeState::OtherYou(_),
@@ -2022,15 +2254,24 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 && dist > i16::from(*tr)
             {
                 state.telemetry.tether_violations += 1;
-                if !state.is_sanctuary_active()
-                    && let ArchetypeState::OtherYou(oy) = &mut state.mode
-                {
-                    oy.lives = oy.lives.saturating_sub(1);
-                    if oy.lives == 0 {
-                        state.phase = SoloPhase::GameOver {
-                            outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
-                        };
-                        return true;
+                if !state.is_sanctuary_active() {
+                    if *zero_death_burn_cards > 0 {
+                        if let Some(c) = draw_top(state) {
+                            state.discard_pile.push(c);
+                        } else {
+                            state.phase = SoloPhase::GameOver {
+                                outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                            };
+                            return true;
+                        }
+                    } else if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                        oy.lives = oy.lives.saturating_sub(1);
+                        if oy.lives == 0 {
+                            state.phase = SoloPhase::GameOver {
+                                outcome: SoloOutcome::Defeat(SoloDefeatReason::OutOfLives),
+                            };
+                            return true;
+                        }
                     }
                 }
             }
@@ -2243,6 +2484,8 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                         }
                         OtherYouSynergy::None
                         | OtherYouSynergy::HarmonicOrbit
+                        | OtherYouSynergy::CrossTwinResonance
+                        | OtherYouSynergy::TwinSightline
                         | OtherYouSynergy::BandEcho => {}
                     }
                 }
@@ -2357,6 +2600,9 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
             },
             ArchetypeState::NoHonor(nh),
         ) => {
+            if *sub_mode == HeistSubMode::WatchmanSpotlight {
+                return heist_watchman::end_of_turn_heist_watchman(state);
+            }
             if nh.escaped_this_turn {
                 if let ArchetypeState::NoHonor(nh2) = &mut state.mode {
                     nh2.escaped_this_turn = false;
@@ -2366,6 +2612,7 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 return false;
             }
             match sub_mode {
+                HeistSubMode::WatchmanSpotlight => false,
                 HeistSubMode::HaulExtraction => {
                     if nh.cased_this_turn && state.draw_pile.len() >= 2 {
                         match casing_bonus {
@@ -2905,7 +3152,10 @@ fn run_hunter_phase(
                 }
             }
         }
-        HunterMotion::WallPhaseHalfPerTurn | HunterMotion::LoudTriggeredOneHex => {
+        HunterMotion::WallPhaseHalfPerTurn
+        | HunterMotion::LoudTriggeredOneHex
+        | HunterMotion::AlwaysOneHexToward
+        | HunterMotion::ScoreTriggeredOneHex => {
             let is_loud_step = match motion {
                 HunterMotion::WallPhaseHalfPerTurn => {
                     if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
@@ -2916,6 +3166,8 @@ fn run_hunter_phase(
                     }
                 }
                 HunterMotion::LoudTriggeredOneHex => state.turn_loud || state.turn_score_gained >= 1,
+                HunterMotion::AlwaysOneHexToward => true,
+                HunterMotion::ScoreTriggeredOneHex => state.turn_score_gained >= 1,
                 HunterMotion::PathFollow { .. } => false,
             };
             let exp_coord = state.explorer.pos.coord;
@@ -3060,12 +3312,20 @@ fn run_hunter_phase(
                     }
                     ShadowPredatorMode::TheGaze => {
                         // Straight contiguous occupied-hex LOS along `h_gaze` (empty hex blocks LOS!).
+                        let skip_charge = matches!(
+                            state.config.archetype,
+                            SoloArchetypeConfig::ShadowHunt {
+                                gaze_dare: true,
+                                ..
+                            }
+                        );
                         if let Some(dist) = is_on_sightline(&state.board, cur_h_coord, h_gaze, exp_coord) {
                             let mut prev_occupied = cur_h_coord;
                             for _ in 1..dist {
                                 prev_occupied = neighbor_coord(prev_occupied, h_gaze);
                             }
-                            if !sanc
+                            if !skip_charge
+                                && !sanc
                                 && prev_occupied != cur_h_coord
                                 && !other_hunters.contains(&prev_occupied)
                                 && let Some(charge_pos) =
@@ -3161,6 +3421,15 @@ pub fn push_charm_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
             ArchetypeState::UsurpersWake(_),
         ) if *rival_board_mode != RivalBoardMode::OffBoardMarket => {
             on_maze_rival::push_charm_on_maze_rival(state, out);
+        }
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode: HeistSubMode::WatchmanSpotlight,
+                ..
+            },
+            ArchetypeState::NoHonor(_),
+        ) => {
+            heist_watchman::push_charm_heist_watchman(state, out);
         }
         (
             SoloArchetypeConfig::DevilsArithmetic {
@@ -3273,6 +3542,15 @@ fn push_verbatim_pawn_charm(state: &SoloState, out: &mut Vec<SoloAction>) {
             on_maze_rival::push_charm_on_maze_rival(state, out);
         }
         (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode: HeistSubMode::WatchmanSpotlight,
+                ..
+            },
+            ArchetypeState::NoHonor(_),
+        ) => {
+            heist_watchman::push_charm_heist_watchman(state, out);
+        }
+        (
             SoloArchetypeConfig::ShadowHunt {
                 hunter_motion,
                 predator_mode,
@@ -3303,7 +3581,10 @@ fn push_verbatim_pawn_charm(state: &SoloState, out: &mut Vec<SoloAction>) {
                         });
                     }
                 }
-                HunterMotion::WallPhaseHalfPerTurn | HunterMotion::LoudTriggeredOneHex => {
+                HunterMotion::WallPhaseHalfPerTurn
+                | HunterMotion::LoudTriggeredOneHex
+                | HunterMotion::AlwaysOneHexToward
+                | HunterMotion::ScoreTriggeredOneHex => {
                     for (i, h) in sh.hunters.iter().enumerate() {
                         let hc = h.pos.pos.coord;
                         for edge in ALL_EDGES {
@@ -3354,6 +3635,9 @@ pub fn push_command_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
                     if uw.rival_pawn.is_some() {
                         on_maze_rival::push_command_on_maze_rival(out);
                     }
+                }
+                ArchetypeState::NoHonor(nh) if nh.watchman.is_some() => {
+                    heist_watchman::push_command_heist_watchman(out);
                 }
                 ArchetypeState::DevilsArithmetic(_)
                 | ArchetypeState::NoHonor(_)
@@ -3427,6 +3711,15 @@ pub fn push_command_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
                 out.push(SoloAction::PowerCommandSwapGateTaboo);
             }
         },
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves {
+                sub_mode: HeistSubMode::WatchmanSpotlight,
+                ..
+            },
+            ArchetypeState::NoHonor(_),
+        ) => {
+            heist_watchman::push_command_heist_watchman(out);
+        }
         (SoloArchetypeConfig::NoHonorAmongThieves { .. }, ArchetypeState::NoHonor(_)) => {
             out.push(SoloAction::PowerCommandSprint);
         }
@@ -3560,6 +3853,9 @@ pub fn push_philosophy_actions(state: &SoloState, out: &mut Vec<SoloAction>) {
         }
         (_, ArchetypeState::PatronTour(_)) => {
             patron_tour::push_philosophy_patron_tour(state, out);
+        }
+        (_, ArchetypeState::NoHonor(nh)) if nh.watchman.is_some() => {
+            heist_watchman::push_philosophy_heist_watchman(state, out);
         }
         (_, ArchetypeState::ShadowHunt(sh)) => {
             if state.draw_pile.is_empty() {

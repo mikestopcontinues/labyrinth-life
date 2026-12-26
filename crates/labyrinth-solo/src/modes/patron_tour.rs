@@ -1,4 +1,6 @@
-use crate::board::{best_connected_explorer_on, is_on_sightline, sightline_ray};
+use crate::board::{
+    best_connected_explorer_on, explorer_sightline_edge, is_on_sightline, pick_vista_cw,
+};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{ErosionRule, PatronMotion, PatronScoring, SoloArchetypeConfig};
 use crate::modes::record_scored_coord;
@@ -55,6 +57,7 @@ pub fn setup_patron_tour(
             dual_lens_scored: 0,
             taste_bonuses: 0,
             restless_burns: 0,
+            diva_selfies: 0,
         },
     ))
 }
@@ -67,17 +70,82 @@ struct CommissionPick {
     is_taste: bool,
 }
 
+/// Scores a Sleepwalker (`ReverseLantern`) landing on `sleep_coord` if it lies inside
+/// Explorer's unbroken straight Sightline (`+1` at `dist == 1`, `+2` at `dist >= 2`).
+fn try_score_reverse_lantern_at(state: &mut SoloState, sleep_coord: HexCoord) -> bool {
+    let SoloArchetypeConfig::PatronTour {
+        target_points,
+        scoring: PatronScoring::ReverseLantern,
+        ..
+    } = state.config.archetype
+    else {
+        return false;
+    };
+    let banked_already =
+        matches!(&state.mode, ArchetypeState::PatronTour(pt) if pt.banked_this_turn);
+    if banked_already {
+        return false;
+    }
+    let lantern_edge = explorer_sightline_edge(state.explorer);
+    let Some(dist) = is_on_sightline(
+        &state.board,
+        state.explorer.pos.coord,
+        lantern_edge,
+        sleep_coord,
+    ) else {
+        return false;
+    };
+    let Some(placed) = state.board.get(&sleep_coord) else {
+        return false;
+    };
+    let card_mask = state.cards[(placed.card_id as usize) - 1].power_mask();
+    let best_idx = if let ArchetypeState::PatronTour(pt) = &state.mode {
+        pt.commissions.iter().enumerate().find_map(|(i, slot)| {
+            slot.and_then(|cid| {
+                ((card_mask & state.cards[(cid as usize) - 1].power_mask()) != 0).then_some(i)
+            })
+        })
+    } else {
+        None
+    };
+    let Some(idx) = best_idx else {
+        return false;
+    };
+    let pts: i16 = if dist >= 2 { 2 } else { 1 };
+    let reached_target = if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+        if let Some(cid) = pt.commissions[idx].take() {
+            pt.banked_commissions.push(cid);
+        }
+        pt.banked_this_turn = true;
+        pt.points += pts;
+        if dist >= 2 {
+            pt.vistas_scored += 1;
+        }
+        pt.points >= target_points
+    } else {
+        false
+    };
+    state.turn_score_gained += pts;
+    record_scored_coord(state, sleep_coord);
+    if reached_target {
+        state.phase = SoloPhase::GameOver {
+            outcome: SoloOutcome::Victory,
+        };
+        return true;
+    }
+    false
+}
+
 /// Evaluates hex entry for `PatronTour`.
-/// Only `SoloActor::Primary` (the Explorer) can photograph Commissions inside Patron's Sightline.
+/// Under normal modes, only `SoloActor::Primary` scores inside Patron's Sightline.
+/// Under Wave-4 Wildcard B (`ReverseLantern`), only `SoloActor::Patron` (Sleepwalker) scores when
+/// moved via `COMMAND` onto a hex inside Explorer's Lantern Sightline (and at end-of-turn step!).
 pub fn on_hex_entered_patron_tour(
     state: &mut SoloState,
     actor: SoloActor,
     coord: HexCoord,
     card_mask: u16,
 ) -> bool {
-    if actor != SoloActor::Primary {
-        return false;
-    }
     let SoloArchetypeConfig::PatronTour {
         target_points,
         motion,
@@ -88,6 +156,15 @@ pub fn on_hex_entered_patron_tour(
     else {
         return false;
     };
+    if scoring == PatronScoring::ReverseLantern {
+        if actor == SoloActor::Patron {
+            let _ = try_score_reverse_lantern_at(state, coord);
+        }
+        return false;
+    }
+    if actor != SoloActor::Primary {
+        return false;
+    }
     if state.turn_scored_coords.contains(&(actor, coord)) {
         return false;
     }
@@ -127,12 +204,20 @@ pub fn on_hex_entered_patron_tour(
             let is_dual = scoring == PatronScoring::DualLens
                 && (patron_card_mask & c_mask) != 0
                 && ((card_mask | patron_card_mask) & c_mask) == c_mask;
-            let base_pts: i16 = if is_dual {
-                3
-            } else if dist >= 2 {
-                2
-            } else {
-                1
+            let base_pts: i16 = match scoring {
+                PatronScoring::StrictSightline | PatronScoring::ReverseLantern => {
+                    if dist >= 2 { 2 } else { 1 }
+                }
+                PatronScoring::DualLens => {
+                    if is_dual {
+                        3
+                    } else if dist >= 2 {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                PatronScoring::DistanceScaled { cap } => i16::from(dist.min(cap).max(1)),
             };
             let is_taste =
                 taste_persona.is_some_and(|tp| shares_any_power(&state.cards, cid, tp));
@@ -232,6 +317,8 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
     let SoloArchetypeConfig::PatronTour {
         target_points,
         motion,
+        scoring,
+        diva_selfie,
         ..
     } = state.config.archetype
     else {
@@ -251,7 +338,9 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
             let cmd_moved = pt.patron_command_moved_this_turn;
             pt.patron_locked_this_turn = false;
             pt.patron_command_moved_this_turn = false;
-            pt.banked_this_turn = false;
+            if scoring != PatronScoring::ReverseLantern {
+                pt.banked_this_turn = false;
+            }
             (won, empty, locked, cmd_moved, pt.patron.pos.coord, pt.patron_edge)
         } else {
             return false;
@@ -264,71 +353,151 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
         return true;
     }
 
-    // Refill empty Commissions from draw_pile.
-    for idx in empty_slots {
-        if let Some(c) = draw_top(state) {
-            if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                pt.commissions[idx] = Some(c);
+    // Refill empty Commissions from draw_pile (unless ReverseLantern waits until post-step!).
+    if scoring != PatronScoring::ReverseLantern {
+        for idx in empty_slots {
+            if let Some(c) = draw_top(state) {
+                if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                    pt.commissions[idx] = Some(c);
+                }
+            } else {
+                state.phase = SoloPhase::GameOver {
+                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                };
+                return true;
             }
-        } else {
-            state.phase = SoloPhase::GameOver {
-                outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-            };
-            return true;
         }
     }
 
     // Sanctuary = "Hold Pose" (skips Patron's end-of-turn rotation/step).
-    if state.is_sanctuary_active() || locked || cmd_moved {
+    // Audit Loop 7 `[CRITICAL-2]`: under `ReverseLantern`, `CHARM` steers Sleepwalker's step along
+    // `patron_edge` instead of paralyzing it (only suppressing `pick_vista_cw` fallback if blocked!).
+    let mut stepped_to: Option<HexCoord> = None;
+    let allow_motion = if scoring == PatronScoring::ReverseLantern {
+        !(state.is_sanctuary_active() || cmd_moved)
+    } else {
+        !(state.is_sanctuary_active() || locked || cmd_moved)
+    };
+    if allow_motion {
+        match motion {
+            PatronMotion::Rotate60Cw => {
+                if !locked
+                    && let ArchetypeState::PatronTour(pt) = &mut state.mode
+                {
+                    pt.patron_edge = (pt.patron_edge + 1) % 6;
+                }
+            }
+            PatronMotion::TurnAwayOnScore => {
+                // Static camera; spins 180° immediately on every photo!
+            }
+            PatronMotion::WanderingCelebrity => {
+                let exp_coord = state.explorer.pos.coord;
+                let playmat = state.config.common.board.playmat_spec();
+                let forward = neighbor_coord(patron_coord, patron_edge);
+                if state.board.contains_key(&forward)
+                    && forward != exp_coord
+                    && let Some(np) =
+                        best_connected_explorer_on(&state.board, &state.cards, forward, playmat)
+                {
+                    let next_edge =
+                        if state.board.contains_key(&neighbor_coord(forward, patron_edge)) {
+                            patron_edge
+                        } else {
+                            pick_vista_cw(&state.board, forward, patron_edge)
+                        };
+                    if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                        pt.patron = np;
+                        pt.patron_edge = next_edge;
+                    }
+                    stepped_to = Some(forward);
+                } else if !locked {
+                    let next_edge = pick_vista_cw(&state.board, patron_coord, patron_edge);
+                    if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                        pt.patron_edge = next_edge;
+                    }
+                }
+            }
+        }
+    }
+
+    // Wave-4 Wildcard B (`ReverseLantern`): score Sleepwalker landing inside Explorer's beam, then refill!
+    if scoring == PatronScoring::ReverseLantern {
+        if let Some(dest) = stepped_to
+            && try_score_reverse_lantern_at(state, dest)
+        {
+            return true;
+        }
+        let mut to_refill = Vec::new();
+        if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+            pt.banked_this_turn = false;
+            for (i, s) in pt.commissions.iter().enumerate() {
+                if s.is_none() {
+                    to_refill.push(i);
+                }
+            }
+        }
+        for idx in to_refill {
+            if let Some(c) = draw_top(state) {
+                if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                    pt.commissions[idx] = Some(c);
+                }
+            } else {
+                state.phase = SoloPhase::GameOver {
+                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                };
+                return true;
+            }
+        }
         return false;
     }
 
-    match motion {
-        PatronMotion::Rotate60Cw => {
-            if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                pt.patron_edge = (pt.patron_edge + 1) % 6;
-            }
-        }
-        PatronMotion::TurnAwayOnScore => {
-            // Static camera; spins 180° immediately on every photo!
-        }
-        PatronMotion::WanderingCelebrity => {
-            let exp_coord = state.explorer.pos.coord;
-            let playmat = state.config.common.board.playmat_spec();
-            let pick_vista_cw = |board: &BoardMap, from: HexCoord, cur_e: EdgeIdx| -> EdgeIdx {
-                // Audit Loop 5 [HIGH-2] + Audit Loop 6 [MEDIUM-1]: prefer first strictly-rotated
-                // CW edge (`1..=5`, never returning `cur_e` when blocked by Explorer!) with >= 2
-                // illuminated tiles before falling back to any occupied neighbor (`>= 1`).
-                (1..=5u8)
-                    .map(|d| (cur_e + d) % 6)
-                    .find(|&e| sightline_ray(board, from, e).0.len() >= 2)
-                    .or_else(|| {
-                        (1..=5u8)
-                            .map(|d| (cur_e + d) % 6)
-                            .find(|&e| board.contains_key(&neighbor_coord(from, e)))
-                    })
-                    .unwrap_or((cur_e + 1) % 6)
-            };
-            let forward = neighbor_coord(patron_coord, patron_edge);
-            if state.board.contains_key(&forward)
-                && forward != exp_coord
-                && let Some(np) =
-                    best_connected_explorer_on(&state.board, &state.cards, forward, playmat)
-            {
-                let next_edge = if state.board.contains_key(&neighbor_coord(forward, patron_edge)) {
-                    patron_edge
-                } else {
-                    pick_vista_cw(&state.board, forward, patron_edge)
+    // Wave-4 P1/P4 (**Diva Attention Span**): if strolling Patron stepped onto a hex matching an
+    // open Commission, the Diva snaps a selfie — discarding & refilling that Commission (Taste first!).
+    if diva_selfie
+        && let Some(dest) = stepped_to
+        && let Some(placed) = state.board.get(&dest)
+    {
+        let tile_mask = state.cards[(placed.card_id as usize) - 1].power_mask();
+        let selfie_idx = if let ArchetypeState::PatronTour(pt) = &state.mode {
+            let mut best: Option<((u8, i32), usize)> = None;
+            for (i, slot) in pt.commissions.iter().enumerate() {
+                let Some(cid) = *slot else {
+                    continue;
                 };
+                if (tile_mask & state.cards[(cid as usize) - 1].power_mask()) == 0 {
+                    continue;
+                }
+                let is_taste = pt
+                    .taste_persona
+                    .is_some_and(|tp| shares_any_power(&state.cards, cid, tp));
+                let key = (u8::from(is_taste), -(i as i32));
+                if best.is_none_or(|(bk, _)| key > bk) {
+                    best = Some((key, i));
+                }
+            }
+            best.map(|(_, idx)| idx)
+        } else {
+            None
+        };
+        if let Some(idx) = selfie_idx {
+            let discarded = if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                pt.diva_selfies += 1;
+                pt.commissions[idx].take()
+            } else {
+                None
+            };
+            if let Some(old_c) = discarded {
+                state.discard_pile.push(old_c);
+            }
+            if let Some(fresh) = draw_top(state) {
                 if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                    pt.patron = np;
-                    pt.patron_edge = next_edge;
+                    pt.commissions[idx] = Some(fresh);
                 }
             } else {
-                let next_edge = pick_vista_cw(&state.board, patron_coord, patron_edge);
-                if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-                    pt.patron_edge = next_edge;
-                }
+                state.phase = SoloPhase::GameOver {
+                    outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                };
+                return true;
             }
         }
     }

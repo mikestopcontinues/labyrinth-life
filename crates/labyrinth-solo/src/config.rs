@@ -143,6 +143,14 @@ pub enum OtherYouSynergy {
     /// Grok O2: ending In Band (`dist 2–3`) after `CHARM`/`COMMAND` while non-lead occupies
     /// a hex matching its own Goal scores +1 resonance hit (+1 Life on In-Band double bank).
     BandEcho,
+    /// Wave-4 O2 (`CrossTwinResonance`): `HarmonicOrbit` (dist 2–3 shared Goals) PLUS triggering a
+    /// Power matching the OTHER Twin's active Goal card while in Harmonic Orbit grants +1 bonus hit
+    /// (max 1/turn) — ZERO Mentor side card!
+    CrossTwinResonance,
+    /// Wave-4 O3 (`TwinSightline`): `EitherWay` unbroken straight Sightline along either Twin's
+    /// physical facing arrow shares Goals (ZERO hex distance counting!), plus Eye Contact
+    /// (both Twins in each other's Sightlines!) grants +1 bonus hit (max 1/turn)!
+    TwinSightline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -163,6 +171,10 @@ pub enum HunterMotion {
     /// Sims + Carbon High synthesis: slides 1 occupied hex toward Explorer whenever the player's
     /// turn is Loud (`turn_score_gained >= 1 || turn_loud`), eliminating even/odd turn memory.
     LoudTriggeredOneHex,
+    /// Wave-4 S1a: slides 1 occupied hex toward Explorer at end of EVERY turn unless stunned or `COMMANDed`.
+    AlwaysOneHexToward,
+    /// Wave-4 S1b: slides 1 occupied hex toward Explorer iff `turn_score_gained >= 1` (zero Stalker card / Loud lookup!).
+    ScoreTriggeredOneHex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -229,6 +241,9 @@ pub enum RivalBoardMode {
     /// Wave-3.5 Fast BFS Control: snap straight to optimal shortest-path edge & step 1 hex in the
     /// SAME turn (with post-step `pick_vista_cw` if facing void; respects CHARM edge-lock stall).
     HexArrowSeekFast,
+    /// Wave-4 R3 (`Wake` GapPause): like `ClockworkAdvance`, EXCEPT when `fwd` is an empty gap/rim
+    /// (not merely blocked by Explorer), Auditor spends its turn rotating CW (`pick_vista_cw`) without stepping!
+    ClockworkAdvanceGapPause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -252,6 +267,11 @@ pub enum PatronScoring {
     StrictSightline,
     /// Same as `StrictSightline`, plus +3 pt Masterpiece if Explorer + Patron hexes jointly cover both printed Powers!
     DualLens,
+    /// Wave-4 P3 (**Panorama**): score `+min(dist, cap)` Points per unbroken Sightline hex (zero Taste card!).
+    DistanceScaled { cap: u8 },
+    /// Wave-4 Wildcard B (**Sleepwalker's Lantern**): Explorer shines the unbroken Sightline;
+    /// Clockwork Sleepwalker scores open Commissions it lands on inside Explorer's beam (`+1` at d1, `+2` at d>=2)!
+    ReverseLantern,
 }
 
 const fn default_follow_steps_5() -> u8 {
@@ -318,6 +338,9 @@ pub enum ArithmeticPhilosophyMode {
 pub enum HeistSubMode {
     HaulExtraction,
     AbyssalWager,
+    /// Wave-4 Wildcard A (**Double-Cross Heist**): 2-pawn verbatim `CHARM`/`COMMAND` push-your-luck
+    /// Satchel (`1->+1, 2->+3, 3+->+6`) vs Clockwork Watchman Spotlight confiscation (zero Lives!).
+    WatchmanSpotlight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -431,6 +454,10 @@ pub enum SoloArchetypeConfig {
         mentor_persona: bool,
         #[serde(default)]
         spent_reunion: bool,
+        /// Wave-4 O4: when `> 0`, zero Shared Lives loss — Restless burns `zero_death_burn_cards`
+        /// from `draw_pile` and DeadEnd/Void burns 1 card (single Deck-only lose condition!).
+        #[serde(default)]
+        zero_death_burn_cards: u8,
     },
     ShadowHunt {
         hunter_count: u8,
@@ -452,6 +479,10 @@ pub enum SoloArchetypeConfig {
         open_goal_count: u8,
         #[serde(default)]
         stalker_bounty: StalkerBountyMode,
+        /// Wave-4 S3: Dare (`+2`) triggers when scoring INSIDE any unstunned Hunter's unbroken
+        /// Gaze beam (and omits Gaze charge-move & `Dare+COMMAND` clawback — one Sightline grammar!).
+        #[serde(default)]
+        gaze_dare: bool,
     },
     DevilsArithmetic {
         sub_mode: ArithmeticSubMode,
@@ -525,6 +556,10 @@ pub enum SoloArchetypeConfig {
         taste_bonus_pts: u8,
         #[serde(default = "default_one_u8")]
         restless_burn_cards: u8,
+        /// Wave-4 P1/P4 (**Diva Attention Span**): when strolling `WanderingCelebrity` steps onto a
+        /// hex matching an open Commission, she snaps a selfie and discards & refills that Commission!
+        #[serde(default)]
+        diva_selfie: bool,
     },
 }
 
@@ -546,7 +581,13 @@ impl SoloArchetypeConfig {
     #[inline]
     pub const fn supports_verbatim_pawn(&self) -> bool {
         match self {
-            Self::TheOtherYou { .. } | Self::ShadowHunt { .. } | Self::PatronTour { .. } => true,
+            Self::TheOtherYou { .. }
+            | Self::ShadowHunt { .. }
+            | Self::PatronTour { .. }
+            | Self::NoHonorAmongThieves {
+                sub_mode: HeistSubMode::WatchmanSpotlight,
+                ..
+            } => true,
             Self::UsurpersWake {
                 rival_board_mode, ..
             } => !matches!(rival_board_mode, RivalBoardMode::OffBoardMarket),
@@ -863,6 +904,7 @@ impl SoloConfig {
                 follow_steps: 5,
                 mentor_persona: false,
                 spent_reunion: false,
+                zero_death_burn_cards: 0,
             },
         }
     }
@@ -890,6 +932,7 @@ impl SoloConfig {
                 dare_bonus: false,
                 open_goal_count: 1,
                 stalker_bounty: StalkerBountyMode::None,
+                gaze_dare: false,
             },
         }
     }
@@ -972,6 +1015,7 @@ impl SoloConfig {
                 taste_persona: false,
                 taste_bonus_pts: 1,
                 restless_burn_cards: 1,
+                diva_selfie: false,
             },
         }
     }

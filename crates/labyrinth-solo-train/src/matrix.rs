@@ -2113,6 +2113,7 @@ pub fn build_wave3_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             dare_bonus,
             open_goal_count,
             stalker_bounty,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -2324,6 +2325,7 @@ pub fn build_wave3_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             follow_steps,
             mentor_persona,
             spent_reunion,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = None;
@@ -2549,6 +2551,7 @@ pub fn build_wave35_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             dare_bonus,
             open_goal_count,
             stalker_bounty,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -2634,6 +2637,7 @@ pub fn build_wave35_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             taste_persona,
             taste_bonus_pts,
             restless_burn_cards,
+            ..
         } = &mut c.archetype
         {
             *open_commissions = 3;
@@ -2720,6 +2724,7 @@ pub fn build_wave35_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             follow_steps,
             mentor_persona,
             spent_reunion,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = None;
@@ -2807,6 +2812,7 @@ pub fn build_wave35_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             dare_bonus,
             open_goal_count,
             stalker_bounty,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -2901,6 +2907,7 @@ pub fn build_wave35_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             taste_persona,
             taste_bonus_pts,
             restless_burn_cards,
+            ..
         } = &mut c.archetype
         {
             *open_commissions = 3;
@@ -2939,6 +2946,7 @@ pub fn build_wave35_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             follow_steps,
             mentor_persona,
             spent_reunion,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = None;
@@ -3025,6 +3033,597 @@ pub fn build_wave35_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             base_label: "v6-orbit/r3-nogap-mentor-d28-l2".into(),
             ablated: c,
             kind: "no-mentor".into(),
+        });
+    }
+
+    (cfgs, ablations)
+}
+
+/// Wave-4 24-cell ruleset breakthrough & exception-pruning CRN matrix (`--matrix wave4`) +
+/// 24 matched 120-card `#dead-cc` ablations + 5 signature-mechanic ablations = 53 configs:
+/// - **Avenue 1 (5 cells):** *Shadow Hunt* (`ctrl`, `S1a` `Always1Hex`, `S1b` `Score1Hex`/no-Restless, `S2` 1-Entry Goals, `S3` Unified Gaze-Dare + `#no-gaze-dare`).
+/// - **Avenue 2 (5 cells):** *The Grand Tour* (`ctrl`, `P1` Diva Attention Span + `#no-diva`, `P2` `DualLens`+Taste1, `P3` Panorama/no-Taste, `P4` Diva/no-Restless).
+/// - **Avenue 3 (6 cells):** *Auditor's Spotlight* (`ctrl`, `R1a`/`R1b` zero-Obsession, `R2a`/`R2b` zero-Restless, `R3` Wake `GapPause` + `#no-gappause`).
+/// - **Avenue 4 (5 cells):** *Harmonic Orbit* (`ctrl`, `O1` Lead-5/Shadow-3 Rung 2, `O2` `CrossTwinResonance` + `#no-crosstwin`, `O3` `TwinSightline` + `#no-twinsight`, `O4` Zero-Death Burn-2).
+/// - **Avenue 5 (3 cells):** Wildcard Breakthroughs (`Double-Cross Heist` Intact & Wake + `Sleepwalker's Lantern`).
+pub fn build_wave4_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let mut cfgs = Vec::with_capacity(24);
+    let mut ablations = Vec::with_capacity(29);
+
+    // ---- Avenue 1: Shadow Hunt (5 cells) ----
+    #[allow(clippy::too_many_arguments)]
+    let sh4_mk = |lbl: &str,
+                  motion: HunterMotion,
+                  stalker: bool,
+                  restless: bool,
+                  entries: u8,
+                  target: i16,
+                  deck: u8,
+                  dare: bool,
+                  gdare: bool,
+                  ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = lbl.into();
+        c.is_control = ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = restless;
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            strike_severity,
+            torches,
+            target_points,
+            goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
+            open_goal_count,
+            stalker_bounty,
+            gaze_dare,
+        } = &mut c.archetype
+        {
+            *hunter_count = 1;
+            *hunter_motion = motion;
+            *hunger_ambush = false;
+            *strike_severity = StrikeSeverity::OneTorchOnly;
+            *torches = 3;
+            *target_points = target;
+            *goal_entries_to_bank = entries;
+            *strike_relocation = HunterRelocation::StayPutStun1;
+            *stalker_signature = stalker;
+            *predator_mode = ShadowPredatorMode::TheGaze;
+            *dare_bonus = dare;
+            *open_goal_count = 3;
+            *stalker_bounty = StalkerBountyMode::None;
+            *gaze_dare = gdare;
+        }
+        c
+    };
+    cfgs.push(sh4_mk(
+        "w4-shadow/ctrl-w35-open3-t12-d28-l3",
+        HunterMotion::LoudTriggeredOneHex,
+        true,
+        true,
+        2,
+        12,
+        28,
+        true,
+        false,
+        true,
+    ));
+    cfgs.push(sh4_mk(
+        "w4-shadow/s1a-always1hex-nostalker-t12-d28-l3",
+        HunterMotion::AlwaysOneHexToward,
+        false,
+        true,
+        2,
+        12,
+        28,
+        true,
+        false,
+        false,
+    ));
+    cfgs.push(sh4_mk(
+        "w4-shadow/s1b-score1hex-norestless-t12-d28-l3",
+        HunterMotion::ScoreTriggeredOneHex,
+        false,
+        false,
+        2,
+        12,
+        28,
+        true,
+        false,
+        false,
+    ));
+    cfgs.push(sh4_mk(
+        "w4-shadow/s2-1entry-goals-t10-d26-l3",
+        HunterMotion::LoudTriggeredOneHex,
+        true,
+        true,
+        1,
+        10,
+        26,
+        true,
+        false,
+        false,
+    ));
+    cfgs.push(sh4_mk(
+        "w4-shadow/s3-gazedare-unified-t12-d28-l3",
+        HunterMotion::AlwaysOneHexToward,
+        false,
+        true,
+        2,
+        12,
+        28,
+        false,
+        true,
+        false,
+    ));
+
+    // ---- Avenue 2: The Grand Tour (5 cells) ----
+    #[allow(clippy::too_many_arguments)]
+    let pt4_mk = |lbl: &str,
+                  scoring: PatronScoring,
+                  taste: bool,
+                  taste_pts: u8,
+                  diva: bool,
+                  restless: bool,
+                  target: i16,
+                  deck: u8,
+                  ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::patron_tour_baseline();
+        c.label = lbl.into();
+        c.is_control = ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = restless;
+        c.common.erosion = ErosionRule::None;
+        if let SoloArchetypeConfig::PatronTour {
+            open_commissions,
+            target_points,
+            motion,
+            scoring: sc,
+            taste_persona,
+            taste_bonus_pts,
+            restless_burn_cards,
+            diva_selfie,
+        } = &mut c.archetype
+        {
+            *open_commissions = 3;
+            *target_points = target;
+            *motion = PatronMotion::WanderingCelebrity;
+            *sc = scoring;
+            *taste_persona = taste;
+            *taste_bonus_pts = taste_pts;
+            *restless_burn_cards = 2;
+            *diva_selfie = diva;
+        }
+        c
+    };
+    cfgs.push(pt4_mk(
+        "w4-patron/ctrl-w35-wander-taste2-t15-d30",
+        PatronScoring::StrictSightline,
+        true,
+        2,
+        false,
+        true,
+        15,
+        30,
+        true,
+    ));
+    cfgs.push(pt4_mk(
+        "w4-patron/p1-diva-selfie-t14-d30",
+        PatronScoring::StrictSightline,
+        true,
+        2,
+        true,
+        true,
+        14,
+        30,
+        false,
+    ));
+    cfgs.push(pt4_mk(
+        "w4-patron/p2-duallens-taste1-t15-d30",
+        PatronScoring::DualLens,
+        true,
+        1,
+        false,
+        true,
+        15,
+        30,
+        false,
+    ));
+    cfgs.push(pt4_mk(
+        "w4-patron/p3-panorama-notaste-t15-d30",
+        PatronScoring::DistanceScaled { cap: 4 },
+        false,
+        1,
+        false,
+        true,
+        15,
+        30,
+        false,
+    ));
+    cfgs.push(pt4_mk(
+        "w4-patron/p4-diva-norestless-t14-d28",
+        PatronScoring::StrictSightline,
+        true,
+        2,
+        true,
+        false,
+        14,
+        28,
+        false,
+    ));
+
+    // ---- Avenue 3: Auditor's Spotlight (6 cells) ----
+    #[allow(clippy::too_many_arguments)]
+    let riv4_mk = |lbl: &str,
+                   board_mode: RivalBoardMode,
+                   erosion: ErosionRule,
+                   obs: UsurperObsession,
+                   restless: bool,
+                   win_t: u8,
+                   riv_t: u8,
+                   deck: u8,
+                   ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::usurpers_wake_baseline();
+        c.label = lbl.into();
+        c.is_control = ctrl;
+        c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+        c.common.erosion = erosion;
+        c.common.restless_labyrinth = restless;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::UsurpersWake {
+            market_width,
+            claim_cap_per_turn,
+            obsession,
+            coup,
+            rival_starting_claims,
+            rival_board_mode,
+            auditor_spotlight,
+            win_race_target,
+            rival_race_target,
+            ..
+        } = &mut c.archetype
+        {
+            *market_width = 3;
+            *claim_cap_per_turn = Some(1);
+            *obsession = obs;
+            *coup = UsurperCoupRule::None;
+            *rival_starting_claims = 0;
+            *rival_board_mode = board_mode;
+            *auditor_spotlight = true;
+            *win_race_target = Some(win_t);
+            *rival_race_target = Some(riv_t);
+        }
+        c
+    };
+    cfgs.push(riv4_mk(
+        "w4-rival/ctrl-w35-intact-t12-r6-d28",
+        RivalBoardMode::ClockworkAdvance,
+        ErosionRule::None,
+        UsurperObsession::FixedRedirectDenyStun,
+        true,
+        12,
+        6,
+        28,
+        true,
+    ));
+    cfgs.push(riv4_mk(
+        "w4-rival/r1a-intact-noobs-t12-r6-d28",
+        RivalBoardMode::ClockworkAdvance,
+        ErosionRule::None,
+        UsurperObsession::None,
+        true,
+        12,
+        6,
+        28,
+        false,
+    ));
+    cfgs.push(riv4_mk(
+        "w4-rival/r1b-wake-noobs-t11-r6-d28",
+        RivalBoardMode::ClockworkAdvance,
+        ErosionRule::WakeCollapse,
+        UsurperObsession::None,
+        true,
+        11,
+        6,
+        28,
+        false,
+    ));
+    cfgs.push(riv4_mk(
+        "w4-rival/r2a-intact-norestless-t12-r6-d28",
+        RivalBoardMode::ClockworkAdvance,
+        ErosionRule::None,
+        UsurperObsession::FixedRedirectDenyStun,
+        false,
+        12,
+        6,
+        28,
+        false,
+    ));
+    cfgs.push(riv4_mk(
+        "w4-rival/r2b-wake-norestless-t11-r6-d28",
+        RivalBoardMode::ClockworkAdvance,
+        ErosionRule::WakeCollapse,
+        UsurperObsession::FixedRedirectDenyStun,
+        false,
+        11,
+        6,
+        28,
+        false,
+    ));
+    cfgs.push(riv4_mk(
+        "w4-rival/r3-wake-gappause-t11-r6-d28",
+        RivalBoardMode::ClockworkAdvanceGapPause,
+        ErosionRule::WakeCollapse,
+        UsurperObsession::FixedRedirectDenyStun,
+        true,
+        11,
+        6,
+        28,
+        false,
+    ));
+
+    // ---- Avenue 4: Harmonic Orbit (5 cells) ----
+    #[allow(clippy::too_many_arguments)]
+    let oy4_mk = |lbl: &str,
+                  follow: u8,
+                  synergy: OtherYouSynergy,
+                  coll: TwinCollisionRule,
+                  mentor: bool,
+                  zero_death_burn: u8,
+                  lives: u8,
+                  deck: u8,
+                  ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = lbl.into();
+        c.is_control = ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            cadence,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives: lv,
+            choose_lead,
+            synergy: syn,
+            collision_rule,
+            follow_steps,
+            mentor_persona,
+            spent_reunion,
+            zero_death_burn_cards,
+        } = &mut c.archetype
+        {
+            *tether_radius = None;
+            *max_sync_gap = None;
+            *cadence = DualCadence::Both5;
+            *goal_entries_to_bank = 2;
+            *goal_quota_each = 4;
+            *lv = lives;
+            *choose_lead = true;
+            *syn = synergy;
+            *collision_rule = coll;
+            *follow_steps = follow;
+            *mentor_persona = mentor;
+            *spent_reunion = false;
+            *zero_death_burn_cards = zero_death_burn;
+        }
+        c
+    };
+    cfgs.push(oy4_mk(
+        "w4-orbit/ctrl-w35-mentor-d28-l2",
+        5,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+        true,
+        0,
+        2,
+        28,
+        true,
+    ));
+    cfgs.push(oy4_mk(
+        "w4-orbit/o1-lead5-shadow3-r2-d34-l3",
+        3,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::LoseLife,
+        false,
+        0,
+        3,
+        34,
+        false,
+    ));
+    cfgs.push(oy4_mk(
+        "w4-orbit/o2-crosstwin-nomentor-d30-l3",
+        5,
+        OtherYouSynergy::CrossTwinResonance,
+        TwinCollisionRule::LoseLife,
+        false,
+        0,
+        3,
+        30,
+        false,
+    ));
+    cfgs.push(oy4_mk(
+        "w4-orbit/o3-twinsightline-d30-l3",
+        5,
+        OtherYouSynergy::TwinSightline,
+        TwinCollisionRule::LoseLife,
+        false,
+        0,
+        3,
+        30,
+        false,
+    ));
+    cfgs.push(oy4_mk(
+        "w4-orbit/o4-zerodeath-burn2-swap-d32",
+        5,
+        OtherYouSynergy::HarmonicOrbit,
+        TwinCollisionRule::SwapGoals,
+        false,
+        2,
+        4,
+        32,
+        false,
+    ));
+
+    // ---- Avenue 5: Wildcard Breakthroughs (3 cells) ----
+    let heist_mk = |lbl: &str, erosion: ErosionRule, restless: bool, target: u8, deck: u8| -> SoloConfig {
+        let mut c = SoloConfig::no_honor_baseline();
+        c.label = lbl.into();
+        c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+        c.common.erosion = erosion;
+        c.common.restless_labyrinth = restless;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::NoHonorAmongThieves {
+            sub_mode,
+            bank_target,
+            escapes,
+            lives,
+            casing_bonus,
+            extraction_zone,
+        } = &mut c.archetype
+        {
+            *sub_mode = HeistSubMode::WatchmanSpotlight;
+            *bank_target = target;
+            *escapes = 3;
+            *lives = 3;
+            *casing_bonus = CasingBonus::Reveal2Pick1;
+            *extraction_zone = ExtractionZone::VoidLeap;
+        }
+        c
+    };
+    cfgs.push(heist_mk(
+        "w4-heist/watchman-intact-t12-d28",
+        ErosionRule::None,
+        true,
+        12,
+        28,
+    ));
+    cfgs.push(heist_mk(
+        "w4-heist/watchman-wake-t11-d28",
+        ErosionRule::WakeCollapse,
+        false,
+        11,
+        28,
+    ));
+    cfgs.push(pt4_mk(
+        "w4-sleepwalk/lantern-t11-d30",
+        PatronScoring::ReverseLantern,
+        false,
+        1,
+        false,
+        true,
+        11,
+        30,
+        false,
+    ));
+
+    // Matched 120-card CRN `#dead-cc` ablation on EVERY Wave-4 cell!
+    let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
+    for lbl in &labels {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == *lbl).cloned() {
+            c.label = format!("{lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: lbl.clone(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
+    }
+
+    // 5 Targeted Signature-Mechanic CRN Ablations!
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "w4-shadow/s3-gazedare-unified-t12-d28-l3")
+        .cloned()
+    {
+        c.label = "w4-shadow/s3-gazedare-unified-t12-d28-l3#no-gaze-dare".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::ShadowHunt { gaze_dare, .. } = &mut c.archetype {
+            *gaze_dare = false;
+        }
+        ablations.push(AblationPair {
+            base_label: "w4-shadow/s3-gazedare-unified-t12-d28-l3".into(),
+            ablated: c,
+            kind: "no-gaze-dare".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "w4-patron/p1-diva-selfie-t14-d30")
+        .cloned()
+    {
+        c.label = "w4-patron/p1-diva-selfie-t14-d30#no-diva".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::PatronTour { diva_selfie, .. } = &mut c.archetype {
+            *diva_selfie = false;
+        }
+        ablations.push(AblationPair {
+            base_label: "w4-patron/p1-diva-selfie-t14-d30".into(),
+            ablated: c,
+            kind: "no-diva-selfie".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "w4-rival/r3-wake-gappause-t11-r6-d28")
+        .cloned()
+    {
+        c.label = "w4-rival/r3-wake-gappause-t11-r6-d28#no-gappause".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::UsurpersWake {
+            rival_board_mode, ..
+        } = &mut c.archetype
+        {
+            *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+        }
+        ablations.push(AblationPair {
+            base_label: "w4-rival/r3-wake-gappause-t11-r6-d28".into(),
+            ablated: c,
+            kind: "no-gap-pause".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "w4-orbit/o2-crosstwin-nomentor-d30-l3")
+        .cloned()
+    {
+        c.label = "w4-orbit/o2-crosstwin-nomentor-d30-l3#no-crosstwin".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::TheOtherYou { synergy, .. } = &mut c.archetype {
+            *synergy = OtherYouSynergy::HarmonicOrbit;
+        }
+        ablations.push(AblationPair {
+            base_label: "w4-orbit/o2-crosstwin-nomentor-d30-l3".into(),
+            ablated: c,
+            kind: "no-cross-twin".into(),
+        });
+    }
+    if let Some(mut c) = cfgs
+        .iter()
+        .find(|x| x.label == "w4-orbit/o3-twinsightline-d30-l3")
+        .cloned()
+    {
+        c.label = "w4-orbit/o3-twinsightline-d30-l3#no-twinsight".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::TheOtherYou { synergy, .. } = &mut c.archetype {
+            *synergy = OtherYouSynergy::None;
+        }
+        ablations.push(AblationPair {
+            base_label: "w4-orbit/o3-twinsightline-d30-l3".into(),
+            ablated: c,
+            kind: "no-twin-sightline".into(),
         });
     }
 

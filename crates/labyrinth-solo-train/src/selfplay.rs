@@ -112,6 +112,7 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         dare_bonus,
         open_goal_count,
         stalker_bounty,
+        ..
     } = &mut sh.archetype
     {
         *hunter_count = 1;
@@ -176,6 +177,7 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         taste_persona,
         taste_bonus_pts,
         restless_burn_cards,
+        ..
     } = &mut pt.archetype
     {
         *open_commissions = 3;
@@ -206,6 +208,7 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         follow_steps,
         mentor_persona,
         spent_reunion,
+        ..
     } = &mut oy.archetype
     {
         *tether_radius = None;
@@ -274,6 +277,7 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 dare_bonus,
                 open_goal_count,
                 stalker_bounty,
+                ..
             } = &mut c.archetype
             {
                 *hunter_count = 1;
@@ -389,6 +393,7 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 taste_persona,
                 taste_bonus_pts,
                 restless_burn_cards,
+                ..
             } = &mut c.archetype
             {
                 *open_commissions = 3;
@@ -436,6 +441,7 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 follow_steps,
                 mentor_persona,
                 spent_reunion,
+                ..
             } = &mut c.archetype
             {
                 *tether_radius = None;
@@ -1214,6 +1220,7 @@ mod tests {
         let (cfgs3, abls3) = crate::matrix::build_wave3_matrix();
         let (cfgs35, abls35) = crate::matrix::build_wave35_matrix();
         let (cfgs35_fin, abls35_fin) = crate::matrix::build_wave35_final_matrix();
+        let (cfgs4, abls4) = crate::matrix::build_wave4_matrix();
         assert_eq!(cfgs2.len(), 30);
         assert_eq!(abls2.len(), 30);
         assert_eq!(cfgs25.len(), 16);
@@ -1226,8 +1233,10 @@ mod tests {
         assert_eq!(abls35.len(), 20);
         assert_eq!(cfgs35_fin.len(), 18);
         assert_eq!(abls35_fin.len(), 22);
+        assert_eq!(cfgs4.len(), 24);
+        assert_eq!(abls4.len(), 29);
 
-        // Verify zero rule collisions within each screening matrix (wave2, wave25, wave2-final, wave3, wave35, wave35-final)
+        // Verify zero rule collisions within each screening matrix (wave2..wave4)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
@@ -1235,6 +1244,7 @@ mod tests {
             ("wave3", &cfgs3, &abls3),
             ("wave35", &cfgs35, &abls35),
             ("wave35-final", &cfgs35_fin, &abls35_fin),
+            ("wave4", &cfgs4, &abls4),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
@@ -1285,7 +1295,34 @@ mod tests {
             }
         }
 
-        // Observability invariant across ALL Wave-2 + Wave-2.5 + Final + Wave-3 + Wave-3.5 configs!
+        // Verify Wave-4 new bits are exact 0.0 on ALL legacy Wave-3.5 configs!
+        for c in &cfgs35 {
+            let rf = labyrinth_solo_ai::encode_solo_rule_features(c);
+            match c.archetype.key() {
+                "the-other-you" => {
+                    assert_eq!(rf[51], 0.0);
+                    assert_eq!(rf[52], 0.0);
+                    assert_eq!(rf[53], 0.0);
+                }
+                "shadow-hunt" => {
+                    assert_eq!(rf[55], 0.0);
+                    assert_eq!(rf[56], 0.0);
+                    assert_eq!(rf[57], 0.0);
+                }
+                "patron-tour" => {
+                    assert_eq!(rf[42], 0.0);
+                    assert_eq!(rf[43], 0.0);
+                    assert_eq!(rf[44], 0.0);
+                    assert_eq!(rf[45], 0.0);
+                }
+                "usurpers-wake" => {
+                    assert_eq!(rf[59], 0.0);
+                }
+                _ => {}
+            }
+        }
+
+        // Observability invariant across ALL Wave-2 .. Wave-4 configs!
         let (cards, _) =
             default_canonical_deck("w2-obs-test", DeckGenerationConfig::default()).expect("deck");
         let mut rng = SplitMix64::new(777);
@@ -1296,6 +1333,7 @@ mod tests {
             .chain(cfgs3.iter())
             .chain(cfgs35.iter())
             .chain(cfgs35_fin.iter())
+            .chain(cfgs4.iter())
         {
             let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");

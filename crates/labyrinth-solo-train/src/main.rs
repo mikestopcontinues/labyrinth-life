@@ -85,7 +85,7 @@ enum Command {
         include_oracle384: bool,
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
-        /// Matrix selector: `phase15`, `wave2` (30-cell), `wave25` (16-cell), `wave3` (28-cell), or `wave35` (20-cell calibration).
+        /// Matrix selector: `phase15`, `wave2` (30-cell), `wave25` (16-cell), `wave3` (28-cell), `wave35` (20-cell), or `wave4` (24-cell breakthrough).
         #[arg(long, default_value = "phase15")]
         matrix: String,
     },
@@ -295,6 +295,14 @@ async fn main() -> Result<()> {
                         c,
                         a,
                         "Wave-3.5 calibration & zero-BFS CRN screen (20 cells: Zero-BFS Auditor's Spotlight, Unified Zero-Burn Shadow Hunt, Anti-Stall Grand Tour, Pure-Geometry Harmonic Orbit + 20 #dead-cc ablations)",
+                    )
+                }
+                "wave4" => {
+                    let (c, a) = matrix::build_wave4_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-4 breakthrough & exception-pruning CRN screen (24 cells across 4 champions + 2 Wildcards + 24 #dead-cc + 5 signature ablations)",
                     )
                 }
                 _ => {
@@ -778,6 +786,8 @@ async fn run_eval_nn(
         matrix::build_wave3_matrix()
     } else if matrix_name == "wave35" {
         matrix::build_wave35_matrix()
+    } else if matrix_name == "wave4" {
+        matrix::build_wave4_matrix()
     } else if matrix_name == "wave2-final" {
         matrix::build_wave2_final_matrix()
     } else {

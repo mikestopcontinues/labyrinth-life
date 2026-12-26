@@ -540,10 +540,22 @@ fn extract_game_result(
     );
     let low_clock = !is_legacy_deckout_wake && state.remaining_clock() <= 3;
     let low_life = match (&state.config.archetype, &state.mode) {
-        (_, ArchetypeState::OtherYou(oy)) => oy.lives <= 1,
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                zero_death_burn_cards,
+                ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => *zero_death_burn_cards == 0 && oy.lives <= 1,
         (_, ArchetypeState::ShadowHunt(sh)) => sh.torches <= 1,
         (_, ArchetypeState::DevilsArithmetic(da)) => da.lives <= 1,
-        (_, ArchetypeState::NoHonor(nh)) => nh.lives <= 1 || nh.escapes_remaining <= 1,
+        (
+            SoloArchetypeConfig::NoHonorAmongThieves { sub_mode, .. },
+            ArchetypeState::NoHonor(nh),
+        ) => {
+            *sub_mode != labyrinth_solo::config::HeistSubMode::WatchmanSpotlight
+                && (nh.lives <= 1 || nh.escapes_remaining <= 1)
+        }
         (_, ArchetypeState::Ferryman(f)) => f.travel_allowance <= 1,
         (_, ArchetypeState::Ouroboros(ob)) => ob.lives <= 1,
         (
@@ -627,6 +639,17 @@ fn extract_game_result(
             mode_metrics.insert("bank_len".into(), nh.bank.len() as f64);
             mode_metrics.insert("bank_points".into(), f64::from(nh.bank_points));
             mode_metrics.insert("cash_outs".into(), nh.cash_out_sizes.len() as f64);
+            mode_metrics.insert(
+                "watchman_confiscations".into(),
+                f64::from(nh.watchman_confiscations),
+            );
+            let avg_co = if nh.cash_out_sizes.is_empty() {
+                0.0
+            } else {
+                nh.cash_out_sizes.iter().map(|&x| f64::from(x)).sum::<f64>()
+                    / nh.cash_out_sizes.len() as f64
+            };
+            mode_metrics.insert("avg_cashout_size".into(), avg_co);
         }
         ArchetypeState::UsurpersWake(uw) => {
             mode_metrics.insert("player_claimed".into(), uw.player_claimed.len() as f64);
@@ -656,6 +679,7 @@ fn extract_game_result(
             mode_metrics.insert("dual_lens_scored".into(), f64::from(pt.dual_lens_scored));
             mode_metrics.insert("taste_bonuses".into(), f64::from(pt.taste_bonuses));
             mode_metrics.insert("restless_burns".into(), f64::from(pt.restless_burns));
+            mode_metrics.insert("diva_selfies".into(), f64::from(pt.diva_selfies));
         }
         ArchetypeState::Ferryman(f) => {
             mode_metrics.insert("delivered_fares".into(), f.delivered_fares.len() as f64);

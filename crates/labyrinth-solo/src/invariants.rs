@@ -179,11 +179,22 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if let Some(g) = nh.goal {
                 record(g, "no_honor.goal", &mut violations);
             }
+            for v in nh.vault_slots.iter().flatten() {
+                record(*v, "no_honor.vault_slots", &mut violations);
+            }
             for &id in &nh.haul {
                 record(id, "no_honor.haul", &mut violations);
             }
             for &id in &nh.bank {
                 record(id, "no_honor.bank", &mut violations);
+            }
+            if let Some(w) = nh.watchman {
+                if !is_valid_tile_pos(&state.board, &state.cards, w.pos) {
+                    violations.push(format!("no_honor watchman on invalid pos {:?}", w.pos));
+                }
+                if nh.watchman_edge >= 6 {
+                    violations.push(format!("no_honor invalid watchman_edge {}", nh.watchman_edge));
+                }
             }
             if !state.board.contains_key(&HexCoord::ORIGIN) {
                 violations.push("no_honor origin (0,0) must remain pinned on board".into());
