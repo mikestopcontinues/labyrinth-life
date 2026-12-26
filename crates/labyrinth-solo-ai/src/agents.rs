@@ -1604,71 +1604,58 @@ fn run_so_ismcts_inner(
     };
 
     let policy = if full_k_shrinkage {
-        // Carbon High Optimal Variance-Controlled MCTS-Dominant Full-K Target:
-        // Matches `T_q = 0.11` to `sigma_Q ~ 0.095` at 256 rollouts, uses `sqrt(v)` so PUCT luck
-        // never double-amplifies into an 8.5:1 random spike, adds a bounded <= 0.18-logit geometric
-        // tie-breaker ONLY among near-equal Qs, and mixes `0.85 * p_mcts + 0.15 * p_prior(0.15)`
-        // for `K > 12` (`0.95 / 0.05` for `K <= 12`) — ZERO Greedy hijack + low irreducible KL!
-        let has_multi = ranked.iter().any(|x| x.1 >= 2);
-        let min_visits = if has_multi { 2 } else { 1 };
-        let max_q = ranked
-            .iter()
-            .filter(|x| x.1 >= min_visits)
-            .map(|x| x.2)
-            .fold(f32::NEG_INFINITY, f32::max);
+        // Calibrated Unweighted-Baseline Empirical-Bayes Logit Shrinkage:
+        // Uses UNWEIGHTED mean `q_baseline` across visited candidates (fixes visit-weighted
+        // `v_root` inflation when a dominant winner hogs 70% of visits!), pairs a moderate
+        // geometric prior `base = (sc - max_s) / 0.095` (NEVER drowns MCTS like `0.035` did!)
+        // with shrinkage MCTS evidence `(v / (v + 10.0)) * ((q - q_baseline) / 0.055)`:
+        // - Genuine tactical MCTS discoveries override `base` by +2.5..+6 logits cleanly.
+        // - Near-tied 256-sim rollouts shrink smoothly to deterministic `action_feats` ties
+        //   (eliminating the unlearnable Monte Carlo coin-flip spikes that wrecked `smoke5`/`smoke6`!).
         let max_s = quick_scores
             .iter()
             .copied()
             .fold(f32::NEG_INFINITY, f32::max);
-        let mut mcts_raw: Vec<(SoloAction, f32)> = ranked
+        let (q_sum, q_cnt) = arena[0]
+            .edges
             .iter()
-            .filter(|x| x.1 >= min_visits && !(x.1 <= 3 && x.2 < max_q - 0.18))
-            .map(|&(a, v, q, _)| {
-                let sc = all_root_legal
-                    .iter()
-                    .position(|&x| x == a)
-                    .map_or(max_s - 0.25, |idx| quick_scores[idx]);
-                let tie_break = 0.08 * (sc - max_s).max(-0.25);
-                let w = (v as f32).sqrt() * (((q - max_q) + tie_break) / 0.11).exp();
-                (a, w)
-            })
+            .filter(|e| e.visits > 0)
+            .fold((0.0f32, 0u32), |(acc, n), e| {
+                (acc + e.value_sum / e.visits as f32, n + 1)
+            });
+        let q_baseline = if q_cnt > 0 {
+            q_sum / q_cnt as f32
+        } else {
+            0.0
+        };
+        let mut logits = Vec::with_capacity(all_root_legal.len());
+        let mut max_l = f32::NEG_INFINITY;
+        for (&a, &sc) in all_root_legal.iter().zip(&quick_scores) {
+            let base = (sc - max_s) / 0.095;
+            let delta = arena[0]
+                .edges
+                .iter()
+                .find(|e| e.action == a && e.visits > 0)
+                .map_or(0.0, |e| {
+                    let v = e.visits as f32;
+                    let q = e.value_sum / v;
+                    (v / (v + 10.0)) * ((q - q_baseline) / 0.055)
+                });
+            let l = base + delta;
+            if l > max_l {
+                max_l = l;
+            }
+            logits.push((a, l));
+        }
+        let mut exps: Vec<(SoloAction, f32)> = logits
+            .into_iter()
+            .map(|(a, l)| (a, (l - max_l).exp()))
             .collect();
-        if mcts_raw.is_empty() {
-            mcts_raw.push((best_act, 1.0));
+        let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+        for (_, p) in &mut exps {
+            *p /= sum_e;
         }
-        let sum_m: f32 = mcts_raw.iter().map(|x| x.1).sum::<f32>().max(1e-12);
-        for (_, p) in &mut mcts_raw {
-            *p /= sum_m;
-        }
-
-        let mut prior_raw: Vec<f32> = quick_scores
-            .iter()
-            .map(|&sc| ((sc - max_s) / 0.15).exp())
-            .collect();
-        let sum_p: f32 = prior_raw.iter().sum::<f32>().max(1e-12);
-        for p in &mut prior_raw {
-            *p /= sum_p;
-        }
-
-        let mcts_w = if all_root_legal.len() > 12 { 0.85f32 } else { 0.95f32 };
-        let prior_w = 1.0 - mcts_w;
-        let mut out_pol: Vec<(SoloAction, f32)> = all_root_legal
-            .iter()
-            .copied()
-            .zip(prior_raw)
-            .map(|(a, pp)| {
-                let pm = mcts_raw
-                    .iter()
-                    .find(|x| x.0 == a)
-                    .map_or(0.0, |x| x.1);
-                (a, mcts_w * pm + prior_w * pp)
-            })
-            .collect();
-        let sum_all: f32 = out_pol.iter().map(|x| x.1).sum::<f32>().max(1e-12);
-        for (_, p) in &mut out_pol {
-            *p /= sum_all;
-        }
-        out_pol
+        exps
     } else if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };

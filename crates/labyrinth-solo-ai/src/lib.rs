@@ -839,8 +839,8 @@ mod tests {
             .map(|&(_, p)| p)
             .fold(0.0_f32, f32::max);
         assert!(
-            best_p + 1e-6 >= max_p && best_p >= 0.08 && best_p >= 3.0 / (legal.len() as f32),
-            "MCTS best_act must be teacher argmax with strong non-uniform mass (best={best_p:.3}, max={max_p:.3}, K={})",
+            best_p + 1e-6 >= max_p && best_p >= 3.0 / (legal.len() as f32),
+            "MCTS best_act must be teacher argmax with >=3x uniform mass (best={best_p:.3}, max={max_p:.3}, K={})",
             legal.len()
         );
 

@@ -812,10 +812,10 @@ fn pack_decoupled_solo_batch(
     batch_size: usize,
     rng: &mut StdRng,
 ) -> PackedSoloBatch {
-    // 1. Policy sub-batch (`100% policy_weight > 0.5`): 30% Small-K (<= 8) / 70% Large-K (`[HIGH-B4]`)!
+    // 1. Policy sub-batch (`100% policy_weight > 0.5`): 35% Small-K (<= 8) / 65% Large-K!
     let large_total: usize = pol_buckets[1..].iter().map(Vec::len).sum();
     let bucket_idx = if !pol_buckets[0].is_empty()
-        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.30)
+        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.35)
     {
         0usize
     } else if large_total > 0 {
