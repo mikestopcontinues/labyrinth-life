@@ -1,6 +1,8 @@
 import * as v from 'valibot';
 
 export const SoloDatasetKeySchema = v.picklist([
+  'v7',
+  'wave55',
   'wave5',
   'wave45',
   'wave4',
@@ -17,6 +19,8 @@ export const SoloDatasetKeySchema = v.picklist([
 export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 
 export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
+  'v7',
+  'wave55',
   'wave5',
   'wave45',
   'wave4',
@@ -34,6 +38,8 @@ export const SOLO_DATASET_KEYS: readonly SoloDatasetKey[] = [
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  v7: { filename: 'solo-v7-final.sqlite', label: 'Wave 5 Final · solo-v7 AZ' },
+  wave55: { filename: 'solo-wave55.sqlite', label: 'Wave 5.5 · Centering' },
   wave5: { filename: 'solo-wave5.sqlite', label: 'Wave 5 · 8.00+' },
   wave45: { filename: 'solo-wave45.sqlite', label: 'Wave 4.5 · Stacked' },
   wave4: { filename: 'solo-wave4.sqlite', label: 'Wave 4 · Breakthroughs' },
@@ -64,6 +70,8 @@ export const SOLO_CONVERGENCE_WAVES: readonly {
   { key: 'wave4', shortLabel: 'W4' },
   { key: 'wave45', shortLabel: 'W4.5' },
   { key: 'wave5', shortLabel: 'W5' },
+  { key: 'wave55', shortLabel: 'W5.5' },
+  { key: 'v7', shortLabel: 'v7 AZ' },
 ];
 
 export const SOLO_ORACLE_TIERS = ['az_orc', 'orc128', 'orc384'] as const;

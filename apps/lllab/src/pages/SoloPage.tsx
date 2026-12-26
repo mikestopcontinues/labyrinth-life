@@ -381,7 +381,7 @@ export default function SoloPage() {
     return {
       animation: false,
       backgroundColor: 'transparent',
-      grid: { left: 42, right: hasBggSeries ? 44 : 18, top: 14, bottom: 38 },
+      grid: { left: 38, right: hasBggSeries ? 40 : 18, top: 14, bottom: 38 },
       tooltip: {
         trigger: 'axis',
         backgroundColor: '#ffffff',
@@ -426,7 +426,8 @@ export default function SoloPage() {
         axisLabel: {
           color: '#1a1e1d',
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          fontSize: 11,
+          fontSize: labels.length >= 12 ? 10 : 11,
+          interval: 0,
         },
       },
       yAxis: [
@@ -566,7 +567,8 @@ export default function SoloPage() {
         axisLabel: {
           color: '#1a1e1d',
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          fontSize: 11,
+          fontSize: labels.length >= 12 ? 10 : 11,
+          interval: 0,
         },
       },
       yAxis: {
