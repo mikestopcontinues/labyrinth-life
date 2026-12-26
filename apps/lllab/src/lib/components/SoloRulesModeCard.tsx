@@ -65,7 +65,7 @@ export function SoloRulesModeCard(props: SoloRulesModeCardProps) {
               <span class="eyebrow">Turn Structure</span>
               <ol class={styles.ruleList}>
                 <For each={props.mode.turnStructure} keyed={(line) => line}>
-                  {(line) => <li>{line()}</li>}
+                  {(line) => <li>{line().replace(/^\d+\.\s*/, '')}</li>}
                 </For>
               </ol>
             </div>
