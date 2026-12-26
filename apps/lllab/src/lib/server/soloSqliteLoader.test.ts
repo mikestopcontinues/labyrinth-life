@@ -700,6 +700,15 @@ describe('soloSqliteLoader & solo domain helpers', () => {
             r10Note: 'R10 cold-start undertrained',
           },
         ],
+        wave4EvaluationSummary: [
+          {
+            label: 'w4-patron/p1-diva-selfie-t14-d30',
+            archetype: 'patron-tour',
+            quantSoloCqrV3Bgg: 7.89,
+            unifiedSoloBggV3: 7.835,
+            ci80: [7.35, 8.34],
+          },
+        ],
       }),
     );
     const resV3 = loadSoloDatasetFromDirs([dir], 'phase2', [cqrV3Path]);
@@ -717,6 +726,8 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(v6Patron?.unifiedSoloBgg).toBeCloseTo(7.63, 3);
     expect(v6Patron?.r10PolicyUndertrained).toBe(true);
     expect(v6Patron?.r10Note).toBe('R10 cold-start undertrained');
+    const w4Patron = resV3.audienceByVariant['w4-patron/p1-diva-selfie-t14-d30'];
+    expect(w4Patron?.unifiedSoloBgg).toBeCloseTo(7.835, 3);
   });
 
   it('supports matched-budget az_orc & orc128 Oracle tiers, wave2/wave25 DBs, and new mode metrics formatting', () => {

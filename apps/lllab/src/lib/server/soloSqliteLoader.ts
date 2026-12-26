@@ -249,6 +249,7 @@ const SoloCqrV2FileSchema = v.object({
   ),
   multiModePortfolioAnalysis: v.optional(v.array(SoloPortfolioPackageRowSchema), []),
   v6NeuralEvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
+  wave4EvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
 });
 
 function inferArchetypeFromEngineLabel(label: string): string {
@@ -378,14 +379,14 @@ function buildSoloCqrV2Overlay(
     }
   }
 
-  for (const v6Row of doc.v6NeuralEvaluationSummary) {
-    const existing = byVariant[v6Row.label];
+  for (const evalRow of [...doc.v6NeuralEvaluationSummary, ...doc.wave4EvaluationSummary]) {
+    const existing = byVariant[evalRow.label];
     const upgraded: SoloAudienceModeOverlay = {
-      archetype: existing?.archetype ?? v6Row.archetype,
-      variantId: v6Row.label,
-      unifiedSoloBgg: v6Row.unifiedSoloBggV3,
-      quantSoloCqrBgg: v6Row.quantSoloCqrV3Bgg,
-      quantCqr80: v6Row.ci80,
+      archetype: existing?.archetype ?? evalRow.archetype,
+      variantId: evalRow.label,
+      unifiedSoloBgg: evalRow.unifiedSoloBggV3,
+      quantSoloCqrBgg: evalRow.quantSoloCqrV3Bgg,
+      quantCqr80: evalRow.ci80,
       unified1PApprovalPct: existing?.unified1PApprovalPct ?? 0,
       topChoiceSharePct: existing?.topChoiceSharePct ?? 0,
       pollBestPct: existing?.pollBestPct ?? null,
@@ -394,12 +395,12 @@ function buildSoloCqrV2Overlay(
       mechDeltaBgg: existing?.mechDeltaBgg ?? null,
       isFinalistUnified: existing?.isFinalistUnified ?? false,
       isWave2Enhanced: existing?.isWave2Enhanced ?? true,
-      r10PolicyUndertrained: v6Row.r10PolicyUndertrained,
-      r10Note: v6Row.r10Note,
+      r10PolicyUndertrained: evalRow.r10PolicyUndertrained,
+      r10Note: evalRow.r10Note,
       byCohort: existing?.byCohort ?? {},
       wave2: existing?.wave2 ?? null,
     };
-    byVariant[v6Row.label] = upgraded;
+    byVariant[evalRow.label] = upgraded;
   }
 
   const finalists: SoloCqrV2FinalistRow[] = [];
