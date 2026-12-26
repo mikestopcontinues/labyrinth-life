@@ -431,6 +431,21 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     {
                         score -= 0.16;
                     }
+                    // Wave-3.5 [HIGH-1]: also penalize handing fast On-Maze Auditor an unclaimed
+                    // Contract right on its forward neighbor once Explorer has finished moving!
+                    let rival_will_act = !uw.rival_command_moved_this_turn
+                        && !uw.denied_rival_this_turn
+                        && !uw.rival_frozen_this_turn
+                        && !state.is_sanctuary_active();
+                    if state.turn_moved && rival_will_act {
+                        let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                        if fwd != exp_c
+                            && let Some(fp) = state.board.get(&fwd)
+                            && (state.card(fp.card_id).power_mask() & open_mask) != 0
+                        {
+                            score -= 0.05;
+                        }
+                    }
                 } else {
                     // Audit Loop 5 [HIGH-1]: steer Rival AWAY from open-Contract tiles via CHARM & COMMAND!
                     let rival_will_act = !uw.rival_command_moved_this_turn
@@ -466,21 +481,44 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             SoloArchetypeConfig::PatronTour {
                 target_points,
                 scoring,
+                taste_bonus_pts,
+                restless_burn_cards,
                 ..
             },
             ArchetypeState::PatronTour(pt),
         ) => {
-            // Smooth clock-pace penalty so zero-lives Restless burns register immediately!
+            // Smooth clock-pace term + direct unmasked Restless burn & idle-1 penalties
+            // (Carbon High Wave-3.5 [CRITICAL-2]: prevents Turn 1..10 clock-clamp saturation!).
             let pts_needed = (*target_points - pt.points).max(0) as f32;
             score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
                 .clamp(-0.18, 0.10);
+            score -= (pt.restless_burns as f32) * 0.055;
+            if state.config.common.restless_labyrinth && state.primary_idle_turns >= 1 {
+                score -= 0.035 * f32::from(*restless_burn_cards);
+            }
             let comm_mask = pt
                 .commissions
                 .iter()
                 .flatten()
                 .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+            let tp_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+            let mut taste_comm_mask = 0u16;
+            let mut taste_slots = 0u8;
+            if tp_mask != 0 {
+                for &cid in pt.commissions.iter().flatten() {
+                    let cm = state.card(cid).power_mask();
+                    if (cm & tp_mask) != 0 {
+                        taste_comm_mask |= cm;
+                        taste_slots += 1;
+                    }
+                }
+                if taste_slots > 0 {
+                    score += 0.01 * f32::from(*taste_bonus_pts) * f32::from(taste_slots.min(3));
+                }
+            }
             let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
             let mut ray_matches = 0u8;
+            let mut ray_taste_match = false;
             let mut min_d = 6i16;
             let mut dual_ready = false;
             let patron_mask = state
@@ -493,6 +531,9 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     if (cm & comm_mask) != 0 {
                         ray_matches += 1;
                         min_d = min_d.min(hex_distance(state.explorer.pos.coord, c));
+                        if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
+                            ray_taste_match = true;
+                        }
                         if *scoring == PatronScoring::DualLens
                             && pt.commissions.iter().flatten().any(|&cid| {
                                 let m = state.card(cid).power_mask();
@@ -506,6 +547,9 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             }
             if ray_matches > 0 {
                 score += 0.03 + ((4 - min_d).max(0) as f32 / 4.0) * 0.04;
+            }
+            if ray_taste_match {
+                score += 0.025 * f32::from(*taste_bonus_pts);
             }
             if *scoring == PatronScoring::DualLens {
                 if (patron_mask & comm_mask) != 0 {
@@ -573,38 +617,78 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         if (state.card(card_id).power_mask() & gm) != 0 {
             s += 0.03;
         }
+        if let (
+            SoloArchetypeConfig::PatronTour {
+                taste_bonus_pts, ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) = (&state.config.archetype, &state.mode)
+            && let Some(tp) = pt.taste_persona
+        {
+            let tp_mask = state.card(tp).power_mask();
+            let taste_comm_mask = pt
+                .commissions
+                .iter()
+                .flatten()
+                .map(|&cid| state.card(cid).power_mask())
+                .filter(|&m| (m & tp_mask) != 0)
+                .fold(0u16, |acc, m| acc | m);
+            if (state.card(card_id).power_mask() & taste_comm_mask) != 0 {
+                s += 0.02 * f32::from(*taste_bonus_pts);
+            }
+        }
         if hex_distance(coord, state.explorer.pos.coord) == 1 {
             s += 0.02;
         }
     }
     if let SoloAction::PowerCharmHunterDir { edge, .. } = action {
         match (&state.config.archetype, &state.mode) {
-            (_, ArchetypeState::PatronTour(pt)) => {
+            (
+                SoloArchetypeConfig::PatronTour {
+                    taste_bonus_pts, ..
+                },
+                ArchetypeState::PatronTour(pt),
+            ) => {
                 let comm_mask = pt
                     .commissions
                     .iter()
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+                let taste_comm_mask = pt.taste_persona.map_or(0u16, |tp| {
+                    let tp_mask = state.card(tp).power_mask();
+                    pt.commissions
+                        .iter()
+                        .flatten()
+                        .map(|&cid| state.card(cid).power_mask())
+                        .filter(|&m| (m & tp_mask) != 0)
+                        .fold(0u16, |acc, m| acc | m)
+                });
                 let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
-                let hits = ray
-                    .as_slice()
-                    .iter()
-                    .filter(|&&c| {
-                        state
-                            .board
-                            .get(&c)
-                            .is_some_and(|p| (state.card(p.card_id).power_mask() & comm_mask) != 0)
-                    })
-                    .count();
-                s += (hits.min(3) as f32) * 0.035;
+                let mut weighted_hits = 0usize;
+                for &c in ray.as_slice() {
+                    if let Some(p) = state.board.get(&c) {
+                        let cm = state.card(p.card_id).power_mask();
+                        if (cm & comm_mask) != 0 {
+                            weighted_hits += if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {
+                                1 + usize::from(*taste_bonus_pts)
+                            } else {
+                                1
+                            };
+                        }
+                    }
+                }
+                s += (weighted_hits.min(4) as f32) * 0.032;
             }
             (
                 SoloArchetypeConfig::UsurpersWake {
-                    auditor_spotlight, ..
+                    auditor_spotlight,
+                    rival_race_target,
+                    ..
                 },
                 ArchetypeState::UsurpersWake(uw),
             ) if uw.rival_pawn.is_some() => {
-                // Audit Loop 5 [HIGH-1]: break CHARM edge ties intelligently for On-Maze Rival & Auditor!
+                // Audit Loop 5 [HIGH-1] + Wave-3.5 [HIGH-1]: break CHARM edge ties intelligently
+                // for both Spotlight Heist offense AND fast-Rival steal defense!
                 let rp = uw.rival_pawn.unwrap_or(state.explorer);
                 let open_mask = uw
                     .slots
@@ -612,6 +696,7 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
                     .flatten()
                     .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
                 let exp_c = state.explorer.pos.coord;
+                let fwd = neighbor_coord(rp.pos.coord, edge);
                 if *auditor_spotlight {
                     let (ray, _) = sightline_ray(&state.board, rp.pos.coord, edge);
                     let hits = ray
@@ -624,19 +709,34 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
                                 .is_some_and(|p| (state.card(p.card_id).power_mask() & open_mask) != 0)
                         })
                         .count();
-                    s += (hits.min(3) as f32) * 0.03;
-                    if state.turn_moved && is_on_sightline(&state.board, rp.pos.coord, edge, exp_c).is_some() {
+                    if !state.turn_moved {
+                        s += (hits.min(3) as f32) * 0.03;
+                    }
+                    if state.turn_moved
+                        && !state.is_sanctuary_active()
+                        && is_on_sightline(&state.board, rp.pos.coord, edge, exp_c).is_some()
+                    {
                         s -= 0.14;
                     }
-                } else {
-                    let fwd = neighbor_coord(rp.pos.coord, edge);
-                    if !state.board.contains_key(&fwd) || fwd == exp_c {
-                        s += 0.04; // Aim Rival into empty void / blocked hex to stall it!
-                    } else if let Some(fp) = state.board.get(&fwd)
-                        && (state.card(fp.card_id).power_mask() & open_mask) != 0
-                    {
-                        s -= 0.06; // Never aim Rival straight onto an open Contract!
+                    let rt = rival_race_target.map_or(8usize, usize::from);
+                    let urgent_def = state.turn_moved || uw.rival_claimed.len() + 2 >= rt;
+                    if urgent_def {
+                        if !state.board.contains_key(&fwd)
+                            || (fwd == exp_c && state.is_sanctuary_active())
+                        {
+                            s += 0.045;
+                        } else if let Some(fp) = state.board.get(&fwd)
+                            && (state.card(fp.card_id).power_mask() & open_mask) != 0
+                        {
+                            s -= 0.055;
+                        }
                     }
+                } else if !state.board.contains_key(&fwd) || fwd == exp_c {
+                    s += 0.04; // Aim Rival into empty void / blocked hex to stall it!
+                } else if let Some(fp) = state.board.get(&fwd)
+                    && (state.card(fp.card_id).power_mask() & open_mask) != 0
+                {
+                    s -= 0.06; // Never aim Rival straight onto an open Contract!
                 }
             }
             _ => {}

@@ -1,4 +1,4 @@
-use crate::board::{best_connected_explorer_on, is_on_sightline};
+use crate::board::{best_connected_explorer_on, is_on_sightline, sightline_ray};
 use crate::cards::{draw_top, shares_any_power};
 use crate::config::{ErosionRule, RivalBoardMode, SoloArchetypeConfig, UsurperObsession};
 use crate::modes::record_scored_coord;
@@ -194,6 +194,22 @@ pub fn on_hex_entered_on_maze_rival(
         return false;
     }
     state.config.common.erosion == ErosionRule::WakeCollapse
+}
+
+/// Zero-BFS CW corridor re-aim (Carbon High Wave-3.5 [CRITICAL-1]):
+/// prefers the first *strictly rotated* CW edge (`1..=5`, never returning `cur_e`)
+/// illuminating `>= 2` occupied tiles (interior corridor!), falling back to the first
+/// CW occupied neighbor, then `(cur_e + 1) % 6`.
+fn pick_vista_cw(board: &BoardMap, from: HexCoord, cur_e: EdgeIdx) -> EdgeIdx {
+    (1..=5u8)
+        .map(|d| (cur_e + d) % 6)
+        .find(|&e| sightline_ray(board, from, e).0.len() >= 2)
+        .or_else(|| {
+            (1..=5u8)
+                .map(|d| (cur_e + d) % 6)
+                .find(|&e| board.contains_key(&neighbor_coord(from, e)))
+        })
+        .unwrap_or((cur_e + 1) % 6)
 }
 
 /// Computes shortest 60° rotation step from `curr` toward `desired` (ties -> CW).
@@ -448,7 +464,14 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
                 uw.rival_steals += 1;
             }
             uw.spotlight_catches += 1;
-            uw.rival_edge = (uw.rival_edge + 1) % 6;
+            uw.rival_edge = match rival_board_mode {
+                RivalBoardMode::ClockworkAdvance | RivalBoardMode::HexArrowSeekFast => {
+                    pick_vista_cw(&state.board, r_coord, uw.rival_edge)
+                }
+                RivalBoardMode::OffBoardMarket
+                | RivalBoardMode::HexArrowSeek
+                | RivalBoardMode::ClockworkStep => (uw.rival_edge + 1) % 6,
+            };
         }
         caught_this_turn = true;
     }
@@ -456,8 +479,120 @@ pub fn end_of_turn_on_maze_rival(state: &mut SoloState) -> bool {
     // Step 3: Rival On-Maze Motion (skipped if frozen, spatially denied, commanded, or already caught).
     let mut rival_moved_to: Option<HexCoord> = None;
     if !caught_this_turn && !frozen && !denied && !cmd_moved {
+        let do_clockwork_advance = |state: &mut SoloState| -> Option<HexCoord> {
+            let fwd = neighbor_coord(r_coord, r_edge);
+            let step_choice = if state.board.contains_key(&fwd) && fwd != exp_coord {
+                Some((r_edge, fwd))
+            } else if !edge_locked {
+                (1..=6u8).map(|d| (r_edge + d) % 6).find_map(|e| {
+                    let c = neighbor_coord(r_coord, e);
+                    (state.board.contains_key(&c) && c != exp_coord).then_some((e, c))
+                })
+            } else {
+                None
+            };
+            if let Some((step_e, dest)) = step_choice
+                && let Some(np) =
+                    best_connected_explorer_on(&state.board, &state.cards, dest, playmat)
+            {
+                let next_e = if state.board.contains_key(&neighbor_coord(dest, step_e)) {
+                    step_e
+                } else {
+                    pick_vista_cw(&state.board, dest, step_e)
+                };
+                if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
+                    uw.rival_pawn = Some(np);
+                    uw.rival_edge = next_e;
+                }
+                Some(dest)
+            } else {
+                if !edge_locked
+                    && let ArchetypeState::UsurpersWake(uw) = &mut state.mode
+                {
+                    uw.rival_edge = pick_vista_cw(&state.board, r_coord, r_edge);
+                }
+                None
+            }
+        };
+
         match rival_board_mode {
             RivalBoardMode::OffBoardMarket => {}
+            RivalBoardMode::ClockworkAdvance => {
+                rival_moved_to = do_clockwork_advance(state);
+            }
+            RivalBoardMode::HexArrowSeekFast => {
+                let (obs_mask, all_mask) = if let ArchetypeState::UsurpersWake(uw) = &state.mode {
+                    let mut om = 0u16;
+                    let mut am = 0u16;
+                    for cid in uw.slots.iter().flatten() {
+                        let m = state.cards[(*cid as usize) - 1].power_mask();
+                        am |= m;
+                        if persona.is_some_and(|p| shares_any_power(&state.cards, *cid, p)) {
+                            om |= m;
+                        }
+                    }
+                    (om, am)
+                } else {
+                    (0, 0)
+                };
+                if edge_locked {
+                    let nc = neighbor_coord(r_coord, r_edge);
+                    if state.board.contains_key(&nc)
+                        && nc != exp_coord
+                        && let Some(np) =
+                            best_connected_explorer_on(&state.board, &state.cards, nc, playmat)
+                    {
+                        let next_e = if state.board.contains_key(&neighbor_coord(nc, r_edge)) {
+                            r_edge
+                        } else {
+                            pick_vista_cw(&state.board, nc, r_edge)
+                        };
+                        if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
+                            uw.rival_pawn = Some(np);
+                            uw.rival_edge = next_e;
+                        }
+                        rival_moved_to = Some(nc);
+                    }
+                } else if let Some((_, desired_edge)) = bfs_best_seek_edges(
+                    &state.board,
+                    &state.cards,
+                    r_coord,
+                    exp_coord,
+                    obs_mask,
+                    r_edge,
+                )
+                .or_else(|| {
+                    bfs_best_seek_edges(
+                        &state.board,
+                        &state.cards,
+                        r_coord,
+                        exp_coord,
+                        all_mask,
+                        r_edge,
+                    )
+                }) {
+                    let dest = neighbor_coord(r_coord, desired_edge);
+                    if state.board.contains_key(&dest)
+                        && dest != exp_coord
+                        && let Some(np) =
+                            best_connected_explorer_on(&state.board, &state.cards, dest, playmat)
+                    {
+                        let next_e = if state.board.contains_key(&neighbor_coord(dest, desired_edge))
+                        {
+                            desired_edge
+                        } else {
+                            pick_vista_cw(&state.board, dest, desired_edge)
+                        };
+                        if let ArchetypeState::UsurpersWake(uw) = &mut state.mode {
+                            uw.rival_pawn = Some(np);
+                            uw.rival_edge = next_e;
+                        }
+                        rival_moved_to = Some(dest);
+                    }
+                } else {
+                    rival_moved_to = do_clockwork_advance(state);
+                }
+            }
             RivalBoardMode::ClockworkStep => {
                 let nc = neighbor_coord(r_coord, r_edge);
                 if state.board.contains_key(&nc)

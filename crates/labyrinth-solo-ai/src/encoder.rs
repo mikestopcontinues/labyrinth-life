@@ -281,13 +281,15 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 }
             }
             out[50] = f32::from(*rival_starting_claims) / 3.0;
-            // Wave-3 On-Maze Rival & Auditor Spotlight bits [51..57] (Wave-2 emits 0.0!)
+            // Wave-3 On-Maze Rival & Auditor Spotlight bits [51..59] (Wave-2 emits 0.0!)
             out[51] = f32::from(*rival_board_mode == RivalBoardMode::HexArrowSeek);
             out[52] = f32::from(*rival_board_mode == RivalBoardMode::ClockworkStep);
             out[53] = f32::from(*auditor_spotlight);
             out[54] = win_race_target.map_or(0.0, |t| f32::from(t) / 15.0);
             out[55] = f32::from(win_race_target.is_some());
             out[56] = rival_race_target.map_or(0.0, |t| f32::from(t) / 15.0);
+            out[57] = f32::from(*rival_board_mode == RivalBoardMode::ClockworkAdvance);
+            out[58] = f32::from(*rival_board_mode == RivalBoardMode::HexArrowSeekFast);
         }
         SoloArchetypeConfig::TheFerryman {
             min_separation,
@@ -336,6 +338,8 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             motion,
             scoring,
             taste_persona,
+            taste_bonus_pts,
+            restless_burn_cards,
         } => {
             out[32] = f32::from(*open_commissions) / 3.0;
             out[33] = f32::from(*target_points) / 16.0;
@@ -349,6 +353,17 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 PatronScoring::DualLens => 1,
             }] = 1.0;
             out[39] = f32::from(*taste_persona);
+            // Wave-3.5 delta-from-default bits [40..42] (exact 0.0 on Wave-3 PatronTour configs!)
+            out[40] = if *taste_persona {
+                f32::from(taste_bonus_pts.saturating_sub(1)) / 2.0
+            } else {
+                0.0
+            };
+            out[41] = if cfg.common.restless_labyrinth {
+                f32::from(restless_burn_cards.saturating_sub(1)) / 2.0
+            } else {
+                0.0
+            };
         }
     }
     out
@@ -1189,7 +1204,12 @@ pub(crate) fn quick_play_card_score_with_ctx(
     let mut s = 0.0f32;
     s += 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits));
     s -= 0.30 * (f32::from(next_o.poison_hits) - f32::from(base_o.poison_hits));
-    s += 0.14 * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start));
+    let leaves_w = if state.config.common.restless_labyrinth && state.primary_idle_turns >= 1 {
+        0.22
+    } else {
+        0.14
+    };
+    s += leaves_w * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start));
     s += 0.08 * (f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end));
     let void_delta = f32::from(next_o.hits_void) - f32::from(base_o.hits_void);
     s += if wants_void {
@@ -1277,7 +1297,12 @@ pub(crate) fn quick_play_card_score_with_ctx(
             }
         }
         (
-            SoloArchetypeConfig::PatronTour { taste_persona, .. },
+            SoloArchetypeConfig::PatronTour {
+                motion,
+                taste_persona,
+                taste_bonus_pts,
+                ..
+            },
             ArchetypeState::PatronTour(pt),
         ) => {
             let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
@@ -1289,8 +1314,15 @@ pub(crate) fn quick_play_card_score_with_ctx(
             } else if ray.contains(&coord) {
                 s += 0.03;
             }
-            // Audit Loop 5 [MEDIUM-3]: match the full power union of Taste-matched open Commissions
-            // (including their OTHER printed power, which also earns +1 Taste bonus!).
+            // Under Rotate60Cw, also reward building onto NEXT turn's CW ray!
+            if *motion == PatronMotion::Rotate60Cw {
+                let next_e = (pt.patron_edge + 1) % 6;
+                let (nray, next_ext) = sightline_ray(&state.board, pt.patron.pos.coord, next_e);
+                if next_ext == Some(coord) || nray.contains(&coord) {
+                    s += 0.035;
+                }
+            }
+            // Audit Loop 5 [MEDIUM-3] + Wave-3.5: scale Taste widening bonus with taste_bonus_pts!
             if *taste_persona && let Some(tp) = pt.taste_persona {
                 let tp_mask = state.card(tp).power_mask();
                 let taste_comm_mask = pt
@@ -1301,7 +1333,7 @@ pub(crate) fn quick_play_card_score_with_ctx(
                     .filter(|&m| (m & tp_mask) != 0)
                     .fold(0u16, |acc, m| acc | m);
                 if (cm & taste_comm_mask) != 0 {
-                    s += 0.05;
+                    s += 0.04 * f32::from(*taste_bonus_pts);
                 }
             }
             if state
@@ -1521,7 +1553,14 @@ fn score_entered_coord(
     let cm = state.card(cid).power_mask();
     let already_scored = state.has_actor_scored_coord_this_turn(actor, ec);
     let hit = match (&state.config.archetype, &state.mode) {
-        (SoloArchetypeConfig::PatronTour { scoring, .. }, ArchetypeState::PatronTour(pt)) => {
+        (
+            SoloArchetypeConfig::PatronTour {
+                scoring,
+                taste_bonus_pts,
+                ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) => {
             if actor == SoloActor::Primary
                 && !pt.banked_this_turn
                 && !already_scored
@@ -1555,7 +1594,7 @@ fn score_entered_coord(
                         1u8
                     };
                     let is_taste = taste_mask != 0 && (c_mask & taste_mask) != 0;
-                    best_pts = best_pts.max(base + u8::from(is_taste));
+                    best_pts = best_pts.max(base + if is_taste { *taste_bonus_pts } else { 0 });
                 }
                 best_pts
             } else {
@@ -2296,7 +2335,12 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
                 out[379] = f32::from(h1.stunned);
             }
         }
-        (_, ArchetypeState::PatronTour(pt)) => {
+        (
+            SoloArchetypeConfig::PatronTour {
+                taste_bonus_pts, ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) => {
             // [364..380]: per-power Commission urgency weighted by Sightline & Taste Persona!
             let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
             let mut ray_mask = 0u16;
@@ -2309,8 +2353,11 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             for cid in pt.commissions.iter().flatten() {
                 let c_mask = state.card(*cid).power_mask();
                 let is_taste = (c_mask & taste_mask) != 0;
-                let w = if is_taste { 0.8 } else { 0.5 }
-                    + if (c_mask & ray_mask) != 0 { 0.2 } else { 0.0 };
+                let w = if is_taste {
+                    0.5 + 0.3 * f32::from(*taste_bonus_pts)
+                } else {
+                    0.5
+                } + if (c_mask & ray_mask) != 0 { 0.2 } else { 0.0 };
                 for p in state.card(*cid).powers {
                     out[364 + p.index()] += w;
                 }

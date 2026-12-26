@@ -22,7 +22,7 @@ fn shared_deck() -> Arc<[CardDef]> {
 
 fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     (
-        0u8..19u8,
+        0u8..20u8,
         prop_oneof![
             Just(ErosionRule::None),
             Just(ErosionRule::WakeCollapse),
@@ -235,15 +235,42 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     if let SoloArchetypeConfig::UsurpersWake {
                         obsession,
                         rival_board_mode,
+                        auditor_spotlight,
                         win_race_target,
                         rival_race_target,
                         ..
                     } = &mut c.archetype
                     {
                         *obsession = UsurperObsession::FixedRedirectDenyStun;
-                        *rival_board_mode = RivalBoardMode::ClockworkStep;
-                        *win_race_target = Some(8);
-                        *rival_race_target = Some(8);
+                        *rival_board_mode = if cc_ctrl == 0 {
+                            RivalBoardMode::ClockworkAdvance
+                        } else {
+                            RivalBoardMode::HexArrowSeekFast
+                        };
+                        *auditor_spotlight = true;
+                        *win_race_target = Some(11);
+                        *rival_race_target = Some(5);
+                    }
+                    c
+                }
+                18 => {
+                    let mut c = SoloConfig::patron_tour_baseline();
+                    if let SoloArchetypeConfig::PatronTour {
+                        motion,
+                        taste_persona,
+                        taste_bonus_pts,
+                        restless_burn_cards,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *motion = if cc_ctrl == 0 {
+                            PatronMotion::Rotate60Cw
+                        } else {
+                            PatronMotion::WanderingCelebrity
+                        };
+                        *taste_persona = true;
+                        *taste_bonus_pts = 2;
+                        *restless_burn_cards = 2;
                     }
                     c
                 }
@@ -1601,4 +1628,134 @@ fn wave3_all_four_avenues_invariants_crn_hygiene_and_edge_cases() {
         );
     }
     assert_eq!(assert_solo_invariants(&s_seek), [] as [String; 0]);
+}
+
+#[test]
+fn wave35_clockwork_advance_and_patron_burn2_invariants() {
+    use crate::board::sightline_ray;
+    use crate::config::{PatronMotion, RivalBoardMode, SoloArchetypeConfig, UsurperObsession};
+    use crate::types::{ArchetypeState, SoloOutcome};
+    use labyrinth_rules::types::HexCoord;
+
+    let deck = shared_deck();
+
+    // 1. ClockworkAdvance must NEVER lock into 0-tile blind rim orbits on the 7-card flower!
+    let mut c_cw = SoloConfig::usurpers_wake_baseline();
+    c_cw.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_cw.common.erosion = ErosionRule::None;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        rival_board_mode,
+        auditor_spotlight,
+        win_race_target,
+        rival_race_target,
+        ..
+    } = &mut c_cw.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+        *auditor_spotlight = true;
+        *win_race_target = Some(12);
+        *rival_race_target = Some(6);
+    }
+    let mut s_cw = create_solo_game("w35-cw-orbit", c_cw, deck.clone()).expect("cw");
+    let mut visited_origin = false;
+    for t in 0..8 {
+        if matches!(s_cw.phase, SoloPhase::GameOver { .. }) {
+            break;
+        }
+        // Keep Explorer safely out of the way on a non-center hex while advancing Rival 8 turns.
+        let _ = crate::modes::apply_end_of_turn_archetype(&mut s_cw);
+        assert_eq!(assert_solo_invariants(&s_cw), [] as [String; 0]);
+        if let ArchetypeState::UsurpersWake(uw) = &s_cw.mode {
+            let rp = uw.rival_pawn.expect("rival");
+            if rp.pos.coord == HexCoord::ORIGIN {
+                visited_origin = true;
+            }
+            let (ray, _) = sightline_ray(&s_cw.board, rp.pos.coord, uw.rival_edge);
+            assert!(
+                !ray.is_empty(),
+                "Turn {t}: ClockworkAdvance aimed Spotlight into empty void from {:?} edge {}!",
+                rp.pos.coord,
+                uw.rival_edge
+            );
+        }
+    }
+    assert!(visited_origin, "ClockworkAdvance should traverse interior (0,0) instead of rim-orbiting!");
+
+    // 2. HexArrowSeekFast respects CHARM edge_locked stall when pointed into empty void!
+    let mut c_sf = SoloConfig::usurpers_wake_baseline();
+    c_sf.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_sf.common.erosion = ErosionRule::None;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        rival_board_mode,
+        auditor_spotlight,
+        win_race_target,
+        rival_race_target,
+        ..
+    } = &mut c_sf.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *rival_board_mode = RivalBoardMode::HexArrowSeekFast;
+        *auditor_spotlight = true;
+        *win_race_target = Some(11);
+        *rival_race_target = Some(5);
+    }
+    let mut s_sf = create_solo_game("w35-sf-charm", c_sf, deck.clone()).expect("sf");
+    let start_rc = if let ArchetypeState::UsurpersWake(uw) = &mut s_sf.mode {
+        uw.rival_edge = 3; // From (0,1), edge 3 points off the 7-card flower into empty (0,2)!
+        uw.rival_edge_locked_this_turn = true;
+        uw.rival_pawn.expect("rival").pos.coord
+    } else {
+        panic!("expected UsurpersWake");
+    };
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_sf);
+    if let ArchetypeState::UsurpersWake(uw) = &s_sf.mode {
+        assert_eq!(
+            uw.rival_pawn.expect("rival").pos.coord,
+            start_rc,
+            "HexArrowSeekFast must stall when CHARM-locked into empty void!"
+        );
+    }
+    assert_eq!(assert_solo_invariants(&s_sf), [] as [String; 0]);
+
+    // 3. PatronTour restless_burn_cards = 2 burns exact 2 cards & defeats cleanly on 1-card deck!
+    let mut c_pt = SoloConfig::patron_tour_baseline();
+    if let SoloArchetypeConfig::PatronTour {
+        motion,
+        taste_persona,
+        taste_bonus_pts,
+        restless_burn_cards,
+        ..
+    } = &mut c_pt.archetype
+    {
+        *motion = PatronMotion::Rotate60Cw;
+        *taste_persona = true;
+        *taste_bonus_pts = 2;
+        *restless_burn_cards = 2;
+    }
+    let mut s_pt = create_solo_game("w35-pt-burn2", c_pt, deck).expect("pt");
+    let before_draw = s_pt.draw_pile.len();
+    crate::modes::patron_tour::on_restless_patron_tour(&mut s_pt);
+    assert_eq!(s_pt.draw_pile.len(), before_draw - 2);
+    if let ArchetypeState::PatronTour(pt) = &s_pt.mode {
+        assert_eq!(pt.restless_burns, 2);
+    }
+    assert_eq!(assert_solo_invariants(&s_pt), [] as [String; 0]);
+
+    // Drain down to 1 card left in draw_pile -> burn2 must burn that 1 card & set DeckExhausted!
+    while s_pt.draw_pile.len() > 1 {
+        let c = s_pt.draw_pile.remove(0);
+        s_pt.discard_pile.push(c);
+    }
+    crate::modes::patron_tour::on_restless_patron_tour(&mut s_pt);
+    assert_eq!(s_pt.draw_pile.len(), 0);
+    assert!(matches!(
+        s_pt.phase,
+        SoloPhase::GameOver {
+            outcome: SoloOutcome::Defeat(crate::types::SoloDefeatReason::DeckExhausted)
+        }
+    ));
+    assert_eq!(assert_solo_invariants(&s_pt), [] as [String; 0]);
 }

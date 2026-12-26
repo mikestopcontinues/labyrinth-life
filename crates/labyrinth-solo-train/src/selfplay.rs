@@ -1230,6 +1230,7 @@ mod tests {
         let (cfgs25, abls25) = crate::matrix::build_wave25_matrix();
         let (cfgs_fin, abls_fin) = crate::matrix::build_wave2_final_matrix();
         let (cfgs3, abls3) = crate::matrix::build_wave3_matrix();
+        let (cfgs35, abls35) = crate::matrix::build_wave35_matrix();
         assert_eq!(cfgs2.len(), 30);
         assert_eq!(abls2.len(), 30);
         assert_eq!(cfgs25.len(), 16);
@@ -1238,13 +1239,16 @@ mod tests {
         assert_eq!(abls_fin.len(), 25);
         assert_eq!(cfgs3.len(), 28);
         assert_eq!(abls3.len(), 28);
+        assert_eq!(cfgs35.len(), 20);
+        assert_eq!(abls35.len(), 20);
 
-        // Verify zero rule collisions within each screening matrix (wave2, wave25, wave2-final, wave3)
+        // Verify zero rule collisions within each screening matrix (wave2, wave25, wave2-final, wave3, wave35)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
             ("wave2-final", &cfgs_fin, &abls_fin),
             ("wave3", &cfgs3, &abls3),
+            ("wave35", &cfgs35, &abls35),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
@@ -1282,7 +1286,20 @@ mod tests {
             );
         }
 
-        // Observability invariant across ALL Wave-2 + Wave-2.5 + Final + Wave-3 configs!
+        // Verify Wave-3.5 delta-from-default bits are exact 0.0 on ALL Wave-3 configs!
+        for c in &cfgs3 {
+            let rf = labyrinth_solo_ai::encode_solo_rule_features(c);
+            if c.archetype.key() == "patron-tour" {
+                assert_eq!(rf[40], 0.0, "Wave-3 PatronTour out[40] must be 0.0: {}", c.label);
+                assert_eq!(rf[41], 0.0, "Wave-3 PatronTour out[41] must be 0.0: {}", c.label);
+            }
+            if c.archetype.key() == "usurpers-wake" {
+                assert_eq!(rf[57], 0.0, "Wave-3 UsurpersWake out[57] must be 0.0: {}", c.label);
+                assert_eq!(rf[58], 0.0, "Wave-3 UsurpersWake out[58] must be 0.0: {}", c.label);
+            }
+        }
+
+        // Observability invariant across ALL Wave-2 + Wave-2.5 + Final + Wave-3 + Wave-3.5 configs!
         let (cards, _) =
             default_canonical_deck("w2-obs-test", DeckGenerationConfig::default()).expect("deck");
         let mut rng = SplitMix64::new(777);
@@ -1291,6 +1308,7 @@ mod tests {
             .chain(cfgs25.iter())
             .chain(cfgs_fin.iter())
             .chain(cfgs3.iter())
+            .chain(cfgs35.iter())
         {
             let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");

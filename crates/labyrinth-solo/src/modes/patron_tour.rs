@@ -82,6 +82,7 @@ pub fn on_hex_entered_patron_tour(
         target_points,
         motion,
         scoring,
+        taste_bonus_pts,
         ..
     } = state.config.archetype
     else {
@@ -135,7 +136,7 @@ pub fn on_hex_entered_patron_tour(
             };
             let is_taste =
                 taste_persona.is_some_and(|tp| shares_any_power(&state.cards, cid, tp));
-            let total_pts = base_pts + i16::from(is_taste);
+            let total_pts = base_pts + if is_taste { i16::from(taste_bonus_pts) } else { 0 };
             let key = (total_pts, u8::from(is_dual), u8::from(is_taste), -(i as i32));
             if best.as_ref().is_none_or(|b| key > b.key) {
                 best = Some(CommissionPick {
@@ -197,17 +198,29 @@ pub fn on_hex_entered_patron_tour(
     state.config.common.erosion == ErosionRule::WakeCollapse
 }
 
-/// Zero-lives Restless Labyrinth penalty for `PatronTour`: burns 1 top Solo Draw Deck card.
+/// Zero-lives Restless Labyrinth penalty for `PatronTour`: burns `restless_burn_cards` top Solo Draw Deck cards.
 pub fn on_restless_patron_tour(state: &mut SoloState) {
-    if let Some(c) = draw_top(state) {
-        state.discard_pile.push(c);
-        if let ArchetypeState::PatronTour(pt) = &mut state.mode {
-            pt.restless_burns += 1;
-        }
+    let burn_n = if let SoloArchetypeConfig::PatronTour {
+        restless_burn_cards,
+        ..
+    } = state.config.archetype
+    {
+        restless_burn_cards
     } else {
-        state.phase = SoloPhase::GameOver {
-            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-        };
+        1
+    };
+    for _ in 0..burn_n {
+        if let Some(c) = draw_top(state) {
+            state.discard_pile.push(c);
+            if let ArchetypeState::PatronTour(pt) = &mut state.mode {
+                pt.restless_burns += 1;
+            }
+        } else {
+            state.phase = SoloPhase::GameOver {
+                outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+            };
+            break;
+        }
     }
 }
 
@@ -283,14 +296,14 @@ pub fn end_of_turn_patron_tour(state: &mut SoloState) -> bool {
             let exp_coord = state.explorer.pos.coord;
             let playmat = state.config.common.board.playmat_spec();
             let pick_vista_cw = |board: &BoardMap, from: HexCoord, cur_e: EdgeIdx| -> EdgeIdx {
-                // Audit Loop 5 [HIGH-2]: prefer first CW edge with >= 2 illuminated tiles (interior
-                // Grand Vista!) before falling back to any occupied neighbor (`>= 1`), preventing
-                // rim-hugging 0-ray dead turns!
-                (1..=6u8)
+                // Audit Loop 5 [HIGH-2] + Audit Loop 6 [MEDIUM-1]: prefer first strictly-rotated
+                // CW edge (`1..=5`, never returning `cur_e` when blocked by Explorer!) with >= 2
+                // illuminated tiles before falling back to any occupied neighbor (`>= 1`).
+                (1..=5u8)
                     .map(|d| (cur_e + d) % 6)
                     .find(|&e| sightline_ray(board, from, e).0.len() >= 2)
                     .or_else(|| {
-                        (1..=6u8)
+                        (1..=5u8)
                             .map(|d| (cur_e + d) % 6)
                             .find(|&e| board.contains_key(&neighbor_coord(from, e)))
                     })

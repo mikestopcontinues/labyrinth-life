@@ -508,7 +508,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(pt.patron_command_moved_this_turn) << 5)
                     | (u64::from(pt.banked_this_turn) << 6)
                     | (u64::from(pt.points as u16) << 8)
-                    | ((pt.banked_commissions.len() as u64) << 24),
+                    | ((pt.banked_commissions.len() as u64) << 24)
+                    | ((u64::from(pt.restless_burns) & 0xFF) << 40),
             );
         }
         ArchetypeState::Ferryman(f) => {

@@ -222,6 +222,13 @@ pub enum RivalBoardMode {
     HexArrowSeek,
     /// Wave-3 Zero-Pathfinding Clockwork Automa: step 1 occupied hex straight if open, else rotate 60° CW.
     ClockworkStep,
+    /// Wave-3.5 Zero-BFS Fast Clockwork: step 1 occupied hex straight ahead (turning CW to first
+    /// open occupied hex and stepping in the SAME turn if blocked & not CHARM-locked); if facing
+    /// empty table after stepping, re-aim CW down the next interior corridor (`pick_vista_cw`).
+    ClockworkAdvance,
+    /// Wave-3.5 Fast BFS Control: snap straight to optimal shortest-path edge & step 1 hex in the
+    /// SAME turn (with post-step `pick_vista_cw` if facing void; respects CHARM edge-lock stall).
+    HexArrowSeekFast,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -252,6 +259,10 @@ const fn default_follow_steps_5() -> u8 {
 }
 
 const fn default_open_goal_count_1() -> u8 {
+    1
+}
+
+const fn default_one_u8() -> u8 {
     1
 }
 
@@ -510,6 +521,10 @@ pub enum SoloArchetypeConfig {
         scoring: PatronScoring,
         #[serde(default)]
         taste_persona: bool,
+        #[serde(default = "default_one_u8")]
+        taste_bonus_pts: u8,
+        #[serde(default = "default_one_u8")]
+        restless_burn_cards: u8,
     },
 }
 
@@ -780,6 +795,8 @@ impl SoloConfig {
                 open_commissions,
                 target_points,
                 taste_persona,
+                taste_bonus_pts,
+                restless_burn_cards,
                 ..
             } => {
                 if !matches!(open_commissions, 1..=4) {
@@ -787,6 +804,16 @@ impl SoloConfig {
                 }
                 if *target_points <= 0 {
                     return Err("PatronTour target_points must be >= 1".into());
+                }
+                if !matches!(taste_bonus_pts, 1..=3) {
+                    return Err(format!(
+                        "PatronTour taste_bonus_pts must be 1..=3, got {taste_bonus_pts}"
+                    ));
+                }
+                if !matches!(restless_burn_cards, 1..=4) {
+                    return Err(format!(
+                        "PatronTour restless_burn_cards must be 1..=4, got {restless_burn_cards}"
+                    ));
                 }
                 if *taste_persona {
                     match self.common.clock {
@@ -943,6 +970,8 @@ impl SoloConfig {
                 motion: PatronMotion::Rotate60Cw,
                 scoring: PatronScoring::StrictSightline,
                 taste_persona: false,
+                taste_bonus_pts: 1,
+                restless_burn_cards: 1,
             },
         }
     }
