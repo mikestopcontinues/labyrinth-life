@@ -251,6 +251,7 @@ const SoloCqrV2FileSchema = v.object({
   v6NeuralEvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
   wave4EvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
   wave45EvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
+  wave5EvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
 });
 
 function inferArchetypeFromEngineLabel(label: string): string {
@@ -268,6 +269,8 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'w4-wake': 'usurpers-wake',
     'w45-rival': 'usurpers-wake',
     'w45-wake': 'usurpers-wake',
+    'w5-rival': 'usurpers-wake',
+    'w5-wake': 'usurpers-wake',
     'other-you': 'the-other-you',
     'the-other-you': 'the-other-you',
     'other-final': 'the-other-you',
@@ -276,6 +279,7 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'v6-orbit': 'the-other-you',
     'w4-orbit': 'the-other-you',
     'w45-orbit': 'the-other-you',
+    'w5-orbit': 'the-other-you',
     'devils-arith': 'devils-arithmetic',
     'devils-arithmetic': 'devils-arithmetic',
     'devil-final': 'devils-arithmetic',
@@ -284,6 +288,7 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'v6-devil': 'devils-arithmetic',
     'w4-devil': 'devils-arithmetic',
     'w45-devil': 'devils-arithmetic',
+    'w5-devil': 'devils-arithmetic',
     'shadow-hunt': 'shadow-hunt',
     'shadow-final': 'shadow-hunt',
     'w3-shadow': 'shadow-hunt',
@@ -291,12 +296,14 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'v6-shadow': 'shadow-hunt',
     'w4-shadow': 'shadow-hunt',
     'w45-shadow': 'shadow-hunt',
+    'w5-shadow': 'shadow-hunt',
     'patron-tour': 'patron-tour',
     'w3-patron': 'patron-tour',
     'w35-patron': 'patron-tour',
     'v6-patron': 'patron-tour',
     'w4-patron': 'patron-tour',
     'w45-patron': 'patron-tour',
+    'w5-patron': 'patron-tour',
     'w4-sleepwalk': 'patron-tour',
     ferryman: 'the-ferryman',
     'the-ferryman': 'the-ferryman',
@@ -304,6 +311,7 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'no-honor-among-thieves': 'no-honor-among-thieves',
     'w4-heist': 'no-honor-among-thieves',
     'w45-heist': 'no-honor-among-thieves',
+    'w5-heist': 'no-honor-among-thieves',
   };
   return map[prefix] ?? prefix;
 }
@@ -391,6 +399,7 @@ function buildSoloCqrV2Overlay(
     ...doc.v6NeuralEvaluationSummary,
     ...doc.wave4EvaluationSummary,
     ...doc.wave45EvaluationSummary,
+    ...doc.wave5EvaluationSummary,
   ]) {
     const existing = byVariant[evalRow.label];
     const upgraded: SoloAudienceModeOverlay = {
@@ -645,6 +654,7 @@ function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
+    wave5: null,
     wave45: null,
     wave4: null,
     v6: null,
@@ -715,6 +725,9 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSumma
   if (!summary) return SOLO_DATASET_META[key].label;
   const { tiers } = summary;
   const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+  if (key === 'wave5') {
+    return `Wave 5 · 8.00+ (${tiers.length} tiers)`;
+  }
   if (key === 'wave45') {
     return `Wave 4.5 · Stacked (${tiers.length} tiers)`;
   }
@@ -1062,6 +1075,7 @@ export function loadSoloDatasetFromDirs(
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
   const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
+    wave5: inspectSoloSqliteSummary(resolved.wave5),
     wave45: inspectSoloSqliteSummary(resolved.wave45),
     wave4: inspectSoloSqliteSummary(resolved.wave4),
     v6: inspectSoloSqliteSummary(resolved.v6),
@@ -1087,6 +1101,7 @@ export function loadSoloDatasetFromDirs(
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
+    wave5: describeSweepDatasetLabel('wave5', summaries.wave5),
     wave45: describeSweepDatasetLabel('wave45', summaries.wave45),
     wave4: describeSweepDatasetLabel('wave4', summaries.wave4),
     v6: describeSweepDatasetLabel('v6', summaries.v6),
