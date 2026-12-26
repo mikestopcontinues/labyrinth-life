@@ -265,10 +265,25 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.v3ExtrasGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 18px;
+  align-items: start;
+  padding-top: 4px;
+}
+
+.pkgSub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
 @media (max-width: 1080px) {
   .detailGrid,
   .analyticsGrid,
-  .subMetricsGrid {
+  .subMetricsGrid,
+  .v3ExtrasGrid {
     grid-template-columns: 1fr;
   }
 

@@ -236,6 +236,28 @@ export interface SoloCqrV2FinalistRow {
   readonly avatarLiftBgg: number;
 }
 
+export interface SoloBtTournamentRow {
+  readonly code: string;
+  readonly engineLabel: string;
+  readonly archetype: string;
+  readonly btLogStrength: number;
+  readonly meanPairwiseWinRate: number;
+  readonly stationarySingleCellAvatarBgg: number;
+  readonly btShrinkageAvatarBgg: number;
+}
+
+export interface SoloPortfolioPackageRow {
+  readonly packageId: string;
+  readonly label: string;
+  readonly modeCount: number;
+  readonly soloRulebookPages: number;
+  readonly firstNightSmoothStartProb: number;
+  readonly directRecPlusProb: number;
+  readonly empiricalRulebookBloatDragBgg: number;
+  readonly portfolio1PSoloBggV3: number;
+  readonly projectedOverall1To6PBoxBgg: number;
+}
+
 export interface SoloCqrV2CalibrationSummary {
   readonly schemaVersion: string;
   readonly sharedBoxValidation: {
@@ -265,6 +287,8 @@ export interface SoloCqrV2CalibrationSummary {
     readonly belowAllFinalists: boolean;
   };
   readonly finalists: readonly SoloCqrV2FinalistRow[];
+  readonly btLeaderboard: readonly SoloBtTournamentRow[];
+  readonly portfolioPackages: readonly SoloPortfolioPackageRow[];
 }
 
 export interface SoloScoreBreakdown {
@@ -696,6 +720,7 @@ export interface SoloParetoFrontierResult {
 export function computeSoloParetoFrontier(
   archetypeConfigs: readonly SoloConfigEntry[],
   audienceByVariant: Readonly<Record<string, SoloAudienceModeOverlay>>,
+  audienceStudyLabel?: string | null,
 ): SoloParetoFrontierResult {
   const bggValues = archetypeConfigs
     .map((c) => audienceByVariant[c.label]?.unifiedSoloBgg ?? null)
@@ -755,7 +780,7 @@ export function computeSoloParetoFrontier(
 
   return {
     yMode: useBgg ? 'bgg' : 'winRate',
-    yLabel: useBgg ? 'SoloCQR v2 BGG' : 'Primary Win%',
+    yLabel: useBgg ? `${audienceStudyLabel ?? 'SoloCQR v2'} BGG` : 'Primary Win%',
     points,
     frontierLine,
   };

@@ -632,6 +632,76 @@ describe('soloSqliteLoader & solo domain helpers', () => {
     expect(sh?.unifiedSoloBgg).toBeCloseTo(7.819, 3);
     expect(sh?.baselineSoloBgg).toBeCloseTo(7.419, 3);
     expect(sh?.unified1PApprovalPct).toBeCloseTo(83, 1);
+
+    // SoloCQR v3: detects SoloCQR v3 label, Bradley-Terry tournament leaderboard, and multi-mode portfolio
+    const cqrV3Path = path.join(dir, 'solo-cqr-v3-calibration.json');
+    writeFileSync(
+      cqrV3Path,
+      JSON.stringify({
+        schemaVersion: 'solo-cqr-v3.0.0',
+        validationSummary: {
+          pollRecPlusSlices: { sharedBoxes2PPlus: { n: 963, mae: 0.137, spearmanRho: 0.4568 } },
+          ratingAndSplitConformalSlices: {
+            sharedBoxes2PPlus: {
+              n: 752,
+              r2: 0.4205,
+              mae: 0.3145,
+              weightedCoverage80: 0.8079,
+              weightedCoverage90: 0.9152,
+            },
+          },
+          simplexViolations: 0,
+        },
+        empiricalDecision2BenchmarkAnchor: {
+          loocvMetrics: { n: 24, r2: 0.7153, mae: 0.2362, pearsonR: 0.8458, spearmanRho: 0.8174 },
+        },
+        hypeImmunityNegativeControlAudit: {
+          neutralStrip91CalibratedBgg: 6.247,
+          hypedStrip91CalibratedBgg: 6.192,
+          hypeInflationBggDelta: -0.055,
+          bothStrictlyBelowAllFinalists: true,
+        },
+        finalistUnifiedSummary: [],
+        all23Phase2QuantV2: [],
+        pairwiseBradleyTerryTournament: {
+          leaderboard: [
+            {
+              code: 'LL_SPOTLIGHT_W35_WAKE',
+              engineLabel: 'w35-rival/spotlight-cw-wake-t11-r6-d28',
+              archetype: 'usurpers-wake',
+              btLogStrength: 0.2901,
+              meanPairwiseWinRate: 0.5794,
+              stationarySingleCellAvatarBgg: 7.577,
+              btShrinkageAvatarBgg: 7.618,
+            },
+          ],
+        },
+        multiModePortfolioAnalysis: [
+          {
+            packageId: 'PKG_2B_TOUR_PLUS_SHADOW',
+            label: '2 Modes · Grand Tour + Shadow Hunt',
+            modeCount: 2,
+            soloRulebookPages: 1.6,
+            firstNightSmoothStartProb: 0.835,
+            directRecPlusProb: 0.854,
+            empiricalRulebookBloatDragBgg: 0.034,
+            portfolio1PSoloBggV3: 7.805,
+            projectedOverall1To6PBoxBgg: 7.825,
+          },
+        ],
+      }),
+    );
+    const resV3 = loadSoloDatasetFromDirs([dir], 'phase2', [cqrV3Path]);
+    expect(resV3.audienceStudyLabel).toBe('SoloCQR v3');
+    expect(resV3.audienceCalibration?.benchmarkAnchor.n).toBe(24);
+    expect(resV3.audienceCalibration?.benchmarkAnchor.mae).toBeCloseTo(0.2362, 4);
+    expect(resV3.audienceCalibration?.btLeaderboard).toHaveLength(1);
+    expect(resV3.audienceCalibration?.btLeaderboard[0]?.meanPairwiseWinRate).toBeCloseTo(0.5794, 4);
+    expect(resV3.audienceCalibration?.portfolioPackages).toHaveLength(1);
+    expect(resV3.audienceCalibration?.portfolioPackages[0]?.portfolio1PSoloBggV3).toBeCloseTo(
+      7.805,
+      3,
+    );
   });
 
   it('supports matched-budget az_orc & orc128 Oracle tiers, wave2/wave25 DBs, and new mode metrics formatting', () => {

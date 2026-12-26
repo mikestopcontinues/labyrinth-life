@@ -191,7 +191,15 @@ export default function SoloPage() {
   });
 
   const selectedPareto = createMemo(() =>
-    computeSoloParetoFrontier(selectedArchetypeConfigs(), data().audienceByVariant),
+    computeSoloParetoFrontier(
+      selectedArchetypeConfigs(),
+      data().audienceByVariant,
+      data().audienceStudyLabel,
+    ),
+  );
+
+  const bggShortLabel = createMemo(() =>
+    data().audienceStudyLabel === 'SoloCQR v3' ? 'BGG v3' : 'BGG v2',
   );
 
   const selectedConvergence = createMemo(() => {
@@ -398,7 +406,7 @@ export default function SoloPage() {
           if (!pt) return '';
           const bggLine =
             pt.bestBgg !== null
-              ? `<br/>Best BGG v2: <strong>${pt.bestBgg.toFixed(3)}</strong>`
+              ? `<br/>Best ${bggShortLabel()}: <strong>${pt.bestBgg.toFixed(3)}</strong>`
               : '';
           const vlapLine =
             pt.victoryLapFrac !== null
@@ -468,7 +476,7 @@ export default function SoloPage() {
         ...(bggSeries
           ? [
               {
-                name: 'Best BGG v2',
+                name: `Best ${bggShortLabel()}`,
                 type: 'line',
                 yAxisIndex: 1,
                 data: bggSeries,
@@ -1463,7 +1471,7 @@ export default function SoloPage() {
                             </span>
                             <Show when={selectedConvergence().some((p) => p.bestBgg !== null)}>
                               <span class={styles.legendItem}>
-                                <i class={styles.legendBgg} /> BGG v2
+                                <i class={styles.legendBgg} /> {bggShortLabel()}
                               </span>
                             </Show>
                             <span class={styles.legendItem}>
@@ -1496,10 +1504,10 @@ export default function SoloPage() {
 
               <Show when={data().audienceCalibration}>
                 {(cal) => (
-                  <Plate aria-label="SoloCQR v2 Baseline versus Enhanced">
+                  <Plate aria-label="SoloCQR Baseline versus Enhanced">
                     <PlateHeader
                       number="#04"
-                      title="SoloCQR v2 · Baseline vs. Enhanced"
+                      title={`${data().audienceStudyLabel ?? 'SoloCQR'} · Baseline vs. Enhanced`}
                       controls={
                         <Cluster gap="xs">
                           <Badge
@@ -1510,7 +1518,8 @@ export default function SoloPage() {
                           <Badge
                             title={`Empirical Decision-2 LOOCV MAE across ${cal().benchmarkAnchor.n} BGG solo benchmarks (r=${cal().benchmarkAnchor.pearsonR.toFixed(2)})`}
                           >
-                            LOOCV MAE {cal().benchmarkAnchor.mae.toFixed(2)}
+                            LOOCV MAE {cal().benchmarkAnchor.mae.toFixed(2)} (N=
+                            {cal().benchmarkAnchor.n})
                           </Badge>
                           <Badge
                             tone={cal().hypeAudit.belowAllFinalists ? 'accent' : 'caution'}
@@ -1599,6 +1608,155 @@ export default function SoloPage() {
                         </tbody>
                       </DataTable>
                     </TableScroll>
+
+                    <Show
+                      when={cal().btLeaderboard.length > 0 || cal().portfolioPackages.length > 0}
+                    >
+                      <PlateBody>
+                        <div class={styles.v3ExtrasGrid}>
+                          <Show when={cal().btLeaderboard.length > 0}>
+                            <div class={styles.subBlock}>
+                              <span class="eyebrow">
+                                Play-Trace Bradley-Terry Tournament (K
+                                {cal().btLeaderboard.length} AB/BA)
+                              </span>
+                              <TableScroll>
+                                <DataTable interactive>
+                                  <thead>
+                                    <tr>
+                                      <th class="num">#</th>
+                                      <th>Archetype</th>
+                                      <th>Variant</th>
+                                      <th
+                                        class="num"
+                                        title="Mean pairwise win rate across K8 AB/BA"
+                                      >
+                                        BT Win%
+                                      </th>
+                                      <th class="num" title="Bradley-Terry log-strength">
+                                        Log Str
+                                      </th>
+                                      <th class="num" title="Bradley-Terry shrinkage avatar BGG">
+                                        BT BGG
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    <For each={cal().btLeaderboard} keyed={(r) => r.code}>
+                                      {(row, idx) => {
+                                        const cfgId = createMemo(() => {
+                                          const exact = configIdByLabel().get(row().engineLabel);
+                                          if (exact) return exact;
+                                          const archChamp = champions().find(
+                                            (c) => c.archetype === row().archetype,
+                                          );
+                                          return archChamp?.configId ?? null;
+                                        });
+                                        return (
+                                          <tr
+                                            class={cx(cfgId() === sel().configId && 'is-selected')}
+                                            onClick={() => {
+                                              const id = cfgId();
+                                              if (id) selectConfig(id);
+                                            }}
+                                          >
+                                            <td class="num mono">{idx() + 1}</td>
+                                            <td>{humanSoloArchetype(row().archetype)}</td>
+                                            <td class="mono">
+                                              {formatSoloVariantLabel(row().engineLabel)}
+                                            </td>
+                                            <td class="num">
+                                              <strong>{pct1(row().meanPairwiseWinRate)}</strong>
+                                            </td>
+                                            <td class="num mono">
+                                              <span
+                                                class={
+                                                  row().btLogStrength >= 0
+                                                    ? 'delta-pos'
+                                                    : 'delta-neg'
+                                                }
+                                              >
+                                                {signed2(row().btLogStrength)}
+                                              </span>
+                                            </td>
+                                            <td class="num">
+                                              {row().btShrinkageAvatarBgg.toFixed(2)}
+                                            </td>
+                                          </tr>
+                                        );
+                                      }}
+                                    </For>
+                                  </tbody>
+                                </DataTable>
+                              </TableScroll>
+                            </div>
+                          </Show>
+
+                          <Show when={cal().portfolioPackages.length > 0}>
+                            <div class={styles.subBlock}>
+                              <span class="eyebrow">
+                                Solo Rulebook Portfolio (1 vs. 2 vs. 4 Modes)
+                              </span>
+                              <TableScroll>
+                                <DataTable>
+                                  <thead>
+                                    <tr>
+                                      <th>Package</th>
+                                      <th class="num">Pages</th>
+                                      <th class="num" title="First-night smooth start probability">
+                                        Smooth
+                                      </th>
+                                      <th class="num" title="Portfolio 1P Solo BGG (v3)">
+                                        1P BGG
+                                      </th>
+                                      <th class="num" title="Projected overall 1-6P box BGG">
+                                        Box BGG
+                                      </th>
+                                      <th class="num" title="Empirical rulebook bloat drag (BGG)">
+                                        Drag
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    <For each={cal().portfolioPackages} keyed={(p) => p.packageId}>
+                                      {(pkg) => (
+                                        <tr>
+                                          <td title={pkg().label}>
+                                            <strong>
+                                              {pkg().label.split(' · ')[0] ?? pkg().label}
+                                            </strong>
+                                            <Show when={pkg().label.includes(' · ')}>
+                                              <div class={styles.pkgSub}>
+                                                {pkg().label.split(' · ').slice(1).join(' · ')}
+                                              </div>
+                                            </Show>
+                                          </td>
+                                          <td class="num mono">
+                                            {pkg().soloRulebookPages.toFixed(1)}
+                                          </td>
+                                          <td class="num">
+                                            {pct(pkg().firstNightSmoothStartProb)}
+                                          </td>
+                                          <td class="num">
+                                            <strong>{pkg().portfolio1PSoloBggV3.toFixed(2)}</strong>
+                                          </td>
+                                          <td class="num">
+                                            {pkg().projectedOverall1To6PBoxBgg.toFixed(2)}
+                                          </td>
+                                          <td class="num mono">
+                                            {pkg().empiricalRulebookBloatDragBgg.toFixed(3)}
+                                          </td>
+                                        </tr>
+                                      )}
+                                    </For>
+                                  </tbody>
+                                </DataTable>
+                              </TableScroll>
+                            </div>
+                          </Show>
+                        </div>
+                      </PlateBody>
+                    </Show>
                   </Plate>
                 )}
               </Show>
