@@ -318,10 +318,10 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     } = &mut c.archetype
                     {
                         *hunter_count = 1;
-                        *hunter_motion = if cc_ctrl == 0 {
-                            HunterMotion::AlwaysOneHexToward
-                        } else {
-                            HunterMotion::ScoreTriggeredOneHex
+                        *hunter_motion = match cc_ctrl % 3 {
+                            0 => HunterMotion::AlwaysOneHexToward,
+                            1 => HunterMotion::ScoreTriggeredOneHex,
+                            _ => HunterMotion::ClockworkPursue,
                         };
                         *strike_severity = StrikeSeverity::OneTorchOnly;
                         *strike_relocation = HunterRelocation::StayPutStun1;

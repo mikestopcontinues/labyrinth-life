@@ -175,6 +175,10 @@ pub enum HunterMotion {
     AlwaysOneHexToward,
     /// Wave-4 S1b: slides 1 occupied hex toward Explorer iff `turn_score_gained >= 1` (zero Stalker card / Loud lookup!).
     ScoreTriggeredOneHex,
+    /// Wave-4.5 Zero-BFS Clockwork Hunter: steps 1 occupied hex forward along its Gaze arrow;
+    /// if facing empty table (or blocked by another Hunter), pivots clockwise to the occupied
+    /// neighbor minimizing hex distance to Explorer (ties CW from Gaze arrow) and steps there!
+    ClockworkPursue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

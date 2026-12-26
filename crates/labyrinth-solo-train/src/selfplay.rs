@@ -1230,6 +1230,7 @@ mod tests {
         let (cfgs35, abls35) = crate::matrix::build_wave35_matrix();
         let (cfgs35_fin, abls35_fin) = crate::matrix::build_wave35_final_matrix();
         let (cfgs4, abls4) = crate::matrix::build_wave4_matrix();
+        let (cfgs45, abls45) = crate::matrix::build_wave45_matrix();
         assert_eq!(cfgs2.len(), 30);
         assert_eq!(abls2.len(), 30);
         assert_eq!(cfgs25.len(), 16);
@@ -1244,8 +1245,10 @@ mod tests {
         assert_eq!(abls35_fin.len(), 22);
         assert_eq!(cfgs4.len(), 24);
         assert_eq!(abls4.len(), 29);
+        assert_eq!(cfgs45.len(), 20);
+        assert_eq!(abls45.len(), 24);
 
-        // Verify zero rule collisions within each screening matrix (wave2..wave4)
+        // Verify zero rule collisions within each screening matrix (wave2..wave45)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
@@ -1254,6 +1257,7 @@ mod tests {
             ("wave35", &cfgs35, &abls35),
             ("wave35-final", &cfgs35_fin, &abls35_fin),
             ("wave4", &cfgs4, &abls4),
+            ("wave45", &cfgs45, &abls45),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
@@ -1343,6 +1347,7 @@ mod tests {
             .chain(cfgs35.iter())
             .chain(cfgs35_fin.iter())
             .chain(cfgs4.iter())
+            .chain(cfgs45.iter())
         {
             let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");

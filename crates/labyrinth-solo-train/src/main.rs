@@ -305,6 +305,14 @@ async fn main() -> Result<()> {
                         "Wave-4 breakthrough & exception-pruning CRN screen (24 cells across 4 champions + 2 Wildcards + 24 #dead-cc + 5 signature ablations)",
                     )
                 }
+                "wave45" => {
+                    let (c, a) = matrix::build_wave45_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-4.5 stacking champions CRN screen (20 cells stacking Panorama+Diva, S3+S2/ClockworkPursue, R3 Moat-Pause, O3 TwinSightline+5/3 + 20 #dead-cc + 4 signature ablations)",
+                    )
+                }
                 _ => {
                     let (c, a) = matrix::build_phase15_matrix();
                     (
@@ -788,6 +796,8 @@ async fn run_eval_nn(
         matrix::build_wave35_matrix()
     } else if matrix_name == "wave4" {
         matrix::build_wave4_matrix()
+    } else if matrix_name == "wave45" {
+        matrix::build_wave45_matrix()
     } else if matrix_name == "wave2-final" {
         matrix::build_wave2_final_matrix()
     } else {

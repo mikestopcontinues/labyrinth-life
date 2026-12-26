@@ -170,7 +170,8 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
                 HunterMotion::WallPhaseHalfPerTurn => 0.5,
                 HunterMotion::LoudTriggeredOneHex
                 | HunterMotion::AlwaysOneHexToward
-                | HunterMotion::ScoreTriggeredOneHex => 1.0,
+                | HunterMotion::ScoreTriggeredOneHex
+                | HunterMotion::ClockworkPursue => 1.0,
             };
             // Keep [38..41] bit-identical to Wave-2 (NEVER touch [41] quiet_steps!); Wave-3 severities use [50..52]!
             match strike_severity {
@@ -200,10 +201,11 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[52] = f32::from(open_goal_count.saturating_sub(1)) / 2.0;
             out[53] = f32::from(*stalker_bounty == StalkerBountyMode::AnyBank);
             out[54] = f32::from(*stalker_bounty == StalkerBountyMode::DareOnly);
-            // Wave-4 orthogonal rule bits [55..58] (legacy Wave-2/3/3.5 emit exact 0.0!)
+            // Wave-4/4.5 orthogonal rule bits [55..59] (legacy Wave-2/3/3.5 emit exact 0.0!)
             out[55] = f32::from(*hunter_motion == HunterMotion::AlwaysOneHexToward);
             out[56] = f32::from(*hunter_motion == HunterMotion::ScoreTriggeredOneHex);
             out[57] = f32::from(*gaze_dare);
+            out[58] = f32::from(*hunter_motion == HunterMotion::ClockworkPursue);
         }
         SoloArchetypeConfig::DevilsArithmetic {
             sub_mode,
@@ -5019,7 +5021,9 @@ fn write_power_choice_cross_terms(
         ) => {
             let loud_matters = !matches!(
                 hunter_motion,
-                HunterMotion::AlwaysOneHexToward | HunterMotion::ScoreTriggeredOneHex
+                HunterMotion::AlwaysOneHexToward
+                    | HunterMotion::ScoreTriggeredOneHex
+                    | HunterMotion::ClockworkPursue
             );
             let loud = loud_matters
                 && if *stalker_signature {

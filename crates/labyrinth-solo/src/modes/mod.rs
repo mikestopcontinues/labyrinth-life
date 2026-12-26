@@ -3155,7 +3155,8 @@ fn run_hunter_phase(
         HunterMotion::WallPhaseHalfPerTurn
         | HunterMotion::LoudTriggeredOneHex
         | HunterMotion::AlwaysOneHexToward
-        | HunterMotion::ScoreTriggeredOneHex => {
+        | HunterMotion::ScoreTriggeredOneHex
+        | HunterMotion::ClockworkPursue => {
             let is_loud_step = match motion {
                 HunterMotion::WallPhaseHalfPerTurn => {
                     if let ArchetypeState::ShadowHunt(sh) = &mut state.mode {
@@ -3166,7 +3167,7 @@ fn run_hunter_phase(
                     }
                 }
                 HunterMotion::LoudTriggeredOneHex => state.turn_loud || state.turn_score_gained >= 1,
-                HunterMotion::AlwaysOneHexToward => true,
+                HunterMotion::AlwaysOneHexToward | HunterMotion::ClockworkPursue => true,
                 HunterMotion::ScoreTriggeredOneHex => state.turn_score_gained >= 1,
                 HunterMotion::PathFollow { .. } => false,
             };
@@ -3206,13 +3207,20 @@ fn run_hunter_phase(
                         (state.board.contains_key(&nc) && !other_hunters.contains(&nc))
                             .then_some((edge, nc))
                     });
-                    // Step ONLY onto occupied board hexes (fixes H3.2!).
-                    let best_adj = forced_adj.or_else(|| {
+                    // Wave-4.5: ClockworkPursue marches straight along Gaze arrow if occupied, else
+                    // pivots clockwise to closest occupied neighbor; ALL homing modes break ties
+                    // 100% physically clockwise from the Hunter's Gaze arrow (ZERO axial `(q, r)` ties!).
+                    let clockwork_fwd = (motion == HunterMotion::ClockworkPursue).then(|| {
+                        let nc = neighbor_coord(h_coord, h_gaze);
+                        (state.board.contains_key(&nc) && !other_hunters.contains(&nc))
+                            .then_some((h_gaze, nc))
+                    }).flatten();
+                    let best_adj = forced_adj.or(clockwork_fwd).or_else(|| {
                         ALL_EDGES
                             .iter()
                             .map(|&e| (e, neighbor_coord(h_coord, e)))
                             .filter(|(_, c)| state.board.contains_key(c) && !other_hunters.contains(c))
-                            .min_by_key(|(_, c)| (hex_distance(*c, exp_coord), c.q, c.r))
+                            .min_by_key(|&(e, c)| (hex_distance(c, exp_coord), (e + 6 - h_gaze) % 6))
                     });
                     if let Some((step_edge, nc)) = best_adj
                         && let Some(np) = first_valid_explorer_on(&state.board, &state.cards, nc)
@@ -3584,7 +3592,8 @@ fn push_verbatim_pawn_charm(state: &SoloState, out: &mut Vec<SoloAction>) {
                 HunterMotion::WallPhaseHalfPerTurn
                 | HunterMotion::LoudTriggeredOneHex
                 | HunterMotion::AlwaysOneHexToward
-                | HunterMotion::ScoreTriggeredOneHex => {
+                | HunterMotion::ScoreTriggeredOneHex
+                | HunterMotion::ClockworkPursue => {
                     for (i, h) in sh.hunters.iter().enumerate() {
                         let hc = h.pos.pos.coord;
                         for edge in ALL_EDGES {
