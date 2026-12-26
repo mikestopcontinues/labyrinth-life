@@ -1548,10 +1548,12 @@ fn run_so_ismcts_inner(
             .map(|e| e.value_sum)
             .sum::<f32>()
             / total_visits;
+        let is_play = matches!(root_state.phase, SoloPhase::PlayCard { .. });
+        let base_temp = if is_play { 0.035 } else { 0.025 };
         let mut logits = Vec::with_capacity(all_root_legal.len());
         let mut max_l = f32::NEG_INFINITY;
         for (&a, &sc) in all_root_legal.iter().zip(&quick_scores) {
-            let base = (sc - max_s) / 0.085;
+            let base = (sc - max_s) / base_temp;
             let delta = arena[0]
                 .edges
                 .iter()
@@ -1559,7 +1561,7 @@ fn run_so_ismcts_inner(
                 .map_or(0.0, |e| {
                     let v = e.visits as f32;
                     let q = e.value_sum / v;
-                    (v / (v + 12.0)) * ((q - v_root) / 0.07)
+                    (v / (v + 10.0)) * ((q - v_root) / 0.045)
                 });
             let l = base + delta;
             if l > max_l {

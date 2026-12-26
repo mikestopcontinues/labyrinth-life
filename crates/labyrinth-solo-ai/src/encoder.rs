@@ -4012,6 +4012,18 @@ fn encode_solo_action_features_with_ctx(
                         exposure_haz = -1.0;
                     }
                 }
+                (
+                    SoloArchetypeConfig::PatronTour {
+                        diva_selfie: true,
+                        ..
+                    },
+                    ArchetypeState::PatronTour(pt),
+                ) if !pt.patron_command_moved_this_turn && !state.is_sanctuary_active() => {
+                    let fwd = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+                    if coord == fwd && (cm & pos_mask) != 0 {
+                        exposure_haz = -1.0;
+                    }
+                }
                 _ => {}
             }
             out[84] = exposure_haz;
@@ -4764,6 +4776,7 @@ fn encode_solo_action_features_with_ctx(
             out[32] = f32::from(target.q) / 6.0;
             out[33] = f32::from(target.r) / 6.0;
             out[34] = f32::from(rotation) / 5.0;
+            let cm = state.card(hand_card_id).power_mask();
             for p in state.card(hand_card_id).powers {
                 out[48 + p.index()] = 1.0;
             }
@@ -4775,7 +4788,17 @@ fn encode_solo_action_features_with_ctx(
                 rotation,
                 nav_target,
             );
-            overlay = Some(BoardOverlay2::single_placed(target, hand_card_id, rotation));
+            let cand_ov = BoardOverlay2::single_placed(target, hand_card_id, rotation);
+            let entry_pts = exact_entry_points_at(state, cm, target, cand_ov, pos_mask, sec_mask);
+            out[80] = f32::from(entry_pts) / 5.0;
+            out[88] = f32::from((cm & pos_mask) != 0);
+            out[89] = f32::from((cm & poison_mask) != 0);
+            out[90] = f32::from(hex_distance(target, state.explorer.pos.coord)) / 6.0;
+            if let ArchetypeState::PatronTour(pt) = &state.mode {
+                let (ray, ext) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+                out[94] = f32::from(ray.contains(&target) || ext == Some(target));
+            }
+            overlay = Some(cand_ov);
         }
         SoloAction::PowerKnowHow { coord } => {
             out[24] = 1.0;
@@ -5035,6 +5058,93 @@ fn write_power_choice_cross_terms(
             out[81] = f32::from(loud);
             if !*gaze_dare && power == Power::Command && sh.dared_this_turn {
                 out[82] = -1.0;
+            }
+        }
+        (
+            SoloArchetypeConfig::PatronTour {
+                scoring,
+                diva_selfie,
+                ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) if *scoring != PatronScoring::ReverseLantern => {
+            let pc = pt.patron.pos.coord;
+            let fwd = neighbor_coord(pc, pt.patron_edge);
+            let diva_threat = *diva_selfie
+                && !pt.patron_command_moved_this_turn
+                && !state.is_sanctuary_active()
+                && fwd != state.explorer.pos.coord
+                && state
+                    .board
+                    .get(&fwd)
+                    .is_some_and(|p| (state.card(p.card_id).power_mask() & ctx.pos_mask) != 0);
+            let (cur_pts, _, _, _) =
+                evaluate_pawn_sightline_at(state, SoloActor::Patron, pc, pt.patron_edge, ctx.pos_mask);
+            if power == Power::Charm {
+                let best_pts = ALL_EDGES
+                    .iter()
+                    .map(|&e| {
+                        evaluate_pawn_sightline_at(state, SoloActor::Patron, pc, e, ctx.pos_mask).0
+                    })
+                    .max()
+                    .unwrap_or(cur_pts);
+                let gain = f32::from(best_pts.saturating_sub(cur_pts)) / 5.0;
+                out[80] = (gain + if diva_threat { 0.45 } else { 0.0 }).clamp(0.0, 1.0);
+            } else if power == Power::Command {
+                out[81] = if diva_threat {
+                    1.0
+                } else if cur_pts == 0 {
+                    0.65
+                } else {
+                    0.25
+                };
+            } else if power == Power::Philosophy {
+                let (ray, _) = sightline_ray(&state.board, pc, pt.patron_edge);
+                let ray_mask = ray.as_slice().iter().fold(0u16, |acc, &c| {
+                    acc | state
+                        .board
+                        .get(&c)
+                        .map_or(0u16, |p| state.card(p.card_id).power_mask())
+                });
+                let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+                let upgrade = state.hand.iter().any(|&cid| {
+                    let hm = state.card(cid).power_mask();
+                    (hm & ray_mask) != 0 || (taste_mask != 0 && (hm & taste_mask) != 0)
+                });
+                out[82] = f32::from(upgrade);
+            }
+        }
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                auditor_spotlight, ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) if uw.rival_pawn.is_some() => {
+            if let Some(rp) = uw.rival_pawn {
+                let rc = rp.pos.coord;
+                let exp_c = state.explorer.pos.coord;
+                let fwd = neighbor_coord(rc, uw.rival_edge);
+                let steal_threat = !uw.rival_frozen_this_turn
+                    && !uw.rival_embargoed_this_turn
+                    && fwd != exp_c
+                    && state
+                        .board
+                        .get(&fwd)
+                        .is_some_and(|p| (state.card(p.card_id).power_mask() & ctx.pos_mask) != 0);
+                let catch_threat = *auditor_spotlight
+                    && !state.is_sanctuary_active()
+                    && is_on_sightline(&state.board, rc, uw.rival_edge, exp_c).is_some();
+                if power == Power::Charm {
+                    out[80] = if steal_threat || catch_threat {
+                        1.0
+                    } else if !state.turn_moved && *auditor_spotlight {
+                        0.45
+                    } else {
+                        0.15
+                    };
+                } else if power == Power::Command {
+                    out[81] = if steal_threat || catch_threat { 1.0 } else { 0.40 };
+                }
             }
         }
         _ => {}

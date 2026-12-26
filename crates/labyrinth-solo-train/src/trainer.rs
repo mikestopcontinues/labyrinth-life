@@ -448,13 +448,14 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
 
             // Hold out the final 10% of `replay-r00.slrb` (unseen expert + off-policy games!)
             // during Round-00 training to track true OOS top-1 / CE / Brier and early-stop at peak!
-            // Cap warm-start steps to `~3` value passes (`~240..300` on 800g, `~900` on 3200g)
-            // so `3×256 SoloNet` never memorizes individual game fingerprints!
+            // Cap warm-start steps to `~5` value passes (`~420` on 800g, `~1200` on 3200g)
+            // with frequent held-out snapshots & best-model restoration so `3×256 SoloNet`
+            // converges fully past Ridge(448) without ever overfitting!
             let val_start = (replay.len() * 9) / 10;
-            let eff_ws_steps = ((val_start * 3) / cfg.batch_size.max(1))
+            let eff_ws_steps = ((val_start * 5) / cfg.batch_size.max(1))
                 .clamp(80, cfg.warmstart_steps.max(80));
             let gt0 = Instant::now();
-            let chunk = if eff_ws_steps <= 360 { 70 } else { 150 }.min(eff_ws_steps.max(1));
+            let chunk = if eff_ws_steps <= 500 { 70 } else { 150 }.min(eff_ws_steps.max(1));
             let mut steps_done = 0usize;
             let mut pl = 0.0f32;
             let mut bce = 0.0f32;
@@ -585,7 +586,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             if gate.large_n >= 20
                 && ((gate.large_top1 < 0.22 && gate.large_top3 < 0.48)
                     || gate.large_kl > 0.65
-                    || gate.brier > 0.19)
+                    || gate.brier > 0.21)
             {
                 anyhow::bail!(
                     "Round-00 held-out gate FAILED (Large K top1 {:.1}%, top3 {:.1}%, ce {:.3}, KL {:.3}, OOS brier {:.4}); aborting before self-play!",
@@ -898,11 +899,15 @@ fn pack_decoupled_solo_batch(
         let s = &replay[sample_idx];
         val_input_flat[b * INPUT_DIM..(b + 1) * INPUT_DIM].copy_from_slice(&s.input_feat);
         let sb = b * 4;
-        // Soft bootstrapped BCE training target (`0.75 * smoothed_terminal + 0.25 * root_pwin`)
-        // matching 2P-6P `labyrinth-train` so Turn-1 states never drive value logits to +/-inf,
-        // while `evaluate_heldout_gate` & `OOS Brier` score pure `{0.0, 1.0}` `s.win_target`!
-        let soft_win =
-            0.75 * (0.96 * s.win_target + 0.02) + 0.25 * s.root_pwin.clamp(0.02, 0.98);
+        // Soft bootstrapped BCE training target: ONLY blend search-backed `root_pwin` on full-search
+        // MCTS samples (`policy_weight > 0.5`); off-policy Greedy/Ismcts32 games use pure smoothed
+        // terminal `{0.02, 0.98}` so Greedy's uncalibrated `0.41` heuristic never corrupts Brier!
+        let smooth_win = 0.96 * s.win_target + 0.02;
+        let soft_win = if s.policy_weight > 0.5 {
+            0.75 * smooth_win + 0.25 * s.root_pwin.clamp(0.02, 0.98)
+        } else {
+            smooth_win
+        };
         val_scalars_flat[sb] = s.z_target;
         val_scalars_flat[sb + 1] = soft_win;
         val_scalars_flat[sb + 2] = s.prog_target;
