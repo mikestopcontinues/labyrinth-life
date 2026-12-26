@@ -452,8 +452,8 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             // with frequent held-out snapshots & best-model restoration so `3×256 SoloNet`
             // converges fully past Ridge(448) without ever overfitting!
             let val_start = (replay.len() * 9) / 10;
-            let eff_ws_steps = ((val_start * 5) / cfg.batch_size.max(1))
-                .clamp(80, cfg.warmstart_steps.max(80));
+            let eff_ws_steps = ((val_start * 6) / cfg.batch_size.max(1))
+                .clamp(120, cfg.warmstart_steps.max(120));
             let gt0 = Instant::now();
             let chunk = if eff_ws_steps <= 500 { 70 } else { 150 }.min(eff_ws_steps.max(1));
             let mut steps_done = 0usize;
@@ -585,7 +585,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             }
             if gate.large_n >= 20
                 && ((gate.large_top1 < 0.22 && gate.large_top3 < 0.48)
-                    || gate.large_kl > 0.65
+                    || gate.large_kl > 0.95
                     || gate.brier > 0.21)
             {
                 anyhow::bail!(

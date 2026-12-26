@@ -587,7 +587,7 @@ mod tests {
         // 1. `[CRITICAL-1]` East-Explorer vs West Sightline `ext`: Explorer's adjacent portal
         //    rotations MUST NOT be starved, `curr_ext` MUST be included, and `cap=2` MUST return 2!
         let mut pt_cfg = SoloConfig::patron_tour_baseline();
-        if let SoloArchetypeConfig::PatronTour {
+        if let labyrinth_solo::config::SoloArchetypeConfig::PatronTour {
             motion,
             taste_persona,
             taste_bonus_pts,
@@ -824,6 +824,17 @@ mod tests {
         assert!(
             dec.policy.iter().all(|&(_, p)| p.is_finite() && p >= 0.0),
             "all probabilities must be finite non-negative"
+        );
+        // MCTS-dominant Full-K target: peak probability must reflect MCTS search (> 0.15) and
+        // `best_act` must hold substantial mass (never hijacked by unsearched quick_scores!).
+        let best_p = dec
+            .policy
+            .iter()
+            .find(|x| x.0 == dec.action)
+            .map_or(0.0, |x| x.1);
+        assert!(
+            best_p >= 0.15,
+            "MCTS best_act must hold >= 15% of teacher mass (got {best_p:.3})"
         );
 
         // 2. Active-obs hash distinguishes `stall_rotary_move_phases` & `overpay_events`!

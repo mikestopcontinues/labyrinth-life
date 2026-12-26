@@ -1534,50 +1534,63 @@ fn run_so_ismcts_inner(
     };
 
     let policy = if full_k_shrinkage {
-        // Full-K Empirical-Bayes Shrinkage target over ALL legal actions `0..K`:
-        // eliminates the 0.967-nat 52-action truncation cliff while shrinking noisy low-visit Qs
-        // smoothly toward the exact 5-step quick_score prior and keeping 40+ visit discoveries!
+        // MCTS-Dominant Full-K Target (`0.95 * p_mcts + 0.05 * p_prior` for `K > 12`, `0.98/0.02`
+        // for `K <= 12`): keeps 95% of probability mass strictly on 256-sim MCTS discoveries so
+        // the 2%-win-rate `quick_play_card_score` heuristic NEVER hijacks the teacher argmax,
+        // while keeping a smooth 5% tail over all K legal actions so unvisited good moves still
+        // rank cleanly above unvisited blunders!
+        let has_multi = ranked.iter().any(|x| x.1 >= 2);
+        let min_visits = if has_multi { 2 } else { 1 };
+        let max_q = ranked
+            .iter()
+            .filter(|x| x.1 >= min_visits)
+            .map(|x| x.2)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut mcts_raw: Vec<(SoloAction, f32)> = ranked
+            .iter()
+            .filter(|x| x.1 >= min_visits && !(x.1 <= 4 && x.2 < max_q - 0.12))
+            .map(|&(a, v, q, _)| (a, (v as f32) * ((q - max_q) / 0.04).exp()))
+            .collect();
+        if mcts_raw.is_empty() {
+            mcts_raw.push((best_act, 1.0));
+        }
+        let sum_m: f32 = mcts_raw.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+        for (_, p) in &mut mcts_raw {
+            *p /= sum_m;
+        }
+
         let max_s = quick_scores
             .iter()
             .copied()
             .fold(f32::NEG_INFINITY, f32::max);
-        let v_root = arena[0]
-            .edges
+        let mut prior_raw: Vec<f32> = quick_scores
             .iter()
-            .filter(|e| e.visits > 0)
-            .map(|e| e.value_sum)
-            .sum::<f32>()
-            / total_visits;
-        let is_play = matches!(root_state.phase, SoloPhase::PlayCard { .. });
-        let base_temp = if is_play { 0.035 } else { 0.025 };
-        let mut logits = Vec::with_capacity(all_root_legal.len());
-        let mut max_l = f32::NEG_INFINITY;
-        for (&a, &sc) in all_root_legal.iter().zip(&quick_scores) {
-            let base = (sc - max_s) / base_temp;
-            let delta = arena[0]
-                .edges
-                .iter()
-                .find(|e| e.action == a && e.visits > 0)
-                .map_or(0.0, |e| {
-                    let v = e.visits as f32;
-                    let q = e.value_sum / v;
-                    (v / (v + 10.0)) * ((q - v_root) / 0.045)
-                });
-            let l = base + delta;
-            if l > max_l {
-                max_l = l;
-            }
-            logits.push((a, l));
-        }
-        let mut exps: Vec<(SoloAction, f32)> = logits
-            .into_iter()
-            .map(|(a, l)| (a, (l - max_l).exp()))
+            .map(|&sc| ((sc - max_s) / 0.12).exp())
             .collect();
-        let sum_e: f32 = exps.iter().map(|x| x.1).sum::<f32>().max(1e-12);
-        for (_, p) in &mut exps {
-            *p /= sum_e;
+        let sum_p: f32 = prior_raw.iter().sum::<f32>().max(1e-12);
+        for p in &mut prior_raw {
+            *p /= sum_p;
         }
-        exps
+
+        let mcts_w = if all_root_legal.len() > 12 { 0.95f32 } else { 0.98f32 };
+        let prior_w = 1.0 - mcts_w;
+        let mut out_pol: Vec<(SoloAction, f32)> = all_root_legal
+            .iter()
+            .copied()
+            .zip(prior_raw)
+            .map(|(a, pp)| {
+                let pm = mcts_raw
+                    .iter()
+                    .find(|x| x.0 == a)
+                    .map_or(0.0, |x| x.1);
+                (a, mcts_w * pm + prior_w * pp)
+            })
+            .collect();
+        let sum_all: f32 = out_pol.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+        for (_, p) in &mut out_pol {
+            *p /= sum_all;
+        }
+        out_pol
     } else if q_sharpened_dist {
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };

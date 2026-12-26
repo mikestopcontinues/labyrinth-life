@@ -914,12 +914,17 @@ fn play_selfplay_game(
             break;
         }
         let is_full = ((rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
+        let is_play_card = matches!(state.phase, SoloPhase::PlayCard { .. });
         let sims = if is_full {
             if round >= 6 {
                 sp_cfg.full_sims.max(160)
             } else {
                 sp_cfg.full_sims
             }
+        } else if is_play_card {
+            // Guarantee `top_k = 8` (`>= 2` visits/action in Phase 0) on large-K PlayCard moves
+            // even during fast turns so self-play never misses the winning placement!
+            sp_cfg.fast_sims.max(64)
         } else {
             sp_cfg.fast_sims
         };
@@ -927,12 +932,12 @@ fn play_selfplay_game(
         let top_k = if is_full { 16 } else { 8 };
         let noise_scale = if is_full {
             if state.turn <= sp_cfg.temp_drop_turn {
-                0.50
+                0.30
             } else {
-                0.25
+                0.15
             }
         } else if state.turn <= sp_cfg.temp_drop_turn {
-            0.15
+            0.10
         } else {
             0.0
         };
