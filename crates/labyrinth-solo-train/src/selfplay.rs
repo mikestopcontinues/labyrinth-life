@@ -28,8 +28,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const SOLO_V6_ARCHETYPE_COUNT: usize = 4;
-pub const SOLO_V6_ARCHETYPE_NAMES: [&str; SOLO_V6_ARCHETYPE_COUNT] = [
+pub const SOLO_V7_ARCHETYPE_COUNT: usize = 4;
+pub const SOLO_V7_ARCHETYPE_NAMES: [&str; SOLO_V7_ARCHETYPE_COUNT] = [
     "shadow-hunt",
     "usurpers-wake",
     "patron-tour",
@@ -90,17 +90,17 @@ pub struct SoloSelfPlayBatch {
     pub samples: Vec<SoloTrainingSample>,
     pub full_policy_samples: usize,
     pub avg_turns: f32,
-    pub win_rates_by_arch: [f32; SOLO_V6_ARCHETYPE_COUNT],
+    pub win_rates_by_arch: [f32; SOLO_V7_ARCHETYPE_COUNT],
 }
 
-/// Canonical 4-mode `solo-v6` verbatim-pawn Rung-2 Champions evaluated after every Metal GPU round.
-pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
-    let mut out = Vec::with_capacity(SOLO_V6_ARCHETYPE_COUNT);
+/// Canonical 4-mode `solo-v7` crowned Wave-5/5.5 Champions evaluated after every Metal GPU round.
+pub fn solo_v7_eval_configs() -> Vec<(u8, SoloConfig)> {
+    let mut out = Vec::with_capacity(SOLO_V7_ARCHETYPE_COUNT);
 
-    // 0: Shadow Hunt (Unified Zero-Burn Open-3 Gaze & Dare, no Bounty, t=12, d28, 3 Torches)
+    // 0: Shadow Hunt Crowned R2 Champion (`S5` Bank-Time Stalker Stun + 1-Visit Instant Open Goals + Gaze Dare, t11-d30-l3)
     let mut sh = SoloConfig::shadow_hunt_baseline();
-    sh.label = "v6-shadow/r2-open3-noburn-t12-d28-l3".into();
-    sh.common.clock = ClockCoupling::DeckAsClock { deck_size: 28 };
+    sh.label = "v7-shadow/r2-s5-1entry-t11-d30-l3".into();
+    sh.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
     sh.common.restless_labyrinth = true;
     if let SoloArchetypeConfig::ShadowHunt {
         hunter_count,
@@ -116,32 +116,35 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         dare_bonus,
         open_goal_count,
         stalker_bounty,
-        ..
+        gaze_dare,
+        stalker_stun_on_match,
     } = &mut sh.archetype
     {
         *hunter_count = 1;
-        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+        *hunter_motion = HunterMotion::AlwaysOneHexToward;
         *hunger_ambush = false;
         *strike_severity = StrikeSeverity::OneTorchOnly;
         *torches = 3;
-        *target_points = 12;
-        *goal_entries_to_bank = 2;
+        *target_points = 11;
+        *goal_entries_to_bank = 1;
         *strike_relocation = HunterRelocation::StayPutStun1;
-        *stalker_signature = true;
+        *stalker_signature = false;
         *predator_mode = ShadowPredatorMode::TheGaze;
-        *dare_bonus = true;
+        *dare_bonus = false;
         *open_goal_count = 3;
         *stalker_bounty = StalkerBountyMode::None;
+        *gaze_dare = true;
+        *stalker_stun_on_match = true;
     }
     out.push((0, sh));
 
-    // 1: Auditor's Spotlight (Zero-BFS ClockworkAdvance Wake Collapse, t=11 vs 6, d28)
+    // 1: Auditor's Spotlight Crowned R3 Champion (`R4` Moat-Pause + Restless Burn-2 + Obsession, t12 vs r4, d30)
     let mut uw = SoloConfig::usurpers_wake_baseline();
-    uw.label = "v6-rival/wake-r2-cw-t11-r6-d28".into();
+    uw.label = "v7-rival/r3-r4-moatpause-burn2-t12-r4-d30".into();
     uw.common.charm_command = CharmCommandTreatment::VerbatimPawn;
     uw.common.erosion = ErosionRule::WakeCollapse;
     uw.common.restless_labyrinth = true;
-    uw.common.clock = ClockCoupling::DeckAsClock { deck_size: 28 };
+    uw.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
     if let SoloArchetypeConfig::UsurpersWake {
         market_width,
         claim_cap_per_turn,
@@ -152,6 +155,7 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         auditor_spotlight,
         win_race_target,
         rival_race_target,
+        restless_burn_cards,
         ..
     } = &mut uw.archetype
     {
@@ -160,16 +164,17 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         *obsession = UsurperObsession::FixedRedirectDenyStun;
         *coup = UsurperCoupRule::None;
         *rival_starting_claims = 0;
-        *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+        *rival_board_mode = RivalBoardMode::ClockworkAdvanceGapPause;
         *auditor_spotlight = true;
-        *win_race_target = Some(11);
-        *rival_race_target = Some(6);
+        *win_race_target = Some(12);
+        *rival_race_target = Some(4);
+        *restless_burn_cards = 2;
     }
     out.push((1, uw));
 
-    // 2: The Grand Tour (WanderingCelebrity + Strong Taste +2 + Burn-2, t=15, d30)
+    // 2: The Grand Tour Crowned R2 Champion (`Panorama + Wandering Diva Selfie + Taste +1`, t14-d30)
     let mut pt = SoloConfig::patron_tour_baseline();
-    pt.label = "v6-patron/r2-wander-taste2-t15-d30".into();
+    pt.label = "v7-patron/r2-panorama-diva-taste1-t14-d30".into();
     pt.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
     pt.common.restless_labyrinth = true;
     pt.common.erosion = ErosionRule::None;
@@ -181,23 +186,25 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         taste_persona,
         taste_bonus_pts,
         restless_burn_cards,
+        diva_selfie,
         ..
     } = &mut pt.archetype
     {
         *open_commissions = 3;
-        *target_points = 15;
+        *target_points = 14;
         *motion = PatronMotion::WanderingCelebrity;
-        *scoring = PatronScoring::StrictSightline;
+        *scoring = PatronScoring::DistanceScaled { cap: 3 };
         *taste_persona = true;
-        *taste_bonus_pts = 2;
+        *taste_bonus_pts = 1;
         *restless_burn_cards = 2;
+        *diva_selfie = true;
     }
     out.push((2, pt));
 
-    // 3: Harmonic Orbit (`nogap + Mentor`, q=4, 2 Lives, d28)
+    // 3: Twin Sightline Crowned R2 Champion (`O5` Bank-Time Muse + Zero-Death Goal-Swap + `5/3` + Burn-2, d30)
     let mut oy = SoloConfig::other_you_baseline();
-    oy.label = "v6-orbit/r3-nogap-mentor-d28-l2".into();
-    oy.common.clock = ClockCoupling::DeckAsClock { deck_size: 28 };
+    oy.label = "v7-orbit/r2-o5-muse-zerodeath-53-burn2-d30".into();
+    oy.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
     oy.common.restless_labyrinth = true;
     if let SoloArchetypeConfig::TheOtherYou {
         tether_radius,
@@ -212,7 +219,8 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         follow_steps,
         mentor_persona,
         spent_reunion,
-        ..
+        zero_death_burn_cards,
+        muse_on_bank,
     } = &mut oy.archetype
     {
         *tether_radius = None;
@@ -220,24 +228,26 @@ pub fn solo_v6_eval_configs() -> Vec<(u8, SoloConfig)> {
         *cadence = DualCadence::Both5;
         *goal_entries_to_bank = 2;
         *goal_quota_each = 4;
-        *lives = 2;
+        *lives = 4;
         *choose_lead = true;
-        *synergy = OtherYouSynergy::HarmonicOrbit;
-        *collision_rule = TwinCollisionRule::LoseLife;
-        *follow_steps = 5;
-        *mentor_persona = true;
+        *synergy = OtherYouSynergy::TwinSightline;
+        *collision_rule = TwinCollisionRule::SwapGoals;
+        *follow_steps = 3;
+        *mentor_persona = false;
         *spent_reunion = false;
+        *zero_death_burn_cards = 2;
+        *muse_on_bank = true;
     }
     out.push((3, oy));
 
     out
 }
 
-/// Strictly stratified 4-mode `solo-v6` verbatim-pawn specialist sampler (`arch_idx = game_idx % 4`,
-/// 25%/mode covering ALL 4 converged Wave-3.5 champions, 3-rung ladders, co-finalists, off-board
-/// control, 25% light deck jitter, and 16% `FiLM` counterfactual ablation calibration!).
-pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) {
-    let arch_idx = (game_idx % SOLO_V6_ARCHETYPE_COUNT) as u8;
+/// Strictly stratified 4-mode `solo-v7` Wave-5/5.5 champion sampler (`arch_idx = game_idx % 4`,
+/// 25%/mode covering ALL 4 crowned Wave-5/5.5 champions, complete 3-rung ladders, co-finalists,
+/// 20% light deck jitter, and 16% Wave-5/5.5 `FiLM` counterfactual ablation calibration!).
+pub fn sample_solo_v7_config(round: usize, game_idx: usize) -> (u8, SoloConfig) {
+    let arch_idx = (game_idx % SOLO_V7_ARCHETYPE_COUNT) as u8;
     let mut rng = SplitMix64::new(
         0xD1B5_4A32_D192_ED03u64
             .wrapping_add((round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -246,25 +256,21 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
     let pick = rng.gen_range_usize(100);
     let mut cfg = match arch_idx {
         0 => {
-            // Shadow Hunt: 65% Unified Zero-Burn Open-3 ladder, 20% Open-2 co-variant, 15% W2 1-goal ctrl
+            // Shadow Hunt: 65% S5 1-Visit 3-rung ladder (`t11-d30` R2 / `t12-d30` R3 / `t10-d30` / `r1 t9-l4`),
+            // 20% S5 2-Visit co-finalist (`t11-d30`), 15% Persona-free 1-Visit (`t9-d30`)
             let mut c = SoloConfig::shadow_hunt_baseline();
             c.common.restless_labyrinth = true;
-            let (open_n, target, deck, torches, sev, bounty) = if pick < 65 {
+            let (entries, target, deck, torches, s5_stun) = if pick < 65 {
                 match pick % 4 {
-                    0 => (3, 12, 28, 3, StrikeSeverity::OneTorchOnly, StalkerBountyMode::None),
-                    1 => (3, 11, 28, 3, StrikeSeverity::OneTorchOnly, StalkerBountyMode::None),
-                    2 => (3, 11, 30, 4, StrikeSeverity::OneTorchOnly, StalkerBountyMode::None),
-                    _ => (3, 12, 26, 2, StrikeSeverity::OneTorchOnly, StalkerBountyMode::None),
+                    0 => (1, 11, 30, 3, true),
+                    1 => (1, 12, 30, 3, true),
+                    2 => (1, 10, 30, 3, true),
+                    _ => (1, 9, 30, 4, false),
                 }
             } else if pick < 85 {
-                let b = if pick < 75 {
-                    StalkerBountyMode::None
-                } else {
-                    StalkerBountyMode::DareOnly
-                };
-                (2, 12, 28, 3, StrikeSeverity::OneTorchOnly, b)
+                (2, 11, 30, 3, true)
             } else {
-                (1, 9, 28, 3, StrikeSeverity::OneTorchBurn2Cards, StalkerBountyMode::None)
+                (1, 9, 30, 3, false)
             };
             c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
             if let SoloArchetypeConfig::ShadowHunt {
@@ -281,155 +287,135 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 dare_bonus,
                 open_goal_count,
                 stalker_bounty,
-                ..
+                gaze_dare,
+                stalker_stun_on_match,
             } = &mut c.archetype
             {
                 *hunter_count = 1;
-                *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+                *hunter_motion = HunterMotion::AlwaysOneHexToward;
                 *hunger_ambush = false;
-                *strike_severity = sev;
+                *strike_severity = StrikeSeverity::OneTorchOnly;
                 *t = torches;
                 *target_points = target;
-                *goal_entries_to_bank = 2;
+                *goal_entries_to_bank = entries;
                 *strike_relocation = HunterRelocation::StayPutStun1;
-                *stalker_signature = true;
+                *stalker_signature = false;
                 *predator_mode = ShadowPredatorMode::TheGaze;
-                *dare_bonus = true;
-                *open_goal_count = open_n;
-                *stalker_bounty = bounty;
+                *dare_bonus = false;
+                *open_goal_count = 3;
+                *stalker_bounty = StalkerBountyMode::None;
+                *gaze_dare = true;
+                *stalker_stun_on_match = s5_stun;
             }
             c
         }
         1 => {
-            // Auditor's Spotlight & Wake: 45% Zero-BFS Wake, 40% Zero-BFS Intact, 15% W2 Off-Board ctrl
+            // Auditor's Spotlight: 75% R4 Moat-Pause + Burn-2 (`r4`, `r5`, `r3`), 25% R1 Cozy Intact (`r6`)
             let mut c = SoloConfig::usurpers_wake_baseline();
-            if pick < 85 {
-                let is_wake = pick < 45;
-                let (win_t, riv_t, deck) = if is_wake {
-                    match pick % 3 {
-                        0 => (11, 6, 28),
-                        1 => (11, 5, 28),
-                        _ => (12, 6, 28),
-                    }
-                } else {
-                    match pick % 3 {
-                        0 => (12, 6, 28),
-                        1 => (11, 6, 30),
-                        _ => (12, 5, 28),
-                    }
-                };
-                c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
-                c.common.erosion = if is_wake {
-                    ErosionRule::WakeCollapse
-                } else {
-                    ErosionRule::None
-                };
-                c.common.restless_labyrinth = true;
-                c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
-                if let SoloArchetypeConfig::UsurpersWake {
-                    market_width,
-                    claim_cap_per_turn,
-                    obsession,
-                    coup,
-                    rival_starting_claims,
-                    rival_board_mode,
-                    auditor_spotlight,
-                    win_race_target,
-                    rival_race_target,
-                    ..
-                } = &mut c.archetype
-                {
-                    *market_width = 3;
-                    *claim_cap_per_turn = Some(1);
-                    *obsession = UsurperObsession::FixedRedirectDenyStun;
-                    *coup = UsurperCoupRule::None;
-                    *rival_starting_claims = 0;
-                    *rival_board_mode = RivalBoardMode::ClockworkAdvance;
-                    *auditor_spotlight = true;
-                    *win_race_target = Some(win_t);
-                    *rival_race_target = Some(riv_t);
+            let (is_wake, win_t, riv_t, deck) = if pick < 75 {
+                match pick % 3 {
+                    0 => (true, 12, 4, 30),
+                    1 => (true, 12, 5, 30),
+                    _ => (true, 11, 3, 28),
                 }
             } else {
-                let r_start = if pick < 93 { 4 } else { 2 };
-                if let SoloArchetypeConfig::UsurpersWake {
-                    obsession,
-                    coup,
-                    rival_starting_claims,
-                    ..
-                } = &mut c.archetype
-                {
-                    *obsession = UsurperObsession::FixedRedirectDenyStun;
-                    *coup = UsurperCoupRule::SimpleCoup {
-                        target: 10,
-                        margin: 6,
-                    };
-                    *rival_starting_claims = r_start;
-                }
+                (false, 11, 6, 32)
+            };
+            c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+            c.common.erosion = if is_wake {
+                ErosionRule::WakeCollapse
+            } else {
+                ErosionRule::None
+            };
+            c.common.restless_labyrinth = true;
+            c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+            if let SoloArchetypeConfig::UsurpersWake {
+                market_width,
+                claim_cap_per_turn,
+                obsession,
+                coup,
+                rival_starting_claims,
+                rival_board_mode,
+                auditor_spotlight,
+                win_race_target,
+                rival_race_target,
+                restless_burn_cards,
+                ..
+            } = &mut c.archetype
+            {
+                *market_width = 3;
+                *claim_cap_per_turn = Some(1);
+                *obsession = UsurperObsession::FixedRedirectDenyStun;
+                *coup = UsurperCoupRule::None;
+                *rival_starting_claims = 0;
+                *rival_board_mode = RivalBoardMode::ClockworkAdvanceGapPause;
+                *auditor_spotlight = true;
+                *win_race_target = Some(win_t);
+                *rival_race_target = Some(riv_t);
+                *restless_burn_cards = 2;
             }
             c
         }
         2 => {
-            // The Grand Tour (PatronTour): 60% WanderingCelebrity 3-rung ladder, 30% Sweep60, 10% DualLens
+            // The Grand Tour: 65% Progressive Panorama+Diva+Taste+1 (`t14` R2 / `t15` R3),
+            // 20% Zero-Taste Diva (`t13` / `t14`), 15% R1 Peaceful Panorama (`t13-d32`)
             let mut c = SoloConfig::patron_tour_baseline();
             c.common.restless_labyrinth = true;
             c.common.erosion = ErosionRule::None;
-            let (motion, scoring, target, deck, taste, bonus) = if pick < 60 {
-                match pick % 4 {
-                    0 => (PatronMotion::WanderingCelebrity, PatronScoring::StrictSightline, 15, 30, true, 2),
-                    1 => (PatronMotion::WanderingCelebrity, PatronScoring::StrictSightline, 13, 32, true, 2),
-                    2 => (PatronMotion::WanderingCelebrity, PatronScoring::StrictSightline, 17, 30, true, 2),
-                    _ => (PatronMotion::WanderingCelebrity, PatronScoring::StrictSightline, 14, 30, true, 1),
+            let (target, deck, diva, taste) = if pick < 65 {
+                if pick.is_multiple_of(2) {
+                    (14, 30, true, true)
+                } else {
+                    (15, 30, true, true)
                 }
-            } else if pick < 90 {
-                match pick % 2 {
-                    0 => (PatronMotion::Rotate60Cw, PatronScoring::StrictSightline, 12, 34, true, 1),
-                    _ => (PatronMotion::Rotate60Cw, PatronScoring::StrictSightline, 13, 34, true, 2),
+            } else if pick < 85 {
+                if pick.is_multiple_of(2) {
+                    (13, 30, true, false)
+                } else {
+                    (14, 30, true, false)
                 }
             } else {
-                (PatronMotion::Rotate60Cw, PatronScoring::DualLens, 13, 34, false, 1)
+                (13, 32, false, false)
             };
             c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
             if let SoloArchetypeConfig::PatronTour {
                 open_commissions,
                 target_points,
-                motion: m,
-                scoring: sc,
+                motion,
+                scoring,
                 taste_persona,
                 taste_bonus_pts,
                 restless_burn_cards,
+                diva_selfie,
                 ..
             } = &mut c.archetype
             {
                 *open_commissions = 3;
                 *target_points = target;
-                *m = motion;
-                *sc = scoring;
+                *motion = PatronMotion::WanderingCelebrity;
+                *scoring = PatronScoring::DistanceScaled { cap: 3 };
                 *taste_persona = taste;
-                *taste_bonus_pts = bonus;
+                *taste_bonus_pts = 1;
                 *restless_burn_cards = 2;
+                *diva_selfie = diva;
             }
             c
         }
         _ => {
-            // Harmonic Orbit: 45% nogap-mentor ladder, 30% nogap-lead5-shadow3, 10% gap1-lead5-shadow3, 15% W2 gap1
+            // Twin Sightline: 65% Crowned O5 Muse + Zero-Death Goal-Swap `5/3` Burn-2 (`d30` R2 / `d29` R3 / `d31`),
+            // 20% R1 Cozy Zero-Death (`d34`, Burn-1, no Muse), 15% Co-Finalist 3-Lives + O5 Muse (`d32-l3`)
             let mut c = SoloConfig::other_you_baseline();
             c.common.restless_labyrinth = true;
-            let (deck, lives, sync_gap, follow, mentor) = if pick < 45 {
+            let (coll, burn, lives, deck, muse) = if pick < 65 {
                 match pick % 3 {
-                    0 => (28, 2, None, 5, true),
-                    1 => (30, 3, None, 5, true),
-                    _ => (32, 4, None, 5, true),
-                }
-            } else if pick < 75 {
-                match pick % 2 {
-                    0 => (30, 2, None, 3, false),
-                    _ => (32, 3, None, 3, false),
+                    0 => (TwinCollisionRule::SwapGoals, 2, 4, 30, true),
+                    1 => (TwinCollisionRule::SwapGoals, 2, 4, 29, true),
+                    _ => (TwinCollisionRule::SwapGoals, 2, 4, 31, true),
                 }
             } else if pick < 85 {
-                (32, 3, Some(1), 3, false)
+                (TwinCollisionRule::SwapGoals, 1, 4, 34, false)
             } else {
-                let (d, l) = if pick < 93 { (30, 2) } else { (32, 3) };
-                (d, l, Some(1), 5, false)
+                (TwinCollisionRule::LoseLife, 0, 3, 32, true)
             };
             c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
             if let SoloArchetypeConfig::TheOtherYou {
@@ -445,88 +431,108 @@ pub fn sample_solo_v6_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 follow_steps,
                 mentor_persona,
                 spent_reunion,
-                ..
+                zero_death_burn_cards,
+                muse_on_bank,
             } = &mut c.archetype
             {
                 *tether_radius = None;
-                *max_sync_gap = sync_gap;
+                *max_sync_gap = None;
                 *cadence = DualCadence::Both5;
                 *goal_entries_to_bank = 2;
                 *goal_quota_each = 4;
                 *lv = lives;
                 *choose_lead = true;
-                *synergy = OtherYouSynergy::HarmonicOrbit;
-                *collision_rule = TwinCollisionRule::LoseLife;
-                *follow_steps = follow;
-                *mentor_persona = mentor;
+                *synergy = OtherYouSynergy::TwinSightline;
+                *collision_rule = coll;
+                *follow_steps = 3;
+                *mentor_persona = false;
                 *spent_reunion = false;
+                *zero_death_burn_cards = burn;
+                *muse_on_bank = muse;
             }
             c
         }
     };
 
-    // 25% light rule-parameter jitter for generalization across deck sizes
-    if rng.gen_range_usize(100) < 25 {
+    // 20% light deck-size jitter (`±1..2`) for smooth generalization across clock budgets
+    if rng.gen_range_usize(100) < 20 {
         let mut jittered = cfg.clone();
         if let ClockCoupling::DeckAsClock { ref mut deck_size } = jittered.common.clock {
-            let delta: i16 = if rng.gen_range_usize(2) == 0 { -2 } else { 2 };
-            *deck_size = (i16::from(*deck_size) + delta).clamp(22, 48) as u8;
+            let delta: i16 = match rng.gen_range_usize(4) {
+                0 => -2,
+                1 => -1,
+                2 => 1,
+                _ => 2,
+            };
+            *deck_size = (i16::from(*deck_size) + delta).clamp(24, 40) as u8;
         }
         if jittered.validate().is_ok() {
             cfg = jittered;
         }
     }
 
-    // 16% counterfactual ablation calibration so FiLM columns stay well-calibrated during paired
-    // CRN `#dead-cc` AND signature-mechanic neural ablations!
+    // 16% Wave-5/5.5 counterfactual ablation calibration so FiLM columns stay well-calibrated during
+    // paired CRN `#dead-cc` AND signature-mechanic neural ablations!
     let abl_roll = rng.gen_range_usize(100);
     if abl_roll < 16 {
         let mut ablated = cfg.clone();
         if abl_roll < 8 {
             ablated.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
         } else {
+            let alt_bit = abl_roll.is_multiple_of(2);
             match arch_idx {
                 0 => {
                     if let SoloArchetypeConfig::ShadowHunt {
-                        predator_mode,
-                        dare_bonus,
+                        stalker_stun_on_match,
+                        gaze_dare,
                         ..
                     } = &mut ablated.archetype
                     {
-                        *predator_mode = ShadowPredatorMode::Classic;
-                        *dare_bonus = false;
+                        if alt_bit && *stalker_stun_on_match {
+                            *stalker_stun_on_match = false;
+                        } else {
+                            *gaze_dare = false;
+                        }
                     }
                 }
                 1 => {
-                    if let SoloArchetypeConfig::UsurpersWake { obsession, .. } =
-                        &mut ablated.archetype
+                    if let SoloArchetypeConfig::UsurpersWake {
+                        rival_board_mode,
+                        obsession,
+                        ..
+                    } = &mut ablated.archetype
                     {
-                        *obsession = UsurperObsession::None;
+                        if alt_bit {
+                            *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+                        } else {
+                            *obsession = UsurperObsession::None;
+                        }
                     }
                 }
                 2 => {
                     if let SoloArchetypeConfig::PatronTour {
+                        diva_selfie,
                         taste_persona,
-                        taste_bonus_pts,
                         ..
                     } = &mut ablated.archetype
                     {
-                        *taste_persona = false;
-                        *taste_bonus_pts = 1;
+                        if alt_bit && *taste_persona {
+                            *taste_persona = false;
+                        } else {
+                            *diva_selfie = false;
+                        }
                     }
                 }
                 _ => {
                     if let SoloArchetypeConfig::TheOtherYou {
-                        mentor_persona,
-                        choose_lead,
+                        muse_on_bank,
                         synergy,
                         ..
                     } = &mut ablated.archetype
                     {
-                        if *mentor_persona {
-                            *mentor_persona = false;
+                        if alt_bit && *muse_on_bank {
+                            *muse_on_bank = false;
                         } else {
-                            *choose_lead = false;
                             *synergy = OtherYouSynergy::None;
                         }
                     }
@@ -705,18 +711,18 @@ pub fn run_warmstart_ismcts128_batch(games: usize, seed_base: u64) -> Result<Sol
 
 fn per_arch_win_rates(
     per_game: &[(u8, bool, bool, u32, Vec<SoloTrainingSample>)],
-) -> [f32; SOLO_V6_ARCHETYPE_COUNT] {
-    let mut g_cnt = [0u32; SOLO_V6_ARCHETYPE_COUNT];
-    let mut w_cnt = [0u32; SOLO_V6_ARCHETYPE_COUNT];
+) -> [f32; SOLO_V7_ARCHETYPE_COUNT] {
+    let mut g_cnt = [0u32; SOLO_V7_ARCHETYPE_COUNT];
+    let mut w_cnt = [0u32; SOLO_V7_ARCHETYPE_COUNT];
     for (ai, _, won, _, _) in per_game {
-        let i = (*ai as usize).min(SOLO_V6_ARCHETYPE_COUNT - 1);
+        let i = (*ai as usize).min(SOLO_V7_ARCHETYPE_COUNT - 1);
         g_cnt[i] += 1;
         if *won {
             w_cnt[i] += 1;
         }
     }
-    let mut out = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    for i in 0..SOLO_V6_ARCHETYPE_COUNT {
+    let mut out = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    for i in 0..SOLO_V7_ARCHETYPE_COUNT {
         if g_cnt[i] > 0 {
             out[i] = w_cnt[i] as f32 / g_cnt[i] as f32;
         }
@@ -729,7 +735,7 @@ fn play_off_policy_negative_game(
     seed_base: u64,
     cards: &Arc<[CardDef]>,
 ) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
-    let (arch_idx, cfg) = sample_solo_v6_config(1000, g);
+    let (arch_idx, cfg) = sample_solo_v7_config(1000, g);
     let seed = format!("solo-ws-neg-{seed_base}-g{g}");
     let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
         return (arch_idx, false, false, 0, Vec::new());
@@ -739,7 +745,7 @@ fn play_off_policy_negative_game(
             .wrapping_mul(0xBF58_476D_1CE4_E5B9)
             .wrapping_add(g as u64 * 257 + 73),
     );
-    let use_greedy = (g / SOLO_V6_ARCHETYPE_COUNT).is_multiple_of(2);
+    let use_greedy = (g / SOLO_V7_ARCHETYPE_COUNT).is_multiple_of(2);
     let agent = if use_greedy {
         SoloAgentConfig::for_tier(SoloAgentTier::Greedy)
     } else {
@@ -810,7 +816,7 @@ fn play_warmstart_game(
     cards: &Arc<[CardDef]>,
     agent: SoloAgentConfig,
 ) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
-    let (arch_idx, cfg) = sample_solo_v6_config(0, g);
+    let (arch_idx, cfg) = sample_solo_v7_config(0, g);
     let seed = format!("solo-ws-{seed_base}-g{g}");
     let Ok(mut state) = create_solo_game(&seed, cfg, cards.clone()) else {
         return (arch_idx, false, false, 0, Vec::new());
@@ -911,7 +917,7 @@ fn play_selfplay_game(
     sp_cfg: &SoloSelfPlayConfig,
     cards: &Arc<[CardDef]>,
 ) -> (u8, bool, bool, u32, Vec<SoloTrainingSample>) {
-    let (arch_idx, cfg) = sample_solo_v6_config(round, g);
+    let (arch_idx, cfg) = sample_solo_v7_config(round, g);
     let rule_cache = net.prepare_rule_cache(&encode_solo_rule_features(&cfg));
     let mut ws = SoloFastWorkspace::new();
     let seed = format!("solo-sp-r{round}-g{g}");
@@ -1031,8 +1037,8 @@ fn aggregate_batch(
 ) -> SoloSelfPlayBatch {
     let mut completed = 0usize;
     let mut turns_sum = 0u64;
-    let mut arch_games = [0u32; SOLO_V6_ARCHETYPE_COUNT];
-    let mut arch_wins = [0u32; SOLO_V6_ARCHETYPE_COUNT];
+    let mut arch_games = [0u32; SOLO_V7_ARCHETYPE_COUNT];
+    let mut arch_wins = [0u32; SOLO_V7_ARCHETYPE_COUNT];
     let mut samples = Vec::new();
     let mut full_policy_samples = 0usize;
 
@@ -1041,7 +1047,7 @@ fn aggregate_batch(
             completed += 1;
         }
         turns_sum += u64::from(turns);
-        let ai = (arch_idx as usize).min(SOLO_V6_ARCHETYPE_COUNT - 1);
+        let ai = (arch_idx as usize).min(SOLO_V7_ARCHETYPE_COUNT - 1);
         arch_games[ai] += 1;
         if won {
             arch_wins[ai] += 1;
@@ -1054,8 +1060,8 @@ fn aggregate_batch(
         samples.append(&mut g_samples);
     }
 
-    let mut win_rates_by_arch = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    for i in 0..SOLO_V6_ARCHETYPE_COUNT {
+    let mut win_rates_by_arch = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    for i in 0..SOLO_V7_ARCHETYPE_COUNT {
         if arch_games[i] > 0 {
             win_rates_by_arch[i] = arch_wins[i] as f32 / arch_games[i] as f32;
         }
@@ -1221,12 +1227,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stratified_sampler_and_slrb_roundtrip_work_across_all_4_solo_v6_archetypes() {
-        assert_eq!(solo_v6_eval_configs().len(), SOLO_V6_ARCHETYPE_COUNT);
-        assert_eq!(SOLO_V6_ARCHETYPE_NAMES.len(), SOLO_V6_ARCHETYPE_COUNT);
+    fn stratified_sampler_and_slrb_roundtrip_work_across_all_4_solo_v7_archetypes() {
+        assert_eq!(solo_v7_eval_configs().len(), SOLO_V7_ARCHETYPE_COUNT);
+        assert_eq!(SOLO_V7_ARCHETYPE_NAMES.len(), SOLO_V7_ARCHETYPE_COUNT);
         for g in 0..200 {
-            let (_, cfg) = sample_solo_v6_config(1, g);
-            cfg.validate().expect("sampled solo-v5 config valid");
+            let (_, cfg) = sample_solo_v7_config(1, g);
+            cfg.validate().expect("sampled solo-v7 config valid");
         }
         let net = SoloFastNet::deterministic_random(99);
         let cfg = SoloSelfPlayConfig {
@@ -1285,8 +1291,11 @@ mod tests {
         let (cfgs55, abls55) = crate::matrix::build_wave55_matrix();
         assert_eq!(cfgs55.len(), 7);
         assert_eq!(abls55.len(), 13);
+        let (cfgs5_fin, abls5_fin) = crate::matrix::build_wave5_final_matrix();
+        assert_eq!(cfgs5_fin.len(), 16);
+        assert_eq!(abls5_fin.len(), 21);
 
-        // Verify zero rule collisions within each screening matrix (wave2..wave55)
+        // Verify zero rule collisions within each screening matrix (wave2..wave5-final)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
@@ -1298,6 +1307,7 @@ mod tests {
             ("wave45", &cfgs45, &abls45),
             ("wave5", &cfgs5, &abls5),
             ("wave55", &cfgs55, &abls55),
+            ("wave5-final", &cfgs5_fin, &abls5_fin),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
@@ -1388,6 +1398,9 @@ mod tests {
             .chain(cfgs35_fin.iter())
             .chain(cfgs4.iter())
             .chain(cfgs45.iter())
+            .chain(cfgs5.iter())
+            .chain(cfgs55.iter())
+            .chain(cfgs5_fin.iter())
         {
             let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");

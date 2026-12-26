@@ -1,8 +1,8 @@
 use crate::nn_model::{SoloNet, SoloNetConfig};
 use crate::selfplay::{
     load_solo_replay_shards, run_solo_selfplay_batch, run_warmstart_ismcts128_batch,
-    save_solo_replay_shard, solo_v6_eval_configs, SoloSelfPlayConfig, SoloTrainingSample,
-    SOLO_V6_ARCHETYPE_COUNT, SOLO_V6_ARCHETYPE_NAMES,
+    save_solo_replay_shard, solo_v7_eval_configs, SoloSelfPlayConfig, SoloTrainingSample,
+    SOLO_V7_ARCHETYPE_COUNT, SOLO_V7_ARCHETYPE_NAMES,
 };
 use anyhow::Result;
 use burn::grad_clipping::GradientClippingConfig;
@@ -91,7 +91,7 @@ struct HeldoutGateStats {
     z_mse: f32,
     mean_pwin: f32,
     mean_win: f32,
-    brier_by_arch: [f32; SOLO_V6_ARCHETYPE_COUNT],
+    brier_by_arch: [f32; SOLO_V7_ARCHETYPE_COUNT],
 }
 
 fn evaluate_heldout_gate(
@@ -149,7 +149,7 @@ fn evaluate_heldout_gate(
                 z_err * z_err,
                 ev.val_pwin,
                 s.win_target,
-                (s.archetype_idx as usize).min(SOLO_V6_ARCHETYPE_COUNT - 1),
+                (s.archetype_idx as usize).min(SOLO_V7_ARCHETYPE_COUNT - 1),
             ))
         })
         .flatten()
@@ -168,8 +168,8 @@ fn evaluate_heldout_gate(
     let mut z_mse = 0.0f64;
     let mut pwin_sum = 0.0f64;
     let mut win_sum = 0.0f64;
-    let mut arch_brier = [0.0f64; SOLO_V6_ARCHETYPE_COUNT];
-    let mut arch_cnt = [0u32; SOLO_V6_ARCHETYPE_COUNT];
+    let mut arch_brier = [0.0f64; SOLO_V7_ARCHETYPE_COUNT];
+    let mut arch_cnt = [0u32; SOLO_V7_ARCHETYPE_COUNT];
 
     for (is_small, has_pol, top1, top3, ce, kl, br, zm, pw, wt, ai) in per_item {
         if has_pol {
@@ -200,8 +200,8 @@ fn evaluate_heldout_gate(
         arch_cnt[ai] += 1;
     }
 
-    let mut brier_by_arch = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    for i in 0..SOLO_V6_ARCHETYPE_COUNT {
+    let mut brier_by_arch = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    for i in 0..SOLO_V7_ARCHETYPE_COUNT {
         if arch_cnt[i] > 0 {
             brier_by_arch[i] = (arch_brier[i] / f64::from(arch_cnt[i])) as f32;
         }
@@ -244,9 +244,9 @@ struct SoloRoundMetrics {
     bce_loss: f32,
     z_mse: f32,
     aux_loss: f32,
-    oos_brier_by_arch: [f32; SOLO_V6_ARCHETYPE_COUNT],
-    eval_pol_win_by_arch: [f32; SOLO_V6_ARCHETYPE_COUNT],
-    eval_az_win_by_arch: [f32; SOLO_V6_ARCHETYPE_COUNT],
+    oos_brier_by_arch: [f32; SOLO_V7_ARCHETYPE_COUNT],
+    eval_pol_win_by_arch: [f32; SOLO_V7_ARCHETYPE_COUNT],
+    eval_az_win_by_arch: [f32; SOLO_V7_ARCHETYPE_COUNT],
     mean_az_win: f32,
     lr: f64,
     sp_sec: f32,
@@ -277,10 +277,10 @@ fn evaluate_four_archetypes(
     net: &SoloFastNet,
     eval_sims: usize,
     games_per_arch: u32,
-) -> Result<([f32; SOLO_V6_ARCHETYPE_COUNT], [f32; SOLO_V6_ARCHETYPE_COUNT])> {
+) -> Result<([f32; SOLO_V7_ARCHETYPE_COUNT], [f32; SOLO_V7_ARCHETYPE_COUNT])> {
     let (cards, _) = default_canonical_deck("solo-canonical-v1", DeckGenerationConfig::default())
         .map_err(|e| anyhow::anyhow!("deck error: {e}"))?;
-    let eval_cfgs = solo_v6_eval_configs();
+    let eval_cfgs = solo_v7_eval_configs();
     let jobs: Vec<(usize, usize, bool, u32)> = eval_cfgs
         .iter()
         .enumerate()
@@ -311,8 +311,8 @@ fn evaluate_four_archetypes(
         })
         .collect();
 
-    let mut pol_wins = [0u32; SOLO_V6_ARCHETYPE_COUNT];
-    let mut az_wins = [0u32; SOLO_V6_ARCHETYPE_COUNT];
+    let mut pol_wins = [0u32; SOLO_V7_ARCHETYPE_COUNT];
+    let mut az_wins = [0u32; SOLO_V7_ARCHETYPE_COUNT];
     for (ai, is_az, w) in outcomes {
         if is_az {
             az_wins[ai] += w;
@@ -321,9 +321,9 @@ fn evaluate_four_archetypes(
         }
     }
     let denom = games_per_arch.max(1) as f32;
-    let mut pol_w = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    let mut az_w = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    for i in 0..SOLO_V6_ARCHETYPE_COUNT {
+    let mut pol_w = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    let mut az_w = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    for i in 0..SOLO_V7_ARCHETYPE_COUNT {
         pol_w[i] = pol_wins[i] as f32 / denom;
         az_w[i] = az_wins[i] as f32 / denom;
     }
@@ -333,7 +333,7 @@ fn evaluate_four_archetypes(
 fn compute_oos_brier_by_arch(
     net: &SoloFastNet,
     samples: &[SoloTrainingSample],
-) -> [f32; SOLO_V6_ARCHETYPE_COUNT] {
+) -> [f32; SOLO_V7_ARCHETYPE_COUNT] {
     let stride = (samples.len() / 384).max(1);
     let probes: Vec<&SoloTrainingSample> = samples.iter().step_by(stride).take(384).collect();
     let pairs: Vec<(usize, f32)> = probes
@@ -344,17 +344,17 @@ fn compute_oos_brier_by_arch(
             let rc = net.prepare_rule_cache(&rf);
             let ev = net.evaluate_with_rule_cache_ws(&s.input_feat, &s.action_feats, &rc, ws);
             let err = ev.val_pwin - s.win_target;
-            ((s.archetype_idx as usize).min(SOLO_V6_ARCHETYPE_COUNT - 1), err * err)
+            ((s.archetype_idx as usize).min(SOLO_V7_ARCHETYPE_COUNT - 1), err * err)
         })
         .collect();
-    let mut sums = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    let mut cnts = [0u32; SOLO_V6_ARCHETYPE_COUNT];
+    let mut sums = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    let mut cnts = [0u32; SOLO_V7_ARCHETYPE_COUNT];
     for (ai, br) in pairs {
         sums[ai] += br;
         cnts[ai] += 1;
     }
-    let mut out = [0.0f32; SOLO_V6_ARCHETYPE_COUNT];
-    for i in 0..SOLO_V6_ARCHETYPE_COUNT {
+    let mut out = [0.0f32; SOLO_V7_ARCHETYPE_COUNT];
+    for i in 0..SOLO_V7_ARCHETYPE_COUNT {
         if cnts[i] > 0 {
             out[i] = sums[i] / cnts[i] as f32;
         }
@@ -539,8 +539,8 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             let (pol_w, az_w) =
                 evaluate_four_archetypes(&r0_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
             let eval_sec = et0.elapsed().as_secs_f32();
-            let mean_pol = pol_w.iter().sum::<f32>() / SOLO_V6_ARCHETYPE_COUNT as f32;
-            let mean_az = az_w.iter().sum::<f32>() / SOLO_V6_ARCHETYPE_COUNT as f32;
+            let mean_pol = pol_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32;
+            let mean_az = az_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32;
 
             tr_state.best_round = 0;
             tr_state.best_mean_win_rate = mean_az;
@@ -678,7 +678,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         let (pol_w, az_w) =
             evaluate_four_archetypes(&new_fast, cfg.eval_sims, cfg.eval_games_per_arch)?;
         let eval_sec = eval_t0.elapsed().as_secs_f32();
-        let mean_az = az_w.iter().sum::<f32>() / SOLO_V6_ARCHETYPE_COUNT as f32;
+        let mean_az = az_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32;
         let is_new_best = mean_az > tr_state.best_mean_win_rate;
         if is_new_best {
             tr_state.best_round = round;
@@ -724,7 +724,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             sp.completed,
             new_samples,
             sp.avg_turns,
-            (sp.win_rates_by_arch.iter().sum::<f32>() / SOLO_V6_ARCHETYPE_COUNT as f32) * 100.0,
+            (sp.win_rates_by_arch.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32) * 100.0,
             gpu_sec,
             pl,
             bce,
@@ -732,7 +732,7 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
             aux,
             lr,
             eval_sec,
-            (pol_w.iter().sum::<f32>() / SOLO_V6_ARCHETYPE_COUNT as f32) * 100.0,
+            (pol_w.iter().sum::<f32>() / SOLO_V7_ARCHETYPE_COUNT as f32) * 100.0,
             mean_az * 100.0,
             total_t0.elapsed().as_secs_f32(),
             tag
@@ -771,9 +771,9 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
     Ok(())
 }
 
-fn print_arch_line(prefix: &str, vals: &[f32; SOLO_V6_ARCHETYPE_COUNT]) {
+fn print_arch_line(prefix: &str, vals: &[f32; SOLO_V7_ARCHETYPE_COUNT]) {
     print!("{prefix}:");
-    for (i, name) in SOLO_V6_ARCHETYPE_NAMES.iter().enumerate() {
+    for (i, name) in SOLO_V7_ARCHETYPE_NAMES.iter().enumerate() {
         print!(" {name}={:.2}", vals[i]);
     }
     println!();
