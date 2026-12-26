@@ -1019,6 +1019,7 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 open_goal_count,
                 stalker_bounty,
                 gaze_dare,
+                stalker_stun_on_match,
                 ..
             },
             ArchetypeState::ShadowHunt(sh),
@@ -1091,8 +1092,9 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                     } else {
                         0
                     };
+                    let stun_prio = i16::from(*stalker_stun_on_match && will_bank && is_bounty_goal);
                     let key = (
-                        bounty_bonus,
+                        bounty_bonus + stun_prio,
                         u8::from(will_bank),
                         cur_hits,
                         u8::from(is_bounty_goal),
@@ -1154,6 +1156,18 @@ pub fn on_hex_entered(state: &mut SoloState, actor: SoloActor, coord: HexCoord) 
                 record_scored_telemetry(&mut state.telemetry, coord);
                 if will_bank {
                     if let Some(old_g) = sh.goals[best_idx].take() {
+                        // Wave-5 S5 (`stalker_stun_on_match`): banking an Open Goal sharing a power
+                        // with today's Stalker card stuns the Hunter for 1 turn (zero Loud lookup!).
+                        if *stalker_stun_on_match
+                            && sh
+                                .stalker_persona
+                                .is_some_and(|sp| shares_any_power(&state.cards, old_g, sp))
+                        {
+                            for h in &mut sh.hunters {
+                                h.stunned = true;
+                            }
+                            sh.bounties_scored += 1;
+                        }
                         sh.banked_goals.push(old_g);
                     }
                     sh.goal_hits[best_idx] = 0;
@@ -2097,20 +2111,24 @@ pub fn on_restless_violation(state: &mut SoloState) {
         }
         ArchetypeState::UsurpersWake(uw) => {
             uw.hazard_debt += 1;
-            let burn_clock = matches!(
-                state.config.archetype,
-                SoloArchetypeConfig::UsurpersWake {
-                    win_race_target: Some(_),
-                    ..
-                }
-            );
-            if burn_clock {
+            let burn_cards = if let SoloArchetypeConfig::UsurpersWake {
+                win_race_target: Some(_),
+                restless_burn_cards,
+                ..
+            } = state.config.archetype
+            {
+                restless_burn_cards.max(1)
+            } else {
+                0
+            };
+            for _ in 0..burn_cards {
                 if let Some(c) = draw_top(state) {
                     state.discard_pile.push(c);
                 } else {
                     state.phase = SoloPhase::GameOver {
                         outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
                     };
+                    break;
                 }
             }
         }
@@ -2240,6 +2258,7 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 synergy,
                 spent_reunion,
                 zero_death_burn_cards,
+                muse_on_bank,
                 ..
             },
             ArchetypeState::OtherYou(_),
@@ -2347,12 +2366,20 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 healed_this_turn = true;
             }
 
-            // 4. Resolve pending banks respecting `max_sync_gap` (fixes H3.1!).
+            // 4. Resolve Wave-1 pending banks respecting `max_sync_gap` (fixes H3.1!), recording
+            //    Wave-5 O5 (`muse_on_bank`) triggers without mutating sibling mid-loop!
             let mut want_draw_a = false;
             let mut want_draw_b = false;
             let mut banked_a_this_turn = false;
             let mut banked_b_this_turn = false;
+            let mut a_triggered_muse = false;
+            let mut b_triggered_muse = false;
             if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                let muse_card = if *muse_on_bank {
+                    oy.mentor_persona
+                } else {
+                    None
+                };
                 let mut progress = true;
                 while progress {
                     progress = false;
@@ -2366,9 +2393,15 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                                 && b_len < quota
                             {
                                 if let Some(ga) = oy.goal_a.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, ga, mp)) {
+                                        a_triggered_muse = true;
+                                    }
                                     oy.banked_a.push(ga);
                                 }
                                 if let Some(gb) = oy.goal_b.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, gb, mp)) {
+                                        b_triggered_muse = true;
+                                    }
                                     oy.banked_b.push(gb);
                                 }
                                 oy.hits_a = 0;
@@ -2388,6 +2421,9 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                             let g = *gap as usize;
                             if oy.pending_bank_a && a_len < quota && (a_len + 1) <= b_len + g {
                                 if let Some(ga) = oy.goal_a.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, ga, mp)) {
+                                        a_triggered_muse = true;
+                                    }
                                     oy.banked_a.push(ga);
                                 }
                                 oy.hits_a = 0;
@@ -2400,6 +2436,9 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                             }
                             if oy.pending_bank_b && b_len < quota && (b_len + 1) <= oy.banked_a.len() + g {
                                 if let Some(gb) = oy.goal_b.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, gb, mp)) {
+                                        b_triggered_muse = true;
+                                    }
                                     oy.banked_b.push(gb);
                                 }
                                 oy.hits_b = 0;
@@ -2414,6 +2453,9 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                         None => {
                             if oy.pending_bank_a && a_len < quota {
                                 if let Some(ga) = oy.goal_a.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, ga, mp)) {
+                                        a_triggered_muse = true;
+                                    }
                                     oy.banked_a.push(ga);
                                 }
                                 oy.hits_a = 0;
@@ -2423,6 +2465,9 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                             }
                             if oy.pending_bank_b && b_len < quota {
                                 if let Some(gb) = oy.goal_b.take() {
+                                    if muse_card.is_some_and(|mp| shares_any_power(&state.cards, gb, mp)) {
+                                        b_triggered_muse = true;
+                                    }
                                     oy.banked_b.push(gb);
                                 }
                                 oy.hits_b = 0;
@@ -2439,6 +2484,128 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                     };
                     return true;
                 }
+            }
+            if want_draw_a {
+                let next_a = draw_top(state);
+                if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                    oy.goal_a = next_a;
+                }
+                if next_a.is_none() {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                    };
+                    return true;
+                }
+            }
+            if want_draw_b {
+                let next_b = draw_top(state);
+                if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                    oy.goal_b = next_b;
+                }
+                if next_b.is_none() {
+                    state.phase = SoloPhase::GameOver {
+                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                    };
+                    return true;
+                }
+            }
+
+            // 4b. Wave-5 O5 (`muse_on_bank`) Wave-2 non-recursive sibling bonus (Carbon High [CRITICAL-A2]):
+            //     Runs strictly AFTER Wave-1 replacement draws so simultaneous Tandem Bank cleanly
+            //     credits `+1` onto the sibling's freshly drawn Goal, never cascades recursively,
+            //     and checks Victory BEFORE `draw_top`!
+            if a_triggered_muse {
+                let mut draw_b_w2 = false;
+                if let ArchetypeState::OtherYou(oy) = &mut state.mode
+                    && oy.banked_b.len() < quota
+                    && oy.goal_b.is_some()
+                {
+                    oy.mentor_triggers += 1;
+                    oy.hits_b = oy.hits_b.saturating_add(1).min(*goal_entries_to_bank);
+                    state.telemetry.made_progress_this_turn = true;
+                    if oy.hits_b >= *goal_entries_to_bank {
+                        let sync_ok = max_sync_gap.is_none_or(|g| {
+                            g > 0 && (oy.banked_b.len() + 1) <= oy.banked_a.len() + g as usize
+                        });
+                        if sync_ok {
+                            if let Some(gb) = oy.goal_b.take() {
+                                oy.banked_b.push(gb);
+                            }
+                            oy.hits_b = 0;
+                            oy.pending_bank_b = false;
+                            banked_b_this_turn = true;
+                            draw_b_w2 = oy.banked_b.len() < quota;
+                        } else {
+                            oy.pending_bank_b = true;
+                        }
+                    }
+                    if oy.banked_a.len() >= quota && oy.banked_b.len() >= quota {
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Victory,
+                        };
+                        return true;
+                    }
+                }
+                if draw_b_w2 {
+                    let next_b = draw_top(state);
+                    if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                        oy.goal_b = next_b;
+                    }
+                    if next_b.is_none() {
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                        };
+                        return true;
+                    }
+                }
+            }
+            if b_triggered_muse {
+                let mut draw_a_w2 = false;
+                if let ArchetypeState::OtherYou(oy) = &mut state.mode
+                    && oy.banked_a.len() < quota
+                    && oy.goal_a.is_some()
+                {
+                    oy.mentor_triggers += 1;
+                    oy.hits_a = oy.hits_a.saturating_add(1).min(*goal_entries_to_bank);
+                    state.telemetry.made_progress_this_turn = true;
+                    if oy.hits_a >= *goal_entries_to_bank {
+                        let sync_ok = max_sync_gap.is_none_or(|g| {
+                            g > 0 && (oy.banked_a.len() + 1) <= oy.banked_b.len() + g as usize
+                        });
+                        if sync_ok {
+                            if let Some(ga) = oy.goal_a.take() {
+                                oy.banked_a.push(ga);
+                            }
+                            oy.hits_a = 0;
+                            oy.pending_bank_a = false;
+                            banked_a_this_turn = true;
+                            draw_a_w2 = oy.banked_a.len() < quota;
+                        } else {
+                            oy.pending_bank_a = true;
+                        }
+                    }
+                    if oy.banked_a.len() >= quota && oy.banked_b.len() >= quota {
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Victory,
+                        };
+                        return true;
+                    }
+                }
+                if draw_a_w2 {
+                    let next_a = draw_top(state);
+                    if let ArchetypeState::OtherYou(oy) = &mut state.mode {
+                        oy.goal_a = next_a;
+                    }
+                    if next_a.is_none() {
+                        state.phase = SoloPhase::GameOver {
+                            outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
+                        };
+                        return true;
+                    }
+                }
+            }
+
+            if let ArchetypeState::OtherYou(oy) = &mut state.mode {
                 // Wave-3 `spent_reunion`: simultaneous Tandem Bank leaves NEITHER Spent; single bank
                 // marks that Twin Spent unless already reunited (`dist <= 1`), un-spending sibling!
                 if *spent_reunion {
@@ -2499,35 +2666,11 @@ pub fn apply_end_of_turn_archetype(state: &mut SoloState) -> bool {
                 oy.mentor_triggered_this_turn = false;
                 if tandem_start_hit {
                     if want_draw_a {
-                        oy.hits_a = 1u8.min(goal_entries_to_bank.saturating_sub(1));
+                        oy.hits_a = oy.hits_a.max(1u8.min(goal_entries_to_bank.saturating_sub(1)));
                     }
                     if want_draw_b {
-                        oy.hits_b = 1u8.min(goal_entries_to_bank.saturating_sub(1));
+                        oy.hits_b = oy.hits_b.max(1u8.min(goal_entries_to_bank.saturating_sub(1)));
                     }
-                }
-            }
-            if want_draw_a {
-                let next_a = draw_top(state);
-                if let ArchetypeState::OtherYou(oy) = &mut state.mode {
-                    oy.goal_a = next_a;
-                }
-                if next_a.is_none() {
-                    state.phase = SoloPhase::GameOver {
-                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                    };
-                    return true;
-                }
-            }
-            if want_draw_b {
-                let next_b = draw_top(state);
-                if let ArchetypeState::OtherYou(oy) = &mut state.mode {
-                    oy.goal_b = next_b;
-                }
-                if next_b.is_none() {
-                    state.phase = SoloPhase::GameOver {
-                        outcome: SoloOutcome::Defeat(SoloDefeatReason::DeckExhausted),
-                    };
-                    return true;
                 }
             }
             false

@@ -1,10 +1,11 @@
 use crate::config::{
-    ArithmeticSubMode, BoardGeometry, CharmCommandTreatment, DefenseSlot, ErosionRule,
-    ExtractionZone, GateRing, HeistSubMode, HunterMotion, SoloConfig,
+    ArithmeticSubMode, BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot,
+    ErosionRule, ExtractionZone, GateRing, HeistSubMode, HunterMotion, OtherYouSynergy,
+    SoloArchetypeConfig, SoloConfig, TwinCollisionRule,
 };
 use crate::engine::{apply_action, create_solo_game, get_all_legal_actions};
 use crate::invariants::assert_solo_invariants;
-use crate::types::{SoloPhase, SplitMix64};
+use crate::types::{ArchetypeState, SoloActor, SoloPhase, SplitMix64};
 use labyrinth_deck::DeckGenerationConfig;
 use labyrinth_rules::types::{default_canonical_deck, CardDef};
 use proptest::prelude::*;
@@ -2126,4 +2127,170 @@ fn wave4_mechanics_verify_watchman_lantern_diva_gazedare_twinsight_and_gappause(
         assert_eq!(oy.lives, before_lives, "O4 zero-death must never deduct Shared Lives");
     }
     assert_eq!(assert_solo_invariants(&s_o4), [] as [String; 0]);
+}
+
+#[test]
+fn wave5_mechanics_verify_s5_stalker_stun_o5_muse_two_wave_and_r4_burn2() {
+    let (deck, _) =
+        default_canonical_deck("wave5-invariants", DeckGenerationConfig::default()).expect("deck");
+
+    // 1. S5 (`stalker_stun_on_match`): deals `stalker_persona` without Loud lookup, sets `has_persona()`,
+    //    and banking a Stalker-matching Open Goal stuns the Hunter for 1 turn!
+    let mut c_s5 = SoloConfig::shadow_hunt_baseline();
+    c_s5.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
+    if let SoloArchetypeConfig::ShadowHunt {
+        hunter_motion,
+        stalker_signature,
+        predator_mode,
+        gaze_dare,
+        open_goal_count,
+        goal_entries_to_bank,
+        stalker_stun_on_match,
+        ..
+    } = &mut c_s5.archetype
+    {
+        *hunter_motion = crate::config::HunterMotion::AlwaysOneHexToward;
+        *stalker_signature = false;
+        *predator_mode = crate::config::ShadowPredatorMode::TheGaze;
+        *gaze_dare = true;
+        *open_goal_count = 3;
+        *goal_entries_to_bank = 1;
+        *stalker_stun_on_match = true;
+    }
+    assert!(c_s5.archetype.has_persona());
+    let mut s_s5 = create_solo_game("w5-s5-stun", c_s5, deck.clone()).expect("s5");
+    let sp = if let ArchetypeState::ShadowHunt(sh) = &s_s5.mode {
+        sh.stalker_persona.expect("S5 must deal stalker_persona from reserve")
+    } else {
+        panic!("expected ShadowHunt");
+    };
+    assert_eq!(assert_solo_invariants(&s_s5), [] as [String; 0]);
+    // Plant a Stalker-matching card in Goal slot 0 that also matches a board hex, then enter it.
+    let sp_mask = s_s5.card(sp).power_mask();
+    let board_mask = s_s5
+        .board
+        .values()
+        .fold(0u16, |acc, p| acc | s_s5.card(p.card_id).power_mask());
+    let match_g = s_s5
+        .unseen_reserve
+        .iter()
+        .copied()
+        .find(|&c| {
+            let m = s_s5.card(c).power_mask();
+            (m & sp_mask) != 0 && (m & board_mask) != 0
+        })
+        .expect("matching reserve card");
+    let tc = s_s5
+        .board
+        .values()
+        .find(|p| (s_s5.card(p.card_id).power_mask() & s_s5.card(match_g).power_mask()) != 0)
+        .map(|p| p.coord)
+        .expect("matching board coord");
+    // Swap goal[0] with match_g preserving 120-card conservation!
+    let mut res = s_s5.unseen_reserve.to_vec();
+    let rpos = res.iter().position(|&c| c == match_g).expect("rpos");
+    if let ArchetypeState::ShadowHunt(sh) = &mut s_s5.mode {
+        let old = sh.goals[0].replace(match_g).expect("old goal");
+        res[rpos] = old;
+    }
+    s_s5.unseen_reserve = std::sync::Arc::from(res);
+    let _ = crate::modes::on_hex_entered(&mut s_s5, SoloActor::Primary, tc);
+    if let ArchetypeState::ShadowHunt(sh) = &s_s5.mode {
+        assert!(sh.hunters[0].stunned, "S5 banking Stalker-matching Goal must stun Hunter!");
+        assert_eq!(sh.bounties_scored, 1);
+    }
+    assert_eq!(assert_solo_invariants(&s_s5), [] as [String; 0]);
+
+    // 2. O5 (`muse_on_bank`): deals `mentor_persona`, triggers 2-wave non-recursive sibling `+1`
+    //    even on simultaneous Tandem Bank, and never corrupts 120-card conservation!
+    let mut c_o5 = SoloConfig::other_you_baseline();
+    c_o5.common.clock = ClockCoupling::DeckAsClock { deck_size: 32 };
+    if let SoloArchetypeConfig::TheOtherYou {
+        tether_radius,
+        max_sync_gap,
+        goal_entries_to_bank,
+        goal_quota_each,
+        synergy,
+        collision_rule,
+        follow_steps,
+        mentor_persona,
+        zero_death_burn_cards,
+        muse_on_bank,
+        ..
+    } = &mut c_o5.archetype
+    {
+        *tether_radius = None;
+        *max_sync_gap = None;
+        *goal_entries_to_bank = 2;
+        *goal_quota_each = 4;
+        *synergy = OtherYouSynergy::TwinSightline;
+        *collision_rule = TwinCollisionRule::SwapGoals;
+        *follow_steps = 3;
+        *mentor_persona = false;
+        *zero_death_burn_cards = 1;
+        *muse_on_bank = true;
+    }
+    assert!(c_o5.archetype.has_persona());
+    let mut s_o5 = create_solo_game("w5-o5-muse", c_o5, deck.clone()).expect("o5");
+    let mp = if let ArchetypeState::OtherYou(oy) = &s_o5.mode {
+        oy.mentor_persona.expect("O5 must deal Muse persona from reserve")
+    } else {
+        panic!("expected OtherYou");
+    };
+    let mp_mask = s_o5.card(mp).power_mask();
+    let muse_g = s_o5
+        .unseen_reserve
+        .iter()
+        .copied()
+        .find(|&c| (s_o5.card(c).power_mask() & mp_mask) != 0)
+        .expect("muse matching card");
+    let mut res = s_o5.unseen_reserve.to_vec();
+    let rpos = res.iter().position(|&c| c == muse_g).expect("rpos");
+    if let ArchetypeState::OtherYou(oy) = &mut s_o5.mode {
+        let old = oy.goal_a.replace(muse_g).expect("old goal_a");
+        res[rpos] = old;
+        // Simultaneous Tandem Bank: BOTH pending_bank_a & pending_bank_b!
+        oy.hits_a = 2;
+        oy.pending_bank_a = true;
+        oy.hits_b = 2;
+        oy.pending_bank_b = true;
+    }
+    s_o5.unseen_reserve = std::sync::Arc::from(res);
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_o5);
+    if let ArchetypeState::OtherYou(oy) = &s_o5.mode {
+        assert_eq!(oy.banked_a.len(), 1);
+        assert_eq!(oy.banked_b.len(), 1);
+        assert_eq!(
+            oy.hits_b, 1,
+            "O5 Wave-2 Muse bonus MUST credit +1 onto Twin B's freshly drawn Goal after simultaneous bank!"
+        );
+        assert!(oy.mentor_triggers >= 1);
+    }
+    assert_eq!(assert_solo_invariants(&s_o5), [] as [String; 0]);
+
+    // 3. R4 (`UsurpersWake` `restless_burn_cards = 2`): burns 2 cards on Restless!
+    let mut c_r4 = SoloConfig::usurpers_wake_baseline();
+    c_r4.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_r4.common.restless_labyrinth = true;
+    c_r4.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
+    if let SoloArchetypeConfig::UsurpersWake {
+        rival_board_mode,
+        auditor_spotlight,
+        win_race_target,
+        rival_race_target,
+        restless_burn_cards,
+        ..
+    } = &mut c_r4.archetype
+    {
+        *rival_board_mode = crate::config::RivalBoardMode::ClockworkAdvanceGapPause;
+        *auditor_spotlight = true;
+        *win_race_target = Some(12);
+        *rival_race_target = Some(4);
+        *restless_burn_cards = 2;
+    }
+    let mut s_r4 = create_solo_game("w5-r4-burn2", c_r4, deck).expect("r4");
+    let before = s_r4.draw_pile.len();
+    crate::modes::on_restless_violation(&mut s_r4);
+    assert_eq!(s_r4.draw_pile.len(), before - 2, "R4 Burn-2 must burn 2 cards on Restless");
+    assert_eq!(assert_solo_invariants(&s_r4), [] as [String; 0]);
 }

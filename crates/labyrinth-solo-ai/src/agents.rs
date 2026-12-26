@@ -1,6 +1,7 @@
 use crate::encoder::{
-    exact_entry_points_at, quick_play_card_score_with_ctx, quick_step_branch_score,
-    SoloActionEncodeCtx, MAX_CANDIDATE_ACTIONS,
+    causal_persona_target_mask, exact_entry_points_at, quick_overlay_action_score_with_ctx,
+    quick_play_card_score_with_ctx, quick_step_branch_score, SoloActionEncodeCtx,
+    MAX_CANDIDATE_ACTIONS,
 };
 use labyrinth_rules::graph::{card_outer_portal_mask, rotate_portal_mask, BoardOverlay2};
 use labyrinth_rules::hex::{hex_distance, neighbor_coord};
@@ -301,7 +302,22 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             if *zero_death_burn_cards == 0 {
                 score += (f32::from(oy.lives) - 1.5) * 0.08;
             } else {
+                // Carbon High `[HIGH-A3]`: un-clamped burn & idle-1 penalties prevent Turn 1..14
+                // clock-clamp saturation from making early DeadEnd/Void/Restless burns look free!
                 score += ((state.remaining_clock() as f32 - 14.0) / 24.0).clamp(-0.14, 0.08);
+                let burns = state.telemetry.stall_rotary_move_phases
+                    * u32::from(*zero_death_burn_cards)
+                    + state.telemetry.dead_ends
+                    + state.telemetry.voids;
+                score -= (burns as f32) * 0.045;
+                if state.config.common.restless_labyrinth {
+                    if state.primary_idle_turns >= 1 {
+                        score -= 0.03 * f32::from(*zero_death_burn_cards);
+                    }
+                    if state.partner_idle_turns >= 1 {
+                        score -= 0.03 * f32::from(*zero_death_burn_cards);
+                    }
+                }
             }
             let d = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
             if let Some(tr) = tether_radius
@@ -437,6 +453,7 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 rival_board_mode,
                 auditor_spotlight,
                 win_race_target,
+                restless_burn_cards,
                 ..
             },
             ArchetypeState::UsurpersWake(uw),
@@ -447,8 +464,14 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 uw.player_claimed.len() as f32
             };
             score += (p_score - uw.rival_claimed.len() as f32) * 0.05;
-            if win_race_target.is_none() {
-                score -= f32::from(uw.hazard_debt) * 0.05;
+            // Carbon High `[HIGH-A3]`: apply un-clamped Restless `hazard_debt` & `idle-1` penalty
+            // on On-Maze Rival too (fixes Turn 1..7 clock-clamp saturation & 4.6% Moat-Pause stall!).
+            score -= f32::from(uw.hazard_debt) * 0.055;
+            if win_race_target.is_some()
+                && state.config.common.restless_labyrinth
+                && state.primary_idle_turns >= 1
+            {
+                score -= 0.035 * f32::from(*restless_burn_cards);
             }
             if uw.rival_stunned || uw.rival_stunned_pending {
                 score += 0.06;
@@ -736,6 +759,22 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         if (state.card(card_id).power_mask() & gm) != 0 {
             s += 0.03;
         }
+        // Wave-5 S5 / O5 bank-time Persona priority in `greedy_action_score`!
+        if matches!(
+            state.config.archetype,
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_stun_on_match: true,
+                ..
+            } | SoloArchetypeConfig::TheOtherYou {
+                muse_on_bank: true,
+                ..
+            }
+        ) {
+            let cpm = causal_persona_target_mask(state);
+            if cpm != 0 && (state.card(card_id).power_mask() & cpm) != 0 {
+                s += 0.05;
+            }
+        }
         if let (
             SoloArchetypeConfig::PatronTour {
                 taste_bonus_pts, ..
@@ -758,6 +797,36 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         }
         if hex_distance(coord, state.explorer.pos.coord) == 1 {
             s += 0.02;
+        }
+    }
+    if let SoloAction::PowerPhilosophy { hand_card_id, .. } = action {
+        match (&state.config.archetype, &state.mode) {
+            (
+                SoloArchetypeConfig::ShadowHunt {
+                    stalker_stun_on_match: true,
+                    ..
+                },
+                ArchetypeState::ShadowHunt(sh),
+            ) => {
+                if let Some(sp) = sh.stalker_persona
+                    && (state.card(hand_card_id).power_mask() & state.card(sp).power_mask()) != 0
+                {
+                    s += 0.05;
+                }
+            }
+            (
+                SoloArchetypeConfig::TheOtherYou {
+                    muse_on_bank: true, ..
+                },
+                ArchetypeState::OtherYou(oy),
+            ) => {
+                if let Some(mp) = oy.mentor_persona
+                    && (state.card(hand_card_id).power_mask() & state.card(mp).power_mask()) != 0
+                {
+                    s += 0.05;
+                }
+            }
+            _ => {}
         }
     }
     if let SoloAction::PowerCharmHunterDir { edge, .. } = action {
@@ -1036,21 +1105,19 @@ pub fn choose_action_with_q_policy_sims(
 
 /// Computes fast observable quick-scores for every legal action in one hoisted context pass.
 fn score_all_root_actions(state: &SoloState, legal: &[SoloAction]) -> Vec<f32> {
-    let is_play = matches!(state.phase, SoloPhase::PlayCard { .. });
-    let play_ctx = is_play.then(|| SoloActionEncodeCtx::new(state));
+    let ctx = SoloActionEncodeCtx::for_actions(state, legal);
     legal
         .iter()
         .map(|&a| {
-            if let (
-                Some(ctx),
-                SoloAction::PlayCard {
-                    card_id,
-                    coord,
-                    rotation,
-                },
-            ) = (&play_ctx, a)
+            if let SoloAction::PlayCard {
+                card_id,
+                coord,
+                rotation,
+            } = a
             {
-                quick_play_card_score_with_ctx(state, ctx, card_id, coord, rotation)
+                quick_play_card_score_with_ctx(state, &ctx, card_id, coord, rotation)
+            } else if let Some(ov_sc) = quick_overlay_action_score_with_ctx(state, &ctx, a) {
+                ov_sc
             } else {
                 greedy_action_score(state, a)
             }
@@ -1298,17 +1365,20 @@ fn run_so_ismcts_inner(
     let (root_legal, root_priors): (Vec<SoloAction>, Vec<f32>) =
         if q_sharpened_dist && (all_root_legal.len() > 12 || full_k_shrinkage) {
             let picked = select_widened_root_candidates(root_state, &all_root_legal, &quick_scores);
+            // Carbon High `[MEDIUM-B5]`: softened prior temperature (`0.18`) + `15%` uniform floor
+            // ensures all 12 widened candidates receive meaningful exploration sims!
             let max_sc = picked
                 .iter()
                 .map(|x| x.1)
                 .fold(f32::NEG_INFINITY, f32::max);
             let mut exps: Vec<f32> = picked
                 .iter()
-                .map(|&(_, sc)| ((sc - max_sc) / 0.10).exp())
+                .map(|&(_, sc)| ((sc - max_sc) / 0.18).exp())
                 .collect();
             let sum_e: f32 = exps.iter().sum::<f32>().max(1e-12);
+            let u_floor = 0.15 / (exps.len().max(1) as f32);
             for p in &mut exps {
-                *p /= sum_e;
+                *p = 0.85 * (*p / sum_e) + u_floor;
             }
             (picked.into_iter().map(|(a, _)| a).collect(), exps)
         } else {
@@ -1435,9 +1505,9 @@ fn run_so_ismcts_inner(
                 let e = &arena[node_idx].edges[ei];
                 let q = e.value_sum / e.visits.max(1) as f32;
                 let explore = if full_k_shrinkage && node_idx == 0 {
-                    // Heuristic-priored PUCT (`c_puct = 0.45`): concentrates 40..80 sims onto
-                    // the top 3..4 contenders instead of flat 21/action noise!
-                    0.45 * e.prior * parent_v_sqrt / (1.0 + e.visits as f32)
+                    // Heuristic-priored PUCT (`c_puct = 0.60`, Carbon High `[MEDIUM-B5]`):
+                    // focuses sims on top contenders while still giving 2-turn setup moves >= 3..6 visits!
+                    0.60 * e.prior * parent_v_sqrt / (1.0 + e.visits as f32)
                 } else {
                     c_puct * ((e.avail_visits.max(1) as f32).ln() / e.visits.max(1) as f32).sqrt()
                 };
@@ -1534,11 +1604,11 @@ fn run_so_ismcts_inner(
     };
 
     let policy = if full_k_shrinkage {
-        // MCTS-Dominant Full-K Target (`0.95 * p_mcts + 0.05 * p_prior` for `K > 12`, `0.98/0.02`
-        // for `K <= 12`): keeps 95% of probability mass strictly on 256-sim MCTS discoveries so
-        // the 2%-win-rate `quick_play_card_score` heuristic NEVER hijacks the teacher argmax,
-        // while keeping a smooth 5% tail over all K legal actions so unvisited good moves still
-        // rank cleanly above unvisited blunders!
+        // Carbon High Optimal Variance-Controlled MCTS-Dominant Full-K Target:
+        // Matches `T_q = 0.11` to `sigma_Q ~ 0.095` at 256 rollouts, uses `sqrt(v)` so PUCT luck
+        // never double-amplifies into an 8.5:1 random spike, adds a bounded <= 0.18-logit geometric
+        // tie-breaker ONLY among near-equal Qs, and mixes `0.85 * p_mcts + 0.15 * p_prior(0.15)`
+        // for `K > 12` (`0.95 / 0.05` for `K <= 12`) — ZERO Greedy hijack + low irreducible KL!
         let has_multi = ranked.iter().any(|x| x.1 >= 2);
         let min_visits = if has_multi { 2 } else { 1 };
         let max_q = ranked
@@ -1546,10 +1616,22 @@ fn run_so_ismcts_inner(
             .filter(|x| x.1 >= min_visits)
             .map(|x| x.2)
             .fold(f32::NEG_INFINITY, f32::max);
+        let max_s = quick_scores
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
         let mut mcts_raw: Vec<(SoloAction, f32)> = ranked
             .iter()
-            .filter(|x| x.1 >= min_visits && !(x.1 <= 4 && x.2 < max_q - 0.12))
-            .map(|&(a, v, q, _)| (a, (v as f32) * ((q - max_q) / 0.04).exp()))
+            .filter(|x| x.1 >= min_visits && !(x.1 <= 3 && x.2 < max_q - 0.18))
+            .map(|&(a, v, q, _)| {
+                let sc = all_root_legal
+                    .iter()
+                    .position(|&x| x == a)
+                    .map_or(max_s - 0.25, |idx| quick_scores[idx]);
+                let tie_break = 0.08 * (sc - max_s).max(-0.25);
+                let w = (v as f32).sqrt() * (((q - max_q) + tie_break) / 0.11).exp();
+                (a, w)
+            })
             .collect();
         if mcts_raw.is_empty() {
             mcts_raw.push((best_act, 1.0));
@@ -1559,20 +1641,16 @@ fn run_so_ismcts_inner(
             *p /= sum_m;
         }
 
-        let max_s = quick_scores
-            .iter()
-            .copied()
-            .fold(f32::NEG_INFINITY, f32::max);
         let mut prior_raw: Vec<f32> = quick_scores
             .iter()
-            .map(|&sc| ((sc - max_s) / 0.12).exp())
+            .map(|&sc| ((sc - max_s) / 0.15).exp())
             .collect();
         let sum_p: f32 = prior_raw.iter().sum::<f32>().max(1e-12);
         for p in &mut prior_raw {
             *p /= sum_p;
         }
 
-        let mcts_w = if all_root_legal.len() > 12 { 0.95f32 } else { 0.98f32 };
+        let mcts_w = if all_root_legal.len() > 12 { 0.85f32 } else { 0.95f32 };
         let prior_w = 1.0 - mcts_w;
         let mut out_pol: Vec<(SoloAction, f32)> = all_root_legal
             .iter()
@@ -1743,6 +1821,9 @@ fn fast_rollout_action_score(state: &SoloState, action: SoloAction) -> f32 {
         return quick_step_branch_score(state, branch);
     }
     if let SoloAction::ChoosePower { power } = action {
+        // Carbon High `[CRITICAL-B2]`: score board-scrambling powers (`Logic`/`Brawn`/`Deviance`/
+        // `Creativity`/`KnowHow`) below `DeclinePower` (`0.01`) inside fast blind rollouts so
+        // rollouts stop randomly severing the Sightline corridor Explorer just built!
         let mut s = if matches!(
             power,
             labyrinth_rules::types::Power::Greed
@@ -1754,6 +1835,15 @@ fn fast_rollout_action_score(state: &SoloState, action: SoloAction) -> f32 {
             0.08
         } else if state.is_sanctuary_power(power) {
             0.04
+        } else if matches!(
+            power,
+            labyrinth_rules::types::Power::Logic
+                | labyrinth_rules::types::Power::Brawn
+                | labyrinth_rules::types::Power::Deviance
+                | labyrinth_rules::types::Power::Creativity
+                | labyrinth_rules::types::Power::KnowHow
+        ) {
+            0.00
         } else {
             0.02
         };

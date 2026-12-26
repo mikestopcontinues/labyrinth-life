@@ -62,7 +62,9 @@ impl Default for SoloTrainConfig {
             full_prob: 0.45,
             batch_size: 256,
             train_steps_per_round: 180,
-            replay_capacity: 180_000,
+            // Carbon High `[HIGH-B4]`: rotate Round-00 warm-start out cleanly by Rounds 13..20
+            // so pure self-play breaks past `Ismcts128` without teacher anchor drag!
+            replay_capacity: 100_000,
             learning_rate: 1.5e-4,
             weight_decay: 1e-2,
             eval_sims: 64,
@@ -636,10 +638,10 @@ pub fn run_solo_training(cfg: &SoloTrainConfig) -> Result<()> {
         let progress = ((round.saturating_sub(1)) as f64 / denom).clamp(0.0, 1.0);
         let lr = cfg.learning_rate
             * (0.133 + 0.867 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
-        // Epoch-bounded self-play steps (`~3` passes over new samples, `80..=180` steps/round)
-        // so early rounds never over-memorize fresh trajectories!
-        let steps_run = ((new_samples * 3) / cfg.batch_size.max(1))
-            .clamp(80.min(cfg.train_steps_per_round.max(1)), cfg.train_steps_per_round.max(1));
+        // Carbon High `[HIGH-B4]`: `~6` passes over new samples (`120..=180` steps/round)
+        // so Large-K `PlayCard` policy actually converges (`~2.5s` GPU vs `150s` CPU)!
+        let steps_run = ((new_samples * 6) / cfg.batch_size.max(1))
+            .clamp(120.min(cfg.train_steps_per_round.max(1)), cfg.train_steps_per_round.max(1));
         let warmup_steps = if round == 1 { 40.min(steps_run) } else { 0 };
 
         let tr_t0 = Instant::now();
@@ -810,10 +812,10 @@ fn pack_decoupled_solo_batch(
     batch_size: usize,
     rng: &mut StdRng,
 ) -> PackedSoloBatch {
-    // 1. Policy sub-batch (`100% policy_weight > 0.5`): balanced 50% Small-K (<= 8) / 50% Large-K!
+    // 1. Policy sub-batch (`100% policy_weight > 0.5`): 30% Small-K (<= 8) / 70% Large-K (`[HIGH-B4]`)!
     let large_total: usize = pol_buckets[1..].iter().map(Vec::len).sum();
     let bucket_idx = if !pol_buckets[0].is_empty()
-        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.50)
+        && (large_total == 0 || rng.random_range(0.0f64..1.0f64) < 0.30)
     {
         0usize
     } else if large_total > 0 {
@@ -858,7 +860,7 @@ fn pack_decoupled_solo_batch(
                 rp[rng.random_range(0..rp.len())]
             } else if recent_pool.is_some() {
                 let u: f64 = rng.random_range(0.0f64..1.0f64);
-                let biased = 1.0 - (1.0 - u).powf(1.10);
+                let biased = 1.0 - (1.0 - u).powf(1.65);
                 let p_idx = ((biased * n_pool as f64).floor() as usize).min(n_pool - 1);
                 pool[p_idx]
             } else {
@@ -891,7 +893,7 @@ fn pack_decoupled_solo_batch(
             rs + rng.random_range(0..rec_len)
         } else if recent_start.is_some() {
             let u: f64 = rng.random_range(0.0f64..1.0f64);
-            let biased = 1.0 - (1.0 - u).powf(1.10);
+            let biased = 1.0 - (1.0 - u).powf(1.65);
             ((biased * train_limit as f64).floor() as usize).min(train_limit - 1)
         } else {
             rng.random_range(0..train_limit)

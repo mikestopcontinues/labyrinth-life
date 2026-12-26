@@ -94,12 +94,13 @@ pub fn create_solo_game(
         }
         (
             SoloArchetypeConfig::ShadowHunt {
-                stalker_signature: true,
+                stalker_signature,
+                stalker_stun_on_match,
                 open_goal_count,
                 ..
             },
             ArchetypeState::ShadowHunt(sh),
-        ) => {
+        ) if *stalker_signature || *stalker_stun_on_match => {
             let pick_idx = if *open_goal_count == 1
                 && let Some(Some(goal_id)) = sh.goals.first()
             {
@@ -125,11 +126,12 @@ pub fn create_solo_game(
         }
         (
             SoloArchetypeConfig::TheOtherYou {
-                mentor_persona: true,
+                mentor_persona,
+                muse_on_bank,
                 ..
             },
             ArchetypeState::OtherYou(oy),
-        ) => {
+        ) if *mentor_persona || *muse_on_bank => {
             oy.mentor_persona = unseen_reserve.pop();
         }
         _ => {}

@@ -914,16 +914,27 @@ fn play_selfplay_game(
             break;
         }
         let is_full = ((rng.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)) < sp_cfg.full_prob;
-        let is_play_card = matches!(state.phase, SoloPhase::PlayCard { .. });
+        let is_large_k = matches!(
+            state.phase,
+            SoloPhase::PlayCard { .. }
+                | SoloPhase::ResolvePower {
+                    power: labyrinth_rules::types::Power::Logic
+                        | labyrinth_rules::types::Power::Brawn
+                        | labyrinth_rules::types::Power::Deviance
+                        | labyrinth_rules::types::Power::Creativity
+                        | labyrinth_rules::types::Power::Stealth,
+                    ..
+                }
+        );
         let sims = if is_full {
             if round >= 6 {
                 sp_cfg.full_sims.max(160)
             } else {
                 sp_cfg.full_sims
             }
-        } else if is_play_card {
-            // Guarantee `top_k = 8` (`>= 2` visits/action in Phase 0) on large-K PlayCard moves
-            // even during fast turns so self-play never misses the winning placement!
+        } else if is_large_k {
+            // Carbon High `[CRITICAL-B2]`: guarantee `top_k = 8` (`>= 2` visits/action in Phase 0)
+            // on ALL large-K placement/board-mutation phases during fast turns!
             sp_cfg.fast_sims.max(64)
         } else {
             sp_cfg.fast_sims
@@ -1236,6 +1247,7 @@ mod tests {
         let (cfgs35_fin, abls35_fin) = crate::matrix::build_wave35_final_matrix();
         let (cfgs4, abls4) = crate::matrix::build_wave4_matrix();
         let (cfgs45, abls45) = crate::matrix::build_wave45_matrix();
+        let (cfgs5, abls5) = crate::matrix::build_wave5_matrix();
         assert_eq!(cfgs2.len(), 30);
         assert_eq!(abls2.len(), 30);
         assert_eq!(cfgs25.len(), 16);
@@ -1252,8 +1264,10 @@ mod tests {
         assert_eq!(abls4.len(), 29);
         assert_eq!(cfgs45.len(), 20);
         assert_eq!(abls45.len(), 24);
+        assert_eq!(cfgs5.len(), 21);
+        assert_eq!(abls5.len(), 26);
 
-        // Verify zero rule collisions within each screening matrix (wave2..wave45)
+        // Verify zero rule collisions within each screening matrix (wave2..wave5)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
@@ -1263,6 +1277,7 @@ mod tests {
             ("wave35-final", &cfgs35_fin, &abls35_fin),
             ("wave4", &cfgs4, &abls4),
             ("wave45", &cfgs45, &abls45),
+            ("wave5", &cfgs5, &abls5),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {

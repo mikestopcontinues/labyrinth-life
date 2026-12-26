@@ -115,6 +115,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             mentor_persona,
             spent_reunion,
             zero_death_burn_cards,
+            muse_on_bank,
         } => {
             out[32] = tether_radius.map_or(0.0, |r| f32::from(r) / 6.0);
             out[33] = max_sync_gap.map_or(0.0, |g| f32::from(g) / 3.0);
@@ -139,10 +140,11 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[48] = f32::from(5u8.saturating_sub(*follow_steps)) / 2.0;
             out[49] = f32::from(*mentor_persona);
             out[50] = f32::from(*spent_reunion);
-            // Wave-4 orthogonal rule bits [51..54] (legacy Wave-2/3/3.5 emit exact 0.0!)
+            // Wave-4/5 orthogonal rule bits [51..55] (legacy Wave-2/3/3.5 emit exact 0.0!)
             out[51] = f32::from(*synergy == OtherYouSynergy::CrossTwinResonance);
             out[52] = f32::from(*synergy == OtherYouSynergy::TwinSightline);
             out[53] = f32::from(*zero_death_burn_cards) / 4.0;
+            out[54] = f32::from(*muse_on_bank);
         }
         SoloArchetypeConfig::ShadowHunt {
             hunter_count,
@@ -159,6 +161,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             open_goal_count,
             stalker_bounty,
             gaze_dare,
+            stalker_stun_on_match,
         } => {
             out[32] = f32::from(*hunter_count) / 2.0;
             out[33] = f32::from(*hunger_ambush);
@@ -201,11 +204,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[52] = f32::from(open_goal_count.saturating_sub(1)) / 2.0;
             out[53] = f32::from(*stalker_bounty == StalkerBountyMode::AnyBank);
             out[54] = f32::from(*stalker_bounty == StalkerBountyMode::DareOnly);
-            // Wave-4/4.5 orthogonal rule bits [55..59] (legacy Wave-2/3/3.5 emit exact 0.0!)
+            // Wave-4/4.5/5 orthogonal rule bits [55..60] (legacy Wave-2/3/3.5 emit exact 0.0!)
             out[55] = f32::from(*hunter_motion == HunterMotion::AlwaysOneHexToward);
             out[56] = f32::from(*hunter_motion == HunterMotion::ScoreTriggeredOneHex);
             out[57] = f32::from(*gaze_dare);
             out[58] = f32::from(*hunter_motion == HunterMotion::ClockworkPursue);
+            out[59] = f32::from(*stalker_stun_on_match);
         }
         SoloArchetypeConfig::DevilsArithmetic {
             sub_mode,
@@ -266,6 +270,7 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             auditor_spotlight,
             win_race_target,
             rival_race_target,
+            restless_burn_cards,
         } => {
             out[32] = f32::from(*market_width) / 4.0;
             out[33] = claim_cap_per_turn.map_or(0.0, |c| f32::from(c) / 4.0);
@@ -309,6 +314,12 @@ pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
             out[57] = f32::from(*rival_board_mode == RivalBoardMode::ClockworkAdvance);
             out[58] = f32::from(*rival_board_mode == RivalBoardMode::HexArrowSeekFast);
             out[59] = f32::from(*rival_board_mode == RivalBoardMode::ClockworkAdvanceGapPause);
+            // Wave-5 delta-from-1 gated by restless_labyrinth (exact 0.0 on legacy Wave-2..4.5!).
+            out[60] = if cfg.common.restless_labyrinth {
+                f32::from(restless_burn_cards.saturating_sub(1)) / 2.0
+            } else {
+                0.0
+            };
         }
         SoloArchetypeConfig::TheFerryman {
             min_separation,
@@ -1338,6 +1349,18 @@ pub(crate) fn quick_play_card_score_with_ctx(
     match (&state.config.archetype, &state.mode) {
         (
             SoloArchetypeConfig::ShadowHunt {
+                stalker_stun_on_match: true,
+                ..
+            },
+            _,
+        ) => {
+            let cpm = causal_persona_target_mask(state);
+            if cpm != 0 && (cm & cpm) != 0 {
+                s += 0.05;
+            }
+        }
+        (
+            SoloArchetypeConfig::ShadowHunt {
                 stalker_signature: true,
                 ..
             },
@@ -1452,6 +1475,10 @@ pub(crate) fn quick_play_card_score_with_ctx(
             {
                 s += 0.03;
             }
+            if *scoring != PatronScoring::ReverseLantern && card_can_invoke_live_charm(state, card_id) {
+                let cpts = patron_best_charm_reachable_pts(state, ov, ctx.pos_mask);
+                s += 0.05 * f32::from(cpts);
+            }
         }
         (
             SoloArchetypeConfig::NoHonorAmongThieves {
@@ -1487,11 +1514,18 @@ pub(crate) fn quick_play_card_score_with_ctx(
         (
             SoloArchetypeConfig::TheOtherYou {
                 mentor_persona,
+                muse_on_bank,
                 synergy,
                 ..
             },
             ArchetypeState::OtherYou(oy),
         ) => {
+            if *muse_on_bank {
+                let cpm = causal_persona_target_mask(state);
+                if cpm != 0 && (cm & cpm) != 0 {
+                    s += 0.05;
+                }
+            }
             if !oy.mentor_triggered_this_turn
                 && hex_distance(state.explorer.pos.coord, oy.partner.pos.coord) <= 4
             {
@@ -1533,6 +1567,216 @@ pub(crate) fn quick_play_card_score_with_ctx(
         _ => {}
     }
     s
+}
+
+/// Fast zero-clone 5-step lookahead pre-scorer for board-mutating `ResolvePower` actions
+/// (`Logic`, `Brawn`, `Deviance`, `Creativity`, `Stealth`) — fixes Carbon High `[CRITICAL-B2]`
+/// where 64 tied rotations/shifts starved Top-12 widening of corridor-connecting moves!
+pub(crate) fn quick_overlay_action_score_with_ctx(
+    state: &SoloState,
+    ctx: &SoloActionEncodeCtx,
+    action: SoloAction,
+) -> Option<f32> {
+    let (ov, bonus_pts): (BoardOverlay2, f32) = match action {
+        SoloAction::PowerLogic { coord, rotation } => {
+            let p = state.board.get(&coord)?;
+            (BoardOverlay2::single_placed(coord, p.card_id, rotation), 0.0)
+        }
+        SoloAction::PowerBrawn { from, to, rotation } => {
+            let p = state.board.get(&from)?;
+            let ov = BoardOverlay2::Two(
+                BoardOverlayEntry::Removed { coord: from },
+                BoardOverlayEntry::Placed {
+                    coord: to,
+                    card_id: p.card_id,
+                    rotation,
+                },
+            );
+            let cm = state.card(p.card_id).power_mask();
+            let ep = exact_entry_points_at(state, cm, to, ov, ctx.pos_mask, ctx.sec_mask);
+            (ov, f32::from(ep) * 0.045)
+        }
+        SoloAction::PowerDeviance {
+            coord_a,
+            coord_b,
+            rotation_a,
+            rotation_b,
+        } => {
+            let pa = state.board.get(&coord_a)?;
+            let pb = state.board.get(&coord_b)?;
+            let ov = BoardOverlay2::Two(
+                BoardOverlayEntry::Placed {
+                    coord: coord_b,
+                    card_id: pa.card_id,
+                    rotation: rotation_a,
+                },
+                BoardOverlayEntry::Placed {
+                    coord: coord_a,
+                    card_id: pb.card_id,
+                    rotation: rotation_b,
+                },
+            );
+            let epa = exact_entry_points_at(
+                state,
+                state.card(pa.card_id).power_mask(),
+                coord_b,
+                ov,
+                ctx.pos_mask,
+                ctx.sec_mask,
+            );
+            let epb = exact_entry_points_at(
+                state,
+                state.card(pb.card_id).power_mask(),
+                coord_a,
+                ov,
+                ctx.pos_mask,
+                ctx.sec_mask,
+            );
+            (ov, f32::from(epa.max(epb)) * 0.04)
+        }
+        SoloAction::PowerCreativity {
+            hand_card_id,
+            target,
+            rotation,
+        } => {
+            let ov = BoardOverlay2::single_placed(target, hand_card_id, rotation);
+            let cm = state.card(hand_card_id).power_mask();
+            let ep = exact_entry_points_at(state, cm, target, ov, ctx.pos_mask, ctx.sec_mask);
+            (ov, f32::from(ep) * 0.045)
+        }
+        SoloAction::PowerStealth { dest, facing } => {
+            let (base_o, _) = ctx.base_o.unwrap_or_else(|| {
+                let mut fp = HexFootprint::new();
+                let o = compute_5step_outlook_tracked(
+                    state,
+                    ctx.lead,
+                    ctx.lead_exp,
+                    BoardOverlay2::None,
+                    ctx.lead_pos_mask,
+                    ctx.lead_poison_mask,
+                    &ctx.anchors,
+                    ctx.nav_target,
+                    Some(&mut fp),
+                );
+                (o, fp)
+            });
+            let next_o = compute_5step_outlook_tracked(
+                state,
+                ctx.lead,
+                ExplorerState { pos: dest, facing },
+                BoardOverlay2::None,
+                ctx.lead_pos_mask,
+                ctx.lead_poison_mask,
+                &ctx.anchors,
+                ctx.nav_target,
+                None,
+            );
+            let mut s = 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits))
+                - 0.30 * (f32::from(next_o.poison_hits) - f32::from(base_o.poison_hits))
+                + 0.14 * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start))
+                + 0.12 * f32::from(base_o.min_nav_dist - next_o.min_nav_dist)
+                + 0.08 * (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps))
+                    / 5.0;
+            if next_o.can_end_safe {
+                s += 0.12;
+            }
+            return Some(s);
+        }
+        SoloAction::AssignTributes { .. }
+        | SoloAction::ChooseLead { .. }
+        | SoloAction::ChooseTurnOrder { .. }
+        | SoloAction::PlayCard { .. }
+        | SoloAction::PassSealedPlacement
+        | SoloAction::ChoosePower { .. }
+        | SoloAction::DeclinePower
+        | SoloAction::PowerFizzle
+        | SoloAction::StepMove { .. }
+        | SoloAction::SplitPivot { .. }
+        | SoloAction::ChooseSwapGoal { .. }
+        | SoloAction::DiscardLuckCard { .. }
+        | SoloAction::ChooseCasingTheft { .. }
+        | SoloAction::ChoosePeekOrder { .. }
+        | SoloAction::OuroborosFreeRotate { .. }
+        | SoloAction::OuroborosSkipRotate
+        | SoloAction::PowerCuriosity { .. }
+        | SoloAction::PowerCharmPawn { .. }
+        | SoloAction::PowerCharmHunterDir { .. }
+        | SoloAction::PowerCharmSwapTributes { .. }
+        | SoloAction::PowerCharmMuteContract { .. }
+        | SoloAction::PowerCharmLockContractPower { .. }
+        | SoloAction::PowerCharmRotateContracts { .. }
+        | SoloAction::PowerCharmConcealPower { .. }
+        | SoloAction::PowerCharmRivalBounce
+        | SoloAction::PowerCharmFerryMove { .. }
+        | SoloAction::PowerCharmRotateGate { .. }
+        | SoloAction::PowerCharmPeekTop2
+        | SoloAction::PowerGusto
+        | SoloAction::PowerCommandPawn { .. }
+        | SoloAction::PowerCommandSplitMove
+        | SoloAction::PowerCommandSwapContracts { .. }
+        | SoloAction::PowerCommandTransferTribute { .. }
+        | SoloAction::PowerCommandSwapGateTaboo
+        | SoloAction::PowerCommandSprint
+        | SoloAction::PowerCommandRivalPlace { .. }
+        | SoloAction::PowerCommandFerryMove2 { .. }
+        | SoloAction::PowerCommandTeleportGate { .. }
+        | SoloAction::PowerKnowHow { .. }
+        | SoloAction::PowerSanctuary
+        | SoloAction::PowerLuck
+        | SoloAction::PowerPhilosophy { .. }
+        | SoloAction::PowerPhilosophyPermute { .. }
+        | SoloAction::PowerFaith { .. }
+        | SoloAction::PowerWit { .. }
+        | SoloAction::PowerGreed
+        | SoloAction::PowerLust { .. } => return None,
+    };
+
+    let (base_o, base_fp) = ctx.base_o.unwrap_or_else(|| {
+        let mut fp = HexFootprint::new();
+        let o = compute_5step_outlook_tracked(
+            state,
+            ctx.lead,
+            ctx.lead_exp,
+            BoardOverlay2::None,
+            ctx.lead_pos_mask,
+            ctx.lead_poison_mask,
+            &ctx.anchors,
+            ctx.nav_target,
+            Some(&mut fp),
+        );
+        (o, fp)
+    });
+    let next_o = if base_fp.touches_overlay(ov) {
+        compute_5step_outlook_tracked(
+            state,
+            ctx.lead,
+            ctx.lead_exp,
+            ov,
+            ctx.lead_pos_mask,
+            ctx.lead_poison_mask,
+            &ctx.anchors,
+            ctx.nav_target,
+            None,
+        )
+    } else {
+        base_o
+    };
+    let leaves_w = if state.config.common.restless_labyrinth && state.primary_idle_turns >= 1 {
+        0.22
+    } else {
+        0.14
+    };
+    let mut s = bonus_pts
+        + 0.25 * (f32::from(next_o.score_hits) - f32::from(base_o.score_hits))
+        - 0.30 * (f32::from(next_o.poison_hits) - f32::from(base_o.poison_hits))
+        + leaves_w * (f32::from(next_o.leaves_start) - f32::from(base_o.leaves_start))
+        + 0.08 * (f32::from(base_o.hits_dead_end) - f32::from(next_o.hits_dead_end))
+        + 0.08 * (f32::from(next_o.max_safe_steps) - f32::from(base_o.max_safe_steps)) / 5.0
+        + 0.12 * f32::from(base_o.min_nav_dist - next_o.min_nav_dist);
+    if next_o.can_end_safe && !base_o.can_end_safe {
+        s += 0.12;
+    }
+    Some(s)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1845,11 +2089,12 @@ pub(crate) fn exact_entry_points_at(
     }
 }
 
-/// Computes Taste-matched Commission union (`PatronTour`) or Obsessed open Contract union
-/// (`UsurpersWake`) — fixes `PlayCard` `out[93]` raw-persona blindspot!
-fn causal_persona_target_mask(state: &SoloState) -> u16 {
-    match &state.mode {
-        ArchetypeState::PatronTour(pt) => pt.taste_persona.map_or(0u16, |tp| {
+/// Computes causal Persona target union (`PatronTour` Taste-matched Commissions, `UsurpersWake`
+/// Obsessed Contracts, `ShadowHunt` `S5` Stalker-matched Open Goals, `TheOtherYou` `O5` Muse-matched
+/// active Goals) — fixes `PlayCard` `out[93]` raw-persona blindspot!
+pub(crate) fn causal_persona_target_mask(state: &SoloState) -> u16 {
+    match (&state.config.archetype, &state.mode) {
+        (_, ArchetypeState::PatronTour(pt)) => pt.taste_persona.map_or(0u16, |tp| {
             let tp_m = state.card(tp).power_mask();
             pt.commissions
                 .iter()
@@ -1858,7 +2103,7 @@ fn causal_persona_target_mask(state: &SoloState) -> u16 {
                 .filter(|&m| (m & tp_m) != 0)
                 .fold(0u16, |acc, m| acc | m)
         }),
-        ArchetypeState::UsurpersWake(uw) => uw.usurper_persona.map_or(0u16, |up| {
+        (_, ArchetypeState::UsurpersWake(uw)) => uw.usurper_persona.map_or(0u16, |up| {
             let up_m = state.card(up).power_mask();
             uw.slots
                 .iter()
@@ -1867,17 +2112,129 @@ fn causal_persona_target_mask(state: &SoloState) -> u16 {
                 .filter(|&m| (m & up_m) != 0)
                 .fold(0u16, |acc, m| acc | m)
         }),
-        ArchetypeState::ShadowHunt(sh) => sh
+        (
+            SoloArchetypeConfig::ShadowHunt {
+                stalker_stun_on_match: true,
+                ..
+            },
+            ArchetypeState::ShadowHunt(sh),
+        ) => sh.stalker_persona.map_or(0u16, |sp| {
+            let sp_m = state.card(sp).power_mask();
+            sh.goals
+                .iter()
+                .flatten()
+                .map(|&cid| state.card(cid).power_mask())
+                .filter(|&m| (m & sp_m) != 0)
+                .fold(0u16, |acc, m| acc | m)
+        }),
+        (_, ArchetypeState::ShadowHunt(sh)) => sh
             .stalker_persona
             .map_or(0u16, |sp| state.card(sp).power_mask()),
-        ArchetypeState::OtherYou(oy) => oy
+        (
+            SoloArchetypeConfig::TheOtherYou {
+                muse_on_bank: true, ..
+            },
+            ArchetypeState::OtherYou(oy),
+        ) => oy.mentor_persona.map_or(0u16, |mp| {
+            let mp_m = state.card(mp).power_mask();
+            let mut acc = 0u16;
+            for gid in [oy.goal_a, oy.goal_b].into_iter().flatten() {
+                let gm = state.card(gid).power_mask();
+                if (gm & mp_m) != 0 {
+                    acc |= gm;
+                }
+            }
+            acc
+        }),
+        (_, ArchetypeState::OtherYou(oy)) => oy
             .mentor_persona
             .map_or(0u16, |mp| state.card(mp).power_mask()),
-        ArchetypeState::DevilsArithmetic(_)
-        | ArchetypeState::NoHonor(_)
-        | ArchetypeState::Ferryman(_)
-        | ArchetypeState::Ouroboros(_) => 0,
+        _ => 0,
     }
+}
+
+/// Returns true if `card_id` carries live `Charm` (or `Faith`/`Wit`/`Lust` while `Charm` is live).
+fn card_can_invoke_live_charm(state: &SoloState, card_id: CardId) -> bool {
+    if !is_power_live(state, Power::Charm) {
+        return false;
+    }
+    state.card(card_id).powers.iter().any(|&p| {
+        (p == Power::Charm)
+            || (matches!(p, Power::Faith | Power::Wit | Power::Lust) && is_power_live(state, p))
+    })
+}
+
+/// Carbon High Blindspot #1 fix: fast O(1) scan of all 6 Patron `CHARM` angles under `overlay`,
+/// returning the best reachable (`hex_distance(exp, c) <= 2`) Commission+Taste+Panorama points (`0..=5`)!
+fn patron_best_charm_reachable_pts(
+    state: &SoloState,
+    overlay: BoardOverlay2,
+    pos_mask: u16,
+) -> u8 {
+    let (
+        SoloArchetypeConfig::PatronTour {
+            scoring,
+            taste_bonus_pts,
+            ..
+        },
+        ArchetypeState::PatronTour(pt),
+    ) = (&state.config.archetype, &state.mode)
+    else {
+        return 0;
+    };
+    if *scoring == PatronScoring::ReverseLantern || pt.banked_this_turn {
+        return 0;
+    }
+    let pc = pt.patron.pos.coord;
+    let exp_c = state.explorer.pos.coord;
+    let patron_mask = overlay
+        .resolve(&state.board, pc)
+        .map_or(0u16, |(pid, _)| state.card(pid).power_mask());
+    let taste_mask = pt.taste_persona.map_or(0u16, |tp| state.card(tp).power_mask());
+    let mut best = 0u8;
+    for e in ALL_EDGES {
+        let mut cur = pc;
+        for dist in 1..=6u8 {
+            cur = neighbor_coord(cur, e);
+            let Some((cid, _)) = overlay.resolve(&state.board, cur) else {
+                break;
+            };
+            if hex_distance(exp_c, cur) > 2 || state.has_actor_scored_coord_this_turn(SoloActor::Primary, cur) {
+                continue;
+            }
+            let cm = state.card(cid).power_mask();
+            if (cm & pos_mask) == 0 {
+                continue;
+            }
+            for &comm_id in pt.commissions.iter().flatten() {
+                let c_m = state.card(comm_id).power_mask();
+                if (cm & c_m) == 0 {
+                    continue;
+                }
+                let is_dual = *scoring == PatronScoring::DualLens
+                    && (patron_mask & c_m) != 0
+                    && ((cm | patron_mask) & c_m) == c_m;
+                let base = match scoring {
+                    PatronScoring::StrictSightline | PatronScoring::ReverseLantern => {
+                        if dist >= 2 { 2u8 } else { 1u8 }
+                    }
+                    PatronScoring::DualLens => {
+                        if is_dual {
+                            3u8
+                        } else if dist >= 2 {
+                            2u8
+                        } else {
+                            1u8
+                        }
+                    }
+                    PatronScoring::DistanceScaled { cap } => dist.min(*cap).max(1),
+                };
+                let is_taste = taste_mask != 0 && (c_m & taste_mask) != 0;
+                best = best.max(base + if is_taste { *taste_bonus_pts } else { 0 });
+            }
+        }
+    }
+    best.min(5)
 }
 
 /// Evaluates `Patron`/`Rival` standing at `pawn_coord` along `edge`:
@@ -3225,6 +3582,23 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
             });
             out[144] = f32::from(in_gaze);
             out[145] = f32::from(sh.dared_this_turn);
+            if matches!(
+                state.config.archetype,
+                SoloArchetypeConfig::ShadowHunt {
+                    stalker_stun_on_match: true,
+                    ..
+                }
+            ) && let Some(sp) = sh.stalker_persona
+            {
+                let sp_m = state.card(sp).power_mask();
+                let matching = sh
+                    .goals
+                    .iter()
+                    .flatten()
+                    .filter(|&&gid| (state.card(gid).power_mask() & sp_m) != 0)
+                    .count();
+                out[146] = matching as f32 / 3.0;
+            }
         }
         _ => {}
     }
@@ -3381,6 +3755,54 @@ pub fn encode_solo_state_features(state: &SoloState) -> [f32; STATE_DIM] {
         None,
     );
     write_outlook_slice(&mut out[356..364], rev);
+
+    // Carbon High `[CRITICAL-B2]` + Blindspot #1: expose un-clamped PatronTour Panorama score (`0..=5`),
+    // live `CHARM + Sightline` combo points at depth 1 (`ChoosePower`/`ResolvePower`), and impending
+    // Diva Selfie forward threat in permanently-zero `out[148..151]`!
+    if let (
+        SoloArchetypeConfig::PatronTour { diva_selfie, .. },
+        ArchetypeState::PatronTour(pt),
+    ) = (&state.config.archetype, &state.mode)
+    {
+        out[148] = f32::from(fwd.score_hits.max(rev.score_hits).min(5)) / 5.0;
+        let charm_ready = match state.phase {
+            SoloPhase::ChoosePower { played_card_id, .. } => {
+                card_can_invoke_live_charm(state, played_card_id)
+            }
+            SoloPhase::ResolvePower { power, .. } => {
+                is_power_live(state, Power::Charm)
+                    && matches!(power, Power::Charm | Power::Faith | Power::Wit | Power::Lust)
+            }
+            SoloPhase::SetupAssignTributes
+            | SoloPhase::ChooseLead
+            | SoloPhase::ChooseTurnOrder
+            | SoloPhase::PlayCard { .. }
+            | SoloPhase::Move { .. }
+            | SoloPhase::ChooseSwapGoal { .. }
+            | SoloPhase::ChooseLuckDiscard { .. }
+            | SoloPhase::ChooseOuroborosRewardRotate
+            | SoloPhase::ChooseCasingTheft { .. }
+            | SoloPhase::ChoosePeekOrder { .. }
+            | SoloPhase::GameOver { .. } => false,
+        };
+        if charm_ready {
+            out[149] = f32::from(patron_best_charm_reachable_pts(
+                state,
+                BoardOverlay2::None,
+                pos_mask,
+            )) / 5.0;
+        }
+        let fwd_c = neighbor_coord(pt.patron.pos.coord, pt.patron_edge);
+        let diva_threat = *diva_selfie
+            && !pt.patron_command_moved_this_turn
+            && !state.is_sanctuary_active()
+            && fwd_c != state.explorer.pos.coord
+            && state
+                .board
+                .get(&fwd_c)
+                .is_some_and(|p| (state.card(p.card_id).power_mask() & pos_mask) != 0);
+        out[150] = f32::from(diva_threat);
+    }
 
     let frontier_target = match &state.mode {
         ArchetypeState::Ferryman(f) => Some(if f.carrying {
@@ -4037,6 +4459,12 @@ fn encode_solo_action_features_with_ctx(
                     .iter()
                     .any(|&p| state.is_sanctuary_power(p) && is_power_live(state, p)),
             );
+            // Carbon High Blindspot #1: expose `CHARM + Sightline` combo points in unused `out[87]`!
+            if matches!(state.mode, ArchetypeState::PatronTour(_))
+                && card_can_invoke_live_charm(state, card_id)
+            {
+                out[87] = f32::from(patron_best_charm_reachable_pts(state, cand_ov, pos_mask)) / 5.0;
+            }
 
             out[88] = f32::from((cm & pos_mask) != 0);
             out[89] = f32::from((cm & poison_mask) != 0);
@@ -4046,21 +4474,41 @@ fn encode_solo_action_features_with_ctx(
             match &state.mode {
                 ArchetypeState::OtherYou(oy) => {
                     out[92] = f32::from(hex_distance(coord, oy.partner.pos.coord)) / 6.0;
-                    out[93] = f32::from(
-                        card.powers
-                            .iter()
-                            .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
-                    );
+                    out[93] = if matches!(
+                        state.config.archetype,
+                        SoloArchetypeConfig::TheOtherYou {
+                            muse_on_bank: true,
+                            ..
+                        }
+                    ) {
+                        f32::from((cm & causal_pm) != 0)
+                    } else {
+                        f32::from(
+                            card.powers
+                                .iter()
+                                .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                        )
+                    };
                 }
                 ArchetypeState::ShadowHunt(sh) => {
                     if let Some(h0) = sh.hunters.first() {
                         out[92] = f32::from(hex_distance(coord, h0.pos.pos.coord)) / 6.0;
                     }
-                    out[93] = f32::from(
-                        card.powers
-                            .iter()
-                            .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
-                    );
+                    out[93] = if matches!(
+                        state.config.archetype,
+                        SoloArchetypeConfig::ShadowHunt {
+                            stalker_stun_on_match: true,
+                            ..
+                        }
+                    ) {
+                        f32::from((cm & causal_pm) != 0)
+                    } else {
+                        f32::from(
+                            card.powers
+                                .iter()
+                                .any(|&p| (p.bit() & causal_pm) != 0 && is_power_live(state, p)),
+                        )
+                    };
                 }
                 ArchetypeState::PatronTour(pt) => {
                     out[92] = f32::from(hex_distance(coord, pt.patron.pos.coord)) / 6.0;
@@ -4720,7 +5168,10 @@ fn encode_solo_action_features_with_ctx(
             out[34] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&coord) {
                 write_placement_action_geometry(&mut out, state, p.card_id, coord, rotation, nav_target);
-                overlay = Some(BoardOverlay2::single_placed(coord, p.card_id, rotation));
+                let cand_ov = BoardOverlay2::single_placed(coord, p.card_id, rotation);
+                let cm = state.card(p.card_id).power_mask();
+                out[80] = f32::from(exact_entry_points_at(state, cm, coord, cand_ov, pos_mask, sec_mask)) / 5.0;
+                overlay = Some(cand_ov);
             }
         }
         SoloAction::PowerBrawn { from, to, rotation } => {
@@ -4731,14 +5182,18 @@ fn encode_solo_action_features_with_ctx(
             out[35] = f32::from(to.r) / 6.0;
             out[36] = f32::from(rotation) / 5.0;
             if let Some(p) = state.board.get(&from) {
-                overlay = Some(BoardOverlay2::Two(
+                write_placement_action_geometry(&mut out, state, p.card_id, to, rotation, nav_target);
+                let cand_ov = BoardOverlay2::Two(
                     BoardOverlayEntry::Removed { coord: from },
                     BoardOverlayEntry::Placed {
                         coord: to,
                         card_id: p.card_id,
                         rotation,
                     },
-                ));
+                );
+                let cm = state.card(p.card_id).power_mask();
+                out[80] = f32::from(exact_entry_points_at(state, cm, to, cand_ov, pos_mask, sec_mask)) / 5.0;
+                overlay = Some(cand_ov);
             }
         }
         SoloAction::PowerDeviance {

@@ -825,16 +825,23 @@ mod tests {
             dec.policy.iter().all(|&(_, p)| p.is_finite() && p >= 0.0),
             "all probabilities must be finite non-negative"
         );
-        // MCTS-dominant Full-K target: peak probability must reflect MCTS search (> 0.15) and
-        // `best_act` must hold substantial mass (never hijacked by unsearched quick_scores!).
+        // Variance-controlled MCTS-dominant Full-K target (`sqrt(v)` + `T_q=0.11` + `0.85/0.15`):
+        // `best_act` must be the true argmax of the teacher distribution (never hijacked by
+        // unsearched quick_scores) and carry strong non-uniform mass without noisy spikes.
         let best_p = dec
             .policy
             .iter()
             .find(|x| x.0 == dec.action)
             .map_or(0.0, |x| x.1);
+        let max_p = dec
+            .policy
+            .iter()
+            .map(|&(_, p)| p)
+            .fold(0.0_f32, f32::max);
         assert!(
-            best_p >= 0.15,
-            "MCTS best_act must hold >= 15% of teacher mass (got {best_p:.3})"
+            best_p + 1e-6 >= max_p && best_p >= 0.08 && best_p >= 3.0 / (legal.len() as f32),
+            "MCTS best_act must be teacher argmax with strong non-uniform mass (best={best_p:.3}, max={max_p:.3}, K={})",
+            legal.len()
         );
 
         // 2. Active-obs hash distinguishes `stall_rotary_move_phases` & `overpay_events`!

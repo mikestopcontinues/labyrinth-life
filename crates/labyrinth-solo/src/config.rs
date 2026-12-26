@@ -462,6 +462,10 @@ pub enum SoloArchetypeConfig {
         /// from `draw_pile` and DeadEnd/Void burns 1 card (single Deck-only lose condition!).
         #[serde(default)]
         zero_death_burn_cards: u8,
+        /// Wave-5 O5: zero-lookup bank-time Twin Muse (reuses `mentor_persona` reserve card; checked
+        /// ONLY when a Twin banks a Goal — if matching Muse, sibling Twin gains `+1` hit on its Goal!).
+        #[serde(default)]
+        muse_on_bank: bool,
     },
     ShadowHunt {
         hunter_count: u8,
@@ -487,6 +491,10 @@ pub enum SoloArchetypeConfig {
         /// Gaze beam (and omits Gaze charge-move & `Dare+COMMAND` clawback — one Sightline grammar!).
         #[serde(default)]
         gaze_dare: bool,
+        /// Wave-5 S5: zero-lookup bank-time Stalker Stun-on-Match (reuses `stalker_persona` reserve
+        /// card WITHOUT Loud lookup table; banking an Open Goal matching Stalker stuns Hunter 1 turn!).
+        #[serde(default)]
+        stalker_stun_on_match: bool,
     },
     DevilsArithmetic {
         sub_mode: ArithmeticSubMode,
@@ -530,6 +538,9 @@ pub enum SoloArchetypeConfig {
         win_race_target: Option<u8>,
         #[serde(default)]
         rival_race_target: Option<u8>,
+        /// Wave-5 R4: cards burned from `draw_pile` on Restless Labyrinth violation (default `1`).
+        #[serde(default = "default_one_u8")]
+        restless_burn_cards: u8,
     },
     TheFerryman {
         min_separation: i16,
@@ -607,10 +618,16 @@ impl SoloArchetypeConfig {
         match self {
             Self::UsurpersWake { obsession, .. } => !matches!(obsession, UsurperObsession::None),
             Self::ShadowHunt {
-                stalker_signature, ..
-            } => *stalker_signature,
+                stalker_signature,
+                stalker_stun_on_match,
+                ..
+            } => *stalker_signature || *stalker_stun_on_match,
             Self::PatronTour { taste_persona, .. } => *taste_persona,
-            Self::TheOtherYou { mentor_persona, .. } => *mentor_persona,
+            Self::TheOtherYou {
+                mentor_persona,
+                muse_on_bank,
+                ..
+            } => *mentor_persona || *muse_on_bank,
             Self::DevilsArithmetic { .. }
             | Self::NoHonorAmongThieves { .. }
             | Self::TheFerryman { .. }
@@ -658,6 +675,7 @@ impl SoloConfig {
                 lives,
                 follow_steps,
                 mentor_persona,
+                muse_on_bank,
                 ..
             } => {
                 if *goal_entries_to_bank == 0 || *goal_quota_each == 0 || *lives == 0 {
@@ -666,13 +684,13 @@ impl SoloConfig {
                 if !matches!(follow_steps, 1..=5) {
                     return Err(format!("TheOtherYou follow_steps must be 1..=5, got {follow_steps}"));
                 }
-                if *mentor_persona {
+                if *mentor_persona || *muse_on_bank {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err("TheOtherYou mentor_persona requires DeckAsClock with unused reserve cards".into());
+                            return Err("TheOtherYou Persona requires DeckAsClock with unused reserve cards".into());
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err("TheOtherYou mentor_persona requires deck_size <= 70 for reserve draw".into());
+                            return Err("TheOtherYou Persona requires deck_size <= 70 for reserve draw".into());
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }
@@ -685,6 +703,7 @@ impl SoloConfig {
                 target_points,
                 goal_entries_to_bank,
                 stalker_signature,
+                stalker_stun_on_match,
                 open_goal_count,
                 stalker_bounty,
                 ..
@@ -695,8 +714,10 @@ impl SoloConfig {
                 if !matches!(open_goal_count, 1..=3) {
                     return Err(format!("ShadowHunt open_goal_count must be 1..=3, got {open_goal_count}"));
                 }
-                if *stalker_bounty != StalkerBountyMode::None && !*stalker_signature {
-                    return Err("ShadowHunt stalker_bounty requires stalker_signature = true".into());
+                if *stalker_bounty != StalkerBountyMode::None
+                    && !(*stalker_signature || *stalker_stun_on_match)
+                {
+                    return Err("ShadowHunt stalker_bounty requires a Stalker Persona".into());
                 }
                 if let HunterMotion::PathFollow {
                     quiet_steps,
@@ -709,13 +730,13 @@ impl SoloConfig {
                 if *torches == 0 || *target_points <= 0 || *goal_entries_to_bank == 0 {
                     return Err("ShadowHunt torches, target_points, and entries must be >= 1".into());
                 }
-                if *stalker_signature {
+                if *stalker_signature || *stalker_stun_on_match {
                     match self.common.clock {
                         ClockCoupling::SeparateClock { .. } => {
-                            return Err("ShadowHunt stalker_signature requires DeckAsClock with unused reserve cards".into());
+                            return Err("ShadowHunt Stalker Persona requires DeckAsClock with unused reserve cards".into());
                         }
                         ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
-                            return Err("ShadowHunt stalker_signature requires deck_size <= 70 for reserve draw".into());
+                            return Err("ShadowHunt Stalker Persona requires deck_size <= 70 for reserve draw".into());
                         }
                         ClockCoupling::DeckAsClock { .. } => {}
                     }
@@ -757,8 +778,14 @@ impl SoloConfig {
                 auditor_spotlight,
                 win_race_target,
                 rival_race_target,
+                restless_burn_cards,
                 ..
             } => {
+                if !matches!(restless_burn_cards, 1..=3) {
+                    return Err(format!(
+                        "UsurpersWake restless_burn_cards must be 1..=3, got {restless_burn_cards}"
+                    ));
+                }
                 if !matches!(market_width, 2..=4) {
                     return Err(format!("market_width must be 2..=4, got {market_width}"));
                 }
@@ -909,6 +936,7 @@ impl SoloConfig {
                 mentor_persona: false,
                 spent_reunion: false,
                 zero_death_burn_cards: 0,
+                muse_on_bank: false,
             },
         }
     }
@@ -937,6 +965,7 @@ impl SoloConfig {
                 open_goal_count: 1,
                 stalker_bounty: StalkerBountyMode::None,
                 gaze_dare: false,
+                stalker_stun_on_match: false,
             },
         }
     }
@@ -999,6 +1028,7 @@ impl SoloConfig {
                 auditor_spotlight: false,
                 win_race_target: None,
                 rival_race_target: None,
+                restless_burn_cards: 1,
             },
         }
     }

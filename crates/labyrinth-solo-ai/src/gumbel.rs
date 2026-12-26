@@ -827,11 +827,11 @@ pub fn run_solo_gumbel_mcts_with_cache(
         vec![0.0f32; k]
     };
 
-    // Guarantee `>= 2` visits per candidate in Phase 0 (`sims / 8`) so every PlayCard candidate
-    // searches past mid-turn `ChoosePower` into `Move` / end-of-turn rollover before halving!
+    // Carbon High `[HIGH-B3]`: `sims / 6` allows `m_init = 10` at `eval_sims = 64` and full
+    // Gumbel-16 at `sims >= 96`, while preserving `>= 2` visits/action in Phase 0!
     let m_init = k
         .min(cfg.gumbel_top_k.max(2))
-        .min((cfg.sims / 8).max(2));
+        .min((cfg.sims / 6).max(2));
     let mut active: Vec<usize> = (0..k).collect();
     active.sort_by(|&a, &b| {
         (gumbels[b] + root_ev.logits[b]).total_cmp(&(gumbels[a] + root_ev.logits[a]))

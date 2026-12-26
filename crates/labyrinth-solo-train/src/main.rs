@@ -313,6 +313,14 @@ async fn main() -> Result<()> {
                         "Wave-4.5 stacking champions CRN screen (20 cells stacking Panorama+Diva, S3+S2/ClockworkPursue, R3 Moat-Pause, O3 TwinSightline+5/3 + 20 #dead-cc + 4 signature ablations)",
                     )
                 }
+                "wave5" => {
+                    let (c, a) = matrix::build_wave5_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-5 8.00+ Unified BGG CRN screen (21 cells: Progressive Panorama+Diva, S3+S2/S5 Bank-Time Stalker Stun, R4 Burn-2 Moat-Pause, O3 5/3 Zero-Death + O5 Bank-Time Muse + 21 #dead-cc + 5 signature ablations)",
+                    )
+                }
                 _ => {
                     let (c, a) = matrix::build_phase15_matrix();
                     (
@@ -798,6 +806,8 @@ async fn run_eval_nn(
         matrix::build_wave4_matrix()
     } else if matrix_name == "wave45" {
         matrix::build_wave45_matrix()
+    } else if matrix_name == "wave5" {
+        matrix::build_wave5_matrix()
     } else if matrix_name == "wave2-final" {
         matrix::build_wave2_final_matrix()
     } else {
