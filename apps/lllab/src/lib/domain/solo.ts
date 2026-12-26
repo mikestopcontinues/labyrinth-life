@@ -216,6 +216,8 @@ export interface SoloAudienceModeOverlay {
   readonly mechDeltaBgg?: number | null;
   readonly isFinalistUnified?: boolean;
   readonly isWave2Enhanced?: boolean;
+  readonly r10PolicyUndertrained?: boolean;
+  readonly r10Note?: string | null;
   readonly byCohort: Readonly<Record<string, SoloAudienceCohortScore>>;
   readonly wave2?: SoloAudienceWave2Overlay | null;
 }

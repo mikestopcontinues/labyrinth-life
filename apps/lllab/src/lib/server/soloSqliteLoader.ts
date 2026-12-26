@@ -186,6 +186,16 @@ const SoloPortfolioPackageRowSchema = v.object({
   projectedOverall1To6PBoxBgg: v.number(),
 });
 
+const SoloV6EvalRowSchema = v.object({
+  label: v.string(),
+  archetype: v.string(),
+  quantSoloCqrV3Bgg: v.number(),
+  unifiedSoloBggV3: v.number(),
+  ci80: v.tuple([v.number(), v.number()]),
+  r10PolicyUndertrained: v.optional(v.boolean(), false),
+  r10Note: v.optional(v.nullable(v.string()), null),
+});
+
 const SoloCqrV2FileSchema = v.object({
   schemaVersion: v.string(),
   validationSummary: v.object({
@@ -238,6 +248,7 @@ const SoloCqrV2FileSchema = v.object({
     }),
   ),
   multiModePortfolioAnalysis: v.optional(v.array(SoloPortfolioPackageRowSchema), []),
+  v6NeuralEvaluationSummary: v.optional(v.array(SoloV6EvalRowSchema), []),
 });
 
 function inferArchetypeFromEngineLabel(label: string): string {
@@ -357,6 +368,30 @@ function buildSoloCqrV2Overlay(
     if (!prev || entry.unifiedSoloBgg > prev.unifiedSoloBgg) {
       byArchetype[row.archetype] = entry;
     }
+  }
+
+  for (const v6Row of doc.v6NeuralEvaluationSummary) {
+    const existing = byVariant[v6Row.label];
+    const upgraded: SoloAudienceModeOverlay = {
+      archetype: existing?.archetype ?? v6Row.archetype,
+      variantId: v6Row.label,
+      unifiedSoloBgg: v6Row.unifiedSoloBggV3,
+      quantSoloCqrBgg: v6Row.quantSoloCqrV3Bgg,
+      quantCqr80: v6Row.ci80,
+      unified1PApprovalPct: existing?.unified1PApprovalPct ?? 0,
+      topChoiceSharePct: existing?.topChoiceSharePct ?? 0,
+      pollBestPct: existing?.pollBestPct ?? null,
+      avatarRecPlusPct: existing?.avatarRecPlusPct ?? null,
+      avatarBouncePct: existing?.avatarBouncePct ?? null,
+      mechDeltaBgg: existing?.mechDeltaBgg ?? null,
+      isFinalistUnified: existing?.isFinalistUnified ?? false,
+      isWave2Enhanced: existing?.isWave2Enhanced ?? true,
+      r10PolicyUndertrained: v6Row.r10PolicyUndertrained,
+      r10Note: v6Row.r10Note,
+      byCohort: existing?.byCohort ?? {},
+      wave2: existing?.wave2 ?? null,
+    };
+    byVariant[v6Row.label] = upgraded;
   }
 
   const finalists: SoloCqrV2FinalistRow[] = [];

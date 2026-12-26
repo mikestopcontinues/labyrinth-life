@@ -898,7 +898,18 @@ export default function SoloPage() {
                               <td class="num">{champ().score.ae.toFixed(1)}</td>
                               <td class="num">{champ().score.sf.toFixed(1)}</td>
                               <td class="num">{champ().score.mn.toFixed(1)}</td>
-                              <td class="num">{pTier() ? pct(pTier()!.winRate) : '—'}</td>
+                              <td class="num">
+                                {pTier() ? pct(pTier()!.winRate) : '—'}
+                                <Show when={aud()?.r10PolicyUndertrained}>
+                                  <span
+                                    class={styles.lowConfDot}
+                                    title={aud()?.r10Note ?? 'R10 neural policy undertrained'}
+                                  >
+                                    {' '}
+                                    ◌
+                                  </span>
+                                </Show>
+                              </td>
                               <Show when={hasAblations()}>
                                 <td class="num" title={abl()?.tooltip}>
                                   <Show when={abl()} fallback="—">
@@ -960,6 +971,17 @@ export default function SoloPage() {
                             {Math.round(aud().unified1PApprovalPct)}% ok
                           </Badge>
                         )}
+                      </Show>
+                      <Show when={selectedAudience()?.r10PolicyUndertrained}>
+                        <Badge
+                          tone="caution"
+                          title={
+                            selectedAudience()?.r10Note ??
+                            'solo-v6 cold-start R10 policy undertrained'
+                          }
+                        >
+                          ◌ R10 undertrained
+                        </Badge>
                       </Show>
                       <Show when={sel().isControl}>
                         <Badge tone="caution">Control</Badge>
@@ -1844,6 +1866,9 @@ export default function SoloPage() {
                           const abl = createMemo(
                             () => ablationByConfig().get(cfg().configId) ?? null,
                           );
+                          const aud = createMemo(
+                            () => data().audienceByVariant[cfg().label] ?? null,
+                          );
                           return (
                             <tr
                               class={cx(cfg().configId === sel().configId && 'is-selected')}
@@ -1885,7 +1910,18 @@ export default function SoloPage() {
                               <td class="num">{cfg().score.tn.toFixed(1)}</td>
                               <td class="num">{cfg().score.ae.toFixed(1)}</td>
                               <td class="num">{cfg().score.sf.toFixed(1)}</td>
-                              <td class="num">{pTier() ? pct(pTier()!.winRate) : '—'}</td>
+                              <td class="num">
+                                {pTier() ? pct(pTier()!.winRate) : '—'}
+                                <Show when={aud()?.r10PolicyUndertrained}>
+                                  <span
+                                    class={styles.lowConfDot}
+                                    title={aud()?.r10Note ?? 'R10 neural policy undertrained'}
+                                  >
+                                    {' '}
+                                    ◌
+                                  </span>
+                                </Show>
+                              </td>
                               <Show when={hasAblations()}>
                                 <td class="num" title={abl()?.tooltip}>
                                   <Show when={abl()} fallback="—">

@@ -279,6 +279,11 @@
   margin-top: 2px;
 }
 
+.lowConfDot {
+  color: #c23b2b;
+  font-weight: 700;
+}
+
 @media (max-width: 1080px) {
   .detailGrid,
   .analyticsGrid,

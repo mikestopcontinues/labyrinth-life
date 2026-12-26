@@ -689,6 +689,17 @@ describe('soloSqliteLoader & solo domain helpers', () => {
             projectedOverall1To6PBoxBgg: 7.825,
           },
         ],
+        v6NeuralEvaluationSummary: [
+          {
+            label: 'v6-patron/r2-wander-taste2-t15-d30',
+            archetype: 'patron-tour',
+            quantSoloCqrV3Bgg: 7.673,
+            unifiedSoloBggV3: 7.63,
+            ci80: [7.202, 8.178],
+            r10PolicyUndertrained: true,
+            r10Note: 'R10 cold-start undertrained',
+          },
+        ],
       }),
     );
     const resV3 = loadSoloDatasetFromDirs([dir], 'phase2', [cqrV3Path]);
@@ -702,6 +713,10 @@ describe('soloSqliteLoader & solo domain helpers', () => {
       7.805,
       3,
     );
+    const v6Patron = resV3.audienceByVariant['v6-patron/r2-wander-taste2-t15-d30'];
+    expect(v6Patron?.unifiedSoloBgg).toBeCloseTo(7.63, 3);
+    expect(v6Patron?.r10PolicyUndertrained).toBe(true);
+    expect(v6Patron?.r10Note).toBe('R10 cold-start undertrained');
   });
 
   it('supports matched-budget az_orc & orc128 Oracle tiers, wave2/wave25 DBs, and new mode metrics formatting', () => {
