@@ -125,6 +125,7 @@ export const SOLO_ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
   'the-ferryman': 'The Ferryman',
   'shadow-hunt': 'Shadow Hunt',
   'ouroboros-hex': 'Ouroboros Hex',
+  'patron-tour': 'The Grand Tour',
 };
 
 export type SoloPillarKey = 'sk' | 'dr' | 'tn' | 'ae' | 'sf' | 'mn';

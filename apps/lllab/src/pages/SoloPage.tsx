@@ -296,11 +296,11 @@ export default function SoloPage() {
         min:
           pareto.yMode === 'bgg'
             ? Number((yMinRaw - yPad).toFixed(2))
-            : Math.max(0, Math.floor(yMinRaw - yPad)),
+            : Math.max(0, Math.floor((yMinRaw - yPad) / 5) * 5),
         max:
           pareto.yMode === 'bgg'
             ? Number((yMaxRaw + yPad).toFixed(2))
-            : Math.min(100, Math.ceil(yMaxRaw + yPad)),
+            : Math.min(100, Math.ceil((yMaxRaw + yPad) / 5) * 5),
         axisLine: { show: false },
         splitLine: { lineStyle: { color: '#ecefed' } },
         axisLabel: {
@@ -1180,7 +1180,7 @@ export default function SoloPage() {
                                       <>
                                         Base{' '}
                                         {(aud().baselineSoloBgg ?? aud().unifiedSoloBgg).toFixed(2)}
-                                        {' → Wave 2 '}
+                                        {' → Enhanced '}
                                         <strong class="delta-pos">
                                           {w2().unifiedSoloBgg.toFixed(2)}
                                         </strong>{' '}
@@ -1206,7 +1206,7 @@ export default function SoloPage() {
                                   </span>
                                   <Show when={aud().wave2}>
                                     <span class={styles.legendItem}>
-                                      <i class={styles.legendW2Bar} /> Wave 2 Enhanced
+                                      <i class={styles.legendW2Bar} /> Enhanced
                                     </span>
                                   </Show>
                                 </div>
@@ -1417,7 +1417,10 @@ export default function SoloPage() {
                         <Badge>{selectedPareto().frontierLine.length} Pareto</Badge>
                         <Badge>{selectedArchetypeConfigs().length} variants</Badge>
                         <Show when={selectedConvergence().length > 0}>
-                          <Badge>{selectedConvergence().length} waves</Badge>
+                          <Badge>
+                            {selectedConvergence().length}{' '}
+                            {selectedConvergence().length === 1 ? 'wave' : 'waves'}
+                          </Badge>
                         </Show>
                       </Cluster>
                     }
@@ -1493,10 +1496,10 @@ export default function SoloPage() {
 
               <Show when={data().audienceCalibration}>
                 {(cal) => (
-                  <Plate aria-label="SoloCQR v2 Baseline versus Wave 2">
+                  <Plate aria-label="SoloCQR v2 Baseline versus Enhanced">
                     <PlateHeader
                       number="#04"
-                      title="SoloCQR v2 · Baseline vs. Wave 2"
+                      title="SoloCQR v2 · Baseline vs. Enhanced"
                       controls={
                         <Cluster gap="xs">
                           <Badge
@@ -1533,12 +1536,15 @@ export default function SoloPage() {
                             <th class="num" title="Shared-box C1..C6 avatar approval share">
                               Avatar Ok
                             </th>
-                            <th class="num" title="Zero-component Wave-2 enhanced forecast">
-                              Wave-2 BGG
+                            <th class="num" title="Zero-component enhanced Wave 2/3 forecast">
+                              Enhanced BGG
                             </th>
-                            <th class="num">Wave-2 80% CI</th>
-                            <th class="num" title="Wave-2 shared-box C1..C6 avatar approval share">
-                              Wave-2 Ok
+                            <th class="num">Enhanced 80% CI</th>
+                            <th
+                              class="num"
+                              title="Enhanced shared-box C1..C6 avatar approval share"
+                            >
+                              Enhanced Ok
                             </th>
                             <th class="num">Lift</th>
                           </tr>
@@ -1546,9 +1552,14 @@ export default function SoloPage() {
                         <tbody>
                           <For each={cal().finalists} keyed={(f) => f.engineLabel}>
                             {(row) => {
-                              const cfgId = createMemo(
-                                () => configIdByLabel().get(row().engineLabel) ?? null,
-                              );
+                              const cfgId = createMemo(() => {
+                                const exact = configIdByLabel().get(row().engineLabel);
+                                if (exact) return exact;
+                                const archChamp = champions().find(
+                                  (c) => c.archetype === row().archetype,
+                                );
+                                return archChamp?.configId ?? null;
+                              });
                               return (
                                 <tr
                                   class={cx(cfgId() === sel().configId && 'is-selected')}
