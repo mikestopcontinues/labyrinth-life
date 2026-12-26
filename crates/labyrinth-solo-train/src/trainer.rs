@@ -62,9 +62,9 @@ impl Default for SoloTrainConfig {
             full_prob: 0.45,
             batch_size: 256,
             train_steps_per_round: 180,
-            // Carbon High `[HIGH-B4]`: rotate Round-00 warm-start out cleanly by Rounds 13..20
-            // so pure self-play breaks past `Ismcts128` without teacher anchor drag!
-            replay_capacity: 100_000,
+            // Carbon High `[HIGH-B4]`: hold full 115k Round-00 shard without val-tail truncation
+            // while still rotating Round-00 100% out of replay by Round 13 (`13 * ~9k = 117k`)!
+            replay_capacity: 120_000,
             learning_rate: 1.5e-4,
             weight_decay: 1e-2,
             eval_sims: 96,
