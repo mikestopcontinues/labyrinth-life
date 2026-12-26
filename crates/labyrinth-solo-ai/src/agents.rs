@@ -2,10 +2,11 @@ use crate::encoder::{
     quick_play_card_score_with_ctx, SoloActionEncodeCtx, MAX_CANDIDATE_ACTIONS,
 };
 use labyrinth_rules::hex::{hex_distance, neighbor_coord};
+use labyrinth_solo::board::{is_on_sightline, sightline_ray};
 use labyrinth_solo::cards::determinize_hidden_cards;
 use labyrinth_solo::config::{
-    HeistSubMode, HunterMotion, OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig,
-    UsurperCoupRule,
+    HeistSubMode, HunterMotion, OverpayPenalty, PatronScoring, RivalBoardMode, ShadowPredatorMode,
+    SoloArchetypeConfig, UsurperCoupRule,
 };
 use labyrinth_solo::engine::{apply_action, apply_action_mut, get_all_legal_actions, get_legal_actions};
 use labyrinth_solo::types::{
@@ -147,17 +148,33 @@ pub fn is_progress_value(state: &SoloState) -> f32 {
             }
         },
         (
-            SoloArchetypeConfig::UsurpersWake { net_target, .. },
+            SoloArchetypeConfig::UsurpersWake {
+                net_target,
+                win_race_target,
+                rival_race_target,
+                ..
+            },
             ArchetypeState::UsurpersWake(uw),
         ) => {
-            // Dual-condition progress: BOTH `net >= net_target` AND `net > rival_claimed`!
-            // Prevents losing games (e.g., player=12, rival=15) from falsely saturating at 1.0!
-            let net = uw.player_claimed.len() as f32 - f32::from(uw.hazard_debt);
-            let rival = uw.rival_claimed.len() as f32;
-            let target_prog = (net.max(0.0) / f32::from((*net_target).max(1))).clamp(0.0, 1.0);
-            let lead_prog = ((net - rival + 6.0) / 7.0).clamp(0.0, 1.0);
-            (0.55 * target_prog + 0.45 * lead_prog).clamp(0.0, 0.92)
+            if let Some(wt) = win_race_target {
+                let p_prog = (f32::from(uw.score_points) / f32::from((*wt).max(1))).clamp(0.0, 1.0);
+                let rt = rival_race_target.unwrap_or(*wt).max(1);
+                let r_safe = (1.0 - uw.rival_claimed.len() as f32 / f32::from(rt)).clamp(0.0, 1.0);
+                (0.72 * p_prog + 0.28 * r_safe).clamp(0.0, 0.96)
+            } else {
+                // Dual-condition progress: BOTH `net >= net_target` AND `net > rival_claimed`!
+                // Prevents losing games (e.g., player=12, rival=15) from falsely saturating at 1.0!
+                let net = uw.player_claimed.len() as f32 - f32::from(uw.hazard_debt);
+                let rival = uw.rival_claimed.len() as f32;
+                let target_prog = (net.max(0.0) / f32::from((*net_target).max(1))).clamp(0.0, 1.0);
+                let lead_prog = ((net - rival + 6.0) / 7.0).clamp(0.0, 1.0);
+                (0.55 * target_prog + 0.45 * lead_prog).clamp(0.0, 0.92)
+            }
         }
+        (
+            SoloArchetypeConfig::PatronTour { target_points, .. },
+            ArchetypeState::PatronTour(pt),
+        ) => (f32::from(pt.points) / f32::from((*target_points).max(1))).clamp(0.0, 1.0),
         (
             SoloArchetypeConfig::TheFerryman { delivery_quota, .. },
             ArchetypeState::Ferryman(f),
@@ -268,17 +285,24 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             ArchetypeState::OtherYou(oy),
         ) => {
             score += (f32::from(oy.lives) - 1.5) * 0.08;
-            if let Some(tr) = tether_radius {
-                let d = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
-                if d > i16::from(*tr) {
-                    score -= 0.14;
-                }
+            let d = hex_distance(state.explorer.pos.coord, oy.partner.pos.coord);
+            if let Some(tr) = tether_radius
+                && d > i16::from(*tr)
+            {
+                score -= 0.14;
             }
             if oy.pending_bank_a {
                 score += 0.06;
             }
             if oy.pending_bank_b {
                 score += 0.06;
+            }
+            if oy.spent_a || oy.spent_b {
+                score -= 0.05;
+                score += ((4 - d).max(0) as f32 / 3.0) * 0.03;
+            }
+            if oy.mentor_triggered_this_turn {
+                score += 0.04;
             }
         }
         (
@@ -309,18 +333,9 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                 } else if *predator_mode == ShadowPredatorMode::TheGaze
                     && !h.command_moved_this_turn
                     && !sanc
+                    && is_on_sightline(&state.board, h.pos.pos.coord, h.gaze_edge, exp_c).is_some()
                 {
-                    let mut probe = neighbor_coord(h.pos.pos.coord, h.gaze_edge);
-                    for _ in 0..12 {
-                        if !state.board.contains_key(&probe) {
-                            break;
-                        }
-                        if probe == exp_c {
-                            score -= 0.14;
-                            break;
-                        }
-                        probe = neighbor_coord(probe, h.gaze_edge);
-                    }
+                    score -= 0.14;
                 }
             }
             if *hunter_motion == HunterMotion::LoudTriggeredOneHex
@@ -348,11 +363,24 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             score -= nh.busts as f32 * 0.10;
         }
         (
-            SoloArchetypeConfig::UsurpersWake { coup, .. },
+            SoloArchetypeConfig::UsurpersWake {
+                coup,
+                rival_board_mode,
+                auditor_spotlight,
+                win_race_target,
+                ..
+            },
             ArchetypeState::UsurpersWake(uw),
         ) => {
-            score += (uw.player_claimed.len() as f32 - uw.rival_claimed.len() as f32) * 0.05;
-            score -= f32::from(uw.hazard_debt) * 0.05;
+            let p_score = if win_race_target.is_some() {
+                f32::from(uw.score_points)
+            } else {
+                uw.player_claimed.len() as f32
+            };
+            score += (p_score - uw.rival_claimed.len() as f32) * 0.05;
+            if win_race_target.is_none() {
+                score -= f32::from(uw.hazard_debt) * 0.05;
+            }
             if uw.rival_stunned || uw.rival_stunned_pending {
                 score += 0.06;
             }
@@ -361,6 +389,131 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
             }
             if matches!(coup, UsurperCoupRule::ConfirmedMargin { .. }) {
                 score += f32::from(uw.lead_streak) * 0.03;
+            }
+            if let Some(wt) = win_race_target {
+                let pts_needed = (i16::from(*wt) - uw.score_points).max(0) as f32;
+                score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
+                    .clamp(-0.15, 0.08);
+            }
+            if *rival_board_mode != RivalBoardMode::OffBoardMarket
+                && let Some(rp) = uw.rival_pawn
+            {
+                let open_mask = uw
+                    .slots
+                    .iter()
+                    .flatten()
+                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+                let exp_c = state.explorer.pos.coord;
+                if *auditor_spotlight {
+                    // Audit Loop 5 [HIGH-1]: reward Auditor's Sightline illuminating open Contracts
+                    // near Explorer (gives CHARM/COMMAND clear pre-move signal!), while strictly
+                    // penalizing ending turn inside the beam!
+                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, uw.rival_edge);
+                    let mut spot_matches = 0u8;
+                    let mut min_d = 6i16;
+                    for &c in ray.as_slice() {
+                        if let Some(p) = state.board.get(&c)
+                            && (state.card(p.card_id).power_mask() & open_mask) != 0
+                        {
+                            spot_matches += 1;
+                            min_d = min_d.min(hex_distance(exp_c, c));
+                        }
+                    }
+                    if spot_matches > 0 && !state.turn_moved {
+                        score += 0.03 + ((4 - min_d).max(0) as f32 / 4.0) * 0.035;
+                    }
+                    if state.turn_moved
+                        && !state.is_sanctuary_active()
+                        && !uw.rival_frozen_this_turn
+                        && !uw.rival_embargoed_this_turn
+                        && is_on_sightline(&state.board, rp.pos.coord, uw.rival_edge, exp_c)
+                            .is_some()
+                    {
+                        score -= 0.16;
+                    }
+                } else {
+                    // Audit Loop 5 [HIGH-1]: steer Rival AWAY from open-Contract tiles via CHARM & COMMAND!
+                    let rival_will_act = !uw.rival_command_moved_this_turn
+                        && !uw.denied_rival_this_turn
+                        && !uw.rival_frozen_this_turn
+                        && !state.is_sanctuary_active();
+                    if rival_will_act {
+                        let fwd = neighbor_coord(rp.pos.coord, uw.rival_edge);
+                        if fwd != exp_c
+                            && let Some(fp) = state.board.get(&fwd)
+                            && (state.card(fp.card_id).power_mask() & open_mask) != 0
+                        {
+                            score -= 0.06;
+                        }
+                    }
+                    if open_mask != 0 {
+                        let min_cd = state
+                            .board
+                            .values()
+                            .filter(|p| {
+                                p.coord != rp.pos.coord
+                                    && (state.card(p.card_id).power_mask() & open_mask) != 0
+                            })
+                            .map(|p| hex_distance(rp.pos.coord, p.coord))
+                            .min()
+                            .unwrap_or(4);
+                        score += (min_cd.min(4) as f32) * 0.015;
+                    }
+                }
+            }
+        }
+        (
+            SoloArchetypeConfig::PatronTour {
+                target_points,
+                scoring,
+                ..
+            },
+            ArchetypeState::PatronTour(pt),
+        ) => {
+            // Smooth clock-pace penalty so zero-lives Restless burns register immediately!
+            let pts_needed = (*target_points - pt.points).max(0) as f32;
+            score += ((state.remaining_clock() as f32 - pts_needed * 1.6) / 20.0)
+                .clamp(-0.18, 0.10);
+            let comm_mask = pt
+                .commissions
+                .iter()
+                .flatten()
+                .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+            let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, pt.patron_edge);
+            let mut ray_matches = 0u8;
+            let mut min_d = 6i16;
+            let mut dual_ready = false;
+            let patron_mask = state
+                .board
+                .get(&pt.patron.pos.coord)
+                .map_or(0u16, |p| state.card(p.card_id).power_mask());
+            for &c in ray.as_slice() {
+                if let Some(p) = state.board.get(&c) {
+                    let cm = state.card(p.card_id).power_mask();
+                    if (cm & comm_mask) != 0 {
+                        ray_matches += 1;
+                        min_d = min_d.min(hex_distance(state.explorer.pos.coord, c));
+                        if *scoring == PatronScoring::DualLens
+                            && pt.commissions.iter().flatten().any(|&cid| {
+                                let m = state.card(cid).power_mask();
+                                (cm & m) != 0 && (patron_mask & m) != 0 && ((cm | patron_mask) & m) == m
+                            })
+                        {
+                            dual_ready = true;
+                        }
+                    }
+                }
+            }
+            if ray_matches > 0 {
+                score += 0.03 + ((4 - min_d).max(0) as f32 / 4.0) * 0.04;
+            }
+            if *scoring == PatronScoring::DualLens {
+                if (patron_mask & comm_mask) != 0 {
+                    score += 0.03;
+                }
+                if dual_ready {
+                    score += 0.03;
+                }
             }
         }
         (SoloArchetypeConfig::TheFerryman { .. }, ArchetypeState::Ferryman(f)) => {
@@ -422,6 +575,71 @@ fn greedy_action_score(state: &SoloState, action: SoloAction) -> f32 {
         }
         if hex_distance(coord, state.explorer.pos.coord) == 1 {
             s += 0.02;
+        }
+    }
+    if let SoloAction::PowerCharmHunterDir { edge, .. } = action {
+        match (&state.config.archetype, &state.mode) {
+            (_, ArchetypeState::PatronTour(pt)) => {
+                let comm_mask = pt
+                    .commissions
+                    .iter()
+                    .flatten()
+                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+                let (ray, _) = sightline_ray(&state.board, pt.patron.pos.coord, edge);
+                let hits = ray
+                    .as_slice()
+                    .iter()
+                    .filter(|&&c| {
+                        state
+                            .board
+                            .get(&c)
+                            .is_some_and(|p| (state.card(p.card_id).power_mask() & comm_mask) != 0)
+                    })
+                    .count();
+                s += (hits.min(3) as f32) * 0.035;
+            }
+            (
+                SoloArchetypeConfig::UsurpersWake {
+                    auditor_spotlight, ..
+                },
+                ArchetypeState::UsurpersWake(uw),
+            ) if uw.rival_pawn.is_some() => {
+                // Audit Loop 5 [HIGH-1]: break CHARM edge ties intelligently for On-Maze Rival & Auditor!
+                let rp = uw.rival_pawn.unwrap_or(state.explorer);
+                let open_mask = uw
+                    .slots
+                    .iter()
+                    .flatten()
+                    .fold(0u16, |acc, &id| acc | state.card(id).power_mask());
+                let exp_c = state.explorer.pos.coord;
+                if *auditor_spotlight {
+                    let (ray, _) = sightline_ray(&state.board, rp.pos.coord, edge);
+                    let hits = ray
+                        .as_slice()
+                        .iter()
+                        .filter(|&&c| {
+                            state
+                                .board
+                                .get(&c)
+                                .is_some_and(|p| (state.card(p.card_id).power_mask() & open_mask) != 0)
+                        })
+                        .count();
+                    s += (hits.min(3) as f32) * 0.03;
+                    if state.turn_moved && is_on_sightline(&state.board, rp.pos.coord, edge, exp_c).is_some() {
+                        s -= 0.14;
+                    }
+                } else {
+                    let fwd = neighbor_coord(rp.pos.coord, edge);
+                    if !state.board.contains_key(&fwd) || fwd == exp_c {
+                        s += 0.04; // Aim Rival into empty void / blocked hex to stall it!
+                    } else if let Some(fp) = state.board.get(&fwd)
+                        && (state.card(fp.card_id).power_mask() & open_mask) != 0
+                    {
+                        s -= 0.06; // Never aim Rival straight onto an open Contract!
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if let SoloAction::ChoosePower { power } = action

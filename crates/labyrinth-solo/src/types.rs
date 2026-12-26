@@ -47,6 +47,10 @@ pub enum SoloActor {
     Primary,
     Partner,
     Hunter(u8),
+    /// Wave-3 On-Maze Rival pawn (`UsurpersWake`).
+    Rival,
+    /// Wave-3 Constructive Patron / Photographer pawn (`PatronTour`).
+    Patron,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -350,6 +354,13 @@ pub struct OtherYouState {
     pub swapped_goals_this_turn: bool,
     pub synergy_triggers: u32,
     pub goal_swaps: u32,
+    /// Wave-3 `spent_reunion`: banking lays that Twin on its side until sibling banks or Twins meet (`dist <= 1`).
+    pub spent_a: bool,
+    pub spent_b: bool,
+    /// Wave-3 `mentor_persona`: face-up reserve Character card granting +1 Orbit hit on its 2 Powers (1/turn).
+    pub mentor_persona: Option<CardId>,
+    pub mentor_triggered_this_turn: bool,
+    pub mentor_triggers: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,16 +384,20 @@ pub struct HunterPawn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShadowHuntState {
     pub hunters: Vec<HunterPawn>,
-    pub goal: Option<CardId>,
-    pub goal_hits: u8,
+    /// Open face-up Goal slots (`len == open_goal_count`: `1`, `2`, or `3`).
+    pub goals: Vec<Option<CardId>>,
+    pub goal_hits: Vec<u8>,
     pub banked_goals: Vec<CardId>,
     pub points: i16,
     pub torches: u8,
     pub wall_phase_parity: bool,
-    /// Wave-2 reserve Stalker Persona card (public face-up; disjoint from starting Goal).
+    /// Reserve Stalker Persona card (public face-up).
     pub stalker_persona: Option<CardId>,
     pub dares_scored: u32,
     pub dared_this_turn: bool,
+    pub dared_bounty_this_turn: bool,
+    pub banked_this_turn: bool,
+    pub bounties_scored: u32,
     pub gaze_strikes: u32,
     pub blood_scent_strikes: u32,
 }
@@ -448,6 +463,32 @@ pub struct UsurpersWakeState {
     pub lead_streak: i8,
     pub obsession_triggers: u32,
     pub ended_by_coup: bool,
+    /// Wave-3 On-Maze Rival pawn (`Some` iff `rival_board_mode != OffBoardMarket`).
+    pub rival_pawn: Option<ExplorerState>,
+    pub rival_edge: EdgeIdx,
+    pub rival_edge_locked_this_turn: bool,
+    pub rival_command_moved_this_turn: bool,
+    /// Wave-3 points tracker (used by `win_race_target` / `auditor_spotlight`: `+1` claim, `+2` Spotlight, `+1` Obsessed).
+    pub score_points: i16,
+    pub spotlight_heists: u32,
+    pub spotlight_catches: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatronTourState {
+    pub patron: ExplorerState,
+    pub patron_edge: EdgeIdx,
+    pub patron_locked_this_turn: bool,
+    pub patron_command_moved_this_turn: bool,
+    pub commissions: Vec<Option<CardId>>,
+    pub banked_commissions: Vec<CardId>,
+    pub banked_this_turn: bool,
+    pub points: i16,
+    pub taste_persona: Option<CardId>,
+    pub vistas_scored: u32,
+    pub dual_lens_scored: u32,
+    pub taste_bonuses: u32,
+    pub restless_burns: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +527,7 @@ pub enum ArchetypeState {
     UsurpersWake(UsurpersWakeState),
     Ferryman(FerrymanState),
     Ouroboros(OuroborosState),
+    PatronTour(PatronTourState),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,6 +647,56 @@ impl SoloState {
         match self.config.common.clock {
             crate::config::ClockCoupling::DeckAsClock { .. } => self.draw_pile.len(),
             crate::config::ClockCoupling::SeparateClock { .. } => self.clock_pile.len(),
+        }
+    }
+
+    /// Unified Persona accessor for causal `identity_policy_jsd` swaps across ALL Persona modes
+    /// (`UsurpersWake`, `ShadowHunt`, `PatronTour`, `TheOtherYou`). Returns `(persona_id, avoid_mask)`
+    /// where `avoid_mask` preserves single-Goal `ShadowHunt` Goal-disjointness.
+    #[inline]
+    pub fn active_persona_and_avoid_mask(&self) -> Option<(CardId, u16)> {
+        match (&self.config.archetype, &self.mode) {
+            (crate::config::SoloArchetypeConfig::UsurpersWake { .. }, ArchetypeState::UsurpersWake(uw)) => {
+                uw.usurper_persona.map(|p| (p, 0u16))
+            }
+            (
+                crate::config::SoloArchetypeConfig::ShadowHunt {
+                    open_goal_count, ..
+                },
+                ArchetypeState::ShadowHunt(sh),
+            ) => sh.stalker_persona.map(|p| {
+                let avoid = if *open_goal_count == 1 {
+                    sh.goals
+                        .first()
+                        .and_then(|g| *g)
+                        .map_or(0u16, |gid| self.card(gid).power_mask())
+                } else {
+                    0u16
+                };
+                (p, avoid)
+            }),
+            (crate::config::SoloArchetypeConfig::PatronTour { .. }, ArchetypeState::PatronTour(pt)) => {
+                pt.taste_persona.map(|p| (p, 0u16))
+            }
+            (crate::config::SoloArchetypeConfig::TheOtherYou { .. }, ArchetypeState::OtherYou(oy)) => {
+                oy.mentor_persona.map(|p| (p, 0u16))
+            }
+            _ => None,
+        }
+    }
+
+    /// Replaces the active Persona card in place and returns the previous Persona `CardId`.
+    #[inline]
+    pub fn set_active_persona(&mut self, new_id: CardId) -> Option<CardId> {
+        match &mut self.mode {
+            ArchetypeState::UsurpersWake(uw) => uw.usurper_persona.replace(new_id),
+            ArchetypeState::ShadowHunt(sh) => sh.stalker_persona.replace(new_id),
+            ArchetypeState::PatronTour(pt) => pt.taste_persona.replace(new_id),
+            ArchetypeState::OtherYou(oy) => oy.mentor_persona.replace(new_id),
+            ArchetypeState::DevilsArithmetic(_)
+            | ArchetypeState::NoHonor(_)
+            | ArchetypeState::Ferryman(_)
+            | ArchetypeState::Ouroboros(_) => None,
         }
     }
 }

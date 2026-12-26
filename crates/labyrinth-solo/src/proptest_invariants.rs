@@ -22,7 +22,7 @@ fn shared_deck() -> Arc<[CardDef]> {
 
 fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
     (
-        0u8..14u8,
+        0u8..19u8,
         prop_oneof![
             Just(ErosionRule::None),
             Just(ErosionRule::WakeCollapse),
@@ -50,7 +50,8 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
         .prop_map(|(arch_idx, erosion, defense, board, cc_ctrl, turn_order, luck_mode)| {
             use crate::config::{
                 ArithmeticContractLaw, ArithmeticVerbSet, HunterRelocation, OtherYouSynergy,
-                OverpayPenalty, ShadowPredatorMode, SoloArchetypeConfig, TwinCollisionRule,
+                OverpayPenalty, PatronMotion, PatronScoring, RivalBoardMode, ShadowPredatorMode,
+                SoloArchetypeConfig, StalkerBountyMode, StrikeSeverity, TwinCollisionRule,
                 UsurperCoupRule, UsurperObsession,
             };
             let mut cfg = match arch_idx {
@@ -157,18 +158,119 @@ fn arb_solo_config() -> impl Strategy<Value = SoloConfig> {
                     }
                     c
                 }
-                _ => {
+                13 => {
                     let mut c = SoloConfig::other_you_baseline();
                     if let SoloArchetypeConfig::TheOtherYou {
                         choose_lead,
                         synergy,
                         collision_rule,
+                        follow_steps,
+                        mentor_persona,
+                        spent_reunion,
+                        max_sync_gap,
                         ..
                     } = &mut c.archetype
                     {
                         *choose_lead = true;
-                        *synergy = OtherYouSynergy::InHarmony;
+                        *synergy = OtherYouSynergy::HarmonicOrbit;
                         *collision_rule = TwinCollisionRule::SwapGoals;
+                        *follow_steps = 3;
+                        *mentor_persona = true;
+                        *spent_reunion = true;
+                        *max_sync_gap = None;
+                    }
+                    c
+                }
+                14 => {
+                    let mut c = SoloConfig::patron_tour_baseline();
+                    if let SoloArchetypeConfig::PatronTour {
+                        motion,
+                        scoring,
+                        taste_persona,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *motion = PatronMotion::Rotate60Cw;
+                        *scoring = PatronScoring::DualLens;
+                        *taste_persona = true;
+                    }
+                    c
+                }
+                15 => {
+                    let mut c = SoloConfig::patron_tour_baseline();
+                    if let SoloArchetypeConfig::PatronTour {
+                        motion,
+                        open_commissions,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *motion = PatronMotion::WanderingCelebrity;
+                        *open_commissions = 2;
+                    }
+                    c
+                }
+                16 => {
+                    let mut c = SoloConfig::usurpers_wake_baseline();
+                    c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+                    if let SoloArchetypeConfig::UsurpersWake {
+                        obsession,
+                        rival_board_mode,
+                        auditor_spotlight,
+                        win_race_target,
+                        rival_race_target,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *obsession = UsurperObsession::FixedRedirectDenyStun;
+                        *rival_board_mode = RivalBoardMode::HexArrowSeek;
+                        *auditor_spotlight = true;
+                        *win_race_target = Some(10);
+                        *rival_race_target = Some(8);
+                    }
+                    c
+                }
+                17 => {
+                    let mut c = SoloConfig::usurpers_wake_baseline();
+                    c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+                    if let SoloArchetypeConfig::UsurpersWake {
+                        obsession,
+                        rival_board_mode,
+                        win_race_target,
+                        rival_race_target,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *obsession = UsurperObsession::FixedRedirectDenyStun;
+                        *rival_board_mode = RivalBoardMode::ClockworkStep;
+                        *win_race_target = Some(8);
+                        *rival_race_target = Some(8);
+                    }
+                    c
+                }
+                _ => {
+                    let mut c = SoloConfig::shadow_hunt_baseline();
+                    if let SoloArchetypeConfig::ShadowHunt {
+                        hunter_count,
+                        hunter_motion,
+                        strike_severity,
+                        strike_relocation,
+                        stalker_signature,
+                        predator_mode,
+                        dare_bonus,
+                        open_goal_count,
+                        stalker_bounty,
+                        ..
+                    } = &mut c.archetype
+                    {
+                        *hunter_count = 1;
+                        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+                        *strike_severity = StrikeSeverity::OneTorchBurn1Card;
+                        *strike_relocation = HunterRelocation::StayPutStun1;
+                        *stalker_signature = true;
+                        *predator_mode = ShadowPredatorMode::TheGaze;
+                        *dare_bonus = true;
+                        *open_goal_count = 2;
+                        *stalker_bounty = StalkerBountyMode::DareOnly;
                     }
                     c
                 }
@@ -1080,7 +1182,7 @@ fn wave2_all_top4_mechanisms_preserve_120_conservation_and_crn_deal_identity() {
     assert_eq!(assert_solo_invariants(&sh_t), [] as [String; 0]);
     if let ArchetypeState::ShadowHunt(sh) = &sh_t.mode {
         let sp = sh.stalker_persona.expect("stalker persona");
-        let g = sh.goal.expect("goal");
+        let g = sh.goals[0].expect("goal");
         assert!(
             !crate::cards::shares_any_power(&sh_t.cards, sp, g),
             "Stalker persona must be disjoint from starting Goal"
@@ -1191,4 +1293,312 @@ fn wave2_all_top4_mechanisms_preserve_120_conservation_and_crn_deal_identity() {
             }
         }
     }
+}
+
+#[test]
+fn wave3_all_four_avenues_invariants_crn_hygiene_and_edge_cases() {
+    use crate::config::{
+        OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode, SoloArchetypeConfig,
+        StalkerBountyMode, StrikeSeverity, UsurperObsession,
+    };
+    use crate::types::{ArchetypeState, SoloAction, SoloActor};
+    use labyrinth_rules::hex::neighbor_coord;
+    use labyrinth_rules::types::{HexCoord, Power};
+
+    let deck = shared_deck();
+
+    // 1. PatronTour CRN hygiene (`taste_persona` popped from back of reserve) & Sightline rules.
+    let pt_base = SoloConfig::patron_tour_baseline();
+    let mut pt_taste = pt_base.clone();
+    if let SoloArchetypeConfig::PatronTour {
+        taste_persona,
+        scoring,
+        ..
+    } = &mut pt_taste.archetype
+    {
+        *taste_persona = true;
+        *scoring = PatronScoring::DualLens;
+    }
+    let s_pt0 = create_solo_game("w3-pt-crn", pt_base, deck.clone()).expect("pt base");
+    let s_pt1 = create_solo_game("w3-pt-crn", pt_taste, deck.clone()).expect("pt taste");
+    assert_eq!(s_pt0.board, s_pt1.board);
+    assert_eq!(s_pt0.hand, s_pt1.hand);
+    assert_eq!(s_pt0.draw_pile, s_pt1.draw_pile);
+    assert_eq!(assert_solo_invariants(&s_pt1), [] as [String; 0]);
+    if let ArchetypeState::PatronTour(pt) = &s_pt1.mode {
+        assert_eq!(pt.patron.pos.coord, HexCoord::ORIGIN);
+        assert_eq!(s_pt1.explorer.pos.coord, neighbor_coord(HexCoord::ORIGIN, 0));
+        assert!(pt.taste_persona.is_some());
+        assert_eq!(pt.commissions.len(), 3);
+    } else {
+        panic!("expected PatronTour");
+    }
+
+    // Command moving Patron NEVER scores points for Explorer!
+    let mut s_pt_cmd = s_pt1.clone();
+    let edge1_coord = neighbor_coord(HexCoord::ORIGIN, 1);
+    let scored_by_patron = crate::modes::on_hex_entered(&mut s_pt_cmd, SoloActor::Patron, edge1_coord);
+    assert!(!scored_by_patron);
+    if let ArchetypeState::PatronTour(pt) = &s_pt_cmd.mode {
+        assert_eq!(pt.points, 0);
+    }
+
+    // Sanctuary = Hold Pose skips Rotate60Cw at end of turn!
+    let mut s_pt_sanc = s_pt1.clone();
+    let orig_edge = if let ArchetypeState::PatronTour(pt) = &s_pt_sanc.mode {
+        pt.patron_edge
+    } else {
+        0
+    };
+    s_pt_sanc.sanctuary_active_turn = Some(s_pt_sanc.turn);
+    let ended = crate::modes::apply_end_of_turn_archetype(&mut s_pt_sanc);
+    assert!(!ended);
+    if let ArchetypeState::PatronTour(pt) = &s_pt_sanc.mode {
+        assert_eq!(pt.patron_edge, orig_edge, "Sanctuary Hold Pose must preserve patron_edge");
+    }
+
+    // Restless burn removes 1 deck card cleanly and conserves 120 cards!
+    let mut s_pt_rest = s_pt1.clone();
+    s_pt_rest.config = Arc::new({
+        let mut c = (*s_pt_rest.config).clone();
+        c.common.restless_labyrinth = true;
+        c
+    });
+    let deck_before = s_pt_rest.draw_pile.len();
+    crate::modes::on_restless_violation(&mut s_pt_rest);
+    assert_eq!(s_pt_rest.draw_pile.len(), deck_before - 1);
+    assert_eq!(assert_solo_invariants(&s_pt_rest), [] as [String; 0]);
+
+    // 2. On-Maze Rival + Auditor Spotlight: COMMAND must NOT claim for Explorer & must NOT skip Spotlight catch!
+    let mut cfg_spot = SoloConfig::usurpers_wake_baseline();
+    cfg_spot.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        rival_board_mode,
+        auditor_spotlight,
+        win_race_target,
+        rival_race_target,
+        ..
+    } = &mut cfg_spot.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *rival_board_mode = RivalBoardMode::HexArrowSeek;
+        *auditor_spotlight = true;
+        *win_race_target = Some(10);
+        *rival_race_target = Some(8);
+    }
+    let mut s_spot = create_solo_game("w3-spot", cfg_spot, deck.clone()).expect("spot");
+    assert_eq!(assert_solo_invariants(&s_spot), [] as [String; 0]);
+    // Rival pawn entering Explorer's hex (or any hex) via COMMAND never claims for Explorer!
+    let _ = crate::modes::on_hex_entered(&mut s_spot, SoloActor::Rival, HexCoord::ORIGIN);
+    if let ArchetypeState::UsurpersWake(uw) = &s_spot.mode {
+        assert_eq!(uw.player_claimed.len(), 0);
+        assert_eq!(uw.score_points, 0);
+    }
+    // Even if `rival_command_moved_this_turn = true`, Explorer standing in Sightline at (1,0)
+    // along edge 0 from (-1,0) MUST still be caught red-handed!
+    if let ArchetypeState::UsurpersWake(uw) = &mut s_spot.mode {
+        uw.rival_command_moved_this_turn = true;
+    }
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_spot);
+    if let ArchetypeState::UsurpersWake(uw) = &s_spot.mode {
+        assert_eq!(
+            uw.spotlight_catches, 1,
+            "COMMAND skips Rival step, NOT Auditor red-handed Sightline catch!"
+        );
+        assert_eq!(uw.rival_claimed.len(), 1);
+    }
+    assert_eq!(assert_solo_invariants(&s_spot), [] as [String; 0]);
+
+    // 3. TheOtherYou: Mentor Persona CRN + cap 1/turn, Spent/Reunion tandem vs single bank!
+    let mut cfg_oy = SoloConfig::other_you_baseline();
+    if let SoloArchetypeConfig::TheOtherYou {
+        max_sync_gap,
+        synergy,
+        follow_steps,
+        mentor_persona,
+        spent_reunion,
+        ..
+    } = &mut cfg_oy.archetype
+    {
+        *max_sync_gap = None;
+        *synergy = OtherYouSynergy::HarmonicOrbit;
+        *follow_steps = 3;
+        *mentor_persona = true;
+        *spent_reunion = true;
+    }
+    let mut s_oy = create_solo_game("w3-oy", cfg_oy, deck.clone()).expect("oy w3");
+    assert_eq!(assert_solo_invariants(&s_oy), [] as [String; 0]);
+    // Simultaneous Tandem Bank leaves NEITHER Twin Spent!
+    if let ArchetypeState::OtherYou(oy) = &mut s_oy.mode {
+        oy.pending_bank_a = true;
+        oy.pending_bank_b = true;
+        oy.hits_a = 2;
+        oy.hits_b = 2;
+    }
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_oy);
+    if let ArchetypeState::OtherYou(oy) = &s_oy.mode {
+        assert!(!oy.spent_a && !oy.spent_b, "Tandem Bank must leave neither Twin Spent");
+        assert_eq!(oy.banked_a.len(), 1);
+        assert_eq!(oy.banked_b.len(), 1);
+    }
+    // Single bank marks ONLY Twin A Spent (at dist == 2), then Reunion (`dist <= 1`) clears it!
+    if let ArchetypeState::OtherYou(oy) = &mut s_oy.mode {
+        oy.pending_bank_a = true;
+        oy.hits_a = 2;
+    }
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_oy);
+    if let ArchetypeState::OtherYou(oy) = &s_oy.mode {
+        assert!(oy.spent_a, "Single bank at dist 2 must mark Twin A Spent");
+        assert!(!oy.spent_b);
+    }
+    s_oy.explorer.pos.coord = HexCoord::ORIGIN;
+    crate::modes::check_other_you_reunion(&mut s_oy);
+    if let ArchetypeState::OtherYou(oy) = &s_oy.mode {
+        assert!(!oy.spent_a && !oy.spent_b, "Reunion (dist <= 1) must un-spend Twins");
+    }
+
+    // 4. ShadowHunt 2 Open Goals + Cozy OneTorchOnly zero burn + DareOnly clawback!
+    let mut cfg_sh = SoloConfig::shadow_hunt_baseline();
+    if let SoloArchetypeConfig::ShadowHunt {
+        hunter_count,
+        hunter_motion,
+        strike_severity,
+        torches,
+        stalker_signature,
+        open_goal_count,
+        stalker_bounty,
+        dare_bonus,
+        ..
+    } = &mut cfg_sh.archetype
+    {
+        *hunter_count = 1;
+        *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+        *strike_severity = StrikeSeverity::OneTorchOnly;
+        *torches = 4;
+        *stalker_signature = true;
+        *open_goal_count = 2;
+        *stalker_bounty = StalkerBountyMode::DareOnly;
+        *dare_bonus = true;
+    }
+    let mut s_sh = create_solo_game("w3-sh", cfg_sh, deck.clone()).expect("sh w3");
+    assert_eq!(assert_solo_invariants(&s_sh), [] as [String; 0]);
+    if let ArchetypeState::ShadowHunt(sh) = &mut s_sh.mode {
+        assert_eq!(sh.goals.len(), 2);
+        sh.points = 5;
+        sh.dared_this_turn = true;
+        sh.dared_bounty_this_turn = true;
+    }
+    // Activating Command after Dare+DareOnly Bounty must claw back 2 points (5 -> 3)!
+    s_sh.phase = SoloPhase::ChoosePower {
+        played_card_id: s_sh.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let s_sh_cmd = apply_action(&s_sh, SoloAction::ChoosePower { power: Power::Command }).expect("cmd");
+    if let ArchetypeState::ShadowHunt(sh) = &s_sh_cmd.mode {
+        assert_eq!(sh.points, 3, "Dare+DareOnly Bounty + Command must claw back 2 pts");
+    }
+
+    // 5. Fuzz 12 games on PatronTour TurnAwayOnScore + WanderingCelebrity verifying 120-card invariants!
+    for motion in [
+        PatronMotion::Rotate60Cw,
+        PatronMotion::TurnAwayOnScore,
+        PatronMotion::WanderingCelebrity,
+    ] {
+        let mut c = SoloConfig::patron_tour_baseline();
+        if let SoloArchetypeConfig::PatronTour {
+            motion: m,
+            taste_persona,
+            ..
+        } = &mut c.archetype
+        {
+            *m = motion;
+            *taste_persona = true;
+        }
+        for si in 0..4u32 {
+            let mut st = create_solo_game(&format!("pt-fuzz-{motion:?}-{si}"), c.clone(), deck.clone())
+                .expect("pt");
+            let mut rng = SplitMix64::new(0xCAFE + u64::from(si) * 31);
+            for _ in 0..350 {
+                if matches!(st.phase, SoloPhase::GameOver { .. }) {
+                    break;
+                }
+                let legal = get_all_legal_actions(&st);
+                assert_ne!(legal.len(), 0);
+                let act = legal[rng.gen_range_usize(legal.len())];
+                st = apply_action(&st, act).expect("step pt");
+                assert_eq!(assert_solo_invariants(&st), [] as [String; 0]);
+            }
+        }
+    }
+
+    // 6. Audit Loop 5 regression checks ([CRITICAL-1], [HIGH-2], [HIGH-3], [HIGH-4]):
+    // [HIGH-2] WanderingCelebrity stepping onto rim hex must auto-pan off empty void (ray.len() >= 1)!
+    let mut c_wand = SoloConfig::patron_tour_baseline();
+    if let SoloArchetypeConfig::PatronTour { motion, .. } = &mut c_wand.archetype {
+        *motion = PatronMotion::WanderingCelebrity;
+    }
+    let mut s_wand = create_solo_game("a5-wand", c_wand, deck.clone()).expect("wand");
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_wand);
+    if let ArchetypeState::PatronTour(pt) = &s_wand.mode {
+        let (ray, _) = crate::board::sightline_ray(&s_wand.board, pt.patron.pos.coord, pt.patron_edge);
+        assert!(
+            !ray.is_empty(),
+            "HIGH-2: WanderingCelebrity must auto-pan off empty void after stepping to rim!"
+        );
+    }
+
+    // [HIGH-4] PatronTour has_swappable_goal must be false & stationary hazard bump must NOT reset idle turns!
+    assert!(
+        !crate::modes::has_swappable_goal(&s_wand, SoloActor::Primary),
+        "HIGH-4: PatronTour must not grant free Void Commission mulligans"
+    );
+
+    // [CRITICAL-1] Multi-hex island marooning: sever bridge leaving Rival on 2-hex disconnected island -> rescued!
+    let mut c_seek = SoloConfig::usurpers_wake_baseline();
+    c_seek.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+    c_seek.common.erosion = ErosionRule::WakeCollapse;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        rival_board_mode,
+        win_race_target,
+        rival_race_target,
+        ..
+    } = &mut c_seek.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *rival_board_mode = RivalBoardMode::HexArrowSeek;
+        *win_race_target = Some(8);
+        *rival_race_target = Some(8);
+    }
+    let mut s_seek = create_solo_game("a5-moat", c_seek, deck).expect("seek");
+    // Remove all tiles separating Rival (-1,0) and Explorer (1,0) so Rival is on an isolated island,
+    // keeping a 2-hex island (-1,0)+(-1,1) disconnected from Explorer at (1,0)!
+    let keep_island = [HexCoord::new(-1, 0), HexCoord::new(-1, 1)];
+    let exp_c = s_seek.explorer.pos.coord;
+    let to_drop: Vec<HexCoord> = s_seek
+        .board
+        .keys()
+        .copied()
+        .filter(|c| {
+            *c != exp_c
+                && !keep_island.contains(c)
+                && labyrinth_rules::hex::hex_distance(*c, exp_c) <= 1
+                && *c != HexCoord::new(1, -1)
+        })
+        .collect();
+    for c in to_drop {
+        crate::board::discard_hex_with_stack(&mut s_seek, c);
+    }
+    // Also place one neighbor next to Explorer so Explorer's component has >= 2 tiles!
+    let _ = crate::modes::apply_end_of_turn_archetype(&mut s_seek);
+    if let ArchetypeState::UsurpersWake(uw) = &s_seek.mode {
+        let rc = uw.rival_pawn.expect("rival pawn").pos.coord;
+        assert!(
+            !keep_island.contains(&rc),
+            "CRITICAL-1: multi-hex disconnected island Rival must be rescued into Explorer's component (still at {rc:?})"
+        );
+    }
+    assert_eq!(assert_solo_invariants(&s_seek), [] as [String; 0]);
 }

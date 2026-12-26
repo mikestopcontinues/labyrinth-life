@@ -85,7 +85,7 @@ enum Command {
         include_oracle384: bool,
         #[arg(long, default_value = "phase15")]
         run_prefix: String,
-        /// Matrix selector: `phase15` (all 7 archetypes), `wave2` (30-cell Top-4 screen), or `wave25` (16-cell calibration screen).
+        /// Matrix selector: `phase15`, `wave2` (30-cell Top-4), `wave25` (16-cell calibration), or `wave3` (28-cell 4-avenue screen).
         #[arg(long, default_value = "phase15")]
         matrix: String,
     },
@@ -277,6 +277,14 @@ async fn main() -> Result<()> {
                         c,
                         a,
                         "Wave-2.5 Top-4 calibration micro-screen (16 finalist/ladder cells + 120-card CRN ablations)",
+                    )
+                }
+                "wave3" => {
+                    let (c, a) = matrix::build_wave3_matrix();
+                    (
+                        c,
+                        a,
+                        "Wave-3 4-avenue CRN screen (28 cells: On-Maze Rival/Spotlight, Open-Goal Shadow/Cozy, Patron Sightlines, Harmonic Orbit v2 + 28 #dead-cc ablations)",
                     )
                 }
                 _ => {
@@ -528,18 +536,9 @@ async fn run_sweep(
             None
         };
 
-        // Measure causal Persona sensitivity (`identity_policy_jsd`) on Persona configs!
-        let has_persona = matches!(
-            cfg.archetype,
-            labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
-                obsession: labyrinth_solo::config::UsurperObsession::LivingObsession
-                    | labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun,
-                ..
-            } | labyrinth_solo::config::SoloArchetypeConfig::ShadowHunt {
-                stalker_signature: true,
-                ..
-            }
-        );
+        // Measure causal Persona sensitivity (`identity_policy_jsd`) on ALL Persona configs
+        // (`Usurper`, `Stalker`, `Patron Taste`, `Orbit Mentor`)!
+        let has_persona = cfg.archetype.has_persona();
         let id_jsd = if has_persona {
             let v = measure_identity_policy_jsd(
                 cfg,
@@ -763,6 +762,8 @@ async fn run_eval_nn(
             .filter(|a| !a.base_label.starts_with("ouroboros/"))
             .collect();
         (cfgs, abls)
+    } else if matrix_name == "wave3" {
+        matrix::build_wave3_matrix()
     } else {
         matrix::build_wave2_final_matrix()
     };
@@ -847,18 +848,8 @@ async fn run_eval_nn(
             orc_games,
         )?;
 
-        // Measure neural Persona causal responsiveness (`identity_policy_jsd`) on Persona configs!
-        let has_persona = matches!(
-            cfg.archetype,
-            labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
-                obsession: labyrinth_solo::config::UsurperObsession::LivingObsession
-                    | labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun,
-                ..
-            } | labyrinth_solo::config::SoloArchetypeConfig::ShadowHunt {
-                stalker_signature: true,
-                ..
-            }
-        );
+        // Measure neural Persona causal responsiveness (`identity_policy_jsd`) on ALL Persona configs!
+        let has_persona = cfg.archetype.has_persona();
         let id_jsd = if has_persona {
             let v = measure_identity_policy_jsd_with_net(
                 cfg,

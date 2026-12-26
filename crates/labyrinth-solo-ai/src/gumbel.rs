@@ -184,6 +184,8 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             SoloActor::Primary => 1,
             SoloActor::Partner => 2,
             SoloActor::Hunter(i) => 3 + u64::from(i),
+            SoloActor::Rival => 11,
+            SoloActor::Patron => 12,
         }
     };
     let after_tag = |after: labyrinth_solo::types::AfterSoloMove| -> u64 {
@@ -367,6 +369,7 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
             }
             h = fnv_mix(h, u64::from(oy.goal_a.unwrap_or(0)));
             h = fnv_mix(h, u64::from(oy.goal_b.unwrap_or(0)));
+            h = fnv_mix(h, u64::from(oy.mentor_persona.unwrap_or(0)));
             h = fnv_mix(
                 h,
                 u64::from(oy.hits_a)
@@ -380,19 +383,26 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(oy.hit_a_this_turn) << 23)
                     | (u64::from(oy.hit_b_this_turn) << 24)
                     | (u64::from(oy.used_cc_this_turn) << 25)
-                    | (u64::from(oy.swapped_goals_this_turn) << 26),
+                    | (u64::from(oy.swapped_goals_this_turn) << 26)
+                    | (u64::from(oy.spent_a) << 27)
+                    | (u64::from(oy.spent_b) << 28)
+                    | (u64::from(oy.mentor_triggered_this_turn) << 29),
             );
         }
         ArchetypeState::ShadowHunt(sh) => {
-            h = fnv_mix(h, u64::from(sh.goal.unwrap_or(0)));
+            for (i, g) in sh.goals.iter().enumerate() {
+                let hits = sh.goal_hits.get(i).copied().unwrap_or(0);
+                h = fnv_mix(h, u64::from(g.unwrap_or(0)) | (u64::from(hits) << 16));
+            }
             h = fnv_mix(h, u64::from(sh.stalker_persona.unwrap_or(0)));
             h = fnv_mix(
                 h,
                 u64::from(sh.points as u16)
                     | (u64::from(sh.torches) << 16)
-                    | (u64::from(sh.goal_hits) << 24)
                     | (u64::from(sh.wall_phase_parity) << 32)
-                    | (u64::from(sh.dared_this_turn) << 33),
+                    | (u64::from(sh.dared_this_turn) << 33)
+                    | (u64::from(sh.dared_bounty_this_turn) << 34)
+                    | (u64::from(sh.banked_this_turn) << 35),
             );
             for hunter in &sh.hunters {
                 h = mix_explorer(h, hunter.pos);
@@ -473,6 +483,32 @@ pub fn active_obs_hash(state: &SoloState) -> u64 {
                     | (u64::from(uw.rival_stunned_pending) << 47)
                     | (u64::from(uw.denied_rival_this_turn) << 48)
                     | (u64::from(uw.lead_streak as u8) << 52),
+            );
+            if let Some(rp) = uw.rival_pawn {
+                h = mix_explorer(h, rp);
+                h = fnv_mix(
+                    h,
+                    u64::from(uw.rival_edge)
+                        | (u64::from(uw.rival_edge_locked_this_turn) << 4)
+                        | (u64::from(uw.rival_command_moved_this_turn) << 5)
+                        | (u64::from(uw.score_points as u16) << 8),
+                );
+            }
+        }
+        ArchetypeState::PatronTour(pt) => {
+            h = mix_explorer(h, pt.patron);
+            for c in &pt.commissions {
+                h = fnv_mix(h, u64::from(c.unwrap_or(0)));
+            }
+            h = fnv_mix(h, u64::from(pt.taste_persona.unwrap_or(0)));
+            h = fnv_mix(
+                h,
+                u64::from(pt.patron_edge)
+                    | (u64::from(pt.patron_locked_this_turn) << 4)
+                    | (u64::from(pt.patron_command_moved_this_turn) << 5)
+                    | (u64::from(pt.banked_this_turn) << 6)
+                    | (u64::from(pt.points as u16) << 8)
+                    | ((pt.banked_commissions.len() as u64) << 24),
             );
         }
         ArchetypeState::Ferryman(f) => {

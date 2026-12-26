@@ -192,9 +192,67 @@ pub enum ShadowPredatorMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StrikeSeverity {
+    /// Cozy Rung 1: lose 1 Torch only (zero point loss, zero deck card burn).
+    OneTorchOnly,
     OneTorchMinus1,
+    /// Wave-3 Night Watch: lose 1 Torch and burn 1 top Solo Draw Deck card.
+    OneTorchBurn1Card,
     OneTorchBurn2Cards,
     InstantLoss,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum StalkerBountyMode {
+    #[default]
+    None,
+    /// Any bank of a Stalker-matching open Goal pays +1 bonus and counts as Loud.
+    AnyBank,
+    /// Astra/Helium purity: a Stalker-matching open Goal pays +1 ONLY when banked with a Dare!
+    DareOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RivalBoardMode {
+    #[default]
+    OffBoardMarket,
+    /// Wave-3 On-Maze Rival: step 1 occupied hex along arrow toward nearest Obsessed/Contract hex,
+    /// else rotate 60° toward it (turning consumes its entire turn!).
+    HexArrowSeek,
+    /// Wave-3 Zero-Pathfinding Clockwork Automa: step 1 occupied hex straight if open, else rotate 60° CW.
+    ClockworkStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatronMotion {
+    #[default]
+    /// Helium Lighthouse Sweep: Patron rotates 60° CW at end of turn (unless CHARM-locked or Sanctuary Hold Pose).
+    Rotate60Cw,
+    /// Astra "Next Exhibit, Please!": static camera that spins 180° away immediately after every scored photo.
+    TurnAwayOnScore,
+    /// Astra Cross-Pollination Bet ("Celebrity Photographer"): steps 1 occupied hex forward along arrow,
+    /// else rotates CW to the next occupied neighbor edge.
+    WanderingCelebrity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatronScoring {
+    #[default]
+    /// Portrait (`dist == 1`) = +1 pt; Grand Vista (`dist >= 2`) = +2 pt inside Patron Sightline.
+    StrictSightline,
+    /// Same as `StrictSightline`, plus +3 pt Masterpiece if Explorer + Patron hexes jointly cover both printed Powers!
+    DualLens,
+}
+
+const fn default_follow_steps_5() -> u8 {
+    5
+}
+
+const fn default_open_goal_count_1() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -356,6 +414,12 @@ pub enum SoloArchetypeConfig {
         synergy: OtherYouSynergy,
         #[serde(default)]
         collision_rule: TwinCollisionRule,
+        #[serde(default = "default_follow_steps_5")]
+        follow_steps: u8,
+        #[serde(default)]
+        mentor_persona: bool,
+        #[serde(default)]
+        spent_reunion: bool,
     },
     ShadowHunt {
         hunter_count: u8,
@@ -373,6 +437,10 @@ pub enum SoloArchetypeConfig {
         predator_mode: ShadowPredatorMode,
         #[serde(default)]
         dare_bonus: bool,
+        #[serde(default = "default_open_goal_count_1")]
+        open_goal_count: u8,
+        #[serde(default)]
+        stalker_bounty: StalkerBountyMode,
     },
     DevilsArithmetic {
         sub_mode: ArithmeticSubMode,
@@ -408,6 +476,14 @@ pub enum SoloArchetypeConfig {
         coup: UsurperCoupRule,
         #[serde(default)]
         rival_starting_claims: u8,
+        #[serde(default)]
+        rival_board_mode: RivalBoardMode,
+        #[serde(default)]
+        auditor_spotlight: bool,
+        #[serde(default)]
+        win_race_target: Option<u8>,
+        #[serde(default)]
+        rival_race_target: Option<u8>,
     },
     TheFerryman {
         min_separation: i16,
@@ -424,6 +500,17 @@ pub enum SoloArchetypeConfig {
         allow_single_non_gate_revisit: bool,
         lives: u8,
     },
+    /// Wave-3 constructive intact-labyrinth mode (*The Grand Tour* — Patron Sightlines).
+    PatronTour {
+        open_commissions: u8,
+        target_points: i16,
+        #[serde(default)]
+        motion: PatronMotion,
+        #[serde(default)]
+        scoring: PatronScoring,
+        #[serde(default)]
+        taste_persona: bool,
+    },
 }
 
 impl SoloArchetypeConfig {
@@ -437,12 +524,38 @@ impl SoloArchetypeConfig {
             Self::UsurpersWake { .. } => "usurpers-wake",
             Self::TheFerryman { .. } => "the-ferryman",
             Self::OuroborosHex { .. } => "ouroboros-hex",
+            Self::PatronTour { .. } => "patron-tour",
         }
     }
 
     #[inline]
     pub const fn supports_verbatim_pawn(&self) -> bool {
-        matches!(self, Self::TheOtherYou { .. } | Self::ShadowHunt { .. })
+        match self {
+            Self::TheOtherYou { .. } | Self::ShadowHunt { .. } | Self::PatronTour { .. } => true,
+            Self::UsurpersWake {
+                rival_board_mode, ..
+            } => !matches!(rival_board_mode, RivalBoardMode::OffBoardMarket),
+            Self::DevilsArithmetic { .. }
+            | Self::NoHonorAmongThieves { .. }
+            | Self::TheFerryman { .. }
+            | Self::OuroborosHex { .. } => false,
+        }
+    }
+
+    #[inline]
+    pub const fn has_persona(&self) -> bool {
+        match self {
+            Self::UsurpersWake { obsession, .. } => !matches!(obsession, UsurperObsession::None),
+            Self::ShadowHunt {
+                stalker_signature, ..
+            } => *stalker_signature,
+            Self::PatronTour { taste_persona, .. } => *taste_persona,
+            Self::TheOtherYou { mentor_persona, .. } => *mentor_persona,
+            Self::DevilsArithmetic { .. }
+            | Self::NoHonorAmongThieves { .. }
+            | Self::TheFerryman { .. }
+            | Self::OuroborosHex { .. } => false,
+        }
     }
 }
 
@@ -483,10 +596,26 @@ impl SoloConfig {
                 goal_entries_to_bank,
                 goal_quota_each,
                 lives,
+                follow_steps,
+                mentor_persona,
                 ..
             } => {
                 if *goal_entries_to_bank == 0 || *goal_quota_each == 0 || *lives == 0 {
                     return Err("TheOtherYou entries, quota, and lives must be >= 1".into());
+                }
+                if !matches!(follow_steps, 1..=5) {
+                    return Err(format!("TheOtherYou follow_steps must be 1..=5, got {follow_steps}"));
+                }
+                if *mentor_persona {
+                    match self.common.clock {
+                        ClockCoupling::SeparateClock { .. } => {
+                            return Err("TheOtherYou mentor_persona requires DeckAsClock with unused reserve cards".into());
+                        }
+                        ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
+                            return Err("TheOtherYou mentor_persona requires deck_size <= 70 for reserve draw".into());
+                        }
+                        ClockCoupling::DeckAsClock { .. } => {}
+                    }
                 }
             }
             SoloArchetypeConfig::ShadowHunt {
@@ -496,10 +625,18 @@ impl SoloConfig {
                 target_points,
                 goal_entries_to_bank,
                 stalker_signature,
+                open_goal_count,
+                stalker_bounty,
                 ..
             } => {
                 if !matches!(hunter_count, 1 | 2) {
                     return Err(format!("hunter_count must be 1 or 2, got {hunter_count}"));
+                }
+                if !matches!(open_goal_count, 1..=3) {
+                    return Err(format!("ShadowHunt open_goal_count must be 1..=3, got {open_goal_count}"));
+                }
+                if *stalker_bounty != StalkerBountyMode::None && !*stalker_signature {
+                    return Err("ShadowHunt stalker_bounty requires stalker_signature = true".into());
                 }
                 if let HunterMotion::PathFollow {
                     quiet_steps,
@@ -556,6 +693,10 @@ impl SoloConfig {
                 net_target,
                 obsession,
                 rival_starting_claims,
+                rival_board_mode,
+                auditor_spotlight,
+                win_race_target,
+                rival_race_target,
                 ..
             } => {
                 if !matches!(market_width, 2..=4) {
@@ -566,6 +707,19 @@ impl SoloConfig {
                 }
                 if *rival_starting_claims > 4 {
                     return Err(format!("rival_starting_claims must be <= 4, got {rival_starting_claims}"));
+                }
+                if *auditor_spotlight && *rival_board_mode == RivalBoardMode::OffBoardMarket {
+                    return Err("UsurpersWake auditor_spotlight requires an on-maze rival_board_mode".into());
+                }
+                if let Some(wt) = win_race_target
+                    && *wt == 0
+                {
+                    return Err("UsurpersWake win_race_target must be >= 1".into());
+                }
+                if let Some(rt) = rival_race_target
+                    && *rt == 0
+                {
+                    return Err("UsurpersWake rival_race_target must be >= 1".into());
                 }
                 if *obsession != UsurperObsession::None || *rival_starting_claims > 0 {
                     match self.common.clock {
@@ -622,6 +776,30 @@ impl SoloConfig {
                     ));
                 }
             }
+            SoloArchetypeConfig::PatronTour {
+                open_commissions,
+                target_points,
+                taste_persona,
+                ..
+            } => {
+                if !matches!(open_commissions, 1..=4) {
+                    return Err(format!("PatronTour open_commissions must be 1..=4, got {open_commissions}"));
+                }
+                if *target_points <= 0 {
+                    return Err("PatronTour target_points must be >= 1".into());
+                }
+                if *taste_persona {
+                    match self.common.clock {
+                        ClockCoupling::SeparateClock { .. } => {
+                            return Err("PatronTour taste_persona requires DeckAsClock with unused reserve cards".into());
+                        }
+                        ClockCoupling::DeckAsClock { deck_size } if deck_size > 70 => {
+                            return Err("PatronTour taste_persona requires deck_size <= 70 for reserve draw".into());
+                        }
+                        ClockCoupling::DeckAsClock { .. } => {}
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -655,6 +833,9 @@ impl SoloConfig {
                 choose_lead: false,
                 synergy: OtherYouSynergy::None,
                 collision_rule: TwinCollisionRule::LoseLife,
+                follow_steps: 5,
+                mentor_persona: false,
+                spent_reunion: false,
             },
         }
     }
@@ -680,6 +861,8 @@ impl SoloConfig {
                 stalker_signature: false,
                 predator_mode: ShadowPredatorMode::Classic,
                 dare_bonus: false,
+                open_goal_count: 1,
+                stalker_bounty: StalkerBountyMode::None,
             },
         }
     }
@@ -738,6 +921,28 @@ impl SoloConfig {
                 obsession: UsurperObsession::None,
                 coup: UsurperCoupRule::None,
                 rival_starting_claims: 0,
+                rival_board_mode: RivalBoardMode::OffBoardMarket,
+                auditor_spotlight: false,
+                win_race_target: None,
+                rival_race_target: None,
+            },
+        }
+    }
+
+    pub fn patron_tour_baseline() -> Self {
+        let mut common = CommonSoloAxes::default_with_deck(34, CharmCommandTreatment::VerbatimPawn);
+        common.erosion = ErosionRule::None;
+        common.restless_labyrinth = true;
+        Self {
+            label: "patron-tour/base".into(),
+            is_control: false,
+            common,
+            archetype: SoloArchetypeConfig::PatronTour {
+                open_commissions: 3,
+                target_points: 11,
+                motion: PatronMotion::Rotate60Cw,
+                scoring: PatronScoring::StrictSightline,
+                taste_persona: false,
             },
         }
     }

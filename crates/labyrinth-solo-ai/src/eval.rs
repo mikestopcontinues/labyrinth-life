@@ -306,88 +306,62 @@ pub fn measure_paired_crn_policy_jsd_with_net(
 }
 
 /// Swaps the active face-up Persona card (`usurper_persona` / top `rival_claimed` for
-/// `LivingObsession`, or `stalker_persona` for `ShadowHunt`) in place with a power-disjoint
-/// card from `unseen_reserve`, preserving exact CRN reserve indices.
+/// `LivingObsession`, `stalker_persona` for `ShadowHunt`, `taste_persona` for `PatronTour`, or
+/// `mentor_persona` for `TheOtherYou`) in place with a power-disjoint card from `unseen_reserve`,
+/// preserving exact CRN reserve indices.
 fn swap_persona_in_place(s_cf: &mut SoloState) -> bool {
     let mut res_vec: Vec<labyrinth_rules::types::CardId> =
         s_cf.unseen_reserve.iter().copied().collect();
-    let mut swapped = false;
-    match (&s_cf.config.archetype, &mut s_cf.mode) {
-        (
-            SoloArchetypeConfig::UsurpersWake { obsession, .. },
-            ArchetypeState::UsurpersWake(uw),
-        ) => {
-            let (is_living_top, cur_opt) = match obsession {
-                labyrinth_solo::config::UsurperObsession::LivingObsession => {
-                    if let Some(&last) = uw.rival_claimed.last() {
-                        (true, Some(last))
-                    } else {
-                        (false, uw.usurper_persona)
-                    }
-                }
-                labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun => {
-                    (false, uw.usurper_persona)
-                }
-                labyrinth_solo::config::UsurperObsession::None => (false, None),
-            };
-            if let Some(cur) = cur_opt
-                && let Some(pos) = res_vec.iter().position(|&c| {
-                    (s_cf.cards[(c as usize) - 1].power_mask()
-                        & s_cf.cards[(cur as usize) - 1].power_mask())
-                        == 0
-                })
-            {
-                let alt = res_vec[pos];
-                if is_living_top
-                    && let Some(last) = uw.rival_claimed.last_mut()
-                {
-                    let old = *last;
-                    *last = alt;
-                    res_vec[pos] = old;
-                    swapped = true;
-                } else if let Some(old) = uw.usurper_persona.replace(alt) {
-                    res_vec[pos] = old;
-                    swapped = true;
-                }
-            }
+
+    // Special case: `LivingObsession` uses top of `rival_claimed` once Rival has stolen >= 1 card!
+    if let (
+        SoloArchetypeConfig::UsurpersWake {
+            obsession: labyrinth_solo::config::UsurperObsession::LivingObsession,
+            ..
+        },
+        ArchetypeState::UsurpersWake(uw),
+    ) = (&s_cf.config.archetype, &mut s_cf.mode)
+        && let Some(&cur) = uw.rival_claimed.last()
+    {
+        let cur_mask = s_cf.cards[(cur as usize) - 1].power_mask();
+        if let Some(pos) = res_vec
+            .iter()
+            .position(|&c| (s_cf.cards[(c as usize) - 1].power_mask() & cur_mask) == 0)
+            && let Some(last) = uw.rival_claimed.last_mut()
+        {
+            let alt = res_vec[pos];
+            let old = *last;
+            *last = alt;
+            res_vec[pos] = old;
+            s_cf.unseen_reserve = Arc::from(res_vec);
+            return true;
         }
-        (
-            SoloArchetypeConfig::ShadowHunt {
-                stalker_signature: true,
-                ..
-            },
-            ArchetypeState::ShadowHunt(sh),
-        ) => {
-            if let Some(cur) = sh.stalker_persona {
-                let cur_mask = s_cf.cards[(cur as usize) - 1].power_mask();
-                let goal_mask = sh
-                    .goal
-                    .map_or(0u16, |g| s_cf.cards[(g as usize) - 1].power_mask());
-                let pos_opt = res_vec
-                    .iter()
-                    .position(|&c| {
-                        (s_cf.cards[(c as usize) - 1].power_mask() & (cur_mask | goal_mask)) == 0
-                    })
-                    .or_else(|| {
-                        res_vec.iter().position(|&c| {
-                            (s_cf.cards[(c as usize) - 1].power_mask() & cur_mask) == 0
-                        })
-                    });
-                if let Some(pos) = pos_opt {
-                    let alt = res_vec[pos];
-                    if let Some(old) = sh.stalker_persona.replace(alt) {
-                        res_vec[pos] = old;
-                        swapped = true;
-                    }
-                }
-            }
-        }
-        _ => {}
+        return false;
     }
-    if swapped {
+
+    // Unified path for ALL 4 Persona archetypes (`Usurper`, `Stalker`, `Patron Taste`, `Orbit Mentor`)!
+    let Some((cur, avoid_mask)) = s_cf.active_persona_and_avoid_mask() else {
+        return false;
+    };
+    let cur_mask = s_cf.cards[(cur as usize) - 1].power_mask();
+    let pos_opt = res_vec
+        .iter()
+        .position(|&c| (s_cf.cards[(c as usize) - 1].power_mask() & (cur_mask | avoid_mask)) == 0)
+        .or_else(|| {
+            res_vec
+                .iter()
+                .position(|&c| (s_cf.cards[(c as usize) - 1].power_mask() & cur_mask) == 0)
+        });
+    let Some(pos) = pos_opt else {
+        return false;
+    };
+    let alt = res_vec[pos];
+    if let Some(old) = s_cf.set_active_persona(alt) {
+        res_vec[pos] = old;
         s_cf.unseen_reserve = Arc::from(res_vec);
+        return true;
     }
-    swapped
+    false
 }
 
 /// Neural `SoloFastNet` + Gumbel-16 paired CRN Persona sensitivity (`identity_policy_jsd`).
@@ -531,9 +505,16 @@ fn extract_game_result(
         1.0
     };
 
-    // UsurpersWake ALWAYS finishes when the deck runs out, so `low_clock` is tautological there!
-    let low_clock =
-        !matches!(state.mode, ArchetypeState::UsurpersWake(_)) && state.remaining_clock() <= 3;
+    // Legacy off-board UsurpersWake without win_race_target always finishes when deck empties,
+    // so `low_clock` is only meaningful on First-to-N races and all other archetypes!
+    let is_legacy_deckout_wake = matches!(
+        state.config.archetype,
+        SoloArchetypeConfig::UsurpersWake {
+            win_race_target: None,
+            ..
+        }
+    );
+    let low_clock = !is_legacy_deckout_wake && state.remaining_clock() <= 3;
     let low_life = match (&state.config.archetype, &state.mode) {
         (_, ArchetypeState::OtherYou(oy)) => oy.lives <= 1,
         (_, ArchetypeState::ShadowHunt(sh)) => sh.torches <= 1,
@@ -541,10 +522,23 @@ fn extract_game_result(
         (_, ArchetypeState::NoHonor(nh)) => nh.lives <= 1 || nh.escapes_remaining <= 1,
         (_, ArchetypeState::Ferryman(f)) => f.travel_allowance <= 1,
         (_, ArchetypeState::Ouroboros(ob)) => ob.lives <= 1,
-        (SoloArchetypeConfig::UsurpersWake { net_target, .. }, ArchetypeState::UsurpersWake(uw)) => {
-            let net = uw.player_claimed.len() as i16 - uw.hazard_debt;
-            let margin = (net - uw.rival_claimed.len() as i16).min(net - *net_target);
-            margin <= 2
+        (
+            SoloArchetypeConfig::UsurpersWake {
+                net_target,
+                win_race_target,
+                rival_race_target,
+                ..
+            },
+            ArchetypeState::UsurpersWake(uw),
+        ) => {
+            if let Some(wt) = win_race_target {
+                let rt = rival_race_target.unwrap_or(*wt) as usize;
+                uw.rival_claimed.len() + 2 >= rt
+            } else {
+                let net = uw.player_claimed.len() as i16 - uw.hazard_debt;
+                let margin = (net - uw.rival_claimed.len() as i16).min(net - *net_target);
+                margin <= 2
+            }
         }
         _ => false,
     };
@@ -568,6 +562,7 @@ fn extract_game_result(
             );
             mode_metrics.insert("synergy_triggers".into(), f64::from(oy.synergy_triggers));
             mode_metrics.insert("goal_swaps".into(), f64::from(oy.goal_swaps));
+            mode_metrics.insert("mentor_triggers".into(), f64::from(oy.mentor_triggers));
         }
         ArchetypeState::ShadowHunt(sh) => {
             mode_metrics.insert(
@@ -584,6 +579,7 @@ fn extract_game_result(
             );
             mode_metrics.insert("points".into(), f64::from(sh.points));
             mode_metrics.insert("dares_scored".into(), f64::from(sh.dares_scored));
+            mode_metrics.insert("bounties_scored".into(), f64::from(sh.bounties_scored));
             mode_metrics.insert("gaze_strikes".into(), f64::from(sh.gaze_strikes));
             mode_metrics.insert(
                 "blood_scent_strikes".into(),
@@ -622,6 +618,20 @@ fn extract_game_result(
                 "ended_by_coup".into(),
                 if uw.ended_by_coup { 1.0 } else { 0.0 },
             );
+            mode_metrics.insert("score_points".into(), f64::from(uw.score_points));
+            mode_metrics.insert("spotlight_heists".into(), f64::from(uw.spotlight_heists));
+            mode_metrics.insert("spotlight_catches".into(), f64::from(uw.spotlight_catches));
+        }
+        ArchetypeState::PatronTour(pt) => {
+            mode_metrics.insert("points".into(), f64::from(pt.points));
+            mode_metrics.insert(
+                "banked_commissions".into(),
+                pt.banked_commissions.len() as f64,
+            );
+            mode_metrics.insert("vistas_scored".into(), f64::from(pt.vistas_scored));
+            mode_metrics.insert("dual_lens_scored".into(), f64::from(pt.dual_lens_scored));
+            mode_metrics.insert("taste_bonuses".into(), f64::from(pt.taste_bonuses));
+            mode_metrics.insert("restless_burns".into(), f64::from(pt.restless_burns));
         }
         ArchetypeState::Ferryman(f) => {
             mode_metrics.insert("delivered_fares".into(), f.delivered_fares.len() as f64);

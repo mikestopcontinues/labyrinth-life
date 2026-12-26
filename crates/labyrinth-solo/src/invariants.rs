@@ -71,6 +71,9 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             if let Some(g) = oy.goal_b {
                 record(g, "other_you.goal_b", &mut violations);
             }
+            if let Some(mp) = oy.mentor_persona {
+                record(mp, "other_you.mentor_persona", &mut violations);
+            }
             for &id in &oy.banked_a {
                 record(id, "other_you.banked_a", &mut violations);
             }
@@ -82,8 +85,15 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             }
         }
         ArchetypeState::ShadowHunt(sh) => {
-            if let Some(g) = sh.goal {
-                record(g, "shadow_hunt.goal", &mut violations);
+            if sh.goals.len() != sh.goal_hits.len() {
+                violations.push(format!(
+                    "shadow_hunt goals len {} != goal_hits len {}",
+                    sh.goals.len(),
+                    sh.goal_hits.len()
+                ));
+            }
+            for g in sh.goals.iter().flatten() {
+                record(*g, "shadow_hunt.goals", &mut violations);
             }
             if let Some(sp) = sh.stalker_persona {
                 record(sp, "shadow_hunt.stalker_persona", &mut violations);
@@ -199,6 +209,34 @@ pub fn assert_solo_invariants(state: &SoloState) -> Vec<String> {
             }
             if (uw.rival_slot as usize) >= uw.slots.len() {
                 violations.push(format!("usurpers_wake rival_slot {} out of bounds", uw.rival_slot));
+            }
+            if let Some(rp) = uw.rival_pawn {
+                if !is_valid_tile_pos(&state.board, &state.cards, rp.pos) {
+                    violations.push(format!("usurpers_wake rival_pawn on invalid pos {:?}", rp.pos));
+                }
+                if uw.rival_edge >= 6 {
+                    violations.push(format!("usurpers_wake invalid rival_edge {}", uw.rival_edge));
+                }
+            }
+        }
+        ArchetypeState::PatronTour(pt) => {
+            for c in pt.commissions.iter().flatten() {
+                record(*c, "patron_tour.commissions", &mut violations);
+            }
+            for &id in &pt.banked_commissions {
+                record(id, "patron_tour.banked_commissions", &mut violations);
+            }
+            if let Some(tp) = pt.taste_persona {
+                record(tp, "patron_tour.taste_persona", &mut violations);
+            }
+            if !is_valid_tile_pos(&state.board, &state.cards, pt.patron.pos) {
+                violations.push(format!("patron_tour patron on invalid pos {:?}", pt.patron.pos));
+            }
+            if pt.patron_edge >= 6 {
+                violations.push(format!("patron_tour invalid patron_edge {}", pt.patron_edge));
+            }
+            if pt.points < 0 {
+                violations.push(format!("patron_tour negative points {}", pt.points));
             }
         }
         ArchetypeState::Ferryman(f) => {

@@ -2,7 +2,7 @@ use crate::config::{BoardGeometry, GateRing};
 use crate::types::{ArchetypeState, SoloState};
 use labyrinth_rules::graph::{
     get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
-    resolve_outer_neighbor, step_explorer, StepOutcome,
+    resolve_outer_neighbor, step_explorer, BoardOverlay2, BoardOverlayEntry, StepOutcome,
 };
 use labyrinth_rules::hex::{
     ccw_edge, cw_edge, hex_distance, neighbor_coord, opposite_edge, world_to_local_edge, ALL_EDGES,
@@ -125,7 +125,15 @@ pub fn occupied_or_pinned_coords(state: &SoloState) -> CoordSet8 {
         ArchetypeState::Ouroboros(ob) => {
             out.extend_from_slice(&ob.gate_coords);
         }
-        ArchetypeState::DevilsArithmetic(_) | ArchetypeState::UsurpersWake(_) => {}
+        ArchetypeState::UsurpersWake(uw) => {
+            if let Some(rp) = uw.rival_pawn {
+                out.push(rp.pos.coord);
+            }
+        }
+        ArchetypeState::PatronTour(pt) => {
+            out.push(pt.patron.pos.coord);
+        }
+        ArchetypeState::DevilsArithmetic(_) => {}
     }
     out
 }
@@ -869,4 +877,92 @@ pub fn find_hunter_relocation_min_dist(
 #[inline]
 pub fn opposite_world_edge(edge: EdgeIdx) -> EdgeIdx {
     opposite_edge(edge)
+}
+
+#[inline]
+fn board_contains_with_overlay(
+    board: &BoardMap,
+    overlay: BoardOverlay2,
+    coord: HexCoord,
+) -> bool {
+    let check_entry = |e: BoardOverlayEntry| -> Option<bool> {
+        match e {
+            BoardOverlayEntry::Placed { coord: c, .. } if c == coord => Some(true),
+            BoardOverlayEntry::Removed { coord: c } if c == coord => Some(false),
+            BoardOverlayEntry::Placed { .. } | BoardOverlayEntry::Removed { .. } => None,
+        }
+    };
+    match overlay {
+        BoardOverlay2::None => board.contains_key(&coord),
+        BoardOverlay2::One(e) => check_entry(e).unwrap_or_else(|| board.contains_key(&coord)),
+        BoardOverlay2::Two(e1, e2) => check_entry(e2)
+            .or_else(|| check_entry(e1))
+            .unwrap_or_else(|| board.contains_key(&coord)),
+    }
+}
+
+/// Checks whether `target` lies on the straight contiguous occupied-hex Sightline ray extending
+/// from `origin` along `edge` (`0..6`), respecting `overlay`. Empty hexes block the ray.
+/// Returns `Some(distance)` (`1..=16`) if `target` is illuminated, else `None`.
+pub fn is_on_sightline_with_overlay(
+    board: &BoardMap,
+    origin: HexCoord,
+    edge: EdgeIdx,
+    target: HexCoord,
+    overlay: BoardOverlay2,
+) -> Option<u8> {
+    let e = edge % 6;
+    let mut probe = neighbor_coord(origin, e);
+    for dist in 1..=16u8 {
+        if !board_contains_with_overlay(board, overlay, probe) {
+            return None;
+        }
+        if probe == target {
+            return Some(dist);
+        }
+        probe = neighbor_coord(probe, e);
+    }
+    None
+}
+
+/// Checks whether `target` lies on the contiguous occupied-hex Sightline ray from `origin` along `edge`.
+#[inline]
+pub fn is_on_sightline(
+    board: &BoardMap,
+    origin: HexCoord,
+    edge: EdgeIdx,
+    target: HexCoord,
+) -> Option<u8> {
+    is_on_sightline_with_overlay(board, origin, edge, target, BoardOverlay2::None)
+}
+
+/// Traces the contiguous occupied-hex Sightline ray from `origin` along `edge`, respecting `overlay`.
+/// Returns `(occupied_ray_coords, first_empty_extension_coord)` (up to 8 coords in `CoordSet8`).
+pub fn sightline_ray_with_overlay(
+    board: &BoardMap,
+    origin: HexCoord,
+    edge: EdgeIdx,
+    overlay: BoardOverlay2,
+) -> (CoordSet8, Option<HexCoord>) {
+    let e = edge % 6;
+    let mut ray = CoordSet8::new();
+    let mut probe = neighbor_coord(origin, e);
+    for _ in 0..16 {
+        if !board_contains_with_overlay(board, overlay, probe) {
+            return (ray, Some(probe));
+        }
+        ray.push(probe);
+        probe = neighbor_coord(probe, e);
+    }
+    (ray, None)
+}
+
+/// Traces the contiguous occupied-hex Sightline ray from `origin` along `edge`.
+#[inline]
+pub fn sightline_ray(
+    board: &BoardMap,
+    origin: HexCoord,
+    edge: EdgeIdx,
+) -> (CoordSet8, Option<HexCoord>) {
+    sightline_ray_with_overlay(board, origin, edge, BoardOverlay2::None)
 }

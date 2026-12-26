@@ -44,6 +44,25 @@ mod tests {
         let (cards, _) =
             default_canonical_deck("solo-ai-smoke", DeckGenerationConfig::default())
                 .expect("deck");
+        let mut spotlight_cfg = SoloConfig::usurpers_wake_baseline();
+        spotlight_cfg.label = "w3-smoke/spotlight".into();
+        spotlight_cfg.common.charm_command =
+            labyrinth_solo::config::CharmCommandTreatment::VerbatimPawn;
+        if let labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
+            obsession,
+            rival_board_mode,
+            auditor_spotlight,
+            win_race_target,
+            rival_race_target,
+            ..
+        } = &mut spotlight_cfg.archetype
+        {
+            *obsession = labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun;
+            *rival_board_mode = labyrinth_solo::config::RivalBoardMode::HexArrowSeek;
+            *auditor_spotlight = true;
+            *win_race_target = Some(10);
+            *rival_race_target = Some(8);
+        }
         let configs = [
             SoloConfig::other_you_baseline(),
             SoloConfig::shadow_hunt_baseline(),
@@ -52,6 +71,8 @@ mod tests {
             SoloConfig::usurpers_wake_baseline(),
             SoloConfig::ferryman_baseline(),
             SoloConfig::ouroboros_baseline(),
+            SoloConfig::patron_tour_baseline(),
+            spotlight_cfg,
         ];
         for cfg in configs {
             let res = play_solo_game(
@@ -391,6 +412,36 @@ mod tests {
         let (cards, _) =
             default_canonical_deck("solo-hoist-parity", DeckGenerationConfig::default())
                 .expect("deck");
+        let mut pt_dual = SoloConfig::patron_tour_baseline();
+        pt_dual.label = "w3-hoist/patron-duallens".into();
+        if let labyrinth_solo::config::SoloArchetypeConfig::PatronTour {
+            scoring,
+            taste_persona,
+            ..
+        } = &mut pt_dual.archetype
+        {
+            *scoring = labyrinth_solo::config::PatronScoring::DualLens;
+            *taste_persona = true;
+        }
+        let mut spot_cfg = SoloConfig::usurpers_wake_baseline();
+        spot_cfg.label = "w3-hoist/spotlight".into();
+        spot_cfg.common.charm_command =
+            labyrinth_solo::config::CharmCommandTreatment::VerbatimPawn;
+        if let labyrinth_solo::config::SoloArchetypeConfig::UsurpersWake {
+            obsession,
+            rival_board_mode,
+            auditor_spotlight,
+            win_race_target,
+            rival_race_target,
+            ..
+        } = &mut spot_cfg.archetype
+        {
+            *obsession = labyrinth_solo::config::UsurperObsession::FixedRedirectDenyStun;
+            *rival_board_mode = labyrinth_solo::config::RivalBoardMode::HexArrowSeek;
+            *auditor_spotlight = true;
+            *win_race_target = Some(10);
+            *rival_race_target = Some(8);
+        }
         let configs = [
             SoloConfig::other_you_baseline(),
             SoloConfig::shadow_hunt_baseline(),
@@ -399,6 +450,8 @@ mod tests {
             SoloConfig::usurpers_wake_baseline(),
             SoloConfig::ferryman_baseline(),
             SoloConfig::ouroboros_baseline(),
+            pt_dual,
+            spot_cfg,
         ];
         let mut rng = SplitMix64::new(987_654);
         for cfg in configs {

@@ -109,6 +109,7 @@ pub fn solo_v5_eval_configs() -> Vec<(u8, SoloConfig)> {
         stalker_signature,
         predator_mode,
         dare_bonus,
+        ..
     } = &mut sh.archetype
     {
         *hunter_count = 1;
@@ -188,6 +189,7 @@ pub fn solo_v5_eval_configs() -> Vec<(u8, SoloConfig)> {
         choose_lead,
         synergy,
         collision_rule,
+        ..
     } = &mut oy.archetype
     {
         *tether_radius = None;
@@ -480,6 +482,7 @@ pub fn sample_solo_v5_config(round: usize, game_idx: usize) -> (u8, SoloConfig) 
                 choose_lead,
                 synergy,
                 collision_rule,
+                ..
             } = &mut c.archetype
             {
                 *tether_radius = tether;
@@ -1226,22 +1229,26 @@ mod tests {
         let (cfgs2, abls2) = crate::matrix::build_wave2_matrix();
         let (cfgs25, abls25) = crate::matrix::build_wave25_matrix();
         let (cfgs_fin, abls_fin) = crate::matrix::build_wave2_final_matrix();
+        let (cfgs3, abls3) = crate::matrix::build_wave3_matrix();
         assert_eq!(cfgs2.len(), 30);
         assert_eq!(abls2.len(), 30);
         assert_eq!(cfgs25.len(), 16);
         assert_eq!(abls25.len(), 16);
         assert_eq!(cfgs_fin.len(), 21);
         assert_eq!(abls_fin.len(), 25);
+        assert_eq!(cfgs3.len(), 28);
+        assert_eq!(abls3.len(), 28);
 
-        // Verify zero rule collisions within each screening matrix (wave2, wave25, wave2-final)
+        // Verify zero rule collisions within each screening matrix (wave2, wave25, wave2-final, wave3)
         for (name, cfgs, abls) in [
             ("wave2", &cfgs2, &abls2),
             ("wave25", &cfgs25, &abls25),
             ("wave2-final", &cfgs_fin, &abls_fin),
+            ("wave3", &cfgs3, &abls3),
         ] {
             let mut vecs: Vec<(String, [f32; labyrinth_solo_ai::RULE_DIM])> = Vec::new();
             for c in cfgs.iter().chain(abls.iter().map(|a| &a.ablated)) {
-                c.validate().expect("wave2 config valid");
+                c.validate().expect("wave config valid");
                 let rf = labyrinth_solo_ai::encode_solo_rule_features(c);
                 for (prev_lbl, prev_rf) in &vecs {
                     let max_diff = rf
@@ -1260,22 +1267,42 @@ mod tests {
             }
         }
 
-        // Observability invariant across ALL Wave-2 + Wave-2.5 + Final configs!
+        // Verify bit-for-bit `RULE_DIM` checkpoint parity between Wave-3 Controls and Wave-2 Finalists!
+        for (w3_lbl, w2_lbl) in [
+            ("w3-rival/ctrl-offboard-r4-d48", "wake-final/r3-obs-simple-r4-d48"),
+            ("w3-shadow/ctrl-1goal-t9-d28-l3", "shadow-final/r25-gaze-dare-t9-d28-l3"),
+            ("w3-orbit/ctrl-gap1-l2-d30", "other-final/r3-harmonic-orbit-q4-l2-d30"),
+        ] {
+            let c3 = cfgs3.iter().find(|c| c.label == w3_lbl).expect("w3 ctrl");
+            let c2 = cfgs_fin.iter().find(|c| c.label == w2_lbl).expect("w2 ref");
+            assert_eq!(
+                labyrinth_solo_ai::encode_solo_rule_features(c3),
+                labyrinth_solo_ai::encode_solo_rule_features(c2),
+                "Wave-3 control '{w3_lbl}' must emit bit-identical RULE_DIM to '{w2_lbl}'"
+            );
+        }
+
+        // Observability invariant across ALL Wave-2 + Wave-2.5 + Final + Wave-3 configs!
         let (cards, _) =
             default_canonical_deck("w2-obs-test", DeckGenerationConfig::default()).expect("deck");
         let mut rng = SplitMix64::new(777);
-        for c in cfgs2.iter().chain(cfgs25.iter()).chain(cfgs_fin.iter()) {
+        for c in cfgs2
+            .iter()
+            .chain(cfgs25.iter())
+            .chain(cfgs_fin.iter())
+            .chain(cfgs3.iter())
+        {
             let st = labyrinth_solo::create_solo_game("obs-0", c.clone(), cards.clone())
                 .expect("create");
             let mut det = st.clone();
             labyrinth_solo::cards::determinize_hidden_cards(&mut det, &mut rng);
             let s1 = labyrinth_solo_ai::encode_solo_state_features(&st);
             let s2 = labyrinth_solo_ai::encode_solo_state_features(&det);
-            assert_eq!(s1, s2, "hidden-info leak in Wave-2 config '{}'", c.label);
+            assert_eq!(s1, s2, "hidden-info leak in config '{}'", c.label);
             assert_eq!(
                 labyrinth_solo_ai::active_obs_hash(&st),
                 labyrinth_solo_ai::active_obs_hash(&det),
-                "active_obs_hash leak in Wave-2 config '{}'",
+                "active_obs_hash leak in config '{}'",
                 c.label
             );
         }

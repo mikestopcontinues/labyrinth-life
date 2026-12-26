@@ -2,8 +2,9 @@ use labyrinth_solo::config::{
     ArithmeticContractLaw, ArithmeticPhilosophyMode, ArithmeticSubMode, ArithmeticVerbSet,
     BoardGeometry, CasingBonus, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence,
     ErosionRule, ExtractionZone, FerryValidation, GateRing, HeistSubMode, HunterMotion,
-    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty, RivalMotion,
-    RivalSanctuaryMode, ShadowPredatorMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode,
+    HunterRelocation, NextDestRule, OtherYouSynergy, OuroborosReward, OverpayPenalty,
+    PatronMotion, PatronScoring, RivalBoardMode, RivalMotion, RivalSanctuaryMode,
+    ShadowPredatorMode, SoloArchetypeConfig, SoloConfig, SoloLuckMode, StalkerBountyMode,
     StrikeSeverity, TwinCollisionRule, UsurperCoupRule, UsurperObsession,
 };
 
@@ -897,6 +898,7 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             stalker_signature,
             predator_mode,
             dare_bonus,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -1122,6 +1124,7 @@ pub fn build_wave2_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             choose_lead,
             synergy,
             collision_rule,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = tether;
@@ -1308,6 +1311,7 @@ pub fn build_wave25_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             stalker_signature,
             predator_mode,
             dare_bonus,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -1452,6 +1456,7 @@ pub fn build_wave25_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             choose_lead,
             synergy,
             collision_rule,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = tether;
@@ -1607,6 +1612,7 @@ pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             stalker_signature,
             predator_mode,
             dare_bonus,
+            ..
         } = &mut c.archetype
         {
             *hunter_count = 1;
@@ -1780,6 +1786,7 @@ pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             choose_lead,
             synergy,
             collision_rule,
+            ..
         } = &mut c.archetype
         {
             *tether_radius = tether;
@@ -1937,6 +1944,471 @@ pub fn build_wave2_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
             ablated: c,
             kind: "no-harmonic-orbit".into(),
         });
+    }
+
+    (cfgs, ablations)
+}
+
+/// Wave-3 28-cell orthogonal Cosmo CRN screening matrix (`--matrix wave3`) covering ALL FOUR
+/// Wave-3 avenues (plus the *Auditor's Spotlight* unification bet) and 28 matched 120-card CRN
+/// `#dead-cc` ablations:
+/// - **Avenue 1 (8 cells):** On-Maze Rival + 3 Open Contracts (`Usurper's Court` & `Auditor's Spotlight`).
+/// - **Avenue 2 (6 cells):** Open-Goal `Shadow Hunt` (`2` & `3` Open Goals, Stalker Bounty, Cozy Rung 1).
+/// - **Avenue 3 (8 cells):** Constructive `The Grand Tour` (`PatronTour` — intact-maze Patron Sightlines).
+/// - **Avenue 4 (6 cells):** `Harmonic Orbit` Polish (naked `nogap`, `SwapGoals`, `Spent/Reunion`, `Mentor`, `Lead5/Shadow3`).
+pub fn build_wave3_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let mut cfgs = Vec::with_capacity(28);
+    let mut ablations = Vec::with_capacity(28);
+
+    // ---- Avenue 1: On-Maze Rival + 3 Open Contracts (8 cells) ----
+    // Cell 1: Wave-2 off-board control (`r3-obs-simple-r4-d48`, bit-for-bit parity!)
+    let mut rival_ctrl = SoloConfig::usurpers_wake_baseline();
+    rival_ctrl.label = "w3-rival/ctrl-offboard-r4-d48".into();
+    rival_ctrl.is_control = true;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        coup,
+        rival_starting_claims,
+        ..
+    } = &mut rival_ctrl.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *coup = UsurperCoupRule::SimpleCoup {
+            target: 10,
+            margin: 6,
+        };
+        *rival_starting_claims = 4;
+    }
+    cfgs.push(rival_ctrl);
+
+    let on_maze_mk = |lbl: &str,
+                      board_mode: RivalBoardMode,
+                      erosion: ErosionRule,
+                      spotlight: bool,
+                      win_t: u8,
+                      riv_t: u8,
+                      deck: u8|
+     -> SoloConfig {
+        let mut c = SoloConfig::usurpers_wake_baseline();
+        c.label = lbl.into();
+        c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+        c.common.erosion = erosion;
+        c.common.restless_labyrinth = true;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::UsurpersWake {
+            market_width,
+            claim_cap_per_turn,
+            obsession,
+            coup,
+            rival_starting_claims,
+            rival_board_mode,
+            auditor_spotlight,
+            win_race_target,
+            rival_race_target,
+            ..
+        } = &mut c.archetype
+        {
+            *market_width = 3;
+            *claim_cap_per_turn = Some(1);
+            *obsession = UsurperObsession::FixedRedirectDenyStun;
+            *coup = UsurperCoupRule::None;
+            *rival_starting_claims = 0;
+            *rival_board_mode = board_mode;
+            *auditor_spotlight = spotlight;
+            *win_race_target = Some(win_t);
+            *rival_race_target = Some(riv_t);
+        }
+        c
+    };
+    cfgs.push(on_maze_mk(
+        "w3-rival/seek-wake-t8-d36",
+        RivalBoardMode::HexArrowSeek,
+        ErosionRule::WakeCollapse,
+        false,
+        8,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/seek-intact-t8-d36",
+        RivalBoardMode::HexArrowSeek,
+        ErosionRule::None,
+        false,
+        8,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/clockwork-wake-t8-d36",
+        RivalBoardMode::ClockworkStep,
+        ErosionRule::WakeCollapse,
+        false,
+        8,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/clockwork-intact-t8-d36",
+        RivalBoardMode::ClockworkStep,
+        ErosionRule::None,
+        false,
+        8,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/spotlight-intact-t10-d36",
+        RivalBoardMode::HexArrowSeek,
+        ErosionRule::None,
+        true,
+        10,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/spotlight-wake-t10-d36",
+        RivalBoardMode::HexArrowSeek,
+        ErosionRule::WakeCollapse,
+        true,
+        10,
+        8,
+        36,
+    ));
+    cfgs.push(on_maze_mk(
+        "w3-rival/spotlight-cozy-t8-d36",
+        RivalBoardMode::HexArrowSeek,
+        ErosionRule::None,
+        true,
+        8,
+        8,
+        36,
+    ));
+
+    // ---- Avenue 2: Open-Goal Shadow Hunt + Cozy Rung 1 (6 cells) ----
+    let sh3_mk = |lbl: &str,
+                  open_goals: u8,
+                  target: i16,
+                  deck: u8,
+                  torches: u8,
+                  severity: StrikeSeverity,
+                  bounty: StalkerBountyMode,
+                  is_ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = lbl.into();
+        c.is_control = is_ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            strike_severity,
+            torches: t,
+            target_points,
+            goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
+            open_goal_count,
+            stalker_bounty,
+        } = &mut c.archetype
+        {
+            *hunter_count = 1;
+            *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+            *hunger_ambush = false;
+            *strike_severity = severity;
+            *t = torches;
+            *target_points = target;
+            *goal_entries_to_bank = 2;
+            *strike_relocation = HunterRelocation::StayPutStun1;
+            *stalker_signature = true;
+            *predator_mode = ShadowPredatorMode::TheGaze;
+            *dare_bonus = true;
+            *open_goal_count = open_goals;
+            *stalker_bounty = bounty;
+        }
+        c
+    };
+    // Cell 9: Wave-2 `#1` control (`r25-gaze-dare-t9-d28-l3`, bit-for-bit parity!)
+    cfgs.push(sh3_mk(
+        "w3-shadow/ctrl-1goal-t9-d28-l3",
+        1,
+        9,
+        28,
+        3,
+        StrikeSeverity::OneTorchBurn2Cards,
+        StalkerBountyMode::None,
+        true,
+    ));
+    cfgs.push(sh3_mk(
+        "w3-shadow/open2-t10-d28-l3",
+        2,
+        10,
+        28,
+        3,
+        StrikeSeverity::OneTorchBurn1Card,
+        StalkerBountyMode::None,
+        false,
+    ));
+    cfgs.push(sh3_mk(
+        "w3-shadow/open2-bounty-dare-t10-d28-l3",
+        2,
+        10,
+        28,
+        3,
+        StrikeSeverity::OneTorchBurn1Card,
+        StalkerBountyMode::DareOnly,
+        false,
+    ));
+    cfgs.push(sh3_mk(
+        "w3-shadow/open2-bounty-any-t10-d28-l3",
+        2,
+        10,
+        28,
+        3,
+        StrikeSeverity::OneTorchBurn1Card,
+        StalkerBountyMode::AnyBank,
+        false,
+    ));
+    cfgs.push(sh3_mk(
+        "w3-shadow/open3-t11-d28-l3",
+        3,
+        11,
+        28,
+        3,
+        StrikeSeverity::OneTorchBurn1Card,
+        StalkerBountyMode::None,
+        false,
+    ));
+    cfgs.push(sh3_mk(
+        "w3-shadow/cozy-r1-open2-t9-d32-l4",
+        2,
+        9,
+        32,
+        4,
+        StrikeSeverity::OneTorchOnly,
+        StalkerBountyMode::None,
+        false,
+    ));
+
+    // ---- Avenue 3: Constructive The Grand Tour — Patron Sightlines (8 cells) ----
+    let patron_mk = |lbl: &str,
+                     open_n: u8,
+                     target: i16,
+                     deck: u8,
+                     motion: PatronMotion,
+                     scoring: PatronScoring,
+                     taste: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::patron_tour_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        c.common.erosion = ErosionRule::None;
+        if let SoloArchetypeConfig::PatronTour {
+            open_commissions,
+            target_points,
+            motion: m,
+            scoring: sc,
+            taste_persona,
+        } = &mut c.archetype
+        {
+            *open_commissions = open_n;
+            *target_points = target;
+            *m = motion;
+            *sc = scoring;
+            *taste_persona = taste;
+        }
+        c
+    };
+    cfgs.push(patron_mk(
+        "w3-patron/sweep60-3open-t11-d34",
+        3,
+        11,
+        34,
+        PatronMotion::Rotate60Cw,
+        PatronScoring::StrictSightline,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/sweep60-3open-t13-d36",
+        3,
+        13,
+        36,
+        PatronMotion::Rotate60Cw,
+        PatronScoring::StrictSightline,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/sweep60-taste-t12-d34",
+        3,
+        12,
+        34,
+        PatronMotion::Rotate60Cw,
+        PatronScoring::StrictSightline,
+        true,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/sweep60-duallens-t13-d34",
+        3,
+        13,
+        34,
+        PatronMotion::Rotate60Cw,
+        PatronScoring::DualLens,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/turnaway-3open-t11-d34",
+        3,
+        11,
+        34,
+        PatronMotion::TurnAwayOnScore,
+        PatronScoring::StrictSightline,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/turnaway-2open-t9-d34",
+        2,
+        9,
+        34,
+        PatronMotion::TurnAwayOnScore,
+        PatronScoring::StrictSightline,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/wander-3open-t11-d34",
+        3,
+        11,
+        34,
+        PatronMotion::WanderingCelebrity,
+        PatronScoring::StrictSightline,
+        false,
+    ));
+    cfgs.push(patron_mk(
+        "w3-patron/wander-taste-t12-d34",
+        3,
+        12,
+        34,
+        PatronMotion::WanderingCelebrity,
+        PatronScoring::StrictSightline,
+        true,
+    ));
+
+    // ---- Avenue 4: Harmonic Orbit Polish (6 cells) ----
+    let orbit_mk = |lbl: &str,
+                    sync_gap: Option<u8>,
+                    coll: TwinCollisionRule,
+                    follow: u8,
+                    mentor: bool,
+                    spent: bool,
+                    is_ctrl: bool|
+     -> SoloConfig {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = lbl.into();
+        c.is_control = is_ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: 30 };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            cadence,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives,
+            choose_lead,
+            synergy,
+            collision_rule,
+            follow_steps,
+            mentor_persona,
+            spent_reunion,
+        } = &mut c.archetype
+        {
+            *tether_radius = None;
+            *max_sync_gap = sync_gap;
+            *cadence = DualCadence::Both5;
+            *goal_entries_to_bank = 2;
+            *goal_quota_each = 4;
+            *lives = 2;
+            *choose_lead = true;
+            *synergy = OtherYouSynergy::HarmonicOrbit;
+            *collision_rule = coll;
+            *follow_steps = follow;
+            *mentor_persona = mentor;
+            *spent_reunion = spent;
+        }
+        c
+    };
+    // Cell 23: Wave-2 control (`r3-harmonic-orbit-q4-l2-d30`, bit-for-bit parity!)
+    cfgs.push(orbit_mk(
+        "w3-orbit/ctrl-gap1-l2-d30",
+        Some(1),
+        TwinCollisionRule::LoseLife,
+        5,
+        false,
+        false,
+        true,
+    ));
+    cfgs.push(orbit_mk(
+        "w3-orbit/nogap-l2-d30",
+        None,
+        TwinCollisionRule::LoseLife,
+        5,
+        false,
+        false,
+        false,
+    ));
+    cfgs.push(orbit_mk(
+        "w3-orbit/nogap-swap-d30",
+        None,
+        TwinCollisionRule::SwapGoals,
+        5,
+        false,
+        false,
+        false,
+    ));
+    cfgs.push(orbit_mk(
+        "w3-orbit/spent-reunion-d30",
+        None,
+        TwinCollisionRule::LoseLife,
+        5,
+        false,
+        true,
+        false,
+    ));
+    cfgs.push(orbit_mk(
+        "w3-orbit/nogap-mentor-d30",
+        None,
+        TwinCollisionRule::LoseLife,
+        5,
+        true,
+        false,
+        false,
+    ));
+    cfgs.push(orbit_mk(
+        "w3-orbit/nogap-lead5-shadow3-d30",
+        None,
+        TwinCollisionRule::LoseLife,
+        3,
+        false,
+        false,
+        false,
+    ));
+
+    // Matched 120-card CRN `#dead-cc` ablation on EVERY Wave-3 cell!
+    let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
+    for lbl in &labels {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == *lbl).cloned() {
+            c.label = format!("{lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: lbl.clone(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
     }
 
     (cfgs, ablations)
