@@ -2,7 +2,7 @@ use crate::engine::{apply_action, create_game, get_legal_actions, validate_invar
 use crate::types::{
     CardDef, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase, GoalSwapMode,
     HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
-    TurnOrderMode, VoidBehavior, default_canonical_deck,
+    SideHustleMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
 };
 use labyrinth_deck::DeckGenerationConfig;
 use proptest::prelude::*;
@@ -85,10 +85,23 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
         ],
         (any::<bool>(), any::<bool>()),
     );
-    (part1, part2).prop_map(
+    let part3 = (
+        any::<bool>(),
+        any::<bool>(),
+        prop_oneof![Just(0u8), Just(6u8)],
+        prop_oneof![
+            Just(SideHustleMode::Off),
+            Just(SideHustleMode::MoveFirstOnly),
+            Just(SideHustleMode::Always),
+        ],
+        any::<bool>(),
+        any::<bool>(),
+    );
+    (part1, part2, part3).prop_map(
         |(
             (turn_order, (mm, de, vp), void_behavior, goal_swap, hazard_move, luck),
             ((kh, dev), sanc_mode, (cmd_mode, cmd_steps), deck_mode, fresh_hex, (opt_pow, playmat)),
+            (greed_reinv, rat_race, milestone_step, side_hustle, last_lap, mid_stride),
         )| {
             RulesetConfig {
                 turn_order_mode: turn_order,
@@ -114,6 +127,12 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                 } else {
                     PlaymatRimMode::Full18Loops
                 },
+                greed_reinvention: greed_reinv,
+                rat_race_junction: rat_race,
+                milestone_goal_step: milestone_step,
+                side_hustle_mode: side_hustle,
+                last_lap_finale: last_lap,
+                mid_stride_play: mid_stride,
                 ..RulesetConfig::canonical()
             }
         },
@@ -121,7 +140,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(96))]
 
     /// Unconditional state-machine invariant check across randomized legal action sequences
     /// covering every rule axis, 2P-6P, and running even in `--release` builds!

@@ -10,7 +10,7 @@ use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
     default_canonical_deck, AfterMove, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
     CommandMode, DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice,
-    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase,
+    ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason, GamePhase,
     GameState, GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, PendingPowerContext,
     PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power, PowerSourceKey,
     RulesetConfig, TurnOrderChoice, VoidBehavior,
@@ -76,6 +76,7 @@ pub fn create_game(
             perimeter_shield_coord: None,
             perimeter_shield_until_turn: 0,
             perimeter_protects_inhabitants: false,
+            chapters_completed: 0,
         });
     }
 
@@ -114,6 +115,12 @@ pub fn create_game(
         move_start_had_safe_neg_path: false,
         turn_scored_coords: Vec::new(),
         crossroads_cards,
+        final_round_triggered: false,
+        turn_used_rat_race: false,
+        rat_race_ready_coord: None,
+        side_hustle_followup: None,
+        paused_move: None,
+        deferred_greed_depth: None,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
     })
@@ -408,6 +415,7 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
             }
         }
         AvatarAbility::FreeReorient => {
+            state.rat_race_ready_coord = None;
             if let Some(ex) = state.players[a_idx].explorer {
                 state.players[a_idx].explorer = Some(ExplorerState {
                     pos: ex.pos,
@@ -616,6 +624,10 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 GamePhase::SetupPlace {
                     player_index: player_index + 1,
                 }
+            } else if state.ruleset.last_lap_finale {
+                GamePhase::SetupExplorer {
+                    player_index: (state.players.len() - 1) as PlayerId,
+                }
             } else {
                 GamePhase::SetupExplorer { player_index: 0 }
             };
@@ -642,14 +654,18 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             }
             let p_idx = player_index as usize;
             state.players[p_idx].explorer = Some(ExplorerState { pos, facing });
-            let all_placed = p_idx + 1 >= state.players.len();
+            let (all_placed, next_setup_idx) = if state.ruleset.last_lap_finale {
+                (p_idx == 0, player_index.saturating_sub(1))
+            } else {
+                (p_idx + 1 >= state.players.len(), player_index + 1)
+            };
             if all_placed {
                 state.active_player_index = 0;
                 state.turn = 1;
                 start_active_turn(state);
             } else {
                 state.phase = GamePhase::SetupExplorer {
-                    player_index: player_index + 1,
+                    player_index: next_setup_idx,
                 };
             }
             Ok(())
@@ -684,6 +700,67 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
         GamePhase::Move(mv) => {
             if matches!(action, GameAction::UseAvatarAbility) {
                 return apply_avatar_ability(state);
+            }
+            if matches!(action, GameAction::PauseMoveToPlay) {
+                if !state.ruleset.mid_stride_play
+                    || state.turn_played_card
+                    || mv.controller_player_id != mv.target_player_id
+                {
+                    return Err(EngineError::InvalidAction("cannot pause move to play"));
+                }
+                let active_idx = state.active_player_index as usize;
+                let hand = state.players[active_idx].hand.clone();
+                if hand.is_empty() || !actions::has_any_placement_for_hand(state, &hand) {
+                    return Err(EngineError::IllegalPlacement("no legal placement for mid-stride play"));
+                }
+                state.paused_move = Some(mv);
+                state.rat_race_ready_coord = None;
+                state.telemetry.mid_stride_pauses += 1;
+                state.phase = GamePhase::PlayCard {
+                    is_greed_bonus: false,
+                    greed_depth: 0,
+                };
+                return Ok(());
+            }
+            if let GameAction::RatRaceRedirect { world_edge } = action {
+                if !state.ruleset.rat_race_junction
+                    || state.turn_used_rat_race
+                    || mv.controller_player_id != mv.target_player_id
+                    || world_edge >= 6
+                {
+                    return Err(EngineError::InvalidAction("rat race redirect unavailable"));
+                }
+                let m_idx = mv.target_player_id as usize;
+                let Some(ex) = state.players[m_idx].explorer else {
+                    return Err(EngineError::InvalidAction("explorer not on board"));
+                };
+                if state.rat_race_ready_coord != Some(ex.pos.coord)
+                    || ex.facing != Facing::In
+                    || world_edge == ex.pos.world_edge
+                {
+                    return Err(EngineError::IllegalTarget("invalid rat race redirect"));
+                }
+                let Some(placed) = state.board.get(&ex.pos.coord) else {
+                    return Err(EngineError::IllegalTarget("missing card for rat race"));
+                };
+                let local_edge =
+                    crate::hex::world_to_local_edge(world_edge, placed.rotation) as usize;
+                if !state.card(placed.card_id).tiles[local_edge].has_outer_portal() {
+                    return Err(EngineError::IllegalTarget("chosen exit has no outer portal"));
+                }
+                state.turn_used_rat_race = true;
+                state.rat_race_ready_coord = None;
+                state.telemetry.rat_race_redirects += 1;
+                let next = ExplorerState {
+                    pos: crate::types::TilePos {
+                        coord: ex.pos.coord,
+                        world_edge,
+                        portal: crate::types::Portal::Outer,
+                    },
+                    facing: Facing::Out,
+                };
+                finish_valid_step(state, mv, next, None);
+                return Ok(());
             }
             let GameAction::StepMove { branch } = action else {
                 return Err(EngineError::InvalidPhase("expected StepMove"));
@@ -879,7 +956,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     }
                     state.discard_pile.extend(cands);
                     state.players[m_idx].goal_card_id = Some(card_id);
-                    finish_hazard_step(state, mv, true);
+                    if mv.after_move == AfterMove::ChapterPivotEndTurn {
+                        scoring::finish_advance_turn(state);
+                    } else {
+                        finish_hazard_step(state, mv, true);
+                    }
                 }
             }
             Ok(())
@@ -890,6 +971,28 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
         } => {
             if matches!(action, GameAction::UseAvatarAbility) {
                 return apply_avatar_ability(state);
+            }
+            if let GameAction::GreedReinventGoal { card_id } = action {
+                if !is_greed_bonus || !state.ruleset.greed_reinvention {
+                    return Err(EngineError::InvalidAction("greed reinvention not active"));
+                }
+                let a_idx = state.active_player_index as usize;
+                let Some(hpos) = state.players[a_idx].hand.iter().position(|&c| c == card_id)
+                else {
+                    return Err(EngineError::InvalidAction("reinvention card not in hand"));
+                };
+                state.players[a_idx].hand.remove(hpos);
+                if let Some(old_goal) = state.players[a_idx].goal_card_id {
+                    state.discard_pile.push(old_goal);
+                }
+                state.players[a_idx].goal_card_id = Some(card_id);
+                let reinv_powers = state.card(card_id).powers;
+                state.telemetry.hand_cards_played[reinv_powers[0].index()] += 1;
+                state.telemetry.hand_cards_played[reinv_powers[1].index()] += 1;
+                state.telemetry.greed_reinventions += 1;
+                state.side_hustle_followup = None;
+                powers::finish_after_power(state, true);
+                return Ok(());
             }
             let GameAction::PlayCard {
                 card_id,
@@ -959,6 +1062,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                 return Err(EngineError::InvalidAction("power not on played card"));
             }
             if let Some(lc) = luck_chain {
+                let is_side_hustle = lc
+                    .chain_sources
+                    .contains(&PowerSourceKey::Played(played_card_id));
                 let src = PowerSourceKey::Luck(played_card_id);
                 let pseudo_parent = PendingPowerContext {
                     power: Power::Luck,
@@ -967,7 +1073,16 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     chain_powers_mask: lc.chain_powers_mask,
                     greed_depth,
                 };
-                if !actions::can_chain_into_power(&state.ruleset, &pseudo_parent, src, power) {
+                if is_side_hustle {
+                    if state.ruleset.is_power_disabled(power)
+                        || (lc.chain_powers_mask & power.bit()) != 0
+                    {
+                        return Err(EngineError::IllegalTarget(
+                            "side hustle cannot repeat first power or use disabled power",
+                        ));
+                    }
+                } else if !actions::can_chain_into_power(&state.ruleset, &pseudo_parent, src, power)
+                {
                     return Err(EngineError::IllegalTarget("illegal top-deck luck chain"));
                 }
                 let mut chain_sources = lc.chain_sources;
@@ -991,6 +1106,21 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             state.telemetry.power_offered[card_powers[0].index()] += 1;
             state.telemetry.power_offered[card_powers[1].index()] += 1;
             state.telemetry.power_chosen[power.index()] += 1;
+            if !is_greed_bonus && state.side_hustle_followup.is_none() {
+                let side_ok = match state.ruleset.side_hustle_mode {
+                    crate::types::SideHustleMode::Off => false,
+                    crate::types::SideHustleMode::MoveFirstOnly => state.turn_moved,
+                    crate::types::SideHustleMode::Always => true,
+                };
+                if side_ok && matches!(power, Power::Luck | Power::KnowHow) {
+                    let other = if card_powers[0] == power {
+                        card_powers[1]
+                    } else {
+                        card_powers[0]
+                    };
+                    state.side_hustle_followup = Some((played_card_id, other, power.bit()));
+                }
+            }
             if power == Power::Luck {
                 ensure_draw_pile_for_luck(state);
             }

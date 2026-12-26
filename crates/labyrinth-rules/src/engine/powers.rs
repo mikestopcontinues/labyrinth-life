@@ -24,7 +24,7 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
     let active_idx = state.active_player_index as usize;
     if !state.players[active_idx].hand.is_empty() {
         let hand = state.players[active_idx].hand.clone();
-        if has_any_placement_for_hand(state, &hand) {
+        if has_any_placement_for_hand(state, &hand) || state.ruleset.greed_reinvention {
             state.phase = GamePhase::PlayCard {
                 is_greed_bonus: true,
                 greed_depth,
@@ -45,8 +45,9 @@ pub(super) fn enter_greed_play(state: &mut GameState, greed_depth: u8) {
 }
 
 pub(super) fn finish_after_power_no_draw(state: &mut GameState) {
-    let needs_post_play_move = !state.turn_moved
-        && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
+    let needs_post_play_move = state.paused_move.is_some()
+        || (!state.turn_moved
+            && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay);
     if needs_post_play_move {
         finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
     } else {
@@ -55,8 +56,9 @@ pub(super) fn finish_after_power_no_draw(state: &mut GameState) {
 }
 
 pub(super) fn finish_after_power(state: &mut GameState, is_greed_bonus: bool) {
-    let needs_post_play_move = !state.turn_moved
-        && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay;
+    let needs_post_play_move = state.paused_move.is_some()
+        || (!state.turn_moved
+            && state.ruleset.turn_order_mode != crate::types::TurnOrderMode::MoveThenPlay);
     if is_greed_bonus {
         if needs_post_play_move {
             finish_or_trim_hand(state, ExhaustionResume::AfterPlayMove);
@@ -815,6 +817,14 @@ fn apply_power_action_inner(
                 return Err(EngineError::IllegalTarget("greed unavailable"));
             }
             let next_depth = pending.greed_depth.saturating_add(1);
+            // Clear any stashed side hustle so Greed bonus chains never bypass `greed_chain_limit`!
+            state.side_hustle_followup = None;
+            // Wave-A Mid-Stride: defer Greed bonus play cleanly until the active stride finishes!
+            if state.paused_move.is_some() {
+                state.deferred_greed_depth = Some(next_depth);
+                finish_after_power(state, is_greed_bonus);
+                return Ok(());
+            }
             if is_greed_bonus {
                 draw_card_for_active_or_exhaust(
                     state,

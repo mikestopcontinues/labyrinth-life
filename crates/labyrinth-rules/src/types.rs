@@ -570,6 +570,8 @@ pub struct PlayerState {
     pub perimeter_shield_coord: Option<HexCoord>,
     pub perimeter_shield_until_turn: u32,
     pub perimeter_protects_inhabitants: bool,
+    #[serde(default)]
+    pub chapters_completed: u8,
 }
 
 /// Canonical movement budget (always 5 steps for both normal movement and Gusto).
@@ -752,6 +754,15 @@ pub struct PlaymatSpec {
     pub rim_mode: PlaymatRimMode,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SideHustleMode {
+    #[default]
+    Off,
+    MoveFirstOnly,
+    Always,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulesetConfig {
     pub command_steps: u8,
@@ -798,6 +809,24 @@ pub struct RulesetConfig {
     pub fresh_hex_mode: FreshHexMode,
     #[serde(default)]
     pub goal_swap_mode: GoalSwapMode,
+    /// Wave-A: `Greed` bonus play may swap a hand card directly into your Goal (ending the chain).
+    #[serde(default)]
+    pub greed_reinvention: bool,
+    /// Wave-A: First time per turn your move enters an occupied hex, you may exit any other open portal.
+    #[serde(default)]
+    pub rat_race_junction: bool,
+    /// Wave-A: Milestone score step (`0` = off, `6` = every 6 pts) triggering an end-of-turn `draw2-pick1` Goal pivot.
+    #[serde(default)]
+    pub milestone_goal_step: u8,
+    /// Wave-A: Playing `Luck` or `KnowHow` grants the card's other power as a free follow-up.
+    #[serde(default)]
+    pub side_hustle_mode: SideHustleMode,
+    /// Wave-A: Reverse `SetupExplorer` (`N-1..=0`) + equal-turns final round with latest-seat tiebreak.
+    #[serde(default)]
+    pub last_lap_finale: bool,
+    /// Wave-A: Unified move loop where you may pause once at any step `0..=5` to play 1 card + power, then finish remaining steps.
+    #[serde(default)]
+    pub mid_stride_play: bool,
 }
 
 impl RulesetConfig {
@@ -844,6 +873,12 @@ impl RulesetConfig {
             optional_power: false,
             fresh_hex_mode: FreshHexMode::Off,
             goal_swap_mode: GoalSwapMode::BlindTop,
+            greed_reinvention: false,
+            rat_race_junction: false,
+            milestone_goal_step: 0,
+            side_hustle_mode: SideHustleMode::Off,
+            last_lap_finale: false,
+            mid_stride_play: false,
         }
     }
 
@@ -913,6 +948,7 @@ pub enum AfterMove {
     },
     FinishPower { is_greed_bonus: bool },
     EndTurn,
+    ChapterPivotEndTurn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -993,9 +1029,12 @@ pub enum GameAction {
     ChooseTurnOrder { order: TurnOrderChoice },
     UseAvatarAbility,
     StepMove { branch: Option<Portal> },
+    RatRaceRedirect { world_edge: EdgeIdx },
+    PauseMoveToPlay,
     ChooseVoidGoal { swap_goal: bool },
     SelectSwappedGoal { card_id: CardId },
     PlayCard { card_id: CardId, coord: HexCoord, rotation: EdgeIdx },
+    GreedReinventGoal { card_id: CardId },
     ChoosePower { power: Power },
     DeclinePower,
     PowerFizzle,
@@ -1054,6 +1093,11 @@ pub struct GameTelemetry {
     pub scoring_turns: u32,
     pub powers_declined: u32,
     pub same_turn_rescore_blocked: u32,
+    pub greed_reinventions: u32,
+    pub rat_race_redirects: u32,
+    pub chapter_pivots: u32,
+    pub side_hustle_triggers: u32,
+    pub mid_stride_pauses: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1084,6 +1128,12 @@ pub struct GameState {
     pub move_start_had_safe_neg_path: bool,
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     pub crossroads_cards: Vec<CardId>,
+    pub final_round_triggered: bool,
+    pub turn_used_rat_race: bool,
+    pub rat_race_ready_coord: Option<HexCoord>,
+    pub side_hustle_followup: Option<(CardId, Power, u16)>,
+    pub paused_move: Option<ActiveMoveContext>,
+    pub deferred_greed_depth: Option<u8>,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }

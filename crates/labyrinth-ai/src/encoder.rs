@@ -531,7 +531,9 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             greed_depth,
         } => (
             5,
-            0.0,
+            state.paused_move.map_or(0.0, |m| {
+                (m.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE)
+            }),
             if *is_greed_bonus { 1.0 } else { 0.0 },
             (*greed_depth as f32 / 4.0).clamp(0.0, 1.0),
         ),
@@ -541,7 +543,9 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             ..
         } => (
             6,
-            0.0,
+            state.paused_move.map_or(0.0, |m| {
+                (m.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE)
+            }),
             if *is_greed_bonus { 1.0 } else { 0.0 },
             (*greed_depth as f32 / 4.0).clamp(0.0, 1.0),
         ),
@@ -550,7 +554,9 @@ fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> [f32; STATE
             is_greed_bonus,
         } => (
             7,
-            0.0,
+            state.paused_move.map_or(0.0, |m| {
+                (m.steps_remaining as f32) / f32::from(labyrinth_rules::types::STEPS_PER_MOVE)
+            }),
             if *is_greed_bonus { 1.0 } else { 0.0 },
             (pending.greed_depth as f32 / 4.0).clamp(0.0, 1.0),
         ),
@@ -893,7 +899,11 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
     for (idx, &a) in raw.iter().enumerate() {
         if matches!(
             a,
-            GameAction::UseAvatarAbility | GameAction::ChooseTurnOrder { .. }
+            GameAction::UseAvatarAbility
+                | GameAction::ChooseTurnOrder { .. }
+                | GameAction::GreedReinventGoal { .. }
+                | GameAction::RatRaceRedirect { .. }
+                | GameAction::PauseMoveToPlay
         ) && mark_idx(&mut seen_idx, idx)
         {
             selected.push(a);
@@ -1083,7 +1093,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::SetupGoal { .. } => 0,
         GameAction::SetupPlace { .. } => 1,
         GameAction::SetupExplorer { .. } => 2,
-        GameAction::StepMove { .. } => 3,
+        GameAction::StepMove { .. } | GameAction::RatRaceRedirect { .. } => 3,
         GameAction::PlayCard { .. } => 4,
         GameAction::ChoosePower { .. } => 5,
         GameAction::PowerFizzle | GameAction::DeclinePower | GameAction::ChooseExhaustion { .. } => 6,
@@ -1098,11 +1108,13 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::PowerCreativity { .. } => 15,
         GameAction::PowerKnowHow { .. } => 16,
         GameAction::PowerLuck => 17,
-        GameAction::PowerPhilosophy { .. } | GameAction::SelectSwappedGoal { .. } => 18,
+        GameAction::PowerPhilosophy { .. }
+        | GameAction::SelectSwappedGoal { .. }
+        | GameAction::GreedReinventGoal { .. } => 18,
         GameAction::PowerFaith { .. } => 19,
         GameAction::PowerWit { .. } => 20,
         GameAction::PowerGreed | GameAction::PowerLust { .. } => 21,
-        GameAction::ChooseTurnOrder { .. } => 22,
+        GameAction::ChooseTurnOrder { .. } | GameAction::PauseMoveToPlay => 22,
         GameAction::UseAvatarAbility => 23,
         GameAction::PowerSanctuary { protect_perimeter: false } => 24,
         GameAction::PowerSanctuary { protect_perimeter: true } => 25,
@@ -1314,7 +1326,7 @@ fn encode_actions_with_ctx_inner(
     let can_overlay_playcard_stack = !state.sudden_death
         && (!state.draw_pile.is_empty() || !state.discard_pile.is_empty());
     let turn_end_deadlock_impossible = rs.deadlock_mode != DeadlockMode::DrawTie
-        || rs.turn_order_mode == TurnOrderMode::MoveThenPlay
+        || (rs.turn_order_mode == TurnOrderMode::MoveThenPlay && !rs.mid_stride_play)
         || !state.turn_moved;
     // Lazy O(1) board-power deadlock proof: 3 pairwise-disjoint `(board_card, empty_hex)` open-portal
     // frontier pairs guarantee that ANY board mutation touching <= 2 coords still leaves >= 1 legal
@@ -1449,7 +1461,14 @@ fn encode_actions_with_ctx_inner(
             GameAction::PowerPhilosophy { new_goal_card_id }
             | GameAction::SelectSwappedGoal {
                 card_id: new_goal_card_id,
+            }
+            | GameAction::GreedReinventGoal {
+                card_id: new_goal_card_id,
             } => (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None),
+            GameAction::RatRaceRedirect { world_edge } => {
+                (None, None, my_coord, (f32::from(world_edge)) / 5.0, None)
+            }
+            GameAction::PauseMoveToPlay => (None, None, my_coord, 1.0, None),
             GameAction::PowerCuriosity { facing } => (
                 None,
                 Some(Power::Curiosity),
@@ -1475,11 +1494,11 @@ fn encode_actions_with_ctx_inner(
                 None,
             ),
             GameAction::DiscardHandCard { card_id } => (Some(card_id), None, None, -1.0, None),
+            GameAction::DeclinePower => (None, None, None, -1.0, None),
             GameAction::ChooseTurnOrder { .. }
             | GameAction::UseAvatarAbility
             | GameAction::StepMove { .. }
             | GameAction::PowerFizzle
-            | GameAction::DeclinePower
             | GameAction::ChooseExhaustion { .. } => (None, None, None, 0.0, None),
         };
 
@@ -1596,11 +1615,20 @@ fn encode_actions_with_ctx_inner(
             GameAction::ChooseVoidGoal { swap_goal: true } | GameAction::PowerLuck
         );
 
+        let wave_a_turn_end_hooks = state.paused_move.is_some()
+            || state.final_round_triggered
+            || rs.last_lap_finale
+            || rs.milestone_goal_step > 0
+            || rs.side_hustle_mode != labyrinth_rules::types::SideHustleMode::Off;
         let mut can_overlay_board_power = || -> bool {
             if let Some(cached) = board_power_safe_cache {
                 return cached;
             }
-            let ok = if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+            let ok = if wave_a_turn_end_hooks
+                || state.sudden_death
+                || state.draw_pile.len() < 2
+                || any_ward_expiring
+            {
                 false
             } else if turn_end_deadlock_impossible {
                 true
@@ -1622,7 +1650,11 @@ fn encode_actions_with_ctx_inner(
             if let Some(cached) = non_board_end_turn_safe_cache {
                 return cached;
             }
-            let ok = if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+            let ok = if wave_a_turn_end_hooks
+                || state.sudden_death
+                || state.draw_pile.len() < 2
+                || any_ward_expiring
+            {
                 false
             } else if turn_end_deadlock_impossible {
                 true
@@ -1636,7 +1668,11 @@ fn encode_actions_with_ctx_inner(
         };
 
         let mut can_overlay_stealth_end_turn = |dest_coord: HexCoord, src_coord: HexCoord| -> bool {
-            if state.sudden_death || state.draw_pile.len() < 2 || any_ward_expiring {
+            if wave_a_turn_end_hooks
+                || state.sudden_death
+                || state.draw_pile.len() < 2
+                || any_ward_expiring
+            {
                 return false;
             }
             if turn_end_deadlock_impossible {
@@ -2305,7 +2341,7 @@ fn encode_actions_with_ctx_inner(
             GameAction::DeclinePower
                 if matches!(state.phase, GamePhase::ChoosePower { .. })
                     && rs.optional_power
-                    && !state.sudden_death =>
+                    && can_overlay_non_board_end_turn() =>
             {
                 a[45] = -1.0;
                 a[67] = -0.5;
@@ -2655,7 +2691,10 @@ fn encode_actions_with_ctx_inner(
             | GameAction::PowerGreed
             | GameAction::PowerLust { .. }
             | GameAction::DiscardHandCard { .. }
-            | GameAction::ChooseExhaustion { .. } => false,
+            | GameAction::ChooseExhaustion { .. }
+            | GameAction::GreedReinventGoal { .. }
+            | GameAction::RatRaceRedirect { .. }
+            | GameAction::PauseMoveToPlay => false,
         };
 
         if !fast_handled && !is_blind_draw
@@ -2671,14 +2710,43 @@ fn encode_actions_with_ctx_inner(
                 }
                 let ai = actor_id as usize;
                 let me_after = &next.players[ai];
-                let known_goal_action = matches!(
-                    action,
-                    GameAction::SetupGoal { .. }
-                        | GameAction::PowerPhilosophy { .. }
-                        | GameAction::SelectSwappedGoal { .. }
-                );
-                let my_goal_blind = !known_goal_action
-                    && me_after.goal_card_id != state.players[ai].goal_card_id;
+                let expected_known_goal = match action {
+                    GameAction::SetupGoal { card_id }
+                    | GameAction::SelectSwappedGoal { card_id }
+                    | GameAction::GreedReinventGoal { card_id } => Some(card_id),
+                    GameAction::PowerPhilosophy { new_goal_card_id } => Some(new_goal_card_id),
+                    GameAction::SetupPlace { .. }
+                    | GameAction::SetupExplorer { .. }
+                    | GameAction::ChooseTurnOrder { .. }
+                    | GameAction::UseAvatarAbility
+                    | GameAction::StepMove { .. }
+                    | GameAction::RatRaceRedirect { .. }
+                    | GameAction::PauseMoveToPlay
+                    | GameAction::ChooseVoidGoal { .. }
+                    | GameAction::PlayCard { .. }
+                    | GameAction::ChoosePower { .. }
+                    | GameAction::DeclinePower
+                    | GameAction::PowerFizzle
+                    | GameAction::PowerCuriosity { .. }
+                    | GameAction::PowerCharm { .. }
+                    | GameAction::PowerGusto
+                    | GameAction::PowerCommand { .. }
+                    | GameAction::PowerStealth { .. }
+                    | GameAction::PowerLogic { .. }
+                    | GameAction::PowerBrawn { .. }
+                    | GameAction::PowerDeviance { .. }
+                    | GameAction::PowerCreativity { .. }
+                    | GameAction::PowerKnowHow { .. }
+                    | GameAction::PowerSanctuary { .. }
+                    | GameAction::PowerLuck
+                    | GameAction::PowerFaith { .. }
+                    | GameAction::PowerWit { .. }
+                    | GameAction::PowerGreed
+                    | GameAction::PowerLust { .. }
+                    | GameAction::DiscardHandCard { .. }
+                    | GameAction::ChooseExhaustion { .. } => state.players[ai].goal_card_id,
+                };
+                let my_goal_blind = me_after.goal_card_id != expected_known_goal;
                 a[49] = ((me_after.score - scores_before[ai]) as f32 / target).clamp(-1.0, 1.0);
                 let my_rw_after = me_after
                     .explorer
@@ -2701,8 +2769,7 @@ fn encode_actions_with_ctx_inner(
                         continue;
                     }
                     let pi = p_after.id as usize;
-                    let opp_goal_blind = !known_goal_action
-                        && p_after.goal_card_id != state.players[pi].goal_card_id;
+                    let opp_goal_blind = p_after.goal_card_id != state.players[pi].goal_card_id;
                     let sd =
                         ((p_after.score - scores_before[pi]) as f32 / target).clamp(-1.0, 1.0);
                     let rw_after = p_after
@@ -2765,6 +2832,8 @@ fn encode_actions_with_ctx_inner(
                     a[64..68].copy_from_slice(&pv);
                 } else if matches!(action, GameAction::PowerFizzle) {
                     a[67] = -1.0;
+                } else if matches!(action, GameAction::DeclinePower) {
+                    a[67] = -0.5;
                 }
 
                 // v7 TrimHand remaining-hand quality features (91..94) — unbiased power diversity!

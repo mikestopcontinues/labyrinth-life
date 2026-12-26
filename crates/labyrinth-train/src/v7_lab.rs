@@ -1733,6 +1733,22 @@ fn load_existing_cells_from_csv(
 // Layer 3: GPU-Batched Continuous Streaming + Prefix-Preserving CRN ASHA Runner (`v8-asha`)
 // ================================================================================================
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WaveAOverrides {
+    #[serde(default)]
+    pub greed_reinvention: bool,
+    #[serde(default)]
+    pub rat_race_junction: bool,
+    #[serde(default)]
+    pub milestone_goal_step: u8,
+    #[serde(default)]
+    pub side_hustle_mode: labyrinth_rules::types::SideHustleMode,
+    #[serde(default)]
+    pub last_lap_finale: bool,
+    #[serde(default)]
+    pub mid_stride_play: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SpecInput {
@@ -1740,6 +1756,12 @@ pub enum SpecInput {
         axes: V7Axes,
         #[serde(default)]
         targets_override: Option<std::collections::BTreeMap<String, i16>>,
+        #[serde(default)]
+        wave_a: Option<WaveAOverrides>,
+        #[serde(default)]
+        id_suffix: Option<String>,
+        #[serde(default)]
+        label_suffix: Option<String>,
     },
     Axes(V7Axes),
 }
@@ -2121,16 +2143,39 @@ pub fn run_v8_asha(
     let mut specs: Vec<V7Spec> = Vec::with_capacity(inputs.len());
     let mut seen_ids = std::collections::HashSet::new();
     for inp in inputs {
-        let (mut ax, ov) = match inp {
-            SpecInput::Axes(a) => (a, None),
+        let (mut ax, ov, wave_a, id_suffix, label_suffix) = match inp {
+            SpecInput::Axes(a) => (a, None, None, None, None),
             SpecInput::Custom {
                 axes,
                 targets_override,
-            } => (axes, targets_override),
+                wave_a,
+                id_suffix,
+                label_suffix,
+            } => (axes, targets_override, wave_a, id_suffix, label_suffix),
         };
         // Normalize rules_weight to match v7_lab::count_rules_weight canonical schema!
         ax.rules_weight = count_rules_weight(&ax);
         let mut sp = make_spec(ax);
+        if let Some(wa) = wave_a {
+            sp.ruleset.greed_reinvention = wa.greed_reinvention;
+            sp.ruleset.rat_race_junction = wa.rat_race_junction;
+            sp.ruleset.milestone_goal_step = wa.milestone_goal_step;
+            sp.ruleset.side_hustle_mode = wa.side_hustle_mode;
+            sp.ruleset.last_lap_finale = wa.last_lap_finale;
+            sp.ruleset.mid_stride_play = wa.mid_stride_play;
+        }
+        if let Some(sfx) = id_suffix
+            && !sfx.is_empty()
+        {
+            sp.id.push('-');
+            sp.id.push_str(&sfx);
+        }
+        if let Some(lsfx) = label_suffix
+            && !lsfx.is_empty()
+        {
+            sp.label.push_str(" · ");
+            sp.label.push_str(&lsfx);
+        }
         if let Some(map) = ov {
             let mut applied: Vec<(usize, i16)> = Vec::new();
             for (p_str, t) in map {

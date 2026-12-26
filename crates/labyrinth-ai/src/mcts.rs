@@ -400,6 +400,12 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
         || a.players.len() != b.players.len()
         || a.crossroads_cards != b.crossroads_cards
         || a.turn_scored_coords != b.turn_scored_coords
+        || a.final_round_triggered != b.final_round_triggered
+        || a.turn_used_rat_race != b.turn_used_rat_race
+        || a.rat_race_ready_coord != b.rat_race_ready_coord
+        || a.side_hustle_followup != b.side_hustle_followup
+        || a.paused_move != b.paused_move
+        || a.deferred_greed_depth != b.deferred_greed_depth
         || a.board != b.board
     {
         return false;
@@ -416,6 +422,7 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
             || pa.perimeter_shield_coord != pb.perimeter_shield_coord
             || pa.perimeter_shield_until_turn != pb.perimeter_shield_until_turn
             || pa.perimeter_protects_inhabitants != pb.perimeter_protects_inhabitants
+            || pa.chapters_completed != pb.chapters_completed
             || pa.hand.len() != pb.hand.len()
         {
             return false;
