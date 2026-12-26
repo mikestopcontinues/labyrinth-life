@@ -2779,3 +2779,254 @@ pub fn build_wave35_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
 
     (cfgs, ablations)
 }
+
+/// Final converged 4-mode verbatim-pawn `solo-v6` neural evaluation matrix (`--matrix wave35-final`):
+/// `18` finalist/ladder/control configs + `18` matched 120-card `#dead-cc` ablations + `4` signature
+/// ablations (`#no-gaze-dare`, `#no-obsession`, `#no-taste`, `#no-mentor`) = `40` configs!
+pub fn build_wave35_final_matrix() -> (Vec<SoloConfig>, Vec<AblationPair>) {
+    let mut cfgs = Vec::with_capacity(18);
+    let mut ablations = Vec::with_capacity(22);
+
+    // 1. SHADOW HUNT — Unified Zero-Burn Open-3 Ladder (4 configs, NO Stalker Bounty!)
+    let sh_mk = |lbl: &str, target: i16, deck: u8, torches: u8| -> SoloConfig {
+        let mut c = SoloConfig::shadow_hunt_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::ShadowHunt {
+            hunter_count,
+            hunter_motion,
+            hunger_ambush,
+            strike_severity,
+            torches: t,
+            target_points,
+            goal_entries_to_bank,
+            strike_relocation,
+            stalker_signature,
+            predator_mode,
+            dare_bonus,
+            open_goal_count,
+            stalker_bounty,
+        } = &mut c.archetype
+        {
+            *hunter_count = 1;
+            *hunter_motion = HunterMotion::LoudTriggeredOneHex;
+            *hunger_ambush = false;
+            *strike_severity = StrikeSeverity::OneTorchOnly;
+            *t = torches;
+            *target_points = target;
+            *goal_entries_to_bank = 2;
+            *strike_relocation = HunterRelocation::StayPutStun1;
+            *stalker_signature = true;
+            *predator_mode = ShadowPredatorMode::TheGaze;
+            *dare_bonus = true;
+            *open_goal_count = 3;
+            *stalker_bounty = StalkerBountyMode::None;
+        }
+        c
+    };
+    cfgs.push(sh_mk("v6-shadow/r1-open3-noburn-t11-d30-l4", 11, 30, 4));
+    cfgs.push(sh_mk("v6-shadow/r2-open3-noburn-t11-d28-l3", 11, 28, 3));
+    cfgs.push(sh_mk("v6-shadow/r2-open3-noburn-t12-d28-l3", 12, 28, 3));
+    cfgs.push(sh_mk("v6-shadow/r3-open3-noburn-t12-d26-l2", 12, 26, 2));
+
+    // 2. AUDITOR'S SPOTLIGHT & WAKE — Zero-BFS Intact + Zero-BFS Wake + Off-Board Control (5 configs)
+    let spot_mk = |lbl: &str, erosion: ErosionRule, win_t: u8, riv_t: u8, deck: u8| -> SoloConfig {
+        let mut c = SoloConfig::usurpers_wake_baseline();
+        c.label = lbl.into();
+        c.common.charm_command = CharmCommandTreatment::VerbatimPawn;
+        c.common.erosion = erosion;
+        c.common.restless_labyrinth = true;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        if let SoloArchetypeConfig::UsurpersWake {
+            market_width,
+            claim_cap_per_turn,
+            obsession,
+            coup,
+            rival_starting_claims,
+            rival_board_mode,
+            auditor_spotlight,
+            win_race_target,
+            rival_race_target,
+            ..
+        } = &mut c.archetype
+        {
+            *market_width = 3;
+            *claim_cap_per_turn = Some(1);
+            *obsession = UsurperObsession::FixedRedirectDenyStun;
+            *coup = UsurperCoupRule::None;
+            *rival_starting_claims = 0;
+            *rival_board_mode = RivalBoardMode::ClockworkAdvance;
+            *auditor_spotlight = true;
+            *win_race_target = Some(win_t);
+            *rival_race_target = Some(riv_t);
+        }
+        c
+    };
+    cfgs.push(spot_mk("v6-rival/intact-r1-cw-t11-r6-d30", ErosionRule::None, 11, 6, 30));
+    cfgs.push(spot_mk("v6-rival/intact-r2-cw-t12-r6-d28", ErosionRule::None, 12, 6, 28));
+    cfgs.push(spot_mk("v6-rival/wake-r2-cw-t11-r6-d28", ErosionRule::WakeCollapse, 11, 6, 28));
+    cfgs.push(spot_mk("v6-rival/wake-r3-cw-t11-r5-d28", ErosionRule::WakeCollapse, 11, 5, 28));
+    let mut offboard_ctrl = SoloConfig::usurpers_wake_baseline();
+    offboard_ctrl.label = "v6-rival/ctrl-offboard-r4-d48".into();
+    offboard_ctrl.is_control = true;
+    if let SoloArchetypeConfig::UsurpersWake {
+        obsession,
+        coup,
+        rival_starting_claims,
+        ..
+    } = &mut offboard_ctrl.archetype
+    {
+        *obsession = UsurperObsession::FixedRedirectDenyStun;
+        *coup = UsurperCoupRule::SimpleCoup {
+            target: 10,
+            margin: 6,
+        };
+        *rival_starting_claims = 4;
+    }
+    cfgs.push(offboard_ctrl);
+
+    // 3. THE GRAND TOUR — WanderingCelebrity 3-Rung Ladder + Co-Finalists (5 configs)
+    let pt_mk = |lbl: &str, motion: PatronMotion, target: i16, deck: u8, taste_bonus: u8| -> SoloConfig {
+        let mut c = SoloConfig::patron_tour_baseline();
+        c.label = lbl.into();
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        c.common.erosion = ErosionRule::None;
+        if let SoloArchetypeConfig::PatronTour {
+            open_commissions,
+            target_points,
+            motion: m,
+            scoring,
+            taste_persona,
+            taste_bonus_pts,
+            restless_burn_cards,
+        } = &mut c.archetype
+        {
+            *open_commissions = 3;
+            *target_points = target;
+            *m = motion;
+            *scoring = PatronScoring::StrictSightline;
+            *taste_persona = true;
+            *taste_bonus_pts = taste_bonus;
+            *restless_burn_cards = 2;
+        }
+        c
+    };
+    cfgs.push(pt_mk("v6-patron/r1-wander-taste2-t13-d32", PatronMotion::WanderingCelebrity, 13, 32, 2));
+    cfgs.push(pt_mk("v6-patron/r2-wander-taste2-t15-d30", PatronMotion::WanderingCelebrity, 15, 30, 2));
+    cfgs.push(pt_mk("v6-patron/r3-wander-taste2-t17-d30", PatronMotion::WanderingCelebrity, 17, 30, 2));
+    cfgs.push(pt_mk("v6-patron/alt-wander-taste1-t14-d30", PatronMotion::WanderingCelebrity, 14, 30, 1));
+    cfgs.push(pt_mk("v6-patron/alt-sweep60-taste1-t12-d34", PatronMotion::Rotate60Cw, 12, 34, 1));
+
+    // 4. HARMONIC ORBIT — Mentor Ladder + Pure-Geometry Lead-5/Shadow-3 + W2 Gap-1 Control (4 configs)
+    let oy_mk = |lbl: &str, sync_gap: Option<u8>, follow: u8, mentor: bool, lives: u8, deck: u8, ctrl: bool| -> SoloConfig {
+        let mut c = SoloConfig::other_you_baseline();
+        c.label = lbl.into();
+        c.is_control = ctrl;
+        c.common.clock = ClockCoupling::DeckAsClock { deck_size: deck };
+        c.common.restless_labyrinth = true;
+        if let SoloArchetypeConfig::TheOtherYou {
+            tether_radius,
+            max_sync_gap,
+            cadence,
+            goal_entries_to_bank,
+            goal_quota_each,
+            lives: lv,
+            choose_lead,
+            synergy,
+            collision_rule,
+            follow_steps,
+            mentor_persona,
+            spent_reunion,
+        } = &mut c.archetype
+        {
+            *tether_radius = None;
+            *max_sync_gap = sync_gap;
+            *cadence = DualCadence::Both5;
+            *goal_entries_to_bank = 2;
+            *goal_quota_each = 4;
+            *lv = lives;
+            *choose_lead = true;
+            *synergy = OtherYouSynergy::HarmonicOrbit;
+            *collision_rule = TwinCollisionRule::LoseLife;
+            *follow_steps = follow;
+            *mentor_persona = mentor;
+            *spent_reunion = false;
+        }
+        c
+    };
+    cfgs.push(oy_mk("v6-orbit/r2-nogap-mentor-d30-l3", None, 5, true, 3, 30, false));
+    cfgs.push(oy_mk("v6-orbit/r3-nogap-mentor-d28-l2", None, 5, true, 2, 28, false));
+    cfgs.push(oy_mk("v6-orbit/r3-nogap-lead5-shadow3-d30", None, 3, false, 2, 30, false));
+    cfgs.push(oy_mk("v6-orbit/ctrl-w2-gap1-d30-l2", Some(1), 5, false, 2, 30, true));
+
+    // Matched 120-card CRN `#dead-cc` ablation on EVERY finalist config
+    let labels: Vec<String> = cfgs.iter().map(|c| c.label.clone()).collect();
+    for lbl in &labels {
+        if let Some(mut c) = cfgs.iter().find(|x| x.label == *lbl).cloned() {
+            c.label = format!("{lbl}#dead-cc");
+            c.is_control = true;
+            c.common.charm_command = CharmCommandTreatment::DeadCharmCommand;
+            ablations.push(AblationPair {
+                base_label: lbl.clone(),
+                ablated: c,
+                kind: "dead-charm-command-120".into(),
+            });
+        }
+    }
+
+    // 4 Signature-Mechanic CRN ablations across the 4 Champions!
+    if let Some(mut c) = cfgs.iter().find(|x| x.label == "v6-shadow/r2-open3-noburn-t12-d28-l3").cloned() {
+        c.label = "v6-shadow/r2-open3-noburn-t12-d28-l3#no-gaze-dare".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::ShadowHunt { predator_mode, dare_bonus, .. } = &mut c.archetype {
+            *predator_mode = ShadowPredatorMode::Classic;
+            *dare_bonus = false;
+        }
+        ablations.push(AblationPair {
+            base_label: "v6-shadow/r2-open3-noburn-t12-d28-l3".into(),
+            ablated: c,
+            kind: "no-gaze-dare".into(),
+        });
+    }
+    if let Some(mut c) = cfgs.iter().find(|x| x.label == "v6-rival/wake-r2-cw-t11-r6-d28").cloned() {
+        c.label = "v6-rival/wake-r2-cw-t11-r6-d28#no-obsession".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::UsurpersWake { obsession, .. } = &mut c.archetype {
+            *obsession = UsurperObsession::None;
+        }
+        ablations.push(AblationPair {
+            base_label: "v6-rival/wake-r2-cw-t11-r6-d28".into(),
+            ablated: c,
+            kind: "no-obsession".into(),
+        });
+    }
+    if let Some(mut c) = cfgs.iter().find(|x| x.label == "v6-patron/r2-wander-taste2-t15-d30").cloned() {
+        c.label = "v6-patron/r2-wander-taste2-t15-d30#no-taste".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::PatronTour { taste_persona, taste_bonus_pts, .. } = &mut c.archetype {
+            *taste_persona = false;
+            *taste_bonus_pts = 1;
+        }
+        ablations.push(AblationPair {
+            base_label: "v6-patron/r2-wander-taste2-t15-d30".into(),
+            ablated: c,
+            kind: "no-taste".into(),
+        });
+    }
+    if let Some(mut c) = cfgs.iter().find(|x| x.label == "v6-orbit/r3-nogap-mentor-d28-l2").cloned() {
+        c.label = "v6-orbit/r3-nogap-mentor-d28-l2#no-mentor".into();
+        c.is_control = true;
+        if let SoloArchetypeConfig::TheOtherYou { mentor_persona, .. } = &mut c.archetype {
+            *mentor_persona = false;
+        }
+        ablations.push(AblationPair {
+            base_label: "v6-orbit/r3-nogap-mentor-d28-l2".into(),
+            ablated: c,
+            kind: "no-mentor".into(),
+        });
+    }
+
+    (cfgs, ablations)
+}

@@ -215,6 +215,35 @@ pub fn play_solo_game_with_net(
 
 /// Paired CRN counterfactual `PlayCard` policy JSD using `SoloFastNet` + Gumbel-16 MCTS across
 /// competent `AZ(24)` trajectories on mid-game Turns `2, 6, 10, 14` with per-sim paired CRN seeds!
+/// Cleans up mid-game counterfactual state when `s_cf.config` disables erosion or a face-up
+/// Persona card (`#no-taste`, `#no-mentor`, `#no-obsession`, `#no-stalker`), preserving strict
+/// 120-card conservation by returning the removed Persona card to `unseen_reserve`.
+fn sanitize_counterfactual_state(s_cf: &mut SoloState, ablated: &SoloConfig) {
+    if ablated.common.erosion == labyrinth_solo::config::ErosionRule::None {
+        s_cf.primary_triggered_hex = None;
+        if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
+            oy.partner_triggered_hex = None;
+        }
+    }
+    if !ablated.archetype.has_persona() {
+        let removed = match &mut s_cf.mode {
+            ArchetypeState::PatronTour(pt) => pt.taste_persona.take(),
+            ArchetypeState::OtherYou(oy) => oy.mentor_persona.take(),
+            ArchetypeState::UsurpersWake(uw) => uw.usurper_persona.take(),
+            ArchetypeState::ShadowHunt(sh) => sh.stalker_persona.take(),
+            ArchetypeState::DevilsArithmetic(_)
+            | ArchetypeState::NoHonor(_)
+            | ArchetypeState::Ferryman(_)
+            | ArchetypeState::Ouroboros(_) => None,
+        };
+        if let Some(cid) = removed {
+            let mut v = s_cf.unseen_reserve.to_vec();
+            v.push(cid);
+            s_cf.unseen_reserve = Arc::from(v);
+        }
+    }
+}
+
 pub fn measure_paired_crn_policy_jsd_with_net(
     base: &SoloConfig,
     ablated: &SoloConfig,
@@ -251,12 +280,7 @@ pub fn measure_paired_crn_policy_jsd_with_net(
                 sampled_play_turn = s_base.turn;
                 let mut s_cf = s_base.clone();
                 s_cf.config = ablated_arc.clone();
-                if ablated.common.erosion == labyrinth_solo::config::ErosionRule::None {
-                    s_cf.primary_triggered_hex = None;
-                    if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
-                        oy.partner_triggered_hex = None;
-                    }
-                }
+                sanitize_counterfactual_state(&mut s_cf, ablated);
                 let crn_seed = 0x1337_u64
                     .wrapping_add(u64::from(i) * 97)
                     .wrapping_add(u64::from(step) * 31);
@@ -957,12 +981,7 @@ pub fn measure_paired_crn_policy_jsd(
                 sampled_play_turn = s_base.turn;
                 let mut s_cf = s_base.clone();
                 s_cf.config = ablated_arc.clone();
-                if ablated.common.erosion == labyrinth_solo::config::ErosionRule::None {
-                    s_cf.primary_triggered_hex = None;
-                    if let ArchetypeState::OtherYou(oy) = &mut s_cf.mode {
-                        oy.partner_triggered_hex = None;
-                    }
-                }
+                sanitize_counterfactual_state(&mut s_cf, ablated);
                 let crn_seed = 0x1337_u64
                     .wrapping_add(u64::from(i) * 97)
                     .wrapping_add(u64::from(step) * 31);

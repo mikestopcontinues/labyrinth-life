@@ -103,13 +103,13 @@ enum Command {
         az_sims: usize,
         #[arg(long, default_value = "phase2")]
         run_prefix: String,
-        /// Matrix selector: `wave2-final` (default, 21 Top-4 finalist/ladder configs) or `phase15`.
-        #[arg(long, default_value = "wave2-final")]
+        /// Matrix selector: `wave35-final` (default, 18 solo-v6 finalist/ladder configs), `wave2-final`, `wave3`, `wave35`, or `phase15`.
+        #[arg(long, default_value = "wave35-final")]
         matrix: String,
     },
     /// Generate a stratified Round-00 widened `Ismcts128` + off-policy negative warm-start `.slrb` shard on CPU.
     Warmstart {
-        #[arg(long, default_value = "checkpoints/solo-v5/replay-r00.slrb")]
+        #[arg(long, default_value = "checkpoints/solo-v6/replay-r00.slrb")]
         out: PathBuf,
         #[arg(long, default_value_t = 3200)]
         games: usize,
@@ -143,7 +143,7 @@ enum Command {
     /// Train Phase-2 Burn 0.22.1 Metal FP32 -> SLZ1 f16 Solo `AlphaZero` generalist (`--features metal-train`).
     #[cfg(feature = "metal-train")]
     Train {
-        #[arg(long, default_value = "checkpoints/solo-v5")]
+        #[arg(long, default_value = "checkpoints/solo-v6")]
         checkpoint_dir: PathBuf,
         #[arg(long, default_value_t = 12)]
         rounds: usize,
@@ -774,8 +774,10 @@ async fn run_eval_nn(
         matrix::build_wave3_matrix()
     } else if matrix_name == "wave35" {
         matrix::build_wave35_matrix()
-    } else {
+    } else if matrix_name == "wave2-final" {
         matrix::build_wave2_final_matrix()
+    } else {
+        matrix::build_wave35_final_matrix()
     };
 
     let now = Timestamp::now().to_string();
@@ -1150,7 +1152,7 @@ fn run_diagnose(
     } else {
         "Pol   ".to_string()
     };
-    for (ai, cfg) in selfplay::solo_v5_eval_configs() {
+    for (ai, cfg) in selfplay::solo_v6_eval_configs() {
         let res: Result<Vec<_>, String> = (0..games)
             .into_par_iter()
             .map(|i| {
@@ -1169,7 +1171,7 @@ fn run_diagnose(
         mean_w += f64::from(sum.win_rate);
         println!(
             "  {tag} {:<14} | W={:>4.0}% prog={:.2} T={:>4.1} stall={:>3.0}% rot={:>3.0}% CC={:>3.0}% defeats={:?}",
-            selfplay::SOLO_V5_ARCHETYPE_NAMES[ai as usize],
+            selfplay::SOLO_V6_ARCHETYPE_NAMES[ai as usize],
             sum.win_rate * 100.0,
             sum.avg_progress_norm,
             sum.avg_turns,
@@ -1180,8 +1182,8 @@ fn run_diagnose(
         );
     }
     println!(
-        "  >>> Mean {tag} win across 4 solo-v5 finalists: {:.1}%",
-        100.0 * mean_w / selfplay::SOLO_V5_ARCHETYPE_COUNT as f64
+        "  >>> Mean {tag} win across 4 solo-v6 finalists: {:.1}%",
+        100.0 * mean_w / selfplay::SOLO_V6_ARCHETYPE_COUNT as f64
     );
     Ok(())
 }
