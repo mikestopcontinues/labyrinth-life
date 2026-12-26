@@ -262,31 +262,39 @@ function inferArchetypeFromEngineLabel(label: string): string {
     'w35-rival': 'usurpers-wake',
     'v6-rival': 'usurpers-wake',
     'v6-wake': 'usurpers-wake',
+    'w4-rival': 'usurpers-wake',
+    'w4-wake': 'usurpers-wake',
     'other-you': 'the-other-you',
     'the-other-you': 'the-other-you',
     'other-final': 'the-other-you',
     'w3-orbit': 'the-other-you',
     'w35-orbit': 'the-other-you',
     'v6-orbit': 'the-other-you',
+    'w4-orbit': 'the-other-you',
     'devils-arith': 'devils-arithmetic',
     'devils-arithmetic': 'devils-arithmetic',
     'devil-final': 'devils-arithmetic',
     'w3-devil': 'devils-arithmetic',
     'w35-devil': 'devils-arithmetic',
     'v6-devil': 'devils-arithmetic',
+    'w4-devil': 'devils-arithmetic',
     'shadow-hunt': 'shadow-hunt',
     'shadow-final': 'shadow-hunt',
     'w3-shadow': 'shadow-hunt',
     'w35-shadow': 'shadow-hunt',
     'v6-shadow': 'shadow-hunt',
+    'w4-shadow': 'shadow-hunt',
     'patron-tour': 'patron-tour',
     'w3-patron': 'patron-tour',
     'w35-patron': 'patron-tour',
     'v6-patron': 'patron-tour',
+    'w4-patron': 'patron-tour',
+    'w4-sleepwalk': 'patron-tour',
     ferryman: 'the-ferryman',
     'the-ferryman': 'the-ferryman',
     'no-honor': 'no-honor-among-thieves',
     'no-honor-among-thieves': 'no-honor-among-thieves',
+    'w4-heist': 'no-honor-among-thieves',
   };
   return map[prefix] ?? prefix;
 }
@@ -624,6 +632,7 @@ function resolveSoloDbPaths(
   dirs: readonly string[],
 ): Readonly<Record<SoloDatasetKey, string | null>> {
   const result: Record<SoloDatasetKey, string | null> = {
+    wave4: null,
     v6: null,
     wave35: null,
     wave3: null,
@@ -692,6 +701,9 @@ function describeSweepDatasetLabel(key: SoloDatasetKey, summary: SoloSqliteSumma
   if (!summary) return SOLO_DATASET_META[key].label;
   const { tiers } = summary;
   const hasNeural = tiers.some((t) => t === 'pol' || t === 'az' || t.includes('nn'));
+  if (key === 'wave4') {
+    return `Wave 4 · Breakthroughs (${tiers.length} tiers)`;
+  }
   if (key === 'v6') {
     return `Wave 3.5 Final · solo-v6 AZ (${tiers.length} tiers)`;
   }
@@ -1033,6 +1045,7 @@ export function loadSoloDatasetFromDirs(
 ): SoloDatasetPayload {
   const resolved = resolveSoloDbPaths(dirs);
   const summaries: Record<SoloDatasetKey, SoloSqliteSummary | null> = {
+    wave4: inspectSoloSqliteSummary(resolved.wave4),
     v6: inspectSoloSqliteSummary(resolved.v6),
     wave35: inspectSoloSqliteSummary(resolved.wave35),
     wave3: inspectSoloSqliteSummary(resolved.wave3),
@@ -1056,6 +1069,7 @@ export function loadSoloDatasetFromDirs(
   }
 
   const datasetLabels: Record<SoloDatasetKey, string> = {
+    wave4: describeSweepDatasetLabel('wave4', summaries.wave4),
     v6: describeSweepDatasetLabel('v6', summaries.v6),
     wave35: describeSweepDatasetLabel('wave35', summaries.wave35),
     wave3: describeSweepDatasetLabel('wave3', summaries.wave3),
