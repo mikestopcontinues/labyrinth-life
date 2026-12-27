@@ -2,7 +2,7 @@ import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { formatSigned } from '~/lib/domain/landscape';
-import type { JointConfigDetail, JointRecord, TargetCurvePoint } from '~/lib/domain/schemas';
+import type { JointConfigDetail, JointRecord } from '~/lib/domain/schemas';
 import {
   computeAllPlayerTargetPosteriors,
   type PlayerTargetPosterior,
@@ -14,8 +14,23 @@ import {
   targetsEqual,
   type TargetOverrideMap,
 } from '~/lib/domain/targetOverrides';
-import { EChart } from './EChart';
 import { Badge, Button, LowConfMark, Plate, PlateHeader } from '~/ui';
+import { EChart } from './EChart';
+import {
+  buildTargetCurvesChartOption,
+  computeMonotonicJointDelta,
+  computeOverrideJointDelta,
+  computeSteppedTarget,
+  CURVE_COLORS,
+  extractClickedTargetPoint,
+  formatBoundHitLabels,
+  groupTargetCurvesByPlayer,
+  hasAnyTargetOverride,
+  PLAYERS,
+  resolveInspectedTargetByPlayer,
+  resolveOptPointByPlayer,
+  summarizeGpuEligibility,
+} from './targetCurvesCharts';
 import styles from './TargetCurvesPanel.module.css';
 
 export interface TargetCurvesPanelProps {
@@ -34,16 +49,6 @@ export interface TargetCurvesPanelProps {
   ) => void;
   plateNumber?: string;
 }
-
-const PLAYERS = [2, 3, 4, 5] as const;
-
-const CURVE_COLORS: Record<number, string> = {
-  2: '#1b5e7a',
-  3: '#2b7a5b',
-  4: '#8a4f1f',
-  5: '#6d4b8c',
-  6: '#20262a',
-};
 
 export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   // Keep the previous target curves mounted while a newly selected config's curves load
@@ -65,102 +70,34 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
   );
   const activeOverrides = createMemo<TargetOverrideMap>(() => props.overrides ?? {});
 
-  const byPlayer = createMemo(() => {
-    const map = new Map<number, TargetCurvePoint[]>();
-    for (const p of PLAYERS) map.set(p, []);
-    for (const pt of curves()) {
-      const arr = map.get(pt.players);
-      if (arr) arr.push(pt);
-    }
-    for (const arr of map.values()) {
-      arr.sort((a, b) => a.target - b.target);
-    }
-    return map;
-  });
+  const byPlayer = createMemo(() => groupTargetCurvesByPlayer(curves()));
 
   const posteriors = createMemo<ReadonlyMap<number, PlayerTargetPosterior>>(() =>
     computeAllPlayerTargetPosteriors(curves(), props.record.key),
   );
 
-  const optPointByPlayer = createMemo(() => {
-    const map = new Map<number, TargetCurvePoint>();
-    const opt = targetOpt();
-    for (let i = 0; i < PLAYERS.length; i++) {
-      const p = PLAYERS[i]!;
-      const pts = byPlayer().get(p) ?? [];
-      const optTarget = opt?.optimal[i];
-      const match =
-        (optTarget !== undefined ? pts.find((pt) => pt.target === optTarget) : undefined) ??
-        pts.find((pt) => pt.isOpt) ??
-        pts[0];
-      if (match) map.set(p, match);
-    }
-    return map;
-  });
+  const optPointByPlayer = createMemo(() => resolveOptPointByPlayer(byPlayer(), targetOpt()));
 
-  const inspectedTargetByPlayer = createMemo(() => {
-    const ov = activeOverrides();
-    const out = new Map<number, number>();
-    for (const p of PLAYERS) {
-      const custom = ov[p];
-      if (custom !== undefined) {
-        out.set(p, custom);
-      } else {
-        const optPt = optPointByPlayer().get(p);
-        if (optPt) out.set(p, optPt.target);
-      }
-    }
-    return out;
-  });
+  const inspectedTargetByPlayer = createMemo(() =>
+    resolveInspectedTargetByPlayer(optPointByPlayer(), activeOverrides()),
+  );
 
-  const gpuSummary = createMemo(() => {
-    const unqueued: { players: number; target: number }[] = [];
-    let eligibleCount = 0;
-    let queuedCount = 0;
-    let requestingCount = 0;
-    for (const p of PLAYERS) {
-      const pts = byPlayer().get(p) ?? [];
-      const optPt = optPointByPlayer().get(p) ?? null;
-      const curT = inspectedTargetByPlayer().get(p) ?? optPt?.target ?? 18;
-      const curPt = pts.find((pt) => pt.target === curT) ?? optPt;
-      if (!curPt || curPt.n >= 16) continue;
-      eligibleCount++;
-      const cellKey = semanticPriorityCellKey(props.record.axes, p, curPt.target);
-      if (props.pendingPriorityKeys?.has(cellKey)) {
-        queuedCount++;
-      } else if (props.requestingCellKeys?.has(cellKey)) {
-        requestingCount++;
-      } else {
-        unqueued.push({ players: p, target: curPt.target });
-      }
-    }
-    return { eligibleCount, queuedCount, requestingCount, unqueued };
-  });
+  const gpuSummary = createMemo(() =>
+    summarizeGpuEligibility({
+      axes: props.record.axes,
+      byPlayer: byPlayer(),
+      optPointByPlayer: optPointByPlayer(),
+      inspectedTargetByPlayer: inspectedTargetByPlayer(),
+      pendingPriorityKeys: props.pendingPriorityKeys,
+      requestingCellKeys: props.requestingCellKeys,
+    }),
+  );
 
-  const hasAnyOverride = createMemo(() => {
-    const ov = activeOverrides();
-    for (const p of PLAYERS) {
-      const custom = ov[p];
-      const optPt = optPointByPlayer().get(p);
-      if (custom !== undefined && optPt && custom !== optPt.target) return true;
-    }
-    return false;
-  });
+  const hasAnyOverride = createMemo(() =>
+    hasAnyTargetOverride(activeOverrides(), optPointByPlayer()),
+  );
 
-  const boundHitLabels = createMemo(() => {
-    const opt = targetOpt();
-    if (!opt) return [];
-    const [rMin, rMax] = opt.range;
-    const labels: string[] = [];
-    for (let i = 0; i < PLAYERS.length; i++) {
-      if (!opt.atBounds[i]) continue;
-      const p = PLAYERS[i]!;
-      const t = opt.optimal[i]!;
-      const side = t <= rMin ? `floor (${rMin})` : `ceiling (${rMax})`;
-      labels.push(`${p}P hit ${side}`);
-    }
-    return labels;
-  });
+  const boundHitLabels = createMemo(() => formatBoundHitLabels(targetOpt()));
 
   const monotonicDiffers = createMemo(() => {
     const opt = targetOpt();
@@ -168,212 +105,40 @@ export function TargetCurvesPanel(props: TargetCurvesPanelProps) {
     return !targetsEqual(opt.optimal, opt.monotonic);
   });
 
-  const monotonicJointDelta = createMemo(() => {
-    const opt = targetOpt();
-    if (!opt || !monotonicDiffers()) return null;
-    let optSum = 0;
-    let monoSum = 0;
-    let count = 0;
-    for (let i = 0; i < PLAYERS.length; i++) {
-      const p = PLAYERS[i]!;
-      const pts = byPlayer().get(p) ?? [];
-      const optPt = optPointByPlayer().get(p);
-      const monoPt = pts.find((pt) => pt.target === opt.monotonic[i]);
-      if (optPt && monoPt) {
-        optSum += optPt.jointP;
-        monoSum += monoPt.jointP;
-        count += 1;
-      }
-    }
-    return count > 0 ? (monoSum - optSum) / count : null;
-  });
+  const monotonicJointDelta = createMemo(() =>
+    computeMonotonicJointDelta(targetOpt(), byPlayer(), optPointByPlayer()),
+  );
 
-  const overrideJointDelta = createMemo(() => {
-    if (!hasAnyOverride()) return null;
-    let optSum = 0;
-    let curSum = 0;
-    let count = 0;
-    for (const p of PLAYERS) {
-      const pts = byPlayer().get(p) ?? [];
-      const optPt = optPointByPlayer().get(p);
-      const curT = inspectedTargetByPlayer().get(p);
-      const curPt = pts.find((pt) => pt.target === curT);
-      if (optPt && curPt) {
-        optSum += optPt.jointP;
-        curSum += curPt.jointP;
-        count += 1;
-      }
-    }
-    return count > 0 ? (curSum - optSum) / count : null;
-  });
+  const overrideJointDelta = createMemo(() =>
+    computeOverrideJointDelta(
+      hasAnyOverride(),
+      byPlayer(),
+      optPointByPlayer(),
+      inspectedTargetByPlayer(),
+    ),
+  );
 
   function stepPlayerTarget(p: number, delta: number) {
     if (!props.onChangeTarget) return;
     const pts = byPlayer().get(p) ?? [];
-    if (pts.length === 0) return;
-    const curT = inspectedTargetByPlayer().get(p);
-    const curIdx = pts.findIndex((pt) => pt.target === curT);
-    const nextIdx = Math.max(0, Math.min(pts.length - 1, (curIdx >= 0 ? curIdx : 0) + delta));
-    const nextPt = pts[nextIdx];
-    if (nextPt) props.onChangeTarget(p, nextPt.target);
+    const nextTarget = computeSteppedTarget(pts, inspectedTargetByPlayer().get(p), delta);
+    if (nextTarget !== null) props.onChangeTarget(p, nextTarget);
   }
 
-  const chartOption = createMemo<EChartsCoreOption>(() => {
-    const inspected = inspectedTargetByPlayer();
-    const optPts = optPointByPlayer();
-    const postMap = posteriors();
-
-    let minT = Infinity;
-    let maxT = -Infinity;
-    for (const pt of curves()) {
-      if (pt.target < minT) minT = pt.target;
-      if (pt.target > maxT) maxT = pt.target;
-    }
-    if (!Number.isFinite(minT)) {
-      minT = 10;
-      maxT = 30;
-    }
-
-    const pointLookup = new Map<string, TargetCurvePoint>();
-    for (const pt of curves()) {
-      pointLookup.set(`${pt.players}:${pt.target}`, pt);
-    }
-
-    let globalPeak = 10;
-    for (const post of postMap.values()) {
-      if (post.maxDensityPct > globalPeak) globalPeak = post.maxDensityPct;
-    }
-
-    const bellSeries = PLAYERS.map((p) => {
-      const post = postMap.get(p);
-      const color = CURVE_COLORS[p] ?? '#333';
-      const curT = inspected.get(p);
-      const optT = optPts.get(p)?.target;
-      const isOverridden = curT !== undefined && optT !== undefined && curT !== optT;
-
-      const curvePoints = (post?.bellCurve ?? []).map((bp) => {
-        const nearestInt = Math.round(bp.target);
-        const isExactInt = Math.abs(bp.target - nearestInt) < 1e-6;
-        const isMode = isExactInt && nearestInt === post?.modeTarget;
-        const isSel = isExactInt && isOverridden && nearestInt === curT;
-        return {
-          value: [bp.target, bp.densityPct, p, nearestInt, bp.densityPct],
-          symbol: isSel ? 'diamond' : 'circle',
-          symbolSize: isSel ? 10 : isMode ? 8 : 0,
-          itemStyle: {
-            color: isSel ? '#ffffff' : color,
-            borderColor: isSel ? '#8a4f1f' : '#ffffff',
-            borderWidth: isSel ? 2.2 : 1.5,
-          },
-          label: isMode
-            ? {
-                show: true,
-                position: 'top',
-                distance: 5,
-                formatter: `${p}P: ${nearestInt}`,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontSize: 10,
-                fontWeight: 600,
-                color,
-              }
-            : undefined,
-        };
-      });
-
-      return {
-        name: `${p}P`,
-        type: 'line',
-        smooth: 0.25,
-        showSymbol: true,
-        symbolSize: 0,
-        lineStyle: { color, width: 2.2 },
-        itemStyle: { color },
-        areaStyle: {
-          color,
-          opacity: 0.14,
-          origin: 'auto',
-        },
-        emphasis: { focus: 'series' },
-        data: curvePoints,
-      };
-    });
-
-    return {
-      animation: false,
-      grid: { left: 52, right: 24, top: 24, bottom: 38 },
-      tooltip: {
-        trigger: 'item',
-        backgroundColor: '#ffffff',
-        borderColor: '#d0d5d8',
-        borderWidth: 1,
-        textStyle: { color: '#141a1d', fontSize: 12 },
-        formatter: (params: unknown) => {
-          if (typeof params !== 'object' || params === null || !('data' in params)) return '';
-          const rawData = params.data;
-          if (typeof rawData !== 'object' || rawData === null || !('value' in rawData)) {
-            return '';
-          }
-          const d = rawData.value;
-          if (!Array.isArray(d) || d.length < 4) return '';
-          const p = Number(d[2]);
-          const t = Number(d[3]);
-          const post = postMap.get(p);
-          const pt = pointLookup.get(`${p}:${t}`);
-          if (!post) return '';
-          const probPct = ((post.probByTarget.get(t) ?? 0) * 100).toFixed(1);
-          const within1Pct = (post.withinOneProb * 100).toFixed(0);
-          const badge = t === post.modeTarget ? ' · <strong>Peak T*</strong>' : '';
-          const extra = pt
-            ? `<div>Joint <strong>${pt.jointP.toFixed(2)}</strong> · AI ${pt.pm.toFixed(1)} ±${pt.se.toFixed(1)} · ${pt.turns.toFixed(1)} turns</div><div style="color:#555;margin-top:2px">${pt.n > 0 ? `${pt.n} measured games` : 'surrogate prediction'}</div>`
-            : '';
-          return [
-            `<div style="font-weight:600;margin-bottom:4px">${p}P · Target ${t} pts${badge}</div>`,
-            `<div>Optimal probability: <strong>${probPct}%</strong> <span style="color:#555">(${within1Pct}% within ±1 pt of ${post.modeTarget})</span></div>`,
-            `<div>90% credible range: <strong>${post.ci90[0]}–${post.ci90[1]} pts</strong> (mean ${post.meanTarget.toFixed(1)}, SD ${post.sdTarget.toFixed(1)})</div>`,
-            extra,
-          ].join('');
-        },
-      },
-      xAxis: {
-        type: 'value',
-        name: 'Points',
-        nameLocation: 'middle',
-        nameGap: 24,
-        min: minT,
-        max: maxT,
-        minInterval: 1,
-        axisLine: { lineStyle: { color: '#cbd2d6' } },
-        splitLine: { lineStyle: { color: '#eef1f2' } },
-        axisLabel: { color: '#556066', fontSize: 11 },
-      },
-      yAxis: {
-        type: 'value',
-        name: 'Confidence (%)',
-        nameTextStyle: { color: '#556066', fontSize: 11, align: 'left' },
-        min: 0,
-        max: Math.ceil((globalPeak * 1.18) / 5) * 5,
-        axisLine: { show: false },
-        splitLine: { lineStyle: { color: '#eef1f2' } },
-        axisLabel: {
-          color: '#556066',
-          fontSize: 11,
-          formatter: (val: number) => `${Math.round(val)}%`,
-        },
-      },
-      series: bellSeries,
-    };
-  });
+  const chartOption = createMemo<EChartsCoreOption>(() =>
+    buildTargetCurvesChartOption({
+      curves: curves(),
+      inspectedTargetByPlayer: inspectedTargetByPlayer(),
+      optPointByPlayer: optPointByPlayer(),
+      posteriors: posteriors(),
+    }),
+  );
 
   function handlePointClick(params: ECElementEvent) {
     if (!props.onChangeTarget) return;
-    const d = params.data;
-    if (typeof d !== 'object' || d === null || !('value' in d)) return;
-    const val = d.value;
-    if (!Array.isArray(val) || val.length < 4) return;
-    const p = Number(val[2]);
-    const t = Number(val[3]);
-    if (Number.isInteger(p) && Number.isInteger(t)) {
-      props.onChangeTarget(p, t);
+    const clicked = extractClickedTargetPoint(params);
+    if (clicked) {
+      props.onChangeTarget(clicked.players, clicked.target);
     }
   }
 
