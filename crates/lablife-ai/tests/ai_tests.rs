@@ -2104,3 +2104,197 @@ fn fast_net_scratch_reuses_buffers_with_bit_exact_consistency_across_varying_k()
         }
     }
 }
+
+#[test]
+#[should_panic(expected = "at most 64 candidate actions")]
+fn fast_net_evaluate_rejects_more_than_64_candidate_actions() {
+    use lablife_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, STATE_DIM};
+    use lablife_ai::fast_net::FastNet;
+
+    let net = FastNet::deterministic_random(99);
+    let sf = [0.0f32; STATE_DIM];
+    let af = vec![[0.0f32; ACTION_DIM]; MAX_CANDIDATE_ACTIONS + 1];
+    let _ = net.evaluate_with_logits(&sf, &af, 2);
+}
+
+#[test]
+#[should_panic(expected = "at most 64 candidate actions")]
+fn fast_net_evaluate_batch_rejects_more_than_64_candidate_actions() {
+    use lablife_ai::encoder::{ACTION_DIM, MAX_CANDIDATE_ACTIONS, STATE_DIM};
+    use lablife_ai::fast_net::FastNet;
+
+    let net = FastNet::deterministic_random(101);
+    let sfs = [[0.0f32; STATE_DIM]; 2];
+    let ok_af = vec![[0.0f32; ACTION_DIM]; 4];
+    let bad_af = vec![[0.0f32; ACTION_DIM]; MAX_CANDIDATE_ACTIONS + 1];
+    let slices: [&[[f32; ACTION_DIM]]; 2] = [ok_af.as_slice(), bad_af.as_slice()];
+    let _ = net.evaluate_batch(&sfs, &slices, 2);
+}
+
+#[test]
+fn fast_net_from_bytes_rejects_malformed_llnn_and_laz4_envelopes() {
+    use lablife_ai::encoder::{ACTION_DIM, MP_ENCODER_HASH, RULE_DIM, STATE_DIM};
+    use lablife_ai::fast_net::{
+        ACTION_HIDDEN_DIM, FastNet, HIDDEN_DIM, LlnnHeader, ModelFamily, NUM_RES_BLOCKS,
+        RULE_HIDDEN_DIM,
+    };
+
+    let net = FastNet::deterministic_random(7);
+    let valid_llnn = net.to_bytes();
+    assert!(
+        FastNet::from_bytes(&valid_llnn).is_ok(),
+        "positive control: serialized LLNN must parse"
+    );
+
+    // Synthesize matching LAZ4 buffer (4-byte magic + 7 u32 dims + shared layer payload)
+    let payload = &valid_llnn[LlnnHeader::BYTE_LEN..];
+    let mut valid_laz4 = Vec::with_capacity(32 + payload.len());
+    valid_laz4.extend_from_slice(b"LAZ4");
+    for d in [
+        RULE_DIM,
+        STATE_DIM,
+        ACTION_DIM,
+        HIDDEN_DIM,
+        RULE_HIDDEN_DIM,
+        ACTION_HIDDEN_DIM,
+        NUM_RES_BLOCKS,
+    ] {
+        valid_laz4.extend_from_slice(&(d as u32).to_le_bytes());
+    }
+    valid_laz4.extend_from_slice(payload);
+    assert!(
+        FastNet::from_bytes(&valid_laz4).is_ok(),
+        "positive control: synthesized LAZ4 must parse"
+    );
+
+    // 1. Empty, tiny, and wrong magic buffers
+    assert!(FastNet::from_bytes(&[]).is_err());
+    assert!(FastNet::from_bytes(&[0x4c, 0x4c]).is_err());
+    let mut wrong_magic = valid_llnn[..64].to_vec();
+    wrong_magic[0..4].copy_from_slice(b"BAD!");
+    assert!(FastNet::from_bytes(&wrong_magic).is_err());
+
+    // 2. Truncated LLNN and LAZ4 headers & payloads
+    for trunc in [12usize, 31, LlnnHeader::BYTE_LEN, 1024, valid_llnn.len() - 1] {
+        assert!(
+            FastNet::from_bytes(&valid_llnn[..trunc]).is_err(),
+            "truncated LLNN at {trunc} must fail"
+        );
+    }
+    for trunc in [12usize, 28, 32, 1024, valid_laz4.len() - 1] {
+        assert!(
+            FastNet::from_bytes(&valid_laz4[..trunc]).is_err(),
+            "truncated LAZ4 at {trunc} must fail"
+        );
+    }
+
+    // 3. Trailing bytes appended to valid LLNN and LAZ4
+    let mut trailing_llnn = valid_llnn.clone();
+    trailing_llnn.push(0);
+    assert!(FastNet::from_bytes(&trailing_llnn).is_err());
+
+    let mut trailing_laz4 = valid_laz4.clone();
+    trailing_laz4.push(0);
+    assert!(FastNet::from_bytes(&trailing_laz4).is_err());
+
+    // 4. Wrong encoder_hash in LLNN header (bytes 40..48)
+    let mut wrong_hash = valid_llnn.clone();
+    let bad_hash = MP_ENCODER_HASH ^ 0x1;
+    wrong_hash[40..48].copy_from_slice(&bad_hash.to_le_bytes());
+    let hash_err = FastNet::from_bytes(&wrong_hash).expect_err("wrong encoder_hash must fail");
+    assert!(
+        hash_err.contains("hash"),
+        "expected encoder hash mismatch message, got: {hash_err}"
+    );
+
+    // 5. Wrong ModelFamily in LLNN header (bytes 8..12)
+    let mut wrong_fam = valid_llnn.clone();
+    wrong_fam[8..12].copy_from_slice(&(ModelFamily::SoloAz as u32).to_le_bytes());
+    assert!(FastNet::from_bytes(&wrong_fam).is_err());
+
+    // 6. Mismatched block count and hidden/state/action dims in LLNN (bytes 12..40) and LAZ4 (bytes 4..32)
+    for (field_idx, bad_val) in [
+        (0usize, (RULE_DIM + 4) as u32),
+        (1, (STATE_DIM + 4) as u32),
+        (2, 99u32),
+        (3, 256u32),
+        (6, (NUM_RES_BLOCKS - 1) as u32),
+    ] {
+        let mut bad_llnn = valid_llnn.clone();
+        let off = 12 + field_idx * 4;
+        bad_llnn[off..off + 4].copy_from_slice(&bad_val.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&bad_llnn).is_err(),
+            "LLNN dim field {field_idx} = {bad_val} must fail"
+        );
+
+        let mut bad_laz4 = valid_laz4.clone();
+        let laz_off = 4 + field_idx * 4;
+        bad_laz4[laz_off..laz_off + 4].copy_from_slice(&bad_val.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&bad_laz4).is_err(),
+            "LAZ4 dim field {field_idx} = {bad_val} must fail"
+        );
+    }
+
+    // 7. Corrupt inner layer dims right after valid LLNN header (rule_fc out_dim tampered)
+    let mut bad_inner = valid_llnn.clone();
+    let rule_fc_off = LlnnHeader::BYTE_LEN;
+    bad_inner[rule_fc_off + 4..rule_fc_off + 8]
+        .copy_from_slice(&((RULE_HIDDEN_DIM + 1) as u32).to_le_bytes());
+    assert!(FastNet::from_bytes(&bad_inner).is_err());
+
+    // 8. Inject NaN and Inf into f16 weights and f32 biases inside full LLNN & LAZ4 envelopes
+    // Layout of rule_fc at payload_offset: [in_dim: u32][out_dim: u32][w_t: f16 * (in*out)][b: f32 * out]
+    let w_rel = 8usize;
+    let b_rel = 8 + RULE_DIM * RULE_HIDDEN_DIM * 2;
+    let f16_nan: u16 = 0x7E00;
+    let f16_inf: u16 = 0x7C00;
+
+    for (label, base, payload_off) in [
+        ("LLNN", &valid_llnn, LlnnHeader::BYTE_LEN),
+        ("LAZ4", &valid_laz4, 32usize),
+    ] {
+        let mut nan_w = base.clone();
+        nan_w[payload_off + w_rel..payload_off + w_rel + 2].copy_from_slice(&f16_nan.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&nan_w).is_err(),
+            "{label}: f16 NaN weight must be rejected"
+        );
+
+        let mut inf_w = base.clone();
+        inf_w[payload_off + w_rel..payload_off + w_rel + 2].copy_from_slice(&f16_inf.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&inf_w).is_err(),
+            "{label}: f16 Inf weight must be rejected"
+        );
+
+        let mut nan_b = base.clone();
+        nan_b[payload_off + b_rel..payload_off + b_rel + 4]
+            .copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&nan_b).is_err(),
+            "{label}: f32 NaN bias must be rejected"
+        );
+
+        let mut inf_b = base.clone();
+        inf_b[payload_off + b_rel..payload_off + b_rel + 4]
+            .copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+        assert!(
+            FastNet::from_bytes(&inf_b).is_err(),
+            "{label}: f32 -Inf bias must be rejected"
+        );
+    }
+
+    // 9. Inject invalid LayerNorm eps (0.0) into in_ln inside full LLNN envelope
+    let mut prefix = Vec::new();
+    net.rule_fc.write_bytes_f16(&mut prefix);
+    net.in_fc.write_bytes_f16(&mut prefix);
+    let in_ln_eps_off = LlnnHeader::BYTE_LEN + prefix.len() + 4; // skip dim: u32
+    let mut bad_eps = valid_llnn;
+    bad_eps[in_ln_eps_off..in_ln_eps_off + 4].copy_from_slice(&0.0f32.to_le_bytes());
+    assert!(
+        FastNet::from_bytes(&bad_eps).is_err(),
+        "LLNN: LayerNorm eps=0.0 must be rejected"
+    );
+}

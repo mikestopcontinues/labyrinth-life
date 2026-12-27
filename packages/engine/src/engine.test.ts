@@ -1,5 +1,6 @@
 import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import { describe, expect, test } from 'vitest';
+import { ensureWasmReady } from '#wasm-runtime';
 import { chooseAiAction, createAiRng } from './ai';
 import {
   applyAction,
@@ -471,5 +472,125 @@ describe('power resolution, loop guards, and ruleset variants', () => {
         actions,
       }),
     ).toThrow(/OpenMarket/i);
+  });
+});
+
+describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI selection', () => {
+  test('isolates malformed JSON and illegal actions without mutating session state, events, or replay log', () => {
+    const { WasmGameSession } = ensureWasmReady();
+    const ruleset = createRuleset({
+      marketMode: 'open2',
+      creativityMode: 'board-or-market',
+      turnOrderMode: 'choice-per-turn',
+    });
+    const reqJson = JSON.stringify({
+      seed: 'wasm-session-isolation',
+      players: [
+        { name: 'Alice', control: 'human', color: '#e05347' },
+        { name: 'Bob', control: 'medium', color: '#0f9aa8' },
+      ],
+      targetPoints: 12,
+      ruleset,
+      deck: null,
+      deckConfig: null,
+    });
+
+    expect(() => new WasmGameSession('{bad-json')).toThrow();
+
+    const session = new WasmGameSession(reqJson);
+    try {
+      expect(session.is_game_over()).toBe(false);
+      // Advance 8 legal actions past initial setup goals & placements
+      for (let i = 0; i < 8 && !session.is_game_over(); i += 1) {
+        const legal = JSON.parse(session.legal_actions_json(64)) as GameAction[];
+        expect(legal.length).toBeGreaterThan(0);
+        const deltaRaw = session.apply_action_json(JSON.stringify(legal[0]!));
+        const delta = JSON.parse(deltaRaw) as { events: unknown[]; isGameOver: boolean };
+        expect(typeof delta.isGameOver).toBe('boolean');
+      }
+
+      const eventsBefore = session.events_json();
+      const legalBefore = session.legal_actions_json(64);
+      const replayBefore = session.to_replay_json();
+
+      // Malformed JSON, wrong-phase action, invalid cardId, and out-of-range rotation must all throw
+      expect(() => session.apply_action_json('{not valid json')).toThrow();
+      expect(() =>
+        session.apply_action_json(JSON.stringify({ type: 'setup-goal', cardId: 999 })),
+      ).toThrow();
+      expect(() =>
+        session.apply_action_json(
+          JSON.stringify({ type: 'power-logic', cardKey: '0,0', rotation: 6 }),
+        ),
+      ).toThrow();
+      expect(() =>
+        session.apply_action_json(
+          JSON.stringify({ type: 'play-card', cardId: 999, coord: { q: 0, r: 0 }, rotation: 0 }),
+        ),
+      ).toThrow();
+
+      // Verify zero state, event, or replay-log mutation after every rejected action
+      expect(session.events_json()).toBe(eventsBefore);
+      expect(session.legal_actions_json(64)).toBe(legalBefore);
+      expect(session.to_replay_json()).toBe(replayBefore);
+    } finally {
+      session.free();
+    }
+  });
+
+  test('round-trips to_replay_json -> from_replay_json and executes choose_ai_action_json', () => {
+    const { WasmGameSession } = ensureWasmReady();
+    const ruleset = createRuleset({
+      chaptersMode: 'midlife-50',
+      midStridePlay: true,
+      optionalPower: true,
+    });
+    const reqJson = JSON.stringify({
+      seed: 'wasm-session-roundtrip',
+      players: [
+        { name: 'Player 1', control: 'medium', color: '#e05347' },
+        { name: 'Player 2', control: 'hard', color: '#0f9aa8' },
+      ],
+      targetPoints: 14,
+      ruleset,
+      deck: null,
+      deckConfig: null,
+    });
+
+    const session = new WasmGameSession(reqJson);
+    let restored: InstanceType<typeof WasmGameSession> | null = null;
+    try {
+      for (let i = 0; i < 14 && !session.is_game_over(); i += 1) {
+        const diff = i % 2 === 0 ? 'medium' : 'hard';
+        const chosenRaw = session.choose_ai_action_json(diff, `ai-step-${String(i)}`, 0, 'default');
+        const chosen = JSON.parse(chosenRaw) as GameAction;
+        const legal = JSON.parse(session.legal_actions_json(4096)) as GameAction[];
+        expect(legal).toContainEqual(chosen);
+        session.apply_action_json(chosenRaw);
+      }
+
+      const replayJson = session.to_replay_json();
+      expect(() => WasmGameSession.from_replay_json('{corrupt')).toThrow();
+
+      restored = WasmGameSession.from_replay_json(replayJson);
+      expect(restored.is_game_over()).toBe(session.is_game_over());
+      expect(restored.to_replay_json()).toBe(replayJson);
+      expect(restored.legal_actions_json(64)).toBe(session.legal_actions_json(64));
+      expect(restored.events_json()).toBe(session.events_json());
+
+      // Advancing both sessions with the same AI choice must remain bit-exact identical
+      if (!session.is_game_over()) {
+        const nextAct = session.choose_ai_action_json('medium', 'post-restore-step', 0);
+        const restoredAct = restored.choose_ai_action_json('medium', 'post-restore-step', 0);
+        expect(restoredAct).toBe(nextAct);
+        session.apply_action_json(nextAct);
+        restored.apply_action_json(restoredAct);
+        expect(restored.events_json()).toBe(session.events_json());
+        expect(restored.to_replay_json()).toBe(session.to_replay_json());
+      }
+    } finally {
+      restored?.free();
+      session.free();
+    }
   });
 });

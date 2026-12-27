@@ -1,7 +1,8 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 use crate::encoder::{
-    ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM, V11_ACTION_DIM, V6_ACTION_DIM,
+    ACTION_DIM, MAX_CANDIDATE_ACTIONS, MAX_PLAYERS, MP_ENCODER_HASH, RULE_DIM, STATE_DIM,
+    V11_ACTION_DIM, V6_ACTION_DIM,
 };
 use crate::fast_net_scratch::{ActionScratch, FastNetScratch, with_fast_net_scratch};
 pub use lablife_nn::{
@@ -130,6 +131,10 @@ impl FastNet {
         if k == 0 {
             return (Vec::new(), Vec::new());
         }
+        assert!(
+            k <= MAX_CANDIDATE_ACTIONS,
+            "FastNet supports at most {MAX_CANDIDATE_ACTIONS} candidate actions per leaf, got {k}"
+        );
 
         // 1. Project Candidate Actions into Action-Set Token Space (K × 128) via batched GEMM
         let tokens = &mut scratch.tokens[..k];
