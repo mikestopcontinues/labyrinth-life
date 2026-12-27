@@ -228,4 +228,91 @@ describe('useConfigDetails', () => {
       dispose();
     }
   });
+
+  it('clears lastError on 200 OK empty details response and via clearError()', async () => {
+    fetchConfigDetailsMock
+      .mockRejectedValueOnce(new Error('labd timeout'))
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('transient 503'));
+
+    const { lookup, setWanted, dispose } = createRoot((d) => {
+      const [wanted, setW] = createSignal<readonly string[]>(['cfg-fail-1']);
+      const l = useConfigDetails(
+        () => ({ 'cfg-healthy': makeDetail('cfg-healthy', 24) }),
+        wanted,
+        () => 'mp',
+        () => 'v1',
+      );
+      return { lookup: l, setWanted: setW, dispose: d };
+    });
+
+    try {
+      // (a) Failed fetch sets lastError()
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(1);
+      expect(lookup.lastError()).toBe('labd timeout');
+      expect(lookup.errorFor('cfg-fail-1')).toBe('labd timeout');
+
+      // (b) Subsequent 200 OK with {} (empty details, foundKeys.length === 0) clears lastError()
+      setWanted(['cfg-empty-200']);
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(2);
+      expect(lookup.isNotFound('cfg-empty-200')).toBe(true);
+      expect(lookup.lastError()).toBeNull();
+
+      // (c) clearError() resets lastError() immediately after a failed fetch
+      setWanted(['cfg-fail-2']);
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(3);
+      expect(lookup.lastError()).toBe('transient 503');
+
+      lookup.clearError();
+      flush();
+      expect(lookup.lastError()).toBeNull();
+
+      // Switching back to a healthy cached key also never resurrects a stale error banner
+      setWanted(['cfg-healthy']);
+      flush();
+      expect(lookup('cfg-healthy')?.cells[0]?.n).toBe(24);
+      expect(lookup.lastError()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('clears stale lastError when switching to an already-cached healthy config', async () => {
+    fetchConfigDetailsMock.mockRejectedValueOnce(new Error('boom'));
+
+    const { lookup, setWanted, dispose } = createRoot((d) => {
+      const [wanted, setW] = createSignal<readonly string[]>(['cfg-broken']);
+      const l = useConfigDetails(
+        () => ({ 'cfg-cached': makeDetail('cfg-cached', 30) }),
+        wanted,
+        () => 'mp',
+        () => 'v1',
+      );
+      return { lookup: l, setWanted: setW, dispose: d };
+    });
+
+    try {
+      flush();
+      await flushMicrotasks();
+      flush();
+      expect(lookup.lastError()).toBe('boom');
+
+      setWanted(['cfg-cached']);
+      flush();
+      expect(lookup('cfg-cached')?.cells[0]?.n).toBe(30);
+      expect(lookup.lastError()).toBeNull();
+      expect(fetchConfigDetailsMock).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
 });

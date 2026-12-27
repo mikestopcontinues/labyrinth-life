@@ -14,6 +14,7 @@ import {
   getOneEditNeighbors,
   hasFull5PlayerCounts,
   jointScoreValue,
+  resolveDialLadderDisplayState,
 } from './landscape';
 import type { ConfigAxes, JointRecord } from './schemas';
 
@@ -302,5 +303,43 @@ describe('landscape domain analytics', () => {
       ['pm9', 'estimated'],
     ]);
     expect(boardRow.bestEdge?.toValue).toBe('pm18');
+  });
+
+  it('resolveDialLadderDisplayState holds rows while pending for same metric, responds to metric changes, and updates on settle', () => {
+    const recA = makeRecord({ key: 'cfg-a', board: 'open', eb246: 80.0, coalition: 7.7 });
+    const recB = makeRecord({ key: 'cfg-b', board: 'pm18', eb246: 83.5, coalition: 7.82 });
+    const idx = buildLandscapeIndex([recA, recB]);
+    const rowsA_eb5 = buildDialLadder(idx, recA, 'eb5');
+    const rowsB_eb5 = buildDialLadder(idx, recB, 'eb5');
+    const rowsB_bgg = buildDialLadder(idx, recB, 'cqrBgg');
+
+    // Initial mount adopts incoming rows even when pending
+    const init = resolveDialLadderDisplayState(undefined, rowsA_eb5, 'eb5', true);
+    expect(init).toEqual({ metric: 'eb5', rows: rowsA_eb5 });
+
+    // Empty previous state never freezes empty while pending
+    const fromEmpty = resolveDialLadderDisplayState(
+      { metric: 'eb5', rows: [] },
+      rowsA_eb5,
+      'eb5',
+      true,
+    );
+    expect(fromEmpty).toEqual({ metric: 'eb5', rows: rowsA_eb5 });
+
+    // Pending with unchanged metric retains previous rows by reference (prevents layout collapse)
+    const held = resolveDialLadderDisplayState(init, rowsB_eb5, 'eb5', true);
+    expect(held).toBe(init);
+    expect(held.rows).toBe(rowsA_eb5);
+
+    // Changing deltaMetric while still pending MUST NOT be ignored
+    const switchedMetric = resolveDialLadderDisplayState(held, rowsB_bgg, 'cqrBgg', true);
+    expect(switchedMetric).not.toBe(held);
+    expect(switchedMetric).toEqual({ metric: 'cqrBgg', rows: rowsB_bgg });
+
+    // Settling pending to false ALWAYS displays true rows for the current config (even empty)
+    const settled = resolveDialLadderDisplayState(held, rowsB_eb5, 'eb5', false);
+    expect(settled).toEqual({ metric: 'eb5', rows: rowsB_eb5 });
+    const settledEmpty = resolveDialLadderDisplayState(settled, [], 'eb5', false);
+    expect(settledEmpty).toEqual({ metric: 'eb5', rows: [] });
   });
 });

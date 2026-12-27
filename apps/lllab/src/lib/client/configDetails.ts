@@ -18,6 +18,7 @@ export interface ConfigDetailsLookup {
   readonly isNotFound: (key: string | null | undefined) => boolean;
   readonly errorFor: (key: string | null | undefined) => string | null;
   readonly lastError: () => string | null;
+  readonly clearError: () => void;
 }
 
 /**
@@ -68,6 +69,10 @@ export function useConfigDetails(
     return entry && entry.version === curVer && entry.kind === 'error' ? entry.message : null;
   };
 
+  const clearError = () => {
+    setLastError(null);
+  };
+
   createEffect(
     () => {
       const ep = getEpoch?.() ?? undefined;
@@ -76,29 +81,39 @@ export function useConfigDetails(
       const loaded = extra();
       const failures = settledFailures();
       const missing: string[] = [];
+      let hasWantedError = false;
       for (const k of getWantedKeys()) {
         if (!k) continue;
         const ck = cacheKey(ep, k);
+        const failure = failures[ck];
+        const hasFreshFailure = Boolean(failure && failure.version === curVer);
+        if (hasFreshFailure && failure?.kind === 'error') {
+          hasWantedError = true;
+        }
         const flightKey = `${ck}@${curVer}`;
         if (inFlight.has(flightKey)) continue;
         const cached = loaded[ck];
         const hasFreshCached = Boolean(cached && cached.version === curVer);
         const hasInitial = Boolean(initial[k]);
-        const failure = failures[ck];
-        const hasFreshFailure = Boolean(failure && failure.version === curVer);
         if (hasFreshCached || hasInitial || hasFreshFailure) continue;
         if (!missing.includes(k)) missing.push(k);
       }
-      return { ep, curVer, missing };
+      return { ep, curVer, missing, hasWantedError };
     },
-    ({ ep, curVer, missing }) => {
-      if (missing.length === 0 || typeof window === 'undefined') return;
+    ({ ep, curVer, missing, hasWantedError }) => {
+      if (typeof window === 'undefined') return;
+      if (missing.length === 0) {
+        if (!hasWantedError) setLastError(null);
+        return;
+      }
       for (const k of missing) inFlight.add(`${cacheKey(ep, k)}@${curVer}`);
       void fetchConfigDetails(missing, ep ?? null)
         .then((fetched) => {
           const latestEpoch = untrack(() => getEpoch?.() ?? undefined);
           const latestVer = untrack(() => getVersion?.() ?? '');
           if (latestEpoch !== ep || latestVer !== curVer) return;
+
+          setLastError(null);
 
           const foundKeys: string[] = [];
           const missingKeys: string[] = [];
@@ -118,7 +133,6 @@ export function useConfigDetails(
               }
               return next;
             });
-            setLastError(null);
           }
 
           if (missingKeys.length > 0 || foundKeys.length > 0) {
@@ -160,5 +174,5 @@ export function useConfigDetails(
     },
   );
 
-  return Object.assign(lookupFn, { isNotFound, errorFor, lastError });
+  return Object.assign(lookupFn, { isNotFound, errorFor, lastError, clearError });
 }

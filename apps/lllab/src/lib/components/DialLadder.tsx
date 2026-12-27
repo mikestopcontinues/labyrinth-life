@@ -1,7 +1,13 @@
 import { createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
-import type { DeltaMetricKey, DialLadderRow } from '~/lib/domain/landscape';
-import { classifyConfidence, formatSigned } from '~/lib/domain/landscape';
+import {
+  classifyConfidence,
+  formatSigned,
+  resolveDialLadderDisplayState,
+  type DeltaMetricKey,
+  type DialLadderDisplayState,
+  type DialLadderRow,
+} from '~/lib/domain/landscape';
 import { formatCompactAxisValue, RULE_CATEGORIES } from '~/lib/domain/ruleset';
 import { LowConfMark } from '~/ui';
 import styles from './DialLadder.module.css';
@@ -40,10 +46,12 @@ export function DialLadder(props: DialLadderProps) {
 
   // Keep the previous ladder rows mounted while an uncached config's 1-edit neighborhood
   // fetches from `/api/rules/tuner`, preventing V10 optional axes from collapsing mid-click.
-  const displayRows = createMemo<readonly DialLadderRow[]>((prev) => {
-    if (props.pending && prev && prev.length > 0) return prev;
-    return props.rows;
-  });
+  // Track `props.metric` alongside `props.pending` and `props.rows` so delta-metric switches
+  // are never ignored while pending and settling `pending` to `false` always reveals live rows.
+  const displayState = createMemo<DialLadderDisplayState>((prev) =>
+    resolveDialLadderDisplayState(prev, props.rows, props.metric, Boolean(props.pending)),
+  );
+  const displayRows = createMemo(() => displayState().rows);
 
   const visibleRows = createMemo(() =>
     displayRows().filter((row) => {
