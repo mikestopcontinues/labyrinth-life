@@ -105,9 +105,10 @@ export default function ProgressPage() {
         label: {
           show: isNoted,
           formatter: s.shortLabel,
-          position: 'insideEndTop' as const,
-          align: isRightEdge ? ('right' as const) : ('left' as const),
-          distance: 4,
+          position: 'end' as const,
+          rotate: 0,
+          align: isRightEdge ? ('right' as const) : ('center' as const),
+          distance: 6,
           color: '#7a4c00',
           backgroundColor: '#f6efe2',
           borderColor: '#d9c5a3',
@@ -122,7 +123,7 @@ export default function ProgressPage() {
 
     return {
       animation: false,
-      grid: { left: 54, right: 54, top: 30, bottom: 38 },
+      grid: { left: 54, right: 54, top: 38, bottom: 38 },
       tooltip: {
         trigger: 'axis',
         backgroundColor: '#ffffff',

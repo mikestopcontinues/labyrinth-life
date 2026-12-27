@@ -496,7 +496,7 @@ function CqrCounterfactualView(props: { experiment: CqrCounterfactual }) {
     return {
       animation: false,
       backgroundColor: 'transparent',
-      grid: { left: 230, right: 32, top: 24, bottom: 34 },
+      grid: { left: 230, right: 32, top: 32, bottom: 34 },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -585,8 +585,15 @@ function CqrCounterfactualView(props: { experiment: CqrCounterfactual }) {
             lineStyle: { color: '#8a4f1f', type: 'dashed', width: 1.2 },
             label: {
               formatter: '7.50',
-              position: 'insideEndTop',
+              position: 'start',
+              rotate: 0,
+              distance: 6,
               color: '#8a4f1f',
+              backgroundColor: '#f6efe2',
+              borderColor: '#d9c5a3',
+              borderWidth: 1,
+              borderRadius: 2,
+              padding: [1, 4],
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               fontSize: 10,
             },
