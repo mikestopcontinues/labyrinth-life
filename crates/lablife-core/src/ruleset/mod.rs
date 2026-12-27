@@ -1,9 +1,11 @@
 mod spec;
+mod wire;
 
 pub use spec::{
     AvatarRules, BoardTopology, DeckRules, DefenseSlot, HazardRules, KnowHowAction, LuckRule,
     PowerRules, RulesetSpec, ScoringRules, TurnRules,
 };
+pub use wire::WireRulesetConfig;
 
 use crate::id::INFINITE_PLAYMAT_RADIUS;
 use crate::power::Power;

@@ -1,3 +1,4 @@
+import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import {
   applyAction,
   CANONICAL_ONLINE_RULESET,
@@ -528,7 +529,7 @@ export function PlayPage() {
   const handleSaveReplay = async () => {
     const curr = state();
     const payload = {
-      rulesetSchemaVersion: 1,
+      rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
       seed: seed(),
       playerCount: curr.players.length,
       targetPoints: curr.targetPoints,

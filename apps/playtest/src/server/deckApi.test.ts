@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import { createClient } from '@libsql/client';
 import { describe, expect, test } from 'vitest';
 import { createDeckApiApp } from './deckApi';
@@ -59,7 +60,7 @@ describe('playtest Hono deck API', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        rulesetSchemaVersion: 1,
+        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
         seed: 'hono-smoke-seed',
         playerCount: 3,
         targetPoints: 20,

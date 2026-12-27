@@ -59,7 +59,7 @@ pub use ruleset::{
     PlacementOverflowMode, PlaymatRimMode, PlaymatSpec, PowerChainMode, PowerRules,
     RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE,
     SanctuaryMode, ScoringRules, SideHustleMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
-    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck,
+    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, WireRulesetConfig,
 };
 pub use theme::{
     CANONICAL_CORRIDOR_HEX, CANONICAL_CORRIDOR_OKLCH, CANONICAL_INK_HEX, CANONICAL_SEAT_COLORS,

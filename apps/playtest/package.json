@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",
+    "@lablife/contract": "workspace:*",
     "@lablife/engine": "workspace:*",
     "@libsql/client": "0.15.0",
     "hono": "5.0.4",
@@ -20,7 +21,6 @@
   },
   "devDependencies": {
     "@kobalte/core": "^2.1.1",
-    "@lablife/contract": "workspace:*",
     "@lablife/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",
     "@solidjs/router": "2.0.1",

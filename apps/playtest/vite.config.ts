@@ -61,6 +61,9 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  ssr: {
+    noExternal: ['@lablife/contract', '@lablife/engine'],
+  },
   optimizeDeps: {
     exclude: ['@lablife/contract', '@lablife/engine', '@lablife/ui'],
   },

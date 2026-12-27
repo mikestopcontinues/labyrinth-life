@@ -49,7 +49,7 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-train/src/trainer.rs': 910,
   'crates/lablife-train/src/v7_lab.rs': 2508,
   'crates/lablife-wasm/src/lib.rs': 807,
-  'crates/lablife-wasm/src/wire.rs': 1510,
+  'crates/lablife-wasm/src/wire.rs': 1288,
   'packages/engine/src/rulesetCatalog.ts': 1146,
 };
 
@@ -134,6 +134,8 @@ function walkFiles(dir: string, predicate: (rel: string) => boolean, out: string
         entry.name === 'target' ||
         entry.name === 'dist' ||
         entry.name === 'dist-wasm' ||
+        entry.name === 'pkg' ||
+        entry.name === '.wrangler' ||
         entry.name === 'generated' ||
         entry.name === '.git'
       ) {

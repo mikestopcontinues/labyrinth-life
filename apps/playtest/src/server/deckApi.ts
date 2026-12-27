@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { RULESET_SCHEMA_VERSION } from '@lablife/contract';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import type { PlaytestDeckRepository } from './deckStore';
 
 const replayBodySchema = v.object({
-  rulesetSchemaVersion: v.literal(1),
+  rulesetSchemaVersion: v.literal(RULESET_SCHEMA_VERSION),
   seed: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
   playerCount: v.pipe(v.number(), v.integer(), v.minValue(2), v.maxValue(6)),
   targetPoints: v.pipe(v.number(), v.integer(), v.minValue(3), v.maxValue(200)),
