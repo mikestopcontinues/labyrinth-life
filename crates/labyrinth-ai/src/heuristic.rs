@@ -1099,7 +1099,6 @@ pub fn prune_candidate_indices(
                 | GameAction::PowerLust { .. }
                 | GameAction::DiscardHandCard { .. }
                 | GameAction::ChooseExhaustion { .. }
-                | GameAction::RatRaceRedirect { .. }
                 | GameAction::PauseMoveToPlay => {}
             }
             (idx, priority)

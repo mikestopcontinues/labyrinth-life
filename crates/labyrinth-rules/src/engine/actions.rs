@@ -1250,25 +1250,6 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     vec![GameAction::StepMove { branch: None }]
                 }
             };
-            if state.ruleset.rat_race_junction
-                && !state.turn_used_rat_race
-                && mv.controller_player_id == mv.target_player_id
-                && state.rat_race_ready_coord == Some(ex.pos.coord)
-                && ex.facing == Facing::In
-                && let Some(placed) = state.board.get(&ex.pos.coord)
-            {
-                let tiles = state.card(placed.card_id).tiles;
-                for world_edge in 0..6u8 {
-                    if world_edge == ex.pos.world_edge {
-                        continue;
-                    }
-                    let local_edge =
-                        crate::hex::world_to_local_edge(world_edge, placed.rotation) as usize;
-                    if tiles[local_edge].has_outer_portal() && actions.len() < limit {
-                        actions.push(GameAction::RatRaceRedirect { world_edge });
-                    }
-                }
-            }
             if state.ruleset.mid_stride_play
                 && !state.turn_played_card
                 && mv.controller_player_id == mv.target_player_id

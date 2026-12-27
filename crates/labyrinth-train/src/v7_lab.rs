@@ -1757,9 +1757,7 @@ pub struct WaveAOverrides {
     #[serde(default)]
     pub greed_reinvention: bool,
     #[serde(default)]
-    pub rat_race_junction: bool,
-    #[serde(default)]
-    pub milestone_goal_step: u8,
+    pub chapters_mode: labyrinth_rules::types::ChaptersMode,
     #[serde(default)]
     pub side_hustle_mode: labyrinth_rules::types::SideHustleMode,
     #[serde(default)]
@@ -2177,8 +2175,7 @@ pub fn run_v8_asha(
         let mut sp = make_spec(ax);
         if let Some(wa) = wave_a {
             sp.ruleset.greed_reinvention = wa.greed_reinvention;
-            sp.ruleset.rat_race_junction = wa.rat_race_junction;
-            sp.ruleset.milestone_goal_step = wa.milestone_goal_step;
+            sp.ruleset.chapters_mode = wa.chapters_mode;
             sp.ruleset.side_hustle_mode = wa.side_hustle_mode;
             sp.ruleset.last_lap_finale = wa.last_lap_finale;
             sp.ruleset.mid_stride_play = wa.mid_stride_play;

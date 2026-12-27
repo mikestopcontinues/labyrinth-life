@@ -401,8 +401,6 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
         || a.crossroads_cards != b.crossroads_cards
         || a.turn_scored_coords != b.turn_scored_coords
         || a.final_round_triggered != b.final_round_triggered
-        || a.turn_used_rat_race != b.turn_used_rat_race
-        || a.rat_race_ready_coord != b.rat_race_ready_coord
         || a.side_hustle_followup != b.side_hustle_followup
         || a.paused_move != b.paused_move
         || a.deferred_greed_depth != b.deferred_greed_depth

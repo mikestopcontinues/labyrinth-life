@@ -1,8 +1,8 @@
 use crate::engine::{apply_action, create_game, get_legal_actions, validate_invariants};
 use crate::types::{
-    CardDef, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase, GoalSwapMode,
-    HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig, SanctuaryMode,
-    SideHustleMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
+    CardDef, ChaptersMode, CommandMode, DeckExhaustionMode, DevianceMode, FreshHexMode, GamePhase,
+    GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, PlaymatRimMode, RulesetConfig,
+    SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior, default_canonical_deck,
 };
 use labyrinth_deck::DeckGenerationConfig;
 use proptest::prelude::*;
@@ -88,8 +88,12 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
     );
     let part3 = (
         any::<bool>(),
-        any::<bool>(),
-        prop_oneof![Just(0u8), Just(6u8)],
+        prop_oneof![
+            Just(ChaptersMode::Off),
+            Just(ChaptersMode::Midlife50),
+            Just(ChaptersMode::LateTwist66),
+            Just(ChaptersMode::ThreeAct33_66),
+        ],
         prop_oneof![
             Just(SideHustleMode::Off),
             Just(SideHustleMode::LuckOnly),
@@ -103,7 +107,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
         |(
             (turn_order, (mm, de, vp), void_behavior, goal_swap, hazard_move, luck),
             ((kh, dev), sanc_mode, (cmd_mode, cmd_steps), deck_mode, fresh_hex, (opt_pow, playmat)),
-            (greed_reinv, rat_race, milestone_step, side_hustle, last_lap, mid_stride),
+            (greed_reinv, chapters_mode, side_hustle, last_lap, mid_stride),
         )| {
             RulesetConfig {
                 turn_order_mode: turn_order,
@@ -130,8 +134,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
                     PlaymatRimMode::Full18Loops
                 },
                 greed_reinvention: greed_reinv,
-                rat_race_junction: rat_race,
-                milestone_goal_step: milestone_step,
+                chapters_mode,
                 side_hustle_mode: side_hustle,
                 last_lap_finale: last_lap,
                 mid_stride_play: mid_stride,

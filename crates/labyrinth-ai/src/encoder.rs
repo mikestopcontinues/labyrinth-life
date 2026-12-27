@@ -906,7 +906,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
             GameAction::UseAvatarAbility
                 | GameAction::ChooseTurnOrder { .. }
                 | GameAction::GreedReinventGoal { .. }
-                | GameAction::RatRaceRedirect { .. }
                 | GameAction::PauseMoveToPlay
         ) && mark_idx(&mut seen_idx, idx)
         {
@@ -1097,7 +1096,7 @@ fn action_kind_index(action: GameAction) -> usize {
         GameAction::SetupGoal { .. } => 0,
         GameAction::SetupPlace { .. } => 1,
         GameAction::SetupExplorer { .. } => 2,
-        GameAction::StepMove { .. } | GameAction::RatRaceRedirect { .. } => 3,
+        GameAction::StepMove { .. } => 3,
         GameAction::PlayCard { .. } => 4,
         GameAction::ChoosePower { .. } => 5,
         GameAction::PowerFizzle | GameAction::DeclinePower | GameAction::ChooseExhaustion { .. } => 6,
@@ -1469,9 +1468,6 @@ fn encode_actions_with_ctx_inner(
             | GameAction::GreedReinventGoal {
                 card_id: new_goal_card_id,
             } => (Some(new_goal_card_id), Some(Power::Philosophy), None, 0.0, None),
-            GameAction::RatRaceRedirect { world_edge } => {
-                (None, None, my_coord, (f32::from(world_edge)) / 5.0, None)
-            }
             GameAction::PauseMoveToPlay => (None, None, my_coord, 1.0, None),
             GameAction::PowerCuriosity { facing } => (
                 None,
@@ -1626,7 +1622,7 @@ fn encode_actions_with_ctx_inner(
         let wave_a_turn_end_hooks = state.paused_move.is_some()
             || state.final_round_triggered
             || rs.last_lap_finale
-            || rs.milestone_goal_step > 0
+            || rs.chapters_mode != labyrinth_rules::types::ChaptersMode::Off
             || rs.side_hustle_mode != labyrinth_rules::types::SideHustleMode::Off;
         let mut can_overlay_board_power = || -> bool {
             if let Some(cached) = board_power_safe_cache {
@@ -2698,7 +2694,6 @@ fn encode_actions_with_ctx_inner(
             | GameAction::DiscardHandCard { .. }
             | GameAction::ChooseExhaustion { .. }
             | GameAction::GreedReinventGoal { .. }
-            | GameAction::RatRaceRedirect { .. }
             | GameAction::PauseMoveToPlay => false,
         };
 
@@ -2725,7 +2720,6 @@ fn encode_actions_with_ctx_inner(
                     | GameAction::ChooseTurnOrder { .. }
                     | GameAction::UseAvatarAbility
                     | GameAction::StepMove { .. }
-                    | GameAction::RatRaceRedirect { .. }
                     | GameAction::PauseMoveToPlay
                     | GameAction::ChooseVoidGoal { .. }
                     | GameAction::PlayCard { .. }

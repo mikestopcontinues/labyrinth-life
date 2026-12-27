@@ -68,7 +68,6 @@ pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
 }
 
 pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext, is_void: bool) {
-    state.rat_race_ready_coord = None;
     let should_ricochet = match state.ruleset.hazard_move_mode {
         HazardMoveMode::StopOnHazard => false,
         HazardMoveMode::Ricochet => true,
@@ -212,8 +211,6 @@ pub(super) fn start_active_turn(state: &mut GameState) {
     state.bonus_move_steps = 0;
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
-    state.turn_used_rat_race = false;
-    state.rat_race_ready_coord = None;
     state.side_hustle_followup = None;
     state.paused_move = None;
     state.deferred_greed_depth = None;
@@ -284,15 +281,25 @@ pub(super) fn advance_turn(state: &mut GameState) {
         state.telemetry.scoring_turns += 1;
     }
 
-    // Wave-A Chapters of Life: milestone Goal pivot at end of turn (`6, 12, 18, ... < target`)
-    let step = i16::from(state.ruleset.milestone_goal_step);
+    // Wave-A Proportional Chapters ("Midlife Crisis"): one-way high-water ratchet triggering
+    // an end-of-turn `draw2-pick1` Goal pivot at 50%, 66%, or 33%+66% of `target_points`.
     let target_pts = state.effective_target_points();
-    if step > 0 && !state.final_round_triggered && state.players[prev_idx].score < target_pts {
-        let next_threshold = (i16::from(state.players[prev_idx].chapters_completed) + 1) * step;
-        if state.players[prev_idx].score >= next_threshold && next_threshold < target_pts {
-            let reached = (state.players[prev_idx].score / step).max(1) as u8;
-            state.players[prev_idx].chapters_completed =
-                state.players[prev_idx].chapters_completed.max(reached);
+    let (thresholds, n_thresh) = state.ruleset.chapters_mode.thresholds(target_pts);
+    if n_thresh > 0
+        && !state.final_round_triggered
+        && state.players[prev_idx].score < target_pts
+    {
+        let completed = state.players[prev_idx].chapters_completed;
+        if completed < n_thresh
+            && state.players[prev_idx].score >= thresholds[completed as usize]
+        {
+            let mut new_completed = completed + 1;
+            while new_completed < n_thresh
+                && state.players[prev_idx].score >= thresholds[new_completed as usize]
+            {
+                new_completed += 1;
+            }
+            state.players[prev_idx].chapters_completed = new_completed;
             if state.draw_pile.len() < 2
                 && !state.sudden_death
                 && !state.discard_pile.is_empty()
@@ -620,7 +627,6 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
-    state.rat_race_ready_coord = None;
     if state.paused_move.is_none()
         && !matches!(mv.after_move, AfterMove::FinishPower { .. })
         && mv.controller_player_id == mv.target_player_id
@@ -717,19 +723,6 @@ pub(super) fn finish_valid_step(
 ) {
     let m_idx = mv.target_player_id as usize;
     state.players[m_idx].explorer = Some(next);
-    state.rat_race_ready_coord = if state.ruleset.rat_race_junction
-        && !state.turn_used_rat_race
-        && mv.controller_player_id == mv.target_player_id
-        && let Some(coord) = entered_coord
-        && state.players.iter().any(|p| {
-            p.id != mv.target_player_id
-                && p.explorer.is_some_and(|ex| ex.pos.coord == coord)
-        })
-    {
-        Some(coord)
-    } else {
-        None
-    };
 
     if let Some(coord) = entered_coord
         && let Some(placed) = state.board.get(&coord)

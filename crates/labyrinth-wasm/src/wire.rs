@@ -2,8 +2,8 @@ use labyrinth_deck::{
     CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
 };
 use labyrinth_rules::types::{
-    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, CommandMode,
-    ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
+    ActiveMoveContext, AfterMove, AvatarAbility, BoardModifyScope, CardDef, ChaptersMode,
+    CommandMode, ConnectivityMode, DeadlockMode, DeckExhaustionMode, DevianceMode,
     ExhaustionChoice, ExhaustionResume, ExplorerState, Facing, FreshHexMode, GameAction,
     GameOverReason, GamePhase, GameState, GameTelemetry, GoalSwapMode, GoalSwapSource,
     HazardMoveMode, HexCoord, KnowHowMode, LuckMode, OverdriveMode, PendingPowerContext,
@@ -350,9 +350,7 @@ pub struct WireRulesetConfig {
     #[serde(default)]
     pub greed_reinvention: bool,
     #[serde(default)]
-    pub rat_race_junction: bool,
-    #[serde(default)]
-    pub milestone_goal_step: u8,
+    pub chapters_mode: ChaptersMode,
     #[serde(default)]
     pub side_hustle_mode: SideHustleMode,
     #[serde(default)]
@@ -410,8 +408,7 @@ impl WireRulesetConfig {
             fresh_hex_mode: self.fresh_hex_mode,
             goal_swap_mode: self.goal_swap_mode,
             greed_reinvention: self.greed_reinvention,
-            rat_race_junction: self.rat_race_junction,
-            milestone_goal_step: self.milestone_goal_step,
+            chapters_mode: self.chapters_mode,
             side_hustle_mode: self.side_hustle_mode,
             last_lap_finale: self.last_lap_finale,
             mid_stride_play: self.mid_stride_play,
@@ -723,10 +720,6 @@ pub struct WireGameState {
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     #[serde(default)]
     pub final_round_triggered: bool,
-    #[serde(default)]
-    pub turn_used_rat_race: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rat_race_ready_coord: Option<HexCoord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -805,8 +798,6 @@ pub enum WireGameAction {
     ChooseExhaustion { mode: WireExhaustionModeChoice },
     #[serde(rename_all = "camelCase")]
     GreedReinventGoal { card_id: CardId },
-    #[serde(rename_all = "camelCase")]
-    RatRaceRedirect { world_edge: EdgeIdx },
     PauseMoveToPlay,
 }
 
@@ -892,7 +883,6 @@ impl WireGameAction {
                 },
             },
             GameAction::GreedReinventGoal { card_id } => Self::GreedReinventGoal { card_id },
-            GameAction::RatRaceRedirect { world_edge } => Self::RatRaceRedirect { world_edge },
             GameAction::PauseMoveToPlay => Self::PauseMoveToPlay,
         }
     }
@@ -989,9 +979,6 @@ impl WireGameAction {
             },
             Self::GreedReinventGoal { card_id } => GameAction::GreedReinventGoal {
                 card_id: *card_id,
-            },
-            Self::RatRaceRedirect { world_edge } => GameAction::RatRaceRedirect {
-                world_edge: *world_edge,
             },
             Self::PauseMoveToPlay => GameAction::PauseMoveToPlay,
         })
@@ -1177,8 +1164,6 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         turn_scored_coords: ws.turn_scored_coords.clone(),
         crossroads_cards: ws.crossroads_cards.clone(),
         final_round_triggered: ws.final_round_triggered,
-        turn_used_rat_race: ws.turn_used_rat_race,
-        rat_race_ready_coord: ws.rat_race_ready_coord,
         side_hustle_followup: ws.side_hustle_followup,
         paused_move: ws.paused_move.as_ref().map(WireActiveMoveContext::to_core),
         deferred_greed_depth: ws.deferred_greed_depth,
@@ -1362,8 +1347,6 @@ pub fn core_state_to_wire(
         crossroads_cards: core.crossroads_cards.clone(),
         turn_scored_coords: core.turn_scored_coords.clone(),
         final_round_triggered: core.final_round_triggered,
-        turn_used_rat_race: core.turn_used_rat_race,
-        rat_race_ready_coord: core.rat_race_ready_coord,
         side_hustle_followup: core.side_hustle_followup,
         paused_move: core.paused_move.map(WireActiveMoveContext::from_core),
         deferred_greed_depth: core.deferred_greed_depth,

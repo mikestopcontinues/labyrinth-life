@@ -653,7 +653,6 @@ fn layer2a_footprint_overlay_and_candidate_parity_across_1000_states() {
                         | GameAction::SelectSwappedGoal { .. }
                         | GameAction::ChooseExhaustion { .. }
                         | GameAction::GreedReinventGoal { .. }
-                        | GameAction::RatRaceRedirect { .. }
                         | GameAction::PauseMoveToPlay => {}
                     }
                 }
@@ -867,7 +866,6 @@ fn tier2_fused_encoder_overlay2_placement_frontier_and_session_oracle() {
                         | GameAction::DiscardHandCard { .. }
                         | GameAction::ChooseExhaustion { .. }
                         | GameAction::GreedReinventGoal { .. }
-                        | GameAction::RatRaceRedirect { .. }
                         | GameAction::PauseMoveToPlay => continue,
                     }
                     let Ok(ref_state) = apply_action(&state, act) else {

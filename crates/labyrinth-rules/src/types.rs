@@ -757,6 +757,59 @@ pub struct PlaymatSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum ChaptersMode {
+    #[default]
+    Off,
+    /// One midpoint Goal pivot ("Midlife Crisis") at `ceil(target / 2)` (e.g. 12/10/9/8/8 on 24/20/18/16/15).
+    Midlife50,
+    /// One late Goal pivot at `round(2 * target / 3)` (e.g. 16/13/12/11/10 on 24/20/18/16/15).
+    LateTwist66,
+    /// Two symmetric Goal pivots ("Three-Act Life") at `round(target / 3)` and `round(2 * target / 3)` (e.g. 8,16 / 7,13 / 6,12 / 5,11 / 5,10).
+    ThreeAct33_66,
+}
+
+impl ChaptersMode {
+    /// Returns ascending milestone thresholds (`< target_points`) and their count (`0`, `1`, or `2`).
+    #[must_use]
+    pub fn thresholds(self, target_points: i16) -> ([i16; 2], u8) {
+        if target_points <= 2 {
+            return ([0, 0], 0);
+        }
+        match self {
+            Self::Off => ([0, 0], 0),
+            Self::Midlife50 => {
+                let t = (target_points + 1) / 2;
+                if t > 0 && t < target_points {
+                    ([t, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+            Self::LateTwist66 => {
+                let t = (target_points * 2 + 1) / 3;
+                if t > 0 && t < target_points {
+                    ([t, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+            Self::ThreeAct33_66 => {
+                let t1 = (target_points + 1) / 3;
+                let t2 = (target_points * 2 + 1) / 3;
+                if t1 > 0 && t2 > t1 && t2 < target_points {
+                    ([t1, t2], 2)
+                } else if t1 > 0 && t1 < target_points {
+                    ([t1, 0], 1)
+                } else {
+                    ([0, 0], 0)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SideHustleMode {
     #[default]
     Off,
@@ -817,12 +870,9 @@ pub struct RulesetConfig {
     /// Wave-A: `Greed` bonus play may swap a hand card directly into your Goal (ending the chain).
     #[serde(default)]
     pub greed_reinvention: bool,
-    /// Wave-A: First time per turn your move enters an occupied hex, you may exit any other open portal.
+    /// Wave-A: Proportional "Midlife Crisis" milestone Goal pivot(s) (`50%`, `66%`, or `33%+66%` of target, one-way ratchet).
     #[serde(default)]
-    pub rat_race_junction: bool,
-    /// Wave-A: Milestone score step (`0` = off, `6` = every 6 pts) triggering an end-of-turn `draw2-pick1` Goal pivot.
-    #[serde(default)]
-    pub milestone_goal_step: u8,
+    pub chapters_mode: ChaptersMode,
     /// Wave-A: Single-power Side Hustle (`LuckOnly`, `KnowHowOnly`, or `GreedOnly`) grants the card's other power as a free follow-up.
     #[serde(default)]
     pub side_hustle_mode: SideHustleMode,
@@ -879,8 +929,7 @@ impl RulesetConfig {
             fresh_hex_mode: FreshHexMode::Off,
             goal_swap_mode: GoalSwapMode::BlindTop,
             greed_reinvention: false,
-            rat_race_junction: false,
-            milestone_goal_step: 0,
+            chapters_mode: ChaptersMode::Off,
             side_hustle_mode: SideHustleMode::Off,
             last_lap_finale: false,
             mid_stride_play: false,
@@ -1034,7 +1083,6 @@ pub enum GameAction {
     ChooseTurnOrder { order: TurnOrderChoice },
     UseAvatarAbility,
     StepMove { branch: Option<Portal> },
-    RatRaceRedirect { world_edge: EdgeIdx },
     PauseMoveToPlay,
     ChooseVoidGoal { swap_goal: bool },
     SelectSwappedGoal { card_id: CardId },
@@ -1099,7 +1147,6 @@ pub struct GameTelemetry {
     pub powers_declined: u32,
     pub same_turn_rescore_blocked: u32,
     pub greed_reinventions: u32,
-    pub rat_race_redirects: u32,
     pub chapter_pivots: u32,
     pub side_hustle_triggers: u32,
     pub mid_stride_pauses: u32,
@@ -1134,8 +1181,6 @@ pub struct GameState {
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
     pub crossroads_cards: Vec<CardId>,
     pub final_round_triggered: bool,
-    pub turn_used_rat_race: bool,
-    pub rat_race_ready_coord: Option<HexCoord>,
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
     pub paused_move: Option<ActiveMoveContext>,
     pub deferred_greed_depth: Option<u8>,

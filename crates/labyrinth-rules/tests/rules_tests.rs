@@ -934,9 +934,8 @@ fn v10_new_rules_invariants_and_semantics() {
 #[test]
 fn wave_a_six_mechanics_semantics_and_invariants() {
     use labyrinth_rules::types::{
-        ActiveMoveContext, AfterMove, ExplorerState, Facing, GameAction, GamePhase, KnowHowMode,
-        LuckMode, PendingPowerContext, Power, PowerSourceKey, RulesetConfig, SideHustleMode,
-        TilePos, TurnOrderMode,
+        ActiveMoveContext, AfterMove, ChaptersMode, GameAction, GamePhase, KnowHowMode, LuckMode,
+        PendingPowerContext, Power, PowerSourceKey, RulesetConfig, SideHustleMode, TurnOrderMode,
     };
 
     // 1. Greed Reinvention: available ONLY on Greed bonus play, ends Greed chain, conserves 120 cards!
@@ -973,72 +972,29 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     assert_eq!(st_gr.telemetry.greed_reinventions, 1);
     assert_eq!(validate_invariants(&st_gr), Vec::<String>::new());
 
-    // 2. Rat-Race Junction: entering opponent-occupied hex allows 1 redirect/turn, blocks immediate backtrack!
-    let mut rs_rr = RulesetConfig::canonical();
-    rs_rr.rat_race_junction = true;
-    let mut st_rr = create_game("wave-a-rat-race", 2, 18, rs_rr, None).expect("valid");
-    for _ in 0..8 {
-        let a = get_legal_actions(&st_rr, 8)[0];
-        apply_action_mut(&mut st_rr, a).expect("setup");
-    }
-    let opp_coord = st_rr.players[1].explorer.expect("p1 explorer").pos.coord;
-    let placed = st_rr.board.get(&opp_coord).expect("placed");
-    let tiles = st_rr.card(placed.card_id).tiles;
-    let open_edges: Vec<u8> = (0..6u8)
-        .filter(|&we| {
-            let le = labyrinth_rules::hex::world_to_local_edge(we, placed.rotation) as usize;
-            tiles[le].has_outer_portal()
-        })
-        .collect();
-    if open_edges.len() >= 2 {
-        st_rr.players[0].explorer = Some(ExplorerState {
-            pos: TilePos {
-                coord: opp_coord,
-                world_edge: open_edges[0],
-                portal: labyrinth_deck::Portal::Outer,
-            },
-            facing: Facing::In,
-        });
-        st_rr.rat_race_ready_coord = Some(opp_coord);
-        st_rr.turn_used_rat_race = false;
-        st_rr.phase = GamePhase::Move(ActiveMoveContext {
-            target_player_id: 0,
-            controller_player_id: 0,
-            steps_remaining: 3,
-            after_move: AfterMove::PlayCard,
-        });
-        let legal_rr = get_legal_actions(&st_rr, 32);
-        assert!(
-            !legal_rr.contains(&GameAction::RatRaceRedirect {
-                world_edge: open_edges[0]
-            }),
-            "RatRaceRedirect must NOT allow immediate backtrack out entry edge"
-        );
-        let redir = GameAction::RatRaceRedirect {
-            world_edge: open_edges[1],
-        };
-        assert!(legal_rr.contains(&redir));
-        apply_action_mut(&mut st_rr, redir).expect("rat race redirect");
-        assert!(st_rr.turn_used_rat_race);
-        assert_eq!(st_rr.telemetry.rat_race_redirects, 1);
-        assert_eq!(
-            st_rr.players[0].explorer.expect("p0").pos.world_edge,
-            open_edges[1]
-        );
-        assert_eq!(st_rr.players[0].explorer.expect("p0").facing, Facing::Out);
-        assert_eq!(validate_invariants(&st_rr), Vec::<String>::new());
-    }
+    // 2. Proportional ChaptersMode ("Midlife Crisis"): verify exact thresholds across 24/20/18/16/15 & one-way ratchet!
+    assert_eq!(ChaptersMode::Midlife50.thresholds(24), ([12, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(20), ([10, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(18), ([9, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(16), ([8, 0], 1));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(15), ([8, 0], 1));
+    assert_eq!(ChaptersMode::LateTwist66.thresholds(24), ([16, 0], 1));
+    assert_eq!(ChaptersMode::LateTwist66.thresholds(18), ([12, 0], 1));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(24), ([8, 16], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(20), ([7, 13], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(18), ([6, 12], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(16), ([5, 11], 2));
+    assert_eq!(ChaptersMode::ThreeAct33_66.thresholds(15), ([5, 10], 2));
 
-    // 3. Chapters of Life: crossing 6 triggers Draw-2-Pick-1 at end of turn, never re-triggers after dip!
     let mut rs_ch = RulesetConfig::canonical();
-    rs_ch.milestone_goal_step = 6;
+    rs_ch.chapters_mode = ChaptersMode::ThreeAct33_66;
     rs_ch.optional_power = true;
     let mut st_ch = create_game("wave-a-chapters", 2, 18, rs_ch, None).expect("valid");
     for _ in 0..8 {
         let a = get_legal_actions(&st_ch, 8)[0];
         apply_action_mut(&mut st_ch, a).expect("setup");
     }
-    st_ch.players[0].score = 7;
+    st_ch.players[0].score = 7; // crosses 1/3 threshold (6) on target=18!
     st_ch.turn_moved = true;
     st_ch.turn_played_card = true;
     st_ch.phase = GamePhase::ChoosePower {
@@ -1060,7 +1016,7 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
                 ..
             }
         ),
-        "crossing milestone 6 must open SelectSwappedGoal with ChapterPivotEndTurn, got {:?}",
+        "crossing 33% milestone (6) must open SelectSwappedGoal with ChapterPivotEndTurn, got {:?}",
         st_ch.phase
     );
     assert_eq!(st_ch.players[0].chapters_completed, 1);
@@ -1068,7 +1024,7 @@ fn wave_a_six_mechanics_semantics_and_invariants() {
     let pick_goal = get_legal_actions(&st_ch, 8)[0];
     apply_action_mut(&mut st_ch, pick_goal).expect("pick new chapter goal");
     assert_eq!(st_ch.active_player_index, 1, "turn advances after chapter pivot");
-    // Dipping to 5 and returning to 7 must NOT re-trigger chapter 1 (threshold is now 12)!
+    // Dipping below 6 and returning to 7 must NOT re-trigger chapter 1 (one-way ratchet; next threshold is 12)!
     st_ch.active_player_index = 0;
     st_ch.players[0].score = 7;
     st_ch.turn_moved = true;

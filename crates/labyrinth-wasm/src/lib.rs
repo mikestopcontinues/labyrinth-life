@@ -250,16 +250,6 @@ fn synthesize_events(
                 None,
             );
         }
-        GameAction::RatRaceRedirect { world_edge } => {
-            push(
-                actor_id,
-                "move",
-                format!("{actor_name} redirected out of edge {world_edge} at a crowded hex."),
-                None,
-                None,
-                None,
-            );
-        }
         GameAction::PauseMoveToPlay => {
             push(
                 actor_id,

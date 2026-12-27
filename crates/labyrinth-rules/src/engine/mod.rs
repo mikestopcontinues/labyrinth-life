@@ -10,7 +10,7 @@ use crate::graph::{is_valid_tile_pos, step_explorer, StepOutcome};
 use crate::types::{
     default_canonical_deck, AfterMove, AvatarAbility, BoardMap, BoardModifyScope, CardDef,
     CommandMode, DeadlockMode, DeckExhaustionMode, EngineError, ExhaustionChoice,
-    ExhaustionResume, ExplorerState, Facing, GameAction, GameOverReason, GamePhase,
+    ExhaustionResume, ExplorerState, GameAction, GameOverReason, GamePhase,
     GameState, GameTelemetry, GoalSwapMode, GoalSwapSource, HexCoord, PendingPowerContext,
     PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, Power, PowerSourceKey,
     RulesetConfig, TurnOrderChoice, VoidBehavior,
@@ -116,8 +116,6 @@ pub fn create_game(
         turn_scored_coords: Vec::new(),
         crossroads_cards,
         final_round_triggered: false,
-        turn_used_rat_race: false,
-        rat_race_ready_coord: None,
         side_hustle_followup: None,
         paused_move: None,
         deferred_greed_depth: None,
@@ -415,7 +413,6 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
             }
         }
         AvatarAbility::FreeReorient => {
-            state.rat_race_ready_coord = None;
             if let Some(ex) = state.players[a_idx].explorer {
                 state.players[a_idx].explorer = Some(ExplorerState {
                     pos: ex.pos,
@@ -714,52 +711,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     return Err(EngineError::IllegalPlacement("no legal placement for mid-stride play"));
                 }
                 state.paused_move = Some(mv);
-                state.rat_race_ready_coord = None;
                 state.telemetry.mid_stride_pauses += 1;
                 state.phase = GamePhase::PlayCard {
                     is_greed_bonus: false,
                     greed_depth: 0,
                 };
-                return Ok(());
-            }
-            if let GameAction::RatRaceRedirect { world_edge } = action {
-                if !state.ruleset.rat_race_junction
-                    || state.turn_used_rat_race
-                    || mv.controller_player_id != mv.target_player_id
-                    || world_edge >= 6
-                {
-                    return Err(EngineError::InvalidAction("rat race redirect unavailable"));
-                }
-                let m_idx = mv.target_player_id as usize;
-                let Some(ex) = state.players[m_idx].explorer else {
-                    return Err(EngineError::InvalidAction("explorer not on board"));
-                };
-                if state.rat_race_ready_coord != Some(ex.pos.coord)
-                    || ex.facing != Facing::In
-                    || world_edge == ex.pos.world_edge
-                {
-                    return Err(EngineError::IllegalTarget("invalid rat race redirect"));
-                }
-                let Some(placed) = state.board.get(&ex.pos.coord) else {
-                    return Err(EngineError::IllegalTarget("missing card for rat race"));
-                };
-                let local_edge =
-                    crate::hex::world_to_local_edge(world_edge, placed.rotation) as usize;
-                if !state.card(placed.card_id).tiles[local_edge].has_outer_portal() {
-                    return Err(EngineError::IllegalTarget("chosen exit has no outer portal"));
-                }
-                state.turn_used_rat_race = true;
-                state.rat_race_ready_coord = None;
-                state.telemetry.rat_race_redirects += 1;
-                let next = ExplorerState {
-                    pos: crate::types::TilePos {
-                        coord: ex.pos.coord,
-                        world_edge,
-                        portal: crate::types::Portal::Outer,
-                    },
-                    facing: Facing::Out,
-                };
-                finish_valid_step(state, mv, next, None);
                 return Ok(());
             }
             let GameAction::StepMove { branch } = action else {
