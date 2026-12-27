@@ -33,7 +33,15 @@ import {
   type TilePos,
 } from '@labyrinth-life/engine';
 import { useNavigate, useSearchParams } from '@solidjs/router';
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from 'solid-js';
 import * as v from 'valibot';
 import { FloatingHandDock } from '../components/FloatingHandDock';
 import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
@@ -1505,13 +1513,10 @@ export function PlayPage() {
     }
   };
 
-  createEffect(
-    () => true,
-    () => {
-      window.addEventListener('keydown', handleGlobalKeyDown);
-      return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-    },
-  );
+  onSettled(() => {
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  });
 
   const goalFilter = createMemo<readonly [PowerName, PowerName] | null>(() => {
     if (!highlightGoalMatches()) return null;

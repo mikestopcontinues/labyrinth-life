@@ -41,23 +41,35 @@ const noClientServerImport = defineRule({
   },
   create(context) {
     const filename = (context.filename ?? '').replaceAll('\\', '/');
-    if (!filename.includes('/apps/lllab/src/')) return {};
-    if (
-      filename.includes('/apps/lllab/src/lib/server/') ||
-      filename.endsWith('/apps/lllab/src/middleware.ts')
-    ) {
-      return {};
-    }
+    const isLllabClient =
+      filename.includes('/apps/lllab/src/') &&
+      !filename.includes('/apps/lllab/src/lib/server/') &&
+      !filename.endsWith('/apps/lllab/src/middleware.ts');
+    const isPlaytestClient =
+      filename.includes('/apps/playtest/src/') && !filename.includes('/apps/playtest/src/server/');
+
+    if (!isLllabClient && !isPlaytestClient) return {};
+
     const checkSource = (node) => {
       if (!node || typeof node.value !== 'string') return;
       const source = node.value;
-      const isServerEnv = source === 'virtual:solid-env/server';
-      const isServerLib =
-        (source.startsWith('~/lib/server/') || source.includes('/lib/server/')) &&
-        source !== '~/lib/server/rpc' &&
-        !source.endsWith('/lib/server/rpc');
-      if (isServerEnv || isServerLib) {
-        context.report({ node, messageId: 'forbidden', data: { source } });
+      if (isLllabClient) {
+        const isServerEnv = source === 'virtual:solid-env/server';
+        const isServerLib =
+          (source.startsWith('~/lib/server/') || source.includes('/lib/server/')) &&
+          source !== '~/lib/server/rpc' &&
+          !source.endsWith('/lib/server/rpc');
+        if (isServerEnv || isServerLib) {
+          context.report({ node, messageId: 'forbidden', data: { source } });
+        }
+      } else if (isPlaytestClient) {
+        if (
+          source === './server' ||
+          source.startsWith('./server/') ||
+          source.includes('/server/')
+        ) {
+          context.report({ node, messageId: 'forbidden', data: { source } });
+        }
       }
     };
     return {

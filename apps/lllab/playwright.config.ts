@@ -5,13 +5,13 @@ export default defineConfig({
   timeout: 45_000,
   retries: 0,
   use: {
-    baseURL: 'http://localhost:4175',
+    baseURL: 'http://localhost:4184',
     headless: true,
   },
   webServer: {
     command: 'pnpm exec tsx apps/lllab/e2e/startFixtureServer.ts',
     cwd: '../..',
-    url: 'http://localhost:4175/api/manifest',
+    url: 'http://localhost:4184/api/manifest',
     reuseExistingServer: false,
     timeout: 45_000,
   },

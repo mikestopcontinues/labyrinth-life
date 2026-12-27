@@ -86,7 +86,14 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ['apps/lllab/src/**/*.ts', 'apps/lllab/src/**/*.tsx'],
+        files: [
+          'apps/lllab/src/**/*.ts',
+          'apps/lllab/src/**/*.tsx',
+          'apps/playtest/src/**/*.ts',
+          'apps/playtest/src/**/*.tsx',
+          'packages/ui/src/**/*.ts',
+          'packages/ui/src/**/*.tsx',
+        ],
         rules: {
           'solid2/no-module-scope-signal': 'error',
           'solid2/no-removed-v1-api': 'error',
