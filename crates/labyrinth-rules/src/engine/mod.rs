@@ -1109,10 +1109,11 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             if !is_greed_bonus && state.side_hustle_followup.is_none() {
                 let side_ok = match state.ruleset.side_hustle_mode {
                     crate::types::SideHustleMode::Off => false,
-                    crate::types::SideHustleMode::MoveFirstOnly => state.turn_moved,
-                    crate::types::SideHustleMode::Always => true,
+                    crate::types::SideHustleMode::LuckOnly => power == Power::Luck,
+                    crate::types::SideHustleMode::KnowHowOnly => power == Power::KnowHow,
+                    crate::types::SideHustleMode::GreedOnly => power == Power::Greed,
                 };
-                if side_ok && matches!(power, Power::Luck | Power::KnowHow) {
+                if side_ok {
                     let other = if card_powers[0] == power {
                         card_powers[1]
                     } else {

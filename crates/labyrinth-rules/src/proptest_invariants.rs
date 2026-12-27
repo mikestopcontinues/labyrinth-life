@@ -92,8 +92,9 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
         prop_oneof![Just(0u8), Just(6u8)],
         prop_oneof![
             Just(SideHustleMode::Off),
-            Just(SideHustleMode::MoveFirstOnly),
-            Just(SideHustleMode::Always),
+            Just(SideHustleMode::LuckOnly),
+            Just(SideHustleMode::KnowHowOnly),
+            Just(SideHustleMode::GreedOnly),
         ],
         any::<bool>(),
         any::<bool>(),

@@ -760,8 +760,12 @@ pub struct PlaymatSpec {
 pub enum SideHustleMode {
     #[default]
     Off,
-    MoveFirstOnly,
-    Always,
+    /// Choosing `Luck` on a played card also lets you optionally trigger that card's other power.
+    LuckOnly,
+    /// Choosing `KnowHow` on a played card also lets you optionally trigger that card's other power.
+    KnowHowOnly,
+    /// Choosing `Greed` on a played card also lets you optionally trigger that card's other power after the bonus play.
+    GreedOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

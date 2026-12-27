@@ -818,8 +818,10 @@ fn apply_power_action_inner(
                 return Err(EngineError::IllegalTarget("greed unavailable"));
             }
             let next_depth = pending.greed_depth.saturating_add(1);
-            // Clear any stashed side hustle so Greed bonus chains never bypass `greed_chain_limit`!
-            state.side_hustle_followup = None;
+            // Clear any non-GreedOnly stashed side hustle so Greed bonus chains never bypass `greed_chain_limit`!
+            if state.ruleset.side_hustle_mode != crate::types::SideHustleMode::GreedOnly {
+                state.side_hustle_followup = None;
+            }
             // Wave-A Mid-Stride: defer Greed bonus play cleanly until the active stride finishes!
             if state.paused_move.is_some() {
                 state.deferred_greed_depth = Some(next_depth);

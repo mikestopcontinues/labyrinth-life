@@ -340,10 +340,10 @@ pub(super) fn advance_turn(state: &mut GameState) {
 pub(super) fn finish_advance_turn(state: &mut GameState) {
     let next_idx = ((state.active_player_index as usize + 1) % state.players.len()) as PlayerId;
     // Wave-A Last Lap: equal-turns final round takes precedence over exhaustion checks when Seat 0
-    // would act next; highest score wins, ties broken in favor of latest seat order!
+    // would act next; highest score wins, ties broken in favor of earliest seat (first to reach it)!
     if state.ruleset.last_lap_finale && state.final_round_triggered && next_idx == 0 {
         let winners = get_leader_ids(state);
-        let winner = winners.into_iter().max().unwrap_or(0);
+        let winner = winners.into_iter().min().unwrap_or(0);
         state.phase = GamePhase::GameOver {
             winner_ids: vec![winner],
             reason: GameOverReason::TargetReached,
@@ -379,7 +379,7 @@ pub(super) fn finish_advance_turn(state: &mut GameState) {
     {
         let mut winners = get_leader_ids(state);
         if state.ruleset.last_lap_finale && winners.len() > 1 {
-            winners = vec![winners.into_iter().max().unwrap_or(0)];
+            winners = vec![winners.into_iter().min().unwrap_or(0)];
         }
         state.phase = GamePhase::GameOver {
             winner_ids: winners,
@@ -461,26 +461,32 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
 }
 
 pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: ExhaustionResume) {
-    // Wave-A Side Hustles: if a normal `Luck` or `KnowHow` play stashed the card's other power,
-    // offer it now (with `is_greed_bonus: true` so it never double-draws!) if it is live!
+    // Wave-A Side Hustles: if the single configured side-hustle power stashed the card's other
+    // power, offer it now (with `is_greed_bonus: true` so it never double-draws!) if it is live!
     if !matches!(resume, ExhaustionResume::GreedBonus { .. })
+        && state.deferred_greed_depth.is_none()
         && let Some((cid, other_power, first_bit)) = state.side_hustle_followup.take()
         && !state.ruleset.is_power_disabled(other_power)
     {
         let src = crate::types::PowerSourceKey::Played(cid);
+        let sh_greed_depth = if first_bit == crate::types::Power::Greed.bit() {
+            state.ruleset.greed_chain_limit.unwrap_or(1).max(1)
+        } else {
+            0
+        };
         let child = crate::types::PendingPowerContext {
             power: other_power,
             source_key: crate::types::PowerSourceKey::Luck(cid),
             chain_sources: vec![src, crate::types::PowerSourceKey::Luck(cid)],
             chain_powers_mask: first_bit | other_power.bit(),
-            greed_depth: 0,
+            greed_depth: sh_greed_depth,
         };
         if super::actions::power_is_live(state, &child) {
             state.telemetry.side_hustle_triggers += 1;
             state.phase = GamePhase::ChoosePower {
                 played_card_id: cid,
                 is_greed_bonus: true,
-                greed_depth: 0,
+                greed_depth: sh_greed_depth,
                 luck_chain: Some(Box::new(crate::types::LuckChainState {
                     chain_sources: vec![src],
                     chain_powers_mask: first_bit,
