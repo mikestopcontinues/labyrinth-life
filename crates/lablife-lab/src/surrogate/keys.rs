@@ -284,10 +284,21 @@ impl<'a> NormalizedAxes<'a> {
         }
     }
 
-    /// Materializes a canonicalized owned `RulesetAxes` with recomputed `rules_weight`.
+    /// Materializes a canonicalized owned `RulesetAxes` with explicit canonical `deck_exhaustion`
+    /// (`"reshuffle"` / `"no-reshuffle-sd"`) and recomputed `rules_weight`.
+    #[must_use]
+    pub fn to_canonical_ruleset_axes(&self) -> RulesetAxes {
+        let mut axes = self.into_key_ruleset_axes();
+        self.deck_exhaustion.clone_into(&mut axes.deck_exhaustion);
+        axes.rules_weight = count_rules_weight(&axes);
+        axes
+    }
+
+    /// Materializes an owned `RulesetAxes` using the compact key segment for `deck_exhaustion`
+    /// (`""` for default reshuffle, `"no-reshuffle-sd"` otherwise) matching `parse_config_key_axes`.
     #[must_use]
     #[allow(clippy::wrong_self_convention)]
-    pub fn into_canonical_ruleset_axes(&self) -> RulesetAxes {
+    pub fn into_key_ruleset_axes(&self) -> RulesetAxes {
         let mut axes = RulesetAxes {
             board: self.board.to_owned(),
             turn_order: self.turn_order.to_owned(),
@@ -493,7 +504,7 @@ pub fn format_opt_config_key(ax: &RulesetAxes) -> String {
 #[must_use]
 pub fn parse_config_key_axes(key: &str) -> Option<RulesetAxes> {
     let p: Vec<&str> = key.split('|').collect();
-    NormalizedAxes::from_key_segments(&p).map(|n| n.into_canonical_ruleset_axes())
+    NormalizedAxes::from_key_segments(&p).map(|n| n.into_key_ruleset_axes())
 }
 
 /// Strictly parses a 25-segment `|`-delimited config key without silently coercing invalid or
@@ -533,7 +544,7 @@ pub fn parse_config_key_axes_strict(key: &str) -> Result<RulesetAxes, String> {
     };
     try_build_ruleset_from_axes(&raw).map_err(|e| e.to_string())?;
     NormalizedAxes::from_key_segments(&p)
-        .map(|n| n.into_canonical_ruleset_axes())
+        .map(|n| n.into_key_ruleset_axes())
         .ok_or_else(|| "failed to normalize validated config key".to_owned())
 }
 

@@ -14,15 +14,6 @@ const MAX_NEW_FILE_LINES = 650;
  * Whenever a file shrinks to <= 650 LOC or is deleted, remove its entry from this map.
  */
 const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
-  'crates/lablife-ai/src/encoder/action.rs': 1857,
-  'crates/lablife-ai/src/heuristic.rs': 1532,
-  'crates/lablife-ai/src/mcts.rs': 2385,
-  'crates/lablife-nn/src/linalg.rs': 694,
-  'crates/lablife-rules/src/engine/actions.rs': 1409,
-  'crates/lablife-rules/src/engine/mod.rs': 1277,
-  'crates/lablife-rules/src/engine/powers.rs': 894,
-  'crates/lablife-rules/src/engine/scoring.rs': 783,
-  'crates/lablife-rules/src/graph.rs': 1066,
   'crates/lablife-solo-ai/src/agents.rs': 1955,
   'crates/lablife-solo-ai/src/encoder.rs': 6418,
   'crates/lablife-solo-ai/src/eval.rs': 1261,
@@ -48,9 +39,6 @@ const LEGACY_MAX_LINES: Readonly<Record<string, number>> = {
   'crates/lablife-train/src/selfplay.rs': 1398,
   'crates/lablife-train/src/trainer.rs': 910,
   'crates/lablife-train/src/v7_lab.rs': 2508,
-  'crates/lablife-wasm/src/lib.rs': 748,
-  'crates/lablife-wasm/src/wire.rs': 1286,
-  'packages/engine/src/rulesetCatalog.ts': 1146,
 };
 
 const LEGACY_VERSIONED_RS_ALLOWLIST = new Set(['crates/lablife-train/src/v7_lab.rs']);

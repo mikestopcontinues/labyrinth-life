@@ -143,43 +143,16 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
 fn canonicalize_and_validate_priority_axes(
     axes_raw: &Value,
 ) -> LabdResult<(lablife_audience::RulesetAxes, Value)> {
-    let mut axes: lablife_audience::RulesetAxes = serde_json::from_value(axes_raw.clone())
+    let raw_axes: lablife_audience::RulesetAxes = serde_json::from_value(axes_raw.clone())
         .map_err(|e| LabdError::BadRequest(format!("invalid priority axes schema: {e}")))?;
 
     // Validate raw non-empty values strictly BEFORE normalizing omitted defaults so unknown
     // Wave-A/B strings or incoherent combinations (e.g. blind-deck + board-or-market) fail 400.
-    lablife_audience::try_build_ruleset_from_axes(&axes)
+    lablife_audience::try_build_ruleset_from_axes(&raw_axes)
         .map_err(|e| LabdError::BadRequest(format!("incoherent priority axes: {e}")))?;
 
-    lablife_lab::surrogate::effective_know_how(&axes.sanctuary_slot, &axes.know_how_override)
-        .clone_into(&mut axes.know_how_override);
-    lablife_lab::surrogate::effective_deck_exhaustion(&axes.deck_exhaustion)
-        .clone_into(&mut axes.deck_exhaustion);
-    lablife_lab::surrogate::effective_move_steps(&axes.move_steps)
-        .clone_into(&mut axes.move_steps);
-    lablife_lab::surrogate::effective_power_use(&axes.power_use).clone_into(&mut axes.power_use);
-    lablife_lab::surrogate::effective_fresh_hex(&axes.fresh_hex).clone_into(&mut axes.fresh_hex);
-    lablife_lab::surrogate::effective_goal_swap(&axes.void_rule, &axes.goal_swap)
-        .clone_into(&mut axes.goal_swap);
-    let eff_mkt = lablife_lab::surrogate::effective_market_mode(&axes.market_mode);
-    eff_mkt.clone_into(&mut axes.market_mode);
-    lablife_lab::surrogate::effective_chapters_mode(&axes.chapters_mode)
-        .clone_into(&mut axes.chapters_mode);
-    lablife_lab::surrogate::effective_side_hustle_mode(&axes.side_hustle_mode)
-        .clone_into(&mut axes.side_hustle_mode);
-    lablife_lab::surrogate::effective_greed_reinvention(&axes.greed_reinvention)
-        .clone_into(&mut axes.greed_reinvention);
-    lablife_lab::surrogate::effective_last_lap_finale(&axes.last_lap_finale)
-        .clone_into(&mut axes.last_lap_finale);
-    lablife_lab::surrogate::effective_mid_stride_play(&axes.mid_stride_play)
-        .clone_into(&mut axes.mid_stride_play);
-    lablife_lab::surrogate::effective_creativity_mode(eff_mkt, &axes.creativity_mode)
-        .clone_into(&mut axes.creativity_mode);
-    lablife_lab::surrogate::effective_faith_mode(&axes.faith_mode)
-        .clone_into(&mut axes.faith_mode);
-    lablife_lab::surrogate::effective_two_player_mode(&axes.two_player_mode)
-        .clone_into(&mut axes.two_player_mode);
-    axes.rules_weight = lablife_audience::count_rules_weight(&axes);
+    let axes =
+        lablife_lab::surrogate::NormalizedAxes::from_axes(&raw_axes).to_canonical_ruleset_axes();
     let val = serde_json::to_value(&axes)?;
     Ok((axes, val))
 }

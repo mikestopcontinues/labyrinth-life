@@ -2,7 +2,7 @@
 //! details, and 1-edit tuner neighborhood endpoints backed by `lablife_lab` and `lablife_audience`.
 
 use crate::config::{LabdConfig, safe_resolve, stat_sqlite_with_wal};
-use crate::error::LabdResult;
+use crate::error::{LabdError, LabdResult};
 use crate::manifest::MP_SQLITE_FILENAME;
 use crate::rules_keys::{
     compute_pareto_frontier_keys_typed, enumerate_active_one_edit_keys,
@@ -14,30 +14,25 @@ use crate::rules_model::{
 };
 use crate::rules_synth::{enrich_summary_record_with_cqr, synthesize_unmaterialized_config_typed};
 use lablife_audience::{BggCqrModelV3, RulesetAxes};
-use lablife_lab::OnDemandSurrogateEngine;
+use lablife_lab::{OnDemandSurrogateEngine, SweepSqliteReader};
 use serde_json::{Map, Value, json};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
 
 const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
 const SUMMARY_SELECT_COLS: &str = "key, id, label, coherent, ok_all, joint_pareto_std, \
     joint_score, joint_score_5p, tags_json, axes_json, ai_json, audience_summary_json, bayes_json";
 
-async fn open_read_only_pool(db_path: &Path) -> LabdResult<SqlitePool> {
-    let opts = SqliteConnectOptions::new()
-        .filename(db_path)
-        .read_only(true)
-        .busy_timeout(Duration::from_millis(5000))
-        .pragma("query_only", "ON");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(opts)
-        .await?;
-    Ok(pool)
+async fn open_sweep_reader(db_path: &Path) -> LabdResult<SweepSqliteReader> {
+    SweepSqliteReader::open_read_only(db_path)
+        .await
+        .map_err(LabdError::Internal)
+}
+
+async fn read_sweep_meta(reader: &SweepSqliteReader) -> LabdResult<HashMap<String, String>> {
+    reader.read_meta().await.map_err(LabdError::Internal)
 }
 
 fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRecord> {
@@ -83,19 +78,6 @@ fn parse_summary_record(row: &sqlx::sqlite::SqliteRow) -> Option<JointSummaryRec
     })
 }
 
-async fn read_meta_map(pool: &SqlitePool) -> LabdResult<HashMap<String, String>> {
-    let rows = sqlx::query("SELECT key, value FROM meta")
-        .fetch_all(pool)
-        .await?;
-    let mut map = HashMap::with_capacity(rows.len());
-    for r in rows {
-        let k: String = r.try_get(0)?;
-        let v: String = r.try_get(1)?;
-        map.insert(k, v);
-    }
-    Ok(map)
-}
-
 /// Reads only the SQLite `meta` table (`model`, `generatedAt`) without scanning `configs`.
 pub async fn load_rules_meta_header(cfg: &LabdConfig) -> LabdResult<RulesMetaHeader> {
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
@@ -104,9 +86,9 @@ pub async fn load_rules_meta_header(cfg: &LabdConfig) -> LabdResult<RulesMetaHea
     if stat_sqlite_with_wal(&db_path).is_none() {
         return Ok(RulesMetaHeader::default());
     }
-    let pool = open_read_only_pool(&db_path).await?;
-    let meta = read_meta_map(&pool).await?;
-    pool.close().await;
+    let reader = open_sweep_reader(&db_path).await?;
+    let meta = read_sweep_meta(&reader).await?;
+    reader.close().await;
     Ok(RulesMetaHeader {
         model: meta.get("model").cloned(),
         generated_at: meta.get("generatedAt").cloned(),
@@ -215,8 +197,9 @@ pub async fn load_rules_payload(
     if stat_sqlite_with_wal(&db_path).is_none() {
         return Ok(empty_rules_payload());
     }
-    let pool = open_read_only_pool(&db_path).await?;
-    let meta = read_meta_map(&pool).await?;
+    let reader = open_sweep_reader(&db_path).await?;
+    let pool = reader.pool();
+    let meta = read_sweep_meta(&reader).await?;
     let trust_cqr = should_trust_persisted_cqr(&meta, cqr_model);
 
     let pareto_sql = format!("SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE joint_pareto_std = 1");
@@ -224,10 +207,10 @@ pub async fn load_rules_payload(
         "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source = 'measured' \
          ORDER BY joint_score_5p DESC LIMIT ?"
     );
-    let pareto_rows = sqlx::query(&pareto_sql).fetch_all(&pool).await?;
+    let pareto_rows = sqlx::query(&pareto_sql).fetch_all(pool).await?;
     let measured_rows = sqlx::query(&measured_sql)
         .bind(MAX_UI_SUMMARY_RECORDS as i64)
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await?;
 
     let mut seen = HashSet::new();
@@ -250,7 +233,7 @@ pub async fn load_rules_payload(
             "SELECT {SUMMARY_SELECT_COLS} FROM configs WHERE source != 'measured' \
              ORDER BY joint_score_5p DESC LIMIT ?"
         );
-        let surr_rows = sqlx::query(&surr_sql).bind(rem).fetch_all(&pool).await?;
+        let surr_rows = sqlx::query(&surr_sql).bind(rem).fetch_all(pool).await?;
         for row in &surr_rows {
             if let Some(mut rec) = parse_summary_record(row)
                 && seen.insert(rec.key.clone())
@@ -298,13 +281,13 @@ pub async fn load_rules_payload(
 
     let mut initial_details = Map::new();
     if let Some(ref dk) = default_key {
-        let dets =
-            load_config_details_inner(&pool, &db_path, std::slice::from_ref(dk), cqr_model).await?;
+        let dets = load_config_details_inner(&reader, &db_path, std::slice::from_ref(dk), cqr_model)
+            .await?;
         for (k, v) in dets {
             initial_details.insert(k, serde_json::to_value(v)?);
         }
     }
-    pool.close().await;
+    reader.close().await;
 
     Ok(json!({
         "ready": true,
@@ -338,11 +321,12 @@ fn empty_rules_payload() -> Value {
 }
 
 async fn load_config_details_inner(
-    pool: &SqlitePool,
+    reader: &SweepSqliteReader,
     db_path: &Path,
     keys: &[String],
     cqr_model: Option<&BggCqrModelV3>,
 ) -> LabdResult<HashMap<String, JointConfigDetailRecord>> {
+    let pool = reader.pool();
     let mut out = HashMap::new();
     let unique: Vec<String> = keys
         .iter()
@@ -376,7 +360,7 @@ async fn load_config_details_inner(
 
     let missing: Vec<&String> = unique.iter().filter(|k| !out.contains_key(*k)).collect();
     if !missing.is_empty() {
-        match OnDemandSurrogateEngine::load_from_sqlite(db_path).await {
+        match OnDemandSurrogateEngine::load_from_reader(reader).await {
             Ok(engine) => {
                 for k in missing {
                     if let Some((_, det)) =
@@ -411,9 +395,9 @@ pub async fn load_config_details(
     if stat_sqlite_with_wal(&db_path).is_none() {
         return Ok(json!({}));
     }
-    let pool = open_read_only_pool(&db_path).await?;
-    let map = load_config_details_inner(&pool, &db_path, keys, cqr_model).await?;
-    pool.close().await;
+    let reader = open_sweep_reader(&db_path).await?;
+    let map = load_config_details_inner(&reader, &db_path, keys, cqr_model).await?;
+    reader.close().await;
     Ok(serde_json::to_value(map)?)
 }
 
@@ -440,8 +424,9 @@ pub async fn load_tuner_neighborhood(
         return Ok(json!({ "records": [], "details": {}, "synthesizedKeys": [] }));
     }
 
-    let pool = open_read_only_pool(&db_path).await?;
-    let meta = read_meta_map(&pool).await?;
+    let reader = open_sweep_reader(&db_path).await?;
+    let pool = reader.pool();
+    let meta = read_sweep_meta(&reader).await?;
     let active_sweep = meta
         .get("activeSweepConfigJson")
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
@@ -469,8 +454,8 @@ pub async fn load_tuner_neighborhood(
     for k in &wanted {
         q = q.bind(k);
     }
-    let rows = q.fetch_all(&pool).await?;
-    let mut curves_map = query_target_curves(&pool, &clean_focus).await?;
+    let rows = q.fetch_all(pool).await?;
+    let mut curves_map = query_target_curves(pool, &clean_focus).await?;
 
     let mut records = Vec::new();
     let mut details: HashMap<String, JointConfigDetailRecord> = HashMap::new();
@@ -497,7 +482,7 @@ pub async fn load_tuner_neighborhood(
     let missing: Vec<&String> = wanted.iter().filter(|k| !found.contains(*k)).collect();
     let mut synthesized_keys = Vec::new();
     if !missing.is_empty() {
-        match OnDemandSurrogateEngine::load_from_sqlite(&db_path).await {
+        match OnDemandSurrogateEngine::load_from_reader(&reader).await {
             Ok(engine) => {
                 for k in missing {
                     if let Some((rec, det)) =
@@ -521,7 +506,7 @@ pub async fn load_tuner_neighborhood(
             }
         }
     }
-    pool.close().await;
+    reader.close().await;
 
     Ok(json!({
         "records": records,

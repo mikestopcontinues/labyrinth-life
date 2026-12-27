@@ -4,16 +4,14 @@
 use crate::config::{
     LabdConfig, mtime_to_ms_iso, read_json_with_stat, safe_resolve, stat_sqlite_with_wal,
 };
-use crate::error::LabdResult;
+use crate::error::{LabdError, LabdResult};
 use crate::solo_overlay::{
     extract_common_solo_chips, load_solo_audience_overlay, solo_calibration_candidate_paths,
 };
 use serde_json::{Map, Value, json};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
 
@@ -123,15 +121,9 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
 }
 
 async fn open_ro(db_path: &Path) -> LabdResult<SqlitePool> {
-    let opts = SqliteConnectOptions::new()
-        .filename(db_path)
-        .read_only(true)
-        .busy_timeout(Duration::from_millis(5000))
-        .pragma("query_only", "ON");
-    Ok(SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(opts)
-        .await?)
+    lablife_lab::open_sqlite_read_only(db_path, 2)
+        .await
+        .map_err(LabdError::Internal)
 }
 
 struct BestArchRow {

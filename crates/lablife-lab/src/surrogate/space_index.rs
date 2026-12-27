@@ -351,7 +351,7 @@ impl CartesianSpace {
             targets_by_p[p] = def.clamp(self.target_range.min, self.target_range.max);
         }
         let norm = c.normalized();
-        let axes = norm.into_canonical_ruleset_axes();
+        let axes = norm.into_key_ruleset_axes();
 
         let v_slug = if c.hv.void_rule == "optional-swap" {
             "os"
