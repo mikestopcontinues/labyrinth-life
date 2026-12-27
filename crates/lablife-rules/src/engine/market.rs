@@ -14,26 +14,31 @@ pub(super) fn init_market_cards(draw_pile: &mut Vec<CardId>, ruleset: &RulesetCo
     draw_pile.drain(0..take_n).collect()
 }
 
-pub(super) fn refill_market_if_available(state: &mut GameState) {
+#[must_use]
+pub(super) fn refill_market_if_available(state: &mut GameState) -> bool {
     let want = state.ruleset.market_mode.size();
     if want == 0 || state.sudden_death {
-        return;
+        return false;
     }
     while state.market_cards.len() < want {
-        reshuffle_discard_if_needed(state);
+        if reshuffle_discard_if_needed(state) {
+            return true;
+        }
         if state.draw_pile.is_empty() {
             break;
         }
         state.market_cards.push(state.draw_pile.remove(0));
     }
+    false
 }
 
 /// Zero-Click Market Conveyor + end-of-turn market refill:
 /// If 3 consecutive blind draws (or 2 in 2P, i.e. 1 full round) pass with 0 market picks,
 /// automatically discard the oldest market slot (`index 0`) before refilling.
-pub(super) fn conveyor_and_refill_market(state: &mut GameState) {
+#[must_use]
+pub(super) fn conveyor_and_refill_market(state: &mut GameState) -> bool {
     if state.ruleset.market_mode == MarketMode::BlindDeck || state.sudden_death {
-        return;
+        return false;
     }
     let flush_thresh = (state.players.len() as u8).clamp(2, 3);
     if state.market_blind_streak >= flush_thresh && !state.market_cards.is_empty() {
@@ -42,7 +47,7 @@ pub(super) fn conveyor_and_refill_market(state: &mut GameState) {
         state.market_blind_streak = 0;
         state.telemetry.market_conveyor_flushes += 1;
     }
-    refill_market_if_available(state);
+    refill_market_if_available(state)
 }
 
 #[inline]
@@ -67,11 +72,14 @@ pub(super) fn enter_draft_market_or_draw(state: &mut GameState, resume: Exhausti
         resume,
         ExhaustionResume::EndTurn
             | ExhaustionResume::AfterPlayMove
+            | ExhaustionResume::GreedFirstDraw { .. }
             | ExhaustionResume::GreedBonus { .. }
     );
     if state.ruleset.market_mode != MarketMode::BlindDeck && !state.sudden_death && eligible_resume
     {
-        refill_market_if_available(state);
+        if refill_market_if_available(state) {
+            return;
+        }
         if !state.market_cards.is_empty() {
             state.phase = GamePhase::DraftMarket { resume };
             return;
@@ -108,7 +116,9 @@ pub(super) fn apply_draft_market_action(
         state.players[a_idx].hand.push(cid);
         state.telemetry.market_drafts += 1;
         state.market_blind_streak = 0;
-        refill_market_if_available(state);
+        if refill_market_if_available(state) {
+            return Ok(());
+        }
         finish_or_trim_hand(state, resume);
         Ok(())
     } else {
@@ -119,12 +129,16 @@ pub(super) fn apply_draft_market_action(
         }
         state.market_blind_streak = state.market_blind_streak.saturating_add(1);
         state.telemetry.market_blind_draws += 1;
-        reshuffle_discard_if_needed(state);
+        if reshuffle_discard_if_needed(state) {
+            return Ok(());
+        }
         if !state.draw_pile.is_empty() {
             let drawn = state.draw_pile.remove(0);
             let a_idx = state.active_player_index as usize;
             state.players[a_idx].hand.push(drawn);
-            conveyor_and_refill_market(state);
+            if conveyor_and_refill_market(state) {
+                return Ok(());
+            }
             finish_or_trim_hand(state, resume);
             return Ok(());
         }

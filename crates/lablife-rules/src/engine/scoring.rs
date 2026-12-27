@@ -28,43 +28,48 @@ pub(super) fn can_invoke_armageddon(state: &GameState) -> bool {
     !get_uninhabited_coords(state).is_empty() || !state.discard_pile.is_empty()
 }
 
-pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) {
+#[must_use]
+pub(super) fn reshuffle_discard_if_needed(state: &mut GameState) -> bool {
     let allows = matches!(
         state.ruleset.deck_exhaustion_mode,
         DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
     );
-    if state.sudden_death || !allows || !state.draw_pile.is_empty() || state.discard_pile.is_empty() {
-        return;
+    if state.sudden_death || !allows || !state.draw_pile.is_empty() || state.discard_pile.is_empty()
+    {
+        return false;
     }
     let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
     state.rng_state = next_rng;
     state.draw_pile = shuffled;
     state.discard_pile.clear();
     state.telemetry.reshuffles += 1;
+    check_overdrive_victory(state)
 }
 
-pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) {
+#[must_use]
+pub(super) fn ensure_draw_pile_for_luck(state: &mut GameState) -> bool {
     let needed = match state.ruleset.luck_mode {
-        LuckMode::DiscardAndDraw | LuckMode::Sanctuary => return,
+        LuckMode::DiscardAndDraw | LuckMode::Sanctuary => return false,
         LuckMode::TopDeckPower => 1,
         LuckMode::Draw2Keep3 => 2,
         LuckMode::Draw3Keep3 => 3,
     };
     if state.sudden_death || state.draw_pile.len() >= needed || state.discard_pile.is_empty() {
-        return;
+        return false;
     }
     let allows = matches!(
         state.ruleset.deck_exhaustion_mode,
         DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
     );
     if !allows {
-        return;
+        return false;
     }
     let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
     state.rng_state = next_rng;
     state.draw_pile.extend(shuffled);
     state.discard_pile.clear();
     state.telemetry.reshuffles += 1;
+    check_overdrive_victory(state)
 }
 
 pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext, is_void: bool) {
@@ -410,6 +415,7 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
         }
         ExhaustionResume::EndTurn
         | ExhaustionResume::AfterPlayMove
+        | ExhaustionResume::GreedFirstDraw { .. }
         | ExhaustionResume::GreedBonus { .. }
         | ExhaustionResume::LuckDraw { .. }
         | ExhaustionResume::PhilosophyDraw { .. } => draw_card_for_active_or_exhaust(state, resume),
@@ -419,8 +425,10 @@ pub(super) fn resume_after_exhaustion(state: &mut GameState, resume: ExhaustionR
 pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: ExhaustionResume) {
     // Wave-A Side Hustles: if the single configured side-hustle power stashed the card's other
     // power, offer it now (with `is_greed_bonus: true` so it never double-draws!) if it is live!
-    if !matches!(resume, ExhaustionResume::GreedBonus { .. })
-        && state.deferred_greed_depth.is_none()
+    if !matches!(
+        resume,
+        ExhaustionResume::GreedFirstDraw { .. } | ExhaustionResume::GreedBonus { .. }
+    ) && state.deferred_greed_depth.is_none()
         && let Some((cid, other_power, first_bit)) = state.side_hustle_followup.take()
         && !state.ruleset.is_power_disabled(other_power)
     {
@@ -463,6 +471,12 @@ pub(super) fn complete_post_draw_resume(state: &mut GameState, resume: Exhaustio
                 start_move_for_active(state, AfterMove::EndTurn);
             }
         }
+        ExhaustionResume::GreedFirstDraw { greed_depth } => {
+            super::market::enter_draft_market_or_draw(
+                state,
+                ExhaustionResume::GreedBonus { greed_depth },
+            );
+        }
         ExhaustionResume::GreedBonus { greed_depth } => enter_greed_play(state, greed_depth),
         ExhaustionResume::EndTurn
         | ExhaustionResume::VoidGoal { .. }
@@ -480,7 +494,7 @@ pub(super) fn finish_or_trim_hand(state: &mut GameState, resume: ExhaustionResum
     if enforce_cap {
         state.pending_hand_trim = false;
         let active_idx = state.active_player_index as usize;
-        let max_hand = 3u8;
+        let max_hand = state.max_hand_size();
         if state.players[active_idx].hand.len() > max_hand as usize {
             state.phase = GamePhase::TrimHand { max_hand, resume };
             return;
@@ -490,7 +504,9 @@ pub(super) fn finish_or_trim_hand(state: &mut GameState, resume: ExhaustionResum
 }
 
 pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: ExhaustionResume) {
-    reshuffle_discard_if_needed(state);
+    if reshuffle_discard_if_needed(state) {
+        return;
+    }
 
     if state.draw_pile.is_empty() {
         let mode = state.ruleset.deck_exhaustion_mode;
@@ -504,6 +520,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
             match resume {
                 ExhaustionResume::EndTurn
                 | ExhaustionResume::AfterPlayMove
+                | ExhaustionResume::GreedFirstDraw { .. }
                 | ExhaustionResume::GreedBonus { .. } => finish_or_trim_hand(state, resume),
                 ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
                     finish_after_power(state, is_greed_bonus);
@@ -549,6 +566,7 @@ pub(super) fn draw_card_for_active_or_exhaust(state: &mut GameState, resume: Exh
     match resume {
         ExhaustionResume::EndTurn
         | ExhaustionResume::AfterPlayMove
+        | ExhaustionResume::GreedFirstDraw { .. }
         | ExhaustionResume::GreedBonus { .. } => finish_or_trim_hand(state, resume),
         ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
             finish_after_power(state, is_greed_bonus);
@@ -593,7 +611,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
         AfterMove::PlayCard => {
             state.turn_moved = true;
             if state.turn_played_card {
-                advance_turn(state);
+                finish_or_trim_hand(state, ExhaustionResume::EndTurn);
                 return;
             }
             let active_idx = state.active_player_index as usize;
@@ -631,10 +649,36 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
         AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
         AfterMove::EndTurn => {
             state.turn_moved = true;
-            advance_turn(state);
+            finish_or_trim_hand(state, ExhaustionResume::EndTurn);
         }
         AfterMove::ChapterPivotEndTurn => finish_advance_turn(state),
     }
+}
+
+pub(super) fn check_overdrive_victory(state: &mut GameState) -> bool {
+    if state.ruleset.overdrive_mode != crate::types::OverdriveMode::LowerTargetByTwo
+        || !state.is_overdrive_active()
+        || matches!(state.phase, GamePhase::GameOver { .. })
+    {
+        return false;
+    }
+    let target = state.effective_target_points();
+    let active = state.active_player_index;
+    let mut best: Option<(i16, bool, PlayerId)> = None;
+    for p in &state.players {
+        let score = super::twin::effective_team_score(state, p.id);
+        if score < target || (p.id != active && !state.ruleset.command_can_win_on_other_turn) {
+            continue;
+        }
+        let cand = (score, p.id == active, p.id);
+        let better = best.is_none_or(|(bs, ba, bid)| {
+            cand.0 > bs || (cand.0 == bs && ((cand.1 && !ba) || (cand.1 == ba && cand.2 < bid)))
+        });
+        if better {
+            best = Some(cand);
+        }
+    }
+    best.is_some_and(|(_, _, winner)| check_victory_after_score(state, winner))
 }
 
 pub(super) fn check_victory_after_score(state: &mut GameState, player_id: PlayerId) -> bool {

@@ -50,7 +50,7 @@ impl FastLinear {
             s = s
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
-            let u = (((s >> 33) as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+            let u = (((s >> 32) as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
             w_t.push(u * scale);
         }
         Self {
@@ -109,6 +109,12 @@ impl FastLinear {
             .ok_or(NnError::Overflow("FastLinear weight matrix"))?;
         let w_t = cursor.read_f16_vec(len)?;
         let b = cursor.read_f32_vec(out_dim)?;
+        if !w_t.iter().all(|v| v.is_finite()) {
+            return Err(NnError::NonFiniteValue("FastLinear.w_t"));
+        }
+        if !b.iter().all(|v| v.is_finite()) {
+            return Err(NnError::NonFiniteValue("FastLinear.b"));
+        }
         Ok(Self {
             in_dim,
             out_dim,
@@ -193,6 +199,12 @@ impl FastLayerNorm {
         }
         let gamma = cursor.read_f32_vec(dim)?;
         let beta = cursor.read_f32_vec(dim)?;
+        if !gamma.iter().all(|v| v.is_finite()) {
+            return Err(NnError::NonFiniteValue("FastLayerNorm.gamma"));
+        }
+        if !beta.iter().all(|v| v.is_finite()) {
+            return Err(NnError::NonFiniteValue("FastLayerNorm.beta"));
+        }
         Ok(Self { gamma, beta, eps })
     }
 

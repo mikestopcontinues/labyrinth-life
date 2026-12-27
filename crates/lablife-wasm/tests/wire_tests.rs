@@ -1,6 +1,17 @@
-use lablife_rules::types::{GameOverReason, GamePhase, OverdriveMode, RulesetConfig};
+use lablife_core::{
+    DeckGenerationConfig, GameReplay, Portal, RULESET_SCHEMA_VERSION, default_canonical_deck,
+};
+use lablife_rules::engine::get_legal_actions;
+use lablife_rules::types::{
+    Facing, GameAction, GameOverReason, GamePhase, OverdriveMode, RulesetConfig, TwoPlayerMode,
+};
+use lablife_rules::GameSession;
 use lablife_wasm::wire::{
-    WireCardDef, WireGameState, WireRulesetConfig, core_state_to_wire, wire_state_to_core,
+    WireCardDef, WireGameAction, WireGameState, WireRulesetConfig, WireTilePos, core_state_to_wire,
+    wire_state_to_core,
+};
+use lablife_wasm::{
+    choose_ai_action_checked, create_session_from_request_json, wire_replay_to_canonical_json,
 };
 use std::collections::BTreeMap;
 
@@ -109,4 +120,235 @@ fn wire_round_trip_preserves_game_over_reason_kind() {
             }
         );
     }
+}
+
+#[test]
+fn wire_validation_rejects_bad_ids_rotations_edges_and_player_indices() {
+    let base = sample_wire_state(OverdriveMode::None, 0);
+
+    // 1. active_player_index out of bounds
+    let mut bad_active = base.clone();
+    bad_active.active_player_index = 9;
+    assert!(wire_state_to_core(&bad_active).is_err());
+
+    // 2. card_id == 0 or > cards.len() in draw_pile / hand
+    let mut bad_zero = base.clone();
+    bad_zero.draw_pile.push(0);
+    assert!(wire_state_to_core(&bad_zero).is_err());
+
+    let mut bad_oob = base.clone();
+    bad_oob.players[0].hand.push(999);
+    assert!(wire_state_to_core(&bad_oob).is_err());
+
+    // 3. Invalid world_edge >= 6 in WireTilePos and WireGameAction
+    let bad_pos = WireTilePos {
+        card_key: "0,0".to_owned(),
+        world_edge: 6,
+        portal: Portal::Outer,
+    };
+    assert!(bad_pos.to_core().is_err());
+
+    let bad_setup_exp = WireGameAction::SetupExplorer {
+        pos: bad_pos,
+        facing: Facing::In,
+    };
+    assert!(bad_setup_exp.to_core().is_err());
+
+    // 4. Invalid rotation >= 6 in WireGameAction::to_core
+    let bad_logic = WireGameAction::PowerLogic {
+        card_key: "0,0".to_owned(),
+        rotation: 6,
+    };
+    assert!(bad_logic.to_core().is_err());
+
+    let bad_brawn = WireGameAction::PowerBrawn {
+        from_key: "0,0".to_owned(),
+        to_coord: lablife_rules::types::HexCoord::new(1, 0),
+        rotation: 7,
+    };
+    assert!(bad_brawn.to_core().is_err());
+
+    let bad_play = WireGameAction::PlayCard {
+        card_id: 0,
+        coord: lablife_rules::types::HexCoord::ORIGIN,
+        rotation: 0,
+    };
+    assert!(bad_play.to_core().is_err());
+}
+
+#[test]
+fn choose_ai_action_checked_returns_err_on_game_over_and_empty_legal_actions() {
+    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let mut core = wire_state_to_core(&ws).expect("to_core");
+    core.phase = GamePhase::GameOver {
+        winner_ids: vec![0],
+        reason: GameOverReason::TargetReached,
+    };
+    let mut rng = 7u32;
+    assert!(choose_ai_action_checked(&core, "hard", &mut rng, 0, "default").is_err());
+    assert!(choose_ai_action_checked(&core, "alphazero-standard", &mut rng, 4, "default").is_err());
+
+    // Synthetic non-terminal deadlock (SetupGoal with empty hand -> 0 legal actions) must also Err cleanly.
+    let mut deadlocked = wire_state_to_core(&ws).expect("to_core");
+    deadlocked.players[0].hand.clear();
+    assert_eq!(get_legal_actions(&deadlocked, 1), [] as [GameAction; 0]);
+    assert!(choose_ai_action_checked(&deadlocked, "medium", &mut rng, 0, "default").is_err());
+}
+
+#[test]
+fn session_creation_forwards_deck_config_matching_canonical_deck() {
+    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let req_json = serde_json::json!({
+        "seed": "deck-cfg-parity",
+        "players": [
+            { "name": "Alice", "control": "human", "color": "#e05347" },
+            { "name": "Bob", "control": "human", "color": "#0f9aa8" }
+        ],
+        "targetPoints": 10,
+        "ruleset": ws.ruleset,
+        "deckConfig": {
+            "maxDelta": 5.0,
+            "maxTries": 1,
+            "spanValue": 2.5,
+            "exitValue": 0.5
+        }
+    })
+    .to_string();
+
+    let session = create_session_from_request_json(&req_json).expect("create session");
+    let custom_cfg = DeckGenerationConfig {
+        max_delta: 5.0,
+        max_tries: 1,
+        span_value: 2.5,
+        exit_value: 0.5,
+    };
+    let (expected_cards, _) =
+        default_canonical_deck("deck-cfg-parity", custom_cfg).expect("expected deck");
+    assert_eq!(session.state().cards.as_ref(), expected_cards.as_ref());
+}
+
+#[test]
+fn target_reached_wire_message_uses_effective_team_score_and_target() {
+    // 1. Overdrive LowerTargetByTwo: target 10 -> effective target 8.
+    let ws = sample_wire_state(OverdriveMode::LowerTargetByTwo, 1);
+    let mut core = wire_state_to_core(&ws).expect("to_core");
+    core.players[0].score = 8;
+    core.phase = GamePhase::GameOver {
+        winner_ids: vec![0],
+        reason: GameOverReason::TargetReached,
+    };
+    let player_meta = vec![
+        ("Alice".to_owned(), "human".to_owned(), "#e05347".to_owned()),
+        ("Bob".to_owned(), "human".to_owned(), "#0f9aa8".to_owned()),
+    ];
+    let out = core_state_to_wire(
+        &core,
+        ws.seed.clone(),
+        ws.ruleset.clone(),
+        &player_meta,
+        ws.cards_by_id.clone(),
+        Vec::new(),
+    );
+    let lablife_wasm::wire::WireGamePhase::GameOver { reason, .. } = out.phase else {
+        panic!("expected GameOver phase");
+    };
+    assert!(
+        reason.contains("8 points (target 8)"),
+        "expected effective target 8 in GameOver message, got: {reason}"
+    );
+
+    // 2. TwinExplorersSum: seats 0 & 2 combine (5 + 6 = 11) against target 10.
+    let mut twin_rs = RulesetConfig::canonical();
+    twin_rs.two_player_mode = TwoPlayerMode::TwinExplorersSum;
+    let mut twin_core =
+        lablife_rules::engine::create_game("twin-msg", 2, 10, twin_rs, None).expect("twin game");
+    twin_core.players[0].score = 5;
+    twin_core.players[2].score = 6;
+    twin_core.phase = GamePhase::GameOver {
+        winner_ids: vec![0, 2],
+        reason: GameOverReason::TargetReached,
+    };
+    let mut twin_wire_rs = ws.ruleset;
+    twin_wire_rs.two_player_mode = TwoPlayerMode::TwinExplorersSum;
+    let twin_out = core_state_to_wire(
+        &twin_core,
+        "twin-msg".to_owned(),
+        twin_wire_rs,
+        &player_meta,
+        ws.cards_by_id,
+        Vec::new(),
+    );
+    let lablife_wasm::wire::WireGamePhase::GameOver { reason, .. } = twin_out.phase else {
+        panic!("expected GameOver phase");
+    };
+    assert!(
+        reason.contains("11 points (target 10)"),
+        "expected combined team score 11 in GameOver message, got: {reason}"
+    );
+}
+
+#[test]
+fn wire_replay_to_canonical_json_round_trips_into_game_session() {
+    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let mut session = GameSession::new(
+        "playtest-replay-seed",
+        vec!["Player 1".to_owned(), "Player 2".to_owned()],
+        10,
+        ws.ruleset.to_core(),
+        None,
+        std::collections::HashMap::new(),
+    )
+    .expect("create session");
+
+    let mut wire_actions = Vec::new();
+    for _ in 0..16 {
+        if session.is_game_over() {
+            break;
+        }
+        let act = session.legal_actions(16)[0];
+        session.apply(act).expect("apply action");
+        wire_actions.push(WireGameAction::from_core(act));
+    }
+
+    let wire_replay_json = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "playtest-replay-seed",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": ws.ruleset,
+        "actions": wire_actions,
+    })
+    .to_string();
+
+    let canonical_json =
+        wire_replay_to_canonical_json(&wire_replay_json).expect("canonicalize wire replay");
+    let canonical: GameReplay<GameAction> =
+        serde_json::from_str(&canonical_json).expect("parse canonical GameReplay");
+    let replayed = GameSession::replay_from(&canonical, None, None).expect("replay canonical");
+    assert_eq!(replayed.state().turn, session.state().turn);
+    assert_eq!(replayed.state().phase, session.state().phase);
+    assert_eq!(replayed.state().board, session.state().board);
+
+    // Reject invalid schema version or invalid action rotation cleanly.
+    let bad_ver = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION + 1,
+        "seed": "playtest-replay-seed",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": ws.ruleset,
+        "actions": [],
+    })
+    .to_string();
+    assert!(wire_replay_to_canonical_json(&bad_ver).is_err());
+
+    let bad_act = serde_json::json!({
+        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
+        "seed": "playtest-replay-seed",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": ws.ruleset,
+        "actions": [{ "type": "power-logic", "cardKey": "0,0", "rotation": 6 }],
+    })
+    .to_string();
+    assert!(wire_replay_to_canonical_json(&bad_act).is_err());
 }

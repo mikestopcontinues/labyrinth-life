@@ -131,6 +131,32 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetConfig> {
             (greed_reinv, chapters_mode, side_hustle, last_lap, mid_stride),
             (market_mode, creativity_mode, faith_mode, two_player_mode),
         )| {
+            let (kh, dev) = if luck == LuckMode::Sanctuary {
+                (
+                    if kh == KnowHowMode::Sanctuary {
+                        KnowHowMode::RemoveOnly
+                    } else {
+                        kh
+                    },
+                    DevianceMode::SwapCards,
+                )
+            } else {
+                (kh, dev)
+            };
+            let goal_swap = if market_mode != MarketMode::BlindDeck
+                && goal_swap == GoalSwapMode::Crossroads3
+            {
+                GoalSwapMode::Draw2Pick1
+            } else {
+                goal_swap
+            };
+            let creativity_mode = if market_mode == MarketMode::BlindDeck
+                && creativity_mode == CreativityMode::BoardOrMarket
+            {
+                CreativityMode::BoardOnly
+            } else {
+                creativity_mode
+            };
             RulesetConfig {
                 turn_order_mode: turn_order,
                 match_points: 3,

@@ -168,6 +168,25 @@ fn axis_assignment_semantic_key_is_order_independent_and_roundtrips() {
     parsed.apply_to_config(&mut cfg).expect("apply axes");
     assert!(cfg.infinite_playmat);
     assert_eq!(cfg.chapters_mode, lablife_core::ChaptersMode::Midlife50);
+
+    // Regression: AxisId::Luck => "sanctuary" must clear competing Sanctuary slots.
+    for (dev, kh) in [
+        (DevianceMode::Sanctuary, KnowHowMode::RemoveOnly),
+        (DevianceMode::SwapCards, KnowHowMode::Sanctuary),
+    ] {
+        let mut cfg = RulesetConfig::canonical();
+        cfg.deviance_mode = dev;
+        cfg.know_how_mode = kh;
+        lablife_core::apply_axis_value(&mut cfg, AxisId::Luck, "sanctuary")
+            .expect("apply luck=sanctuary");
+        assert_eq!(cfg.luck_mode, LuckMode::Sanctuary);
+        assert_eq!(cfg.deviance_mode, DevianceMode::SwapCards);
+        assert_eq!(cfg.know_how_mode, KnowHowMode::RemoveOnly);
+        assert!(
+            RulesetSpec::try_from_config(&cfg).is_ok(),
+            "luck=sanctuary must always yield a valid single-Sanctuary RulesetSpec"
+        );
+    }
 }
 
 #[test]

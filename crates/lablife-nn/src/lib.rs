@@ -186,4 +186,65 @@ mod tests {
         cache.insert(3, 0.5);
         assert_eq!(cache.len(), 1);
     }
+
+    #[test]
+    fn xavier_deterministic_is_symmetric_and_loaders_reject_non_finite_values() {
+        let lin = FastLinear::xavier_deterministic(64, 64, 12345);
+        let scale = (2.0 / 128.0_f32).sqrt();
+        let pos = lin.w_t.iter().filter(|&&w| w > 0.0).count();
+        let neg = lin.w_t.iter().filter(|&&w| w < 0.0).count();
+        assert!(pos > 1500 && neg > 1500, "expected symmetric weights, got pos={pos}, neg={neg}");
+        assert!(lin.w_t.iter().all(|&w| w.is_finite() && w.abs() <= scale + 1e-6));
+
+        // FastLinear::read_bytes_f16 rejects NaN/Inf in w_t and b
+        let mut bad_w = FastLinear::zeros(2, 2);
+        bad_w.w_t[0] = f32::NAN;
+        let mut buf = Vec::new();
+        bad_w.write_bytes_f16(&mut buf);
+        assert!(matches!(
+            FastLinear::read_bytes_f16(&mut BinaryCursor::new(&buf)),
+            Err(NnError::NonFiniteValue("FastLinear.w_t"))
+        ));
+
+        let mut bad_b = FastLinear::zeros(2, 2);
+        bad_b.b[1] = f32::INFINITY;
+        buf.clear();
+        bad_b.write_bytes_f16(&mut buf);
+        assert!(matches!(
+            FastLinear::read_bytes_f16(&mut BinaryCursor::new(&buf)),
+            Err(NnError::NonFiniteValue("FastLinear.b"))
+        ));
+
+        // FastLayerNorm::read_bytes rejects NaN/Inf in gamma and beta
+        let mut bad_g = FastLayerNorm::identity(2);
+        bad_g.gamma[0] = f32::NEG_INFINITY;
+        buf.clear();
+        bad_g.write_bytes(&mut buf);
+        assert!(matches!(
+            FastLayerNorm::read_bytes(&mut BinaryCursor::new(&buf)),
+            Err(NnError::NonFiniteValue("FastLayerNorm.gamma"))
+        ));
+
+        let mut bad_beta = FastLayerNorm::identity(2);
+        bad_beta.beta[1] = f32::NAN;
+        buf.clear();
+        bad_beta.write_bytes(&mut buf);
+        assert!(matches!(
+            FastLayerNorm::read_bytes(&mut BinaryCursor::new(&buf)),
+            Err(NnError::NonFiniteValue("FastLayerNorm.beta"))
+        ));
+
+        // softmax_in_place falls back cleanly on all non-finite combinations
+        for mut logits in [
+            vec![f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+            vec![f32::NAN, f32::NAN],
+            vec![f32::INFINITY, 1.0, 2.0],
+            vec![1.0, f32::NAN, f32::NEG_INFINITY],
+        ] {
+            softmax_in_place(&mut logits);
+            assert!(logits.iter().all(|v| v.is_finite() && *v >= 0.0));
+            let sum: f32 = logits.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5, "softmax sum drifted: {sum} for {logits:?}");
+        }
+    }
 }

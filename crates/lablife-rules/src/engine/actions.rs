@@ -153,6 +153,10 @@ pub(super) fn validate_single_placement(
         }
     }
 
+    if state.board.contains_key(&coord) && super::is_coord_perimeter_shielded(state, coord) {
+        return None;
+    }
+
     // Fast path 2: full bounded Playmat skyscraper (all hexes within radius R are occupied ->
     // 0 empty hexes exist, so no empty-frontier scan is needed!)
     if !is_setup && scope == BoardModifyScope::AnyBoard
@@ -263,6 +267,9 @@ impl PlacementFrontier {
             inhabited.as_slice(),
             effective_radius,
         );
+        if is_skyscraper {
+            coords.retain(|&c| !super::is_coord_perimeter_shielded(state, c));
+        }
         sort_coords_by_explorer_proximity(state, &mut coords);
         let playmat_spec = state.ruleset.effective_playmat_spec();
         let neighbor_masks: Vec<u8> = if state.board.is_empty() {
@@ -380,6 +387,7 @@ fn get_legal_placements_for_card_with_frontier(
             .copied()
             .filter(|&c| {
                 !frontier.inhabited.contains(c)
+                    && !super::is_coord_perimeter_shielded(state, c)
                     && is_coord_in_scope_slice(state, c, frontier.scope, frontier.inhabited.as_slice())
             })
             .collect();
@@ -401,7 +409,9 @@ fn get_legal_placements_for_card_with_frontier(
             .board
             .keys()
             .copied()
-            .filter(|&c| !frontier.inhabited.contains(c))
+            .filter(|&c| {
+                !frontier.inhabited.contains(c) && !super::is_coord_perimeter_shielded(state, c)
+            })
             .collect();
         let stacked = evaluate_coords(&stackable, true);
         if !stacked.is_empty() {
@@ -752,6 +762,9 @@ pub(super) fn get_legal_power_actions(
                 };
                 let (mut coords, is_sky) =
                     get_candidate_placement_coords(&without, &inhabited, effective_radius);
+                if is_sky {
+                    coords.retain(|&c| !super::is_coord_perimeter_shielded(state, c));
+                }
                 sort_coords_by_explorer_proximity(state, &mut coords);
                 let local_mask = card_outer_portal_mask(&state.cards, removed_id);
                 for to in coords {

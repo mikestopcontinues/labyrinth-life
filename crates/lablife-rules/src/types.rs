@@ -309,6 +309,7 @@ pub struct PendingPowerContext {
 pub enum ExhaustionResume {
     EndTurn,
     AfterPlayMove,
+    GreedFirstDraw { greed_depth: u8 },
     GreedBonus { greed_depth: u8 },
     VoidGoal { player_id: PlayerId, mv: ActiveMoveContext },
     LuckDraw { remaining: u8, is_greed_bonus: bool },
@@ -507,6 +508,11 @@ impl GameState {
     #[inline]
     pub fn card(&self, id: CardId) -> &CardDef {
         &self.cards[(id as usize) - 1]
+    }
+
+    #[inline]
+    pub fn max_hand_size(&self) -> u8 {
+        self.ruleset.initial_hand_size.saturating_sub(2).max(3)
     }
 
     #[inline]

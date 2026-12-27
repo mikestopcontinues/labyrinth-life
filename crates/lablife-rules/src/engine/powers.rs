@@ -277,6 +277,9 @@ fn apply_power_action_inner(
             let GameAction::PowerLogic { coord, rotation } = action else {
                 return Err(EngineError::InvalidAction("expected PowerLogic"));
             };
+            if rotation >= 6 {
+                return Err(EngineError::InvalidAction("invalid rotation"));
+            }
             let inhabited = get_inhabited_coords(state);
             let Some(placed) = state.board.get(&coord) else {
                 return Err(EngineError::IllegalTarget("missing logic card"));
@@ -310,6 +313,9 @@ fn apply_power_action_inner(
             let GameAction::PowerBrawn { from, to, rotation } = action else {
                 return Err(EngineError::InvalidAction("expected PowerBrawn"));
             };
+            if rotation >= 6 {
+                return Err(EngineError::InvalidAction("invalid rotation"));
+            }
             let inhabited = get_inhabited_coords(state);
             if !state.board.contains_key(&from)
                 || inhabited.contains(&from)
@@ -325,7 +331,7 @@ fn apply_power_action_inner(
             };
             let (coords, is_sky) =
                 get_candidate_placement_coords(&without, &inhabited, effective_radius);
-            if !coords.contains(&to) {
+            if !coords.contains(&to) || (is_sky && is_coord_perimeter_shielded(state, to)) {
                 return Err(EngineError::IllegalPlacement("invalid brawn destination"));
             }
             let mut nb = without.clone();
@@ -372,6 +378,9 @@ fn apply_power_action_inner(
             else {
                 return Err(EngineError::InvalidAction("expected PowerDeviance"));
             };
+            if rotation_a >= 6 || rotation_b >= 6 {
+                return Err(EngineError::InvalidAction("invalid rotation"));
+            }
             let inhabited = get_inhabited_coords(state);
             let scope = state.ruleset.board_modify_scope;
             if coord_a == coord_b
@@ -436,6 +445,9 @@ fn apply_power_action_inner(
             else {
                 return Err(EngineError::InvalidAction("expected PowerCreativity"));
             };
+            if rotation >= 6 {
+                return Err(EngineError::InvalidAction("invalid rotation"));
+            }
             let inhabited = get_inhabited_coords(state);
             if !state.board.contains_key(&target)
                 || inhabited.contains(&target)
@@ -552,7 +564,9 @@ fn apply_power_action_inner(
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
-                ensure_draw_pile_for_luck(state);
+                if ensure_draw_pile_for_luck(state) {
+                    return Ok(());
+                }
                 let draw_cnt = if state.ruleset.luck_mode == LuckMode::Draw2Keep3 { 2 } else { 3 };
                 let n_draw = draw_cnt.min(state.draw_pile.len());
                 if n_draw == 0 {
@@ -569,7 +583,9 @@ fn apply_power_action_inner(
                 if !matches!(action, GameAction::PowerLuck) {
                     return Err(EngineError::InvalidAction("expected PowerLuck"));
                 }
-                reshuffle_discard_if_needed(state);
+                if reshuffle_discard_if_needed(state) {
+                    return Ok(());
+                }
                 if state.draw_pile.is_empty() {
                     return Err(EngineError::IllegalTarget(
                         "no cards in draw pile for top-deck luck",
@@ -668,8 +684,8 @@ fn apply_power_action_inner(
                 chain_powers_mask: pending.chain_powers_mask | power.bit(),
                 greed_depth: pending.greed_depth,
             };
-            if power == Power::Luck {
-                ensure_draw_pile_for_luck(state);
+            if power == Power::Luck && ensure_draw_pile_for_luck(state) {
+                return Ok(());
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,
@@ -705,8 +721,8 @@ fn apply_power_action_inner(
             if !super::actions::power_is_live(state, &child) {
                 return Err(EngineError::IllegalTarget("wit target power is dead"));
             }
-            if power == Power::Luck {
-                ensure_draw_pile_for_luck(state);
+            if power == Power::Luck && ensure_draw_pile_for_luck(state) {
+                return Ok(());
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,
@@ -763,17 +779,26 @@ fn apply_power_action_inner(
                 );
                 return Ok(());
             }
-            reshuffle_discard_if_needed(state);
-            if !state.draw_pile.is_empty() {
+            if reshuffle_discard_if_needed(state) {
+                return Ok(());
+            }
+            if state.draw_pile.is_empty() {
+                super::market::enter_draft_market_or_draw(
+                    state,
+                    ExhaustionResume::GreedFirstDraw {
+                        greed_depth: next_depth,
+                    },
+                );
+            } else {
                 let first_draw = state.draw_pile.remove(0);
                 state.players[a_idx].hand.push(first_draw);
+                super::market::enter_draft_market_or_draw(
+                    state,
+                    ExhaustionResume::GreedBonus {
+                        greed_depth: next_depth,
+                    },
+                );
             }
-            super::market::enter_draft_market_or_draw(
-                state,
-                ExhaustionResume::GreedBonus {
-                    greed_depth: next_depth,
-                },
-            );
             Ok(())
         }
         Power::Lust => {
@@ -806,8 +831,8 @@ fn apply_power_action_inner(
                 return Err(EngineError::IllegalTarget("lust target power is dead"));
             }
             state.telemetry.hand_cards_played[power.index()] += 1;
-            if power == Power::Luck {
-                ensure_draw_pile_for_luck(state);
+            if power == Power::Luck && ensure_draw_pile_for_luck(state) {
+                return Ok(());
             }
             state.phase = GamePhase::ResolvePower {
                 pending: child,

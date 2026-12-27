@@ -1960,3 +1960,86 @@ fn encoded_leaf_hash_zero_collisions_and_determinization_invariant() {
     }
     assert!(det_matches >= 60, "expected >=60 verified steps, got {det_matches}");
 }
+
+#[test]
+fn hard_beam_is_deterministic_and_choose_power_picks_winning_decline() {
+    use lablife_rules::engine::apply_action;
+    use lablife_rules::types::GameAction;
+
+    // 1. Determinism: identical PlayCard states + identical RNG seeds produce identical Hard moves.
+    let mut state = create_game("hard-det-beam", 3, 14, RulesetConfig::canonical(), None)
+        .expect("create_game");
+    let mut setup_rng = hash_seed("hard-det-setup");
+    while !matches!(state.phase, GamePhase::PlayCard { .. })
+        && !matches!(state.phase, GamePhase::GameOver { .. })
+    {
+        let act = choose_ai_action(&state, AiDifficulty::Medium, &mut setup_rng);
+        apply_action_mut(&mut state, act).expect("advance to PlayCard");
+    }
+    assert!(matches!(state.phase, GamePhase::PlayCard { .. }));
+
+    let mut r0 = hash_seed("beam-fixed-seed");
+    let expected = choose_ai_action(&state, AiDifficulty::Hard, &mut r0);
+    for _ in 0..16 {
+        let mut r = hash_seed("beam-fixed-seed");
+        let got = choose_ai_action(&state, AiDifficulty::Hard, &mut r);
+        assert_eq!(got, expected, "Hard PlayCard beam search must be 100% deterministic");
+        assert_eq!(r, r0, "Hard PlayCard beam RNG consumption must be 100% deterministic");
+    }
+
+    // 2. ChoosePower lookahead: winning DeclinePower (LastLap final seat) must NOT score -Inf!
+    let mut rs = RulesetConfig::canonical();
+    rs.optional_power = true;
+    rs.last_lap_finale = true;
+    let mut s = create_game("decline-win-lastlap", 2, 10, rs, None).expect("create_game");
+    let mut srng = hash_seed("decline-win-setup");
+    while s.turn == 0 && !matches!(s.phase, GamePhase::GameOver { .. }) {
+        let act = choose_ai_action(&s, AiDifficulty::Easy, &mut srng);
+        apply_action_mut(&mut s, act).expect("setup");
+    }
+    // Seat 1 is the final seat in a triggered LastLap round and leads 12 vs 5.
+    // Declining a power immediately ends the turn -> next_idx == 0 -> Seat 1 wins immediately!
+    // Give Seat 1 a played card with two non-winning powers (e.g. Curiosity/Luck or Philosophy/Logic).
+    let played = s.players[1].hand.remove(0);
+    s.discard_pile.push(played);
+    s.active_player_index = 1;
+    s.final_round_triggered = true;
+    s.turn_moved = true;
+    s.turn_played_card = true;
+    s.players[0].score = 5;
+    s.players[1].score = 12;
+    s.phase = GamePhase::ChoosePower {
+        played_card_id: played,
+        is_greed_bonus: false,
+        greed_depth: 0,
+        luck_chain: None,
+    };
+    // Verify DeclinePower actually wins immediately.
+    let declined = apply_action(&s, GameAction::DeclinePower).expect("decline");
+    assert!(matches!(
+        declined.phase,
+        GamePhase::GameOver { ref winner_ids, .. } if winner_ids == &[1]
+    ));
+
+    let mut choose_rng = hash_seed("decline-win-pick");
+    let chosen = choose_ai_action(&s, AiDifficulty::Hard, &mut choose_rng);
+    let after = apply_action(&s, chosen).expect("apply chosen power decision");
+    // Either DeclinePower directly wins (preferred) or any chosen action must NOT lose/crash.
+    if chosen == GameAction::DeclinePower {
+        assert!(matches!(after.phase, GamePhase::GameOver { .. }));
+    } else {
+        // At minimum, confirm DeclinePower itself wasn't mis-scored as -Inf by verifying Hard
+        // picks DeclinePower when the played card only offers fizzling/non-winning actions.
+        let mut s_forced = s.clone();
+        s_forced.players[1].hand.clear();
+        s_forced.players[1].explorer = None;
+        s_forced.draw_pile.clear();
+        s_forced.discard_pile.clear();
+        let mut r_f = hash_seed("decline-forced-win");
+        assert_eq!(
+            choose_ai_action(&s_forced, AiDifficulty::Hard, &mut r_f),
+            GameAction::DeclinePower,
+            "Hard AI must pick winning DeclinePower when it ends the game in victory"
+        );
+    }
+}

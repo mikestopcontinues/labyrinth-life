@@ -57,6 +57,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
             | GamePhase::SetupPlace { .. }
             | GamePhase::SetupExplorer { .. }
     );
+    let base_max_hand = state.max_hand_size() as usize;
     let active_max_hand: usize = match state.phase {
         GamePhase::TrimHand { .. } | GamePhase::DrawExhausted { .. } => usize::MAX,
         GamePhase::PlayCard {
@@ -65,7 +66,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         }
         | GamePhase::DraftMarket {
             resume: ExhaustionResume::GreedBonus { .. },
-        } => 4,
+        } => base_max_hand + 1,
         GamePhase::SetupGoal { .. }
         | GamePhase::SetupPlace { .. }
         | GamePhase::SetupExplorer { .. }
@@ -80,7 +81,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
         | GamePhase::DraftMarket { .. }
-        | GamePhase::GameOver { .. } => 3,
+        | GamePhase::GameOver { .. } => base_max_hand,
     };
     if let GamePhase::ResolvePower { ref pending, .. } = state.phase
         && state.ruleset.is_power_disabled(pending.power)
@@ -106,14 +107,13 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         let mut max_allowed = if p.id == state.active_player_index {
             active_max_hand
         } else {
-            3
+            base_max_hand
         };
         if p.id == state.active_player_index
             && state.turn_used_avatar
             && p.avatar_ability == AvatarAbility::CycleHand
-            && max_allowed < 6
         {
-            max_allowed += 2;
+            max_allowed = max_allowed.saturating_add(2);
         }
         if !is_setup && p.hand.len() > max_allowed {
             violations.push(format!(

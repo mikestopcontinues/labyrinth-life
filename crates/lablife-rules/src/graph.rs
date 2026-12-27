@@ -224,16 +224,16 @@ pub fn get_all_board_tiles(
 }
 
 #[inline]
-pub fn is_valid_tile_pos(
-    board: &BoardMap,
-    cards: &[CardDef],
-    pos: TilePos,
-) -> bool {
+pub fn is_valid_tile_pos(board: &BoardMap, cards: &[CardDef], pos: TilePos) -> bool {
+    if pos.world_edge >= 6 {
+        return false;
+    }
     let Some(placed) = board.get(&pos.coord) else {
         return false;
     };
-    let t = get_world_tile_type(placed, cards, pos.world_edge);
-    t.portals().contains(&pos.portal)
+    get_world_tile_type(placed, cards, pos.world_edge)
+        .portals()
+        .contains(&pos.portal)
 }
 
 #[inline]
@@ -552,10 +552,10 @@ pub fn compute_card_reachability(tiles: &crate::types::TileLoop) -> [u8; 6] {
 /// World-edge exit mask reachable from `entry_world_edge` (entering `Outer, In`).
 #[inline]
 pub fn card_exit_mask(placed: &PlacedCard, cards: &[CardDef], entry_world_edge: EdgeIdx) -> u8 {
-    let local_entry = world_to_local_edge(entry_world_edge, placed.rotation);
+    let rot = placed.rotation % 6;
+    let local_entry = world_to_local_edge(entry_world_edge % 6, rot);
     let reach = compute_card_reachability(&cards[(placed.card_id as usize) - 1].tiles);
-    let local_mask = reach[local_entry as usize];
-    ((local_mask << placed.rotation) | (local_mask >> (6 - placed.rotation))) & 0x3F
+    rotate_portal_mask(reach[local_entry as usize], rot)
 }
 
 #[inline]

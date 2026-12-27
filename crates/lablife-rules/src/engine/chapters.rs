@@ -113,6 +113,9 @@ pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
             state.draw_pile.extend(shuffled);
             state.discard_pile.clear();
             state.telemetry.reshuffles += 1;
+            if scoring::check_overdrive_victory(state) {
+                return true;
+            }
         }
 
         if state.draw_pile.len() >= 2 {

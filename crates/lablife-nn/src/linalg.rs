@@ -661,28 +661,28 @@ pub fn fast_sigmoid(x: f32) -> f32 {
     }
 }
 
-/// Numerically stable in-place softmax over a slice.
+/// Numerically stable in-place softmax over a slice (uniform fallback on non-finite logits).
 #[inline]
 pub fn softmax_in_place(vals: &mut [f32]) {
     if vals.is_empty() {
         return;
     }
-    let mut max_v = f32::NEG_INFINITY;
-    for &v in vals.iter() {
-        if v > max_v {
-            max_v = v;
-        }
+    let max_v = vals.iter().copied().fold(f32::NEG_INFINITY, |a, b| if b > a { b } else { a });
+    if !max_v.is_finite() {
+        vals.fill(1.0 / (vals.len() as f32));
+        return;
     }
     let mut sum = 0.0f32;
     for v in vals.iter_mut() {
-        let e = (*v - max_v).exp();
-        *v = e;
-        sum += e;
+        *v = if v.is_finite() { (*v - max_v).exp() } else { 0.0 };
+        sum += *v;
     }
-    let inv = 1.0 / sum.max(1e-12);
-    for v in vals.iter_mut() {
-        *v *= inv;
+    if !sum.is_finite() || sum <= 0.0 {
+        vals.fill(1.0 / (vals.len() as f32));
+        return;
     }
+    let inv = 1.0 / sum;
+    for v in vals.iter_mut() { *v *= inv; }
 }
 
 /// Numerically stable softmax returning a new `Vec<f32>`.

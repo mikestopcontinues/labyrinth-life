@@ -53,6 +53,8 @@ pub fn create_game(
             "player_count must be 2..=6, got {player_count}"
         )));
     }
+    crate::types::RulesetSpec::try_from_config(&ruleset)
+        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
     let cards = match prebuilt_deck {
         Some(c) => c,
@@ -61,13 +63,21 @@ pub fn create_game(
             .0,
     };
 
-    let ids: Vec<CardId> = (1..=(cards.len() as CardId)).collect();
-    let (mut draw_pile, rng_state) = shuffle_with_rng(&ids, hash_seed(&format!("shuffle:{seed}")));
-
     let is_twin_explorers =
         player_count == 2 && ruleset.two_player_mode != TwoPlayerMode::Standard;
     let seat_count = if is_twin_explorers { 4 } else { player_count };
     let hand_size = ruleset.initial_hand_size as usize;
+    let required_cards = seat_count.saturating_mul(hand_size);
+    if required_cards > cards.len() || cards.len() > u16::MAX as usize {
+        return Err(EngineError::InvalidConfig(format!(
+            "deck has {} cards, need {required_cards}..={} for {seat_count} seats x {hand_size} initial hand",
+            cards.len(),
+            u16::MAX
+        )));
+    }
+
+    let ids: Vec<CardId> = (1..=(cards.len() as CardId)).collect();
+    let (mut draw_pile, rng_state) = shuffle_with_rng(&ids, hash_seed(&format!("shuffle:{seed}")));
     let mut players = Vec::with_capacity(seat_count);
     let mut ability_order = AvatarAbility::ALL;
     let (shuffled_abilities, next_rng) = shuffle_with_rng(&ability_order, rng_state);
@@ -437,17 +447,24 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
             }
         }
         AvatarAbility::CycleHand => {
+            let mut drew = false;
             for _ in 0..2 {
-                reshuffle_discard_if_needed(state);
+                if reshuffle_discard_if_needed(state) {
+                    return Ok(());
+                }
                 if let Some(drawn) = if state.draw_pile.is_empty() {
                     None
                 } else {
                     Some(state.draw_pile.remove(0))
                 } {
                     state.players[a_idx].hand.push(drawn);
+                    drew = true;
                 } else {
                     break;
                 }
+            }
+            if drew {
+                state.pending_hand_trim = true;
             }
         }
         AvatarAbility::Ward => {
@@ -458,17 +475,21 @@ fn apply_avatar_ability(state: &mut GameState) -> Result<(), EngineError> {
     Ok(())
 }
 
-pub(super) fn refill_crossroads_if_available(state: &mut GameState) {
+#[must_use]
+pub(super) fn refill_crossroads_if_available(state: &mut GameState) -> bool {
     if state.ruleset.goal_swap_mode != GoalSwapMode::Crossroads3 {
-        return;
+        return false;
     }
     while state.crossroads_cards.len() < 3 {
-        reshuffle_discard_if_needed(state);
+        if reshuffle_discard_if_needed(state) {
+            return true;
+        }
         if state.draw_pile.is_empty() {
             break;
         }
         state.crossroads_cards.push(state.draw_pile.remove(0));
     }
+    false
 }
 
 pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::ActiveMoveContext) {
@@ -487,7 +508,9 @@ pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::Ac
 
     match effective_gs {
         GoalSwapMode::Crossroads3 => {
-            refill_crossroads_if_available(state);
+            if refill_crossroads_if_available(state) {
+                return;
+            }
             if state.crossroads_cards.len() >= 2 {
                 state.phase = GamePhase::SelectSwappedGoal {
                     player_id: mv.target_player_id,
@@ -501,16 +524,23 @@ pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::Ac
                     state.discard_pile.push(old);
                 }
                 state.players[m_idx].goal_card_id = Some(new_goal);
-                refill_crossroads_if_available(state);
+                if refill_crossroads_if_available(state) {
+                    return;
+                }
                 finish_hazard_step(state, mv, true);
                 return;
             }
         }
         GoalSwapMode::Draw2Pick1 => {
-            reshuffle_discard_if_needed(state);
+            if reshuffle_discard_if_needed(state) {
+                return;
+            }
             if !state.draw_pile.is_empty() {
                 let first = state.draw_pile.remove(0);
-                reshuffle_discard_if_needed(state);
+                if reshuffle_discard_if_needed(state) {
+                    state.draw_pile.insert(0, first);
+                    return;
+                }
                 if state.draw_pile.is_empty() {
                     if let Some(old) = state.players[m_idx].goal_card_id {
                         state.discard_pile.push(old);
@@ -529,7 +559,9 @@ pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: crate::types::Ac
             }
         }
         GoalSwapMode::BlindTop => {
-            reshuffle_discard_if_needed(state);
+            if reshuffle_discard_if_needed(state) {
+                return;
+            }
             if !state.draw_pile.is_empty() {
                 let new_goal = state.draw_pile.remove(0);
                 if let Some(old) = state.players[m_idx].goal_card_id {
@@ -796,6 +828,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         pos: ex.pos,
                         facing: ex.facing.flip(),
                     });
+                    if check_victory_after_score(state, scorer_id) {
+                        return Ok(());
+                    }
                     finish_hazard_step(state, mv, false);
                     Ok(())
                 }
@@ -839,9 +874,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         let allow_neg = state.ruleset.allow_negative_scores;
                         let turn = state.turn;
                         adjust_score(&mut state.players[s_idx], vp, turn, allow_neg);
-                        if check_victory_after_score(state, scorer_id) {
-                            return Ok(());
-                        }
+                    }
+                    if check_victory_after_score(state, scorer_id) {
+                        return Ok(());
                     }
                     state.players[m_idx].explorer = Some(ExplorerState {
                         pos: ex.pos,
@@ -857,7 +892,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                             Ok(())
                         }
                         VoidBehavior::OptionalSwap => {
-                            reshuffle_discard_if_needed(state);
+                            if reshuffle_discard_if_needed(state) {
+                                return Ok(());
+                            }
                             let has_swap_pool = !state.draw_pile.is_empty()
                                 || (state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
                                     && !state.crossroads_cards.is_empty());
@@ -928,7 +965,9 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                         state.discard_pile.push(old);
                     }
                     state.players[m_idx].goal_card_id = Some(card_id);
-                    refill_crossroads_if_available(state);
+                    if refill_crossroads_if_available(state) {
+                        return Ok(());
+                    }
                     finish_hazard_step(state, mv, true);
                 }
                 GoalSwapSource::Drawn(mut cands) => {
@@ -1107,8 +1146,8 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
                     state.side_hustle_followup = Some((played_card_id, other, power.bit()));
                 }
             }
-            if power == Power::Luck {
-                ensure_draw_pile_for_luck(state);
+            if power == Power::Luck && ensure_draw_pile_for_luck(state) {
+                return Ok(());
             }
             let src = PowerSourceKey::Played(played_card_id);
             state.phase = GamePhase::ResolvePower {

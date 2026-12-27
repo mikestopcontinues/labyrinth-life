@@ -1,7 +1,9 @@
-pub use lablife_core::WireRulesetConfig;
-use lablife_core::{
-    CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop, TileType,
+pub use crate::wire_validate::{
+    validate_board_cards, validate_card_id, validate_core_state, validate_nonzero_card_id,
+    validate_rotation, validate_world_edge, wire_board_to_core, wire_cards_to_slice,
 };
+pub use lablife_core::WireRulesetConfig;
+use lablife_core::{CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop};
 use lablife_rules::types::{
     ActiveMoveContext, AfterMove, AvatarAbility, CardDef, ExhaustionChoice, ExhaustionResume,
     ExplorerState, Facing, GameAction, GameOverReason, GamePhase, GameState, GameTelemetry,
@@ -135,7 +137,7 @@ impl WireTilePos {
     pub fn to_core(&self) -> Result<TilePos, String> {
         Ok(TilePos {
             coord: parse_coord_key(&self.card_key)?,
-            world_edge: self.world_edge,
+            world_edge: validate_world_edge(self.world_edge, "tilePos.worldEdge")?,
             portal: self.portal,
         })
     }
@@ -183,17 +185,17 @@ impl WirePlacedCard {
         }
     }
 
-    pub fn to_core(&self) -> PlacedCard {
-        PlacedCard {
-            card_id: self.card_id,
+    pub fn to_core(&self) -> Result<PlacedCard, String> {
+        Ok(PlacedCard {
+            card_id: validate_nonzero_card_id(self.card_id, "placedCard.cardId")?,
             coord: self.coord,
-            rotation: self.rotation,
+            rotation: validate_rotation(self.rotation, "placedCard.rotation")?,
             under_stack: if self.under_stack.is_empty() {
                 None
             } else {
                 Some(Box::new(self.under_stack.clone()))
             },
-        }
+        })
     }
 }
 
@@ -400,6 +402,8 @@ pub enum WireExhaustionResume {
     EndTurn,
     AfterPlayMove,
     #[serde(rename_all = "camelCase")]
+    GreedFirstDraw { greed_depth: u8 },
+    #[serde(rename_all = "camelCase")]
     GreedBonus { greed_depth: u8 },
     #[serde(rename_all = "camelCase")]
     VoidGoal { player_id: PlayerId, #[serde(rename = "move")] mv: WireActiveMoveContext },
@@ -414,6 +418,9 @@ impl WireExhaustionResume {
         match r {
             ExhaustionResume::EndTurn => Self::EndTurn,
             ExhaustionResume::AfterPlayMove => Self::AfterPlayMove,
+            ExhaustionResume::GreedFirstDraw { greed_depth } => {
+                Self::GreedFirstDraw { greed_depth }
+            }
             ExhaustionResume::GreedBonus { greed_depth } => Self::GreedBonus { greed_depth },
             ExhaustionResume::VoidGoal { player_id, mv } => Self::VoidGoal {
                 player_id,
@@ -432,6 +439,9 @@ impl WireExhaustionResume {
         match self {
             Self::EndTurn => ExhaustionResume::EndTurn,
             Self::AfterPlayMove => ExhaustionResume::AfterPlayMove,
+            Self::GreedFirstDraw { greed_depth } => ExhaustionResume::GreedFirstDraw {
+                greed_depth: *greed_depth,
+            },
             Self::GreedBonus { greed_depth } => ExhaustionResume::GreedBonus {
                 greed_depth: *greed_depth,
             },
@@ -769,11 +779,13 @@ impl WireGameAction {
 
     pub fn to_core(&self) -> Result<GameAction, String> {
         Ok(match self {
-            Self::SetupGoal { card_id } => GameAction::SetupGoal { card_id: *card_id },
+            Self::SetupGoal { card_id } => GameAction::SetupGoal {
+                card_id: validate_nonzero_card_id(*card_id, "setupGoal.cardId")?,
+            },
             Self::SetupPlace { card_id, coord, rotation } => GameAction::SetupPlace {
-                card_id: *card_id,
+                card_id: validate_nonzero_card_id(*card_id, "setupPlace.cardId")?,
                 coord: *coord,
-                rotation: *rotation,
+                rotation: validate_rotation(*rotation, "setupPlace.rotation")?,
             },
             Self::SetupExplorer { pos, facing } => GameAction::SetupExplorer {
                 pos: pos.to_core()?,
@@ -786,12 +798,12 @@ impl WireGameAction {
                 swap_goal: *swap_goal,
             },
             Self::SelectSwappedGoal { card_id } => GameAction::SelectSwappedGoal {
-                card_id: *card_id,
+                card_id: validate_nonzero_card_id(*card_id, "selectSwappedGoal.cardId")?,
             },
             Self::PlayCard { card_id, coord, rotation } => GameAction::PlayCard {
-                card_id: *card_id,
+                card_id: validate_nonzero_card_id(*card_id, "playCard.cardId")?,
                 coord: *coord,
-                rotation: *rotation,
+                rotation: validate_rotation(*rotation, "playCard.rotation")?,
             },
             Self::ChoosePower { power } => GameAction::ChoosePower { power: *power },
             Self::DeclinePower => GameAction::DeclinePower,
@@ -811,34 +823,43 @@ impl WireGameAction {
             },
             Self::PowerLogic { card_key, rotation } => GameAction::PowerLogic {
                 coord: parse_coord_key(card_key)?,
-                rotation: *rotation,
+                rotation: validate_rotation(*rotation, "powerLogic.rotation")?,
             },
             Self::PowerBrawn { from_key, to_coord, rotation } => GameAction::PowerBrawn {
                 from: parse_coord_key(from_key)?,
                 to: *to_coord,
-                rotation: *rotation,
+                rotation: validate_rotation(*rotation, "powerBrawn.rotation")?,
             },
             Self::PowerDeviance { key_a, key_b, rotation_a, rotation_b } => {
                 GameAction::PowerDeviance {
                     coord_a: parse_coord_key(key_a)?,
                     coord_b: parse_coord_key(key_b)?,
-                    rotation_a: *rotation_a,
-                    rotation_b: *rotation_b,
+                    rotation_a: validate_rotation(*rotation_a, "powerDeviance.rotationA")?,
+                    rotation_b: validate_rotation(*rotation_b, "powerDeviance.rotationB")?,
                 }
             }
             Self::PowerCreativity { hand_card_id, target_key, rotation } => {
                 GameAction::PowerCreativity {
-                    hand_card_id: *hand_card_id,
+                    hand_card_id: validate_nonzero_card_id(
+                        *hand_card_id,
+                        "powerCreativity.handCardId",
+                    )?,
                     target: parse_coord_key(target_key)?,
-                    rotation: *rotation,
+                    rotation: validate_rotation(*rotation, "powerCreativity.rotation")?,
                 }
             }
             Self::PowerCreativityMarket {
                 hand_card_id,
                 market_card_id,
             } => GameAction::PowerCreativityMarket {
-                hand_card_id: *hand_card_id,
-                market_card_id: *market_card_id,
+                hand_card_id: validate_nonzero_card_id(
+                    *hand_card_id,
+                    "powerCreativityMarket.handCardId",
+                )?,
+                market_card_id: validate_nonzero_card_id(
+                    *market_card_id,
+                    "powerCreativityMarket.marketCardId",
+                )?,
             },
             Self::PowerKnowHow { card_key } => GameAction::PowerKnowHow {
                 coord: parse_coord_key(card_key)?,
@@ -848,17 +869,27 @@ impl WireGameAction {
             },
             Self::PowerLuck => GameAction::PowerLuck,
             Self::PowerPhilosophy { new_goal_card_id } => GameAction::PowerPhilosophy {
-                new_goal_card_id: *new_goal_card_id,
+                new_goal_card_id: validate_nonzero_card_id(
+                    *new_goal_card_id,
+                    "powerPhilosophy.newGoalCardId",
+                )?,
             },
             Self::PowerFaith { power } => GameAction::PowerFaith { power: *power },
             Self::PowerWit { power } => GameAction::PowerWit { power: *power },
             Self::PowerGreed => GameAction::PowerGreed,
             Self::PowerLust { hand_card_id, power } => GameAction::PowerLust {
-                hand_card_id: *hand_card_id,
+                hand_card_id: validate_nonzero_card_id(*hand_card_id, "powerLust.handCardId")?,
                 power: *power,
             },
-            Self::DiscardHandCard { card_id } => GameAction::DiscardHandCard { card_id: *card_id },
-            Self::DraftMarketCard { card_id } => GameAction::DraftMarketCard { card_id: *card_id },
+            Self::DiscardHandCard { card_id } => GameAction::DiscardHandCard {
+                card_id: validate_nonzero_card_id(*card_id, "discardHandCard.cardId")?,
+            },
+            Self::DraftMarketCard { card_id } => GameAction::DraftMarketCard {
+                card_id: match card_id {
+                    Some(id) => Some(validate_nonzero_card_id(*id, "draftMarketCard.cardId")?),
+                    None => None,
+                },
+            },
             Self::ChooseExhaustion { mode } => GameAction::ChooseExhaustion {
                 mode: match mode {
                     WireExhaustionModeChoice::SuddenDeath => ExhaustionChoice::SuddenDeath,
@@ -866,48 +897,11 @@ impl WireGameAction {
                 },
             },
             Self::GreedReinventGoal { card_id } => GameAction::GreedReinventGoal {
-                card_id: *card_id,
+                card_id: validate_nonzero_card_id(*card_id, "greedReinventGoal.cardId")?,
             },
             Self::PauseMoveToPlay => GameAction::PauseMoveToPlay,
         })
     }
-}
-
-pub fn wire_cards_to_slice(cards_by_id: &BTreeMap<String, WireCardDef>) -> Result<Arc<[CardDef]>, String> {
-    let max_id = cards_by_id.values().map(|c| c.id).max().unwrap_or(0);
-    let mut vec = Vec::with_capacity(max_id as usize);
-    for id in 1u16..=max_id {
-        let key = id.to_string();
-        if let Some(wc) = cards_by_id.get(&key) {
-            let p0 = Power::from_id(&wc.powers[0])
-                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[0], wc.id))?;
-            let p1 = Power::from_id(&wc.powers[1])
-                .ok_or_else(|| format!("Unknown power ID '{}' on card {}", wc.powers[1], wc.id))?;
-            vec.push(CardDef {
-                id: wc.id,
-                powers: [p0, p1],
-                tiles: wc.tiles,
-            });
-        } else {
-            vec.push(CardDef {
-                id,
-                powers: [Power::Deviance, Power::Charm],
-                tiles: [TileType::Wall; 6],
-            });
-        }
-    }
-    Ok(Arc::from(vec))
-}
-
-pub fn wire_board_to_core(
-    board: &BTreeMap<String, WirePlacedCard>,
-) -> Result<lablife_rules::BoardMap, String> {
-    let mut out = lablife_rules::BoardMap::with_capacity(board.len());
-    for (k, v) in board {
-        let coord = parse_coord_key(k)?;
-        out.insert(coord, v.to_core());
-    }
-    Ok(out)
 }
 
 pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
@@ -1037,7 +1031,7 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         reshuffles: ws.reshuffles,
         ..GameTelemetry::default()
     };
-    Ok(GameState {
+    let state = GameState {
         rng_state: ws.rng_state,
         ruleset: Arc::new(ws.ruleset.to_core()),
         target_points: ws.target_points,
@@ -1072,7 +1066,9 @@ pub fn wire_state_to_core(ws: &WireGameState) -> Result<GameState, String> {
         deferred_greed_depth: ws.deferred_greed_depth,
         phase,
         telemetry,
-    })
+    };
+    validate_core_state(&state)?;
+    Ok(state)
 }
 
 pub fn core_state_to_wire(
@@ -1229,7 +1225,9 @@ pub fn core_state_to_wire(
                 GameOverReason::TargetReached => {
                     if let Some(&wid) = winner_ids.first() {
                         let p = &players[wid as usize];
-                        format!("{} reached {} points (target {}).", p.name, p.score, core.target_points)
+                        let eff_score = lablife_rules::engine::effective_team_score(core, wid);
+                        let eff_target = core.effective_target_points();
+                        format!("{} reached {} points (target {}).", p.name, eff_score, eff_target)
                     } else {
                         "Target reached.".to_string()
                     }

@@ -10,7 +10,6 @@ use lablife_rules::types::{
     CommandMode, ExplorerState, FreshHexMode, GameAction, GamePhase, GameState, GoalSwapMode,
     HazardMoveMode, HexCoord, PlayerId, PlayerState, PlaymatSpec, Power, VoidBehavior,
 };
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiDifficulty {
@@ -1150,7 +1149,7 @@ pub fn prune_candidate_actions(
 
 use crate::heuristic_market::pick_best_by_score;
 
-fn evaluate_state_after_resolution(
+pub(crate) fn evaluate_state_after_resolution(
     state: &GameState,
     actor_id: PlayerId,
     difficulty: AiDifficulty,
@@ -1467,26 +1466,14 @@ pub fn choose_ai_action(
             let best = pick_best_by_score(
                 &actions,
                 |a| {
-                    let Ok(next) = apply_action(state, a) else {
-                        return -1e9;
-                    };
-                    let next_acts = prune_candidate_actions(
-                        &next,
-                        get_legal_actions(&next, 140),
+                    crate::heuristic_market::score_choose_power_action(
+                        state,
+                        a,
+                        actor_id,
+                        difficulty,
                         follow_cap,
                         &mut local_rng,
-                        actor_id,
-                    );
-                    let mut best_follow = f32::NEG_INFINITY;
-                    for follow in next_acts {
-                        if let Ok(r2) = apply_action(&next, follow) {
-                            let v = evaluate_state_after_resolution(&r2, actor_id, difficulty);
-                            if v > best_follow {
-                                best_follow = v;
-                            }
-                        }
-                    }
-                    best_follow
+                    )
                 },
                 rng_state,
                 temp,
@@ -1514,85 +1501,16 @@ pub fn choose_ai_action(
             let cap = if difficulty == AiDifficulty::Hard { 46 } else { 22 };
             let candidates = prune_candidate_actions(state, actions, cap, rng_state, actor_id);
 
-            if difficulty == AiDifficulty::Hard && matches!(state.phase, GamePhase::PlayCard { .. })
+            if difficulty == AiDifficulty::Hard
+                && matches!(state.phase, GamePhase::PlayCard { .. })
+                && let Some(chosen) = crate::heuristic_market::choose_hard_play_card_beam(
+                    state,
+                    &candidates,
+                    actor_id,
+                    rng_state,
+                )
             {
-                let mut by_card: HashMap<lablife_core::CardId, Vec<(GameAction, GameState, f32)>> =
-                    HashMap::new();
-                for &action in &candidates {
-                    if let GameAction::PlayCard { card_id, .. } = action
-                        && let Ok(next) = apply_action(state, action) {
-                            let pre = evaluate_state_for_player(&next, actor_id, AiDifficulty::Hard);
-                            by_card.entry(card_id).or_default().push((action, next, pre));
-                        }
-                }
-
-                let mut beam: Vec<(GameAction, GameState)> = Vec::new();
-                for &action in &candidates {
-                    if let GameAction::GreedReinventGoal { .. } = action
-                        && let Ok(next) = apply_action(state, action)
-                    {
-                        beam.push((action, next));
-                    }
-                }
-                for list in by_card.values_mut() {
-                    list.sort_by(|a, b| b.2.total_cmp(&a.2));
-                    for (action, next, _) in list.drain(..list.len().min(5)) {
-                        beam.push((action, next));
-                    }
-                }
-
-                if !beam.is_empty() {
-                    let mut best_score = f32::NEG_INFINITY;
-                    let mut best_actions: Vec<GameAction> = Vec::new();
-                    for (action, next) in beam {
-                        let mut score =
-                            evaluate_state_after_resolution(&next, actor_id, AiDifficulty::Hard);
-                        if matches!(next.phase, GamePhase::ChoosePower { .. }) {
-                            let power_choices = get_legal_actions(&next, 4);
-                            let mut best_pv = f32::NEG_INFINITY;
-                            for pc in power_choices {
-                                if let Ok(r_power) = apply_action(&next, pc) {
-                                    let res_acts = prune_candidate_actions(
-                                        &r_power,
-                                        get_legal_actions(&r_power, 60),
-                                        10,
-                                        rng_state,
-                                        actor_id,
-                                    );
-                                    for ra in res_acts {
-                                        if let Ok(r_done) = apply_action(&r_power, ra) {
-                                            let v = evaluate_state_after_resolution(
-                                                &r_done,
-                                                actor_id,
-                                                AiDifficulty::Hard,
-                                            );
-                                            if v > best_pv {
-                                                best_pv = v;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if best_pv > f32::NEG_INFINITY {
-                                score = best_pv;
-                            }
-                        }
-
-                        if score > best_score + 1e-6 {
-                            best_score = score;
-                            best_actions.clear();
-                            best_actions.push(action);
-                        } else if (score - best_score).abs() <= 1e-6 {
-                            best_actions.push(action);
-                        }
-                    }
-
-                    let (ns, r) = next_rng(*rng_state);
-                    *rng_state = ns;
-                    let idx =
-                        ((r * best_actions.len() as f64).floor() as usize).min(best_actions.len() - 1);
-                    return best_actions[idx];
-                }
+                return chosen;
             }
 
             let temp = if difficulty == AiDifficulty::Medium {

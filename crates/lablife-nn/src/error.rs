@@ -41,6 +41,9 @@ pub enum NnError {
     #[error("invalid LayerNorm eps: {0}")]
     InvalidLayerNormEps(String),
 
+    #[error("non-finite weight value in {0}")]
+    NonFiniteValue(&'static str),
+
     #[error("integer overflow computing size for {0}")]
     Overflow(&'static str),
 

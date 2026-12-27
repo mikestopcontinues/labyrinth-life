@@ -334,7 +334,15 @@ pub fn apply_axis_value(cfg: &mut RulesetConfig, axis: AxisId, value: &str) -> R
                 "draw2-keep3" => LuckMode::Draw2Keep3,
                 "discard-draw" | "discard-and-draw" => LuckMode::DiscardAndDraw,
                 "top-deck-power" => LuckMode::TopDeckPower,
-                "sanctuary" => LuckMode::Sanctuary,
+                "sanctuary" => {
+                    if cfg.deviance_mode == DevianceMode::Sanctuary {
+                        cfg.deviance_mode = DevianceMode::SwapCards;
+                    }
+                    if cfg.know_how_mode == KnowHowMode::Sanctuary {
+                        cfg.know_how_mode = KnowHowMode::RemoveOnly;
+                    }
+                    LuckMode::Sanctuary
+                }
                 _ => return Err(format!("unknown luck value '{value}'")),
             };
         }

@@ -1,12 +1,19 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
+pub mod replay;
+pub mod session;
 pub mod wire;
+pub mod wire_validate;
+
+pub use replay::{wasm_wire_replay_to_canonical_json, wire_replay_to_canonical_json};
+pub use session::{create_session_from_request_json, WasmGameSession};
 
 use crate::wire::{
-    coord_key, core_state_to_wire, parse_coord_key, wire_board_to_core, wire_cards_to_slice,
-    wire_state_to_core, WireCardDef, WireDeckConfig, WireExplorerState, WireGameAction,
-    WireGameEvent, WireGameState, WirePlacedCard, WirePlayerConfig, WireRulesetConfig, WireTilePos,
+    coord_key, core_state_to_wire, parse_coord_key, validate_board_cards, validate_card_id,
+    wire_board_to_core, wire_cards_to_slice, wire_state_to_core, WireCardDef, WireDeckConfig,
+    WireExplorerState, WireGameAction, WireGameEvent, WireGameState, WirePlacedCard,
+    WirePlayerConfig, WireRulesetConfig, WireTilePos,
 };
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::{choose_ai_action, AiDifficulty};
@@ -19,13 +26,14 @@ use lablife_core::{
 use lablife_rules::engine::{
     apply_action, create_game, get_legal_actions, validate_invariants,
 };
-use lablife_rules::{GameSession, synthesize_turn_events};
 use lablife_rules::graph::{
     get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
     is_board_connectivity_valid, step_explorer, StepOutcome,
 };
+use lablife_rules::synthesize_turn_events;
 use lablife_rules::types::{
-    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GameState, Power,
+    default_canonical_deck, CardDef, ConnectivityMode, EngineError, GameAction, GamePhase,
+    GameState, Power,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -33,114 +41,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
-const DEFAULT_MODEL_SLOT: &str = "default";
+pub(crate) const DEFAULT_MODEL_SLOT: &str = "default";
 
 thread_local! {
     static MODEL_SLOTS: RefCell<HashMap<String, FastNet>> = RefCell::new(HashMap::new());
 }
 
-/// Stateful WASM handle over `lablife_rules::GameSession` eliminating per-click full-state JSON
-/// marshaling and exposing 1-click schema-versioned `GameReplay` export/import.
-#[wasm_bindgen]
-pub struct WasmGameSession {
-    inner: GameSession,
-}
-
-#[wasm_bindgen]
-impl WasmGameSession {
-    #[wasm_bindgen(constructor)]
-    pub fn new(request_json: &str) -> Result<Self, JsValue> {
-        let req: CreateGameRequest =
-            serde_json::from_str(request_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let player_names: Vec<String> = req.players.iter().map(|p| p.name.clone()).collect();
-        let mut role_names = HashMap::new();
-        let prebuilt_deck = if let Some(ref raw_deck) = req.deck {
-            let mut by_id = BTreeMap::new();
-            for c in raw_deck {
-                role_names.insert(c.id, c.role_name.clone());
-                by_id.insert(c.id.to_string(), c.clone());
-            }
-            Some(wire_cards_to_slice(&by_id).map_err(|e| JsValue::from_str(&e))?)
-        } else {
-            None
-        };
-        let inner = GameSession::new(
-            req.seed,
-            player_names,
-            req.target_points,
-            req.ruleset.to_core(),
-            prebuilt_deck,
-            role_names,
-        )
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(Self { inner })
+pub fn choose_ai_action_checked(
+    state: &GameState,
+    difficulty: &str,
+    rng_state: &mut u32,
+    alphazero_sims: u32,
+    slot: &str,
+) -> Result<GameAction, &'static str> {
+    if matches!(state.phase, GamePhase::GameOver { .. }) {
+        return Err("Cannot choose AI action: game is already over.");
     }
-
-    pub fn from_replay_json(replay_json: &str) -> Result<Self, JsValue> {
-        let replay: lablife_core::GameReplay<GameAction> =
-            serde_json::from_str(replay_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let inner = GameSession::replay_from(&replay, None, None)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(Self { inner })
+    if get_legal_actions(state, 1).is_empty() {
+        return Err("Cannot choose AI action: no legal actions available.");
     }
-
-    pub fn apply_action_json(&mut self, action_json: &str) -> Result<String, JsValue> {
-        let wire_act: WireGameAction =
-            serde_json::from_str(action_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let core_act = wire_act.to_core().map_err(|e| JsValue::from_str(&e))?;
-        let delta = self
-            .inner
-            .apply(core_act)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        serde_json::to_string(&delta).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn legal_actions_json(&self, max_actions: usize) -> Result<String, JsValue> {
-        let acts: Vec<WireGameAction> = self
-            .inner
-            .legal_actions(max_actions)
-            .into_iter()
-            .map(WireGameAction::from_core)
-            .collect();
-        serde_json::to_string(&acts).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn events_json(&self) -> Result<String, JsValue> {
-        serde_json::to_string(self.inner.events()).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn to_replay_json(&self) -> Result<String, JsValue> {
-        let replay = self
-            .inner
-            .to_replay()
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        serde_json::to_string(&replay).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn is_game_over(&self) -> bool {
-        self.inner.is_game_over()
-    }
-
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn choose_ai_action_json(
-        &self,
-        difficulty: &str,
-        rng_seed: &str,
-        alphazero_sims: u32,
-        model_slot: Option<String>,
-    ) -> Result<String, JsValue> {
-        let mut rng_state = hash_seed(rng_seed);
-        let slot = model_slot.as_deref().unwrap_or(DEFAULT_MODEL_SLOT);
-        let act = choose_action_for_state(
-            self.inner.state(),
-            difficulty,
-            &mut rng_state,
-            alphazero_sims,
-            slot,
-        );
-        serde_json::to_string(&WireGameAction::from_core(act))
-            .map_err(|e| JsValue::from_str(&e.to_string()))
-    }
+    Ok(choose_action_for_state(
+        state,
+        difficulty,
+        rng_state,
+        alphazero_sims,
+        slot,
+    ))
 }
 
 fn choose_action_for_state(
@@ -175,13 +101,13 @@ fn choose_action_for_state(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CreateGameRequest {
-    seed: String,
-    players: Vec<WirePlayerConfig>,
-    target_points: i16,
-    ruleset: WireRulesetConfig,
-    deck: Option<Vec<WireCardDef>>,
-    deck_config: Option<WireDeckConfig>,
+pub(crate) struct CreateGameRequest {
+    pub(crate) seed: String,
+    pub(crate) players: Vec<WirePlayerConfig>,
+    pub(crate) target_points: i16,
+    pub(crate) ruleset: WireRulesetConfig,
+    pub(crate) deck: Option<Vec<WireCardDef>>,
+    pub(crate) deck_config: Option<WireDeckConfig>,
 }
 
 #[derive(Serialize)]
@@ -565,6 +491,7 @@ pub fn wasm_step_explorer(
 
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
+    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
     let ex = we.to_core().map_err(|e| JsValue::from_str(&e))?;
     let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
 
@@ -615,6 +542,7 @@ pub fn wasm_get_stealth_shortcuts(
 
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
+    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
     let pos = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
 
     let res: Vec<WireStealthDest> = get_stealth_shortcuts(&board, &cards, pos, allow_revisit_card)
@@ -635,6 +563,7 @@ pub fn wasm_get_all_board_tiles(board_json: &str, cards_json: &str) -> Result<St
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
+    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
     let tiles: Vec<WireTilePos> = get_all_board_tiles(&board, &cards)
         .into_iter()
         .map(WireTilePos::from_core)
@@ -649,7 +578,10 @@ pub fn wasm_get_card_tiles(placed_json: &str, cards_json: &str) -> Result<String
     let wc: BTreeMap<String, WireCardDef> =
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
-    let tiles: Vec<WireTilePos> = get_card_tiles(&wp.to_core(), &cards)
+    let placed = wp.to_core().map_err(|e| JsValue::from_str(&e))?;
+    validate_card_id(placed.card_id, cards.len(), "placed.cardId")
+        .map_err(|e| JsValue::from_str(&e))?;
+    let tiles: Vec<WireTilePos> = get_card_tiles(&placed, &cards)
         .into_iter()
         .map(WireTilePos::from_core)
         .collect();
@@ -671,6 +603,7 @@ pub fn wasm_get_path_connected_neighbors(
         serde_json::from_str(cards_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
+    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
     let coord = parse_coord_key(key).map_err(|e| JsValue::from_str(&e))?;
     let pm = parse_playmat_spec(playmat_radius, playmat_rim_mode.as_deref())?;
     let out: Vec<String> = get_path_connected_neighbors(&board, &cards, coord, pm)
@@ -700,6 +633,7 @@ pub fn wasm_is_board_connectivity_valid(
         serde_json::from_str(mode_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let board = wire_board_to_core(&wb).map_err(|e| JsValue::from_str(&e))?;
     let cards = wire_cards_to_slice(&wc).map_err(|e| JsValue::from_str(&e))?;
+    validate_board_cards(&board, cards.len()).map_err(|e| JsValue::from_str(&e))?;
     let mut touched = Vec::with_capacity(touched_keys.len());
     for k in touched_keys {
         touched.push(parse_coord_key(&k).map_err(|e| JsValue::from_str(&e))?);
@@ -743,7 +677,14 @@ pub fn wasm_choose_ai_action(
         serde_json::from_str(state_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let core = wire_state_to_core(&ws).map_err(|e| JsValue::from_str(&e))?;
     let mut rng_state = hash_seed(rng_seed);
-    let act = choose_action_for_state(&core, difficulty, &mut rng_state, alphazero_sims, DEFAULT_MODEL_SLOT);
+    let act = choose_ai_action_checked(
+        &core,
+        difficulty,
+        &mut rng_state,
+        alphazero_sims,
+        DEFAULT_MODEL_SLOT,
+    )
+    .map_err(JsValue::from_str)?;
 
     serde_json::to_string(&WireGameAction::from_core(act))
         .map_err(|e| JsValue::from_str(&e.to_string()))

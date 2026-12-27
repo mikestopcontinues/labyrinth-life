@@ -764,7 +764,7 @@ fn select_index_from_weights(weights_in: &[f32], temperature: f32, rng_state: &m
         let mut best_i = 0usize;
         let mut best_v = f32::NEG_INFINITY;
         for (i, &v) in weights_in.iter().enumerate() {
-            if v > best_v {
+            if v.is_finite() && v > best_v {
                 best_v = v;
                 best_i = i;
             }
@@ -773,12 +773,26 @@ fn select_index_from_weights(weights_in: &[f32], temperature: f32, rng_state: &m
     }
 
     let inv_t = 1.0 / temperature;
+    let max_w = weights_in
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0f32, f32::max);
+    if !max_w.is_finite() || max_w <= 0.0 {
+        return 0;
+    }
     let weights: Vec<f32> = weights_in
         .iter()
-        .map(|&v| v.max(0.0).powf(inv_t))
+        .map(|&v| {
+            if v.is_finite() && v > 0.0 {
+                (v / max_w).powf(inv_t)
+            } else {
+                0.0
+            }
+        })
         .collect();
     let wsum: f32 = weights.iter().sum();
-    if wsum <= 0.0 {
+    if !wsum.is_finite() || wsum <= 0.0 {
         return 0;
     }
     let (ns, r) = next_rng(*rng_state);
@@ -2354,4 +2368,18 @@ pub fn run_mcts(
     rng_state: &mut u32,
 ) -> SearchResult {
     run_mcts_with_session(root_state, net, cfg, rng_state, None)
+}
+
+#[cfg(test)]
+mod weight_selection_tests {
+    use super::select_index_from_weights;
+
+    #[test]
+    fn select_index_from_weights_guards_non_finite_and_large_counts() {
+        let mut rng = 99u32;
+        assert_eq!(select_index_from_weights(&[f32::NAN, f32::NAN], 1.0, &mut rng), 0);
+        assert_eq!(select_index_from_weights(&[f32::INFINITY, f32::NEG_INFINITY], 1.0, &mut rng), 0);
+        assert_eq!(select_index_from_weights(&[0.0, 0.0, 0.0], 1.0, &mut rng), 0);
+        assert_eq!(select_index_from_weights(&[1.0, 500.0], 0.06, &mut rng), 1);
+    }
 }

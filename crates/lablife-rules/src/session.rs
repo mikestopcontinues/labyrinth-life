@@ -268,26 +268,33 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
         GameAction::StepMove { .. } => {
             if let GamePhase::Move(mv) = &prev_core.phase {
                 let mid = mv.target_player_id;
+                let scorer_id = crate::engine::move_scorer_id(prev_core, *mv);
                 let mname = name_of(mid);
-                let score_delta =
-                    next_core.players[mid as usize].score - prev_core.players[mid as usize].score;
+                let score_delta = next_core.players[scorer_id as usize].score
+                    - prev_core.players[scorer_id as usize].score;
                 if next_core.telemetry.dead_ends > prev_core.telemetry.dead_ends {
+                    let summary = if scorer_id == mid {
+                        format!("{mname} hit a dead-end, reoriented ({score_delta} pt).")
+                    } else {
+                        let sname = name_of(scorer_id);
+                        format!("{mname} hit a dead-end, reoriented ({sname} {score_delta} pt).")
+                    };
                     push(
-                        mid,
+                        scorer_id,
                         "dead-end",
-                        format!("{mname} hit a dead-end, reoriented ({score_delta} pt)."),
+                        summary,
                         None,
                         None,
                         Some(score_delta),
                     );
                 } else if next_core.telemetry.voids > prev_core.telemetry.voids {
                     push(
-                        mid,
+                        scorer_id,
                         "void",
                         format!("{mname} entered the void and reoriented."),
                         None,
                         None,
-                        None,
+                        (score_delta != 0).then_some(score_delta),
                     );
                 } else {
                     let prev_c = prev_core.players[mid as usize].explorer.map(|e| e.pos.coord);
@@ -296,13 +303,22 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                         && pc != nc
                     {
                         let sign = if score_delta >= 0 { "+" } else { "" };
-                        push(
-                            mid,
-                            "enter-card",
+                        let summary = if scorer_id == mid {
                             format!(
                                 "{mname} entered ({},{}): {sign}{score_delta} pts (now {}).",
-                                nc.q, nc.r, next_core.players[mid as usize].score
-                            ),
+                                nc.q, nc.r, next_core.players[scorer_id as usize].score
+                            )
+                        } else {
+                            let sname = name_of(scorer_id);
+                            format!(
+                                "{mname} entered ({},{}): {sname} {sign}{score_delta} pts (now {}).",
+                                nc.q, nc.r, next_core.players[scorer_id as usize].score
+                            )
+                        };
+                        push(
+                            scorer_id,
+                            "enter-card",
+                            summary,
                             None,
                             None,
                             Some(score_delta),
