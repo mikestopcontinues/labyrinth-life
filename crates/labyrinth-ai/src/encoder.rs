@@ -1533,7 +1533,9 @@ fn encode_actions_with_ctx_inner(
             a[96 + c.powers[1].index()] += 0.5;
         } else if matches!(action, GameAction::PowerSanctuary { .. }) {
             a[28] = 1.0;
-            let sp = if rs.know_how_mode == KnowHowMode::Sanctuary {
+            let sp = if let GamePhase::ResolvePower { pending, .. } = &state.phase {
+                pending.power
+            } else if rs.know_how_mode == KnowHowMode::Sanctuary {
                 Power::KnowHow
             } else if rs.luck_mode == LuckMode::Sanctuary {
                 Power::Luck

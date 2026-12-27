@@ -823,10 +823,10 @@ pub struct RulesetConfig {
     /// Wave-A: Milestone score step (`0` = off, `6` = every 6 pts) triggering an end-of-turn `draw2-pick1` Goal pivot.
     #[serde(default)]
     pub milestone_goal_step: u8,
-    /// Wave-A: Playing `Luck` or `KnowHow` grants the card's other power as a free follow-up.
+    /// Wave-A: Single-power Side Hustle (`LuckOnly`, `KnowHowOnly`, or `GreedOnly`) grants the card's other power as a free follow-up.
     #[serde(default)]
     pub side_hustle_mode: SideHustleMode,
-    /// Wave-A: Reverse `SetupExplorer` (`N-1..=0`) + equal-turns final round with latest-seat tiebreak.
+    /// Wave-A: Reverse `SetupExplorer` (`N-1..=0`) + equal-turns final round with earliest-seat tiebreak.
     #[serde(default)]
     pub last_lap_finale: bool,
     /// Wave-A: Unified move loop where you may pause once at any step `0..=5` to play 1 card + power, then finish remaining steps.

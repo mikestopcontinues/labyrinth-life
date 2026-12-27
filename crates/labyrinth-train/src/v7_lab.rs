@@ -765,6 +765,12 @@ pub(crate) fn try_build_ruleset_from_axes(axes: &V7Axes) -> Result<RulesetConfig
             if axes.sanctuary_mode == "none" {
                 return Err("sanctuary_slot=luck requires a non-none sanctuary_mode".to_owned());
             }
+            if axes.luck != "sanctuary" {
+                return Err(format!(
+                    "sanctuary_slot=luck requires luck=sanctuary, got {}",
+                    axes.luck
+                ));
+            }
             r.luck_mode = LuckMode::Sanctuary;
             r.know_how_mode = match axes.know_how_override.as_str() {
                 "" | "remove-only" => KnowHowMode::RemoveOnly,
