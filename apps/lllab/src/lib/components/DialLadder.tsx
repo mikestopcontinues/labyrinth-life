@@ -9,6 +9,7 @@ import styles from './DialLadder.module.css';
 export interface DialLadderProps {
   rows: readonly DialLadderRow[];
   metric: DeltaMetricKey;
+  pending?: boolean;
   onSelect: (key: string) => void;
   onHover?: (key: string | null) => void;
 }
@@ -37,8 +38,15 @@ export function DialLadder(props: DialLadderProps) {
     props.metric === 'cqrBgg' ? 3 : props.metric === 'teachMin' ? 2 : 1,
   );
 
+  // Keep the previous ladder rows mounted while an uncached config's 1-edit neighborhood
+  // fetches from `/api/rules/tuner`, preventing V10 optional axes from collapsing mid-click.
+  const displayRows = createMemo<readonly DialLadderRow[]>((prev) => {
+    if (props.pending && prev && prev.length > 0) return prev;
+    return props.rows;
+  });
+
   const visibleRows = createMemo(() =>
-    props.rows.filter((row) => {
+    displayRows().filter((row) => {
       if (
         row.axis === 'target_offset' &&
         row.currentValue === 'opt' &&

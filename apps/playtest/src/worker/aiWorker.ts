@@ -7,32 +7,15 @@ import {
 } from '@lablife/engine';
 import { createAiWorkerHandler } from './handler';
 import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
+import { createEngineReadiness } from './readiness';
 
 const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v11.laz';
 
-let wasmReadyPromise: Promise<void> | null = null;
-let weightsReadyPromise: Promise<void> | null = null;
-
-const ensureEngineReady = (needAlphaZeroWeights = true): Promise<void> => {
-  if (!wasmReadyPromise) {
-    wasmReadyPromise = initEngine().catch((err: unknown) => {
-      wasmReadyPromise = null;
-      throw err;
-    });
-  }
-  if (!needAlphaZeroWeights) {
-    return wasmReadyPromise;
-  }
-  if (!weightsReadyPromise) {
-    weightsReadyPromise = wasmReadyPromise
-      .then(() => initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL }))
-      .catch((err: unknown) => {
-        weightsReadyPromise = null;
-        throw err;
-      });
-  }
-  return weightsReadyPromise;
-};
+const ensureEngineReady = createEngineReadiness({
+  initWasm: () => initEngine(),
+  initAlphaZeroWeights: () => initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL }),
+  hasAlphaZeroWeights,
+});
 
 const postWorkerResponse = (response: AiWorkerResponse): void => {
   self.postMessage(response);

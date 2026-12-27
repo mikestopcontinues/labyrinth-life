@@ -264,3 +264,218 @@ test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play wit
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('loads zero .wasm/.laz assets on Splash (/) and zero .laz weights on heuristic easy /play', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const wasmUrls: string[] = [];
+  const lazUrls: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+  page.on('request', (req) => {
+    const parsed = new URL(req.url());
+    // Exclude Vite dev's `?url` JS wrapper (which exports the asset URL string without fetching the .wasm binary)
+    if (parsed.pathname.endsWith('.wasm') && !parsed.searchParams.has('url')) {
+      wasmUrls.push(parsed.pathname);
+    }
+    if (parsed.pathname.startsWith('/models/') && parsed.pathname.endsWith('.laz')) {
+      lazUrls.push(parsed.pathname);
+    }
+  });
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
+  await expect(page.getByText('Canonical rules')).toBeVisible();
+  expect(wasmUrls).toEqual([]);
+  expect(lazUrls).toEqual([]);
+
+  // Heuristic-only /play loads WASM for game rules + bot worker, but NEVER fetches /models/*.laz
+  await page.goto('/play?seed=heuristic-no-laz&players=2&ai=easy&speed=fast');
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
+    has: page.locator('svg'),
+  });
+  await handButtons.first().click();
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
+
+  expect(wasmUrls.length).toBeGreaterThan(0);
+  expect(lazUrls).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('recovers safely from incoherent shared URLs on canonical fallback and clears alert via Use Canonical Rules', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  // 1. Duplicate Sanctuary slot (deviance is already sanctuary in Canonical + knowHowMode:sanctuary)
+  await page.goto('/play?seed=incoherent-sanctuary&players=2&ai=easy&rules=knowHowMode:sanctuary');
+  const sanctuaryAlert = page.getByRole('alert');
+  await expect(sanctuaryAlert).toBeVisible();
+  await expect(sanctuaryAlert).toContainText('Ruleset Coherence');
+  await sanctuaryAlert.getByRole('button', { name: 'Use Canonical Rules' }).click();
+  await expect(page.getByRole('alert')).toBeHidden();
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  // 2. Creativity board-or-market without Open Market
+  await page.goto(
+    '/play?seed=incoherent-creativity&players=2&ai=easy&rules=creativityMode:board-or-market',
+  );
+  const creativityAlert = page.getByRole('alert');
+  await expect(creativityAlert).toBeVisible();
+  await expect(creativityAlert).toContainText('Ruleset Coherence');
+  await creativityAlert.getByRole('button', { name: 'Use Canonical Rules' }).click();
+  await expect(page.getByRole('alert')).toBeHidden();
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('shows unclipped viewport-centered alert with Retry and Close when HowToPlayModal chunk fails on / and /play', async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  // Match both built JS chunks (HowToPlayModal-*.js) and Vite dev TSX module requests
+  await page.route(/HowToPlayModal.*\.(?:[jt]sx?)(?:\?.*)?$/, (route) => route.abort());
+
+  // 1. Splash screen (/)
+  await page.goto('/');
+  await page.getByRole('button', { name: 'How to Play' }).click();
+  const splashAlert = page.getByRole('alert');
+  await expect(splashAlert).toBeVisible();
+  await expect(splashAlert).toBeInViewport();
+  await expect(splashAlert).toContainText('Could not load the How to Play guide.');
+  await expect(splashAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
+  await expect(splashAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
+  await splashAlert.getByRole('button', { name: 'Close' }).click();
+  await expect(splashAlert).toBeHidden();
+
+  // 2. Tabletop (/play) with overflow: hidden + full-bleed .boardCanvas
+  await page.goto('/play?seed=how-to-play-fail&players=2&ai=easy');
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+  await page.getByRole('button', { name: 'Game menu' }).click();
+  await page.getByRole('menuitem', { name: 'How to Play' }).click();
+  const playAlert = page.getByRole('alert');
+  await expect(playAlert).toBeVisible();
+  await expect(playAlert).toBeInViewport();
+  await expect(playAlert).toContainText('Could not load the How to Play guide.');
+  await expect(playAlert.getByRole('button', { name: 'Retry' })).toBeInViewport();
+  await expect(playAlert.getByRole('button', { name: 'Close' })).toBeInViewport();
+  await playAlert.getByRole('button', { name: 'Close' }).click();
+  await expect(playAlert).toBeHidden();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('persists custom player names from /settings through /play and page reload', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  await page.goto('/settings');
+  await page.getByRole('button', { name: '2P', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Player 1 name' }).fill('Captain Ada');
+  await page.getByRole('textbox', { name: 'Player 2 name' }).fill('Bot Turing');
+  await page.getByRole('combobox', { name: 'Player 2 control' }).selectOption('easy');
+
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await expect(page).toHaveURL(/\/play\?.*names=/);
+  const scoreHud = page.locator('[aria-label="Players and scores"]');
+  await expect(scoreHud).toContainText('Captain Ada');
+  await expect(scoreHud).toContainText('Bot Turing');
+
+  await page.reload();
+  await expect(scoreHud).toContainText('Captain Ada');
+  await expect(scoreHud).toContainText('Bot Turing');
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('supports Undo and History drawer Branch From Here with paused AI speed persisted to URL', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  await page.goto('/play?seed=undo-branch-e2e&players=2&ai=easy&speed=fast');
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
+    has: page.locator('svg'),
+  });
+  await handButtons.first().click();
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
+
+  // Undo rewinds past AI's goal pick back to human's Choose your Goal
+  const undoBtn = page.getByRole('button', { name: 'Undo' });
+  await expect(undoBtn).toBeEnabled();
+  await undoBtn.click();
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+  await expect(undoBtn).toBeDisabled();
+
+  // Replay setup through to Turn 1
+  await handButtons.first().click();
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
+  await page.locator('g[role="button"][aria-label^="Place card at"]').first().click();
+  const onBoardToolbar = page.getByRole('toolbar', { name: 'Staged action controls' });
+  await onBoardToolbar.getByRole('button', { name: 'Place Card' }).click();
+
+  await expect(page.getByText('Place your explorer')).toBeVisible({ timeout: 20_000 });
+  await page.locator('g[role="button"][aria-label^="Tile "]').first().click();
+  await onBoardToolbar.getByRole('button', { name: 'Place Explorer' }).click();
+  await expect(page.getByText('Your turn')).toBeVisible({ timeout: 20_000 });
+
+  // Open History drawer, scrub to Step 2 (index 1: AI's turn to pick its goal), and Branch From Here
+  await page.keyboard.press('h');
+  await expect(page.getByRole('heading', { name: 'Turn Log' })).toBeVisible();
+  await page.getByRole('button', { name: 'First recorded step' }).click();
+  await expect(page.getByText(/Replay · Step 1 \//)).toBeVisible();
+  await page.getByRole('button', { name: 'Next step' }).click();
+  await expect(page.getByText(/Replay · Step 2 \//)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Branch From Here' }).click();
+  // Branching onto an AI turn pauses AI and persists ?speed=paused to the URL!
+  await expect(page).toHaveURL(/speed=paused/);
+  await expect(page.getByText(/is paused/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Step', exact: true })).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

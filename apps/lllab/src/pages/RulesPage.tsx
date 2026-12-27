@@ -174,6 +174,7 @@ export default function RulesPage() {
     Record<string, JointConfigDetail>
   >({});
   const [neighborhoodError, setNeighborhoodError] = createSignal<string | null>(null);
+  const [detailRetrySeq, setDetailRetrySeq] = createSignal(0);
 
   const filter = createMemo<EligibilityFilter>(() => {
     const parsedMinN = searchParams.minN ? Number(searchParams.minN) : 0;
@@ -393,6 +394,7 @@ export default function RulesPage() {
       genAt: data().generatedAt,
       ak: activeKey(),
       bk: baselineKey(),
+      retrySeq: detailRetrySeq(),
     }),
     ({ ready, sourceFile, epoch, genAt, ak, bk }) => {
       const datasetSig = `${epoch ?? ''}:${genAt ?? ''}`;
@@ -416,9 +418,8 @@ export default function RulesPage() {
       void fetchTunerNeighborhood(missingFocus, epoch)
         .then((res) => {
           if (seq !== neighborhoodSeq || datasetSig !== lastNeighborhoodDatasetSig) return;
-          const returnedRecordKeys = new Set(res.records.map((r) => r.key));
           for (const k of missingFocus) {
-            if (Object.hasOwn(res.details, k) || returnedRecordKeys.has(k)) {
+            if (Object.hasOwn(res.details, k)) {
               fetchedFocusKeys.add(k);
             }
           }
@@ -476,10 +477,21 @@ export default function RulesPage() {
     () =>
       data().sourceFile === 'mp-sweep.sqlite' ? [] : [selectedRecord()?.key, baselineRecord()?.key],
     () => data().epoch,
-    () => data().generatedAt,
+    () =>
+      detailRetrySeq() > 0
+        ? `${data().generatedAt ?? ''}:r${detailRetrySeq()}`
+        : data().generatedAt,
   );
 
   const detailLoadError = createMemo(() => neighborhoodError() ?? detailFor.lastError());
+
+  function handleRetryDetailLoad() {
+    for (const k of [activeKey(), baselineKey()]) {
+      if (k) fetchedFocusKeys.delete(k);
+    }
+    setNeighborhoodError(null);
+    setDetailRetrySeq((n) => n + 1);
+  }
 
   const gpuQueue = usePriorityGpuQueue(() => ({
     ready: data().ready,
@@ -724,7 +736,20 @@ export default function RulesPage() {
           <Show when={detailLoadError()}>
             {(err) => (
               <Plate variant="danger" role="alert">
-                <span>Could not load ruleset details: {err()}</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                    gap: '0.75rem',
+                    'flex-wrap': 'wrap',
+                  }}
+                >
+                  <span>Could not load ruleset details: {err()}</span>
+                  <Button size="sm" onClick={handleRetryDetailLoad}>
+                    Retry
+                  </Button>
+                </div>
               </Plate>
             )}
           </Show>
@@ -997,7 +1022,16 @@ export default function RulesPage() {
                 </For>
               }
             />
-            <DialLadder rows={ladder()} metric={deltaMetric()} onSelect={selectKey} />
+            <DialLadder
+              rows={ladder()}
+              metric={deltaMetric()}
+              pending={
+                data().sourceFile === 'mp-sweep.sqlite' &&
+                !detailFor(rec().key) &&
+                !detailLoadError()
+              }
+              onSelect={selectKey}
+            />
           </Plate>
 
           <TargetCurvesPanel

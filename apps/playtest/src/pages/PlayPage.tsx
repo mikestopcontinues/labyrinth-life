@@ -16,6 +16,7 @@ import { HistoryDrawer } from '../components/HistoryDrawer';
 import { InspectCardModal } from '../components/InspectCardModal';
 import { TableMenuBar } from '../components/TableMenuBar';
 import { TurnPromptPill } from '../components/TurnPromptPill';
+import ui from '../components/ui.module.css';
 import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
 import { useTabletopStaging } from '../controllers/useTabletopStaging';
@@ -312,14 +313,45 @@ function PlayTabletop() {
       <Show when={showHowToPlay()}>
         <Errored
           fallback={(_err, reset) => (
-            <div role="alert" style={{ padding: '1rem', 'text-align': 'center' }}>
-              <p>Could not load the How to Play guide.</p>
-              <button type="button" onClick={reset}>
-                Retry
-              </button>{' '}
-              <button type="button" onClick={() => setShowHowToPlay(false)}>
-                Close
-              </button>
+            <div
+              style={{
+                position: 'fixed',
+                inset: 0,
+                'z-index': 100,
+                display: 'grid',
+                'place-items': 'center',
+                background: 'rgba(14, 14, 17, 0.45)',
+                padding: '1rem',
+              }}
+            >
+              <div
+                role="alert"
+                style={{
+                  background: 'var(--bg-surface, #fff)',
+                  color: 'var(--ink-primary, #141418)',
+                  'border-radius': 'var(--radius-lg, 18px)',
+                  border: '1px solid var(--border-subtle, rgba(0, 0, 0, 0.12))',
+                  'box-shadow': 'var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, 0.18))',
+                  padding: '1.25rem 1.5rem',
+                  'max-width': '24rem',
+                  width: '100%',
+                  'text-align': 'center',
+                }}
+              >
+                <p style={{ margin: '0 0 1rem' }}>Could not load the How to Play guide.</p>
+                <div style={{ display: 'flex', 'justify-content': 'center', gap: '0.5rem' }}>
+                  <button type="button" class={ui.btnPrimary} onClick={reset}>
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    class={ui.btnSecondary}
+                    onClick={() => setShowHowToPlay(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         >
