@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lablife-deck = { path = "../lablife-deck" }
+lablife-nn = { path = "../lablife-nn" }
 lablife-rules = { path = "../lablife-rules" }
 lablife-solo = { path = "../lablife-solo" }
 serde = { workspace = true }

@@ -612,8 +612,7 @@ fn next_unit_f64(rng: &mut SplitMix64) -> f64 {
 
 #[inline]
 fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
-    let u = next_unit_f64(rng).clamp(1e-7, 1.0 - 1e-7) as f32;
-    -(-u.ln()).ln()
+    lablife_nn::sample_gumbel_from_unit(next_unit_f64(rng) as f32)
 }
 
 /// Calibrated Danihelka et al. (ICLR 2022) Gumbel `AlphaZero` monotone Q-scaling on `[-1, +1]`:
@@ -621,7 +620,7 @@ fn sample_gumbel(rng: &mut SplitMix64) -> f32 {
 /// `[0, 1]` Jacobian scale so early 1..2-visit leaf noise never obliterates root logits!).
 #[inline]
 pub fn gumbel_sigma(delta_q: f32, max_visit: u32) -> f32 {
-    (20.0 + max_visit as f32) * 0.16 * delta_q
+    lablife_nn::gumbel_sigma_scaled(delta_q, max_visit as f32, 20.0, 0.16)
 }
 
 struct ObsEdge {

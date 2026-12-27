@@ -31,37 +31,28 @@ pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
 pub const ACTION_DIM: usize = 112;
 pub const V6_ACTION_DIM: usize = 96;
-pub const V4_STATE_DIM: usize = 352;
-pub const V4_ACTION_DIM: usize = 84;
 pub const MAX_CANDIDATE_ACTIONS: usize = 64;
 pub const MAX_PLAYERS: usize = 6;
 
-/// Maps each v4 `STATE_DIM=352` column index to its corresponding v5 `STATE_DIM=384` column index
-/// so warm-starting v5 from a trained v4 `LAZ3` checkpoint preserves 100% of learned weights!
-pub fn v4_to_v5_state_col(v4_col: usize) -> usize {
-    if v4_col < 55 {
-        v4_col
-    } else if v4_col < 72 {
-        64 + (v4_col - 55)
-    } else if v4_col < 180 {
-        let rel = (v4_col - 72) / 18;
-        let off = (v4_col - 72) % 18;
-        88 + rel * 20 + off
-    } else if v4_col < 324 {
-        208 + (v4_col - 180)
-    } else {
-        352 + (v4_col - 324)
-    }
-}
-
-/// Maps each v4 `ACTION_DIM=84` column index to its corresponding v5 `ACTION_DIM=96` column index.
-pub fn v4_to_v5_action_col(v4_col: usize) -> usize {
-    if v4_col < 24 {
-        v4_col
-    } else {
-        28 + (v4_col - 24)
-    }
-}
+/// Declarative schema fingerprint for the 2P–6P `AlphaZero` encoder (`LLNN` / `LLRB`).
+pub const MP_ENCODER_SCHEMA: lablife_nn::FeatureSchema = lablife_nn::FeatureSchema::new(
+    11,
+    &[
+        lablife_nn::FeatureGroup {
+            name: "rule_film",
+            len: RULE_DIM,
+        },
+        lablife_nn::FeatureGroup {
+            name: "state_body",
+            len: STATE_DIM - RULE_DIM,
+        },
+        lablife_nn::FeatureGroup {
+            name: "action_token",
+            len: ACTION_DIM,
+        },
+    ],
+);
+pub const MP_ENCODER_HASH: u64 = MP_ENCODER_SCHEMA.schema_hash();
 
 #[inline]
 pub fn is_power_sanctuary(p: Power, rs: &RulesetConfig) -> bool {

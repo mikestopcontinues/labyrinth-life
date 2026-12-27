@@ -3875,6 +3875,7 @@ name = "lablife-ai"
 version = "0.1.0"
 dependencies = [
  "lablife-deck",
+ "lablife-nn",
  "lablife-rules",
  "serde",
 ]
@@ -3884,6 +3885,13 @@ name = "lablife-deck"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "lablife-nn"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3910,6 +3918,7 @@ name = "lablife-solo-ai"
 version = "0.1.0"
 dependencies = [
  "lablife-deck",
+ "lablife-nn",
  "lablife-rules",
  "lablife-solo",
  "serde",

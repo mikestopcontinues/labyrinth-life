@@ -1,0 +1,189 @@
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
+
+//! Pure-Rust, zero-Burn, `wasm32`-safe neural runtime shared by 2P–6P (`lablife-ai`) and
+//! 1P Solo (`lablife-solo-ai`):
+//! - IEEE-754 `f16` serialization & little-endian cursor (`f16`)
+//! - Unified Accelerate / ARM64 NEON / `x86_64` AVX2+FMA / scalar linear algebra (`linalg`)
+//! - Shared `FastLinear`, `FastLayerNorm`, and Pre-LN `FiLM` `FastResBlock` (`layers`)
+//! - Self-describing `LLNN` weight and `LLRB` replay-shard envelopes (`envelope`)
+//! - Declarative compile-time `FeatureSchema` + `FeatureWriter` (`features`)
+//! - Shared Gumbel math, `LeafCache`, and SWA slice averaging (`search`, `swa`)
+
+pub mod envelope;
+pub mod error;
+pub mod f16;
+pub mod features;
+pub mod layers;
+pub mod linalg;
+pub mod search;
+pub mod swa;
+
+pub use envelope::{
+    LLNN_MAGIC, LLNN_SCHEMA_VERSION, LLRB_MAGIC, LLRB_SCHEMA_VERSION, LlnnHeader, ModelDims,
+    ModelFamily, ReplayShardHeader,
+};
+pub use error::NnError;
+pub use f16::{
+    BinaryCursor, f16_to_f32, f32_to_f16, write_f16_slice, write_f32, write_f32_slice, write_u32,
+    write_u64,
+};
+pub use features::{FeatureGroup, FeatureSchema, FeatureWriter};
+pub use layers::{FastLayerNorm, FastLinear, FastResBlock};
+pub use linalg::{
+    axpy_32, dot_f32, dot_f32_scalar, fast_gelu, fast_sigmoid, gelu_in_place, matvec, sgemm_batch,
+    softmax_from_logits, softmax_in_place,
+};
+pub use search::{LeafCache, gumbel_sigma_scaled, sample_gumbel_from_unit};
+pub use swa::average_slices;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f16_roundtrip_normal_subnormal_and_special_values() {
+        for &v in &[0.0f32, -0.0, 1.0, -1.0, 0.5, 3.140_625, -42.5, 65504.0, -65504.0] {
+            let h = f32_to_f16(v);
+            let back = f16_to_f32(h);
+            assert!(
+                (v - back).abs() <= v.abs() * 1e-3 + 1e-6,
+                "f16 roundtrip drift for {v}: got {back}"
+            );
+        }
+        // Subnormal preserves sign & small magnitude
+        let sub = f16_to_f32(f32_to_f16(1e-5));
+        assert!(sub > 0.0 && sub < 1e-4);
+        // Infinity & NaN
+        assert!(f16_to_f32(f32_to_f16(f32::INFINITY)).is_infinite());
+        assert!(f16_to_f32(f32_to_f16(f32::NEG_INFINITY)).is_infinite());
+        assert!(f16_to_f32(f32_to_f16(f32::NAN)).is_nan());
+    }
+
+    #[test]
+    fn simd_dot_matvec_and_sgemm_match_scalar_reference() {
+        let a: Vec<f32> = (0..131).map(|i| ((i as f32) * 0.137).sin()).collect();
+        let b: Vec<f32> = (0..131).map(|i| ((i as f32) * 0.271).cos()).collect();
+        let d_fast = dot_f32(&a, &b);
+        let d_ref = dot_f32_scalar(&a, &b);
+        assert!(
+            (d_fast - d_ref).abs() < 1e-4,
+            "dot_f32 parity failed: {d_fast} vs {d_ref}"
+        );
+
+        let lin = FastLinear::xavier_deterministic(64, 32, 777);
+        let xs: Vec<[f32; 64]> = (0..7)
+            .map(|r| core::array::from_fn(|c| (((r * 64 + c) as f32) * 0.07).sin()))
+            .collect();
+        let mut batch_out = vec![[0.0f32; 32]; xs.len()];
+        lin.forward_batch::<64, 32>(&xs, &mut batch_out);
+        for (r, x) in xs.iter().enumerate() {
+            let mut single_out = [0.0f32; 32];
+            lin.forward(x, &mut single_out);
+            for o in 0..32 {
+                let expected = lin.b[o] + dot_f32_scalar(&lin.w_t[o * 64..(o + 1) * 64], x);
+                assert!((single_out[o] - expected).abs() < 1e-4);
+                assert!((batch_out[r][o] - expected).abs() < 1e-4);
+            }
+        }
+
+        let mut dst = [1.0f32; 32];
+        let src: [f32; 32] = core::array::from_fn(|i| i as f32 * 0.25);
+        axpy_32(&mut dst, &src, 0.5);
+        for i in 0..32 {
+            assert!((dst[i] - (1.0 + 0.5 * src[i])).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn llnn_envelope_roundtrip_and_strict_mismatch_rejection() {
+        let dims = ModelDims {
+            rule_dim: 64,
+            state_dim: 384,
+            action_dim: 112,
+            hidden_dim: 512,
+            rule_hidden_dim: 64,
+            action_hidden_dim: 128,
+            num_blocks: 6,
+        };
+        let hdr = LlnnHeader::new(ModelFamily::MpAz, dims, 0x1234_5678_9abc_def0);
+        let mut buf = Vec::new();
+        hdr.write(&mut buf);
+        assert_eq!(buf.len(), LlnnHeader::BYTE_LEN);
+
+        let mut cur = BinaryCursor::new(&buf);
+        let parsed = LlnnHeader::read(&mut cur).expect("read LLNN header");
+        assert!(cur.is_empty());
+        assert_eq!(parsed, hdr);
+        assert!(parsed.validate_exact(ModelFamily::MpAz, dims, 0x1234_5678_9abc_def0).is_ok());
+
+        // Reject wrong family
+        assert!(matches!(
+            parsed.validate_exact(ModelFamily::SoloAz, dims, 0x1234_5678_9abc_def0),
+            Err(NnError::FamilyMismatch { .. })
+        ));
+        // Reject wrong encoder_hash
+        assert!(matches!(
+            parsed.validate_exact(ModelFamily::MpAz, dims, 0xdead_beef),
+            Err(NnError::EncoderHashMismatch { .. })
+        ));
+        // Allow widening action_dim (112 -> 128) via validate_with_action_dims
+        let wider = ModelDims {
+            action_dim: 128,
+            ..dims
+        };
+        assert!(
+            parsed
+                .validate_with_action_dims(ModelFamily::MpAz, wider, &[112], 0x9999)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn feature_schema_and_writer_are_deterministic_and_exact() {
+        const SCHEMA_A: FeatureSchema = FeatureSchema::new(
+            1,
+            &[
+                FeatureGroup { name: "rule", len: 4 },
+                FeatureGroup { name: "board", len: 3 },
+            ],
+        );
+        const SCHEMA_B: FeatureSchema = FeatureSchema::new(
+            1,
+            &[
+                FeatureGroup { name: "rule", len: 4 },
+                FeatureGroup { name: "board_v2", len: 3 },
+            ],
+        );
+        assert_eq!(SCHEMA_A.total_dim(), 7);
+        assert_ne!(SCHEMA_A.schema_hash(), SCHEMA_B.schema_hash());
+
+        let mut buf = [0.0f32; 7];
+        let mut w = FeatureWriter::new(&mut buf);
+        w.push(0.5);
+        w.push_bool(true);
+        w.push_slice(&[2.0, 3.0]);
+        w.push_one_hot(1, 3);
+        w.finish();
+        assert_eq!(buf, [0.5, 1.0, 2.0, 3.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn swa_and_res_block_and_leaf_cache_behave_cleanly() {
+        let a = FastLinear::xavier_deterministic(8, 4, 1);
+        let b = FastLinear::xavier_deterministic(8, 4, 2);
+        let avg = FastLinear::average(&[&a, &b]).expect("swa");
+        for i in 0..avg.w_t.len() {
+            assert!((avg.w_t[i] - f32::midpoint(a.w_t[i], b.w_t[i])).abs() < 1e-6);
+        }
+
+        let mut cache: LeafCache<f32> = LeafCache::new(2);
+        assert_eq!(cache.get(1), None);
+        cache.insert(1, 0.42);
+        cache.insert(2, 0.99);
+        assert_eq!(cache.get(1), Some(&0.42));
+        assert_eq!(cache.hits(), 1);
+        assert_eq!(cache.misses(), 1);
+        cache.insert(3, 0.5);
+        assert_eq!(cache.len(), 1);
+    }
+}

@@ -422,7 +422,7 @@ fn main() {
                 .map(|p| load_fast_net_from_checkpoint(p))
                 .collect();
             let refs: Vec<&lablife_ai::FastNet> = nets.iter().collect();
-            let avg = lablife_ai::FastNet::average(&refs);
+            let avg = lablife_ai::FastNet::average(&refs).expect("SWA average FastNet");
             let bytes = avg.to_bytes();
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).expect("create SWA output parent dir");

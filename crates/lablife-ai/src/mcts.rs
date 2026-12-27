@@ -672,8 +672,7 @@ pub fn abs_to_ego(abs: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f3
 fn sample_gumbel(rng_state: &mut u32) -> f32 {
     let (ns, u) = next_rng(*rng_state);
     *rng_state = ns;
-    let u = (u as f32).clamp(1e-6, 1.0 - 1e-6);
-    -(-u.ln()).ln()
+    lablife_nn::sample_gumbel_from_unit((u as f32).clamp(1e-6, 1.0 - 1e-6))
 }
 
 fn sample_gamma_approx(alpha: f32, rng_state: &mut u32) -> f32 {

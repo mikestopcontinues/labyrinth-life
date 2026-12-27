@@ -27,10 +27,30 @@ use lablife_solo::types::{
 /// Fixed tensor dimensions matching 2P–6P `lablife-ai` / Metal GPU `FastNet`.
 pub const RULE_DIM: usize = 64;
 pub const STATE_DIM: usize = 384;
-/// Concatenated `[rule_64 || state_384]` input width for `SoloNet` / `SoloFastNet` (`SLZ1`).
+/// Concatenated `[rule_64 || state_384]` input width for `SoloNet` / `SoloFastNet` (`LLNN` / `SLZ2`).
 pub const INPUT_DIM: usize = RULE_DIM + STATE_DIM;
 pub const ACTION_DIM: usize = 112;
 pub const MAX_CANDIDATE_ACTIONS: usize = 64;
+
+/// Declarative schema fingerprint for the 1P Solo `AlphaZero` encoder (`LLNN` / `LLRB`).
+pub const SOLO_ENCODER_SCHEMA: lablife_nn::FeatureSchema = lablife_nn::FeatureSchema::new(
+    7,
+    &[
+        lablife_nn::FeatureGroup {
+            name: "solo_rule_film",
+            len: RULE_DIM,
+        },
+        lablife_nn::FeatureGroup {
+            name: "solo_state_body",
+            len: STATE_DIM,
+        },
+        lablife_nn::FeatureGroup {
+            name: "solo_action_token",
+            len: ACTION_DIM,
+        },
+    ],
+);
+pub const SOLO_ENCODER_HASH: u64 = SOLO_ENCODER_SCHEMA.schema_hash();
 
 /// Encodes `SoloConfig` into a fixed `RULE_DIM = 64` feature vector.
 pub fn encode_solo_rule_features(cfg: &SoloConfig) -> [f32; RULE_DIM] {
