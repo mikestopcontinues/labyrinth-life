@@ -27,6 +27,19 @@ export const appendHistorySequence = (
   maxSteps = MAX_HISTORY_STEPS,
 ): HistoryEntry[] => [...history, ...entries].slice(-maxSteps);
 
+/**
+ * Reuses the initial immutable `cardsById` dictionary reference across WASM
+ * `applyAction` round-trips so undo/replay snapshots never retain 160 separate
+ * 120-card `CardDef` maps.
+ */
+export const reuseImmutableCardsById = (
+  nextState: GameState,
+  canonicalCardsById: GameState['cardsById'],
+): GameState =>
+  nextState.cardsById === canonicalCardsById
+    ? nextState
+    : { ...nextState, cardsById: canonicalCardsById };
+
 export const sliceHistoryAndActions = (
   history: readonly HistoryEntry[],
   recordedActions: readonly GameAction[],

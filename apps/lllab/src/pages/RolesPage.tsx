@@ -28,6 +28,7 @@ export default function RolesPage() {
 
   const explorer = useRoleExplorerState({
     ws,
+    exportOpen,
     onHydrated: () => {
       jobs.hydrateAppliedJobs();
       void jobs.refreshJobs(true);

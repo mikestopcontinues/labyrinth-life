@@ -16,6 +16,7 @@ export type CardSvgGroupProps = {
   readonly roleText: string;
   readonly powers: readonly [string, string] | readonly string[];
   readonly clipId?: string;
+  readonly sharedClipPrefix?: string;
   readonly corridors?: readonly TileType[];
   readonly rotation?: 0 | 1 | 2 | 3 | 4 | 5;
   readonly roleSpin?: 0 | 1;
@@ -37,6 +38,7 @@ export type CardSvgProps = CardSvgGroupProps & {
 };
 
 const FONT = 'Avenir, "Century Gothic", sans-serif';
+const COMBINED_GUSSET_PATH = STANDARD_CARD_LAYOUT.powerShoulderGussetPaths.join(' ');
 
 const highlightRingClass = (highlight: CardHighlight | null | undefined): string => {
   switch (highlight) {
@@ -82,6 +84,10 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
   });
 
   const safeId = createMemo(() => (props.clipId ?? autoId).replace(/[^a-zA-Z0-9_-]/g, '-'));
+  const innerClipId = () =>
+    props.sharedClipPrefix ? `${props.sharedClipPrefix}-in` : `ll-in-${safeId()}`;
+  const trimClipId = () =>
+    props.sharedClipPrefix ? `${props.sharedClipPrefix}-trim` : `ll-trim-${safeId()}`;
   const showIcons = () => props.showIcons ?? true;
   const corridorFill = () => props.corridorFill ?? CANONICAL_CORRIDOR_COLOR;
 
@@ -107,23 +113,25 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
         }
       }}
     >
-      <defs>
-        <clipPath id={`ll-in-${safeId()}`}>
-          <path d={layout.innerMaskPath} />
-        </clipPath>
-        <clipPath id={`ll-trim-${safeId()}`}>
-          <path d={layout.trimOuterPath} />
-        </clipPath>
-      </defs>
+      <Show when={!props.sharedClipPrefix}>
+        <defs>
+          <clipPath id={innerClipId()}>
+            <path d={layout.innerMaskPath} />
+          </clipPath>
+          <clipPath id={trimClipId()}>
+            <path d={layout.trimOuterPath} />
+          </clipPath>
+        </defs>
+      </Show>
 
       <g transform={rotDeg() !== 0 ? `rotate(${rotDeg()})` : undefined}>
-        <g clip-path={`url(#ll-trim-${safeId()})`}>
+        <g clip-path={`url(#${trimClipId()})`}>
           {/* Outer black border shell + white face */}
           <path d={layout.trimOuterPath} fill={CANONICAL_INK_COLOR} />
           <path d={layout.innerMaskPath} fill="#ffffff" />
 
           {/* Clipped interior */}
-          <g clip-path={`url(#ll-in-${safeId()})`}>
+          <g clip-path={`url(#${innerClipId()})`}>
             {/* Precomputed micro-rounded stepping-stone corridor polygons */}
             <For each={corridorPaths()}>{(d) => <path d={d} fill={corridorFill()} />}</For>
 
@@ -177,9 +185,7 @@ export function CardSvgGroup(props: CardSvgGroupProps) {
                       stroke-width={layout.roleHexBorderWidth}
                       stroke-linejoin="round"
                     />
-                    <For each={layout.powerShoulderGussetPaths}>
-                      {(gd) => <path d={gd} fill={CANONICAL_INK_COLOR} />}
-                    </For>
+                    <path d={COMBINED_GUSSET_PATH} fill={CANONICAL_INK_COLOR} />
                     <text
                       x="0"
                       y={layout.powerTitleBaselineY}

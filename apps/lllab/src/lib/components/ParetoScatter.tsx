@@ -26,38 +26,34 @@ export interface ParetoScatterProps {
   onSelect: (key: string) => void;
 }
 
+const FRONTIER_LABEL_OFFSETS: readonly (readonly [number, number])[] = [
+  [0, -14],
+  [-12, -12],
+  [0, 15],
+  [12, -12],
+  [-14, 2],
+  [14, 2],
+  [14, 12],
+];
+
 export function ParetoScatter(props: ParetoScatterProps) {
-  const option = createMemo<EChartsCoreOption>(() => {
-    const records = props.records;
-    const frontier = props.frontier;
-    const selectedKey = props.selectedKey;
-    const baselineKey = props.baselineKey;
+  const recordsByKey = createMemo(() => {
+    const map = new Map<string, JointRecord>();
+    for (const r of props.records) map.set(r.key, r);
+    return map;
+  });
 
-    const frontierMap = new Map(frontier.map((r, i) => [r.key, i + 1]));
-
+  // Only recompute background point clouds when records or eligibility filters change (not on selection clicks).
+  const backgroundDots = createMemo(() => {
     const eligibleDots: {
       value: [number, number, string, number];
       itemStyle: { opacity: number };
     }[] = [];
     const ghostDots: { value: [number, number, string, string] }[] = [];
-    let selectedRec: JointRecord | null = null;
-    let baselineRec: JointRecord | null = null;
-    let selectedPt: { value: [number, number, string, number] } | null = null;
-    let baselinePt: { value: [number, number, string, number] } | null = null;
 
-    for (const r of records) {
+    for (const r of props.records) {
       const x = aiMetricValue(r);
       const y = bggRatingValue(r);
-
-      if (r.key === selectedKey) {
-        selectedRec = r;
-        selectedPt = { value: [x, y, r.key, r.ai.avgN] };
-      }
-      if (baselineKey && r.key === baselineKey) {
-        baselineRec = r;
-        baselinePt = { value: [x, y, r.key, r.ai.avgN] };
-      }
-
       const elig = classifyEligibility(r, props.filter);
       if (elig.excluded) {
         ghostDots.push({ value: [x, y, r.key, elig.reasons.join('; ')] });
@@ -67,6 +63,89 @@ export function ParetoScatter(props: ParetoScatterProps) {
       }
     }
 
+    return { eligibleDots, ghostDots };
+  });
+
+  // Precompute frontier step line, lookup map, and label offsets independently of selectedKey.
+  const frontierGeometry = createMemo(() => {
+    const frontier = props.frontier;
+    const frontierMap = new Map<string, number>();
+    const stepCoords: [number, number][] = [];
+    const basePoints: {
+      readonly key: string;
+      readonly value: [number, number, string, number];
+      readonly name: string;
+      readonly isLowConf: boolean;
+      readonly offset: [number, number];
+    }[] = [];
+
+    for (let i = 0; i < frontier.length; i++) {
+      const r = frontier[i]!;
+      const cx = aiMetricValue(r);
+      const cy = bggRatingValue(r);
+      frontierMap.set(r.key, i + 1);
+
+      let offset: [number, number] = [0, -13];
+      if (i > 0) {
+        const prev = frontier[i - 1]!;
+        const prevX = aiMetricValue(prev);
+        const prevY = bggRatingValue(prev);
+        stepCoords.push([cx, prevY]);
+        const dx = Math.abs(cx - prevX);
+        const dy = Math.abs(cy - prevY);
+        if (dx < 0.8 && dy < 0.08) {
+          const picked = FRONTIER_LABEL_OFFSETS[(i + 2) % FRONTIER_LABEL_OFFSETS.length];
+          offset = picked ? [picked[0], picked[1]] : [14, -10];
+        } else if (i % 2 === 1 && dy < 0.04) {
+          offset = [0, 15];
+        }
+      }
+      stepCoords.push([cx, cy]);
+
+      basePoints.push({
+        key: r.key,
+        value: [cx, cy, r.key, i + 1],
+        name: String(i + 1),
+        isLowConf: classifyConfidence(r) !== 'confident',
+        offset,
+      });
+    }
+
+    return { frontierMap, stepCoords, basePoints };
+  });
+
+  const option = createMemo<EChartsCoreOption>(() => {
+    const records = props.records;
+    const frontier = props.frontier;
+    const selectedKey = props.selectedKey;
+    const baselineKey = props.baselineKey;
+    const byKey = recordsByKey();
+    const { eligibleDots, ghostDots } = backgroundDots();
+    const { frontierMap, stepCoords, basePoints } = frontierGeometry();
+
+    const selectedRec = byKey.get(selectedKey) ?? null;
+    const baselineRec = baselineKey ? (byKey.get(baselineKey) ?? null) : null;
+    const selectedPt = selectedRec
+      ? {
+          value: [
+            aiMetricValue(selectedRec),
+            bggRatingValue(selectedRec),
+            selectedRec.key,
+            selectedRec.ai.avgN,
+          ] as [number, number, string, number],
+        }
+      : null;
+    const baselinePt = baselineRec
+      ? {
+          value: [
+            aiMetricValue(baselineRec),
+            bggRatingValue(baselineRec),
+            baselineRec.key,
+            baselineRec.ai.avgN,
+          ] as [number, number, string, number],
+        }
+      : null;
+
     const viewport = computeFrontierViewport({
       frontier,
       fallbackRecords: records,
@@ -74,42 +153,19 @@ export function ParetoScatter(props: ParetoScatterProps) {
       baseline: baselineRec,
     });
 
-    const byKey = new Map(records.map((r) => [r.key, r]));
-    const frontierPts = frontier.map((r, i) => {
-      const isSel = r.key === selectedKey;
-      const angleOrder: readonly [number, number][] = [
-        [0, -14],
-        [-12, -12],
-        [0, 15],
-        [12, -12],
-        [-14, 2],
-        [14, 2],
-        [14, 12],
-      ];
-      let offset: [number, number] = [0, -13];
-      if (i > 0) {
-        const prev = frontier[i - 1]!;
-        const dx = Math.abs(aiMetricValue(r) - aiMetricValue(prev));
-        const dy = Math.abs(bggRatingValue(r) - bggRatingValue(prev));
-        if (dx < 0.8 && dy < 0.08) {
-          const picked = angleOrder[(i + 2) % angleOrder.length];
-          offset = picked ? [picked[0], picked[1]] : [14, -10];
-        } else if (i % 2 === 1 && dy < 0.04) {
-          offset = [0, 15];
-        }
-      }
-      const isLowConf = classifyConfidence(r) !== 'confident';
+    const frontierPts = basePoints.map((pt) => {
+      const isSel = pt.key === selectedKey;
       return {
-        value: [aiMetricValue(r), bggRatingValue(r), r.key, i + 1],
-        name: String(i + 1),
+        value: pt.value,
+        name: pt.name,
         symbolSize: isSel ? 17 : 12,
         itemStyle: isSel
           ? {
               color: '#1b5e7a',
-              borderColor: isLowConf ? '#e02424' : '#ffffff',
+              borderColor: pt.isLowConf ? '#e02424' : '#ffffff',
               borderWidth: 2,
             }
-          : isLowConf
+          : pt.isLowConf
             ? {
                 color: '#ffffff',
                 borderColor: '#e02424',
@@ -130,7 +186,7 @@ export function ParetoScatter(props: ParetoScatterProps) {
           : {
               show: true,
               position: 'top',
-              offset,
+              offset: pt.offset,
               formatter: '{b}',
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               fontSize: 9.5,
@@ -141,18 +197,6 @@ export function ParetoScatter(props: ParetoScatterProps) {
             },
       };
     });
-
-    const stepCoords: [number, number][] = [];
-    for (let i = 0; i < frontier.length; i++) {
-      const cur = frontier[i]!;
-      const cx = aiMetricValue(cur);
-      const cy = bggRatingValue(cur);
-      if (i > 0) {
-        const prev = frontier[i - 1]!;
-        stepCoords.push([cx, bggRatingValue(prev)]);
-      }
-      stepCoords.push([cx, cy]);
-    }
 
     const { xLo, xHi, xStep, yLo, yHi, yStep } = viewport;
     const yDecimals = yStep < 0.1 ? 2 : 1;

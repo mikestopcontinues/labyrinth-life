@@ -1,8 +1,10 @@
 import { createRouter, defineRoutes } from '@solidjs/router';
-import { PlayPage } from './pages/PlayPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { lazy } from 'solid-js';
 import { SplashPage } from './pages/SplashPage';
 import { playSearchSchema } from './search';
+
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const PlayPage = lazy(() => import('./pages/PlayPage'));
 
 const routes = defineRoutes([
   {

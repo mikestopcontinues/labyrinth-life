@@ -1,10 +1,9 @@
-import type { CoordKey, PowerName } from '@lablife/engine';
-import { createMemo, createSignal, onSettled, Show } from 'solid-js';
+import { initEngine, type CoordKey, type PowerName } from '@lablife/engine';
+import { createEffect, createMemo, createSignal, lazy, Loading, onSettled, Show } from 'solid-js';
 import { FloatingHandDock } from '../components/FloatingHandDock';
 import { FloatingScoreStrip } from '../components/FloatingScoreStrip';
 import { HexBoard } from '../components/HexBoard';
 import { HistoryDrawer } from '../components/HistoryDrawer';
-import { HowToPlayModal } from '../components/HowToPlayModal';
 import { InspectCardModal } from '../components/InspectCardModal';
 import { TableMenuBar } from '../components/TableMenuBar';
 import { TurnPromptPill } from '../components/TurnPromptPill';
@@ -15,10 +14,13 @@ import { shouldIgnoreGlobalShortcut } from '../playHelpers';
 import { paths } from '../router';
 import styles from './PlayPage.module.css';
 
+const HowToPlayModal = lazy(() => import('../components/HowToPlayModal'));
+
 const EMPTY_COORD_KEYS: ReadonlySet<CoordKey> = new Set();
 const noop = () => {};
+let wasmEngineInitialized = false;
 
-export function PlayPage() {
+function PlayTabletop() {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
   const [inspectedCard, setInspectedCard] = createSignal<{
@@ -299,12 +301,78 @@ export function PlayPage() {
 
       {/* How to Play Primer */}
       <Show when={showHowToPlay()}>
-        <HowToPlayModal
-          ruleset={session.displayedState().ruleset}
-          targetPoints={session.displayedState().targetPoints}
-          onClose={() => setShowHowToPlay(false)}
-        />
+        <Loading fallback={null}>
+          <HowToPlayModal
+            ruleset={session.displayedState().ruleset}
+            targetPoints={session.displayedState().targetPoints}
+            onClose={() => setShowHowToPlay(false)}
+          />
+        </Loading>
       </Show>
     </div>
   );
 }
+
+export function PlayPage() {
+  const [engineReady, setEngineReady] = createSignal(wasmEngineInitialized);
+  const [engineError, setEngineError] = createSignal<string | null>(null);
+  const [retrySeq, setRetrySeq] = createSignal(0);
+
+  createEffect(
+    () => retrySeq(),
+    () => {
+      if (wasmEngineInitialized) {
+        setEngineReady(true);
+        return undefined;
+      }
+      let active = true;
+      setEngineError(null);
+      void initEngine()
+        .then(() => {
+          wasmEngineInitialized = true;
+          if (active) setEngineReady(true);
+        })
+        .catch((err: unknown) => {
+          if (active) {
+            setEngineError(err instanceof Error ? err.message : String(err));
+          }
+        });
+      return () => {
+        active = false;
+      };
+    },
+  );
+
+  return (
+    <Show
+      when={engineReady()}
+      fallback={
+        <div class={styles.playViewport}>
+          <div class={styles.engineStatus} role="status" aria-live="polite">
+            <Show
+              when={engineError()}
+              fallback={<p class={styles.engineStatusText}>Loading tabletop engine…</p>}
+            >
+              {(err) => (
+                <div class={styles.engineErrorBox} role="alert">
+                  <p class={styles.engineStatusText}>Could not load the game engine: {err()}</p>
+                  <button
+                    type="button"
+                    class={styles.engineRetryBtn}
+                    onClick={() => setRetrySeq((n) => n + 1)}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+            </Show>
+          </div>
+        </div>
+      }
+    >
+      <PlayTabletop />
+    </Show>
+  );
+}
+
+export default PlayPage;

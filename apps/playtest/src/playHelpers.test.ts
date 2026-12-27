@@ -18,6 +18,7 @@ import {
   getTwinTeamSummaries,
   MAX_HISTORY_STEPS,
   resolveCoherentRulePatch,
+  reuseImmutableCardsById,
   shouldIgnoreGlobalShortcut,
   sliceHistoryAndActions,
   type HistoryEntry,
@@ -259,5 +260,16 @@ describe('playHelpers', () => {
         target: null,
       }),
     ).toBe(false);
+  });
+
+  it('reuses canonical cardsById reference across deserialized WASM states', () => {
+    const base = makeBaseState();
+    const clonedCards = { ...base.cardsById };
+    const deserialized: GameState = { ...base, turn: 5, cardsById: clonedCards };
+
+    const normalized = reuseImmutableCardsById(deserialized, base.cardsById);
+    expect(normalized.cardsById).toBe(base.cardsById);
+    expect(normalized.turn).toBe(5);
+    expect(reuseImmutableCardsById(normalized, base.cardsById)).toBe(normalized);
   });
 });

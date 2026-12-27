@@ -1,3 +1,4 @@
+import { CANONICAL_POWER_META, CANONICAL_SEAT_COLORS } from '@lablife/contract';
 import {
   ALL_TUNABLE_RULESET_KEYS,
   CANONICAL_ONLINE_RULESET,
@@ -9,8 +10,6 @@ import {
   getVariationDisabledReason,
   isVariationEnabledOnline,
   ONLINE_RULESET_POLICY,
-  PLAYER_COLORS,
-  POWER_META,
   POWER_NAMES,
   RULESET_PRESETS,
   RULESET_VARIATION_CATALOG,
@@ -112,7 +111,7 @@ export function SettingsPage() {
       return {
         name: initial.players[i]?.name ?? defaultNameForSeat(i, control),
         control,
-        color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
+        color: CANONICAL_SEAT_COLORS[i % CANONICAL_SEAT_COLORS.length]!,
       };
     }),
   );
@@ -319,7 +318,7 @@ export function SettingsPage() {
                 <button
                   type="button"
                   class={`${styles.powerChip}${isOff() ? ` ${styles.isDisabledPower}` : ''}`}
-                  style={{ '--pow-bg': POWER_META[power].hex }}
+                  style={{ '--pow-bg': CANONICAL_POWER_META[power]?.hex ?? '#dddddd' }}
                   aria-pressed={isOff() ? 'true' : 'false'}
                   onClick={() => {
                     const next = new Set(selected());
@@ -328,7 +327,7 @@ export function SettingsPage() {
                     updateRuleKey(key, Array.from(next));
                   }}
                 >
-                  {POWER_META[power].name}
+                  {CANONICAL_POWER_META[power]?.displayName ?? power}
                 </button>
               );
             }}
@@ -679,3 +678,5 @@ export function SettingsPage() {
     </div>
   );
 }
+
+export default SettingsPage;

@@ -25,6 +25,7 @@ import {
   appendHistoryEntry,
   appendHistorySequence,
   getLogicalPlayerCount,
+  reuseImmutableCardsById,
   sliceHistoryAndActions,
   type HistoryEntry,
 } from '../playHelpers';
@@ -39,6 +40,8 @@ import {
   serializePlaySearch,
   type AiSpeed,
 } from '../search';
+import { getAiWorkerClient } from '../worker/aiWorkerClient';
+import { isAlphaZeroDifficulty } from '../worker/protocol';
 
 const rollRandomSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
 
@@ -207,6 +210,23 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   });
 
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
+
+  // Pre-warm the AlphaZero worker + weights ONLY when the active game has an `az-*` seat.
+  createEffect(
+    () => ({
+      players: playerConfigs(),
+      gated: policyViolations().length > 0,
+    }),
+    ({ players, gated }) => {
+      if (gated) return;
+      const hasAlphaZeroSeat = players.some(
+        (p) => p.control !== 'human' && isAlphaZeroDifficulty(p.control),
+      );
+      if (hasAlphaZeroSeat) {
+        getAiWorkerClient().warmUp();
+      }
+    },
+  );
 
   // Persist initial seed in SQLite deck store
   void fetchOrStoreDeck(initialConfig.seed);
@@ -412,18 +432,20 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       setErrorMsg(res.error.message);
       return null;
     }
+    const nextState = reuseImmutableCardsById(res.value, curr.cardsById);
     const prevActionCount = recordedActions().length;
     setReplayIndex(null);
     setHistory((h) => appendHistoryEntry(h, curr, prevActionCount));
     setRecordedActions((acts) => [...acts, action]);
     setSavedReplayId(null);
-    setState(res.value);
+    setState(nextState);
     hooks.onClearDrafts();
-    return res.value;
+    return nextState;
   };
 
   const dispatchSequence = (actions: readonly GameAction[]): GameState | null => {
     let curr = state();
+    const canonicalCardsById = curr.cardsById;
     const baseActionCount = recordedActions().length;
     const snapshots: HistoryEntry[] = [];
     for (let i = 0; i < actions.length; i += 1) {
@@ -434,7 +456,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
         return null;
       }
       snapshots.push({ state: curr, actionCount: baseActionCount + i });
-      curr = res.value;
+      curr = reuseImmutableCardsById(res.value, canonicalCardsById);
     }
     setReplayIndex(null);
     setHistory((h) => appendHistorySequence(h, snapshots));

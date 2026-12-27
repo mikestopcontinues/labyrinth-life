@@ -10,18 +10,28 @@ import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
 
 const ALPHAZERO_WEIGHTS_URL = '/models/alphazero-generalist-v11.laz';
 
-let readyPromise: Promise<void> | null = null;
+let wasmReadyPromise: Promise<void> | null = null;
+let weightsReadyPromise: Promise<void> | null = null;
 
-const ensureEngineReady = (): Promise<void> => {
-  if (!readyPromise) {
-    readyPromise = initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL }).catch(
-      (err: unknown) => {
-        readyPromise = null;
-        throw err;
-      },
-    );
+const ensureEngineReady = (needAlphaZeroWeights = true): Promise<void> => {
+  if (!wasmReadyPromise) {
+    wasmReadyPromise = initEngine().catch((err: unknown) => {
+      wasmReadyPromise = null;
+      throw err;
+    });
   }
-  return readyPromise;
+  if (!needAlphaZeroWeights) {
+    return wasmReadyPromise;
+  }
+  if (!weightsReadyPromise) {
+    weightsReadyPromise = wasmReadyPromise
+      .then(() => initEngine({ alphazeroWeightsUrl: ALPHAZERO_WEIGHTS_URL }))
+      .catch((err: unknown) => {
+        weightsReadyPromise = null;
+        throw err;
+      });
+  }
+  return weightsReadyPromise;
 };
 
 const postWorkerResponse = (response: AiWorkerResponse): void => {

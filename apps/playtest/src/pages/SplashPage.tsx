@@ -1,21 +1,19 @@
+import { THEME_CATALOG } from '@lablife/contract';
 import {
   CANONICAL_ONLINE_RULESET,
-  CANONICAL_THEME,
   createRuleset,
   getCoordsWithinRadius,
   getDefaultTargetPoints,
   getPlaymatRimFeatures,
-  getThemeBoldColors,
   hexToPixel,
   INFINITE_PLAYMAT_RADIUS,
   type EdgeIdx,
   type HexCoord,
 } from '@lablife/engine';
-import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
+import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
 import { useNavigate } from '@solidjs/router';
 import { ArrowRight, BookOpen, Play, RotateCcw, SlidersHorizontal } from '@lucide/solid';
-import { createMemo, createSignal, For, Show } from 'solid-js';
-import { HowToPlayModal } from '../components/HowToPlayModal';
+import { createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -27,6 +25,8 @@ import {
   type OpponentMode,
 } from '../search';
 import styles from './SplashPage.module.css';
+
+const HowToPlayModal = lazy(() => import('../components/HowToPlayModal'));
 
 type ShowcaseTile = {
   readonly coord: HexCoord;
@@ -91,9 +91,9 @@ const SHOWCASE_TILES: readonly ShowcaseTile[] = [
   },
 ];
 
-const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
-  (c) => c.hex,
-);
+const PLAYMAT_BOLD_COLORS: readonly string[] = THEME_CATALOG.powers
+  .filter((p) => p.tone === 'bold')
+  .map((p) => p.hex);
 
 const edgeMidpoint = (coord: HexCoord, edge: EdgeIdx): readonly [number, number] => {
   const [cx, cy] = hexToPixel(coord, CARD_OUTER_R);
@@ -194,6 +194,14 @@ export function SplashPage() {
         preserveAspectRatio="xMidYMid slice"
         aria-hidden="true"
       >
+        <defs>
+          <clipPath id="ll-splash-in">
+            <path d={STANDARD_CARD_LAYOUT.innerMaskPath} />
+          </clipPath>
+          <clipPath id="ll-splash-trim">
+            <path d={STANDARD_CARD_LAYOUT.trimOuterPath} />
+          </clipPath>
+        </defs>
         <g transform={playmat() ? 'translate(220, 0)' : 'translate(120, -10)'}>
           <Show when={playmat()}>
             <g>
@@ -244,17 +252,23 @@ export function SplashPage() {
             )}
           </Show>
 
-          <g class={styles.backdropCards}>
+          <g>
             <For each={SHOWCASE_TILES}>
               {(tile, idx) => {
                 const [px, py] = hexToPixel(tile.coord, CARD_OUTER_R);
                 return (
                   <g transform={`translate(${px.toFixed(1)} ${py.toFixed(1)})`}>
+                    <path
+                      d={OUTER_HEX_PATH}
+                      transform="translate(0 5)"
+                      class={styles.backdropCardShadow}
+                    />
                     <CardSvgGroup
                       roleText={tile.role}
                       powers={tile.powers}
                       rotation={tile.rotation}
                       clipId={`splash-tile-${idx()}`}
+                      sharedClipPrefix="ll-splash"
                       titleOverrides={cardOverrides().titleOverrides}
                       blurbOverrides={cardOverrides().blurbOverrides}
                     />
@@ -411,11 +425,13 @@ export function SplashPage() {
       </main>
 
       <Show when={showHowToPlay()}>
-        <HowToPlayModal
-          ruleset={activeRuleset()}
-          targetPoints={getDefaultTargetPoints(players(), activeRuleset())}
-          onClose={() => setShowHowToPlay(false)}
-        />
+        <Loading fallback={null}>
+          <HowToPlayModal
+            ruleset={activeRuleset()}
+            targetPoints={getDefaultTargetPoints(players(), activeRuleset())}
+            onClose={() => setShowHowToPlay(false)}
+          />
+        </Loading>
       </Show>
     </div>
   );

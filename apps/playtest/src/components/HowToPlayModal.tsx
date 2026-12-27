@@ -111,3 +111,5 @@ export function HowToPlayModal(props: HowToPlayModalProps) {
     </Dialog>
   );
 }
+
+export default HowToPlayModal;

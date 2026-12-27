@@ -1,11 +1,11 @@
-import {
-  POWER_META,
-  type CoordKey,
-  type GameAction,
-  type GameState,
-  type OnlinePolicyViolation,
-  type PlayerState,
-  type StepOutcome,
+import { CANONICAL_POWER_META } from '@lablife/contract';
+import type {
+  CoordKey,
+  GameAction,
+  GameState,
+  OnlinePolicyViolation,
+  PlayerState,
+  StepOutcome,
 } from '@lablife/engine';
 import { CardSvg, PowerPill, SeatDot } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
@@ -583,13 +583,13 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                     <span>Choose a power:</span>
                     <For each={choosePowerActions()}>
                       {(act) => {
-                        const meta = POWER_META[act.power];
+                        const meta = CANONICAL_POWER_META[act.power];
                         const copy = getActivePowerCopy(act.power, props.state.ruleset);
                         return (
                           <button
                             type="button"
                             class={styles.powerBtn}
-                            style={{ background: meta.hex }}
+                            style={{ background: meta?.hex ?? '#dddddd' }}
                             title={copy.description}
                             onClick={() => props.onDispatch(act)}
                           >
@@ -756,7 +756,9 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                                 <button
                                   type="button"
                                   class={styles.powerBtn}
-                                  style={{ background: POWER_META[act.power].hex }}
+                                  style={{
+                                    background: CANONICAL_POWER_META[act.power]?.hex ?? '#dddddd',
+                                  }}
                                   title={copy.description}
                                   onClick={() => props.onDispatch(act)}
                                 >
@@ -783,7 +785,9 @@ export function TurnPromptPill(props: TurnPromptPillProps) {
                                 <button
                                   type="button"
                                   class={styles.powerBtn}
-                                  style={{ background: POWER_META[act.power].hex }}
+                                  style={{
+                                    background: CANONICAL_POWER_META[act.power]?.hex ?? '#dddddd',
+                                  }}
                                   title={copy.description}
                                   onClick={() => props.onDispatch(act)}
                                 >
