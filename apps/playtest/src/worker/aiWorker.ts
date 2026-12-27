@@ -4,7 +4,7 @@ import {
   hasAlphaZeroWeights,
   initEngine,
   runSimulation,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { createAiWorkerHandler } from './handler';
 import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
 

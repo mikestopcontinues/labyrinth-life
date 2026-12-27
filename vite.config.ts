@@ -254,11 +254,11 @@ export default defineConfig({
         command: 'vp -C apps/playtest build',
       },
       'lllab:dev': {
-        command: 'pnpm --filter @labyrinth-life/lllab dev',
+        command: 'pnpm --filter @lablife/lllab dev',
         cache: false,
       },
       'lllab:build': {
-        command: 'pnpm --filter @labyrinth-life/lllab build',
+        command: 'pnpm --filter @lablife/lllab build',
       },
     },
   },

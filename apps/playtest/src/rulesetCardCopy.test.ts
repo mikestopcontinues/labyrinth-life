@@ -1,4 +1,4 @@
-import { CANONICAL_RULESET, createRuleset, RULESET_PRESETS } from '@labyrinth-life/engine';
+import { CANONICAL_RULESET, createRuleset, RULESET_PRESETS } from '@lablife/engine';
 import { describe, expect, it } from 'vitest';
 import {
   getActivePowerCopy,

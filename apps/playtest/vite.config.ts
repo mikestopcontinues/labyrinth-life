@@ -62,6 +62,6 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
-    exclude: ['@labyrinth-life/engine', '@labyrinth-life/ui'],
+    exclude: ['@lablife/engine', '@lablife/ui'],
   },
 });

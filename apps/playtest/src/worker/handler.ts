@@ -5,7 +5,7 @@ import type {
   RulesetConfig,
   SimulationOptions,
   SimulationReport,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import {
   isAlphaZeroDifficulty,
   mergeSimulationReports,

@@ -5,7 +5,7 @@ import {
   type CoordKey,
   type GameState,
   type HexCoord,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 
 export type BoardHexShield = {
   readonly coord: HexCoord;
@@ -45,7 +45,7 @@ const getPerimeterCoords = (center: HexCoord): readonly HexCoord[] => [
 
 /**
  * Derives active Sanctuary perimeter hex overlays and explorer protection badges
- * matching `crates/labyrinth-rules/src/engine/mod.rs` (`> state.turn`, distance `<= 1`).
+ * matching `crates/lablife-rules/src/engine/mod.rs` (`> state.turn`, distance `<= 1`).
  */
 export const computeShieldVisuals = (state: GameState): ShieldVisualSummary => {
   const activePerimeters: {

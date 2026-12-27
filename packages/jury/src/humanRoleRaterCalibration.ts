@@ -1,4 +1,4 @@
-import type { PowerName } from '@labyrinth-life/engine';
+import type { PowerName } from '@lablife/engine';
 import * as v from 'valibot';
 import {
   classifyRoleSyntacticFrame,

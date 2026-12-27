@@ -12,7 +12,7 @@ import { createFullSeedData } from 'model/packFixture.mock';
 import { createChipLoopRegistry } from 'maze/chipLoopRegistry';
 import { HEX_EDGES, HEX_JOINTS, PACK_CARDS, joints, jointToDirs } from 'db';
 import { seedRandom } from 'utils/random';
-import { computePowerValueDelta, type CardDef, type TileLoop } from '@labyrinth-life/engine';
+import { computePowerValueDelta, type CardDef, type TileLoop } from '@lablife/engine';
 import { indexBy } from 'utils/rambo';
 
 // test

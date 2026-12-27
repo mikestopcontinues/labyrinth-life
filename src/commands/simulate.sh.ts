@@ -7,7 +7,7 @@ import {
   type AiDifficulty,
   type DeckStore,
   type GeneratedDeck,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { db, getOrCreateEngineDeck } from 'db';
 
 const args = process.argv.slice(2);

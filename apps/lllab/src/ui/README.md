@@ -1,6 +1,6 @@
 # LLLab Design System (`~/ui`)
 
-Canonical UI primitives and semantic tokens for `apps/lllab`, layered on top of `@labyrinth-life/ui/tokens.css` ("Plates on Paper" monograph aesthetic: stone-gray ramp, 1px hairlines, 2px max radius, zero drop shadows, CVD-safe cobalt/umber research accents).
+Canonical UI primitives and semantic tokens for `apps/lllab`, layered on top of `@lablife/ui/tokens.css` ("Plates on Paper" monograph aesthetic: stone-gray ramp, 1px hairlines, 2px max radius, zero drop shadows, CVD-safe cobalt/umber research accents).
 
 ## Rules (Enforced by `src/ui/designSystem.test.ts`)
 

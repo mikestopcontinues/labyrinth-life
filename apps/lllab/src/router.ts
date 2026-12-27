@@ -1,5 +1,5 @@
 import { createRouter, intentPreload } from '@solidjs/router';
-import { HUE_PAIRED_ORDER } from '@labyrinth-life/ui';
+import { HUE_PAIRED_ORDER } from '@lablife/ui';
 import { lazy } from 'solid-js';
 import * as v from 'valibot';
 import type { DatasetEpoch } from '~/lib/domain/schemas';

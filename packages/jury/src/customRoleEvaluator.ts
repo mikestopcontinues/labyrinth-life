@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import * as v from 'valibot';
-import { POWER_NAMES, type PowerName } from '@labyrinth-life/engine';
-import { computeCardNLayoutMetrics } from '@labyrinth-life/ui/card-geometry';
+import { POWER_NAMES, type PowerName } from '@lablife/engine';
+import { computeCardNLayoutMetrics } from '@lablife/ui/card-geometry';
 import {
   CANONICAL_HAPAX_PROPER_NOUN_STEMS,
   classifyRoleSyntacticFrame,

@@ -1,5 +1,5 @@
-import { initEngine } from '@labyrinth-life/engine';
-import '@labyrinth-life/ui/tokens.css';
+import { initEngine } from '@lablife/engine';
+import '@lablife/ui/tokens.css';
 import './tokens.css';
 import { render } from '@solidjs/web';
 import { Router } from './router';

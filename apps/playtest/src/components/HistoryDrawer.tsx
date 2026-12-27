@@ -1,4 +1,4 @@
-import type { GameState } from '@labyrinth-life/engine';
+import type { GameState } from '@lablife/engine';
 import { ChevronLeft, ChevronRight, SkipBack, X } from '@lucide/solid';
 import { For, Show } from 'solid-js';
 import styles from './HistoryDrawer.module.css';

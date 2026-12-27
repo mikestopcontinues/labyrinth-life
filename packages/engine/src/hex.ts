@@ -153,7 +153,7 @@ const resolveRawPlaymatRimExit = (
 
 /**
  * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius and
- * rim loop density (exact parity with Rust `labyrinth_rules::hex::get_playmat_rim_exit_with_spec`):
+ * rim loop density (exact parity with Rust `lablife_rules::hex::get_playmat_rim_exit_with_spec`):
  * - `'full18-loops'`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
  * - `'half9-loops'`: 9 evenly-alternating rim U-turn loops + 15 open rim voids.
  * - `'six-loops'`: 6 centered side-boundary U-turn loops (1 per hex side).

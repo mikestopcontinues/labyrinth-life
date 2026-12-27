@@ -18,7 +18,7 @@ import {
   type RawRulesetAxesInput,
   type RulesetAudienceSummaryInput,
   type RulesetSummaryTelemetryInput,
-} from '@labyrinth-life/audience';
+} from '@lablife/audience';
 import {
   BggSupplementRecordSchema,
   buildBggTransferPoolV3,
@@ -29,7 +29,7 @@ import {
   supplementToRawGame,
   trainAndAuditBggCqrV3,
   type RawBggReviewRow,
-} from '@labyrinth-life/audience/train';
+} from '@lablife/audience/train';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const LABLIFE_DATA_DIR = path.resolve(

@@ -4,7 +4,7 @@ import type {
   GameState,
   RulesetConfig,
   SimulationReport,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import {
   isAlphaZeroDifficulty,
   type AiWorkerRequest,

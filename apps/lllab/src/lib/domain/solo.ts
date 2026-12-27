@@ -107,7 +107,7 @@ export const SOLO_TIER_LABELS: Readonly<
   az_orc: { short: 'AZ-Orc', full: 'AlphaZero Oracle' },
 };
 
-/** Exact Rust `Power::ALL` 16-power index order from `crates/labyrinth-rules/src/types.rs`. */
+/** Exact Rust `Power::ALL` 16-power index order from `crates/lablife-rules/src/types.rs`. */
 export const SOLO_POWER_ORDER = [
   'deviance',
   'charm',

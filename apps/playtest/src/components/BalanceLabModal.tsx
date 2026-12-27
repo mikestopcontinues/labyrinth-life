@@ -1,5 +1,5 @@
-import { RULESET_PRESETS, type AiDifficulty, type SimulationReport } from '@labyrinth-life/engine';
-import { PowerPill } from '@labyrinth-life/ui';
+import { RULESET_PRESETS, type AiDifficulty, type SimulationReport } from '@lablife/engine';
+import { PowerPill } from '@lablife/ui';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { parseAiDifficulty, type LabSearchInput } from '../search';
 import { getAiWorkerClient, isAbortError } from '../worker/aiWorkerClient';

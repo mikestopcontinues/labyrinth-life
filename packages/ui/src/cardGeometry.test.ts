@@ -17,7 +17,7 @@ import {
   HUE_PAIRED_ORDER,
 } from './cardTheme';
 
-describe('@labyrinth-life/ui cardGeometry and cardTheme', () => {
+describe('@lablife/ui cardGeometry and cardTheme', () => {
   test('preserves exact canonical print proportions (84,084 / 90,090)', () => {
     expect(CARD_INNER_R / CARD_OUTER_R).toBeCloseTo(
       CARD_DEFAULT_INNER_RADIUS / CARD_DEFAULT_OUTER_RADIUS,

@@ -1,5 +1,5 @@
 {
-  "name": "@labyrinth-life/jury",
+  "name": "@lablife/jury",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,8 +16,8 @@
     "gen:roles": "tsx src/cli/generateQueuedRoleIdeas.ts"
   },
   "dependencies": {
-    "@labyrinth-life/engine": "workspace:*",
-    "@labyrinth-life/ui": "workspace:*",
+    "@lablife/engine": "workspace:*",
+    "@lablife/ui": "workspace:*",
     "sharp": "0.34.2",
     "valibot": "1.6.0"
   },

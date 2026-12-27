@@ -1,6 +1,6 @@
 import { Popover } from '@kobalte/core/popover';
-import type { GameState } from '@labyrinth-life/engine';
-import { PowerPill, SeatDot } from '@labyrinth-life/ui';
+import type { GameState } from '@lablife/engine';
+import { PowerPill, SeatDot } from '@lablife/ui';
 import { Shield } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import { getPowerPillLabel } from '../rulesetCardCopy';

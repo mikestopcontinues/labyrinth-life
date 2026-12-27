@@ -8,10 +8,10 @@ importers:
 
   .:
     dependencies:
-      '@labyrinth-life/audience':
+      '@lablife/audience':
         specifier: workspace:*
         version: link:packages/audience
-      '@labyrinth-life/engine':
+      '@lablife/engine':
         specifier: workspace:*
         version: link:packages/engine
       '@libsql/client':
@@ -108,10 +108,10 @@ importers:
       '@kobalte/core':
         specifier: ^2.1.1
         version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
-      '@labyrinth-life/audience':
+      '@lablife/audience':
         specifier: workspace:*
         version: link:../../packages/audience
-      '@labyrinth-life/ui':
+      '@lablife/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@lucide/solid':
@@ -157,7 +157,7 @@ importers:
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@5.0.4)
-      '@labyrinth-life/engine':
+      '@lablife/engine':
         specifier: workspace:*
         version: link:../../packages/engine
       '@libsql/client':
@@ -176,7 +176,7 @@ importers:
       '@kobalte/core':
         specifier: ^2.1.1
         version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
-      '@labyrinth-life/ui':
+      '@lablife/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@lucide/solid':
@@ -259,10 +259,10 @@ importers:
 
   packages/jury:
     dependencies:
-      '@labyrinth-life/engine':
+      '@lablife/engine':
         specifier: workspace:*
         version: link:../engine
-      '@labyrinth-life/ui':
+      '@lablife/ui':
         specifier: workspace:*
         version: link:../ui
       sharp:

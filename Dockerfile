@@ -20,11 +20,11 @@ COPY packages/engine/ packages/engine/
 COPY packages/ui/ packages/ui/
 COPY apps/playtest/ apps/playtest/
 
-RUN pnpm --filter @labyrinth-life/playtest build \
- && pnpm_config_node_linker=hoisted pnpm --filter @labyrinth-life/playtest deploy --prod --legacy --ignore-scripts /deploy \
- && rm -rf /deploy/node_modules/@labyrinth-life /build/packages/engine/node_modules \
- && mkdir -p /deploy/node_modules/@labyrinth-life \
- && ln -s ../../packages/engine /deploy/node_modules/@labyrinth-life/engine
+RUN pnpm --filter @lablife/playtest build \
+ && pnpm_config_node_linker=hoisted pnpm --filter @lablife/playtest deploy --prod --legacy --ignore-scripts /deploy \
+ && rm -rf /deploy/node_modules/@lablife /build/packages/engine/node_modules \
+ && mkdir -p /deploy/node_modules/@lablife \
+ && ln -s ../../packages/engine /deploy/node_modules/@lablife/engine
 
 
 FROM node:26-trixie-slim AS runtime

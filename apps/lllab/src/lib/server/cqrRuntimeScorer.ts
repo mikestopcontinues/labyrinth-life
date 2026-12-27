@@ -6,7 +6,7 @@ import {
   evaluateCqrRuleset,
   parseAndValidateCqrModelV3,
   type SerializedBggCqrModelV3,
-} from '@labyrinth-life/audience';
+} from '@lablife/audience';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { getAudienceDataDir, getDataDir, safeResolve } from './dataRoot';
 

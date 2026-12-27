@@ -1,4 +1,4 @@
-import type { RulesetConfig } from '@labyrinth-life/engine';
+import type { RulesetConfig } from '@lablife/engine';
 import { X } from '@lucide/solid';
 import styles from './HowToPlayModal.module.css';
 import ui from './ui.module.css';

@@ -1,6 +1,6 @@
 // import
 
-import { CANONICAL_THEME, POWER_NAMES, type ResolvedTheme } from '@labyrinth-life/engine';
+import { CANONICAL_THEME, POWER_NAMES, type ResolvedTheme } from '@lablife/engine';
 import type { CardColorInsert } from 'db';
 
 // fns

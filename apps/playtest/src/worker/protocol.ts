@@ -6,7 +6,7 @@ import {
   type PowerStats,
   type RulesetConfig,
   type SimulationReport,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 
 export type AiWorkerRequest =
   | {

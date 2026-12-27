@@ -1,6 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { Keyboard } from '@lucide/solid';
-import { PowerPill } from '@labyrinth-life/ui';
+import { PowerPill } from '@lablife/ui';
 import { createDeferred, createMemo, For, Show } from 'solid-js';
 import { cx } from '~/lib/client/cx';
 import { getHumanRoleRaterQuery } from '~/lib/client/queries';

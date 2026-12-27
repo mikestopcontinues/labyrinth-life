@@ -1,6 +1,6 @@
 // import
 
-import { generateDeck, type RoleCandidate, type TileType } from '@labyrinth-life/engine';
+import { generateDeck, type RoleCandidate, type TileType } from '@lablife/engine';
 import {
   type PackSelect,
   type GameCardSelect,
@@ -17,7 +17,7 @@ import { unseeded, type Random, type UniqueItem } from 'utils/random';
 // fns
 
 /**
- * Canonical rotation-invariant signature for a 6-tile loop so spun `labyrinth-deck` outputs
+ * Canonical rotation-invariant signature for a 6-tile loop so spun `lablife-deck` outputs
  * match their exact canonical `game_card` row in SQLite.
  */
 const canonicalLoopKey = (tiles: readonly TileType[]): string => {

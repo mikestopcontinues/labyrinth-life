@@ -8,7 +8,7 @@ import {
   TILE_TYPES,
   type CardDef,
   type GeneratedDeck,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import * as v from 'valibot';
 
 export type StoredDeckListItem = {

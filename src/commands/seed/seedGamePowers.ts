@@ -1,11 +1,6 @@
 // import
 
-import {
-  CANONICAL_THEME,
-  getPowerMetaMap,
-  POWER_NAMES,
-  type ResolvedTheme,
-} from '@labyrinth-life/engine';
+import { CANONICAL_THEME, getPowerMetaMap, POWER_NAMES, type ResolvedTheme } from '@lablife/engine';
 import type { CardColorSelect, GamePowerInsert, GamePowerSelect } from 'db';
 import { cli } from 'utils/cli';
 

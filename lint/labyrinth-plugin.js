@@ -52,12 +52,11 @@ const pureAudienceBoundary = defineRule({
   meta: {
     type: 'problem',
     docs: {
-      description:
-        'Enforce strict zero-I/O and acyclic DAG import boundary on @labyrinth-life/audience.',
+      description: 'Enforce strict zero-I/O and acyclic DAG import boundary on @lablife/audience.',
     },
     messages: {
       forbidden:
-        'Pure @labyrinth-life/audience module cannot import "{{source}}"; only relative package imports and "valibot" are permitted.',
+        'Pure @lablife/audience module cannot import "{{source}}"; only relative package imports and "valibot" are permitted.',
     },
   },
   create(context) {

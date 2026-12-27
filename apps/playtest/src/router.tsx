@@ -1,4 +1,4 @@
-import { RULESET_PRESETS } from '@labyrinth-life/engine';
+import { RULESET_PRESETS } from '@lablife/engine';
 import { createRouter, defineRoutes, useNavigate, useSearchParams } from '@solidjs/router';
 import { BalanceLabModal } from './components/BalanceLabModal';
 import { PlayPage } from './pages/PlayPage';

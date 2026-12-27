@@ -1,5 +1,5 @@
 {
-  "name": "@labyrinth-life/playtest",
+  "name": "@lablife/playtest",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",
-    "@labyrinth-life/engine": "workspace:*",
+    "@lablife/engine": "workspace:*",
     "@libsql/client": "0.15.0",
     "hono": "5.0.4",
     "tsx": "4.19.3",
@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@kobalte/core": "^2.1.1",
-    "@labyrinth-life/ui": "workspace:*",
+    "@lablife/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/vite-plugin": "3.0.1",

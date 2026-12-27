@@ -1,0 +1,14 @@
+[package]
+name = "lablife-solo-ai"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lablife-deck = { path = "../lablife-deck" }
+lablife-rules = { path = "../lablife-rules" }
+lablife-solo = { path = "../lablife-solo" }
+serde = { workspace = true }
+
+[lints]
+workspace = true

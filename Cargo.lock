@@ -3871,62 +3871,62 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "labyrinth-ai"
+name = "lablife-ai"
 version = "0.1.0"
 dependencies = [
- "labyrinth-deck",
- "labyrinth-rules",
+ "lablife-deck",
+ "lablife-rules",
  "serde",
 ]
 
 [[package]]
-name = "labyrinth-deck"
+name = "lablife-deck"
 version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
-name = "labyrinth-rules"
+name = "lablife-rules"
 version = "0.1.0"
 dependencies = [
- "labyrinth-deck",
+ "lablife-deck",
  "proptest",
  "serde",
 ]
 
 [[package]]
-name = "labyrinth-solo"
+name = "lablife-solo"
 version = "0.1.0"
 dependencies = [
- "labyrinth-deck",
- "labyrinth-rules",
+ "lablife-deck",
+ "lablife-rules",
  "proptest",
  "serde",
 ]
 
 [[package]]
-name = "labyrinth-solo-ai"
+name = "lablife-solo-ai"
 version = "0.1.0"
 dependencies = [
- "labyrinth-deck",
- "labyrinth-rules",
- "labyrinth-solo",
+ "lablife-deck",
+ "lablife-rules",
+ "lablife-solo",
  "serde",
 ]
 
 [[package]]
-name = "labyrinth-solo-train"
+name = "lablife-solo-train"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "burn",
  "clap",
  "jiff",
- "labyrinth-deck",
- "labyrinth-rules",
- "labyrinth-solo",
- "labyrinth-solo-ai",
+ "lablife-deck",
+ "lablife-rules",
+ "lablife-solo",
+ "lablife-solo-ai",
  "rand 0.9.5",
  "rayon",
  "serde",
@@ -3937,16 +3937,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "labyrinth-train"
+name = "lablife-train"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "burn",
  "clap",
  "jiff",
- "labyrinth-ai",
- "labyrinth-deck",
- "labyrinth-rules",
+ "lablife-ai",
+ "lablife-deck",
+ "lablife-rules",
  "mimalloc",
  "objc2",
  "objc2-foundation",
@@ -3963,12 +3963,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "labyrinth-wasm"
+name = "lablife-wasm"
 version = "0.1.0"
 dependencies = [
- "labyrinth-ai",
- "labyrinth-deck",
- "labyrinth-rules",
+ "lablife-ai",
+ "lablife-deck",
+ "lablife-rules",
  "serde",
  "serde_json",
  "wasm-bindgen",

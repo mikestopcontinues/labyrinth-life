@@ -8,7 +8,7 @@ import {
   PLAYER_COLORS,
   RULESET_PRESETS,
   runSimulation,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createAiWorkerClient, isAbortError, type WorkerLike } from './aiWorkerClient';
 import { createAiWorkerHandler } from './handler';

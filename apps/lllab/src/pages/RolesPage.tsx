@@ -33,7 +33,7 @@ import {
   type DeckHealthAudit,
   type DeckHealthBreakdown,
 } from '~/lib/components/DeckHealthView';
-import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@labyrinth-life/ui';
+import { CARD_N_CORRIDOR_COLOR, CardSvg } from '@lablife/ui';
 import { MetricGuideSheet } from '~/lib/components/MetricGuideSheet';
 import {
   Badge,

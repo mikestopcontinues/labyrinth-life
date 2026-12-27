@@ -6,8 +6,8 @@ import {
   type OnlinePolicyViolation,
   type PlayerState,
   type StepOutcome,
-} from '@labyrinth-life/engine';
-import { CardSvg, PowerPill, SeatDot } from '@labyrinth-life/ui';
+} from '@lablife/engine';
+import { CardSvg, PowerPill, SeatDot } from '@lablife/ui';
 import { createMemo, For, Show } from 'solid-js';
 import { getActivePowerCopy } from '../rulesetCardCopy';
 import type { AiSpeed } from '../search';

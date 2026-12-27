@@ -1,5 +1,5 @@
 /**
- * Typed FFI boundary for JSON payloads serialized by our verified Rust `labyrinth-wasm` crate.
+ * Typed FFI boundary for JSON payloads serialized by our verified Rust `lablife-wasm` crate.
  */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
 export const parseWasmJson = <T>(raw: string): T => {

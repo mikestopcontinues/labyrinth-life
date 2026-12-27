@@ -1,0 +1,15 @@
+[package]
+name = "lablife-rules"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lablife-deck = { path = "../lablife-deck" }
+serde = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

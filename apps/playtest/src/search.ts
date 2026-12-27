@@ -16,7 +16,7 @@ import {
   type PlayerConfig,
   type PlayerControl,
   type RulesetConfig,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import * as v from 'valibot';
 
 export const AI_TIERS = [

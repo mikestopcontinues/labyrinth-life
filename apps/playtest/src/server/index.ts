@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { initEngine } from '@labyrinth-life/engine';
+import { initEngine } from '@lablife/engine';
 import { createDeckApiApp } from './deckApi';
 import { createSqlitePlaytestDeckRepository } from './deckStore';
 

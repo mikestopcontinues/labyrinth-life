@@ -78,7 +78,7 @@ export const resolveDeckConfig = (
   exitValue: overrides?.exitValue ?? DEFAULT_DECK_CONFIG.exitValue,
 });
 
-// Canonical rule copy (`blurb`, `description`) lives in `labyrinth-rules` (Rust).
+// Canonical rule copy (`blurb`, `description`) lives in `lablife-rules` (Rust).
 let cachedPowerSpecs: Readonly<Record<PowerName, PowerSpec>> | null = null;
 
 export const getPowerSpecs = (): Readonly<Record<PowerName, PowerSpec>> => {
@@ -133,7 +133,7 @@ const makePowerMetaEntry = (name: PowerName, theme: ResolvedTheme): PowerMeta =>
 };
 
 /**
- * Builds a complete `PowerMeta` map combining `labyrinth-rules` canonical rule copy
+ * Builds a complete `PowerMeta` map combining `lablife-rules` canonical rule copy
  * with a `ResolvedTheme`'s OKLCH colors and optional copy overrides.
  */
 export const getPowerMetaMap = (
@@ -177,7 +177,7 @@ export const computeDeckSpecHash = (spec: Omit<DeckSpec, 'seed'>): string =>
   ensureWasmReady().wasm_compute_spec_hash(JSON.stringify(buildWireSpec({ ...spec, seed: '' })));
 
 /**
- * Generates a value-balanced deck via `labyrinth-deck` (Rust WASM) for any power set & role pool.
+ * Generates a value-balanced deck via `lablife-deck` (Rust WASM) for any power set & role pool.
  */
 export const generateDeck = (spec: DeckSpec): GeneratedDeck => {
   const raw = ensureWasmReady().wasm_generate_deck(JSON.stringify(buildWireSpec(spec)));
@@ -205,7 +205,7 @@ export const createCanonicalDeckSpec = (
 };
 
 /**
- * Generates a value-balanced canonical Labyrinth Life deck via `labyrinth-deck` (Rust WASM).
+ * Generates a value-balanced canonical Labyrinth Life deck via `lablife-deck` (Rust WASM).
  */
 export const generateCanonicalDeck = (
   seed: string,

@@ -31,7 +31,7 @@ import {
   type PowerName,
   type RulesetConfig,
   type TilePos,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import {
   createEffect,

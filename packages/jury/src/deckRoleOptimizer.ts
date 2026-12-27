@@ -1,4 +1,4 @@
-import type { PowerName } from '@labyrinth-life/engine';
+import type { PowerName } from '@lablife/engine';
 
 export const ELASTIC_ATTRIBUTE_SPECTRUM: Readonly<Record<PowerName, string>> = {
   brawn: 'physical strength, labor, athletic force, or bodily imposingness',

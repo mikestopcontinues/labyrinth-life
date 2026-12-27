@@ -5,7 +5,7 @@ import {
   PLAYER_COLORS,
   RULESET_PRESETS,
   type GameState,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { computeShieldVisuals } from './shieldVisuals';
 

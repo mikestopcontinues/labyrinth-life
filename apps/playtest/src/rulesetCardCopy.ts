@@ -1,4 +1,4 @@
-import { POWER_META, type PowerName, type RulesetConfig } from '@labyrinth-life/engine';
+import { POWER_META, type PowerName, type RulesetConfig } from '@lablife/engine';
 
 export type ActivePowerCopy = {
   readonly label: string;

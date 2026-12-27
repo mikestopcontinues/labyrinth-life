@@ -1,5 +1,5 @@
-import type { CardDef, RulesetConfig } from '@labyrinth-life/engine';
-import { CardSvg, PowerPill } from '@labyrinth-life/ui';
+import type { CardDef, RulesetConfig } from '@lablife/engine';
+import { CardSvg, PowerPill } from '@lablife/ui';
 import { Show } from 'solid-js';
 import { getActivePowerCopy, getPowerPillLabel } from '../rulesetCardCopy';
 import styles from './InspectCardModal.module.css';

@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/labyrinth-deck",
-    "crates/labyrinth-rules",
-    "crates/labyrinth-ai",
-    "crates/labyrinth-train",
-    "crates/labyrinth-wasm",
-    "crates/labyrinth-solo",
-    "crates/labyrinth-solo-ai",
-    "crates/labyrinth-solo-train",
+    "crates/lablife-deck",
+    "crates/lablife-rules",
+    "crates/lablife-ai",
+    "crates/lablife-train",
+    "crates/lablife-wasm",
+    "crates/lablife-solo",
+    "crates/lablife-solo-ai",
+    "crates/lablife-solo-train",
 ]
 
 [workspace.package]

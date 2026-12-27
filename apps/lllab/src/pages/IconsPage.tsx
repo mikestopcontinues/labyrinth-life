@@ -12,7 +12,7 @@ import {
   untrack,
 } from 'solid-js';
 import * as v from 'valibot';
-import { CANONICAL_POWER_META, HUE_PAIRED_ORDER } from '@labyrinth-life/ui';
+import { CANONICAL_POWER_META, HUE_PAIRED_ORDER } from '@lablife/ui';
 import { cx } from '~/lib/client/cx';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';

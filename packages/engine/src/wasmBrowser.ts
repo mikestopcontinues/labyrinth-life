@@ -1,5 +1,5 @@
-import * as wasm from '../dist-wasm/labyrinth_wasm.js';
-import wasmUrl from '../dist-wasm/labyrinth_wasm_bg.wasm?url';
+import * as wasm from '../dist-wasm/lablife_wasm.js';
+import wasmUrl from '../dist-wasm/lablife_wasm_bg.wasm?url';
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;

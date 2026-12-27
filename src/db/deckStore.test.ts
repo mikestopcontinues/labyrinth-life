@@ -6,7 +6,7 @@ import {
   computePowerValueDelta,
   POWER_NAMES,
   resolveTheme,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { createTestDb } from './testDb.mock';
 import { deleteEngineDeckBySeed, getOrCreateEngineDeck, listStoredEngineDecks } from './deckStore';
 

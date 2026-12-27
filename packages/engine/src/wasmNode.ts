@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as wasm from '../dist-wasm/labyrinth_wasm.js';
+import * as wasm from '../dist-wasm/lablife_wasm.js';
 
 let initialized = false;
 
 export const ensureWasmReady = (): typeof wasm => {
   if (!initialized) {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const wasmPath = path.resolve(here, '../dist-wasm/labyrinth_wasm_bg.wasm');
+    const wasmPath = path.resolve(here, '../dist-wasm/lablife_wasm_bg.wasm');
     const bytes = fs.readFileSync(wasmPath);
     wasm.initSync({ module: bytes });
     initialized = true;

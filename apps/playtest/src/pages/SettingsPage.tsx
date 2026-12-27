@@ -22,8 +22,8 @@ import {
   type RulesetConfig,
   type RulesetVariationSpec,
   type TunableRulesetKey,
-} from '@labyrinth-life/engine';
-import { SeatDot } from '@labyrinth-life/ui';
+} from '@lablife/engine';
+import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { ArrowLeft, Check, Copy, Dices, Lock, Play, RotateCcw } from '@lucide/solid';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';

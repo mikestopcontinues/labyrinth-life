@@ -1,10 +1,10 @@
 /* LLLab Design System — Semantic Tokens ("Plates on Paper" Research Monograph)
- * Layered strictly on top of @labyrinth-life/ui/tokens.css.
+ * Layered strictly on top of @lablife/ui/tokens.css.
  * Every CSS custom property consumed anywhere in apps/lllab MUST be declared here
- * or in @labyrinth-life/ui/tokens.css (enforced by src/ui/designSystem.test.ts).
+ * or in @lablife/ui/tokens.css (enforced by src/ui/designSystem.test.ts).
  */
 
-@import '@labyrinth-life/ui/tokens.css';
+@import '@lablife/ui/tokens.css';
 
 :root {
   /* Surfaces */

@@ -239,7 +239,7 @@ const arbAudience: Arbitrary<RulesetAudienceSummaryInput> = fcRecord({
   playTimeMin: fcInteger({ min: 15, max: 65 }),
 });
 
-describe('@labyrinth-life/audience CQR v3 contract & metamorphic property invariants', () => {
+describe('@lablife/audience CQR v3 contract & metamorphic property invariants', () => {
   const model = buildDeterministicTestCqrModelV3();
 
   it('validates clean CQR v3 models and rejects wrong-sign weights, hash drift, or bad tree pointers', () => {

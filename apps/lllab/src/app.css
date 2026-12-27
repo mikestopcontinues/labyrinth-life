@@ -1,7 +1,7 @@
 @import './ui/tokens.css';
 
 /* LLLab base resets, typography utilities, and Kobalte portal styles.
- * All design tokens live in ./ui/tokens.css (extending @labyrinth-life/ui/tokens.css).
+ * All design tokens live in ./ui/tokens.css (extending @lablife/ui/tokens.css).
  * All UI primitives (Plate, Button, LinkButton, Badge, MetricTile, Select, DataTable,
  * FilterBar, SegmentedControl, EmptyState, DefinitionGrid, Layout) live in ~/ui.
  */

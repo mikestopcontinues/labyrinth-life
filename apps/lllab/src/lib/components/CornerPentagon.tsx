@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META, computeCardNLayoutMetrics } from '@labyrinth-life/ui';
+import { CANONICAL_POWER_META, computeCardNLayoutMetrics } from '@lablife/ui';
 import { createMemo, Show } from 'solid-js';
 import styles from './CornerPentagon.module.css';
 

@@ -5,7 +5,7 @@ import {
   CardSvg,
   EIGHT_SHOWCASE_PAIRS,
   HUE_PAIRED_ORDER,
-} from '@labyrinth-life/ui';
+} from '@lablife/ui';
 import { createDeferred, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import * as v from 'valibot';
 import { useConfigDetails } from '~/lib/client/configDetails';

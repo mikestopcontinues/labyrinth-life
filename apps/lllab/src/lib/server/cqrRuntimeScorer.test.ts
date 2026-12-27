@@ -30,7 +30,7 @@ import {
   VOID_RULE_AXES,
   type SerializedBggCqrModelV3,
   type SerializedRidgeWeights,
-} from '@labyrinth-life/audience';
+} from '@lablife/audience';
 import type { JointRecord } from '~/lib/domain/schemas';
 import { projectRulesCalibration } from './audienceLoader';
 import {

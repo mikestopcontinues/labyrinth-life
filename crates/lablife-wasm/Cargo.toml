@@ -1,0 +1,19 @@
+[package]
+name = "lablife-wasm"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lablife-deck = { path = "../lablife-deck" }
+lablife-rules = { path = "../lablife-rules" }
+lablife-ai = { path = "../lablife-ai" }
+wasm-bindgen = "=0.2.130"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -13,7 +13,7 @@ import {
   type DeckGenerationConfig,
   type GeneratedDeck,
   type ResolvedTheme,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import { and, eq } from 'drizzle-orm';
 import type { DbClient } from './client';
 import { engineDeckTable } from './schema';
@@ -105,7 +105,7 @@ export const createSqliteDeckStore = (db: DbClient): AsyncDeckStore => ({
 /**
  * Looks up a deck permutation by `(seed, specHash)` in SQLite; if it already exists, returns
  * the stored deck (`source: 'store'`). Otherwise generates a value-balanced deck via
- * `labyrinth-deck`, persists it to `engine_deck`, and returns it.
+ * `lablife-deck`, persists it to `engine_deck`, and returns it.
  */
 export const getOrCreateEngineDeck = async (
   db: DbClient,

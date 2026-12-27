@@ -19,8 +19,8 @@ import {
   type PlacedCard,
   type PowerName,
   type TilePos,
-} from '@labyrinth-life/engine';
-import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@labyrinth-life/ui';
+} from '@lablife/engine';
+import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
 import { Check, FlipHorizontal2, RotateCcw, RotateCw, X } from '@lucide/solid';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { computeShieldVisuals } from '../shieldVisuals';

@@ -1,6 +1,6 @@
 import { useSearchParams } from '@solidjs/router';
 import { ArrowLeft, ArrowRight, BarChart3, Check, Sparkles, UserPlus } from '@lucide/solid';
-import { CardSvg } from '@labyrinth-life/ui';
+import { CardSvg } from '@lablife/ui';
 import {
   createDeferred,
   createEffect,

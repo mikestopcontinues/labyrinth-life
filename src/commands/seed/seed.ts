@@ -1,7 +1,7 @@
 // import
 
 import assert from 'node:assert';
-import { CANONICAL_THEME, type ResolvedTheme } from '@labyrinth-life/engine';
+import { CANONICAL_THEME, type ResolvedTheme } from '@lablife/engine';
 import { table, type DbClient } from 'db';
 import { createCardColors } from './seedCardColors';
 import { createCardSpins } from './seedCardSpins';

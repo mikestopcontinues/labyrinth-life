@@ -1,0 +1,33 @@
+[package]
+name = "lablife-solo-train"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lablife-solo-az"
+path = "src/main.rs"
+
+[features]
+default = []
+metal-train = ["dep:burn", "dep:rand"]
+
+[dependencies]
+lablife-deck = { path = "../lablife-deck" }
+lablife-rules = { path = "../lablife-rules" }
+lablife-solo = { path = "../lablife-solo" }
+lablife-solo-ai = { path = "../lablife-solo-ai" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rayon = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+jiff = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+burn = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+
+[lints]
+workspace = true

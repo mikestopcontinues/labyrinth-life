@@ -10,8 +10,8 @@ import {
   INFINITE_PLAYMAT_RADIUS,
   type EdgeIdx,
   type HexCoord,
-} from '@labyrinth-life/engine';
-import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@labyrinth-life/ui';
+} from '@lablife/engine';
+import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
 import { useNavigate } from '@solidjs/router';
 import {
   ArrowRight,

@@ -1,6 +1,6 @@
 // import
 
-import { CANONICAL_THEME, type ResolvedTheme } from '@labyrinth-life/engine';
+import { CANONICAL_THEME, type ResolvedTheme } from '@lablife/engine';
 import type { GamePowerSelect, GameRoleInsert } from 'db';
 
 // fns

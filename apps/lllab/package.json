@@ -1,5 +1,5 @@
 {
-  "name": "@labyrinth-life/lllab",
+  "name": "@lablife/lllab",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@kobalte/core": "^2.1.1",
-    "@labyrinth-life/audience": "workspace:*",
-    "@labyrinth-life/ui": "workspace:*",
+    "@lablife/audience": "workspace:*",
+    "@lablife/ui": "workspace:*",
     "@lucide/solid": "^1.94.0",
     "@solidjs/router": "^2.0.1",
     "@solidjs/web": "^2.0.6",

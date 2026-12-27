@@ -3,7 +3,7 @@ import {
   createRuleset,
   INFINITE_PLAYMAT_RADIUS,
   RULESET_PRESETS,
-} from '@labyrinth-life/engine';
+} from '@lablife/engine';
 import * as v from 'valibot';
 import { describe, expect, test } from 'vitest';
 import {

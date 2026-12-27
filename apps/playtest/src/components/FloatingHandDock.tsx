@@ -1,5 +1,5 @@
-import type { GameState, PlayerState } from '@labyrinth-life/engine';
-import { CardSvg } from '@labyrinth-life/ui';
+import type { GameState, PlayerState } from '@lablife/engine';
+import { CardSvg } from '@lablife/ui';
 import { Eye } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
 import styles from './FloatingHandDock.module.css';

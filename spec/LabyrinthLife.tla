@@ -6,7 +6,7 @@
   Used for BOTH:
   1. Exhaustive / simulated model checking (`everystate spec/LabyrinthLife.tla`)
   2. Direct trace conformance checking (`everystate conform -trace run.jsonl spec/LabyrinthLife.tla`)
-     against live runs of @labyrinth-life/engine.
+     against live runs of @lablife/engine.
 *)
 EXTENDS Integers
 

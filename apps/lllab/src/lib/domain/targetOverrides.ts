@@ -1,4 +1,4 @@
-import { exceedanceFromCalibratedQuantiles } from '@labyrinth-life/audience';
+import { exceedanceFromCalibratedQuantiles } from '@lablife/audience';
 import type {
   ConfigAxes,
   JointConfigDetail,
