@@ -1,15 +1,9 @@
 import {
-  ALL_EDGES,
-  CANONICAL_THEME,
   coordKey,
-  getCoordsWithinRadius,
   getEffectivePlaymatRadius,
   getEffectivePlaymatRimMode,
   getPlaymatRimFeatures,
-  getThemeBoldColors,
-  getTileVisualAnchor,
   hexToPixel,
-  neighborCoord,
   tilePosEqual,
   type CoordKey,
   type EdgeIdx,
@@ -20,12 +14,24 @@ import {
   type PowerName,
   type TilePos,
 } from '@lablife/engine';
-import { CARD_INNER_R, CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
-import { Check, FlipHorizontal2, RotateCcw, RotateCw, X } from '@lucide/solid';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { CardSvgGroup, OUTER_HEX_PATH } from '@lablife/ui';
+import { createMemo, For, Show } from 'solid-js';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './HexBoard.module.css';
+import {
+  computeBgGridKeys,
+  computeExplorerGeometryMap,
+  computeRimLoopPath,
+  getTileWorldPos,
+  HEX_GRID_R,
+  parseCoordKey,
+  PLAYMAT_BOLD_COLORS,
+} from './hexBoardGeometry';
+import { StagedActionToolbar, type StagedHexOverlay } from './StagedActionToolbar';
+import { useHexBoardCamera } from './useHexBoardCamera';
+
+export type { StagedHexOverlay } from './StagedActionToolbar';
 
 export type PlacementPreview = {
   readonly cardId: number;
@@ -39,35 +45,6 @@ export type TileHighlight = {
   readonly label?: string;
   readonly onSelect: () => void;
 };
-
-export type StagedHexOverlay =
-  | {
-      readonly kind: 'card';
-      readonly coord: HexCoord;
-      readonly confirmLabel: string;
-      readonly canRotate: boolean;
-      readonly onRotateLeft?: () => void;
-      readonly onRotateRight?: () => void;
-      readonly onConfirm: () => void;
-      readonly onCancel: () => void;
-    }
-  | {
-      readonly kind: 'deviance';
-      readonly coord: HexCoord;
-      readonly onRotateA: () => void;
-      readonly onRotateB: () => void;
-      readonly onConfirm: () => void;
-      readonly onCancel: () => void;
-    }
-  | {
-      readonly kind: 'tile';
-      readonly pos: TilePos;
-      readonly facing: Facing;
-      readonly confirmLabel: string;
-      readonly onFlip: () => void;
-      readonly onConfirm: () => void;
-      readonly onCancel: () => void;
-    };
 
 export type HexBoardProps = {
   readonly state: GameState;
@@ -85,29 +62,6 @@ export type HexBoardProps = {
   readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
   readonly cardTitleOverrides?: Readonly<Record<string, string>>;
   readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
-};
-
-const HEX_GRID_R = CARD_OUTER_R;
-
-const PLAYMAT_BOLD_COLORS: readonly string[] = getThemeBoldColors(CANONICAL_THEME).map(
-  (c) => c.hex,
-);
-
-const parseCoordKey = (key: CoordKey): HexCoord => {
-  const [qStr, rStr] = key.split(',');
-  return { q: Number(qStr), r: Number(rStr) };
-};
-
-const edgeMidpoint = (coord: HexCoord, edge: EdgeIdx): readonly [number, number] => {
-  const [cx, cy] = hexToPixel(coord, HEX_GRID_R);
-  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
-  const apothem = (HEX_GRID_R * Math.sqrt(3)) / 2;
-  return [cx + Math.cos(angleRad) * apothem, cy + Math.sin(angleRad) * apothem];
-};
-
-const edgeOutNormal = (edge: EdgeIdx): readonly [number, number] => {
-  const angleRad = ((-90 + edge * 60) * Math.PI) / 180;
-  return [Math.cos(angleRad), Math.sin(angleRad)];
 };
 
 const tileTargetKindClass = (kind: TileHighlight['kind']): string => {
@@ -132,74 +86,6 @@ const tileTargetKindClass = (kind: TileHighlight['kind']): string => {
 };
 
 export function HexBoard(props: HexBoardProps) {
-  const [svgEl, setSvgEl] = createSignal<SVGSVGElement | null>(null);
-
-  const [pan, setPan] = createSignal({ x: 0, y: 0 });
-  const [zoom, setZoom] = createSignal(0.88);
-  const [viewport, setViewport] = createSignal({ w: 1200, h: 800 });
-  const [isDragging, setIsDragging] = createSignal(false);
-
-  createEffect(
-    () => svgEl(),
-    (el) => {
-      if (!el) return undefined;
-      const update = () => {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          setViewport({ w: rect.width, h: rect.height });
-        }
-      };
-      update();
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      return () => ro.disconnect();
-    },
-  );
-
-  const pointers = new Map<number, { x: number; y: number }>();
-  const capturedPointerIds = new Set<number>();
-  let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
-  let pinchStart: {
-    dist: number;
-    zoom: number;
-    midX: number;
-    midY: number;
-    panX: number;
-    panY: number;
-  } | null = null;
-  let movedDistance = 0;
-  let windowPointerListenersAttached = false;
-
-  const capturePointer = (pointerId: number) => {
-    if (capturedPointerIds.has(pointerId)) return;
-    const el = svgEl();
-    if (!el) return;
-    try {
-      el.setPointerCapture(pointerId);
-      capturedPointerIds.add(pointerId);
-    } catch {
-      // ignore if pointer cannot be captured
-    }
-  };
-
-  const releasePointer = (pointerId: number) => {
-    capturedPointerIds.delete(pointerId);
-    const el = svgEl();
-    if (el && el.hasPointerCapture(pointerId)) {
-      try {
-        el.releasePointerCapture(pointerId);
-      } catch {
-        // ignore if already released
-      }
-    }
-  };
-
-  const releaseAllCapturedPointers = () => {
-    for (const id of Array.from(capturedPointerIds)) {
-      releasePointer(id);
-    }
-  };
-
   const placedCards = createMemo(() => Object.values(props.state.board));
   const boardKeys = createMemo<CoordKey[]>(() => placedCards().map((c) => coordKey(c.coord)));
   const shieldVisuals = createMemo(() => computeShieldVisuals(props.state));
@@ -213,6 +99,14 @@ export function HexBoard(props: HexBoardProps) {
     return r !== null ? getPlaymatRimFeatures(r, playmatRimMode()) : null;
   });
 
+  const camera = useHexBoardCamera({
+    placedCards,
+    placementSlots: () => props.placementSlots,
+    phaseKind: () => props.state.phase.kind,
+    playmatRadius,
+    stagedOverlay: () => props.stagedOverlay,
+  });
+
   const explorerPreviewPlayer = createMemo(
     () =>
       props.state.players[
@@ -222,292 +116,13 @@ export function HexBoard(props: HexBoardProps) {
       ],
   );
 
-  const fitBoard = (maxZoom = 1.4) => {
-    const el = svgEl();
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const pmRadius = playmatRadius();
-    const coords: HexCoord[] =
-      pmRadius !== null
-        ? getCoordsWithinRadius(pmRadius)
-        : placedCards().length > 0
-          ? [...placedCards().map((c) => c.coord), ...props.placementSlots]
-          : getCoordsWithinRadius(1);
-    if (coords.length === 0) {
-      setPan({ x: 0, y: -24 });
-      setZoom(0.95);
-      return;
-    }
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const margin = pmRadius !== null ? 1.5 : 1.2;
-    for (const c of coords) {
-      const [px, py] = hexToPixel(c, HEX_GRID_R);
-      minX = Math.min(minX, px - HEX_GRID_R * margin);
-      maxX = Math.max(maxX, px + HEX_GRID_R * margin);
-      minY = Math.min(minY, py - HEX_GRID_R * margin);
-      maxY = Math.max(maxY, py + HEX_GRID_R * margin);
-    }
-
-    const worldW = Math.max(280, maxX - minX);
-    const worldH = Math.max(260, maxY - minY);
-    // Reserve modest vertical breathing room for top pill & bottom peeking hand fan
-    const usableH = Math.max(240, rect.height - 150);
-    const pad = 0.84;
-    const nextZoom = Math.min(
-      maxZoom,
-      Math.max(0.22, Math.min((rect.width * pad) / worldW, (usableH * pad) / worldH)),
-    );
-    const midX = (minX + maxX) / 2;
-    const midY = (minY + maxY) / 2;
-    setZoom(nextZoom);
-    setPan({ x: -midX * nextZoom, y: -midY * nextZoom - 22 });
-  };
-
-  let lastCardCount = -1;
-  let lastPhaseKind = '';
-  let lastPlaymat: number | null | undefined = undefined;
-  createEffect(
-    () => ({
-      count: placedCards().length,
-      phaseKind: props.state.phase.kind,
-      pm: playmatRadius(),
-    }),
-    ({ count, phaseKind, pm }) => {
-      const switchedMode = lastPlaymat !== pm;
-      const enteredFirstCard = count > 0 && lastCardCount === 0 && pm === null;
-      const finishedSetupPlace =
-        lastPhaseKind === 'setup-place' && phaseKind !== 'setup-place' && pm === null;
-      if (switchedMode || enteredFirstCard || finishedSetupPlace) {
-        queueMicrotask(() => fitBoard(pm !== null ? 1.0 : 1.18));
-      }
-      lastCardCount = count;
-      lastPhaseKind = phaseKind;
-      lastPlaymat = pm;
-    },
+  const bgGridKeys = createMemo<CoordKey[]>(() =>
+    computeBgGridKeys(playmatRadius(), placedCards()),
   );
 
-  const zoomAtClientPoint = (clientX: number, clientY: number, factor: number) => {
-    const el = svgEl();
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = clientX - rect.left - rect.width / 2;
-    const cy = clientY - rect.top - rect.height / 2;
-    const oldZoom = zoom();
-    const nextZoom = Math.min(2.6, Math.max(0.18, oldZoom * factor));
-    const ratio = nextZoom / oldZoom;
-    const curr = pan();
-    setZoom(nextZoom);
-    setPan({
-      x: cx - (cx - curr.x) * ratio,
-      y: cy - (cy - curr.y) * ratio,
-    });
-  };
-
-  const handleWheel = (e: WheelEvent) => {
-    e.preventDefault();
-    const overlay = props.stagedOverlay;
-    if (overlay?.kind === 'card' && overlay.canRotate && e.shiftKey) {
-      if (e.deltaY > 0) overlay.onRotateRight?.();
-      else overlay.onRotateLeft?.();
-      return;
-    }
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    zoomAtClientPoint(e.clientX, e.clientY, factor);
-  };
-
-  const handlePointerUp = (e: PointerEvent) => {
-    if (!pointers.has(e.pointerId) && !capturedPointerIds.has(e.pointerId)) return;
-    pointers.delete(e.pointerId);
-    releasePointer(e.pointerId);
-
-    if (pointers.size < 2) {
-      pinchStart = null;
-    }
-
-    if (pointers.size === 1) {
-      const remaining = pointers.values().next().value;
-      if (remaining) {
-        const curr = pan();
-        dragStart = { x: remaining.x, y: remaining.y, panX: curr.x, panY: curr.y };
-      }
-      return;
-    }
-
-    if (pointers.size === 0) {
-      dragStart = null;
-      setIsDragging(false);
-      releaseAllCapturedPointers();
-      detachWindowPointerListeners();
-    }
-  };
-
-  const attachWindowPointerListeners = () => {
-    if (windowPointerListenersAttached || typeof window === 'undefined') return;
-    windowPointerListenersAttached = true;
-    window.addEventListener('pointerup', handlePointerUp);
-    window.addEventListener('pointercancel', handlePointerUp);
-  };
-
-  const detachWindowPointerListeners = () => {
-    if (!windowPointerListenersAttached || typeof window === 'undefined') return;
-    windowPointerListenersAttached = false;
-    window.removeEventListener('pointerup', handlePointerUp);
-    window.removeEventListener('pointercancel', handlePointerUp);
-  };
-
-  onCleanup(() => {
-    detachWindowPointerListeners();
-    releaseAllCapturedPointers();
-    pointers.clear();
-  });
-
-  const handlePointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    attachWindowPointerListeners();
-
-    if (pointers.size === 1) {
-      movedDistance = 0;
-      const curr = pan();
-      dragStart = { x: e.clientX, y: e.clientY, panX: curr.x, panY: curr.y };
-      pinchStart = null;
-    } else if (pointers.size === 2) {
-      const pts = Array.from(pointers.values());
-      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
-      const curr = pan();
-      pinchStart = {
-        dist: Math.max(10, dist),
-        zoom: zoom(),
-        midX: (pts[0]!.x + pts[1]!.x) / 2,
-        midY: (pts[0]!.y + pts[1]!.y) / 2,
-        panX: curr.x,
-        panY: curr.y,
-      };
-      dragStart = null;
-      for (const id of pointers.keys()) {
-        capturePointer(id);
-      }
-    }
-  };
-
-  const handlePointerMove = (e: PointerEvent) => {
-    if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    if (pointers.size === 2 && pinchStart) {
-      const el = svgEl();
-      if (!el) return;
-      const pts = Array.from(pointers.values());
-      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
-      const midX = (pts[0]!.x + pts[1]!.x) / 2;
-      const midY = (pts[0]!.y + pts[1]!.y) / 2;
-      const rect = el.getBoundingClientRect();
-      const cx = pinchStart.midX - rect.left - rect.width / 2;
-      const cy = pinchStart.midY - rect.top - rect.height / 2;
-      const nextZoom = Math.min(2.6, Math.max(0.18, pinchStart.zoom * (dist / pinchStart.dist)));
-      const ratio = nextZoom / pinchStart.zoom;
-      setZoom(nextZoom);
-      setPan({
-        x: cx - (cx - pinchStart.panX) * ratio + (midX - pinchStart.midX),
-        y: cy - (cy - pinchStart.panY) * ratio + (midY - pinchStart.midY),
-      });
-      movedDistance = 99;
-      return;
-    }
-
-    if (dragStart) {
-      const dx = e.clientX - dragStart.x;
-      const dy = e.clientY - dragStart.y;
-      movedDistance = Math.max(movedDistance, Math.hypot(dx, dy));
-      if (movedDistance > 5) {
-        if (!capturedPointerIds.has(e.pointerId)) {
-          capturePointer(e.pointerId);
-          setIsDragging(true);
-        }
-        setPan({ x: dragStart.panX + dx, y: dragStart.panY + dy });
-      }
-    }
-  };
-
-  const bgGridKeys = createMemo<CoordKey[]>(() => {
-    const pmRadius = playmatRadius();
-    if (pmRadius !== null) {
-      return getCoordsWithinRadius(pmRadius).map((c) => coordKey(c));
-    }
-    const keySet = new Set<CoordKey>();
-    for (const c of getCoordsWithinRadius(1)) {
-      keySet.add(coordKey(c));
-    }
-    for (const placed of placedCards()) {
-      keySet.add(coordKey(placed.coord));
-      for (const edge of ALL_EDGES) {
-        keySet.add(coordKey(neighborCoord(placed.coord, edge)));
-      }
-    }
-    return Array.from(keySet);
-  });
-
-  const explorerGeometryById = createMemo(() => {
-    const groups = new Map<string, number[]>();
-    for (const p of props.state.players) {
-      if (!p.explorer) continue;
-      const k = `${p.explorer.pos.cardKey}:${p.explorer.pos.worldEdge}:${p.explorer.pos.portal}`;
-      const list = groups.get(k) ?? [];
-      list.push(p.id);
-      groups.set(k, list);
-    }
-
-    const map = new Map<
-      number,
-      {
-        readonly x: number;
-        readonly y: number;
-        readonly angleDeg: number;
-        readonly color: string;
-        readonly isActive: boolean;
-        readonly isShielded: boolean;
-      }
-    >();
-
-    const badges = shieldVisuals().playerBadges;
-    for (const p of props.state.players) {
-      if (!p.explorer) continue;
-      const exp = p.explorer;
-      const placed = props.state.board[exp.pos.cardKey];
-      const [cx, cy] = placed ? hexToPixel(placed.coord, HEX_GRID_R) : [0, 0];
-      const anchor = getTileVisualAnchor(
-        exp.pos.worldEdge,
-        exp.pos.portal,
-        exp.facing,
-        CARD_INNER_R,
-      );
-      const canonicalAnchor = getTileVisualAnchor(
-        exp.pos.worldEdge,
-        exp.pos.portal,
-        'out',
-        CARD_INNER_R,
-      );
-      const k = `${exp.pos.cardKey}:${exp.pos.worldEdge}:${exp.pos.portal}`;
-      const siblings = groups.get(k) ?? [p.id];
-      const idx = siblings.indexOf(p.id);
-      const offset = siblings.length > 1 ? (idx - (siblings.length - 1) / 2) * 14 : 0;
-      const perpRad = ((canonicalAnchor.angleDeg + 90) * Math.PI) / 180;
-
-      map.set(p.id, {
-        x: cx + anchor.x + Math.cos(perpRad) * offset,
-        y: cy + anchor.y + Math.sin(perpRad) * offset,
-        angleDeg: anchor.angleDeg,
-        color: p.color,
-        isActive: p.id === props.state.activePlayerIndex,
-        isShielded: Boolean(badges.get(p.id)?.isExplorerShielded),
-      });
-    }
-    return map;
-  });
+  const explorerGeometryById = createMemo(() =>
+    computeExplorerGeometryMap(props.state, shieldVisuals()),
+  );
 
   const orderedExplorerIds = createMemo<number[]>(() => {
     const activeId = props.state.activePlayerIndex;
@@ -520,54 +135,27 @@ export function HexBoard(props: HexBoardProps) {
     props.placementSlots.map((c) => coordKey(c)),
   );
 
-  const getTileWorldPos = (pos: TilePos, facing: Facing = 'out') => {
-    const placed = props.state.board[pos.cardKey];
-    if (!placed) return { x: 0, y: 0, angleDeg: 0 };
-    const [cx, cy] = hexToPixel(placed.coord, HEX_GRID_R);
-    const a = getTileVisualAnchor(pos.worldEdge, pos.portal, facing, CARD_INNER_R);
-    return { x: cx + a.x, y: cy + a.y, angleDeg: a.angleDeg };
-  };
-
-  const worldToScreen = (wx: number, wy: number): { readonly x: number; readonly y: number } => {
-    const vp = viewport();
-    const p = pan();
-    const z = zoom();
-    return {
-      x: vp.w / 2 + p.x + wx * z,
-      y: vp.h / 2 + p.y + wy * z,
-    };
-  };
-
-  const stagedCardOverlay = createMemo(() =>
-    props.stagedOverlay?.kind === 'card' ? props.stagedOverlay : null,
-  );
-  const stagedDevianceOverlay = createMemo(() =>
-    props.stagedOverlay?.kind === 'deviance' ? props.stagedOverlay : null,
-  );
-  const stagedTileOverlay = createMemo(() =>
-    props.stagedOverlay?.kind === 'tile' ? props.stagedOverlay : null,
-  );
-
   const stagedOverlayAnchor = createMemo(() => {
     const overlay = props.stagedOverlay;
     if (!overlay) return null;
-    const vp = viewport();
+    const vp = camera.viewport();
     let sx: number;
     let sy: number;
     if (overlay.kind === 'tile') {
-      const pt = getTileWorldPos(overlay.pos, overlay.facing);
-      const s = worldToScreen(pt.x, pt.y + 30);
+      const pt = getTileWorldPos(props.state.board, overlay.pos, overlay.facing);
+      const s = camera.worldToScreen(pt.x, pt.y + 30);
       sx = s.x;
       sy = s.y;
     } else {
       const [wx, wy] = hexToPixel(overlay.coord, HEX_GRID_R);
-      const s = worldToScreen(wx, wy + HEX_GRID_R * 0.98);
+      const s = camera.worldToScreen(wx, wy + HEX_GRID_R * 0.98);
       sx = s.x;
       sy = s.y;
     }
-    const clampedX = Math.max(120, Math.min(vp.w - 120, sx));
-    const clampedY = Math.max(84, Math.min(vp.h - 175, sy));
-    return { x: clampedX, y: clampedY };
+    return {
+      x: Math.max(120, Math.min(vp.w - 120, sx)),
+      y: Math.max(84, Math.min(vp.h - 175, sy)),
+    };
   });
 
   const cardHighlightFor = (placed: PlacedCard): 'selected' | 'target' | 'goal-match' | null => {
@@ -587,16 +175,16 @@ export function HexBoard(props: HexBoardProps) {
   return (
     <div class={styles.boardShell}>
       <svg
-        ref={(el) => setSvgEl(el)}
-        class={`${styles.boardSvg}${isDragging() ? ` ${styles.isDragging}` : ''}`}
-        onWheel={handleWheel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        ref={(el) => camera.setSvgEl(el)}
+        class={`${styles.boardSvg}${camera.isDragging() ? ` ${styles.isDragging}` : ''}`}
+        onWheel={camera.handleWheel}
+        onPointerDown={camera.handlePointerDown}
+        onPointerMove={camera.handlePointerMove}
+        onPointerUp={camera.handlePointerUp}
+        onPointerCancel={camera.handlePointerUp}
       >
         <g
-          transform={`translate(${(viewport().w / 2 + pan().x).toFixed(2)} ${(viewport().h / 2 + pan().y).toFixed(2)}) scale(${zoom().toFixed(4)})`}
+          transform={`translate(${(camera.viewport().w / 2 + camera.pan().x).toFixed(2)} ${(camera.viewport().h / 2 + camera.pan().y).toFixed(2)}) scale(${camera.zoom().toFixed(4)})`}
         >
           {/* Infinite Play Mat perimeter connector loops */}
           <Show when={playmatRim()}>
@@ -605,25 +193,9 @@ export function HexBoard(props: HexBoardProps) {
                 <For each={rim().loops.map((l) => l.id)}>
                   {(id) => {
                     const loop = () => rim().loops.find((l) => l.id === id)!;
-                    const pathD = () => {
-                      const l = loop();
-                      const [ax, ay] = edgeMidpoint(l.coordA, l.edgeA);
-                      const [bx, by] = edgeMidpoint(l.coordB, l.edgeB);
-                      const [nax, nay] = edgeOutNormal(l.edgeA);
-                      const [nbx, nby] = edgeOutNormal(l.edgeB);
-                      const tuck = 8;
-                      const sx = ax - nax * tuck;
-                      const sy = ay - nay * tuck;
-                      const ex = bx - nbx * tuck;
-                      const ey = by - nby * tuck;
-                      const r = HEX_GRID_R / 2;
-                      const cross = nax * (by - ay) - nay * (bx - ax);
-                      const sweep = cross > 0 ? 1 : 0;
-                      return `M ${sx.toFixed(2)} ${sy.toFixed(2)} L ${ax.toFixed(2)} ${ay.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${sweep} ${bx.toFixed(2)} ${by.toFixed(2)} L ${ex.toFixed(2)} ${ey.toFixed(2)}`;
-                    };
                     return (
                       <path
-                        d={pathD()}
+                        d={computeRimLoopPath(loop())}
                         fill="none"
                         stroke={PLAYMAT_BOLD_COLORS[loop().colorIndex]}
                         stroke-width="15"
@@ -673,7 +245,7 @@ export function HexBoard(props: HexBoardProps) {
                     aria-label={`Place card at (${coord.q}, ${coord.r})`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (movedDistance > 6) return;
+                      if (camera.didDrag()) return;
                       props.onSelectSlot(coord);
                     }}
                   >
@@ -733,12 +305,12 @@ export function HexBoard(props: HexBoardProps) {
                             onClick={
                               isTargetable()
                                 ? () => {
-                                    if (movedDistance > 6) return;
+                                    if (camera.didDrag()) return;
                                     props.onSelectBoardCard(key);
                                   }
                                 : props.onInspectBoardCard
                                   ? () => {
-                                      if (movedDistance > 6) return;
+                                      if (camera.didDrag()) return;
                                       props.onInspectBoardCard?.(p().cardId, p().coord);
                                     }
                                   : undefined
@@ -838,7 +410,7 @@ export function HexBoard(props: HexBoardProps) {
           <g>
             <For each={props.tileHighlights}>
               {(hl) => {
-                const pt = () => getTileWorldPos(hl.pos);
+                const pt = () => getTileWorldPos(props.state.board, hl.pos);
                 const isSelectedStart = () =>
                   props.selectedExplorerStart !== null &&
                   tilePosEqual(props.selectedExplorerStart.pos, hl.pos);
@@ -850,7 +422,7 @@ export function HexBoard(props: HexBoardProps) {
                     aria-label={`Tile ${hl.pos.cardKey} edge ${hl.pos.worldEdge} ${hl.pos.portal}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (movedDistance > 6) return;
+                      if (camera.didDrag()) return;
                       hl.onSelect();
                     }}
                   >
@@ -878,7 +450,7 @@ export function HexBoard(props: HexBoardProps) {
           {/* Preview arrow for explorer starting placement / STEALTH arrival */}
           <Show when={props.selectedExplorerStart}>
             {(sel) => {
-              const pt = () => getTileWorldPos(sel().pos, sel().facing);
+              const pt = () => getTileWorldPos(props.state.board, sel().pos, sel().facing);
               return (
                 <g
                   transform={`translate(${pt().x.toFixed(2)} ${pt().y.toFixed(2)}) rotate(${pt().angleDeg})`}
@@ -952,131 +524,7 @@ export function HexBoard(props: HexBoardProps) {
       </svg>
 
       {/* Anchored on-board direct manipulation controls */}
-      <Show when={stagedOverlayAnchor()}>
-        {(anchor) => (
-          <div
-            class={styles.onBoardActionPill}
-            style={{
-              left: `${anchor().x.toFixed(1)}px`,
-              top: `${anchor().y.toFixed(1)}px`,
-            }}
-            role="toolbar"
-            aria-label="Staged action controls"
-          >
-            <Show when={stagedCardOverlay()}>
-              {(cardOv) => (
-                <>
-                  <Show when={cardOv().canRotate}>
-                    <button
-                      type="button"
-                      class={styles.onBoardIconBtn}
-                      title="Rotate counter-clockwise (Q)"
-                      aria-label="Rotate counter-clockwise"
-                      onClick={() => cardOv().onRotateLeft?.()}
-                    >
-                      <RotateCcw size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      class={styles.onBoardIconBtn}
-                      title="Rotate clockwise (E)"
-                      aria-label="Rotate clockwise"
-                      onClick={() => cardOv().onRotateRight?.()}
-                    >
-                      <RotateCw size={15} />
-                    </button>
-                  </Show>
-                  <button
-                    type="button"
-                    class={styles.onBoardConfirmBtn}
-                    onClick={() => cardOv().onConfirm()}
-                  >
-                    <Check size={15} />
-                    <span>{cardOv().confirmLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardIconBtn}
-                    title="Cancel (Esc)"
-                    aria-label="Cancel staged action"
-                    onClick={() => cardOv().onCancel()}
-                  >
-                    <X size={15} />
-                  </button>
-                </>
-              )}
-            </Show>
-
-            <Show when={stagedDevianceOverlay()}>
-              {(devOv) => (
-                <>
-                  <button
-                    type="button"
-                    class={styles.onBoardTextBtn}
-                    onClick={() => devOv().onRotateA()}
-                  >
-                    ↻ A
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardTextBtn}
-                    onClick={() => devOv().onRotateB()}
-                  >
-                    ↻ B
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardConfirmBtn}
-                    onClick={() => devOv().onConfirm()}
-                  >
-                    <Check size={15} />
-                    <span>Confirm Swap</span>
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardIconBtn}
-                    aria-label="Cancel swap"
-                    onClick={() => devOv().onCancel()}
-                  >
-                    <X size={15} />
-                  </button>
-                </>
-              )}
-            </Show>
-
-            <Show when={stagedTileOverlay()}>
-              {(tileOv) => (
-                <>
-                  <button
-                    type="button"
-                    class={styles.onBoardTextBtn}
-                    onClick={() => tileOv().onFlip()}
-                  >
-                    <FlipHorizontal2 size={14} />
-                    <span>Flip ({tileOv().facing})</span>
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardConfirmBtn}
-                    onClick={() => tileOv().onConfirm()}
-                  >
-                    <Check size={15} />
-                    <span>{tileOv().confirmLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class={styles.onBoardIconBtn}
-                    aria-label="Cancel explorer placement"
-                    onClick={() => tileOv().onCancel()}
-                  >
-                    <X size={15} />
-                  </button>
-                </>
-              )}
-            </Show>
-          </div>
-        )}
-      </Show>
+      <StagedActionToolbar overlay={props.stagedOverlay} anchor={stagedOverlayAnchor()} />
 
       {/* Quiet floating zoom controls */}
       <div class={styles.boardZoomHud} aria-label="Board camera controls">
@@ -1085,27 +533,17 @@ export function HexBoard(props: HexBoardProps) {
           class={styles.hudIconBtn}
           title="Zoom in"
           aria-label="Zoom in"
-          onClick={() => {
-            const el = svgEl();
-            if (!el) return;
-            const r = el.getBoundingClientRect();
-            zoomAtClientPoint(r.left + r.width / 2, r.top + r.height / 2, 1.25);
-          }}
+          onClick={() => camera.zoomCenter(1.25)}
         >
           +
         </button>
-        <span class={styles.zoomReadout}>{Math.round(zoom() * 100)}%</span>
+        <span class={styles.zoomReadout}>{Math.round(camera.zoom() * 100)}%</span>
         <button
           type="button"
           class={styles.hudIconBtn}
           title="Zoom out"
           aria-label="Zoom out"
-          onClick={() => {
-            const el = svgEl();
-            if (!el) return;
-            const r = el.getBoundingClientRect();
-            zoomAtClientPoint(r.left + r.width / 2, r.top + r.height / 2, 1 / 1.25);
-          }}
+          onClick={() => camera.zoomCenter(1 / 1.25)}
         >
           &minus;
         </button>
@@ -1113,7 +551,7 @@ export function HexBoard(props: HexBoardProps) {
           type="button"
           class={styles.hudFitBtn}
           title="Fit board in view"
-          onClick={() => fitBoard(1.4)}
+          onClick={() => camera.fitBoard(1.4)}
         >
           Fit
         </button>

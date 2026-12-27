@@ -1,6 +1,5 @@
-import * as Dialog from '@kobalte/core/dialog';
 import { useSearchParams } from '@solidjs/router';
-import { Check, Copy, Download, Eye, X } from '@lucide/solid';
+import { Download, Eye } from '@lucide/solid';
 import {
   createDeferred,
   createEffect,
@@ -14,50 +13,18 @@ import {
 import * as v from 'valibot';
 import { CANONICAL_POWER_META, CornerPentagon, HUE_PAIRED_ORDER } from '@lablife/ui';
 import { cx } from '~/lib/client/cx';
+import {
+  ICON_STUDIO_STORAGE_KEY,
+  IconStorageSchema,
+  useIconCandidateStore,
+  type IconCandidate,
+} from '~/lib/client/iconStudioState';
 import { readStorage, writeStorage } from '~/lib/client/persisted';
 import { getIconStudioQuery } from '~/lib/client/queries';
-import { parseRecordArray, parseStringRecord } from '~/lib/domain/narrow';
-import { fetchIconCandidatesForPower } from '~/lib/client/api';
+import { JsonExportDialog } from '~/lib/components/JsonExportDialog';
 import { paths } from '~/router';
-import {
-  Button,
-  buttonClassName,
-  LinkButton,
-  PageHeader,
-  PageShell,
-  Plate,
-  PlateHeader,
-} from '~/ui';
+import { Button, LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
 import styles from './IconsPage.module.css';
-
-interface IconCandidate {
-  id: string;
-  power: string;
-  title?: string;
-  svgPathD: string;
-  balancedSvgPathD?: string;
-  totalScore100: number;
-  rankWithinPower: number;
-}
-
-interface RankedSet {
-  setId: string;
-  name: string;
-  strategyTag: string;
-  description: string;
-  rank: number;
-  iconsByPower: Record<string, string>;
-  totalSetScore100?: number;
-  maxPairwiseRotationalIou?: number;
-}
-
-const STORAGE_KEY = 'lllab-icon-explorer-state-v1';
-
-const IconStorageSchema = v.object({
-  activePower: v.optional(v.string()),
-  activeSetId: v.optional(v.string()),
-  selectedByPower: v.optional(v.record(v.string(), v.string())),
-});
 
 export default function IconsPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.style.icons);
@@ -65,71 +32,6 @@ export default function IconsPage() {
     searchParams.power && HUE_PAIRED_ORDER.includes(searchParams.power) ? searchParams.power : null,
   );
   const data = createDeferred(() => getIconStudioQuery(initialPowerParam));
-
-  const [extraByPower, setExtraByPower] = createSignal<Record<string, readonly IconCandidate[]>>(
-    {},
-  );
-  const inFlightPowers = new Set<string>();
-
-  const loadedPowers = createMemo(() => {
-    const raw = data().permutations?.loadedPowers;
-    const set = new Set<string>();
-    if (Array.isArray(raw)) {
-      for (const p of raw) {
-        if (typeof p === 'string') set.add(p);
-      }
-    }
-    for (const p of Object.keys(extraByPower())) {
-      set.add(p);
-    }
-    return set;
-  });
-
-  const candidates = createMemo(() => {
-    const base = parseRecordArray<IconCandidate>(data().permutations?.candidates);
-    const extras = extraByPower();
-    const extraLists = Object.values(extras);
-    if (extraLists.length === 0) return base;
-    const byId = new Map<string, IconCandidate>();
-    for (const c of base) byId.set(c.id, c);
-    for (const list of extraLists) {
-      for (const c of list) byId.set(c.id, c);
-    }
-    return [...byId.values()];
-  });
-  const rankedSets = createMemo(() => parseRecordArray<RankedSet>(data().permutations?.rankedSets));
-  const mikeWorking = createMemo(() =>
-    parseStringRecord(data().permutations?.mikeWorkingSelection),
-  );
-
-  function ensurePowerLoaded(power: string) {
-    if (!HUE_PAIRED_ORDER.includes(power)) return;
-    if (untrack(() => loadedPowers().has(power)) || inFlightPowers.has(power)) return;
-    inFlightPowers.add(power);
-    void fetchIconCandidatesForPower(power)
-      .then((res) => {
-        const list = parseRecordArray<IconCandidate>(res.candidates);
-        setExtraByPower((prev) => ({ ...prev, [power]: list }));
-      })
-      .catch(() => {})
-      .finally(() => {
-        inFlightPowers.delete(power);
-      });
-  }
-
-  const candidateById = createMemo(() => new Map(candidates().map((c) => [c.id, c])));
-  const candidatesByPower = createMemo(() => {
-    const map = new Map<string, IconCandidate[]>();
-    for (const p of HUE_PAIRED_ORDER) map.set(p, []);
-    for (const c of candidates()) {
-      const list = map.get(c.power);
-      if (list) list.push(c);
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => a.rankWithinPower - b.rankWithinPower);
-    }
-    return map;
-  });
 
   const [activePower, setActivePower] = createSignal(
     untrack(() =>
@@ -143,11 +45,17 @@ export default function IconsPage() {
   );
   const [selectedByPower, setSelectedByPower] = createSignal<Record<string, string>>({});
   const [exportOpen, setExportOpen] = createSignal(false);
-  const [copied, setCopied] = createSignal(false);
   const [initialized, setInitialized] = createSignal(false);
 
+  const store = useIconCandidateStore({
+    permutations: () => data().permutations,
+    selectedByPower,
+    initialized,
+    activePower,
+  });
+
   onSettled(() => {
-    const parsed = readStorage(STORAGE_KEY, v.nullable(IconStorageSchema), null);
+    const parsed = readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null);
     if (parsed) {
       if (parsed.activePower && HUE_PAIRED_ORDER.includes(parsed.activePower)) {
         setActivePower(parsed.activePower);
@@ -164,24 +72,6 @@ export default function IconsPage() {
 
   createEffect(
     () => ({
-      p: activePower(),
-      sel: selectedByPower(),
-      byId: candidateById(),
-      init: initialized(),
-    }),
-    ({ p, sel, byId, init }) => {
-      if (!init) return;
-      ensurePowerLoaded(p);
-      for (const [pow, cid] of Object.entries(sel)) {
-        if (cid && !byId.has(cid)) {
-          ensurePowerLoaded(pow);
-        }
-      }
-    },
-  );
-
-  createEffect(
-    () => ({
       i: initialized(),
       activePower: activePower(),
       activeSetId: activeSetId(),
@@ -189,7 +79,7 @@ export default function IconsPage() {
     }),
     ({ i, ...state }) => {
       if (!i) return;
-      writeStorage(STORAGE_KEY, state);
+      writeStorage(ICON_STUDIO_STORAGE_KEY, state);
       const nextPower = state.activePower === 'lust' ? undefined : state.activePower;
       const nextSet = state.activeSetId === 'LOCKED_CANONICAL' ? undefined : state.activeSetId;
       const cur = untrack(() => ({ power: searchParams.power, set: searchParams.set }));
@@ -198,25 +88,6 @@ export default function IconsPage() {
       }
     },
   );
-
-  function resolveIconPath(power: string): string {
-    const cid = selectedByPower()[power];
-    if (cid) {
-      const cand = candidateById().get(cid);
-      if (cand) {
-        return cand.balancedSvgPathD ?? cand.svgPathD;
-      }
-    }
-    return CANONICAL_POWER_META[power]?.iconPath ?? '';
-  }
-
-  const iconOverrides = createMemo(() => {
-    const out: Record<string, string> = {};
-    for (const p of HUE_PAIRED_ORDER) {
-      out[p] = resolveIconPath(p);
-    }
-    return out;
-  });
 
   function applySet(setId: string, icons: Record<string, string>) {
     setActiveSetId(setId);
@@ -233,28 +104,23 @@ export default function IconsPage() {
     setSelectedByPower((prev) => ({ ...prev, [cand.power]: cand.id }));
   }
 
-  const productionDefaultIds = createMemo<Record<string, string>>(() => ({
-    ...mikeWorking(),
-    deviance: 'deviance__carbon_baseline__00',
-  }));
-
-  const activeCandidates = createMemo(() => candidatesByPower().get(activePower()) ?? []);
+  const activeCandidates = createMemo(() => store.candidatesByPower().get(activePower()) ?? []);
   const activeSelectedId = createMemo(
-    () => selectedByPower()[activePower()] ?? productionDefaultIds()[activePower()] ?? null,
+    () => selectedByPower()[activePower()] ?? store.productionDefaultIds()[activePower()] ?? null,
   );
   const activeMeta = createMemo(() => CANONICAL_POWER_META[activePower()]);
 
   const exportPayload = createMemo(() => {
     const icons: Record<string, { candidateId: string; title: string; svgPathD: string }> = {};
     const sel = selectedByPower();
-    const byId = candidateById();
+    const byId = store.candidateById();
     for (const p of HUE_PAIRED_ORDER) {
       const cid = sel[p];
       const cand = cid ? byId.get(cid) : undefined;
       icons[p] = {
         candidateId: cand?.id ?? `locked_canonical_${p}`,
         title: cand?.title ?? `Locked r=0.022 canonical ${p}`,
-        svgPathD: resolveIconPath(p),
+        svgPathD: store.resolveIconPath(p),
       };
     }
     return JSON.stringify(
@@ -269,16 +135,6 @@ export default function IconsPage() {
       2,
     );
   });
-
-  async function copyExport() {
-    try {
-      await navigator.clipboard.writeText(exportPayload());
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  }
 
   return (
     <>
@@ -315,17 +171,17 @@ export default function IconsPage() {
               <strong>Production Default</strong>
               <span class="mono">base theme</span>
             </button>
-            <Show when={Object.keys(mikeWorking()).length > 0}>
+            <Show when={Object.keys(store.mikeWorking()).length > 0}>
               <button
                 type="button"
                 class={cx(styles.presetBtn, activeSetId() === 'MIKE_WORKING' && styles.isActive)}
-                onClick={() => applySet('MIKE_WORKING', mikeWorking())}
+                onClick={() => applySet('MIKE_WORKING', store.mikeWorking())}
               >
                 <strong>Mike&apos;s Working 16</strong>
                 <span class="mono">working selection</span>
               </button>
             </Show>
-            <For each={rankedSets()}>
+            <For each={store.rankedSets()}>
               {(rs) => (
                 <button
                   type="button"
@@ -364,7 +220,7 @@ export default function IconsPage() {
                   >
                     <CornerPentagon
                       power={power}
-                      iconPath={iconOverrides()[power]}
+                      iconPath={store.iconOverrides()[power]}
                       selected={isActive()}
                     />
                   </button>
@@ -412,41 +268,13 @@ export default function IconsPage() {
         </Plate>
       </PageShell>
 
-      <Dialog.Root open={exportOpen()} onOpenChange={setExportOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay class="ll-overlay" />
-          <Dialog.Content class="ll-dialog">
-            <header class={styles.dlgHead}>
-              <div>
-                <span class="eyebrow">Icon Studio Export</span>
-                <Dialog.Title class={styles.dlgTitle}>
-                  Selected 16-power icon SVG paths JSON
-                </Dialog.Title>
-              </div>
-              <Dialog.CloseButton class={buttonClassName('quiet')} aria-label="Close export dialog">
-                <X size={15} />
-              </Dialog.CloseButton>
-            </header>
-            <div class={styles.dlgActions}>
-              <Button variant="primary" onClick={() => void copyExport()}>
-                <Show
-                  when={copied()}
-                  fallback={
-                    <>
-                      <Copy size={13} />
-                      <span>Copy JSON</span>
-                    </>
-                  }
-                >
-                  <Check size={13} />
-                  <span>Copied to clipboard</span>
-                </Show>
-              </Button>
-            </div>
-            <pre class={`${styles.exportPre} mono`}>{exportPayload()}</pre>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <JsonExportDialog
+        open={exportOpen()}
+        onOpenChange={setExportOpen}
+        eyebrow="Icon Studio Export"
+        title="Selected 16-power icon SVG paths JSON"
+        payload={exportPayload()}
+      />
     </>
   );
 }
