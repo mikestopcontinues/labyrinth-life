@@ -208,6 +208,12 @@ impl BoardMap {
     }
 
     #[inline]
+    pub fn copy_from(&mut self, source: &Self) {
+        self.entries.clone_from(&source.entries);
+        self.grid = source.grid;
+    }
+
+    #[inline]
     pub fn keys(&self) -> impl Iterator<Item = &HexCoord> {
         self.entries.iter().map(|e| &e.coord)
     }

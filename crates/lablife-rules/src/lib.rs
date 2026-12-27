@@ -7,6 +7,7 @@ pub mod hex;
 #[cfg(test)]
 mod proptest_invariants;
 pub mod session;
+mod state_copy;
 pub mod types;
 
 pub use session::{GameEvent, GameSession, TurnDelta, synthesize_turn_events};

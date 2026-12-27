@@ -70,6 +70,34 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
+[profile.wasm-release.package.lablife-core]
+opt-level = 3
+
+[profile.wasm-release.package.lablife-nn]
+opt-level = 3
+
+[profile.wasm-release.package.lablife-ai]
+opt-level = 3
+
+[profile.wasm-release.package.lablife-rules]
+opt-level = 3
+
+[profile.wasm-size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
 [workspace.lints.rust]
 unused_must_use = "deny"
 

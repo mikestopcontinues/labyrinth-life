@@ -1,11 +1,11 @@
 use super::{
     get_acting_player_index, get_inhabited_coords, is_coord_in_scope, is_coord_in_scope_slice,
-    is_coord_perimeter_shielded, place_card_in_board, InhabitedCoords,
+    is_coord_perimeter_shielded, InhabitedCoords,
 };
 use crate::graph::{
     card_outer_portal_mask, compute_neighbor_portal_mask, get_candidate_placement_coords_unsorted,
-    get_world_tile_type, has_any_path_connection_at, is_board_connectivity_valid,
-    rotate_portal_mask,
+    get_world_tile_type, has_any_path_connection_at, is_board_connectivity_valid_with_overlay2,
+    rotate_portal_mask, BoardOverlay2,
 };
 use crate::hex::{hex_distance, neighbor_coord, ALL_EDGES};
 use crate::types::{
@@ -47,21 +47,13 @@ fn is_placement_valid_at(
             playmat_radius,
         )
     } else {
-        let mut next_board = state.board.clone();
-        place_card_in_board(
-            &mut next_board,
-            card_id,
-            coord,
-            rotation,
-            stack_mode,
-            state.ruleset.placement_overflow_mode,
-        );
-        is_board_connectivity_valid(
-            &next_board,
+        is_board_connectivity_valid_with_overlay2(
+            &state.board,
             &state.cards,
             &[coord],
             state.ruleset.connectivity_mode,
             playmat_radius,
+            BoardOverlay2::single_placed(coord, card_id, rotation),
         )
     }
 }
@@ -134,7 +126,7 @@ pub(super) fn validate_single_placement(
         let max_hexes = 1usize + 3 * (rad as usize) * (rad as usize + 1);
         if state.board.len() >= max_hexes && state.board.contains_key(&coord) {
             let inhabited = get_inhabited_coords(state);
-            if !inhabited.contains(&coord)
+            if !inhabited.contains(coord)
                 && !is_coord_perimeter_shielded(state, coord)
                 && is_placement_valid_at(state, card_id, coord, rotation, true)
             {

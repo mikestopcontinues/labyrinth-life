@@ -4,6 +4,8 @@
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_simd;
 
 #[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
@@ -78,7 +80,7 @@ pub fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
-/// Hardware-accelerated `f32` dot product: ARM64 NEON, `x86_64` AVX2+FMA, or 8-wide scalar fallback.
+/// Hardware-accelerated `f32` dot product: ARM64 NEON, `x86_64` AVX2+FMA, WASM `simd128`, or 8-wide scalar fallback.
 #[inline]
 pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
@@ -95,7 +97,16 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
         }
         dot_f32_scalar(a, b)
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: compiled with wasm32 simd128 target feature and lengths match.
+        unsafe { wasm_simd::dot_f32_wasm_simd(a, b) }
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         dot_f32_scalar(a, b)
     }
@@ -126,7 +137,18 @@ pub fn axpy_32(dst: &mut [f32], src: &[f32], w: f32) {
             dst[d] += w * src[d];
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: compiled with wasm32 simd128 target feature and both slices have exact length 32.
+        unsafe {
+            wasm_simd::axpy_32_wasm_simd(dst, src, w);
+        }
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         for d in 0..32 {
             dst[d] += w * src[d];
@@ -186,6 +208,14 @@ pub fn matvec(
             }
             return;
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            // SAFETY: compiled with wasm32 simd128 target feature and buffer lengths validated above.
+            unsafe {
+                wasm_simd::matvec_4rows_wasm_simd(w_t, b, x, out, in_dim, out_dim);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         for o in 0..out_dim {
             let row = &w_t[o * in_dim..(o + 1) * in_dim];
             out[o] = b[o] + dot_f32(row, x);
@@ -243,6 +273,14 @@ pub fn sgemm_batch<const IN: usize, const OUT: usize>(
             }
             return;
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            // SAFETY: compiled with wasm32 simd128 target feature and buffer lengths validated above.
+            unsafe {
+                wasm_simd::sgemm_4row_wasm_simd::<IN, OUT>(xs, w_t, b, &mut outs[..k]);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         for t in 0..k {
             matvec(w_t, b, &xs[t], &mut outs[t], IN, OUT);
         }
