@@ -18,7 +18,6 @@ export default defineConfig({
       'node_modules',
       'archive',
       'build',
-      'drizzle',
       '.test',
       '.vitest',
       'dist',
@@ -120,8 +119,6 @@ export default defineConfig({
       },
       {
         files: [
-          'src/utils/grid.ts',
-          'src/utils/weighted.ts',
           'packages/audience/src/**/*.ts',
           'packages/contract/src/**/*.ts',
           'packages/engine/src/result.ts',
@@ -155,18 +152,13 @@ export default defineConfig({
         },
       },
       {
-        files: ['src/**/*.ts', 'packages/audience/src/**/*.ts', 'packages/engine/src/**/*.ts'],
+        files: ['packages/audience/src/**/*.ts', 'packages/engine/src/**/*.ts'],
         rules: {
           'labyrinth/no-import-time-side-effects': 'error',
         },
       },
       {
-        files: [
-          'src/commands/*.sh.ts',
-          'packages/engine/src/cli.ts',
-          '**/*.test.ts',
-          '**/*.mock.ts',
-        ],
+        files: ['packages/engine/src/cli.ts', '**/*.test.ts', '**/*.mock.ts'],
         rules: {
           'labyrinth/no-import-time-side-effects': 'off',
         },
@@ -183,7 +175,6 @@ export default defineConfig({
       'node_modules',
       'archive',
       'build',
-      'drizzle',
       '.test',
       '.vitest',
       'dist',
@@ -214,7 +205,6 @@ export default defineConfig({
       reportsDirectory: '.test/unit',
       exclude: [
         '**/*.{config,test,spec,mock}.*',
-        'src/commands/*.sh.ts',
         'scripts/**',
         'packages/audience/scripts/**',
         'packages/engine/src/cli.ts',

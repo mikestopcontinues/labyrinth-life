@@ -4052,6 +4052,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lablife-print"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lablife-core",
+ "png",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "lablife-rules"
 version = "0.1.0"
 dependencies = [
